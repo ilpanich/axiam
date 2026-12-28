@@ -103,6 +103,7 @@ pub fn template_kind_for(mail_type: &MailType) -> TemplateKind {
         MailType::FederationLinked => TemplateKind::FederationLinked,
         MailType::FederationLinkInvitation => TemplateKind::FederationLinkInvitation,
         MailType::FederationUnlinked => TemplateKind::FederationUnlinked,
+        MailType::PasswordChanged => TemplateKind::PasswordChanged,
     }
 }
 
@@ -176,6 +177,9 @@ where
     ctx.insert("email".into(), UNRESOLVED.into());
     ctx.insert("tenant_name".into(), UNRESOLVED.into());
     ctx.insert("org_name".into(), UNRESOLVED.into());
+    // Not identity: the optional sentence of the email-change notice. A notice
+    // queued by an earlier release carries none.
+    ctx.insert("password_note".into(), String::new());
 
     if !msg.user_id.is_nil()
         && let Ok(user) = user_repo.get_by_id(msg.tenant_id, msg.user_id).await
@@ -885,6 +889,10 @@ mod mail_retry_backoff_tests {
         assert_eq!(
             template_kind_for(&MailType::FederationUnlinked),
             TemplateKind::FederationUnlinked
+        );
+        assert_eq!(
+            template_kind_for(&MailType::PasswordChanged),
+            TemplateKind::PasswordChanged
         );
         // And nothing in `MailType::ALL` is left unmapped.
         for mail_type in MailType::ALL {

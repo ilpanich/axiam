@@ -13,8 +13,10 @@ use actix_web::dev::Payload;
 use actix_web::web;
 use actix_web::{HttpMessage, HttpRequest};
 use axiam_auth::config::AuthConfig;
+use axiam_auth::machine::MachineAdmission;
 use axiam_auth::token::{
-    AUD_M2M, AUD_USER, CachedUserIdentity, ValidatedClaims, validate_access_token,
+    AUD_M2M, AUD_USER, AccessTokenClaims, CachedUserIdentity, SubjectKind, ValidatedClaims,
+    validate_access_token,
 };
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::role::{TenantReach, tenant_reach_of};
@@ -37,12 +39,14 @@ use crate::error::AxiamApiError;
 /// underlying repository methods are native `async fn` (RPITIT, not dyn-safe).
 pub trait SessionValidator: Send + Sync {
     /// Returns `true` if a non-expired session with `session_id` exists for
-    /// `tenant_id`. A revoked session (row deleted) or an expired one is
-    /// considered inactive.
+    /// `tenant_id` and belongs to `user_id`, the token's subject (H-041). A
+    /// revoked session (row deleted), an expired one or another user's is
+    /// considered inactive, without saying which.
     fn is_session_active<'a>(
         &'a self,
         tenant_id: Uuid,
         session_id: Uuid,
+        user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
     /// [`Self::is_session_active`] — the same check, the same answer — and,
@@ -60,8 +64,10 @@ pub trait SessionValidator: Send + Sync {
         session_id: Uuid,
         user_id: Uuid,
     ) -> SessionAndAccount<'a> {
-        let _ = user_id;
-        Box::pin(async move { (self.is_session_active(tenant_id, session_id).await, None) })
+        Box::pin(async move {
+            let active = self.is_session_active(tenant_id, session_id, user_id).await;
+            (active, None)
+        })
     }
 }
 
@@ -285,13 +291,14 @@ impl<C: Connection> SessionValidator for SurrealSessionRepository<C> {
         &'a self,
         tenant_id: Uuid,
         session_id: Uuid,
+        user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         // I6: delegate to the repository, which answers from its optional
         // short-TTL validity cache when one is attached and otherwise performs
         // exactly the read this used to inline. Keeping the logic there is what
         // guarantees the cache is invalidated by the same methods that delete
         // the rows — see `axiam_db::session_validation_cache`.
-        Box::pin(self.is_session_active_checked(tenant_id, session_id))
+        Box::pin(self.is_session_active_checked(tenant_id, session_id, user_id))
     }
 
     fn is_session_active_with_account<'a>(
@@ -414,19 +421,54 @@ pub(crate) async fn admit_principal_tenant(
     }
 }
 
-/// SA-13 / SR1-7: [`admit_principal_tenant`] for an extractor that holds only
-/// the request — the UMA Protection API's and the SSF receiver's, whose OAuth2
-/// client tokens no session backs, so the session check never refuses them.
-/// The resolver is the one the composition root registers for
-/// `AuthenticatedUser`; without one nothing is asked, as there.
-pub(crate) async fn admit_token_tenant(
+/// The registered [`MachineAdmission`], if any.
+fn machine_admission_of(req: &HttpRequest) -> Option<Arc<dyn MachineAdmission>> {
+    req.app_data::<web::Data<Arc<dyn MachineAdmission>>>()
+        .map(|d| d.get_ref().clone())
+}
+
+/// H-026: refuse a machine token whose service account is disabled or gone, or
+/// whose OAuth2 client is deleted ([`axiam_auth::machine`]).
+///
+/// The machine counterpart of the session check: no session backs these tokens,
+/// so without it one stays good until its `exp`. A datastore error refuses too.
+/// Without a registered check nothing is asked, as the session check is skipped
+/// without a validator; the composition root registers both.
+async fn admit_machine_principal(
+    machines: Option<&Arc<dyn MachineAdmission>>,
+    tenant_id: Uuid,
+    claims: &AccessTokenClaims,
+) -> Result<(), AxiamApiError> {
+    match machines {
+        Some(machines) => Ok(machines
+            .admit(tenant_id, claims.sub_kind, &claims.sub)
+            .await?),
+        None => Ok(()),
+    }
+}
+
+/// SA-13 / SR1-7, H-026: what the machine branch asks about a token's tenant
+/// and principal, for an extractor that holds only the request — the UMA
+/// Protection API's and the SSF receiver's, whose OAuth2 client tokens no
+/// session backs, so the session check never refuses them. Both checks are the
+/// ones the composition root registers for the principal extractors; without
+/// one nothing is asked, as there.
+pub(crate) async fn admit_client_token(
     req: &HttpRequest,
     tenant_id: Uuid,
+    client_id: &str,
 ) -> Result<(), AxiamApiError> {
     let tenants = req
         .app_data::<web::Data<Arc<dyn TenantScopeResolver>>>()
         .map(|d| d.get_ref().clone());
-    admit_principal_tenant(tenants.as_ref(), tenant_id).await
+    let machines = machine_admission_of(req);
+    admit_principal_tenant(tenants.as_ref(), tenant_id).await?;
+    if let Some(machines) = machines {
+        machines
+            .admit(tenant_id, SubjectKind::OAuth2Client, client_id)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Object-safe lookup of how far a principal's roles reach across the tenants
@@ -600,7 +642,8 @@ impl actix_web::FromRequest for AuthenticatedUser {
 /// (`/account/export`, `/account/export/{token}`, `/account/delete`, S-3b), and
 /// the credential-management routes (WebAuthn registration start and finish,
 /// MFA enroll and confirm, password change) — which is the person's own act.
-/// The full list is CONTRACT §34.11 (a). A token from the code, refresh, CIBA or device grant is
+/// The full list of these is CONTRACT §34.11 (a). Creating an organization, the
+/// one act that concerns the whole deployment, takes it too (S4-AB9). A token from the code, refresh, CIBA or device grant is
 /// refused `403 authorization_denied`, and refused **before** the session
 /// check: the refusal rests on [`AuthenticatedUser::minted_for_client`], which
 /// every such token answers, and not on whether the token happens to name a
@@ -821,7 +864,7 @@ async fn admit_credential(
             active
         } else {
             validator
-                .is_session_active(user.principal_tenant_id, user.session_id)
+                .is_session_active(user.principal_tenant_id, user.session_id, user.user_id)
                 .await
         };
         if !active {
@@ -985,6 +1028,7 @@ impl actix_web::FromRequest for AuthenticatedServiceAccount {
         let tenants = req
             .app_data::<web::Data<Arc<dyn TenantScopeResolver>>>()
             .map(|d| d.get_ref().clone());
+        let machines = machine_admission_of(req);
         Box::pin(async move {
             let account = account?;
             record_verified_proof(dpop, replay_guard)
@@ -992,6 +1036,9 @@ impl actix_web::FromRequest for AuthenticatedServiceAccount {
                 .map_err(|e| mark_refused(&request, e))?;
             // SA-13 (N16, D-3): a suspended tenant's machine token is refused.
             admit_principal_tenant(tenants.as_ref(), account.tenant_id)
+                .await
+                .map_err(|e| mark_refused(&request, e))?;
+            admit_machine_principal(machines.as_ref(), account.tenant_id, &account.claims.0)
                 .await
                 .map_err(|e| mark_refused(&request, e))?;
             Ok(account)
@@ -1654,7 +1701,7 @@ fn user_session_of(
     // lists and nothing else; introspection still reads it. Here, rather than
     // in one extractor, so the extractor (both carriers, and the cached path)
     // and the principal rate limiter ([`admissible_session`]) all refuse it.
-    if validated.0.permissions.is_some() {
+    if validated.0.is_rpt() {
         return Err("an RPT is not a user credential");
     }
     match validated.0.aud.as_deref() {
@@ -1939,8 +1986,6 @@ enum PrincipalStart {
 }
 
 fn extract_principal(req: &HttpRequest) -> Result<PrincipalStart, AxiamApiError> {
-    use axiam_auth::token::SubjectKind;
-
     let config = req
         .app_data::<web::Data<AuthConfig>>()
         .ok_or(AxiamError::Internal("missing auth config".into()))?;
@@ -2009,6 +2054,7 @@ impl actix_web::FromRequest for AuthenticatedPrincipal {
         // Read after `extract_principal` has run, which is the order the user
         // extractor establishes: the DPoP stash does not exist before it.
         let handles = RequestScopeHandles::read(req);
+        let machines = machine_admission_of(req);
 
         Box::pin(async move {
             match start? {
@@ -2026,14 +2072,19 @@ impl actix_web::FromRequest for AuthenticatedPrincipal {
                         .await
                         .map_err(|e| mark_refused(&request, e))?;
                     // No session check: a service-account token has no session
-                    // row. Revoking a machine is disabling the account, which
-                    // the token-issuing paths check.
-                    //
-                    // SA-13 (N16, D-3): suspending its tenant is the other way,
-                    // and it is checked here, on every request.
+                    // row. Revoking a machine is suspending its tenant (SA-13,
+                    // N16, D-3) or disabling the account (H-026), and both are
+                    // checked here, on every request.
                     admit_principal_tenant(handles.tenants.as_ref(), principal.principal_tenant_id)
                         .await
                         .map_err(|e| mark_refused(&request, e))?;
+                    admit_machine_principal(
+                        machines.as_ref(),
+                        principal.principal_tenant_id,
+                        &principal.claims.0,
+                    )
+                    .await
+                    .map_err(|e| mark_refused(&request, e))?;
                     if let Some(target) = act_on_requested_tenant(
                         principal.principal_tenant_id,
                         principal.subject_id,
@@ -2083,6 +2134,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
             jwt_issuer: "axiam-test".into(),
             pepper: None,
             pepper_previous: None,
+            password_hash_1_7_compat: false,
             min_password_length: 12,
             mfa_encryption_key: None,
             opaque_session_key: None,
@@ -3038,6 +3090,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
             &'a self,
             _tenant_id: Uuid,
             _session_id: Uuid,
+            _user_id: Uuid,
         ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
             self.plain.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async move { self.active })

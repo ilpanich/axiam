@@ -165,10 +165,10 @@ macro_rules! test_app {
                 // against the migrated in-memory database, because a stub
                 // would not exercise the UNIQUE index that actually decides a
                 // replay.
-                .app_data(web::Data::new(Arc::new(
-                    axiam_db::SurrealProofReplayRepository::new($db.clone()),
-                )
-                    as Arc<dyn axiam_api_rest::DpopReplayGuard>))
+                .app_data(web::Data::new(
+                    Arc::new(axiam_db::SurrealProofReplayRepository::new($db.clone()))
+                        as Arc<dyn axiam_api_rest::DpopReplayGuard>,
+                ))
                 .configure(|cfg| {
                     register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())
                 }),

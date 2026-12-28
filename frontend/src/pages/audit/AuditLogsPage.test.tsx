@@ -373,6 +373,7 @@ describe("AuditLogsPage — T21.4 DCR event recognition", () => {
     "oauth2.client_registered",
     "oauth2.client_registration_refused",
     "oauth2.registration_token_created",
+    "oauth2.registration_token_revoked",
   ])("recognises %s", async (action) => {
     apiMock.get.mockResolvedValue(
       res(

@@ -54,7 +54,7 @@ Miss any one and the exchange is refused. That is the design.
 
 ## Trust configuration
 
-`PATCH /api/v1/federation/configs/{id}` (admin, `federation:update`):
+`PUT /api/v1/federation-configs/{id}` (admin, `federation:update`):
 
 ```json
 {
@@ -67,14 +67,19 @@ Miss any one and the exchange is refused. That is the design.
       "Orders.ReadWrite.All": ["read:orders", "write:orders"]
     },
     "max_token_age_secs": 300,
-    "max_lifetime_secs": 600
+    "max_lifetime_secs": 600,
+    "allowed_client_ids": ["oa_orders_gateway"],
+    "single_use": false
   }
 }
 ```
 
 The block is **replaced wholesale**, never merged field by field — a partial
 merge of a trust configuration is how you end up keeping an
-`accepted_audiences` entry you believed you had removed.
+`accepted_audiences` entry you believed you had removed. `allowed_client_ids`
+and `single_use` are the exception: omitted, they keep their stored value, so a
+caller written before they existed cannot lift a restriction by re-sending the
+block. Send `[]` and `false` to clear them.
 
 | Field | Default | What it does |
 |---|---|---|
@@ -84,6 +89,16 @@ merge of a trust configuration is how you end up keeping an
 | `scope_map` | `{}` | Partner assertion → AXIAM scopes. Deny-by-default. |
 | `max_token_age_secs` | `300` | Bound on `now - iat`, independent of `exp`. 1…3600. |
 | `max_lifetime_secs` | unset | Per-provider ceiling on the *issued* token's life. |
+| `allowed_client_ids` | `[]` | The OAuth2 clients (`client_id`) that may exchange this provider's tokens. Empty: any client registered for the exchange grant. At most 64. |
+| `single_use` | `false` | Accept each token of this provider for one exchange only. |
+
+**Time claims.** `exp` and `iat` are required; `nbf` is honoured when present and
+may be at most 60 seconds (the clock leeway) in the future. All three must be
+numbers from 0 to 253402300799 (the end of the year 9999); a fraction is
+accepted.
+
+A change of either of the last two is audited as
+`federation.token_exchange_restrictions_changed`, with the old and the new value.
 
 ### Why there is no "accept any audience"
 
@@ -101,6 +116,40 @@ minted for `https://api.example.com.attacker.test` gets accepted as
 
 Put your own API's audience identifier here — the value the partner configures
 on their side when they mint a token *for you*.
+
+### Which clients may exchange, and how often
+
+By default any client of the tenant that is registered for the token-exchange
+grant may present any trusted partner's token, as often as the token is valid.
+
+`allowed_client_ids` narrows the first part, per provider. Each entry must be a
+client of the same tenant when it is added. Deleting a client later leaves its
+id in the list, so a list never empties itself into "any client". A client that
+is not listed gets the answer of an issuer that no provider claims, before the
+token is verified or a user provisioned: it does not learn that the provider
+exists.
+
+`single_use` narrows the second part. Leave it off when a gateway exchanges one
+partner token several times, for instance once per audience. With it on:
+
+- a token is identified by its issuer and `jti`, or by the token itself when it
+  carries no `jti`, so the partner's `jti` values must be unique, as RFC 7519
+  requires;
+- the token is spent as the last step before the AXIAM token is issued. A
+  refused exchange (a scope, an audience, a reactor's veto) does not spend it;
+- a second presentation is `invalid_grant`, `subject token is not valid`; of two
+  concurrent ones, one succeeds;
+- a client whose response was lost cannot retry with the same token;
+- when the use cannot be recorded, the exchange fails with `server_error` and no
+  token is issued.
+
+The record holds a digest, never the token, and is removed two minutes after the
+token's `exp`, or with the tenant.
+
+**Inherited providers.** An exchange looks only at the providers of the tenant
+it runs in. A provider that a tenant inherits from its organization signs users
+in, but its tokens are not exchangeable in the inheriting tenant, so neither
+field is inherited: a client list applies in the tenant that owns the provider.
 
 ### The scope map is deny-by-default
 
@@ -130,7 +179,9 @@ AXIAM user — because they logged in through this provider's browser flow at
 least once, or because an admin created the link. Unknown subject ⇒ refused.
 
 `jit_provision`: AXIAM creates the user on first sight, through the same
-provisioning path a browser SSO login uses, audited as such.
+provisioning path a browser SSO login uses, audited as such. An address that
+already has an account is refused; the browser's offer to link the two is not
+made here.
 
 **A JIT-provisioned user holds no roles, so their first exchange still yields
 nothing.** Provisioning an identity is not granting it anything — the user
@@ -206,7 +257,14 @@ only veto that one resource in a live check. A bearer scope cannot express
 "except on resource X" — it travels in a token with no resource attached — so
 the only two honest answers are "grant it everywhere" or "do not grant it", and
 on a cross-domain path AXIAM takes the narrower one. The live check still
-governs every actual request.
+governs every actual request. Only role assignments that reach the tenant count
+(`tenant_scope`), for an allow and for a deny alike.
+
+**The account.** A locked, inactive or deleted account gets nothing, and neither
+does one under a running failed-login lockout (`locked_until`). An unverified
+address does not refuse: every federated account stays in that state. The refusal
+is recorded as `login.refused_account_status` with the path
+`token_exchange_external`; the client gets the usual `invalid_grant`.
 
 **Explicit requests refuse; the default drops.** If you name `scope`, a value
 you cannot have is `invalid_scope` naming the offender. If you name nothing, you
@@ -237,9 +295,16 @@ The partner's token is the credential, so an external exchange is a sign-in
 door, and the tenant's [reactors](../admin/reactors.md) gate it like the others
 (SB-18; CONTRACT §22.5):
 
+- **`user.pre_create`** fires on a first exchange that JIT-provisions, before
+  `login.post_auth` and before the account exists. It may veto the account, or
+  change its `username`, `email` and `metadata.` values. A veto is the same
+  generic `invalid_grant`.
 - **`login.post_auth`** fires after the partner's token has verified and the
-  user is resolved (linked, or JIT-provisioned), and before any token is
-  minted. A veto — an embargoed-region rule, say — refuses the exchange with the
+  user is resolved, before an account is JIT-provisioned and before any token is
+  minted: a refused first exchange leaves neither an account nor a link. On a
+  first exchange the payload's `user_id` and `username` are those of the account
+  that is created if the reactor allows it.
+  A veto — an embargoed-region rule, say — refuses the exchange with the
   generic `invalid_grant`, exactly as it refuses a password, SAML, OIDC, passkey
   or native sign-in for the same user. The payload carries the user, the
   tenant and the caller's address and user agent. This grant has no step-up
@@ -249,21 +314,25 @@ door, and the tenant's [reactors](../admin/reactors.md) gate it like the others
   claims to the issued token. The same event also gates the
   [same-domain exchange](token-exchange.md).
 
+If the client sent [`axiam_client_ip`](token-exchange.md#the-end-users-address),
+`login.post_auth` and `token.pre_issue` carry it as `client_ip_unverified`: what
+the backend said, which nobody checked.
+
 A deployment with no reactor registered is unaffected.
 
 ## Refusals
 
 | Condition | `error` | Description |
 |---|---|---|
-| Issuer matches no exchange-enabled provider | `invalid_grant` | **`the subject token's issuer is not configured for token exchange`** |
-| Signature, claims, age, audience, token shape, unlinked subject, inactive user | `invalid_grant` | `subject token is not valid` |
+| Issuer matches no exchange-enabled provider, or only ones whose `allowed_client_ids` leaves the client out | `invalid_grant` | **`the subject token's issuer is not configured for token exchange`** |
+| Signature, claims, age, audience, token shape, unlinked subject, inactive user, or a `single_use` provider's token presented again | `invalid_grant` | `subject token is not valid` |
 | `subject_token_type` is a refresh or ID token type | `invalid_request` | names the type |
 | `actor_token` supplied | `invalid_request` | v1 unsupported |
 | Subject token already the product of an exchange | `invalid_request` | "exchanges do not compose" |
 | Requested scope outside the map / client / engine | `invalid_scope` | names the scope |
 | Nothing survives the four gates | `invalid_scope` | generic |
 | `audience`/`resource` not registered to the client | `invalid_target` | names the target |
-| A `login.post_auth` reactor refused the user (or demanded step-up, which this grant cannot perform) | `invalid_grant` | `subject token is not valid` |
+| A `login.post_auth` reactor refused the user, or a `user.pre_create` reactor the account a first exchange creates (or either demanded step-up, which this grant cannot perform) | `invalid_grant` | `subject token is not valid` |
 | A `token.pre_issue` reactor refused the token | `invalid_grant` | `token issuance was refused by policy` |
 
 **Untrusted-issuer is the one failure given a distinguishable message.** The

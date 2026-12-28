@@ -673,6 +673,91 @@ static MIGRATIONS: &[Migration] = &[
         name: "federation_provisioned_marker_and_invitation_revocation",
         sql: SCHEMA_V128,
     },
+    Migration {
+        version: 129,
+        name: "external_token_exchange_clients_and_single_use",
+        sql: SCHEMA_V129,
+    },
+    Migration {
+        version: 130,
+        name: "role_assignment_scope_key",
+        sql: SCHEMA_V130,
+    },
+    Migration {
+        version: 131,
+        name: "role_assignment_unique_per_scope",
+        sql: SCHEMA_V131,
+    },
+    Migration {
+        version: 132,
+        name: "federation_provisioned_backfill",
+        sql: SCHEMA_V132,
+    },
+    Migration {
+        version: 133,
+        name: "oauth2_login_hop",
+        sql: SCHEMA_V133,
+    },
+    Migration {
+        version: 134,
+        name: "directory_withdrawn_at",
+        sql: SCHEMA_V134,
+    },
+    Migration {
+        version: 135,
+        name: "scim_external_id_index",
+        sql: SCHEMA_V135,
+    },
+    Migration {
+        version: 136,
+        name: "erasure_proof_user_index",
+        sql: SCHEMA_V136,
+    },
+    Migration {
+        version: 137,
+        name: "bootstrap_admin_user",
+        sql: SCHEMA_V137,
+    },
+    Migration {
+        version: 138,
+        name: "federation_link_step_up",
+        sql: SCHEMA_V138,
+    },
+    Migration {
+        version: 139,
+        name: "federation_link_offer",
+        sql: SCHEMA_V139,
+    },
+    Migration {
+        version: 140,
+        name: "webhook_previous_secret",
+        sql: SCHEMA_V140,
+    },
+    Migration {
+        version: 141,
+        name: "registration_token_revocation",
+        sql: SCHEMA_V141,
+    },
+    Migration {
+        version: 142,
+        name: "federation_manages_accounts",
+        sql: SCHEMA_V142,
+    },
+    Migration {
+        version: 143,
+        name: "login_state_purpose_user",
+        sql: SCHEMA_V143,
+    },
+    Migration {
+        version: 144,
+        name: "lock_report_previous_status",
+        sql: SCHEMA_V144,
+    },
+    Migration {
+        version: 145,
+        name: "user_no_password_version",
+        sql: SCHEMA_V145,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -1602,6 +1687,7 @@ DEFINE FIELD IF NOT EXISTS request_id ON TABLE federation_login_state \
 
 // -----------------------------------------------------------------------
 // Schema v19 — unique (in, out) indexes on edge tables (CQ-B17)
+// (`has_role` alone moved on: v130 and v131 key it on the resource as well)
 // -----------------------------------------------------------------------
 //
 // Without unique constraints, duplicate edges (e.g. user → role assigned
@@ -2766,9 +2852,9 @@ impl Default for MigrationLease {
 /// (#729, R111W4-05). The runner therefore **refuses to boot**, naming the
 /// version, rather than apply a non-additive migration below the highest
 /// recorded one; an operator resolves that gap by hand. A released build
-/// never leaves such a gap — every migration added since 1.1.0 is additive,
-/// which a unit test over [`MIGRATIONS`] holds — so the refusal is reached only
-/// by a datastore that ran a branch build. Each pending
+/// never leaves such a gap — every migration added since 1.1.0 is additive but
+/// v122, v131 and v132, which a unit test over [`MIGRATIONS`] holds — so the
+/// refusal is reached only by a datastore that ran a branch build. Each pending
 /// migration is applied atomically: the schema DDL and the version-record
 /// `CREATE` are wrapped in a single `BEGIN TRANSACTION … COMMIT TRANSACTION`
 /// so that a mid-step failure leaves the row re-selectable (CQ-B06 / REQ-14
@@ -6234,8 +6320,8 @@ DEFINE INDEX IF NOT EXISTS idx_fed_link_invitation_hash ON TABLE federation_link
 //   and written by nothing else. "Federated-only" (no password of the
 //   account's own) is this marker with `credential_changed_at` unset; it used
 //   to be read from `metadata.provisioned_by`, which the owner can rewrite.
-//   `NONE` on every account provisioned before v128: those still carry the
-//   metadata marker, which keeps counting, since it can only add a refusal.
+//   `NONE` on every account provisioned before v128, until v132 copies the
+//   metadata marker of those a federation link corroborates.
 // * `federation_link_invitation.revoked_at` (`option<datetime>`) — set on
 //   every earlier unused invitation of the same user for the same provider
 //   when a new one is sent, so only the newest mailed link works. `NONE` on
@@ -6245,9 +6331,539 @@ DEFINE FIELD IF NOT EXISTS federation_provisioned_at ON TABLE user TYPE option<d
 DEFINE FIELD IF NOT EXISTS revoked_at ON TABLE federation_link_invitation TYPE option<datetime>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v129 — who may exchange a provider's tokens, and how often (H-092)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only, nothing backfilled:
+//
+// * `federation_config.token_exchange_allowed_client_ids` and
+//   `token_exchange_single_use`, both `option<…>` with no `DEFAULT`: a row
+//   written before v129 reads `NONE`, which is "any client" and "not
+//   single-use", what it already was.
+// * `external_token_exchange_replay` — the subject tokens an exchange spent on
+//   a single-use provider, by issuer and token key (a digest of the `jti`, or
+//   of the token when it has none). Spent by `CREATE`, replay by violation of
+//   the UNIQUE index, no read in the path. A row lives until the token's `exp`
+//   plus twice the 60 s skew allowance and is then swept, or goes with its
+//   tenant (`TENANT_PURGE_ORDER`).
+const SCHEMA_V129: &str = "\
+DEFINE FIELD IF NOT EXISTS token_exchange_allowed_client_ids ON TABLE federation_config
+    TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS token_exchange_single_use ON TABLE federation_config
+    TYPE option<bool>;
+DEFINE TABLE IF NOT EXISTS external_token_exchange_replay SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE external_token_exchange_replay TYPE string;
+DEFINE FIELD IF NOT EXISTS issuer ON TABLE external_token_exchange_replay TYPE string;
+DEFINE FIELD IF NOT EXISTS token_key ON TABLE external_token_exchange_replay TYPE string;
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE external_token_exchange_replay TYPE datetime;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE external_token_exchange_replay TYPE datetime
+    DEFAULT time::now();
+DEFINE INDEX IF NOT EXISTS idx_external_token_exchange_replay_uniq
+    ON TABLE external_token_exchange_replay COLUMNS tenant_id, issuer, token_key UNIQUE;
+DEFINE INDEX IF NOT EXISTS idx_external_token_exchange_replay_expires_at
+    ON TABLE external_token_exchange_replay COLUMNS expires_at;
+";
+
+// -----------------------------------------------------------------------
+// Schema v130 and v131 — one role on several scopes (RS-1)
+// -----------------------------------------------------------------------
+//
+// v19 keyed `has_role` on `(in, out)`, so a subject held a role at most once.
+// The key is now (subject, role, resource): the same role on another resource
+// is another assignment, the same role on the same resource is still refused,
+// and so is a second tenant-wide one.
+//
+// **Why a derived column.** The obvious key, `(in, out, resource_id)`, does
+// not hold: SurrealDB exempts a tuple with a `NONE` in it from uniqueness, so
+// any number of tenant-wide assignments of one role would be accepted
+// (`a_none_in_a_composite_unique_index_is_not_enforced`). `NULLS NOT DISTINCT`
+// covers `NULL` only, SurrealDB 4.0.0 has no partial index, and a `COMPUTED`
+// field cannot be indexed. `scope_key` is the resource id, or `''` for a
+// tenant-wide assignment, and never `NONE`. It is a `VALUE` clause, so the
+// datastore writes it whoever writes the edge: this release, a 1.7 replica
+// still running, the bootstrap transaction.
+//
+// **Why two migrations.** SurrealDB builds an index outside the transaction
+// that defines it, and refuses to combine the definition with a write of the
+// table's rows in one transaction. The order is what keeps a rolling upgrade
+// safe:
+//
+// * v130 defines the column **and** the new index. Existing edges have no key
+//   yet and are exempt. The index is defined here for its side effect as well:
+//   it makes an assignment in flight on an older replica, which read the table
+//   without the column, fail its commit with a write conflict, and be retried
+//   with it. Without that, an edge written during the backfill would keep no
+//   key and stay outside the index.
+// * v131 gives every existing edge its key and removes the old index, in one
+//   transaction.
+//
+// Until v131 commits the old index is in force; from then on the new one is,
+// over every edge. An interruption at any point leaves one of them enforcing,
+// and the next start continues from the first version not recorded. No edge is
+// removed, and nothing but `scope_key` is written.
+//
+// v131 is not additive (#729): it removes an index and writes rows. Applied
+// late it would still be right, but the rule that refuses it is a whitelist and
+// is not bent for one migration.
+const SCHEMA_V130: &str = "\
+DEFINE FIELD IF NOT EXISTS scope_key ON TABLE has_role TYPE option<string>
+    VALUE (resource_id ?? '');
+DEFINE INDEX IF NOT EXISTS idx_has_role_scope_unique ON TABLE has_role
+    FIELDS in, out, scope_key UNIQUE;
+";
+
+const SCHEMA_V131: &str = "\
+UPDATE has_role SET scope_key = (resource_id ?? '') WHERE scope_key = NONE RETURN NONE;
+REMOVE INDEX IF EXISTS idx_has_role_unique ON TABLE has_role;
+";
+
+// -----------------------------------------------------------------------
+// Schema v132 — the pre-v128 federation marker, copied once (H-137)
+// -----------------------------------------------------------------------
+//
+// Accounts that a federated sign-in created before v128 say so only in
+// `metadata.provisioned_by`, which their owner can write. This copies that
+// marker into `user.federation_provisioned_at`, dated by the account's
+// creation; from here on nothing reads the metadata.
+//
+// The marker alone is not believed: the row must also have a federation link
+// written within a minute of the account, which just-in-time provisioning
+// does and which an owner cannot write afterwards. A forged marker would gain its writer
+// nothing (it only adds a refusal to link and unlink on their own account),
+// but a protected field should not hold a value its owner chose. An account
+// whose first link has since been removed is not marked and is then treated
+// as one with a password, which the step-up asks for and nobody knows.
+//
+// Nor is an account marked that shows a password of its own (S2-R1): failed
+// attempts are not counted for a marked one. `credential_changed_at` records a
+// password set since v117; a password history or an OPAQUE record is what is
+// left of one set before.
+//
+// Not additive (#729): an `UPDATE`. It writes one optional field where that is
+// unset, so running it again changes nothing.
+const SCHEMA_V132: &str = "\
+UPDATE user SET federation_provisioned_at = created_at
+    WHERE federation_provisioned_at = NONE
+      AND metadata.provisioned_by IN ['oidc_federation', 'saml_federation']
+      AND array::len((SELECT VALUE id FROM federation_link
+          WHERE tenant_id = $parent.tenant_id
+            AND user_id = meta::id($parent.id)
+            AND created_at <= $parent.created_at + 1m
+          LIMIT 1)) > 0
+      AND array::len((SELECT VALUE id FROM password_history
+          WHERE tenant_id = $parent.tenant_id
+            AND user_id = meta::id($parent.id)
+          LIMIT 1)) = 0
+      AND array::len((SELECT VALUE id FROM opaque_credential
+          WHERE tenant_id = $parent.tenant_id
+            AND user_id = meta::id($parent.id)
+          LIMIT 1)) = 0
+    RETURN NONE;
+";
+
+// -----------------------------------------------------------------------
+// Schema v133 — H-009: the login hop's first leg; the lease of a custody move
+// -----------------------------------------------------------------------
+//
+// Additive DDL only: one new table and optional fields, nothing backfilled. A return leg that was
+// under way when the server was upgraded has no row and is answered
+// `login_required` once.
+//
+// **`oauth2_login_hop`** holds the first leg of an authorization request that
+// demands an interaction, while the browser is on the sign-in page; see
+// `axiam_core::models::login_hop`. Digests only. Rows go with their tenant
+// (`SurrealTenantRepository::delete`) and are swept when expired.
+//
+// **`pushed_auth_request.browser_binding_hash`**: the one browser a request
+// stored again for the way back from the sign-in or consent page may come from.
+// Absent on a request as its client pushed it.
+//
+// **`ca_certificate.custody_lease_*`**: which migration is moving the CA's key
+// to another custodian, and until when it may. Absent when none is.
+const SCHEMA_V133: &str = "\
+DEFINE TABLE IF NOT EXISTS oauth2_login_hop SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE oauth2_login_hop TYPE string;
+DEFINE FIELD IF NOT EXISTS client_id ON TABLE oauth2_login_hop TYPE string;
+DEFINE FIELD IF NOT EXISTS request_digest ON TABLE oauth2_login_hop TYPE string
+    ASSERT string::len($value) = 64;
+DEFINE FIELD IF NOT EXISTS reauthenticate ON TABLE oauth2_login_hop TYPE bool;
+DEFINE FIELD IF NOT EXISTS handle_hash ON TABLE oauth2_login_hop TYPE string
+    ASSERT string::len($value) = 64;
+DEFINE FIELD IF NOT EXISTS binding_hash ON TABLE oauth2_login_hop TYPE string
+    ASSERT string::len($value) = 64;
+DEFINE FIELD IF NOT EXISTS status ON TABLE oauth2_login_hop TYPE string
+    ASSERT $value IN ['pending', 'consumed'];
+DEFINE FIELD IF NOT EXISTS consumption_id ON TABLE oauth2_login_hop TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE oauth2_login_hop TYPE datetime;
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE oauth2_login_hop TYPE datetime;
+DEFINE INDEX IF NOT EXISTS idx_oauth2_login_hop_handle ON TABLE oauth2_login_hop
+    COLUMNS handle_hash UNIQUE;
+DEFINE INDEX IF NOT EXISTS idx_oauth2_login_hop_expires ON TABLE oauth2_login_hop
+    COLUMNS expires_at;
+DEFINE FIELD IF NOT EXISTS browser_binding_hash ON TABLE pushed_auth_request
+    TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS custody_lease_holder ON TABLE ca_certificate TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS custody_lease_expires_at ON TABLE ca_certificate
+    TYPE option<datetime>;
+";
+
+// -----------------------------------------------------------------------
+// Schema v134 — the directory has withdrawn a locked account (S2 review N4)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only: one optional field, nothing backfilled. The directory
+// sync leaves an administrator's `Locked` as it is and records here that the
+// directory disabled the account or no longer has it, so lifting the lock
+// makes the account `Inactive` instead of usable. An account the sync made
+// `Inactive` before this version has no value and needs none.
+const SCHEMA_V134: &str = "\
+DEFINE FIELD IF NOT EXISTS directory_withdrawn_at ON TABLE user TYPE option<datetime>;
+";
+
+// -----------------------------------------------------------------------
+// Schema v135 — an index for the SCIM `externalId eq` filter (SCIM-SEARCH)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only: two indexes over a value both tables already hold. Not
+// UNIQUE: nothing ever kept the value unique, so old data may hold it twice.
+const SCHEMA_V135: &str = "\
+DEFINE INDEX IF NOT EXISTS idx_user_tenant_scim_external_id ON TABLE user \
+    FIELDS tenant_id, metadata.scim.externalId;
+DEFINE INDEX IF NOT EXISTS idx_group_tenant_scim_external_id ON TABLE group \
+    FIELDS tenant_id, metadata.scim.externalId;
+";
+
+// -----------------------------------------------------------------------
+// Schema v136 — an index for the erasure record by account (H-073)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only: one index. The documented replay of the audit dead-letter
+// file looks each line's people up by account alone, because a line can lie in
+// another tenant than the account, and v15's index starts with the tenant.
+const SCHEMA_V136: &str = "\
+DEFINE INDEX IF NOT EXISTS idx_erasure_proof_user ON TABLE erasure_proof FIELDS user_id;
+";
+
+// -----------------------------------------------------------------------
+// Schema v137 — the bootstrap remembers whom it created (H-105)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only: one optional field, written by the bootstrap transaction
+// and by nothing else. No backfill: a deployment bootstrapped before this holds
+// no record of which account that was, and guessing one would hand the
+// deployment to it.
+const SCHEMA_V137: &str = "\
+DEFINE FIELD IF NOT EXISTS admin_user_id ON TABLE bootstrap_lock TYPE option<string> READONLY;
+";
+
+// -----------------------------------------------------------------------
+// Schema v138 — confirming a change to the provider links at a linked provider
+// (H-134)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only, nothing backfilled:
+//
+// * `federation_login_state.purpose`, `.step_up_link_id`, `.lineage_id` — a
+//   state row that starts such a confirmation: what it is for, the link it is
+//   proven with and the session that asked. `NONE` on every other row.
+// * `federation_link_step_up` — a proven new sign-in, spent once by the change
+//   it confirms: the account, the session's lineage, the link, and SHA-256
+//   hashes only. A provider that returns by a cross-site form (SAML, Apple)
+//   leaves the row with `return_code_hash`, `state_hash` and
+//   `browser_binding_hash` first; the token follows when the browser that
+//   started it comes back. It names a person, so it leaves with the account
+//   (the two erasure paths) and with the tenant (`TENANT_PURGE_ORDER`); rows
+//   past `expires_at` are swept.
+const SCHEMA_V138: &str = "\
+DEFINE FIELD IF NOT EXISTS purpose ON TABLE federation_login_state TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS step_up_link_id ON TABLE federation_login_state TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS lineage_id ON TABLE federation_login_state TYPE option<string>;
+DEFINE TABLE IF NOT EXISTS federation_link_step_up SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE federation_link_step_up TYPE string;
+DEFINE FIELD IF NOT EXISTS user_id ON TABLE federation_link_step_up TYPE string;
+DEFINE FIELD IF NOT EXISTS lineage_id ON TABLE federation_link_step_up TYPE string;
+DEFINE FIELD IF NOT EXISTS federation_link_id ON TABLE federation_link_step_up TYPE string;
+DEFINE FIELD IF NOT EXISTS token_hash ON TABLE federation_link_step_up TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS return_code_hash ON TABLE federation_link_step_up TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS state_hash ON TABLE federation_link_step_up TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS browser_binding_hash ON TABLE federation_link_step_up
+    TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS return_code_expires_at ON TABLE federation_link_step_up
+    TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS spent_at ON TABLE federation_link_step_up TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE federation_link_step_up TYPE datetime;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE federation_link_step_up TYPE datetime
+    DEFAULT time::now();
+DEFINE INDEX IF NOT EXISTS idx_fed_link_step_up_token ON TABLE federation_link_step_up
+    COLUMNS token_hash;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_step_up_state ON TABLE federation_link_step_up
+    COLUMNS state_hash;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_step_up_expires ON TABLE federation_link_step_up
+    COLUMNS expires_at;
+";
+
+// -----------------------------------------------------------------------
+// Schema v139 — offers to link a provider during a sign-in (LINK-AT-SIGN-IN)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only, nothing backfilled. One row per provider sign-in that met
+// an address which already has an account: the account, the verified identity,
+// the browser, and the SHA-256 hash of the token that names the row. It holds a
+// person's address and name, so it leaves with the account (the two erasure
+// paths) and with the tenant (`TENANT_PURGE_ORDER`); rows past `expires_at` are
+// swept, and an accepted or declined one is deleted at once.
+const SCHEMA_V139: &str = "\
+DEFINE TABLE IF NOT EXISTS federation_link_offer SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS token_hash ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS target_user_id ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS federation_config_id ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS external_subject ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS external_email ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS external_name ON TABLE federation_link_offer TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS browser_binding_hash ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE federation_link_offer TYPE datetime;
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE federation_link_offer TYPE datetime;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_offer_token ON TABLE federation_link_offer
+    COLUMNS token_hash UNIQUE;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_offer_target ON TABLE federation_link_offer
+    COLUMNS tenant_id, target_user_id;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_offer_expires ON TABLE federation_link_offer
+    COLUMNS expires_at;
+";
+
+// -----------------------------------------------------------------------
+// Schema v140 — the secret a webhook's current one replaced (CA-08)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only, nothing backfilled: a webhook that was never changed has
+// no previous secret, and both fields stay `NONE`. The value is ciphertext, as
+// `secret` is. An older replica in a rolling upgrade ignores both fields and
+// signs with the current secret alone. The two are cleared once the window has
+// ended (`clear_expired_previous_secrets`).
+const SCHEMA_V140: &str = "\
+DEFINE FIELD IF NOT EXISTS previous_secret ON TABLE webhook TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS previous_secret_expires_at ON TABLE webhook TYPE option<datetime>;
+";
+
+// -----------------------------------------------------------------------
+// Schema v141 — ending an initial access token before its use (H-063)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only, nothing backfilled: no stored token has been revoked. A
+// revocation also cuts `expires_at`, so an older replica in a rolling upgrade
+// refuses the token without knowing either field.
+const SCHEMA_V141: &str = "\
+DEFINE FIELD IF NOT EXISTS revoked_at ON TABLE oauth2_registration_token TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS revoked_by ON TABLE oauth2_registration_token TYPE option<string>;
+";
+
+// -----------------------------------------------------------------------
+// Schema v142 — LINK-MANAGED: a provider that manages its accounts
+// -----------------------------------------------------------------------
+//
+// `manages_accounts` on `federation_config`. While an account is linked to a
+// provider where it is `true`, the person changes none of the account's
+// provider links. Optional: a row without it, and a row written by a release
+// that does not know it, manages nothing.
+const SCHEMA_V142: &str = "\
+DEFINE FIELD IF NOT EXISTS manages_accounts ON TABLE federation_config TYPE option<bool>;
+";
+
+// -----------------------------------------------------------------------
+// Schema v143 — S5 review F1: the account of a state row with a purpose
+// -----------------------------------------------------------------------
+//
+// The account that started a step-up or a native link (`purpose`, v138). Such
+// a row carries the nil UUID in `link_user_id`: 1.7.1, which knows no purpose,
+// takes a row whose `link_user_id` is the caller for a browser link and one
+// without a `link_user_id` for a sign-in, and so takes it for neither.
+const SCHEMA_V143: &str = "\
+DEFINE FIELD IF NOT EXISTS purpose_user_id ON TABLE federation_login_state TYPE option<string>;
+";
+
+// -----------------------------------------------------------------------
+// Schema v144 — S5 review F2: the status before an account-lock report
+// -----------------------------------------------------------------------
+//
+// The status an account had when a report locked it, so that the unlock returns
+// to it and does not activate an account an administrator had deactivated.
+// Optional: a report without it is resolved as before.
+const SCHEMA_V144: &str = "\
+DEFINE FIELD IF NOT EXISTS previous_status ON TABLE account_lock_report TYPE option<string>;
+";
+
+// -----------------------------------------------------------------------
+// Schema v145 — S5g-M2: a random hash is no password of the account's own
+// -----------------------------------------------------------------------
+//
+// The `credential_version` at which the lock or the unlock of an account-lock
+// report wrote a random hash to an account that had no password of its own.
+// While the two are equal the account still has none; every later credential
+// write, of an earlier release too, moves the version. Optional, no backfill:
+// what an earlier release locked cannot be told from an account that set a
+// password.
+const SCHEMA_V145: &str = "\
+DEFINE FIELD IF NOT EXISTS no_password_version ON TABLE user TYPE option<int>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S5g-M2 — v145 adds one optional field.
+    #[test]
+    fn v145_is_additive() {
+        assert!(is_additive(SCHEMA_V145));
+        assert_eq!(
+            SCHEMA_V145,
+            "DEFINE FIELD IF NOT EXISTS no_password_version ON TABLE user TYPE option<int>;\n"
+        );
+    }
+
+    /// F2 — v144 adds one optional field.
+    #[test]
+    fn v144_is_additive() {
+        assert!(is_additive(SCHEMA_V144));
+        assert_eq!(
+            SCHEMA_V144,
+            "DEFINE FIELD IF NOT EXISTS previous_status ON TABLE account_lock_report \
+             TYPE option<string>;\n"
+        );
+    }
+
+    /// LINK-MANAGED, F1 — v142 and v143 add one optional field each.
+    #[test]
+    fn v142_and_v143_are_additive() {
+        for (schema, statement) in [
+            (
+                SCHEMA_V142,
+                "DEFINE FIELD IF NOT EXISTS manages_accounts ON TABLE federation_config \
+                 TYPE option<bool>;\n",
+            ),
+            (
+                SCHEMA_V143,
+                "DEFINE FIELD IF NOT EXISTS purpose_user_id ON TABLE federation_login_state \
+                 TYPE option<string>;\n",
+            ),
+        ] {
+            assert!(is_additive(schema));
+            assert_eq!(schema, statement);
+        }
+    }
+
+    /// H-063 — v141 adds two optional fields and touches nothing else.
+    #[test]
+    fn v141_is_additive() {
+        assert!(is_additive(SCHEMA_V141));
+        for statement in SCHEMA_V141.split(';').filter(|s| !s.trim().is_empty()) {
+            assert!(
+                statement.contains("ON TABLE oauth2_registration_token TYPE option<"),
+                "{statement}"
+            );
+        }
+    }
+
+    /// CA-08 — v140 adds two optional fields and touches nothing else.
+    #[test]
+    fn v140_is_additive() {
+        assert!(is_additive(SCHEMA_V140));
+        for statement in SCHEMA_V140.split(';').filter(|s| !s.trim().is_empty()) {
+            assert!(
+                statement.contains("ON TABLE webhook TYPE option<"),
+                "{statement}"
+            );
+        }
+    }
+
+    /// LINK-AT-SIGN-IN — v139 adds one table and touches nothing else.
+    #[test]
+    fn v139_is_additive() {
+        assert!(is_additive(SCHEMA_V139));
+        for statement in SCHEMA_V139.split(';').filter(|s| !s.trim().is_empty()) {
+            assert!(statement.contains("federation_link_offer"), "{statement}");
+        }
+    }
+
+    /// H-134 — v138 adds a table and three optional fields and touches
+    /// nothing else.
+    #[test]
+    fn v138_is_additive() {
+        assert!(is_additive(SCHEMA_V138));
+        assert!(!SCHEMA_V138.contains("UNIQUE"));
+        for statement in SCHEMA_V138.split(';') {
+            if statement.contains("ON TABLE federation_login_state") {
+                assert!(statement.contains("option<string>"), "{statement}");
+            }
+        }
+    }
+
+    /// H-105 — v137 adds one optional field and touches nothing else.
+    #[test]
+    fn v137_is_additive() {
+        assert!(is_additive(SCHEMA_V137));
+        assert!(SCHEMA_V137.contains("option<string>"));
+    }
+
+    /// H-073 — v136 adds one index and touches nothing else.
+    #[test]
+    fn v136_is_additive() {
+        assert!(is_additive(SCHEMA_V136));
+        assert!(!SCHEMA_V136.contains("UNIQUE"));
+    }
+
+    /// SCIM-SEARCH — v135 adds two indexes, neither of them unique.
+    #[test]
+    fn v135_is_additive() {
+        assert!(is_additive(SCHEMA_V135));
+        assert!(!SCHEMA_V135.contains("UNIQUE"));
+    }
+
+    /// S2 review N4 — v134 adds one optional field and touches nothing else.
+    #[test]
+    fn v134_is_additive() {
+        assert!(is_additive(SCHEMA_V134));
+    }
+
+    /// H-009 — v133 adds one table and optional fields, and touches nothing else.
+    #[test]
+    fn v133_is_additive() {
+        assert!(is_additive(SCHEMA_V133));
+    }
+
+    /// RS-1 — v130 only adds; v131 writes the derived column and nothing else,
+    /// removes no row, and drops the old index after the backfill.
+    #[test]
+    fn v130_is_additive_and_v131_only_backfills_the_key_and_drops_the_old_index() {
+        assert!(is_additive(SCHEMA_V130));
+        let statements = migration_statements(SCHEMA_V131).expect("readable");
+        assert_eq!(
+            statements,
+            [
+                "UPDATE has_role SET scope_key = (resource_id ?? '') \
+                 WHERE scope_key = NONE RETURN NONE",
+                "REMOVE INDEX IF EXISTS idx_has_role_unique ON TABLE has_role",
+            ]
+        );
+        assert!(!is_additive(SCHEMA_V131));
+    }
+
+    /// H-092 — v129 adds two optional fields and one table, `IF NOT EXISTS`,
+    /// and restates, rewrites or backfills nothing.
+    #[test]
+    fn v129_is_additive_and_backfills_nothing() {
+        for statement in SCHEMA_V129.split(';').map(str::trim) {
+            assert!(
+                statement.is_empty() || statement.contains(" IF NOT EXISTS "),
+                "{statement}"
+            );
+        }
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "OVERWRITE"] {
+            assert!(!SCHEMA_V129.contains(forbidden), "{forbidden}");
+        }
+        assert!(is_additive(SCHEMA_V129));
+    }
 
     /// U-bundle review — v128 adds two optional fields, `IF NOT EXISTS`, and
     /// restates, rewrites or backfills nothing.
@@ -8722,8 +9338,37 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&128),
-            "v128 is the newest migration (U-bundle review: \
+            Some(&145),
+            "v145 is the newest migration (S5g-M2: the optional \
+             `user.no_password_version`, additive, no backfill); \
+             v144 was (S5 review F2: the optional \
+             `account_lock_report.previous_status`, additive, no backfill); \
+             v143 was (S5 review F1: the optional \
+             `federation_login_state.purpose_user_id`, additive, no backfill); \
+             v142 was (LINK-MANAGED: the optional \
+             `federation_config.manages_accounts`, additive, no backfill); \
+             v141 was (H-063: two optional fields on \
+             `oauth2_registration_token`, additive, no backfill); \
+             v140 was (CA-08: two optional fields on `webhook`, \
+             additive, no backfill); \
+             v139 was (LINK-AT-SIGN-IN: the `federation_link_offer` table, \
+             additive, no backfill); \
+             v138 was (H-134: the `federation_link_step_up` table and three \
+             optional fields on `federation_login_state`, additive, no backfill); \
+             v137 was (H-105: the optional `bootstrap_lock.admin_user_id`, \
+             additive, no backfill); \
+             v136 was (H-073: one index on `erasure_proof`, additive); \
+             v135 was (SCIM-SEARCH: two indexes, additive); \
+             v134 was (S2 review N4: the optional \
+             `user.directory_withdrawn_at`, additive); v133 was (H-009: the `oauth2_login_hop` table, additive); \
+             v132 was (H-137: it writes `user.federation_provisioned_at` \
+             on accounts older than v128, no other column); \
+             v131 was (RS-1: it writes `has_role.scope_key` on the edges \
+             older than v130 and removes `idx_has_role_unique`; no other column is touched); \
+             v130 was (RS-1: the derived `has_role.scope_key` and the unique index on \
+             (in, out, scope_key), additive); v129 was (H-092: two optional fields on `federation_config` and \
+             the `external_token_exchange_replay` table, additive, no backfill); v128 was \
+             (U-bundle review: \
              `user.federation_provisioned_at` and `federation_link_invitation.revoked_at`, \
              optional, additive, no backfill); v127 was (U-2b: `federation_login_state.link_user_id`, \
              optional, and the `federation_link_invitation` table, additive, no backfill); \
@@ -9091,9 +9736,14 @@ mod tests {
         // v122 is the reviewed exception: widening an assertion needs
         // `OVERWRITE`, and refusing it late is the right answer (see its
         // comment and `the_additive_rule_refuses_exactly_the_reviewed_migrations`).
+        // v131 is the second (RS-1): it backfills the key of v130's index and
+        // removes the index that one replaces.
+        // v132 is the third (H-137): it backfills one optional field.
         let newer: Vec<&Migration> = MIGRATIONS
             .iter()
-            .filter(|m| m.version > NEWEST_RELEASED_BEFORE_1_1_1 && m.version != 122)
+            .filter(|m| {
+                m.version > NEWEST_RELEASED_BEFORE_1_1_1 && ![122, 131, 132].contains(&m.version)
+            })
             .collect();
         assert!(
             newer.iter().any(|m| m.version == 109),
@@ -9112,8 +9762,9 @@ mod tests {
     /// The rule read over the whole list gives the review's classes (#729):
     /// v1 … v14 plain `DEFINE`, the `UPDATE` backfills (24, 41 … 45, 53),
     /// v42's `REMOVE`, and every `OVERWRITE` (15, 16, 23, 46, 48, 52, 67, 81,
-    /// 82, 102, 122) — the twice-overwritten fields among them. Old migrations do
-    /// not change, so this set does not either.
+    /// 82, 102, 122) — the twice-overwritten fields among them — RS-1's v131,
+    /// an `UPDATE` and a `REMOVE`, and H-137's v132, an `UPDATE`. Old
+    /// migrations do not change, so this set does not either.
     #[test]
     fn the_additive_rule_refuses_exactly_the_reviewed_migrations() {
         let refused: Vec<u32> = MIGRATIONS
@@ -9125,7 +9776,7 @@ mod tests {
             refused,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 35, 41, 42, 43, 44,
-                45, 46, 48, 52, 53, 67, 81, 82, 102, 122
+                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132
             ]
         );
         // The #704 case stays applicable late.

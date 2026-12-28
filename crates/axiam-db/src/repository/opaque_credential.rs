@@ -7,6 +7,7 @@ use axiam_core::models::opaque::{
 };
 use axiam_core::repository::OpaqueCredentialRepository;
 use chrono::{DateTime, Utc};
+use std::sync::Arc;
 use surrealdb::Connection;
 use surrealdb_types::SurrealValue;
 use uuid::Uuid;
@@ -14,6 +15,7 @@ use uuid::Uuid;
 use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{CountRow, take_first_or_not_found};
+use crate::record_cache::RecordCaches;
 
 #[derive(Debug, SurrealValue)]
 struct CredentialRow {
@@ -114,12 +116,15 @@ pub(crate) fn ksf_columns(params: OpaqueKsfParams) -> KsfColumns {
 /// SurrealDB implementation of the OPAQUE credential repository.
 pub struct SurrealOpaqueCredentialRepository<C: Connection> {
     db: DbHandle<C>,
+    /// The record caches a write to a user row drops from.
+    record_caches: Option<Arc<RecordCaches>>,
 }
 
 impl<C: Connection> Clone for SurrealOpaqueCredentialRepository<C> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
+            record_caches: self.record_caches.clone(),
         }
     }
 }
@@ -127,12 +132,29 @@ impl<C: Connection> Clone for SurrealOpaqueCredentialRepository<C> {
 impl<C: Connection> SurrealOpaqueCredentialRepository<C> {
     /// Build a repository over `db`.
     pub fn new(db: impl Into<DbHandle<C>>) -> Self {
-        Self { db: db.into() }
+        Self {
+            db: db.into(),
+            record_caches: None,
+        }
+    }
+
+    /// Share the process's record caches, so a write to a user row drops the
+    /// cached account.
+    #[must_use]
+    pub fn with_record_caches(mut self, caches: Arc<RecordCaches>) -> Self {
+        self.record_caches = Some(caches);
+        self
     }
 }
 
 impl<C: Connection> OpaqueCredentialRepository for SurrealOpaqueCredentialRepository<C> {
     async fn upsert(&self, input: CreateOpaqueCredential) -> AxiamResult<OpaqueCredential> {
+        // H-040: both writes below move the account's credential stamp.
+        let _forget = RecordCaches::user_write(
+            self.record_caches.as_deref(),
+            input.tenant_id,
+            input.user_id,
+        );
         let (memory_kib, iterations, parallelism, log_n, r, p) = ksf_columns(input.ksf_params);
         let ksf = input.ksf_params.ksf().to_string();
 
@@ -273,6 +295,7 @@ impl<C: Connection> OpaqueCredentialRepository for SurrealOpaqueCredentialReposi
     }
 
     async fn delete_for_user(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<bool> {
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
         // The stamp and the version bump run only when a row was deleted, in
         // the same transaction as the delete. The deleted rows are counted
         // inside the query: `RETURN BEFORE` carries no `record_id`, so it

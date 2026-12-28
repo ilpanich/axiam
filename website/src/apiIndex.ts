@@ -24,8 +24,8 @@ export interface ApiGroup {
 
 /** The API version the document was exported from. */
 export const API_VERSION = "1.7.1";
-export const API_OPERATION_COUNT = 302;
-export const API_PATH_COUNT = 208;
+export const API_OPERATION_COUNT = 309;
+export const API_PATH_COUNT = 215;
 
 export const API_INDEX: ApiGroup[] = [
  {
@@ -316,6 +316,11 @@ export const API_INDEX: ApiGroup[] = [
     "summary": "Mints the single-use credential RFC 7591 §1.2's protected registration profile requires."
    },
    {
+    "method": "DELETE",
+    "path": "/api/v1/oauth2-clients/registration-tokens/{token_id}",
+    "summary": "Ends an initial access token that has not been used, so that a handle that reached the wrong hands registers nothing."
+   },
+   {
     "method": "GET",
     "path": "/oauth2/authorize",
     "summary": "A request carrying an access token authorizes as its subject."
@@ -428,6 +433,18 @@ export const API_INDEX: ApiGroup[] = [
     "method": "POST",
     "path": "/api/v1/auth/federation/handoff",
     "summary": "Exchange a handoff code for session cookies.",
+    "public": true
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/auth/federation/link-offer",
+    "summary": "Describe a link offer, for the page that asks the person to sign in to their account.",
+    "public": true
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/auth/federation/link-offer/decline",
+    "summary": "The person does not want the link.",
     "public": true
    },
    {
@@ -623,8 +640,28 @@ export const API_INDEX: ApiGroup[] = [
    },
    {
     "method": "POST",
+    "path": "/api/v1/users/me/federation-links/native/start",
+    "summary": "Start a native link (H-136): the server chooses the nonce, so that the ID token presented to `/native` is one the app asked for in this attempt."
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/users/me/federation-links/offer/complete",
+    "summary": "Link the offer's provider account to the caller's account."
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/users/me/federation-links/start",
     "summary": "Start linking a provider to the caller's own account."
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/users/me/federation-links/step-up/complete",
+    "summary": "Finish a step-up the caller started, in this browser and session: the provider must name the linked identity and say that it signed in after the start."
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/users/me/federation-links/step-up/start",
+    "summary": "Confirm a change to the caller's links by signing in again at a provider that is already linked."
    }
   ]
  },
@@ -1100,7 +1137,7 @@ export const API_INDEX: ApiGroup[] = [
    {
     "method": "POST",
     "path": "/api/v1/organizations",
-    "summary": ""
+    "summary": "Only a deployment operator may create an organization: the account created at bootstrap, or an account whose user ID is listed in the server configuration (`AXIAM__DEPLOYMENT_OPERATORS`)."
    },
    {
     "method": "GET",

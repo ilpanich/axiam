@@ -75,6 +75,7 @@ pub async fn start_webhook_consumer<W, A>(
         &audit_repo,
         cfg,
         &gate,
+        || (),
     )
     .await
     {

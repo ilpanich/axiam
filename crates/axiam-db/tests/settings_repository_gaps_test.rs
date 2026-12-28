@@ -397,3 +397,52 @@ async fn refresh_reuse_response_defaults_round_trips_and_tightens() {
             .is_err()
     );
 }
+
+/// S1 gate 1: a stored lockout threshold of 0 (allowed before 0 was refused on
+/// write) is enforced as 1 and is read as 1, so the settings read back can be
+/// saved unchanged and a tenant may state the same 1.
+#[tokio::test]
+async fn a_stored_lockout_threshold_of_zero_reads_as_one() {
+    let (db, org_id, tenant_id) = setup().await;
+    let repo = SurrealSettingsRepository::new(db.clone());
+    repo.set_org_settings(org_id, system_defaults())
+        .await
+        .unwrap();
+    repo.set_tenant_override(
+        tenant_id,
+        SetTenantOverride {
+            max_failed_login_attempts: Some(1),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    db.query("UPDATE security_settings SET lockout_max_attempts = 0")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    db.query(
+        "UPDATE security_settings SET overrides_json = \
+         string::replace(overrides_json, '\"max_failed_login_attempts\":1', \
+                         '\"max_failed_login_attempts\":0') \
+         WHERE overrides_json != NONE",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let org = repo.get_org_settings(org_id).await.unwrap();
+    assert_eq!(org.lockout.max_failed_login_attempts, 1);
+    let tenant = repo.get_tenant_override(tenant_id).await.unwrap().unwrap();
+    assert_eq!(tenant.max_failed_login_attempts, Some(1));
+    let effective = repo
+        .get_effective_settings(org_id, tenant_id)
+        .await
+        .unwrap();
+    assert_eq!(effective.lockout.max_failed_login_attempts, 1);
+    repo.set_tenant_override(tenant_id, tenant)
+        .await
+        .expect("what was read can be saved back");
+}

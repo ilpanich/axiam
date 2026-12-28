@@ -97,6 +97,20 @@ beforeEach(() => {
 });
 
 describe("ServiceAccountsPage", () => {
+  it("says where roles are assigned, and why SCIM still needs its own token", async () => {
+    apiMock.get.mockResolvedValue(res([]));
+    renderWithProviders(<ServiceAccountsPage />);
+    expect(await screen.findByText(/To give a service account a role/)).toHaveTextContent(
+      "To give a service account a role, open the role under Roles and use its service accounts tab under Assignments, or add the account to a group."
+    );
+    expect(screen.getByRole("link", { name: "Roles" })).toHaveAttribute("href", "/roles");
+    const note = screen.getByRole("note");
+    expect(note).toHaveTextContent(
+      "The SCIM endpoints do not accept a service account's token, whatever roles it holds."
+    );
+    expect(note).not.toHaveTextContent(/cannot hold roles/);
+  });
+
   it("renders the fetched service accounts", async () => {
     apiMock.get.mockResolvedValue(res(accounts));
     renderWithProviders(<ServiceAccountsPage />);

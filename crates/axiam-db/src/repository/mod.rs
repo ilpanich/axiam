@@ -16,12 +16,16 @@ mod email_template;
 mod email_verification_token;
 mod erasure_proof;
 mod export_job;
+mod external_token_exchange_replay;
 mod federation_config;
 mod federation_id_token_replay;
 mod federation_link;
 mod federation_link_invitation;
+mod federation_link_offer;
+mod federation_link_step_up;
 mod federation_login_state;
 mod group;
+mod login_hop;
 mod mail_cap;
 mod mds;
 mod minimal_profile_lease;
@@ -65,9 +69,9 @@ mod ssf_event_buffer;
 mod ssf_step_up;
 mod ssf_stream;
 mod sso_handoff_code;
-mod tenant;
+pub(crate) mod tenant;
 pub mod tenant_purge;
-mod user;
+pub(crate) mod user;
 mod webauthn_attestation_policy;
 mod webauthn_credential;
 mod webhook;
@@ -78,7 +82,9 @@ pub use account_deletion::{
 pub use account_lock_report::SurrealAccountLockReportRepository;
 pub use amqp_nonce_replay::SurrealAmqpNonceRepository;
 pub use audit::SurrealAuditLogRepository;
-pub use ca_certificate::SurrealCaCertificateRepository;
+pub use ca_certificate::{
+    CaWithSeveralCertificates, MtlsTrustAnchorRows, SurrealCaCertificateRepository,
+};
 pub use certificate::SurrealCertificateRepository;
 pub use ciba_request::SurrealCibaRequestRepository;
 pub use consent::SurrealConsentRepository;
@@ -90,12 +96,16 @@ pub use email_template::SurrealEmailTemplateRepository;
 pub use email_verification_token::SurrealEmailVerificationTokenRepository;
 pub use erasure_proof::SurrealErasureProofRepository;
 pub use export_job::SurrealExportJobRepository;
+pub use external_token_exchange_replay::SurrealExternalTokenReplayRepository;
 pub use federation_config::SurrealFederationConfigRepository;
 pub use federation_id_token_replay::SurrealProviderIdTokenReplayRepository;
 pub use federation_link::SurrealFederationLinkRepository;
 pub use federation_link_invitation::SurrealFederationLinkInvitationRepository;
+pub use federation_link_offer::SurrealFederationLinkOfferRepository;
+pub use federation_link_step_up::SurrealFederationLinkStepUpRepository;
 pub use federation_login_state::SurrealFederationLoginStateRepository;
 pub use group::SurrealGroupRepository;
+pub use login_hop::SurrealLoginHopRepository;
 pub use mds::SurrealMdsRepository;
 pub use minimal_profile_lease::{LeaseClaim, LeaseRecord, SurrealMinimalProfileLeaseRepository};
 pub use network::{
@@ -111,7 +121,10 @@ pub use oauth2_registration_token::SurrealOAuth2RegistrationTokenRepository;
 pub use opaque_credential::SurrealOpaqueCredentialRepository;
 pub use opaque_directory::{CHANGED_SINCE_READ as OPAQUE_DIRECTORY_CHANGED, OpaqueDirectoryClaim};
 pub use opaque_server_setup::SurrealOpaqueServerSetupRepository;
-pub use organization::{ORGANIZATION_HAS_TENANTS, SurrealOrganizationRepository};
+pub use organization::{
+    DELETE_MARK_REFRESH_EVERY, DELETE_MARK_STALE_AFTER, ORGANIZATION_HAS_TENANTS,
+    SurrealOrganizationRepository,
+};
 pub use password_history::SurrealPasswordHistoryRepository;
 pub use password_reset_token::SurrealPasswordResetTokenRepository;
 pub use permission::SurrealPermissionRepository;
@@ -135,7 +148,10 @@ pub use scim_target::{
 pub use scim_token::SurrealScimTokenRepository;
 pub use scope::SurrealScopeRepository;
 pub use service_account::SurrealServiceAccountRepository;
-pub use session::SurrealSessionRepository;
+pub use session::{
+    OrphanedParticipants, SessionSweepPage, SurrealSessionRepository, session_sweep_lineage_read,
+    session_sweep_page, session_sweep_token_reads,
+};
 pub use session_client::SurrealSessionClientRepository;
 pub use settings::SurrealSettingsRepository;
 pub use ssf_event_buffer::SurrealSsfEventBufferRepository;

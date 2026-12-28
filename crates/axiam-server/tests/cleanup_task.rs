@@ -116,6 +116,9 @@ async fn cleanup_sweeps_expired_federation_login_state_rows() {
         browser_binding_hash: None,
         reauthenticate_after: None,
         link_user_id: None,
+        purpose: None,
+        step_up_link_id: None,
+        lineage_id: None,
     };
     let fresh_row = axiam_core::repository::FederationLoginState {
         state: "state-fresh".into(),
@@ -130,6 +133,9 @@ async fn cleanup_sweeps_expired_federation_login_state_rows() {
         browser_binding_hash: None,
         reauthenticate_after: None,
         link_user_id: None,
+        purpose: None,
+        step_up_link_id: None,
+        lineage_id: None,
     };
 
     repo.insert(&expired_row).await.expect("insert expired");
@@ -140,6 +146,57 @@ async fn cleanup_sweeps_expired_federation_login_state_rows() {
 
     let swept2 = repo.cleanup_expired().await.expect("cleanup again");
     assert_eq!(swept2, 0, "no more expired rows");
+}
+
+/// H-134: proofs of a new sign-in at a linked provider past their five minutes.
+#[tokio::test]
+async fn cleanup_sweeps_expired_link_step_ups() {
+    use axiam_core::repository::{CreateFederationLinkStepUp, FederationLinkStepUpRepository};
+    let repo = axiam_db::SurrealFederationLinkStepUpRepository::new(setup_db().await);
+    for (token, seconds) in [("expired", -2), ("fresh", 300)] {
+        repo.create(CreateFederationLinkStepUp {
+            tenant_id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            lineage_id: Uuid::new_v4(),
+            federation_link_id: Uuid::new_v4(),
+            token_hash: token.into(),
+            expires_at: Utc::now() + chrono::Duration::seconds(seconds),
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(repo.cleanup_expired().await.unwrap(), 1);
+    assert_eq!(repo.cleanup_expired().await.unwrap(), 0);
+}
+
+fn link_offer(token: &str, seconds: i64) -> axiam_core::repository::FederationLinkOffer {
+    axiam_core::repository::FederationLinkOffer {
+        id: Uuid::new_v4(),
+        token_hash: token.into(),
+        tenant_id: Uuid::new_v4(),
+        target_user_id: Uuid::new_v4(),
+        federation_config_id: Uuid::new_v4(),
+        external_subject: token.into(),
+        external_email: "ada@example.com".into(),
+        external_name: None,
+        browser_binding_hash: "browser".into(),
+        created_at: Utc::now(),
+        expires_at: Utc::now() + chrono::Duration::seconds(seconds),
+    }
+}
+
+/// LINK-AT-SIGN-IN: the sweep removes the offers past their fifteen
+/// minutes and leaves the others.
+#[tokio::test]
+async fn cleanup_sweeps_expired_link_offers() {
+    use axiam_core::repository::FederationLinkOfferRepository;
+    let repo = axiam_db::SurrealFederationLinkOfferRepository::new(setup_db().await);
+    for (token, seconds) in [("expired", -2), ("fresh", 900)] {
+        repo.replace(link_offer(token, seconds)).await.unwrap();
+    }
+    assert_eq!(repo.cleanup_expired().await.unwrap(), 1);
+    assert!(repo.find("expired").await.unwrap().is_none());
+    assert!(repo.find("fresh").await.unwrap().is_some());
 }
 
 // ---------------------------------------------------------------------------
@@ -1248,6 +1305,7 @@ async fn a_swept_cimd_clients_grants_do_not_come_back_when_it_rematerialises() {
             request_uri_hash: "par-before-sweep".into(),
             params: PushedAuthParams::default(),
             expires_at: Utc::now() + chrono::Duration::seconds(60),
+            resumed: None,
         })
         .await
         .expect("pushed request");
@@ -5337,6 +5395,59 @@ async fn two_concurrent_role_passes_over_one_network_role_write_one_row() {
         assert_eq!(a + b, 1, "round {round}: one pass recorded the removal");
         let rows = rows_of(&db, tenant_id, "network_role.unassigned").await;
         assert_eq!(rows.len(), round + 1, "round {round}: one new row");
+    }
+}
+
+/// RS-1: an account may hold one role on several scopes. Two overlapping
+/// passes remove every one of them and record each once, under its own node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_concurrent_role_passes_record_each_scope_of_one_role_once() {
+    let (db, _dir) = setup_serialising_db().await;
+    let tenant_id = Uuid::new_v4();
+    let network = role_granting(&db, tenant_id, "net", "network:join").await;
+    let role_repo = SurrealRoleRepository::new(db.clone());
+    let mut expected = Vec::new();
+    for round in 0..8 {
+        let user = user_due_for_erasure(&db, tenant_id, &format!("racer{round}")).await;
+        let nodes = [None, Some(Uuid::new_v4()), Some(Uuid::new_v4())];
+        for node in nodes {
+            role_repo
+                .assign_to_user(tenant_id, user.id, network, node.into())
+                .await
+                .expect("assign");
+        }
+        let pass = || {
+            let db = db.clone();
+            tokio::spawn(async move {
+                remove_erased_users_roles(
+                    &SurrealRoleRepository::new(db.clone()),
+                    &SurrealPermissionRepository::new(db.clone()),
+                    &SurrealAuditLogRepository::new(db),
+                    None,
+                    tenant_id,
+                    user.id,
+                )
+                .await
+            })
+        };
+        let (a, b) = (pass(), pass());
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        let (a, b) = (a.expect("first pass"), b.expect("second pass"));
+        assert_eq!(a + b, 3, "round {round}: each removal recorded once");
+        expected.extend(nodes);
+        expected.sort();
+        let mut recorded: Vec<Option<Uuid>> = rows_of(&db, tenant_id, "network_role.unassigned")
+            .await
+            .iter()
+            .map(|r| r.resource_id)
+            .collect();
+        recorded.sort();
+        assert_eq!(recorded, expected, "round {round}");
+        let left = role_repo
+            .get_user_role_assignments(tenant_id, user.id)
+            .await
+            .unwrap();
+        assert!(left.is_empty(), "round {round}: {left:?}");
     }
 }
 

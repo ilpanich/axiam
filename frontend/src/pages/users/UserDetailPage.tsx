@@ -10,6 +10,12 @@ import { roleService, type UserRoleAssignment } from "@/services/roles";
 import { resourceService } from "@/services/resources";
 import { AssignmentScopeBadge } from "@/components/AssignmentScope";
 import {
+  ASSIGNMENT_GONE,
+  otherAssignmentsNote,
+  unassignLabelSuffix,
+} from "@/lib/assignmentText";
+import { useIsOrganizationScope } from "@/lib/grantReach";
+import {
   federationService,
   federationLinkService,
   type FederationLink,
@@ -27,6 +33,7 @@ import { Label } from "@/components/ui/label";
 import { Loader2, Trash2, ShieldX, Unlink, Mail } from "lucide-react";
 import { cn, formatDate } from "@/lib/utils";
 import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
+import { useToast } from "@/hooks/useToast";
 import { useAuthStore } from "@/stores/auth";
 import { SectionCard, ToggleField } from "@/components/shared";
 import { invalidateEntity } from "@/lib/queryInvalidation";
@@ -130,6 +137,7 @@ function MethodTypeBadge({ type }: { type: MfaMethod["method_type"] }) {
 export function UserDetailPage() {
   const { userId } = useParams<{ userId: string }>();
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const { can } = usePermissions();
 
   // ─── User query ───────────────────────────────────────────────────────────────
@@ -324,6 +332,12 @@ export function UserDetailPage() {
   });
   const resourceName = (id: string) =>
     resources.find((r) => r.id === id)?.name ?? id;
+  const organizationScope = useIsOrganizationScope();
+  // A role can be held on several scopes: these are the rows this page can
+  // remove, and what tells two rows of one role apart.
+  const directRoles = userRoles.filter((a) => a.source !== "group");
+  const directCount = (roleId: string) =>
+    directRoles.filter((a) => a.role.id === roleId).length;
 
   const [unassignTarget, setUnassignTarget] =
     useState<UserRoleAssignment | null>(null);
@@ -333,6 +347,13 @@ export function UserDetailPage() {
     onSuccess: () => {
       invalidateEntity(queryClient, "role-users");
       setUnassignTarget(null);
+    },
+    // Any other refusal is shown in the dialog.
+    onError: (err: unknown) => {
+      if (getApiErrorStatus(err) !== 404) return;
+      invalidateEntity(queryClient, "role-users");
+      setUnassignTarget(null);
+      toast({ description: ASSIGNMENT_GONE });
     },
   });
 
@@ -353,6 +374,7 @@ export function UserDetailPage() {
           nameFor={resourceName}
           tenantScope={row.tenant_scope}
           inherit={row.inherit}
+          roleIsGlobal={row.role.is_global}
         />
       ),
     },
@@ -387,8 +409,16 @@ export function UserDetailPage() {
       render: (row) =>
         row.source === "group" ? null : (
           <button
-            aria-label={`Unassign ${row.role.name}`}
-            onClick={() => setUnassignTarget(row)}
+            aria-label={`Unassign ${row.role.name}${unassignLabelSuffix(
+              directCount(row.role.id),
+              row.resource_id,
+              resourceName,
+            )}`}
+            onClick={() => {
+              // A refusal for another row must not show on this one's question.
+              unassignRoleMutation.reset();
+              setUnassignTarget(row);
+            }}
             className="p-1.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-colors"
           >
             <Unlink size={14} />
@@ -769,11 +799,25 @@ export function UserDetailPage() {
           unassignTarget && unassignRoleMutation.mutate(unassignTarget)
         }
         title="Unassign Role"
-        description={`Remove "${unassignTarget?.role.name}" from this user? Roles they hold through a group are not affected.`}
+        description={
+          unassignTarget
+            ? `Remove "${unassignTarget.role.name}" from this user${
+                unassignTarget.resource_id
+                  ? ` under "${resourceName(unassignTarget.resource_id)}"`
+                  : ""
+              }?${otherAssignmentsNote(
+                directCount(unassignTarget.role.id) - 1,
+                unassignTarget.resource_id,
+                unassignTarget.role.is_global,
+                organizationScope,
+              )} Roles they hold through a group are not affected.`
+            : ""
+        }
         confirmLabel="Unassign"
         isLoading={unassignRoleMutation.isPending}
         error={
-          unassignRoleMutation.isError
+          unassignRoleMutation.isError &&
+          getApiErrorStatus(unassignRoleMutation.error) !== 404
             ? getApiErrorMessage(unassignRoleMutation.error)
             : null
         }
@@ -784,6 +828,7 @@ export function UserDetailPage() {
         open={assignRoleOpen}
         onClose={() => setAssignRoleOpen(false)}
         subject="user"
+        held={directRoles}
         errorId="user-assign-role-error"
         onAssign={(roleId, resourceId, tenantScope, inherit) =>
           roleService.assignToUser(roleId, userId!, resourceId, tenantScope, inherit)

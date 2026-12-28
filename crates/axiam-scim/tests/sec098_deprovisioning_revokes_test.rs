@@ -487,3 +487,72 @@ async fn a_scim_put_that_keeps_the_user_active_revokes_nothing() {
         "a PUT that leaves the user active must not revoke their refresh token"
     );
 }
+
+/// S1 gate B: a revocation that failed is answered as a failure, so the
+/// provider retries, and the retry of the same request ends the credentials.
+#[actix_rt::test]
+async fn a_failed_revocation_fails_the_write_and_the_retry_completes_it() {
+    let (db, org_id, tenant_id) = setup_tenant().await;
+    let auth = test_auth_config();
+    let authz = make_authz(&db);
+    let app = test_app!(db, auth, authz);
+    let provisioner = user_with_role(&db, tenant_id, "admin").await;
+    let token = mint_token(&auth, provisioner, tenant_id, org_id);
+
+    for shape in ["deactivate", "password", "put"] {
+        let target = user_with_role(&db, tenant_id, "viewer").await;
+        let raw_refresh = give_live_credentials(&db, tenant_id, target).await;
+        let password = generated_secret("new-pw");
+        let user_name = generated_secret("u");
+        let send = || {
+            let uri = format!("/scim/v2/Users/{target}");
+            let request = if shape == "put" {
+                test::TestRequest::put().uri(&uri).set_json(json!({
+                    "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+                    "userName": user_name,
+                    "emails": [{ "value": format!("{user_name}@example.com"), "primary": true }],
+                    "active": false,
+                }))
+            } else {
+                let operation = if shape == "password" {
+                    json!({ "op": "replace", "path": "password", "value": password })
+                } else {
+                    json!({ "op": "replace", "path": "active", "value": false })
+                };
+                test::TestRequest::patch().uri(&uri).set_json(json!({
+                    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                    "Operations": [operation],
+                }))
+            };
+            request
+                .peer_addr(peer())
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .to_request()
+        };
+
+        db.query(
+            "DEFINE EVENT session_delete_poison ON TABLE session \
+             WHEN $event = 'DELETE' THEN { THROW 'poisoned delete' }",
+        )
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        let status = test::call_service(&app, send()).await.status().as_u16();
+        assert_eq!(status, 500, "{shape}: a failed revocation is not a 200");
+        assert_eq!(live_session_count(&db, tenant_id, target).await, 1);
+        assert!(
+            !refresh_token_is_spendable(&db, tenant_id, &raw_refresh).await,
+            "{shape}: the refresh tokens are revoked although the sessions were not"
+        );
+
+        db.query("REMOVE EVENT session_delete_poison ON TABLE session")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        let status = test::call_service(&app, send()).await.status().as_u16();
+        assert_eq!(status, 200, "{shape}: the retry");
+        assert_all_revoked(&db, tenant_id, target, &raw_refresh, shape).await;
+    }
+}

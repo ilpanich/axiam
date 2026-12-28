@@ -494,6 +494,7 @@ mod tests {
             MailType::FederationLinked,
             MailType::FederationLinkInvitation,
             MailType::FederationUnlinked,
+            MailType::PasswordChanged,
         ];
 
         for variant in variants {

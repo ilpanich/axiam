@@ -76,12 +76,18 @@ pub struct JwksCacheConfig {
     /// `AXIAM__OAUTH2__JWKS_CACHE_MAX_AGE_SECS`.
     #[serde(rename = "jwks_cache_max_age_secs")]
     pub max_age_secs: u64,
+    /// `AXIAM__OAUTH2__CIMD_ALLOW_HTTP`, default `false`. Without it client ID
+    /// metadata documents are fetched over `https` only, whatever a tenant's
+    /// stored `cimd.allow_http` says (H-099). It lives here because this struct
+    /// is the server's `oauth2` configuration section.
+    pub cimd_allow_http: bool,
 }
 
 impl Default for JwksCacheConfig {
     fn default() -> Self {
         Self {
             max_age_secs: default_max_age_secs(),
+            cimd_allow_http: false,
         }
     }
 }
@@ -270,7 +276,10 @@ MCowBQYDK2VwAyEAAGCxCNpcTHjOYiJ3r54SLgtpqvhkRvAcFNq0MrqpoMU=
 
     #[test]
     fn custom_max_age_renders_header() {
-        let cfg = JwksCacheConfig { max_age_secs: 60 };
+        let cfg = JwksCacheConfig {
+            max_age_secs: 60,
+            ..Default::default()
+        };
         assert_eq!(cfg.cache_control_header(), "public, max-age=60");
     }
 

@@ -217,8 +217,9 @@ function postAdmin(sess, path, body) {
 // this scenario's OWN, which is the part that has to be right.
 //
 // This used to reuse the seeded `bench-reader` role, and it could never work:
-// the role-assignment uniqueness key is (role, user) and does NOT include
-// `resource_id`. `runner/seed.sh` already assigns bench-reader -> benchuser
+// until 1.8.0 the role-assignment uniqueness key was (role, user) without
+// `resource_id` (since then it includes it, and the dedicated role below is
+// kept so that this scenario runs against older servers too). `runner/seed.sh` already assigns bench-reader -> benchuser
 // scoped to `bench-resource`, so re-assigning the SAME role scoped to the UMA
 // resource comes back
 //   409 {"error":"already_exists","message":"Entity already exists: role_assignment"}

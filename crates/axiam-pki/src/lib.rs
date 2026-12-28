@@ -9,6 +9,7 @@
 pub mod address;
 pub mod ca;
 pub mod ca_key_store;
+mod ca_text;
 pub mod cert;
 pub mod config;
 pub mod crl;
@@ -29,6 +30,7 @@ pub use ca_key_store::{
     CaKeyCustodians, DatabaseCaKeyStore, ExternalCaKeyStore, VaultCaKeyConfig, VaultCaKeyStore,
     custodians_from_env,
 };
+pub use ca_text::{RecordedCertificate, check_trust_anchor, recorded_certificate};
 pub use cert::{
     CertService, CustodianRevocation, DEFAULT_LEAF_CERT_VALIDITY_DAYS, IssuingScope,
     MAX_LEAF_CERT_VALIDITY_DAYS, TenantCertificatesRevoked,
@@ -41,5 +43,5 @@ pub use saml_signing::{
     MAX_SAML_IDP_CREDENTIAL_VALIDITY_DAYS, SamlIdpCredentialService, SamlIdpSigningKey,
 };
 pub use serial::certificate_serial_hex;
-pub use subject::subject_common_name;
+pub use subject::{SubjectNames, subject_common_name};
 pub use vault_pki::{VaultPkiCaKeyStore, VaultPkiConfig, VaultPkiIssuer, VaultPkiLocator};

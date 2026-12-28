@@ -298,7 +298,7 @@ export const OAUTH2_PAGES: DocPage[] = [
           "**With the switch off — the default — nothing changes.** The answer is the same `401` object it always was, byte for byte, and the `axiam_op_session` cookie is not read at all.",
           "**The cookie is a fourth cookie**, beside the three that already exist and change in no way: `HttpOnly`, `Path=/oauth2/authorize`, `SameSite=Lax` and `Secure` **unconditionally** — it is the only `SameSite=Lax` cookie AXIAM sets, so unlike the other three it does not follow the deployment's cookie-`Secure` flag. Only its SHA-256 is stored. `Lax` is the point: it travels on a top-level navigation and not inside a frame, so cross-site hidden-iframe silent renew does not work and **fails closed** — which is the same property that defeats cross-site login-status probing. Relying parties renew with a top-level `prompt=none` navigation, or with a refresh token.",
           "`return_to` **is validated three times** — by the builder, by the deployment-origin rule, and by the SPA before it navigates. It is exactly the authorization endpoint plus a query, on the API's own origin.",
-          "**A chain is bounded at two authorization requests and one sign-in page.** Every login redirect carries an `axiam_login_hop=1` marker, and a request that arrives with it is never redirected again; if it still has no principal the answer is `login_required`, naming the two candidates — a browser refusing the cookie, or a sign-in against a different tenant.",
+          "**A chain is bounded at two authorization requests and one sign-in page.** Every login redirect carries an `axiam_login_hop=1` marker, and a request that arrives with it is never redirected again; if it still has no principal the answer is `login_required`, naming the two candidates — a browser refusing the cookie, or a sign-in against a different tenant. The marker is not proof of a sign-in: on the `honour` lane a request with `prompt=login`, `prompt=consent`, `prompt=select_account` or `max_age=0` is recorded on the server for ten minutes, and gets a code only for a sign-in after that, in the same browser and once.",
           "**An anonymous request must name its tenant**, with the same `tenant_id` parameter `/oauth2/token` and `/oauth2/end_session` already take. It is ignored whenever a principal was resolved from an access token, and omitting it gives today's `401` — which is why adding the parameter changed nothing for any client registered today.",
           "**Per-tenant issuers have browser sign-on too** (T23.1.8). On a deployment serving `/t/{tenant_id}`, every sign-in also sets the cookie at `Path=/t/{tenant_id}/oauth2/authorize`, for the session's own tenant only. The value and attributes are the same; only the path differs. A relying party that discovered a tenant issuer therefore gets the same hop. The path names the tenant, so its requests carry no `tenant_id`. A copy presented on another tenant's path names no session there.",
           "**Logging out clears every copy.** That covers the admin UI's logout and `end_session`, on either path. An `end_session` with no `id_token_hint` naming a session is redirected once more, to the `/logout` sub-path of the authorization endpoint, because only there does the browser send the cookie. That hop ends the session the cookie names, then continues to the allow-listed `post_logout_redirect_uri` exactly as `end_session` would have.",
@@ -424,6 +424,7 @@ export const OAUTH2_PAGES: DocPage[] = [
           { method: "DELETE", path: "/api/v1/oauth2-clients/{id}", summary: "Delete it." },
           { method: "POST", path: "/api/v1/oauth2-clients/registration-tokens", summary: "Mint a single-use initial access token for dynamic registration. Shown once." },
           { method: "GET", path: "/api/v1/oauth2-clients/registration-tokens", summary: "List them — metadata only; the handle is not stored." },
+          { method: "DELETE", path: "/api/v1/oauth2-clients/registration-tokens/{token_id}", summary: "End one that has not been used. `409` once a client was registered with it." },
         ],
       },
       {
@@ -526,7 +527,7 @@ export const OAUTH2_PAGES: DocPage[] = [
       {
         type: "list",
         items: [
-          "**Initial access tokens** are minted and listed at `/api/v1/oauth2-clients/registration-tokens` (`oauth2_clients:create` / `oauth2_clients:list`), single-use — also under concurrent redemption — TTL-bounded, shown once, and refused for a tenant not in that mode. Its quota cannot be spent by somebody with no credential, which is the reason to prefer this mode that matters most.",
+          "**Initial access tokens** are minted, listed and, before their use, revoked at `/api/v1/oauth2-clients/registration-tokens` (`oauth2_clients:create` / `oauth2_clients:list` / `oauth2_clients:delete`), single-use — also under concurrent redemption — TTL-bounded, shown once, and refused for a tenant not in that mode. Its quota cannot be spent by somebody with no credential, which is the reason to prefer this mode that matters most.",
           "**A self-registered client cannot choose its own audiences** (D3): it inherits the tenant's `external_client_allowed_resources` verbatim, and AXIAM refuses to store a policy that enables `anonymous` registration while that list is empty — an empty list would leave a stranger's client able to obtain the `axiam:user` tokens AXIAM's own APIs accept.",
           "**It always gets a consent screen** (D4): the first authorization per end user goes through the consent hop whatever scopes it asked for, recorded as an ordinary OIDC-scope consent the user can withdraw from the account page.",
           "**What it may say is narrowed.** Redirect URIs pass the admin API's validator and then the tenant's `dcr_allowed_redirect_hosts` globs (the loopback hosts are always allowed); grants are limited to the authorization code and refresh; scopes to `dcr_allowed_scopes`, which may not contain `address` or `phone` and which binds again at every authorization and token request, so a scope the tenant withdraws is gone at the client's next request ([T-289](#/security/diagram/2/T-289)); the profile is forced to `standard`; a `software_statement` is refused.",
@@ -948,17 +949,17 @@ export const OAUTH2_PAGES: DocPage[] = [
         proseFirstCol: true,
         headers: ["The agent holds", "Ended by", "Stops working"],
         rows: [
-          ["A service account's secret", "`rotate-secret`, a non-active status, or deletion", "No new token is issued; one in hand lives to its `exp`"],
+          ["A service account's secret", "`rotate-secret`, a non-active status, or deletion", "No new token is issued. After a disable or delete AXIAM refuses one in hand at once (within 5 s on other replicas); a resource server that only verifies signatures accepts it until its `exp`"],
           ["A refresh token", "RFC 7009 `POST /oauth2/revoke`, by the confidential client that owns it", "The refresh token, at once. An access token is **not** revoked and expires on its own"],
           ["An access token with a `sid`", "The user's session ending", "At the next poll of the revocation feed, if the resource server polls it; otherwise at `exp`"],
-          ["An exchanged token", "Nothing — short-lived by construction", "At `exp`, never later than its subject token's"],
+          ["An exchanged token", "The user's session ending, when it was exchanged from a user's token (it carries the same `sid`)", "As the row above; always by `exp`, never later than its subject token's"],
         ],
       },
       {
         type: "list",
         items: [
           "**A resource server learns by polling the feed, or not at all.** `AXIAM__AUTH__REVOCATION_FEED_ENABLED` publishes `GET /oauth2/revocations`; an SDK guard that opts in (contract §10.4) rejects a revoked `sid` within one poll interval. It never fails closed on the feed, and it can only turn an accept into a reject.",
-          "**Exchanged tokens carry no `sid`**, so the feed never matches them, and the exchange does not consult session revocation. Exchange immediately before the call rather than caching the result, and shorten the access-token lifetime if 15 minutes is too long.",
+          "**A token exchanged from a user's token ends with the user's session**: it carries the same `sid`, and the exchange refuses a token whose session has ended. One exchanged from a service account's token or another provider's names no session. Exchange immediately before the call rather than caching the result, and shorten the access-token lifetime if 15 minutes is too long.",
           "**`/oauth2/revoke` and `/oauth2/introspect` are for confidential clients.** A loopback agent registered as a public client has no RFC 7009 path.",
         ],
       },

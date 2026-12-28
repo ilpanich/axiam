@@ -312,6 +312,8 @@ impl<C: Connection> PasswordResetTokenRepository for SurrealPasswordResetTokenRe
         let user_id_str = input.user_id.to_string();
         let query = format!(
             "BEGIN TRANSACTION; {claim}\
+             IF (SELECT VALUE status FROM type::record('user', $user_id))[0] IN {shut_out} \
+                 {{ THROW '{no_user}'; }}; \
              UPDATE password_reset_token SET consumed_at = time::now() \
                  WHERE tenant_id = $tenant_id AND user_id = $user_id \
                  AND consumed_at IS NONE; \
@@ -323,9 +325,12 @@ impl<C: Connection> PasswordResetTokenRepository for SurrealPasswordResetTokenRe
                  consumed_at = NONE; \
              COMMIT TRANSACTION",
             claim = mail_cap::claim("password_reset_token"),
+            shut_out = crate::repository::user::SHUT_OUT_STATUSES,
+            no_user = mail_cap::MAIL_CAP_NO_USER,
         );
-        // Result slots: BEGIN, the claim's, the invalidation, the CREATE.
-        let create_slot = 1 + mail_cap::CLAIM_SLOTS + 1;
+        // Result slots: BEGIN, the claim's, the status check, the
+        // invalidation, the CREATE.
+        let create_slot = 1 + mail_cap::CLAIM_SLOTS + 2;
         let daily_cap = i64::try_from(daily_cap).unwrap_or(i64::MAX);
         let day_start = mail_cap::day_start();
 

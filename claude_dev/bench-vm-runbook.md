@@ -20,7 +20,7 @@
   hybrid post-quantum `X25519MLKEM768` group (`CHANGELOG.md` [Unreleased]). Every TLS figure from
   run 7 and earlier was taken on `ring` with classical key exchange and is not comparable to a run
   on the new build. Which group a cell measures is decided by the **load generator's** TLS client
-  (rustls follows the client's preference): record it for each cell, and run each TLS profile
+  (since rustls 0.23.49 the server picks a post-quantum group whenever the client lists one): record it for each cell, and run each TLS profile
   twice — the client's default, and the client pinned to X25519 — so the hybrid group's own cost
   (a ~1.1 KB ClientHello share and ML-KEM encapsulation) is separated from the provider change.
   `p0-plaintext` is unaffected.

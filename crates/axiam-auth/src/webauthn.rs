@@ -2329,7 +2329,7 @@ mod tests {
     /// runtime into unit tests that do not otherwise need one.
     fn tokio_test_block_on<F: std::future::Future>(fut: F) -> F::Output {
         use std::task::{Context, Poll, Waker};
-        let mut fut = Box::pin(fut);
+        let mut fut = std::pin::pin!(fut);
         match fut.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(v) => v,
             Poll::Pending => panic!("future awaited I/O; these ceremonies must not"),

@@ -1,6 +1,6 @@
 //! SurrealDB implementation of [`WebhookRepository`].
 
-use axiam_core::error::AxiamResult;
+use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
 use axiam_core::models::webhook::{CreateWebhook, RetryPolicy, UpdateWebhook, Webhook};
 use axiam_core::repository::{PaginatedResult, Pagination, WebhookRepository};
@@ -11,7 +11,10 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{CountRow, paginate, search_bind, search_filter, take_first_or_not_found};
+use crate::helpers::{
+    CountRow, classify_write_error, paginate, retry_on_write_conflict, search_bind, search_filter,
+    take_first_or_not_found,
+};
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -23,6 +26,8 @@ struct WebhookRow {
     url: String,
     events: Vec<String>,
     secret: String,
+    previous_secret: Option<String>,
+    previous_secret_expires_at: Option<DateTime<Utc>>,
     enabled: bool,
     max_retries: i64,
     initial_delay_secs: i64,
@@ -38,6 +43,8 @@ struct WebhookRowWithId {
     url: String,
     events: Vec<String>,
     secret: String,
+    previous_secret: Option<String>,
+    previous_secret_expires_at: Option<DateTime<Utc>>,
     enabled: bool,
     max_retries: i64,
     initial_delay_secs: i64,
@@ -59,6 +66,8 @@ impl WebhookRow {
             url: self.url,
             events: self.events,
             secret: self.secret,
+            previous_secret: self.previous_secret,
+            previous_secret_expires_at: self.previous_secret_expires_at,
             enabled: self.enabled,
             retry_policy: RetryPolicy {
                 max_retries: self.max_retries as u32,
@@ -81,6 +90,8 @@ impl WebhookRowWithId {
             url: self.url,
             events: self.events,
             secret: self.secret,
+            previous_secret: self.previous_secret,
+            previous_secret_expires_at: self.previous_secret_expires_at,
             enabled: self.enabled,
             retry_policy: RetryPolicy {
                 max_retries: self.max_retries as u32,
@@ -207,32 +218,75 @@ impl<C: Connection> WebhookRepository for SurrealWebhookRepository<C> {
         // D-02: secret rotation — only SET when the caller supplied a new
         // (already-encrypted) secret; otherwise the stored secret is left
         // untouched.
+        //
+        // CA-08: the replaced secret becomes the previous one in the same
+        // statement, so no reader and no crash sees one without the other.
+        // SurrealDB evaluates every right-hand side on the row as it was
+        // before the statement, so `secret` below is the old one wherever it
+        // stands; it is written first all the same, which is right under
+        // either reading (`tests/webhook_secret_rotation_test.rs`).
+        let mut previous_expires_at = None;
         if let Some(ref secret) = input.secret {
+            if input.secret_grace_secs == 0 {
+                set_clauses.push("previous_secret = NONE".into());
+                set_clauses.push("previous_secret_expires_at = NONE".into());
+            } else {
+                set_clauses.push("previous_secret = secret".into());
+                set_clauses.push("previous_secret_expires_at = $previous_expires_at".into());
+                previous_expires_at =
+                    Some(Utc::now() + chrono::Duration::seconds(input.secret_grace_secs.into()));
+            }
             set_clauses.push("secret = $secret".into());
             binds.push(("secret".into(), serde_json::json!(secret)));
+        } else if input.end_secret_grace {
+            set_clauses.push("previous_secret = NONE".into());
+            set_clauses.push("previous_secret_expires_at = NONE".into());
         }
+        let expected = if input.expected_secret.is_some() {
+            " AND secret = $expected_secret"
+        } else {
+            ""
+        };
 
         let sql = format!(
             "UPDATE type::record('webhook', $id) SET {} \
-             WHERE tenant_id = $tenant_id",
+             WHERE tenant_id = $tenant_id{expected}",
             set_clauses.join(", ")
         );
 
-        let db = self.db.current();
-        let mut query = db.query(&sql);
-        query = query
-            .bind(("id", id.to_string()))
-            .bind(("tenant_id", tenant_id.to_string()));
-
-        for (key, val) in binds {
-            query = query.bind((key, val));
+        // Two updates of one row conflict; the loser runs again on what the
+        // winner left, where `expected_secret` is checked anew.
+        let rows = retry_on_write_conflict(|| async {
+            let db = self.db.current();
+            let mut query = db
+                .query(&sql)
+                .bind(("id", id.to_string()))
+                .bind(("tenant_id", tenant_id.to_string()));
+            if let Some(at) = previous_expires_at {
+                query = query.bind(("previous_expires_at", at));
+            }
+            if let Some(ref expected) = input.expected_secret {
+                query = query.bind(("expected_secret", expected.clone()));
+            }
+            for (key, val) in binds.clone() {
+                query = query.bind((key, val));
+            }
+            let mut result = query
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e, "webhook"))?;
+            result.take::<Vec<WebhookRow>>(0).map_err(DbError::from)
+        })
+        .await?;
+        if rows.is_empty() && input.expected_secret.is_some() {
+            // Not there (`NotFound`, from the read), or there with another
+            // secret than the caller saw.
+            self.get_by_id(tenant_id, id).await?;
+            return Err(AxiamError::Conflict {
+                reason: "the webhook's secret was changed at the same time; try again".into(),
+            });
         }
-
-        let result = query.await.map_err(DbError::from)?;
-        let mut result = result
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let rows: Vec<WebhookRow> = result.take(0).map_err(DbError::from)?;
         let row = take_first_or_not_found(rows, "webhook", &id.to_string())?;
         row.try_into_entry(id).map_err(Into::into)
     }
@@ -343,5 +397,28 @@ impl<C: Connection> WebhookRepository for SurrealWebhookRepository<C> {
         rows.into_iter()
             .map(|r| r.try_into_entry().map_err(Into::into))
             .collect()
+    }
+    async fn clear_expired_previous_secrets(&self, now: DateTime<Utc>) -> AxiamResult<u64> {
+        // The condition is on the write: a rotation that opened a new window
+        // since the sweep began keeps it. Rows without a window hold `NONE`,
+        // which SurrealDB orders before every datetime, hence the first test.
+        let rows = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE webhook SET previous_secret = NONE, previous_secret_expires_at = NONE \
+                     WHERE previous_secret_expires_at IS NOT NONE \
+                     AND previous_secret_expires_at <= $now",
+                )
+                .bind(("now", now))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e, "webhook"))?;
+            result.take::<Vec<WebhookRow>>(0).map_err(DbError::from)
+        })
+        .await?;
+        Ok(rows.len() as u64)
     }
 }

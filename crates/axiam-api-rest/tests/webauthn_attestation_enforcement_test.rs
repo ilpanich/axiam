@@ -433,7 +433,10 @@ async fn finish_status(
         // Without these the request is refused by CSRF middleware BEFORE the
         // handler runs, and every one of these tests would pass or fail on a
         // 403 that has nothing to do with MDS staleness.
-        .cookie_0_18(actix_web::cookie_0_18::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(serde_json::json!({
             "state_token": "not.a.token",

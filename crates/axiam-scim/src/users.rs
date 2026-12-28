@@ -45,12 +45,13 @@
 
 use actix_web::http::StatusCode;
 use actix_web::{HttpRequest, HttpResponse, web};
-use axiam_auth::password;
-use axiam_core::error::AxiamError;
-use axiam_core::models::user::{Address, CreateUser, UpdateUser, User, UserStatus};
+use axiam_core::error::{AxiamError, AxiamResult};
+use axiam_core::models::audit::ActorType;
+use axiam_core::models::user::{
+    Address, CreateUser, ReplacedAddress, UpdateUser, User, UserStatus,
+};
 use axiam_core::repository::{AccountLockReportRepository, Pagination, UserRepository};
 use chrono::{DateTime, Utc};
-use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use surrealdb::Connection;
@@ -58,6 +59,8 @@ use uuid::Uuid;
 
 use axiam_api_rest::authz::AuthzData;
 use axiam_api_rest::extractors::client_info::{client_ip, user_agent};
+use axiam_api_rest::handlers::account_lock_reports::{AddressChangedBy, notify_previous_address};
+use axiam_api_rest::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use axiam_api_rest::ssf_emitter::{
     ChangeType, CredentialDetail, CredentialType, InitiatingEntity, SsfSubject, with_cause,
 };
@@ -423,14 +426,6 @@ pub struct ScimListQuery {
     pub count: Option<u64>,
 }
 
-/// Full-tenant scan cap for the `externalId eq` filter (B4's filtering
-/// subset has no indexed lookup for it — only `userName` has a dedicated
-/// repository method). Documented limitation, not a silent truncation: a
-/// tenant with more users than this returns a filtered result computed over
-/// only the first [`EXTERNAL_ID_SCAN_CAP`] (by `created_at`), which is the
-/// same trade-off `axiam-api-rest`'s own admin-UI search boxes make today.
-const EXTERNAL_ID_SCAN_CAP: u64 = 1000;
-
 pub(crate) fn start_index_to_offset(start_index: Option<u64>) -> u64 {
     start_index.unwrap_or(1).max(1) - 1
 }
@@ -481,33 +476,24 @@ pub async fn list<C: Connection + Clone>(
             Ok(HttpResponse::Ok().json(ScimListResponse::new(resources, total, start_index)))
         }
         "externalid" => {
-            let all = state
+            let result = state
                 .user_repo
-                .list(
+                .list_by_external_id(
                     user.tenant_id(),
+                    &filter.value,
                     Pagination {
-                        offset: 0,
-                        limit: EXTERNAL_ID_SCAN_CAP,
+                        offset,
+                        limit,
                         search: None,
                     },
                 )
                 .await?;
-            let matched: Vec<&User> = all
+            let page: Vec<ScimUser> = result
                 .items
                 .iter()
-                .filter(|u| {
-                    scim_metadata::get_str(&u.metadata, "externalId").as_deref()
-                        == Some(filter.value.as_str())
-                })
-                .collect();
-            let total = matched.len() as u64;
-            let page: Vec<ScimUser> = matched
-                .into_iter()
-                .skip(offset as usize)
-                .take(limit as usize)
                 .map(|u| ScimUser::from_user(u, &http_req))
                 .collect();
-            Ok(HttpResponse::Ok().json(ScimListResponse::new(page, total, start_index)))
+            Ok(HttpResponse::Ok().json(ScimListResponse::new(page, result.total, start_index)))
         }
         // parse_eq_filter already rejects anything not in the allow-list.
         _ => unreachable!("parse_eq_filter enforces the allowed-attribute list"),
@@ -659,15 +645,26 @@ pub async fn create<C: Connection + Clone>(
         refuse_password_write_under_opaque_required(&state, user.tenant_id()).await?;
     }
     let metadata = build_scim_metadata(&req.external_id, &req.name);
+    let no_own_password = req.password.is_none();
     let password = req.password.clone().unwrap_or_else(random_password);
 
-    let input = CreateUser {
+    let mut input = CreateUser {
         tenant_id: user.tenant_id(),
         username: req.user_name.clone(),
         email,
         password,
         metadata: Some(metadata),
     };
+
+    // PC-1 `user.pre_create`, at the point `POST /api/v1/users` asks it: after
+    // the caller's permission and the format checks, before the write. A
+    // refusal is a SCIM `403` and leaves no account.
+    axiam_api_rest::reactor_hooks::user_pre_create(
+        &state.events.reactor_gate,
+        user.tenant_id(),
+        &mut input,
+    )
+    .await?;
 
     // Mirrors handlers::users::create exactly (axiam-api-rest): the
     // Art. 7 proof-of-consent row is written in the SAME transaction as the
@@ -707,6 +704,24 @@ pub async fn create<C: Connection + Clone>(
             },
         )
         .await?;
+
+    // S2-R1: without a `password` the account has none of its own, exactly as
+    // one a provider sign-in created: nobody holds the random value stored for
+    // it, so wrong guesses are not counted for it and lock nobody out. Best
+    // effort: the account exists either way, and unmarked it is counted.
+    if no_own_password
+        && let Err(error) = state
+            .user_repo
+            .mark_federation_provisioned(user.tenant_id(), final_user.id)
+            .await
+    {
+        tracing::warn!(
+            tenant_id = %user.tenant_id(),
+            user_id = %final_user.id,
+            %error,
+            "SCIM: the account was created without a password and could not be marked so"
+        );
+    }
 
     // Same webhook event/payload shape as native user creation.
     state
@@ -778,6 +793,16 @@ async fn refuse_reactivation_with_open_report<C: Connection + Clone>(
 }
 
 /// `PUT /scim/v2/Users/{id}` — full replace (RFC 7644 §3.5.1).
+///
+/// `409`, and nothing written, when the account is locked and the request would
+/// reactivate it or change its `userName` or e-mail address (S2-R2, H-144
+/// follow-up): only an administrator unlocks an account, and who it belongs to
+/// is settled by a person. `active: false` ends the account's sessions and
+/// leaves it locked.
+///
+/// A changed e-mail address is written unverified and is sent the verification
+/// mail (H-085); so is one a `PATCH` changes. The previous address, if it was
+/// verified, is told, with the link that locks the account (SCIM-NOTICE).
 pub async fn replace<C: Connection + Clone>(
     http_req: HttpRequest,
     user: ScimPrincipal,
@@ -829,14 +854,15 @@ pub async fn replace<C: Connection + Clone>(
         UserStatus::Inactive
     };
 
-    let updated = state
+    let (updated, replaced_address) = state
         .user_repo
-        .update(
+        .update_with_replaced_address(
             user.tenant_id(),
             id,
             UpdateUser {
                 username: Some(req.user_name.clone()),
                 email: Some(email),
+                unverify_changed_email: true,
                 status: Some(status.clone()),
                 metadata: Some(metadata),
                 // W7 — `PUT` replaces the resource (RFC 7644 §3.5.1), so an
@@ -847,25 +873,31 @@ pub async fn replace<C: Connection + Clone>(
                 // one of two.
                 phone_number: Some(primary_phone(&req.phone_numbers)),
                 address: Some(primary_address(&req.addresses)),
+                hold_while_locked: true,
                 ..Default::default()
             },
         )
         .await?;
 
     // D7 parity with handlers::users::update: a PUT can narrow access via
-    // `status`, so flush this subject's cached authz decisions.
-    authz
+    // `status`, so flush this subject's cached authz decisions. The write is
+    // committed: a failure from here on is answered after the events are out.
+    let mut failed: Option<AxiamError> = authz
         .get_ref()
         .as_ref()
         .invalidate_subject(user.tenant_id(), id)
-        .await?;
+        .await
+        .err();
 
     // SEC-098: a PUT carrying `active: false` is the RFC 7644 §3.5.1 spelling
     // of a deactivation and must revoke on the same terms as the PATCH one.
     // G-5 (D-52): the deactivation, and the sessions it revokes, are one cause.
     with_cause(Some(InitiatingEntity::Admin), async {
-        if status == UserStatus::Inactive {
-            revoke_live_credentials(&state, user.tenant_id(), id, "scim.deactivated").await;
+        if status == UserStatus::Inactive
+            && let Err(e) =
+                revoke_live_credentials(&state, user.tenant_id(), id, "scim.deactivated").await
+        {
+            failed.get_or_insert(e);
         }
         emit_account_state(&state, &current.status, &updated).await;
     })
@@ -878,8 +910,66 @@ pub async fn replace<C: Connection + Clone>(
             json!({ "id": updated.id, "username": updated.username }),
         )
         .await;
+    tell_previous_address(&state, &user, &http_req, replaced_address, &updated, false).await;
+    if address_needs_verification(&current, &updated) {
+        send_verification_mail(&state, &updated).await;
+    }
+    if let Some(e) = failed {
+        return Err(e.into());
+    }
 
     Ok(HttpResponse::Ok().json(ScimUser::from_user(&updated, &http_req)))
+}
+
+/// SCIM-NOTICE: tell the address a write replaced, as after a change through
+/// `PUT /api/v1/users/{id}`. `password_changed`: the same request set the
+/// password, which the notice then says.
+///
+/// The audit row names the account the request was made as, which for a
+/// provisioning token is the one it is bound to, and then the token.
+async fn tell_previous_address<C: Connection + Clone>(
+    state: &AppState<C>,
+    caller: &ScimPrincipal,
+    http_req: &HttpRequest,
+    replaced: Option<ReplacedAddress>,
+    updated: &User,
+    password_changed: bool,
+) {
+    let mut source = json!({ "source": "scim" });
+    if let Some(token_id) = caller.token_id() {
+        source["scim_token_id"] = json!(token_id);
+    }
+    let by = AddressChangedBy {
+        actor_id: caller.user_id(),
+        actor_type: ActorType::User,
+        ip_address: client_ip(http_req),
+        source,
+    };
+    notify_previous_address(state, replaced.as_ref(), updated, password_changed, by).await;
+}
+
+/// Whether a write of the address left it unverified and nobody has been sent
+/// the link yet: `before` is what this request read, `after` what it wrote. The
+/// repository decides on the row as it was at the write
+/// (`UpdateUser::unverify_changed_email`), so an address equal to the one read
+/// here can still have lost its verification.
+fn address_needs_verification(before: &User, after: &User) -> bool {
+    after.email_verified_at.is_none()
+        && (after.email != before.email || before.email_verified_at.is_some())
+}
+
+/// H-085: a changed address was written unverified, whoever vouches for it to
+/// the identity provider, so it is sent the link that verifies it, as after an
+/// address change through `PUT /api/v1/users/{id}` (O-7b). Best effort, as
+/// there: the write is committed, and the link can be asked for again.
+async fn send_verification_mail<C: Connection + Clone>(state: &AppState<C>, user: &User) {
+    axiam_api_rest::handlers::email_verification::enqueue_verification_email(
+        state,
+        user.tenant_id,
+        user.id,
+        &user.email,
+    )
+    .await;
 }
 
 /// Revoke every live credential a user holds (SEC-098).
@@ -903,46 +993,48 @@ pub async fn replace<C: Connection + Clone>(
 /// person is gone as of now", and the immediacy is the whole reason the
 /// integration exists.
 ///
-/// Best-effort by design: a revocation failure is logged at ERROR and does not
-/// fail the SCIM write. The write itself is the durable half (the password is
-/// changed, the account is deactivated, and the refresh path re-reads
-/// `check_user_status`); refusing the whole operation because the session
-/// table blipped would leave the IdP retrying a deprovisioning that has in
-/// fact already been applied.
+/// Both tables are attempted, and the first failure is returned, so the write
+/// is answered as failed and the provider retries (S1 gate B). The retry runs
+/// this again: it is asked of the status or password the request writes, not
+/// of a change, and both writes are repeatable.
 async fn revoke_live_credentials<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
     user_id: Uuid,
     reason: &'static str,
-) {
+) -> AxiamResult<()> {
     use axiam_core::repository::{RefreshTokenRepository, SessionRepository};
 
-    if let Err(e) = state
+    let sessions = state
         .session_repo
         .invalidate_user_sessions(tenant_id, user_id)
-        .await
-    {
+        .await;
+    if let Err(e) = &sessions {
         tracing::error!(
             %tenant_id, %user_id, reason, error = %e,
             "SCIM: could not invalidate sessions after a credential-affecting write"
         );
     }
-    match state
+    let refresh_tokens = state
         .refresh_token_repo
         .revoke_all_for_user(tenant_id, user_id)
-        .await
-    {
+        .await;
+    match &refresh_tokens {
         Ok(revoked) => tracing::info!(
             target: "axiam::audit",
             event = "scim.credentials_revoked",
             %tenant_id, %user_id, reason, oauth2_tokens_revoked = revoked,
-            "SCIM write revoked every live session and OAuth2 refresh token for the user"
+            sessions_revoked = sessions.is_ok(),
+            "SCIM write revoked the user's OAuth2 refresh tokens"
         ),
         Err(e) => tracing::error!(
             %tenant_id, %user_id, reason, error = %e,
             "SCIM: could not revoke OAuth2 refresh tokens after a credential-affecting write"
         ),
     }
+    sessions?;
+    refresh_tokens?;
+    Ok(())
 }
 
 /// G-5 (D-52): the RISC event a status written through SCIM amounts to —
@@ -1037,7 +1129,8 @@ fn apply_user_delta_metadata(current: &Value, delta: &UserPatchDelta) -> Option<
 }
 
 /// `PATCH /scim/v2/Users/{id}` (RFC 7644 §3.5.2) — op subset in
-/// [`crate::patch`].
+/// [`crate::patch`]. A locked account is refused as by `PUT`, and so is a
+/// password for it: a sign-in with it must not follow the unlock.
 pub async fn patch<C: Connection + Clone>(
     http_req: HttpRequest,
     user: ScimPrincipal,
@@ -1074,9 +1167,8 @@ pub async fn patch<C: Connection + Clone>(
     if delta.password.is_some() {
         refuse_password_write_under_opaque_required(&state, user.tenant_id()).await?;
     }
-    let pepper = state.auth_config.pepper.as_ref().map(|p| p.expose_secret());
     let password_hash = match &delta.password {
-        Some(pw) => Some(password::hash_password(pw, pepper).map_err(|e| {
+        Some(pw) => Some(state.auth_config.peppers().hash(pw).map_err(|e| {
             ScimError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("password hashing failed: {e}"),
@@ -1088,6 +1180,7 @@ pub async fn patch<C: Connection + Clone>(
     let update = UpdateUser {
         username: delta.username.clone(),
         email: delta.email.clone(),
+        unverify_changed_email: true,
         status: delta.active.map(|a| {
             if a {
                 UserStatus::Active
@@ -1103,6 +1196,7 @@ pub async fn patch<C: Connection + Clone>(
         // omits it clears it.
         phone_number: delta.phone_number.clone(),
         address: delta.address.clone(),
+        hold_while_locked: true,
         ..Default::default()
     };
 
@@ -1122,17 +1216,24 @@ pub async fn patch<C: Connection + Clone>(
         current
     } else {
         let password_written = update.password_hash.is_some();
-        let u = state.user_repo.update(user.tenant_id(), id, update).await?;
-        authz
+        let (u, replaced_address) = state
+            .user_repo
+            .update_with_replaced_address(user.tenant_id(), id, update)
+            .await?;
+        // Committed: a failure from here on is answered after the events are out.
+        let mut failed: Option<AxiamError> = authz
             .get_ref()
             .as_ref()
             .invalidate_subject(user.tenant_id(), id)
-            .await?;
+            .await
+            .err();
         // G-5 (D-52): the change, the credentials it revokes and the events they
         // produce are one cause.
         with_cause(Some(InitiatingEntity::Admin), async {
-            if let Some(reason) = revocation_reason {
-                revoke_live_credentials(&state, user.tenant_id(), id, reason).await;
+            if let Some(reason) = revocation_reason
+                && let Err(e) = revoke_live_credentials(&state, user.tenant_id(), id, reason).await
+            {
+                failed.get_or_insert(e);
             }
             if password_written {
                 state
@@ -1147,6 +1248,13 @@ pub async fn patch<C: Connection + Clone>(
                         CredentialDetail::default(),
                     )
                     .await;
+                mail_password_changed(
+                    &state,
+                    u.tenant_id,
+                    u.id,
+                    PasswordChangedBy::AdministratorOrSystem,
+                )
+                .await;
             }
             emit_account_state(&state, &current.status, &u).await;
         })
@@ -1158,6 +1266,21 @@ pub async fn patch<C: Connection + Clone>(
                 json!({ "id": u.id, "username": u.username }),
             )
             .await;
+        tell_previous_address(
+            &state,
+            &user,
+            &http_req,
+            replaced_address,
+            &u,
+            password_written,
+        )
+        .await;
+        if delta.email.is_some() && address_needs_verification(&current, &u) {
+            send_verification_mail(&state, &u).await;
+        }
+        if let Some(e) = failed {
+            return Err(e.into());
+        }
         u
     };
 
@@ -1222,13 +1345,16 @@ pub async fn delete<C: Connection + Clone>(
         }
         Ok::<u64, ScimError>(certificates_revoked)
     })
-    .await?;
+    .await;
 
-    authz
+    // Whether or not the deletion was completed: the memberships and roles may
+    // have gone before the step that failed.
+    let flushed = authz
         .get_ref()
         .as_ref()
         .invalidate_subject(tenant_id, id)
-        .await?;
+        .await;
+    let certificates_revoked = certificates_revoked?;
 
     axiam_api_rest::subject_credentials::audit_certificates_revoked(
         &state,
@@ -1240,6 +1366,7 @@ pub async fn delete<C: Connection + Clone>(
         "scim_deleted",
     )
     .await;
+    flushed?;
 
     state
         .emit_webhook(tenant_id, "user.deleted", json!({ "id": id }))

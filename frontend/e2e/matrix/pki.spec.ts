@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { Api, items } from "../helpers/api";
-import { readFixture } from "../helpers/matrix";
+import { readFixture, blocked } from "../helpers/matrix";
 import { storageStateFor } from "../helpers/matrix-fixture";
 
 /**
@@ -34,10 +34,9 @@ test.describe("PKI — chain, trust anchor, bindings and revocation", () => {
       (k) => !fx.caCertificates[k],
     );
     if (missing.length > 0) {
-      test.skip(
-        true,
-        `unverified — blocked: CAs not built (${missing.join(", ")}). ` +
-          `${fx.problems.join("; ") || "no reason recorded"}`,
+      blocked(
+        `CAs not built (${missing.join(", ")}). ` +
+          `${fx.problems.join("; ") || "no reason recorded"}`
       );
       return;
     }
@@ -54,7 +53,7 @@ test.describe("PKI — chain, trust anchor, bindings and revocation", () => {
 
     const api = await signedInApi();
     if (!api) {
-      test.skip(true, "unverified — blocked: organization-level sign-in failed");
+      blocked("organization-level sign-in failed");
       return;
     }
     try {
@@ -110,16 +109,13 @@ test.describe("PKI — chain, trust anchor, bindings and revocation", () => {
     const sa = fx.serviceAccounts["mx-sa-cert"];
     const unbound = fx.certificates["unbound"];
     if (!certId || !sa || !unbound) {
-      test.skip(
-        true,
-        `unverified — blocked: ${fx.problems.join("; ") || "certificate fixture incomplete"}`,
-      );
+      blocked(`${fx.problems.join("; ") || "certificate fixture incomplete"}`);
       return;
     }
 
     const api = await signedInApi();
     if (!api) {
-      test.skip(true, "unverified — blocked: organization-level sign-in failed");
+      blocked("organization-level sign-in failed");
       return;
     }
     try {
@@ -156,13 +152,13 @@ test.describe("PKI — chain, trust anchor, bindings and revocation", () => {
   test("a revoked certificate reports itself revoked, and revoking again is a no-op", async () => {
     const revoked = fx.certificates["revoked"];
     if (!revoked) {
-      test.skip(true, `unverified — blocked: ${fx.problems.join("; ") || "no revoked certificate"}`);
+      blocked(`${fx.problems.join("; ") || "no revoked certificate"}`);
       return;
     }
 
     const api = await signedInApi();
     if (!api) {
-      test.skip(true, "unverified — blocked: organization-level sign-in failed");
+      blocked("organization-level sign-in failed");
       return;
     }
     try {
@@ -255,16 +251,13 @@ test.describe("PKI — chain, trust anchor, bindings and revocation", () => {
     // permission row, isolated from everything else the endpoint does.
     const signingCa = fx.caCertificates["signing-ca-a"];
     if (!signingCa) {
-      test.skip(
-        true,
-        `unverified — blocked: ${fx.problems.join("; ") || "no signing CA in the fixture"}`,
-      );
+      blocked(`${fx.problems.join("; ") || "no signing CA in the fixture"}`);
       return;
     }
 
     const api = await signedInApi();
     if (!api) {
-      test.skip(true, "unverified — blocked: organization-level sign-in failed");
+      blocked("organization-level sign-in failed");
       return;
     }
     try {

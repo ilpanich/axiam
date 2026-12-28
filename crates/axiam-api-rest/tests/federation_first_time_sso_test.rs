@@ -43,7 +43,7 @@
 //! `federation_test.rs::saml_metadata_returns_xml`.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use actix_web::{App, test, web};
 use axiam_api_rest::RateLimitConfig;
@@ -53,7 +53,7 @@ use axiam_api_rest::state::AppState;
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::issue_access_token;
 use axiam_core::models::organization::CreateOrganization;
-use axiam_core::models::reactor::{DynReactorGate, ReactorOutcome, SharedReactorGate};
+use axiam_core::models::reactor::SharedReactorGate;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::CreateUser;
 use axiam_core::repository::{OrganizationRepository, TenantRepository, UserRepository};
@@ -74,7 +74,15 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
+
+#[path = "support/returning_user.rs"]
+mod returning_user;
+use returning_user::ReturningUser;
+
+#[path = "support/mock_idp.rs"]
+mod mock_idp;
+use mock_idp::MockServer;
 
 type TestDb = surrealdb::engine::local::Db;
 
@@ -258,16 +266,18 @@ macro_rules! test_app {
                     // QUAL-07: OidcFederationService is a hoisted AppState
                     // singleton; build it with the same test-only encryption
                     // key, http_client, and jwks_cache used elsewhere here.
-                    state.federation.oidc_federation_service = Some(OidcFederationService::new(
-                        state.federation.federation_config_repo.clone(),
-                        state.federation.federation_link_repo.clone(),
-                        state.user_repo.clone(),
-                        state.http_client.clone(),
-                        std::sync::Arc::clone(&state.jwks_cache),
-                        TEST_FED_ENC_KEY,
-                    )
-                    // #877: as the composition root attaches it.
-                    .with_tenant_admission(Arc::new(state.tenant_repo.clone())));
+                    state.federation.oidc_federation_service = Some(
+                        OidcFederationService::new(
+                            state.federation.federation_config_repo.clone(),
+                            state.federation.federation_link_repo.clone(),
+                            state.user_repo.clone(),
+                            state.http_client.clone(),
+                            std::sync::Arc::clone(&state.jwks_cache),
+                            TEST_FED_ENC_KEY,
+                        )
+                        // #877: as the composition root attaches it.
+                        .with_tenant_admission(Arc::new(state.tenant_repo.clone())),
+                    );
                     let gate: Option<SharedReactorGate> = $gate;
                     if let Some(gate) = gate {
                         state.auth_service = state.auth_service.clone().with_reactor_gate(gate);
@@ -976,43 +986,15 @@ async fn oidc_authorize_authenticated_rejects_cross_tenant_config() {
 // verified, so a caller without one learns nothing about the suspension
 // (SR1-8).
 
-/// Every reactor event the gate was asked about.
-type GateLog = Arc<Mutex<Vec<&'static str>>>;
+#[path = "support/event_gate.rs"]
+mod event_gate;
+use event_gate::GateLog;
 
-/// A gate that allows everything and records what it was asked.
-struct RecordingGate {
-    seen: GateLog,
-}
-
-impl DynReactorGate for RecordingGate {
-    fn intercept_dyn<'a>(
-        &'a self,
-        _tenant_id: Uuid,
-        event: &'static str,
-        _payload: serde_json::Value,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ReactorOutcome> + Send + 'a>> {
-        self.seen.lock().unwrap().push(event);
-        Box::pin(std::future::ready(ReactorOutcome::Allow))
-    }
-
-    // A scripted double stands in for a working transport.
-    fn can_dispatch_dyn(&self) -> bool {
-        true
-    }
-}
-
-fn recording_gate() -> (SharedReactorGate, GateLog) {
-    let seen: GateLog = Arc::new(Mutex::new(Vec::new()));
-    (Arc::new(RecordingGate { seen: seen.clone() }), seen)
-}
+type Gate = (SharedReactorGate, GateLog);
 
 /// How often the gate was asked `login.post_auth`.
 fn post_auth_calls(seen: &GateLog) -> usize {
-    seen.lock()
-        .unwrap()
-        .iter()
-        .filter(|event| **event == "login.post_auth")
-        .count()
+    event_gate::calls(seen, "login.post_auth").len()
 }
 
 /// Suspend `tenant_id`, as an operator does while the user is at the provider.
@@ -1046,11 +1028,33 @@ async fn count_in_tenant(db: &Surreal<TestDb>, query: &str, tenant_id: Uuid) -> 
 struct CallbackOutcome {
     status: u16,
     body: serde_json::Value,
+    /// Where a cross-site return sends the browser.
+    location: Option<String>,
     sets_session: bool,
     /// Users other than the administrator the fixture creates.
     users: u64,
     federation_links: u64,
+    sessions: u64,
     post_auth_calls: usize,
+    /// The accounts `users` counts, and what the reactors were asked.
+    accounts: Vec<axiam_core::models::user::User>,
+    seen: GateLog,
+}
+
+/// The accounts of `tenant_id` other than the fixture's administrator.
+async fn accounts(db: &Surreal<TestDb>, tenant_id: Uuid) -> Vec<axiam_core::models::user::User> {
+    let page = axiam_core::repository::Pagination {
+        offset: 0,
+        limit: 100,
+        search: None,
+    };
+    let mut all = SurrealUserRepository::new(db.clone())
+        .list(tenant_id, page)
+        .await
+        .unwrap()
+        .items;
+    all.retain(|u| u.username != "admin");
+    all
 }
 
 async fn outcome_of(
@@ -1060,6 +1064,10 @@ async fn outcome_of(
     seen: &GateLog,
 ) -> CallbackOutcome {
     let status = resp.status().as_u16();
+    let location = resp
+        .headers()
+        .get("location")
+        .map(|v| v.to_str().unwrap().to_owned());
     let sets_session = resp
         .response()
         .cookies_0_18()
@@ -1069,6 +1077,7 @@ async fn outcome_of(
     CallbackOutcome {
         status,
         body,
+        location,
         sets_session,
         users: count_in_tenant(
             db,
@@ -1083,7 +1092,15 @@ async fn outcome_of(
             tenant_id,
         )
         .await,
+        sessions: count_in_tenant(
+            db,
+            "SELECT count() AS total FROM session WHERE tenant_id = $tenant GROUP ALL",
+            tenant_id,
+        )
+        .await,
         post_auth_calls: post_auth_calls(seen),
+        accounts: accounts(db, tenant_id).await,
+        seen: Arc::clone(seen),
     }
 }
 
@@ -1121,8 +1138,35 @@ async fn run_oidc_callback_with_local(
     email: &str,
     local: Option<(&str, &str)>,
 ) -> CallbackOutcome {
+    run_oidc_callback_gated(
+        suspended,
+        signer,
+        email,
+        local,
+        false,
+        event_gate::allowing(),
+        None,
+    )
+    .await
+}
+
+/// [`run_oidc_callback_with_local`] under `gate`. With `form_post` the provider
+/// is Apple, which answers with a cross-site form POST. With `returning` the
+/// provider's subject is already linked to that account.
+async fn run_oidc_callback_gated(
+    suspended: bool,
+    signer: IdTokenSigner,
+    email: &str,
+    local: Option<(&str, &str)>,
+    form_post: bool,
+    (gate, seen): Gate,
+    returning: Option<&ReturningUser>,
+) -> CallbackOutcome {
     let (db, org_id, tenant_id) = setup_db().await;
-    let auth = test_auth_config();
+    let auth = AuthConfig {
+        oauth2_issuer_url: "https://id.axiam.test".into(),
+        ..test_auth_config()
+    };
     let admin_token = mint_token(
         &auth,
         create_admin_user(&db, tenant_id).await,
@@ -1161,7 +1205,6 @@ async fn run_oidc_callback_with_local(
         })))
         .mount(&idp)
         .await;
-    let (gate, seen) = recording_gate();
     let app = test_app!(
         db,
         auth,
@@ -1179,6 +1222,7 @@ async fn run_oidc_callback_with_local(
             .insert_header(("X-CSRF-Token", CSRF_TOKEN))
             .set_json(json!({
                 "provider": "MockIdP",
+                "provider_kind": if form_post { "apple" } else { "generic_oidc" },
                 "protocol": "OidcConnect",
                 "metadata_url": format!("{issuer}/.well-known/openid-configuration"),
                 "client_id": client_id,
@@ -1250,18 +1294,34 @@ async fn run_oidc_callback_with_local(
     if suspended {
         suspend(&db, tenant_id).await;
     }
+    if let Some(user) = returning {
+        user.link(&db, tenant_id, id_of(&config), "suspended-tenant-subject")
+            .await;
+    }
 
-    let resp = test::call_service(
-        &app,
-        test::TestRequest::post()
-            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+    let callback = test::TestRequest::post().peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap());
+    let callback = if form_post {
+        callback
+            .uri("/api/v1/auth/federation/oidc/callback/form")
+            .set_form([
+                ("state", start["state"].as_str().unwrap()),
+                ("code", "mock-authorization-code"),
+            ])
+    } else {
+        callback
             .uri("/api/v1/auth/federation/oidc/callback")
             .cookie_0_18(binding)
             .set_json(json!({ "state": start["state"], "code": "mock-authorization-code" }))
-            .to_request(),
-    )
-    .await;
+    };
+    let resp = test::call_service(&app, callback.to_request()).await;
+    if let Some(user) = returning {
+        user.observe(&db).await;
+    }
     outcome_of(resp, &db, tenant_id, &seen).await
+}
+
+fn id_of(config: &serde_json::Value) -> Uuid {
+    config["id"].as_str().unwrap().parse().unwrap()
 }
 
 /// A public social sign-in through a GitHub-shaped plain-OAuth2 provider —
@@ -1270,6 +1330,23 @@ async fn run_oidc_callback_with_local(
 /// `provider_accepts_code: false` has the provider refuse the code, so the
 /// callback holds no verified identity at all.
 async fn run_oauth2_callback(suspended: bool, provider_accepts_code: bool) -> CallbackOutcome {
+    run_oauth2_callback_gated(
+        suspended,
+        provider_accepts_code,
+        event_gate::allowing(),
+        None,
+    )
+    .await
+}
+
+/// [`run_oauth2_callback`] under `gate`, and for the `returning` user when one
+/// is given.
+async fn run_oauth2_callback_gated(
+    suspended: bool,
+    provider_accepts_code: bool,
+    (gate, seen): Gate,
+    returning: Option<&ReturningUser>,
+) -> CallbackOutcome {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let admin_token = mint_token(
@@ -1312,7 +1389,6 @@ async fn run_oauth2_callback(suspended: bool, provider_accepts_code: bool) -> Ca
         ])))
         .mount(&idp)
         .await;
-    let (gate, seen) = recording_gate();
     let app = test_app!(
         db,
         auth,
@@ -1370,6 +1446,9 @@ async fn run_oauth2_callback(suspended: bool, provider_accepts_code: bool) -> Ca
     if suspended {
         suspend(&db, tenant_id).await;
     }
+    if let Some(user) = returning {
+        user.link(&db, tenant_id, id_of(&config), "583231").await;
+    }
 
     let resp = test::call_service(
         &app,
@@ -1381,6 +1460,9 @@ async fn run_oauth2_callback(suspended: bool, provider_accepts_code: bool) -> Ca
             .to_request(),
     )
     .await;
+    if let Some(user) = returning {
+        user.observe(&db).await;
+    }
     outcome_of(resp, &db, tenant_id, &seen).await
 }
 
@@ -1571,6 +1653,223 @@ async fn a_first_sign_in_whose_username_alone_is_taken_is_provisioned_under_a_un
     assert_eq!((out.users, out.federation_links), (2, 1));
 }
 
+// ---------------------------------------------------------------------------
+// PC-1 — `user.pre_create` runs for an account a sign-in creates
+// ---------------------------------------------------------------------------
+
+const DOORS: [&str; 3] = ["oidc", "apple form_post", "oauth2"];
+
+/// The first sign-in of an unknown person through `door`, under `gate`.
+async fn first_sign_in(door: &str, gate: Gate) -> CallbackOutcome {
+    sign_in_through(door, gate, None).await
+}
+
+/// A sign-in through `door`, under `gate`: of the `returning` user, or of an
+/// unknown person.
+async fn sign_in_through(
+    door: &str,
+    gate: Gate,
+    returning: Option<&ReturningUser>,
+) -> CallbackOutcome {
+    match door {
+        "oauth2" => run_oauth2_callback_gated(false, true, gate, returning).await,
+        _ => {
+            run_oidc_callback_gated(
+                false,
+                IdTokenSigner::Idp,
+                "newcomer@example.com",
+                None,
+                door == "apple form_post",
+                gate,
+                returning,
+            )
+            .await
+        }
+    }
+}
+
+/// Whatever reactor refuses, and at whichever of the two events, the sign-in
+/// is refused as any reactor refusal is, and nothing was written.
+#[actix_rt::test]
+async fn pc1_a_refused_first_sign_in_leaves_no_account_behind() {
+    const BOTH: &[&str] = &["user.pre_create", "login.post_auth"];
+    for door in DOORS {
+        for (case, gate, asked) in [
+            (
+                "pre_create veto",
+                event_gate::denying(&["user.pre_create"]),
+                &BOTH[..1],
+            ),
+            (
+                "pre_create require_mfa",
+                event_gate::requiring_mfa(&["user.pre_create"]),
+                &BOTH[..1],
+            ),
+            (
+                "post_auth veto",
+                event_gate::denying(&["login.post_auth"]),
+                BOTH,
+            ),
+            (
+                "post_auth require_mfa",
+                event_gate::requiring_mfa(&["login.post_auth"]),
+                BOTH,
+            ),
+        ] {
+            let out = first_sign_in(door, gate).await;
+            assert_eq!(
+                (out.users, out.federation_links),
+                (0, 0),
+                "{door}, {case}: accounts and links left behind"
+            );
+            assert_eq!(out.status, 401, "{door}, {case}");
+            assert!(
+                !out.body.to_string().contains("SB-18"),
+                "{door}, {case}: the reactor's own text reached the caller"
+            );
+            assert!(!out.sets_session, "{door}, {case}");
+            assert_eq!(event_gate::events(&out.seen), asked, "{door}, {case}");
+        }
+    }
+}
+
+/// H-152: a veto on the token leaves no session. The account and the link of a
+/// first sign-in stay, because the events about them allowed it.
+#[actix_rt::test]
+async fn a_veto_on_the_token_of_a_first_sign_in_leaves_no_session() {
+    for door in ["oidc", "oauth2"] {
+        let out = first_sign_in(door, event_gate::denying(&["token.pre_issue"])).await;
+        assert_eq!(out.status, 401, "{door}");
+        assert!(!out.sets_session, "{door}");
+        assert_eq!((out.users, out.federation_links), (1, 1), "{door}");
+        assert_eq!(out.sessions, 0, "{door}");
+        let payload = &event_gate::calls(&out.seen, "token.pre_issue")[0];
+        assert_eq!(payload["sub"], out.accounts[0].id.to_string(), "{door}");
+        assert_eq!(payload["door"], "first_party_login", "{door}");
+    }
+}
+
+/// An allowed account is created as the reactors were shown it: the payload of
+/// `POST /users`, the mutation it may return, then `login.post_auth` about the
+/// resulting account under its real id. Each is asked once.
+#[actix_rt::test]
+async fn pc1_a_mutation_shapes_the_account_a_first_sign_in_creates() {
+    for door in DOORS {
+        let out = first_sign_in(
+            door,
+            event_gate::patching(
+                "user.pre_create",
+                &[
+                    ("username", "n.ewcomer"),
+                    ("email", "n.ewcomer@corp.example"),
+                    ("metadata.department", "sales"),
+                ],
+            ),
+        )
+        .await;
+        assert!([200, 303].contains(&out.status), "{door}");
+        assert_eq!((out.users, out.federation_links), (1, 1), "{door}");
+        let account = &out.accounts[0];
+        assert_eq!(account.username, "n.ewcomer", "{door}");
+        assert_eq!(account.email, "n.ewcomer@corp.example", "{door}");
+        assert_eq!(account.metadata["department"], "sales", "{door}");
+        assert_eq!(
+            account.metadata["provisioned_by"], "oidc_federation",
+            "{door}: what the sign-in recorded stays"
+        );
+
+        // The token is asked about when it is made: for Apple, at the handoff.
+        let mut asked = vec!["user.pre_create", "login.post_auth"];
+        if door != "apple form_post" {
+            asked.push("token.pre_issue");
+        }
+        assert_eq!(event_gate::events(&out.seen), asked, "{door}");
+        let create = &event_gate::calls(&out.seen, "user.pre_create")[0];
+        let mut keys: Vec<&str> = create
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["email", "metadata", "tenant_id", "username"],
+            "{door}"
+        );
+        assert_ne!(create["username"], "n.ewcomer", "{door}");
+        let sign_in = &event_gate::calls(&out.seen, "login.post_auth")[0];
+        assert_eq!(sign_in["user_id"], account.id.to_string(), "{door}");
+        assert_eq!(sign_in["username"], "n.ewcomer", "{door}");
+        assert_eq!(sign_in["mfa_enabled"], false, "{door}");
+        assert_eq!(sign_in["ip_address"], "127.0.0.1", "{door}");
+    }
+}
+
+/// A mutation is bound by what binds every account: an address somebody holds
+/// is a conflict, and the newcomer is not joined to that account.
+#[actix_rt::test]
+async fn pc1_a_mutation_onto_a_held_address_is_a_conflict() {
+    for door in DOORS {
+        let out = first_sign_in(
+            door,
+            event_gate::patching("user.pre_create", &[("email", "admin@example.com")]),
+        )
+        .await;
+        // Not the address the provider vouched for: nothing to offer.
+        if door == "apple form_post" {
+            // LINK-AT-SIGN-IN: the browser goes back to its page.
+            assert_eq!(out.status, 303, "{door}");
+            let location = out.location.unwrap();
+            assert!(
+                location.contains("error=account_exists"),
+                "{door}: the refusal names the reason"
+            );
+            assert!(!location.contains("axiam_link_offer"), "{door}: no offer");
+        } else {
+            assert_eq!(out.status, 409, "{door}");
+            assert!(out.body.get("link_offer").is_none(), "{door}");
+        }
+        assert_eq!((out.users, out.federation_links), (0, 0), "{door}");
+        assert!(!out.sets_session, "{door}");
+    }
+}
+
+/// The reactors are asked about the account that will exist: not about an
+/// address that is taken (nobody is created), and about the free variant of a
+/// username that is.
+#[actix_rt::test]
+async fn pc1_the_reactors_see_the_username_the_account_gets() {
+    let out = run_oidc_callback_with_local(
+        false,
+        IdTokenSigner::Idp,
+        "newcomer@example.com",
+        Some(("newcomer@example.com", "someone-else@example.com")),
+    )
+    .await;
+    assert_eq!(out.status, 200);
+    let newcomer = out
+        .accounts
+        .iter()
+        .find(|u| u.email == "newcomer@example.com")
+        .unwrap();
+    assert_eq!(
+        event_gate::events(&out.seen),
+        ["user.pre_create", "login.post_auth", "token.pre_issue"]
+    );
+    for event in ["user.pre_create", "login.post_auth"] {
+        assert_eq!(
+            event_gate::calls(&out.seen, event)[0]["username"],
+            newcomer.username,
+            "{event}"
+        );
+    }
+
+    let out = run_oidc_callback_as(false, IdTokenSigner::Idp, "admin@example.com").await;
+    assert_eq!(out.status, 409);
+    assert!(event_gate::events(&out.seen).is_empty());
+}
+
 /// U-2a — the redirect / callback URLs an operator registers at a provider come
 /// from the server, built from the effective issuer and `SSO_SPA_ORIGINS`.
 #[actix_rt::test]
@@ -1630,4 +1929,50 @@ async fn the_callback_urls_are_built_by_the_server_from_issuer_and_spa_origins()
     )
     .await;
     assert_eq!(anon.status().as_u16(), 401);
+}
+
+// ---------------------------------------------------------------------------
+// A failed-login lockout stops a federated sign-in too
+// ---------------------------------------------------------------------------
+
+/// The provider vouches for a returning user whose account is locked out.
+/// The answer is the one an account locked by an administrator gets, no
+/// reactor is asked, no session or handoff code is issued, and nothing is
+/// written to the account. A lockout that has been served stops nobody, though
+/// the account is still pending verification, as every federated account is.
+async fn a_locked_out_account_is_refused_through(door: &str) {
+    let locked_out = ReturningUser::locked_for(3600);
+    let out = sign_in_through(door, event_gate::allowing(), Some(&locked_out)).await;
+    assert_eq!(out.status, 401, "{door}");
+    assert!(!out.sets_session, "{door}");
+    assert_eq!(out.post_auth_calls, 0, "{door}: the reactors");
+    assert_eq!((out.users, out.federation_links), (1, 1), "{door}");
+    locked_out.assert_refused_untouched(door);
+
+    let by_admin = ReturningUser::locked_by_an_administrator();
+    let reference = sign_in_through(door, event_gate::allowing(), Some(&by_admin)).await;
+    assert_eq!(
+        (out.status, &out.body),
+        (reference.status, &reference.body),
+        "{door}: a lockout answers as every refused account does"
+    );
+
+    let served = ReturningUser::locked_for(-60);
+    let out = sign_in_through(door, event_gate::allowing(), Some(&served)).await;
+    assert!([200, 303].contains(&out.status), "{door}");
+}
+
+#[actix_rt::test]
+async fn a_locked_out_account_is_not_signed_in_through_an_oidc_provider() {
+    a_locked_out_account_is_refused_through("oidc").await;
+}
+
+#[actix_rt::test]
+async fn a_locked_out_account_is_not_signed_in_through_apple() {
+    a_locked_out_account_is_refused_through("apple form_post").await;
+}
+
+#[actix_rt::test]
+async fn a_locked_out_account_is_not_signed_in_through_an_oauth2_provider() {
+    a_locked_out_account_is_refused_through("oauth2").await;
 }

@@ -358,6 +358,7 @@ impl Fx {
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         };
         tweak(&mut c);
@@ -415,7 +416,14 @@ impl Fx {
             nonce,
         };
         self.svc
-            .verify_native_id_token(&self.tenants, &self.replay, tenant_id, &request, now())
+            .verify_native_id_token(
+                &self.tenants,
+                &self.replay,
+                tenant_id,
+                &request,
+                now(),
+                &axiam_auth::new_account::NewAccountGate::open(),
+            )
             .await
     }
 
@@ -1038,6 +1046,68 @@ async fn an_expired_token_is_refused() {
     );
 }
 
+/// H-089 — the time claims are bounded before any arithmetic, and `nbf` is
+/// honoured when present.
+#[tokio::test]
+async fn hostile_time_claims_are_refused() {
+    let fx = Fx::new().await;
+    for patch in [
+        json!({ "exp": u64::MAX }),
+        json!({ "exp": i64::MAX }),
+        json!({ "exp": 253_402_300_800_i64 }),
+        json!({ "exp": -1 }),
+        json!({ "iat": u64::MAX }),
+        json!({ "iat": i64::MAX }),
+        json!({ "iat": -1 }),
+        json!({ "nbf": now() + 3600 }),
+        json!({ "nbf": u64::MAX }),
+        json!({ "nbf": -1 }),
+        json!({ "nbf": "soon" }),
+    ] {
+        let outcome = fx.sign_in(&fx.token(patch.clone())).await;
+        assert!(outcome.is_err(), "{patch}: {outcome:?}");
+    }
+    for nbf in [now() - 10, now() + 30] {
+        let outcome = fx.sign_in(&fx.token(json!({ "nbf": nbf }))).await;
+        assert!(outcome.is_ok(), "nbf={nbf}: {outcome:?}");
+    }
+    // A fraction is a `NumericDate` too (S2 review A, Q1).
+    let fractional = json!({
+        "iat": (now() - 5) as f64 + 0.5,
+        "exp": (now() + 300) as f64 + 0.5,
+        "auth_time": (now() - 60) as f64 + 0.5,
+    });
+    let outcome = fx.sign_in(&fx.token(fractional)).await;
+    assert!(outcome.is_ok(), "{outcome:?}");
+}
+
+/// H-091 — a running failed-login lockout stops a native sign-in.
+#[tokio::test]
+async fn a_locked_out_account_is_refused() {
+    let fx = Fx::new().await;
+    let first = fx.sign_in(&fx.token(json!({}))).await.unwrap();
+    SurrealUserRepository::new(fx.db.clone())
+        .update(
+            fx.tenant_id,
+            first.user_id,
+            UpdateUser {
+                // Only an account with a password of its own is ever locked
+                // for its failed attempts (S2-R1).
+                password_hash: Some("$argon2id$set-later".into()),
+                locked_until: Some(Some(chrono::Utc::now() + chrono::Duration::hours(1))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // Another token: the first one is spent.
+    let outcome = fx.sign_in(&fx.token(json!({ "iat": now() - 1 }))).await;
+    assert!(
+        matches!(outcome, Err(NativeLoginError::AccountRefused(_))),
+        "{outcome:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Step 5 — shape
 // ---------------------------------------------------------------------------
@@ -1269,6 +1339,7 @@ async fn an_unavailable_replay_guard_refuses() {
             fx.tenant_id,
             &request,
             now(),
+            &axiam_auth::new_account::NewAccountGate::open(),
         )
         .await
         .expect_err("a guard that cannot record must not accept");
@@ -1426,6 +1497,7 @@ async fn a_native_sign_in_and_a_browser_login_resolve_the_same_user() {
             &browser_nonce,
             None,
             None,
+            &axiam_auth::new_account::NewAccountGate::open(),
         )
         .await
         .expect("browser login");
@@ -1439,6 +1511,93 @@ async fn a_native_sign_in_and_a_browser_login_resolve_the_same_user() {
     assert_eq!(native_subject.user_id, browser.user.id);
     assert!(!native_subject.newly_provisioned);
     assert_eq!(native_subject.external_subject, "E-42");
+}
+
+/// H-066 — Apple's `user` form field is unsigned text the browser posts. It may
+/// name the person; it is never their address, their username or the subject
+/// that selects a link, not even through an `attribute_map` that reads those
+/// from `name` or `email`.
+#[tokio::test]
+async fn an_unsigned_form_field_never_becomes_an_identity() {
+    for attribute_map in [
+        json!({}),
+        json!({ "username": "name", "email": "email" }),
+        json!({ "external_subject": "email" }),
+    ] {
+        let fx = Fx::new().await;
+        // The account and the link an attacker would like to reach.
+        let victim = fx.sign_in(&fx.token(json!({}))).await.expect("victim");
+        let maps_subject = attribute_map.get("external_subject").is_some();
+        fx.update_provider(
+            fx.tenant_id,
+            fx.provider_id,
+            axiam_core::models::federation::UpdateFederationConfig {
+                attribute_map: Some(attribute_map.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        let nonce = Uuid::new_v4().to_string();
+        let id_token = fx.idp.key.sign(&fx.claims_with(json!({
+            "aud": WEB,
+            "sub": "no-address",
+            "email": null,
+            "email_verified": null,
+            "name": null,
+            "preferred_username": null,
+            "nonce": nonce,
+        })));
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "opaque",
+                "id_token": id_token,
+                "token_type": "Bearer",
+            })))
+            .mount(&fx.idp.server)
+            .await;
+        let config = SurrealFederationConfigRepository::new(fx.db.clone())
+            .get_by_id(fx.tenant_id, fx.provider_id)
+            .await
+            .unwrap();
+        let outcome = fx
+            .svc
+            .handle_callback_for(
+                &config,
+                fx.tenant_id,
+                "code",
+                "https://rp.example/cb",
+                &nonce,
+                None,
+                Some(&json!({
+                    "email": "claimed@example.com",
+                    "email_verified": true,
+                    "name": "Ada \u{202E}Lovelace",
+                })),
+                &axiam_auth::new_account::NewAccountGate::open(),
+            )
+            .await;
+        if maps_subject {
+            // No signed value names a subject: refused, not taken from the form.
+            outcome.expect_err("an unsigned subject");
+            continue;
+        }
+        let result = outcome.expect("a first sign-in without an address");
+        assert_ne!(result.user.id, victim.user_id);
+        assert_eq!(
+            result.user.email,
+            format!("no-address.{}@federated.local", config.id),
+            "{attribute_map}"
+        );
+        assert_eq!(
+            result.user.username,
+            format!("federated-{}-no-address", config.id),
+            "{attribute_map}"
+        );
+        assert!(result.user.email_verified_at.is_none());
+        assert_eq!(result.federation_link.external_email, None);
+        assert_eq!(result.user.metadata["display_name"], "Ada Lovelace");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1499,12 +1658,13 @@ fn native_requires_a_marker_x4_refuses() {
 
 #[test]
 fn the_iat_bounds_are_inclusive_and_the_future_has_the_leeway() {
-    assert_eq!(check_iat(Some(1_000), 1_300, 300), Ok(()));
+    let at = |secs| Ok(chrono::DateTime::from_timestamp(secs, 0).unwrap());
+    assert_eq!(check_iat(Some(1_000), 1_300, 300), at(1_000));
     assert_eq!(
         check_iat(Some(1_000), 1_301, 300),
         Err(NativeLoginError::TooOld)
     );
-    assert_eq!(check_iat(Some(1_060), 1_000, 300), Ok(()));
+    assert_eq!(check_iat(Some(1_060), 1_000, 300), at(1_060));
     assert_eq!(
         check_iat(Some(1_061), 1_000, 300),
         Err(NativeLoginError::IssuedInFuture)

@@ -143,6 +143,7 @@ async fn provider(
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         })
         .await
@@ -1045,6 +1046,7 @@ async fn push_handle(f: &Fixture, client_id: &str, hint: Option<&str>) -> String
                 ..Default::default()
             },
             expires_at: chrono::Utc::now() + chrono::Duration::seconds(60),
+            resumed: None,
         })
         .await
         .expect("the pushed request must store");

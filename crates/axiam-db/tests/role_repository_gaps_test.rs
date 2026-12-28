@@ -407,7 +407,7 @@ async fn unassign_from_user_cross_tenant_is_denied() {
 }
 
 // ---------------------------------------------------------------------------
-// Duplicate assignment (idx_has_role_unique) -> conflict
+// Duplicate assignment (idx_has_role_scope_unique) -> conflict
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -430,7 +430,7 @@ async fn assign_to_user_duplicate_edge_is_rejected() {
         .unwrap();
 
     // Assigning the exact same (user, role, no resource) edge again must
-    // fail — it hits idx_has_role_unique.
+    // fail — it hits idx_has_role_scope_unique.
     let result = repo
         .assign_to_user(tenant_id, user_id, role.id, AssignmentScope::global())
         .await;

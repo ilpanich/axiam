@@ -2,7 +2,9 @@
 
 use std::net::IpAddr;
 
-use actix_web::{HttpResponse, web};
+use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
+use axiam_audit::AuditRequestMetadata;
+use axiam_core::error::AxiamError;
 use axiam_core::models::webhook::{CreateWebhook, RetryPolicy, UpdateWebhook, Webhook};
 use axiam_core::repository::{PaginatedResult, Pagination, WebhookRepository};
 use chrono::{DateTime, Utc};
@@ -25,7 +27,8 @@ pub struct CreateWebhookRequest {
     pub url: String,
     /// Event types to subscribe to (e.g. `["user.created", "auth.login"]`).
     pub events: Vec<String>,
-    /// HMAC-SHA256 shared secret for signing payloads.
+    /// Shared secret deliveries are signed with (HMAC-SHA256 for `v1`,
+    /// HMAC-SHA-512 for `v2`).
     pub secret: String,
     /// Optional retry policy override.
     pub retry_policy: Option<RetryPolicy>,
@@ -37,11 +40,29 @@ pub struct UpdateWebhookRequest {
     pub events: Option<Vec<String>>,
     pub enabled: Option<bool>,
     pub retry_policy: Option<RetryPolicy>,
-    /// New HMAC-SHA256 shared secret (D-02 secret rotation). Encrypted
-    /// server-side with AES-256-GCM before storage; omit to leave the
-    /// existing secret untouched.
+    /// New shared secret (D-02 secret rotation). Encrypted server-side with
+    /// AES-256-GCM before storage; omit to leave the existing secret
+    /// untouched. The replaced secret keeps signing beside the new one for
+    /// `secret_grace_secs`. Sending the current secret again changes nothing,
+    /// except that with a `secret_grace_secs` of `0` it ends an open window.
     pub secret: Option<String>,
+    /// How long the replaced secret keeps signing, in seconds: 0 to 604800
+    /// (seven days), 86400 (a day) when left out. `0` ends it at once, for a
+    /// receiver that is no longer trusted; with the current secret, `0` ends the
+    /// window an earlier change opened, and changes no secret. Only together
+    /// with `secret`.
+    #[schema(minimum = 0, maximum = 604800, default = 86400)]
+    pub secret_grace_secs: Option<u32>,
 }
+
+/// How long a replaced webhook secret keeps signing unless the request says
+/// otherwise (CA-08).
+const DEFAULT_SECRET_GRACE_SECS: u32 = 86_400;
+/// The longest a request may ask for: seven days.
+const MAX_SECRET_GRACE_SECS: u32 = 604_800;
+/// How often one request compares its secret with the stored one again because
+/// another request changed that in between.
+const MAX_SECRET_CHANGE_ATTEMPTS: u32 = 5;
 
 /// Webhook response — omits the shared secret.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -52,12 +73,17 @@ pub struct WebhookResponse {
     pub events: Vec<String>,
     pub enabled: bool,
     pub retry_policy: RetryPolicy,
+    /// Until when the secret that was replaced last keeps signing deliveries
+    /// beside the current one; `null` when none does.
+    pub previous_secret_expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 impl From<Webhook> for WebhookResponse {
     fn from(w: Webhook) -> Self {
+        let previous_secret_expires_at =
+            w.active_previous_secret(Utc::now()).map(|(_, until)| until);
         Self {
             id: w.id,
             tenant_id: w.tenant_id,
@@ -65,6 +91,7 @@ impl From<Webhook> for WebhookResponse {
             events: w.events,
             enabled: w.enabled,
             retry_policy: w.retry_policy,
+            previous_secret_expires_at,
             created_at: w.created_at,
             updated_at: w.updated_at,
         }
@@ -196,6 +223,10 @@ pub async fn get<C: Connection + Clone>(
     responses(
         (status = 200, description = "Webhook updated",
          body = WebhookResponse),
+        (status = 400, description = "An invalid value; `secret_grace_secs` \
+         without `secret`, or above 604800"),
+        (status = 409, description = "The secret was changed by other requests \
+         at the same time"),
     ),
     security(("bearer" = []), ("service_account" = []))
 )]
@@ -204,6 +235,7 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
+    http_req: HttpRequest,
     body: web::Json<UpdateWebhookRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("webhooks:update", Uuid::nil())
@@ -220,31 +252,131 @@ pub async fn update<C: Connection + Clone>(
     if let Some(ref rp) = req.retry_policy {
         validate_retry_policy(rp)?;
     }
-    // D-02: secret rotation — encrypt the new secret (fail-closed) when the
-    // caller supplies one; otherwise leave the stored secret untouched.
-    let encrypted_secret = match req.secret {
-        Some(ref s) if s.is_empty() => {
+    let grace_secs = match (&req.secret, req.secret_grace_secs) {
+        (None, Some(_)) => {
+            return Err(validation_err(
+                "secret_grace_secs is only valid together with secret",
+            ));
+        }
+        (_, Some(secs)) if secs > MAX_SECRET_GRACE_SECS => {
+            return Err(validation_err(format!(
+                "secret_grace_secs must be at most {MAX_SECRET_GRACE_SECS} (seven days)"
+            )));
+        }
+        (_, secs) => secs.unwrap_or(DEFAULT_SECRET_GRACE_SECS),
+    };
+    let input = UpdateWebhook {
+        url: req.url,
+        events: req.events,
+        enabled: req.enabled,
+        retry_policy: req.retry_policy,
+        ..UpdateWebhook::default()
+    };
+    let webhook = match req.secret {
+        Some(s) if s.is_empty() => {
             return Err(validation_err("secret must not be empty"));
         }
-        Some(ref s) => Some(state.events.webhook_delivery.encrypt_secret(s)?),
-        None => None,
+        Some(secret) => {
+            let (webhook, change) =
+                update_with_secret(&state, principal.tenant_id, id, input, &secret, grace_secs)
+                    .await?;
+            // CA-08: the request row says `PUT /api/v1/webhooks/{id}` for
+            // every change; this one changed what signs.
+            let mut members = serde_json::Map::new();
+            match change {
+                SecretChange::None => {}
+                SecretChange::Rotated => {
+                    members.insert("secret_rotated".into(), true.into());
+                    members.insert("grace_secs".into(), grace_secs.into());
+                }
+                SecretChange::GraceEnded => {
+                    members.insert("previous_secret_ended".into(), true.into());
+                }
+            }
+            if !members.is_empty() {
+                http_req
+                    .extensions_mut()
+                    .insert(AuditRequestMetadata(members));
+            }
+            webhook
+        }
+        None => {
+            state
+                .events
+                .webhook_repo
+                .update(principal.tenant_id, id, input)
+                .await?
+        }
     };
-    let webhook = state
-        .events
-        .webhook_repo
-        .update(
-            principal.tenant_id,
-            id,
-            UpdateWebhook {
-                url: req.url,
-                events: req.events,
-                enabled: req.enabled,
-                retry_policy: req.retry_policy,
-                secret: encrypted_secret,
-            },
-        )
-        .await?;
     Ok(HttpResponse::Ok().json(WebhookResponse::from(webhook)))
+}
+
+/// What a request that names a secret changed about what signs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecretChange {
+    /// Nothing: it named the current secret.
+    None,
+    /// It named another secret, which is the current one now.
+    Rotated,
+    /// It named the current secret and ended the window of the previous one.
+    GraceEnded,
+}
+
+/// Apply `input` and make `secret` the webhook's secret (D-02, CA-08); says
+/// what that changed.
+///
+/// The stored secret is ciphertext under a random nonce, so only this layer can
+/// see that `secret` is already the current one, in which case no secret column
+/// changes: a client that repeats its request must not push the secret it
+/// replaced out of the grace window. With a grace of 0 it ends that window (B4):
+/// the caller proves nothing new, and only says that the replaced secret must
+/// not sign any longer. The comparison holds only for the secret
+/// it was made with, so the write names that one, and a request that lost to
+/// another compares again.
+async fn update_with_secret<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    id: Uuid,
+    input: UpdateWebhook,
+    secret: &str,
+    grace_secs: u32,
+) -> Result<(Webhook, SecretChange), AxiamApiError> {
+    let repo = &state.events.webhook_repo;
+    // Fail-closed: nothing is written without an encryption key.
+    let encrypted = state.events.webhook_delivery.encrypt_secret(secret)?;
+    let mut attempt = 1;
+    loop {
+        let stored = repo.get_by_id(tenant_id, id).await?;
+        let unchanged = state
+            .events
+            .webhook_delivery
+            .is_stored_secret(&stored.secret, secret);
+        let (what, change) = if !unchanged {
+            let change = UpdateWebhook {
+                secret: Some(encrypted.clone()),
+                secret_grace_secs: grace_secs,
+                expected_secret: Some(stored.secret),
+                ..input.clone()
+            };
+            (SecretChange::Rotated, change)
+        } else if grace_secs == 0 && stored.active_previous_secret(Utc::now()).is_some() {
+            let change = UpdateWebhook {
+                end_secret_grace: true,
+                expected_secret: Some(stored.secret),
+                ..input.clone()
+            };
+            (SecretChange::GraceEnded, change)
+        } else {
+            (SecretChange::None, input.clone())
+        };
+        match repo.update(tenant_id, id, change).await {
+            Ok(webhook) => return Ok((webhook, what)),
+            Err(AxiamError::Conflict { .. }) if attempt < MAX_SECRET_CHANGE_ATTEMPTS => {
+                attempt += 1;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 /// `DELETE /api/v1/webhooks/{id}`

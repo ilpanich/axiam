@@ -48,6 +48,11 @@ pub enum MailType {
     /// unlink the owner did not make is noticed. Carries the provider's
     /// display name only.
     FederationUnlinked,
+    /// The password of an existing account was changed (PWD-NOTICE). Sent to
+    /// the account's own address after every change, so one its owner did not
+    /// make is noticed. Carries when and how it was changed and the display
+    /// names of the linked providers; no password, token, link or IP address.
+    PasswordChanged,
 }
 
 impl MailType {
@@ -69,6 +74,7 @@ impl MailType {
         Self::FederationLinked,
         Self::FederationLinkInvitation,
         Self::FederationUnlinked,
+        Self::PasswordChanged,
     ];
 }
 

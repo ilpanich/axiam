@@ -3,7 +3,7 @@
 use axiam_core::error::AxiamResult;
 use axiam_core::id::new_id;
 use axiam_core::models::oauth2_registration_token::{
-    CreateOAuth2RegistrationToken, OAuth2RegistrationToken,
+    CreateOAuth2RegistrationToken, OAuth2RegistrationToken, RegistrationTokenRevocation,
 };
 use axiam_core::repository::OAuth2RegistrationTokenRepository;
 use chrono::{DateTime, Utc};
@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::take_first_or_not_found;
+use crate::helpers::{classify_write_error, retry_on_write_conflict, take_first_or_not_found};
 
 #[derive(Debug, SurrealValue)]
 struct TokenRowWithId {
@@ -25,6 +25,8 @@ struct TokenRowWithId {
     expires_at: DateTime<Utc>,
     used_at: Option<DateTime<Utc>>,
     used_by_client_id: Option<String>,
+    revoked_at: Option<DateTime<Utc>>,
+    revoked_by: Option<String>,
     created_at: DateTime<Utc>,
 }
 
@@ -43,6 +45,11 @@ impl TokenRowWithId {
             expires_at: self.expires_at,
             used_at: self.used_at,
             used_by_client_id: self.used_by_client_id,
+            revoked_at: self.revoked_at,
+            revoked_by: self
+                .revoked_by
+                .map(|id| parse(&id, "revoked_by"))
+                .transpose()?,
             created_at: self.created_at,
         })
     }
@@ -129,39 +136,101 @@ impl<C: Connection> OAuth2RegistrationTokenRepository
     /// of the race read it first.
     ///
     /// The `UPDATE` returns the rows it wrote, so a non-empty result *is* the
-    /// proof that this call is the one that spent the token.
+    /// proof that this call is the one that spent the token. One that conflicts
+    /// with another write of the row (a second registration, a revocation) has
+    /// written nothing and runs again on what the other left.
     async fn consume_by_token_hash(
         &self,
         tenant_id: Uuid,
         token_hash: &str,
         now: DateTime<Utc>,
     ) -> AxiamResult<Option<OAuth2RegistrationToken>> {
-        let result = self
-            .db
-            .current()
-            .query(
-                "UPDATE oauth2_registration_token SET used_at = $now \
-                 WHERE token_hash = $token_hash \
-                   AND tenant_id = $tenant_id \
-                   AND used_at IS NONE \
-                   AND expires_at > $now \
-                 RETURN meta::id(id) AS record_id, *",
-            )
-            .bind(("token_hash", token_hash.to_string()))
-            .bind(("tenant_id", tenant_id.to_string()))
-            .bind(("now", now))
-            .await
-            .map_err(DbError::from)?;
-
-        let mut result = result
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-
-        let rows: Vec<TokenRowWithId> = result.take(0).map_err(DbError::from)?;
+        let rows = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE oauth2_registration_token SET used_at = $now \
+                     WHERE token_hash = $token_hash \
+                       AND tenant_id = $tenant_id \
+                       AND used_at IS NONE \
+                       AND revoked_at IS NONE \
+                       AND expires_at > $now \
+                     RETURN meta::id(id) AS record_id, *",
+                )
+                .bind(("token_hash", token_hash.to_string()))
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("now", now))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e, "oauth2_registration_token"))?;
+            result.take::<Vec<TokenRowWithId>>(0).map_err(DbError::from)
+        })
+        .await?;
         match rows.into_iter().next() {
             Some(row) => Ok(Some(row.try_into_token()?)),
             None => Ok(None),
         }
+    }
+
+    /// The conditions of [`Self::consume_by_token_hash`], on the row's id. The
+    /// row is read only when nothing matched, to say why.
+    async fn revoke(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        revoked_by: Uuid,
+        now: DateTime<Utc>,
+    ) -> AxiamResult<RegistrationTokenRevocation> {
+        let rows = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE type::record('oauth2_registration_token', $id) SET \
+                         revoked_at = $now, revoked_by = $revoked_by, expires_at = $now \
+                     WHERE tenant_id = $tenant_id \
+                       AND used_at IS NONE \
+                       AND revoked_at IS NONE \
+                       AND expires_at > $now \
+                     RETURN meta::id(id) AS record_id, *",
+                )
+                .bind(("id", id.to_string()))
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("revoked_by", revoked_by.to_string()))
+                .bind(("now", now))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e, "oauth2_registration_token"))?;
+            result.take::<Vec<TokenRowWithId>>(0).map_err(DbError::from)
+        })
+        .await?;
+        if let Some(row) = rows.into_iter().next() {
+            return Ok(RegistrationTokenRevocation::Revoked(row.try_into_token()?));
+        }
+
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT meta::id(id) AS record_id, * FROM \
+                 type::record('oauth2_registration_token', $id) \
+                 WHERE tenant_id = $tenant_id",
+            )
+            .bind(("id", id.to_string()))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let rows: Vec<TokenRowWithId> = result.take(0).map_err(DbError::from)?;
+        Ok(match rows.into_iter().next() {
+            None => RegistrationTokenRevocation::NotFound,
+            Some(row) if row.used_at.is_some() => RegistrationTokenRevocation::Used,
+            Some(_) => RegistrationTokenRevocation::AlreadyEnded,
+        })
     }
 
     async fn list_for_tenant(&self, tenant_id: Uuid) -> AxiamResult<Vec<OAuth2RegistrationToken>> {

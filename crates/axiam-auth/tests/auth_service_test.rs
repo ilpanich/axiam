@@ -2310,6 +2310,7 @@ async fn login_mfa_enforced_local_password_of_federated_user_is_held_at_mfa_setu
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         })
         .await
@@ -2386,6 +2387,71 @@ async fn enroll_mfa_with_setup_token_succeeds() {
 
     assert!(!enrollment.secret_base32.is_empty());
     assert!(enrollment.totp_uri.starts_with("otpauth://totp/"));
+}
+
+/// S1 gate N: a setup token outlives the sign-in that issued it, so enrolling
+/// asks the account's status again, as confirming the enrolment does.
+#[tokio::test]
+async fn enroll_mfa_with_setup_token_refuses_a_shut_out_account() {
+    use axiam_core::models::user::UserStatus;
+
+    for status in [
+        UserStatus::Locked,
+        UserStatus::Inactive,
+        UserStatus::Deleted,
+        UserStatus::Anonymized,
+    ] {
+        let (
+            user_repo,
+            session_repo,
+            fed_repo,
+            refresh_token_repo,
+            org_id,
+            tenant_id,
+            user_id,
+            _db,
+        ) = setup().await;
+        let svc = AuthService::new(
+            user_repo.clone(),
+            session_repo,
+            fed_repo,
+            refresh_token_repo,
+            test_config(),
+            Arc::new(tokio::sync::Semaphore::new(4)),
+        );
+        let LoginResult::MfaSetupRequired(setup) = svc
+            .login(LoginInput {
+                tenant_id,
+                org_id,
+                username_or_email: "alice".into(),
+                password: test_password(),
+                ip_address: None,
+                user_agent: None,
+                mfa_policy: mfa_enforced_policy(),
+                lockout_policy: None,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected MfaSetupRequired");
+        };
+        user_repo
+            .update(
+                tenant_id,
+                user_id,
+                UpdateUser {
+                    status: Some(status.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let refused = svc.enroll_mfa_with_setup_token(&setup.setup_token).await;
+        assert!(refused.is_err(), "{status:?}: enrolment was answered");
+        let user = user_repo.get_by_id(tenant_id, user_id).await.unwrap();
+        assert!(user.mfa_secret.is_none(), "{status:?}: a secret was stored");
+    }
 }
 
 #[tokio::test]
@@ -4381,7 +4447,12 @@ async fn sr11_1_a_sign_in_landing_during_a_reset_leaves_no_session() {
 
     let email = verified_email(&users, tenant_id, user_id).await;
     let (raw_token, _, _) = svc
-        .initiate_reset(tenant_id, &email, 1, None)
+        .initiate_reset(
+            tenant_id,
+            &email,
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -4408,7 +4479,7 @@ async fn sr11_1_a_sign_in_landing_during_a_reset_leaves_no_session() {
         &raw_token,
         &other_password(),
         &policy,
-        None,
+        &axiam_auth::password::Peppers::default(),
         None,
     )
     .await
@@ -4746,6 +4817,10 @@ struct ConsumeHookedSessionRepo {
 
 impl SessionRepository for ConsumeHookedSessionRepo {
     async fn create(&self, input: CreateSession) -> AxiamResult<Session> {
+        let snapshot = self.snapshot_before_create.lock().unwrap().take();
+        if let Some(hook) = snapshot {
+            hook().await;
+        }
         self.inner.create(input).await
     }
     async fn create_if_credential_version(
@@ -4978,7 +5053,12 @@ async fn sr16_1_a_reset_between_the_rotations_consume_and_create_leaves_no_sessi
     );
     let email = verified_email(&w.users, w.tenant_id, w.user_id).await;
     let (raw_reset, _, _) = reset
-        .initiate_reset(w.tenant_id, &email, 1, None)
+        .initiate_reset(
+            w.tenant_id,
+            &email,
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -4991,7 +5071,7 @@ async fn sr16_1_a_reset_between_the_rotations_consume_and_create_leaves_no_sessi
                     &raw_reset,
                     &other_password(),
                     &sr16_policy(),
-                    None,
+                    &axiam_auth::password::Peppers::default(),
                     None,
                 )
                 .await
@@ -5046,7 +5126,12 @@ async fn qr17_1_a_rotation_committed_after_a_reset_and_its_revocations_does_not_
     );
     let email = verified_email(&w.users, w.tenant_id, w.user_id).await;
     let (raw_reset, _, _) = reset
-        .initiate_reset(w.tenant_id, &email, 1, None)
+        .initiate_reset(
+            w.tenant_id,
+            &email,
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -5059,7 +5144,7 @@ async fn qr17_1_a_rotation_committed_after_a_reset_and_its_revocations_does_not_
                     &raw_reset,
                     &other_password(),
                     &sr16_policy(),
-                    None,
+                    &axiam_auth::password::Peppers::default(),
                     None,
                 )
                 .await
@@ -6045,4 +6130,216 @@ async fn verified_email<U: axiam_core::repository::UserRepository>(
         .await
         .unwrap()
         .email
+}
+
+// -----------------------------------------------------------------------
+// H-001 — a setup token does not outlive the account's status or lock
+// -----------------------------------------------------------------------
+
+/// An account disabled or locked out inside the setup token's lifetime gets
+/// no session and no factor: not through the TOTP confirm, and not through
+/// the token spend the WebAuthn setup finish starts with.
+#[tokio::test]
+async fn setup_token_completion_refuses_a_disabled_or_locked_account() {
+    let refusals = [
+        UpdateUser {
+            status: Some(UserStatus::Inactive),
+            ..Default::default()
+        },
+        UpdateUser {
+            status: Some(UserStatus::Locked),
+            ..Default::default()
+        },
+        UpdateUser {
+            locked_until: Some(Some(Utc::now() + chrono::Duration::hours(1))),
+            ..Default::default()
+        },
+    ];
+
+    for change in refusals {
+        let (user_repo, session_repo, fed_repo, refresh_token_repo, org_id, tenant_id, user_id, db) =
+            setup().await;
+        let svc = AuthService::new(
+            user_repo,
+            session_repo,
+            fed_repo,
+            refresh_token_repo,
+            test_config(),
+            Arc::new(tokio::sync::Semaphore::new(4)),
+        );
+        let setup_token = match svc
+            .login(LoginInput {
+                tenant_id,
+                org_id,
+                username_or_email: "alice".into(),
+                password: test_password(),
+                ip_address: None,
+                user_agent: None,
+                mfa_policy: mfa_enforced_policy(),
+                lockout_policy: None,
+            })
+            .await
+            .unwrap()
+        {
+            LoginResult::MfaSetupRequired(s) => s.setup_token,
+            _ => panic!("expected MfaSetupRequired, got another variant"),
+        };
+        let enrollment = svc.enroll_mfa_with_setup_token(&setup_token).await.unwrap();
+        let code = totp_from_secret(&enrollment.secret_base32, "alice@example.com")
+            .generate_current()
+            .to_string();
+
+        let repo = SurrealUserRepository::new(db.clone());
+        repo.update(tenant_id, user_id, change.clone())
+            .await
+            .unwrap();
+
+        assert!(
+            svc.confirm_mfa_with_setup_token(&setup_token, &code, None, None)
+                .await
+                .is_err(),
+            "TOTP confirm completed a sign-in after {change:?}"
+        );
+        assert!(
+            svc.spend_setup_token(&setup_token).await.is_err(),
+            "WebAuthn setup finish would proceed after {change:?}"
+        );
+        let stored = repo.get_by_id(tenant_id, user_id).await.unwrap();
+        assert!(!stored.mfa_enabled, "a factor was stored after {change:?}");
+    }
+}
+
+// -----------------------------------------------------------------------
+// S1 gate A: a disable or lock that lands while a session is being minted
+// -----------------------------------------------------------------------
+
+/// What an administrator's disable or lock does: the status, then the
+/// revocation of every session, which finds none yet.
+fn suspend(w: &RotationWorld, status: UserStatus) -> RotationHook {
+    let (users, sessions) = (w.users.clone(), w.sessions.clone());
+    let (tenant_id, user_id) = (w.tenant_id, w.user_id);
+    Box::new(move || {
+        Box::pin(async move {
+            users
+                .update(
+                    tenant_id,
+                    user_id,
+                    UpdateUser {
+                        status: Some(status),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            sessions
+                .invalidate_user_sessions(tenant_id, user_id)
+                .await
+                .unwrap();
+        })
+    })
+}
+
+/// A sign-in whose session row commits after a concurrent disable or lock (and
+/// its revocation) gets no tokens and leaves no session, whether AXIAM verified
+/// a credential of its own or (federated, `None`) an upstream did.
+#[tokio::test]
+async fn a_sign_in_overtaken_by_a_disable_or_lock_leaves_no_session() {
+    use axiam_core::models::session::{Amr, AuthenticationEvidence};
+
+    for status in [
+        UserStatus::Inactive,
+        UserStatus::Locked,
+        UserStatus::Deleted,
+    ] {
+        for federated in [false, true] {
+            let w = RotationWorld::new().await;
+            let version = w
+                .users
+                .get_by_id(w.tenant_id, w.user_id)
+                .await
+                .unwrap()
+                .credential_version;
+            w.arm_snapshot(suspend(&w, status.clone()));
+            let result = w
+                .hooked
+                .create_session_and_tokens(
+                    w.user_id,
+                    w.tenant_id,
+                    w.org_id,
+                    None,
+                    None,
+                    AuthenticationEvidence::now(vec![Amr::Pwd]),
+                    (!federated).then_some(version),
+                )
+                .await;
+            assert!(
+                matches!(
+                    result,
+                    Err(AxiamError::AuthenticationFailed { ref reason })
+                        if reason == "invalid credentials"
+                ),
+                "{status:?}, federated: {federated}: {:?}",
+                result.map(|_| "tokens")
+            );
+            assert!(
+                w.sessions
+                    .list_by_user(w.tenant_id, w.user_id)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "{status:?}, federated: {federated}: the session outlived the revocation"
+            );
+        }
+    }
+}
+
+/// Control: a federated account is `PendingVerification` for life, and its
+/// sign-in is not refused by the re-read.
+#[tokio::test]
+async fn a_pending_federated_account_still_signs_in() {
+    use axiam_core::models::session::{Amr, AuthenticationEvidence};
+
+    let w = RotationWorld::new().await;
+    w.arm_snapshot(suspend(&w, UserStatus::PendingVerification));
+    w.hooked
+        .create_session_and_tokens(
+            w.user_id,
+            w.tenant_id,
+            w.org_id,
+            None,
+            None,
+            AuthenticationEvidence::now(vec![Amr::Fed]),
+            None,
+        )
+        .await
+        .expect("a pending account may act");
+}
+
+/// The same window in a rotation: between its status check (which may read the
+/// record cache) and its session write.
+#[tokio::test]
+async fn a_rotation_overtaken_by_a_disable_or_lock_leaves_no_session() {
+    for status in [UserStatus::Inactive, UserStatus::Locked] {
+        let w = RotationWorld::new().await;
+        let out = login_alice(&w.plain, w.tenant_id, w.org_id).await;
+        w.arm_snapshot(suspend(&w, status.clone()));
+        let result = w.hooked.refresh(w.rotate_input(&out.refresh_token)).await;
+        assert!(
+            matches!(
+                result,
+                Err(AxiamError::AuthenticationFailed { ref reason })
+                    if reason == "invalid token: refresh token not found or already used"
+            ),
+            "{status:?}: {:?}",
+            result.map(|_| "tokens")
+        );
+        assert!(
+            w.sessions
+                .list_by_user(w.tenant_id, w.user_id)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{status:?}: the rotated session outlived the revocation"
+        );
+    }
 }

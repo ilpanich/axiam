@@ -208,6 +208,7 @@ async fn setup() -> Fixture {
         require_pkce: None,
         button_icon: None,
         allow_sha1_signatures: None,
+        manages_accounts: None,
         idp_metadata_signing_cert_pem: None,
     };
     let configs = SurrealFederationConfigRepository::new(db.clone());
@@ -1081,7 +1082,13 @@ impl DynReactorGate for FixedGate {
         payload: Value,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ReactorOutcome> + Send + 'a>> {
         self.seen.lock().unwrap().push((event, payload));
-        Box::pin(std::future::ready(self.outcome.clone()))
+        // The event under test; `user.pre_create`, asked first about a new
+        // account (PC-1), passes.
+        Box::pin(std::future::ready(if event == "login.post_auth" {
+            self.outcome.clone()
+        } else {
+            ReactorOutcome::Allow
+        }))
     }
 
     fn can_dispatch_dyn(&self) -> bool {
@@ -1170,6 +1177,196 @@ async fn a_login_post_auth_veto_refuses_the_native_grant() {
             axiam_core::models::audit::AuditOutcome::Failure
         );
     }
+}
+
+#[path = "support/event_gate.rs"]
+mod event_gate;
+
+async fn rows_of(f: &Fixture, table: &str) -> Vec<Value> {
+    let mut r =
+        f.db.query(format!(
+            "SELECT meta::id(id) AS id, username, email, metadata FROM {table} \
+             WHERE tenant_id = $tenant"
+        ))
+        .bind(("tenant", f.tenant_id.to_string()))
+        .await
+        .unwrap();
+    r.take(0).unwrap()
+}
+
+/// A nonce of its own for each sign-in, never a literal.
+fn fresh_nonce() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
+/// PC-1: both events are asked about the account a first native sign-in would
+/// create, before anything is written. Every refusal is the generic one, with
+/// its audit row, and leaves no account or link.
+#[actix_web::test]
+async fn pc1_a_refused_first_native_sign_in_leaves_no_account_behind() {
+    const BOTH: &[&str] = &["user.pre_create", "login.post_auth"];
+    for (event, asked) in [("user.pre_create", &BOTH[..1]), ("login.post_auth", BOTH)] {
+        for refusing in [event_gate::denying, event_gate::requiring_mfa] {
+            let f = setup().await;
+            let users_before = rows_of(&f, "user").await.len();
+            let (gate, seen) = refusing(&[event]);
+            let app = test_app!(@gate f, gate);
+            let app_client = native_client(&f, "ios-app").await;
+            let nonce = fresh_nonce();
+            let token = id_token(&f, &nonce, "ada", json!({}));
+            let (status, body) = token_endpoint!(
+                app,
+                f,
+                grant_body(&app_client, SLUG, &token, &nonce, "openid")
+            );
+            assert_eq!(rows_of(&f, "user").await.len(), users_before, "{event}");
+            assert!(rows_of(&f, "federation_link").await.is_empty(), "{event}");
+            assert_generic_invalid_grant(status, &body, event);
+            assert_eq!(session_rows(&f).await, 0, "{event}");
+            assert_eq!(event_gate::events(&seen), asked, "{event}");
+            assert_eq!(
+                reason_codes(&native_login_rows(&f).await),
+                ["reactor_denied"],
+                "{event}"
+            );
+        }
+    }
+}
+
+/// PC-1: the mutation of `user.pre_create` shapes the account, and the next
+/// native sign-in, which creates nothing, does not ask that event again.
+#[actix_web::test]
+async fn pc1_a_mutation_shapes_the_account_a_first_native_sign_in_creates() {
+    let f = setup().await;
+    let (gate, seen) = event_gate::patching(
+        "user.pre_create",
+        &[("username", "renamed"), ("metadata.department", "sales")],
+    );
+    let app = test_app!(@gate f, gate);
+    let app_client = native_client(&f, "ios-app").await;
+    for asked in [1, 1] {
+        let nonce = &fresh_nonce();
+        let token = id_token(&f, nonce, "ada", json!({}));
+        let (status, body) = token_endpoint!(
+            app,
+            f,
+            grant_body(&app_client, SLUG, &token, nonce, "openid")
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(event_gate::calls(&seen, "user.pre_create").len(), asked);
+        let sub = claims_of(body["access_token"].as_str().unwrap())["sub"].clone();
+        let users = rows_of(&f, "user").await;
+        let account = users.iter().find(|u| u["id"] == sub).unwrap();
+        assert_eq!(account["username"], "renamed");
+        assert_eq!(account["metadata"]["department"], "sales");
+        let calls = event_gate::calls(&seen, "login.post_auth");
+        let last = calls.last().unwrap();
+        assert_eq!(last["user_id"], sub);
+        assert_eq!(last["username"], "renamed");
+    }
+    assert_eq!(event_gate::calls(&seen, "login.post_auth").len(), 2);
+}
+
+/// The rule of every sign-in (S1 gate A): an account shut out while its session
+/// was being created holds no session and no token.
+#[actix_web::test]
+async fn an_account_disabled_during_the_sign_in_gets_no_session() {
+    for status in ["Inactive", "Locked", "Deleted"] {
+        let f = setup().await;
+        let app = test_app!(f);
+        let app_client = native_client(&f, "ios-app").await;
+        // The disable and its revocation land just before the session's row:
+        // the revocation has nothing to remove yet.
+        f.db.query(format!(
+            "DEFINE EVENT disabled ON TABLE session WHEN $event = 'CREATE' \
+             THEN (UPDATE type::record('user', $after.user_id) SET status = '{status}')"
+        ))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+        let nonce = &fresh_nonce();
+        let token = id_token(&f, nonce, "ada", json!({}));
+        let (http, body) = token_endpoint!(
+            app,
+            f,
+            grant_body(&app_client, SLUG, &token, nonce, "openid")
+        );
+        assert_generic_invalid_grant(http, &body, status);
+        assert_refused_without_a_token(http, &body, status);
+        assert_eq!(session_rows(&f).await, 0, "{status}");
+        let mut refresh =
+            f.db.query("SELECT VALUE meta::id(id) FROM oauth2_refresh_token")
+                .await
+                .unwrap();
+        assert!(refresh.take::<Vec<String>>(0).unwrap().is_empty());
+    }
+}
+
+/// S2-R1 — an account with a password of its own, which also signs in here:
+/// the sign-in clears its failed attempts, and never a lockout, not even one
+/// that starts while the session is being created.
+#[actix_web::test]
+async fn a_native_sign_in_clears_the_failures_of_an_account_with_a_password() {
+    use axiam_core::repository::UserRepository;
+    let f = setup().await;
+    let app = test_app!(f);
+    let app_client = native_client(&f, "ios-app").await;
+    let users = axiam_db::SurrealUserRepository::new(f.db.clone());
+    let sign_in = async || {
+        let nonce = &fresh_nonce();
+        let token = id_token(&f, nonce, "ada", json!({}));
+        let (status, body): (u16, Value) = token_endpoint!(
+            app,
+            f,
+            grant_body(&app_client, SLUG, &token, nonce, "openid")
+        );
+        (status, body)
+    };
+    let (status, body) = sign_in().await;
+    assert_eq!(status, 200, "{body}");
+    let user_id = users
+        .list(f.tenant_id, Pagination::default())
+        .await
+        .unwrap()
+        .items[0]
+        .id;
+    let failed = |hash: Option<&str>| axiam_core::models::user::UpdateUser {
+        password_hash: hash.map(Into::into),
+        failed_login_attempts: Some(4),
+        ..Default::default()
+    };
+    users
+        .update(f.tenant_id, user_id, failed(Some("$argon2id$set-later")))
+        .await
+        .unwrap();
+
+    let (status, body) = sign_in().await;
+    assert_eq!(status, 200, "{body}");
+    let row = users.get_by_id(f.tenant_id, user_id).await.unwrap();
+    assert_eq!(row.failed_login_attempts, 0);
+
+    users
+        .update(f.tenant_id, user_id, failed(None))
+        .await
+        .unwrap();
+    f.db.query(
+        "DEFINE EVENT locked_out ON TABLE session WHEN $event = 'CREATE' \
+         THEN (UPDATE type::record('user', $after.user_id) SET \
+             failed_login_attempts = 5, locked_until = time::now() + 1h)",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let sessions = session_rows(&f).await;
+    let (status, body) = sign_in().await;
+    assert_generic_invalid_grant(status, &body, "locked out meanwhile");
+    assert_eq!(session_rows(&f).await, sessions);
+    let row = users.get_by_id(f.tenant_id, user_id).await.unwrap();
+    assert_eq!(row.failed_login_attempts, 5);
+    assert!(row.locked_until.is_some());
 }
 
 /// An allowing gate is consulted with the user the token signed in, and the

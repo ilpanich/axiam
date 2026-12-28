@@ -185,3 +185,48 @@ async fn a_pre_v55_code_row_decodes_to_no_evidence_on_both_read_paths() {
     assert!(consumed.acr.is_none());
     assert!(consumed.amr.is_empty());
 }
+
+/// S1 gate B F5: the cleanup may not remove a spent code while a replay of it
+/// could still arrive, since the row is what tells a replay from an unknown
+/// code. A code goes a short grace after it expired, spent or not.
+#[tokio::test]
+async fn the_cleanup_keeps_a_spent_code_until_it_has_expired() {
+    let db = setup().await;
+    let repo = SurrealAuthorizationCodeRepository::new(db.clone());
+    let tenant_id = Uuid::new_v4();
+    let now = Utc::now();
+    for (hash, expires_at) in [
+        ("spent", now + Duration::minutes(10)),
+        ("just-expired", now - Duration::seconds(5)),
+        ("old", now - Duration::hours(1)),
+        ("old-spent", now - Duration::hours(1)),
+    ] {
+        let mut code = code(tenant_id, hash, None, None, vec![]);
+        code.expires_at = expires_at;
+        repo.create(code).await.unwrap();
+    }
+    repo.consume(tenant_id, "spent", CLIENT, REDIRECT)
+        .await
+        .unwrap();
+    db.query("UPDATE oauth2_auth_code SET used = true WHERE code_hash = 'old-spent'")
+        .await
+        .unwrap();
+
+    assert_eq!(repo.delete_expired().await.unwrap(), 2);
+
+    assert!(
+        repo.replayed_session(tenant_id, "spent", CLIENT, REDIRECT)
+            .await
+            .unwrap()
+            .is_some(),
+        "a replay of a spent code must still be recognised after a cleanup"
+    );
+    let mut left = db
+        .query("SELECT VALUE code_hash FROM oauth2_auth_code ORDER BY code_hash")
+        .await
+        .unwrap();
+    assert_eq!(
+        left.take::<Vec<String>>(0).unwrap(),
+        ["just-expired", "spent"]
+    );
+}

@@ -49,6 +49,14 @@ pub const SWEEP_JOBS: &[&str] = &[
     "ssf_event_buffer",
     // G-5 (T23.5.3, D-53 (1)): the step-up record's ten-minute expiry.
     "ssf_step_up",
+    // H-009: the login-hop record's ten-minute expiry.
+    "oauth2_login_hop",
+    // H-134: the five-minute proofs of a sign-in at a linked provider.
+    "federation_link_step_up",
+    // LINK-AT-SIGN-IN: the fifteen-minute offers to link a provider.
+    "federation_link_offer",
+    // CA-08: replaced webhook secrets whose grace window has ended.
+    "webhook_previous_secret",
     // G-7 (T23.7.1): the CIBA pending-request store's expiry.
     "ciba_request",
     // #753: refresh-token rows past their expiry plus the replay-detection
@@ -62,8 +70,21 @@ pub const SWEEP_JOBS: &[&str] = &[
     "amqp_nonce_replay",
     // G-A (#816, D-N10): the native sign-in replay store.
     "federation_id_token_replay",
+    // H-092: the external exchange's single-use store.
+    "external_token_exchange_replay",
     "gdpr_purge",
     "gdpr_export",
+    // H-139: delete marks left by a crashed organization delete.
+    "organization_delete_mark",
+    // H-143: used and expired mailed tokens.
+    "password_reset_token",
+    "email_verification_token",
+    // H-072: export jobs that are over (failed, downloaded or expired).
+    "gdpr_export_retention",
+    // CONSENT-IP: address and user agent on the consents of erased accounts.
+    "erased_consent_client_data",
+    // SESSION-SWEEP: expired sessions and finished participations.
+    "session_sweep",
     "audit_retention",
     // P23W4-06 (#535): the dynamic-registration sweeps. DCR and CIMD are tenant
     // settings, not a process switch, so the sweeps run on every start (each
@@ -260,10 +281,14 @@ mod tests {
             "saml_logout_run",
             "ssf_event_buffer",
             "ssf_step_up",
+            "oauth2_login_hop",
             "scim_reconcile",
             "ciba_request",
             // G-A (#816): the native sign-in replay store.
             "federation_id_token_replay",
+            "external_token_exchange_replay",
+            // CA-08: the replaced webhook secrets.
+            "webhook_previous_secret",
             // #753: the refresh-token rows past the replay-detection retention.
             "oauth2_refresh_token",
             // #638: the shared rate-limit table's sweep.

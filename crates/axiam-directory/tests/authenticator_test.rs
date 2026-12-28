@@ -105,6 +105,58 @@ async fn server() -> TestServer {
     .await
 }
 
+/// PQ-1: the deployment's key-exchange preference reaches the `ClientHello` a
+/// directory receives through the stored configuration.
+#[tokio::test]
+async fn the_key_exchange_preference_reaches_the_directory() {
+    use rustls::NamedGroup;
+
+    let ca = support::TestCa::new();
+    for (prefer, expected) in [
+        (
+            false,
+            [NamedGroup::X25519MLKEM768, NamedGroup::secp256r1MLKEM768],
+        ),
+        (
+            true,
+            [NamedGroup::secp384r1MLKEM1024, NamedGroup::X25519MLKEM768],
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hello = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let hello = tokio_rustls::LazyConfigAcceptor::new(Default::default(), tcp)
+                .await
+                .unwrap();
+            hello.client_hello().named_groups().unwrap().to_vec()
+        });
+        let server = server().await;
+        let tenant = Uuid::new_v4();
+        let mut config = config_for(&server, tenant);
+        config.url = format!("ldaps://localhost:{port}");
+        config.trust_anchors_pem = vec![ca.pem.clone()];
+        let repo = FakeRepo {
+            secret: Some(service_secret()),
+            ..FakeRepo::default()
+        };
+        repo.configs.lock().unwrap().insert(tenant, config);
+        let client =
+            support::loopback_client(ClientLimits::default()).with_prefer_strongest_kex(prefer);
+        let authenticator = RepositoryDirectoryAuthenticator::with_client(repo, Arc::new(client));
+        // The peer hangs up after the ClientHello, so signing in fails.
+        assert!(
+            authenticator
+                .authenticate(tenant, "alice", &alice_password())
+                .await
+                .is_err()
+        );
+        let groups = hello.await.unwrap();
+        assert_eq!(groups[..2], expected);
+        assert_eq!(groups.len(), 6);
+    }
+}
+
 #[tokio::test]
 async fn an_enabled_configuration_authenticates_end_to_end() {
     let server = server().await;

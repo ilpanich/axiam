@@ -210,6 +210,9 @@ async fn set_opaque_mode(db: &Surreal<TestDb>, org_id: Uuid, mode: OpaqueMode) {
 
 macro_rules! test_app {
     ($db:expr, $auth:expr) => {
+        test_app!($db, $auth, AppState::for_test($db.clone(), $auth.clone()))
+    };
+    ($db:expr, $auth:expr, $state:expr) => {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($auth.clone()))
@@ -217,10 +220,7 @@ macro_rules! test_app {
                     Arc::new(SurrealSessionRepository::new($db.clone()))
                         as Arc<dyn axiam_api_rest::SessionValidator>,
                 ))
-                .app_data(web::Data::new(AppState::for_test(
-                    $db.clone(),
-                    $auth.clone(),
-                )))
+                .app_data(web::Data::new($state))
                 .app_data(web::Data::new(
                     Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
                 ))
@@ -605,6 +605,156 @@ async fn an_unknown_identity_is_indistinguishable_from_a_known_one() {
     );
 }
 
+/// A complete `login/start` answer: status, headers, body size and body.
+struct StartAnswer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    size: usize,
+    body: serde_json::Value,
+}
+
+/// OPAQUE-LEN: the whole answer is the same for every account and for none,
+/// but for the random bytes of `ke2` and `opaque_session`, whose lengths are.
+#[actix_web::test]
+async fn opaque_len_every_start_answer_is_the_same_but_for_its_random_bytes() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("opaquelen");
+    let users = SurrealUserRepository::new(db.clone());
+    for name in ["bob", "dora"] {
+        let id = users
+            .create(CreateUser {
+                tenant_id,
+                username: name.into(),
+                email: format!("{name}@example.com"),
+                password: password().into(),
+                metadata: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        db.query("UPDATE type::record('user', $id) SET status = 'Active'")
+            .bind(("id", id.to_string()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        if name == "dora" {
+            users
+                .mark_directory_account(tenant_id, id, "entry-1")
+                .await
+                .unwrap();
+        }
+    }
+    // A second tenant, with a long slug.
+    let other_slug = format!("t{}", "x".repeat(60));
+    SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: org_id,
+            kind: TenantKind::Standard,
+            name: "n".repeat(200),
+            slug: other_slug.clone(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+
+    let state_of = |sql: &'static str| {
+        let db = db.clone();
+        async move {
+            db.query(format!("UPDATE type::record('user', $id) SET {sql}"))
+                .bind(("id", user_id.to_string()))
+                .await
+                .unwrap()
+                .check()
+                .unwrap();
+        }
+    };
+    const FRESH: &str = "failed_login_attempts = 0, locked_until = NONE, credential_version = 1";
+    let long = "l".repeat(5_000);
+    let own = serde_json::json!({ "org_id": org_id, "tenant_id": tenant_id });
+    let by_slug = serde_json::json!({ "org_id": org_id, "tenant_slug": "opaquelen-tenant" });
+    let other = serde_json::json!({ "org_id": org_id, "tenant_slug": other_slug });
+    let cases = [
+        ("a record", FRESH, USERNAME, &own),
+        ("a record, by email", FRESH, "alice@example.com", &own),
+        ("a record, tenant by slug", FRESH, USERNAME, &by_slug),
+        (
+            "a record, large counters",
+            "failed_login_attempts = 4000000000, locked_until = NONE, \
+             credential_version = 9000000000000000000",
+            USERNAME,
+            &own,
+        ),
+        (
+            "locked",
+            "failed_login_attempts = 9, locked_until = time::now() + 1h",
+            USERNAME,
+            &own,
+        ),
+        (
+            "inactive",
+            "status = 'Inactive', failed_login_attempts = 0, locked_until = NONE",
+            USERNAME,
+            &own,
+        ),
+        ("no record", FRESH, "bob", &own),
+        ("no record, by email", FRESH, "bob@example.com", &own),
+        ("a directory account", FRESH, "dora", &own),
+        ("unknown", FRESH, "nobody-at-all", &own),
+        ("unknown, one letter", FRESH, "x", &own),
+        ("unknown, 5,000 letters", FRESH, long.as_str(), &own),
+        ("another tenant", FRESH, USERNAME, &other),
+    ];
+
+    let mut answers = Vec::new();
+    for (n, (case, sql, identity, workspace)) in cases.into_iter().enumerate() {
+        state_of(sql).await;
+        let (_, ke1) = ClientLoginState::start(wrong_password()).unwrap();
+        let mut body = workspace.clone();
+        body["username_or_email"] = identity.into();
+        body["ke1"] = ke1.into();
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .peer_addr(peer(700 + n as u32))
+                .uri("/api/v1/auth/opaque/login/start")
+                .set_json(body)
+                .to_request(),
+        )
+        .await;
+        let status = resp.status().as_u16();
+        let mut headers: Vec<(String, String)> = resp
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_owned()))
+            .collect();
+        headers.sort();
+        let bytes = test::read_body(resp).await;
+        let mut body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        for random in ["ke2", "opaque_session"] {
+            let len = body[random].as_str().unwrap().len();
+            body[random] = len.into();
+        }
+        answers.push((
+            case,
+            StartAnswer {
+                status,
+                headers,
+                size: bytes.len(),
+                body,
+            },
+        ));
+    }
+
+    let (_, reference) = &answers[0];
+    assert_eq!(reference.status, 200);
+    for (case, answer) in &answers {
+        assert_eq!(answer.status, reference.status, "{case}");
+        assert_eq!(answer.body, reference.body, "{case}");
+        assert_eq!(answer.size, reference.size, "{case}");
+        assert_eq!(answer.headers, reference.headers, "{case}");
+    }
+}
+
 #[actix_web::test]
 async fn a_probe_for_an_unknown_identity_is_stable_across_attempts() {
     // An unstable decoy announces non-existence as loudly as a 404 would: two
@@ -700,6 +850,88 @@ async fn opaque_required_refuses_password_login_for_everyone_with_a_distinct_cod
         "the refusal must be uniform across the tenant, before any credential \
          is examined"
     );
+}
+
+/// LINK-AT-SIGN-IN: an OPAQUE sign-in made after a link offer proves the
+/// account's owner as a password sign-in does, also where the tenant accepts
+/// no other.
+#[actix_web::test]
+async fn an_opaque_sign_in_after_a_link_offer_links_the_provider() {
+    use axiam_core::repository::{
+        FederationLinkOffer, FederationLinkOfferRepository, FederationLinkRepository,
+    };
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("offer");
+    let config_id = Uuid::new_v4();
+    db.query(
+        "CREATE type::record('federation_config', $id) SET \
+         tenant_id = $tenant_id, provider = 'MockIdP', protocol = 'OidcConnect', \
+         metadata_url = 'https://idp.example.com', client_id = 'c', client_secret = '', \
+         attribute_map = {}, enabled = true, allowed_algorithms = ['RS256'], \
+         created_at = time::now(), updated_at = time::now()",
+    )
+    .bind(("id", config_id.to_string()))
+    .bind(("tenant_id", tenant_id.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let sha256 = |v: &str| hex::encode(<sha2::Sha256 as sha2::Digest>::digest(v.as_bytes()));
+    let browser = "A".repeat(43);
+    let links = axiam_db::repository::SurrealFederationLinkRepository::new(db.clone());
+
+    for (n, mode) in [OpaqueMode::Optional, OpaqueMode::Required]
+        .into_iter()
+        .enumerate()
+    {
+        set_opaque_mode(&db, org_id, mode).await;
+        let token = format!("offer-{n}");
+        let now = chrono::Utc::now();
+        axiam_db::SurrealFederationLinkOfferRepository::new(db.clone())
+            .replace(FederationLinkOffer {
+                id: Uuid::new_v4(),
+                token_hash: sha256(&token),
+                tenant_id,
+                target_user_id: user_id,
+                federation_config_id: config_id,
+                external_subject: format!("subject-{n}"),
+                external_email: "alice@example.com".into(),
+                external_name: None,
+                browser_binding_hash: sha256(&browser),
+                created_at: now,
+                expires_at: now + chrono::Duration::minutes(15),
+            })
+            .await
+            .unwrap();
+        let (_, _, status, body, cookies) =
+            opaque_login(&app, org_id, tenant_id, USERNAME, new_password()).await;
+        assert_eq!(status, 200, "{mode:?}: {body}");
+        let csrf = cookies.iter().find(|c| c.name() == "axiam_csrf").unwrap();
+        let mut request = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/users/me/federation-links/offer/complete")
+            .insert_header(("X-CSRF-Token", csrf.value().to_owned()))
+            .set_json(serde_json::json!({ "offer": token }));
+        for name in ["axiam_fed_bind", "__Host-axiam_fed_bind"] {
+            request =
+                request.cookie_0_18(actix_web::cookie_0_18::Cookie::new(name, browser.clone()));
+        }
+        for cookie in &cookies {
+            request = request.cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                cookie.name().to_owned(),
+                cookie.value().to_owned(),
+            ));
+        }
+        let response = test::call_service(&app, request.to_request()).await;
+        let status = response.status().as_u16();
+        let body: serde_json::Value = test::read_body_json(response).await;
+        assert_eq!(status, 200, "{mode:?}: {body}");
+        assert_eq!(body["already_linked"], false, "{mode:?}");
+        let linked = links
+            .get_by_external_subject(tenant_id, config_id, &format!("subject-{n}"))
+            .await
+            .unwrap();
+        assert_eq!(linked.user_id, user_id, "{mode:?}");
+    }
 }
 
 #[actix_web::test]
@@ -1417,6 +1649,65 @@ async fn n7_control_a_reset_with_a_new_record_keeps_it() {
     );
 }
 
+/// H-134: with OPAQUE `required`, a first password by reset mail writes the
+/// record and the hash together, or neither: a link to an OpenID Connect
+/// provider stops the redemption before both.
+#[actix_web::test]
+async fn h134_a_first_password_under_required_writes_record_and_hash_or_neither() {
+    for (protocol, qualifies) in [("OAuth2", true), ("OidcConnect", false)] {
+        let slug = if qualifies {
+            "h134-oauth2"
+        } else {
+            "h134-oidc"
+        };
+        let (db, org_id, tenant_id, user_id) = setup_db(slug).await;
+        set_opaque_mode(&db, org_id, OpaqueMode::Required).await;
+        let app = test_app!(db, test_auth_config());
+        db.query(
+            "CREATE type::record('federation_config', $config) CONTENT {
+                 tenant_id: $tenant, provider: 'P', protocol: $protocol,
+                 client_id: 'c', client_secret: '', enabled: true };
+             CREATE federation_link CONTENT {
+                 tenant_id: $tenant, user_id: $user, federation_config_id: $config,
+                 external_subject: 's' };
+             UPDATE type::record('user', $user) SET email_verified_at = time::now()",
+        )
+        .bind(("config", Uuid::new_v4().to_string()))
+        .bind(("tenant", tenant_id.to_string()))
+        .bind(("user", user_id.to_string()))
+        .bind(("protocol", protocol))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        let hash = || async {
+            SurrealUserRepository::new(db.clone())
+                .get_by_id(tenant_id, user_id)
+                .await
+                .unwrap()
+                .password_hash
+        };
+        let before = hash().await;
+        let enrollment = build_enrollment(&app, org_id, tenant_id, reset_password())
+            .await
+            .expect("register/start");
+
+        let status = confirm_reset(
+            &app,
+            &db,
+            tenant_id,
+            user_id,
+            reset_password(),
+            Some(enrollment),
+        )
+        .await;
+
+        assert_eq!(status, if qualifies { 200 } else { 400 }, "{protocol}");
+        assert_eq!(record_exists(&db, tenant_id, user_id).await, qualifies);
+        assert_eq!(hash().await != before, qualifies);
+    }
+}
+
 #[actix_web::test]
 async fn n7_control_a_change_with_a_new_record_keeps_it() {
     let (db, org_id, tenant_id, user_id, app) = enrolled_app!("n7-change-ctl");
@@ -1443,6 +1734,66 @@ async fn n7_control_a_change_with_a_new_record_keeps_it() {
         password_login(&app, org_id, tenant_id, reset_password())
             .await
             .is_some()
+    );
+}
+
+/// The mail queue: records what is published.
+#[derive(Clone, Default)]
+struct RecordingMail(Arc<std::sync::Mutex<Vec<axiam_core::models::mail::OutboundMailMessage>>>);
+
+impl axiam_core::repository::MailPublisher for RecordingMail {
+    async fn publish(
+        &self,
+        msg: axiam_core::models::mail::OutboundMailMessage,
+    ) -> axiam_core::error::AxiamResult<()> {
+        self.0.lock().unwrap().push(msg);
+        Ok(())
+    }
+}
+
+/// PWD-NOTICE: a change that writes the hash and the OPAQUE record is one
+/// change, and its owner gets one mail.
+#[actix_web::test]
+async fn a_change_with_a_record_is_mailed_once() {
+    let (db, org_id, tenant_id, user_id) = setup_db("pwd-notice").await;
+    set_opaque_mode(&db, org_id, OpaqueMode::Optional).await;
+    SurrealUserRepository::new(db.clone())
+        .update(
+            tenant_id,
+            user_id,
+            UpdateUser {
+                email_verified_at: Some(Some(chrono::Utc::now())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let auth = test_auth_config();
+    let mail = RecordingMail::default();
+    let mut state = AppState::for_test(db.clone(), auth.clone());
+    state.mail.mail_outbound_publisher = Arc::new(mail.clone());
+    let app = test_app!(db, auth, state);
+    let (access, csrf) = password_login(&app, org_id, tenant_id, password())
+        .await
+        .unwrap();
+    let status = enroll_via_password_change(
+        &app,
+        org_id,
+        tenant_id,
+        &access,
+        &csrf,
+        password(),
+        new_password(),
+    )
+    .await;
+    assert_eq!(status, 204);
+    assert!(record_exists(&db, tenant_id, user_id).await);
+
+    let sent = mail.0.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].mail_type,
+        axiam_core::models::mail::MailType::PasswordChanged
     );
 }
 
@@ -1601,6 +1952,36 @@ async fn n5_abandoned_login_starts_accrue_toward_lockout() {
          locked_until = {:?}",
         user.locked_until
     );
+}
+
+/// S2 review N3: an account marked as having no password of its own that signs
+/// in with one, over OPAQUE as over the password endpoint, is counted from then
+/// on.
+#[actix_web::test]
+async fn an_opaque_sign_in_ends_the_no_own_password_mark() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("n3-marked");
+    set_lockout_threshold(&db, org_id, 3).await;
+    db.query(
+        "UPDATE type::record('user', $id) SET federation_provisioned_at = time::now(), \
+         credential_changed_at = NONE",
+    )
+    .bind(("id", user_id.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let guess = async |from: u32| {
+        for n in from..from + 4 {
+            guess_at_start(&app, org_id, tenant_id, USERNAME, wrong_password(), peer(n)).await;
+        }
+        axiam_auth::lockout::is_locked_out(&load_user(&db, tenant_id, user_id).await)
+    };
+    assert!(!guess(0).await, "marked: not counted");
+
+    let (_, _, status, _, _) =
+        opaque_login(&app, org_id, tenant_id, USERNAME, new_password()).await;
+    assert_eq!(status, 200);
+    assert!(guess(10).await, "counted since the password signed in");
 }
 
 /// The report's second half: a locked account must not be served the record
@@ -1832,6 +2213,174 @@ async fn n5_a_burst_at_the_threshold_gets_at_most_one_real_record() {
     assert!(axiam_auth::lockout::is_locked_out(
         &load_user(&db, tenant_id, user_id).await
     ));
+}
+
+// -----------------------------------------------------------------------
+// H-148: what an exchange may take back, and what a password attempt after it
+// costs
+// -----------------------------------------------------------------------
+
+async fn set_mfa_and_failures(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid, failed: u32) {
+    SurrealUserRepository::new(db.clone())
+        .update(
+            tenant_id,
+            user_id,
+            UpdateUser {
+                mfa_enabled: Some(true),
+                failed_login_attempts: Some(failed),
+                locked_until: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// One failed attempt from somewhere else: a wrong second factor, or somebody
+/// guessing on another path.
+async fn fail_elsewhere(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid) {
+    SurrealUserRepository::new(db.clone())
+        .increment_failed_logins(tenant_id, user_id, 3, 300, 2.0, 3600)
+        .await
+        .unwrap();
+}
+
+/// H-148: a finished exchange takes its own charge back once. Sent again after
+/// a wrong second factor, it used to take that failure back too and lift the
+/// lock it had set, so whoever knew the password could guess the second factor
+/// without ever being locked out.
+#[actix_web::test]
+async fn h148_a_repeated_finish_takes_back_no_later_failure() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("h148-replay");
+    set_lockout_threshold(&db, org_id, 3).await;
+    set_mfa_and_failures(&db, tenant_id, user_id, 2).await;
+
+    let held = start_and_hold(&app, org_id, tenant_id, new_password()).await;
+    assert_eq!(finish_held(&app, &held).await.0, 202, "the MFA challenge");
+    assert_eq!(
+        load_user(&db, tenant_id, user_id)
+            .await
+            .failed_login_attempts,
+        2
+    );
+
+    fail_elsewhere(&db, tenant_id, user_id).await;
+    assert_eq!(finish_held(&app, &held).await.0, 401);
+    let user = load_user(&db, tenant_id, user_id).await;
+    assert_eq!(user.failed_login_attempts, 3, "the later failure stands");
+    assert!(axiam_auth::lockout::is_locked_out(&user), "and so its lock");
+}
+
+/// H-148: the counter reads what the charge left, but the charge is no longer
+/// in it: it was cleared, and the failure that stands there is another one.
+#[actix_web::test]
+async fn h148_a_charge_that_was_cleared_takes_back_nothing() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("h148-cleared");
+    set_lockout_threshold(&db, org_id, 3).await;
+    set_mfa_and_failures(&db, tenant_id, user_id, 0).await;
+
+    let held = start_and_hold(&app, org_id, tenant_id, new_password()).await;
+    set_mfa_and_failures(&db, tenant_id, user_id, 0).await;
+    fail_elsewhere(&db, tenant_id, user_id).await;
+
+    assert_eq!(finish_held(&app, &held).await.0, 202);
+    assert_eq!(
+        load_user(&db, tenant_id, user_id)
+            .await
+            .failed_login_attempts,
+        1,
+        "the failure since the reset is not this exchange's"
+    );
+}
+
+/// `POST /auth/login` as `identity` with a wrong password.
+async fn wrong_password_login(
+    app: &impl actix_web::dev::Service<
+        actix_http::Request,
+        Response = actix_web::dev::ServiceResponse,
+        Error = actix_web::Error,
+    >,
+    org_id: Uuid,
+    tenant_id: Uuid,
+    identity: &str,
+    password: &str,
+    from: SocketAddr,
+) {
+    let req = test::TestRequest::post()
+        .peer_addr(from)
+        .uri("/api/v1/auth/login")
+        .set_json(serde_json::json!({
+            "org_id": org_id,
+            "tenant_id": tenant_id,
+            "username_or_email": identity,
+            "password": password,
+        }))
+        .to_request();
+    assert_eq!(test::call_service(app, req).await.status().as_u16(), 401);
+}
+
+/// H-148: an exchange and a password sent after it are two guesses, and cost
+/// two. The server cannot see whether they were the same password (KE1 is
+/// blinded), so if the exchange excused the password attempt, every charge
+/// would buy a second, different guess. It costs a person who mistyped two
+/// attempts as well; only the client can prove that the two are one.
+#[actix_web::test]
+async fn h148_an_exchange_does_not_pay_for_a_password_attempt() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("h148-pair");
+    set_lockout_threshold(&db, org_id, 4).await;
+    for pair in 0..2u32 {
+        let first = format!("{}-{pair}", wrong_password());
+        let second = format!("{}-{pair}", reset_password());
+        let (_, opened) =
+            guess_at_start(&app, org_id, tenant_id, USERNAME, &first, peer(pair)).await;
+        assert!(!opened);
+        let from = peer(50 + pair);
+        wrong_password_login(&app, org_id, tenant_id, USERNAME, &second, from).await;
+        assert_eq!(
+            load_user(&db, tenant_id, user_id)
+                .await
+                .failed_login_attempts,
+            2 * (pair + 1),
+            "four different guesses are four attempts"
+        );
+    }
+    assert!(axiam_auth::lockout::is_locked_out(
+        &load_user(&db, tenant_id, user_id).await
+    ));
+}
+
+/// H-148: the same under parallel requests, and one account's exchange does
+/// not pay for another's attempt.
+#[actix_web::test]
+async fn h148_parallel_attempts_and_other_accounts_all_count() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("h148-parallel");
+    set_lockout_threshold(&db, org_id, 50).await;
+    let other = SurrealUserRepository::new(db.clone())
+        .create(CreateUser {
+            tenant_id,
+            username: "bob".into(),
+            email: "bob@example.com".into(),
+            password: new_password().into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+
+    let (app, db) = (&app, &db);
+    let starts = (0..2).map(|n| async move {
+        guess_at_start(app, org_id, tenant_id, USERNAME, wrong_password(), peer(n)).await;
+    });
+    futures::future::join_all(starts).await;
+    let logins = (0..6u32).map(|n| async move {
+        let name = if n % 2 == 0 { USERNAME } else { "bob" };
+        wrong_password_login(app, org_id, tenant_id, name, wrong_password(), peer(60 + n)).await;
+    });
+    futures::future::join_all(logins).await;
+
+    let failures = async |id| load_user(db, tenant_id, id).await.failed_login_attempts;
+    assert_eq!(failures(user_id).await, 5, "two exchanges, three passwords");
+    assert_eq!(failures(other).await, 3);
 }
 
 // -----------------------------------------------------------------------

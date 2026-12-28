@@ -3,8 +3,8 @@
 use axiam_core::ca_keys::CaKeyCustody;
 use axiam_core::error::AxiamResult;
 use axiam_core::models::certificate::{
-    CaCertificate, CaVaultForwardCandidate, CertificateStatus, KeyAlgorithm, RevocationStamp,
-    RevokedCertificate, StoreCaCertificate,
+    CaCertificate, CaKeyMove, CaVaultForwardCandidate, CertificateStatus, KeyAlgorithm,
+    RevocationStamp, RevokedCertificate, StoreCaCertificate,
 };
 use axiam_core::repository::{CaCertificateRepository, PaginatedResult, Pagination};
 use chrono::{DateTime, Utc};
@@ -14,7 +14,9 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{CountRow, classify_write_error, paginate, retry_hot_row};
+use crate::helpers::{
+    CountRow, classify_write_error, paginate, retry_hot_row, retry_on_write_conflict,
+};
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -307,6 +309,138 @@ impl<C: Connection> SurrealCaCertificateRepository<C> {
     pub fn new(db: impl Into<DbHandle<C>>) -> Self {
         let db = db.into();
         Self { db }
+    }
+}
+
+/// The flagged CAs as they were read, row by row.
+#[derive(Debug, Clone, Default)]
+pub struct MtlsTrustAnchorRows {
+    /// The flagged, active and unexpired CAs, oldest first.
+    pub anchors: Vec<CaCertificate>,
+    /// Rows among them that do not decode: the record's id and why.
+    pub unreadable: Vec<(String, String)>,
+}
+
+/// A stored CA whose text holds more than one PEM block.
+#[derive(Debug, Clone, PartialEq, Eq, SurrealValue)]
+pub struct CaWithSeveralCertificates {
+    /// The CA.
+    pub record_id: String,
+    /// Its organization.
+    pub organization_id: String,
+    /// The subject it is recorded under.
+    pub subject: String,
+    /// Whether it is flagged as an mTLS trust anchor.
+    pub mtls_trust_anchor: Option<bool>,
+}
+
+impl<C: Connection> SurrealCaCertificateRepository<C> {
+    /// Every CA flagged as an mTLS trust anchor that is active and unexpired.
+    ///
+    /// Each row is decoded on its own (S4-AB1): one that does not decode is
+    /// named in the answer and keeps no other CA from being read.
+    ///
+    /// # Errors
+    ///
+    /// The database could not be read at all.
+    pub async fn read_mtls_trust_anchors(&self) -> AxiamResult<MtlsTrustAnchorRows> {
+        // Not organization-scoped, by design — see the trait's doc comment.
+        //
+        // `status = 'Active'` and the notAfter guard are the security-relevant
+        // half: a revoked CA in the client trust store would let a certificate
+        // the operator has already disowned authenticate a client, and an
+        // expired one is a root whose own chain no longer validates.
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT meta::id(id) AS record_id, * FROM ca_certificate \
+                 WHERE mtls_trust_anchor = true \
+                   AND status = 'Active' \
+                   AND not_after > time::now() \
+                 ORDER BY created_at ASC",
+            )
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let rows: Vec<surrealdb_types::Value> = result.take(0).map_err(DbError::from)?;
+        let mut read = MtlsTrustAnchorRows::default();
+        for row in rows {
+            let id = match row.get("record_id") {
+                surrealdb_types::Value::String(id) => id.clone(),
+                _ => "unknown".to_owned(),
+            };
+            let decoded = CaCertificateRowWithId::from_value(row)
+                .map_err(|e| e.to_string())
+                .and_then(|row| row.try_into_entry().map_err(|e| e.to_string()));
+            match decoded {
+                Ok(ca) => read.anchors.push(ca),
+                Err(why) => read.unreadable.push((id, why)),
+            }
+        }
+        Ok(read)
+    }
+
+    /// The stored text of every CA recorded with one of `fingerprints`, in any
+    /// organization and whatever its status.
+    ///
+    /// Two columns only, so a row that does not decode is found as well.
+    ///
+    /// # Errors
+    ///
+    /// The database could not be read.
+    pub async fn texts_by_fingerprints(
+        &self,
+        fingerprints: &[String],
+    ) -> AxiamResult<Vec<(String, String)>> {
+        #[derive(SurrealValue)]
+        struct Row {
+            fingerprint: String,
+            public_cert_pem: String,
+        }
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT fingerprint, public_cert_pem FROM ca_certificate \
+                 WHERE fingerprint IN $fingerprints",
+            )
+            .bind(("fingerprints", fingerprints.to_vec()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let rows: Vec<Row> = result.take(0).map_err(DbError::from)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.fingerprint, row.public_cert_pem))
+            .collect())
+    }
+
+    /// Every stored CA whose text holds more than one PEM block, which no
+    /// import accepts any more (S4-AB1). At most 100 are named.
+    ///
+    /// # Errors
+    ///
+    /// The database could not be read.
+    pub async fn list_with_several_certificates(
+        &self,
+    ) -> AxiamResult<Vec<CaWithSeveralCertificates>> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT meta::id(id) AS record_id, organization_id, subject, mtls_trust_anchor \
+                 FROM ca_certificate \
+                 WHERE array::len(string::split(public_cert_pem, '-----BEGIN')) > 2 \
+                 LIMIT 100",
+            )
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        Ok(result.take(0).map_err(DbError::from)?)
     }
 }
 
@@ -662,48 +796,136 @@ impl<C: Connection> CaCertificateRepository for SurrealCaCertificateRepository<C
         Ok(row.into_entry(id)?)
     }
 
-    async fn update_key_custody(
+    async fn claim_custody_lease(
         &self,
         organization_id: Uuid,
         id: Uuid,
         custody: CaKeyCustody,
-        key_locator: Option<String>,
-        encrypted_private_key: Option<Vec<u8>>,
+        holder: Uuid,
+        ttl: std::time::Duration,
+    ) -> AxiamResult<Option<CaCertificate>> {
+        // One guarded statement, retried on a write conflict: of two claims the
+        // loser runs again and finds the winner's lease.
+        let rows = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE type::record('ca_certificate', $id) SET \
+                     custody_lease_holder = $holder, \
+                     custody_lease_expires_at = time::now() + duration::from_secs($ttl) \
+                     WHERE organization_id = $org_id AND status = $active \
+                       AND key_custody = $custody \
+                       AND (custody_lease_holder = NONE OR custody_lease_holder = $holder \
+                            OR custody_lease_expires_at = NONE \
+                            OR custody_lease_expires_at <= time::now())",
+                )
+                .bind(("id", id.to_string()))
+                .bind(("org_id", organization_id.to_string()))
+                .bind(("active", status_str(&CertificateStatus::Active)))
+                .bind(("custody", custody.to_string()))
+                .bind(("holder", holder.to_string()))
+                .bind(("ttl", i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX)))
+                .await?
+                .check()?;
+            result.take::<Vec<CaCertificateRow>>(0)
+        })
+        .await
+        .map_err(DbError::from)?;
+        Ok(rows
+            .into_iter()
+            .next()
+            .map(|row| row.into_entry(id))
+            .transpose()?)
+    }
+
+    async fn release_custody_lease(
+        &self,
+        organization_id: Uuid,
+        id: Uuid,
+        holder: Uuid,
+    ) -> AxiamResult<()> {
+        retry_on_write_conflict(|| async {
+            self.db
+                .current()
+                .query(
+                    "UPDATE type::record('ca_certificate', $id) SET \
+                     custody_lease_holder = NONE, custody_lease_expires_at = NONE \
+                     WHERE organization_id = $org_id AND custody_lease_holder = $holder \
+                     RETURN NONE",
+                )
+                .bind(("id", id.to_string()))
+                .bind(("org_id", organization_id.to_string()))
+                .bind(("holder", holder.to_string()))
+                .await?
+                .check()?;
+            Ok::<(), surrealdb::Error>(())
+        })
+        .await
+        .map_err(DbError::from)?;
+        Ok(())
+    }
+
+    async fn update_key_custody(
+        &self,
+        organization_id: Uuid,
+        id: Uuid,
+        key_move: CaKeyMove,
     ) -> AxiamResult<CaCertificate> {
         // Custody, locator and ciphertext move in ONE statement. Two would
         // leave a window in which the row names Vault *and* still holds the
         // ciphertext — a key that is in both places is not a key that has been
         // moved — and, in the other direction, a window in which it names the
         // database and holds nothing.
-        let result = self
-            .db
-            .current()
-            .query(
-                "UPDATE type::record('ca_certificate', $id) SET \
-                 key_custody = $custody, \
-                 key_locator = $key_locator, \
-                 encrypted_private_key = $encrypted_private_key \
-                 WHERE organization_id = $org_id",
-            )
-            .bind(("id", id.to_string()))
-            .bind(("org_id", organization_id.to_string()))
-            .bind(("custody", custody.to_string()))
-            .bind(("key_locator", key_locator))
-            .bind((
-                "encrypted_private_key",
-                encrypted_private_key.map(surrealdb_types::Bytes::from),
-            ))
-            .await
-            .map_err(DbError::from)?;
-
-        let mut result = result
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let rows: Vec<CaCertificateRow> = result.take(0).map_err(DbError::from)?;
-        let row = rows.into_iter().next().ok_or_else(|| DbError::NotFound {
-            entity: "ca_certificate".into(),
-            id: id.to_string(),
-        })?;
+        //
+        // Retried on a write conflict: the copy at the new custodian is
+        // already made, so losing to an unrelated write of this row must not
+        // read as a failed move.
+        let rows = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE type::record('ca_certificate', $id) SET \
+                     key_custody = $custody, \
+                     key_locator = $key_locator, \
+                     encrypted_private_key = $encrypted_private_key \
+                     WHERE organization_id = $org_id AND status = $active \
+                       AND key_custody = $from \
+                       AND custody_lease_holder = $lease",
+                )
+                .bind(("id", id.to_string()))
+                .bind(("org_id", organization_id.to_string()))
+                .bind(("active", status_str(&CertificateStatus::Active)))
+                .bind(("from", key_move.from.to_string()))
+                .bind(("lease", key_move.lease.to_string()))
+                .bind(("custody", key_move.to.to_string()))
+                .bind(("key_locator", key_move.key_locator.clone()))
+                .bind((
+                    "encrypted_private_key",
+                    key_move
+                        .encrypted_private_key
+                        .clone()
+                        .map(surrealdb_types::Bytes::from),
+                ))
+                .await?
+                .check()?;
+            result.take::<Vec<CaCertificateRow>>(0)
+        })
+        .await
+        .map_err(DbError::from)?;
+        let Some(row) = rows.into_iter().next() else {
+            // Nothing matched: no such CA, or one of the three conditions.
+            let row = self.get_by_id(organization_id, id).await?;
+            let reason = if row.status == CertificateStatus::Active {
+                "another migration of this CA's key took over, so this one recorded nothing"
+            } else {
+                "the CA is no longer active, so its key was not moved"
+            };
+            return Err(axiam_core::error::AxiamError::Conflict {
+                reason: reason.into(),
+            });
+        };
 
         Ok(row.into_entry(id)?)
     }
@@ -771,32 +993,7 @@ impl<C: Connection> CaCertificateRepository for SurrealCaCertificateRepository<C
     }
 
     async fn list_mtls_trust_anchors(&self) -> AxiamResult<Vec<CaCertificate>> {
-        // Not organization-scoped, by design — see the trait's doc comment.
-        //
-        // `status = 'Active'` and the notAfter guard are the security-relevant
-        // half: a revoked CA in the client trust store would let a certificate
-        // the operator has already disowned authenticate a client, and an
-        // expired one is a root whose own chain no longer validates.
-        let result = self
-            .db
-            .current()
-            .query(
-                "SELECT meta::id(id) AS record_id, * FROM ca_certificate \
-                 WHERE mtls_trust_anchor = true \
-                   AND status = 'Active' \
-                   AND not_after > time::now() \
-                 ORDER BY created_at ASC",
-            )
-            .await
-            .map_err(DbError::from)?;
-
-        let mut result = result
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let rows: Vec<CaCertificateRowWithId> = result.take(0).map_err(DbError::from)?;
-        rows.into_iter()
-            .map(|row| row.try_into_entry().map_err(Into::into))
-            .collect()
+        Ok(self.read_mtls_trust_anchors().await?.anchors)
     }
 
     async fn list_by_fingerprints(

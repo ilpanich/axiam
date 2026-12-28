@@ -258,6 +258,9 @@ pub struct OAuth2State<C: Connection + Clone> {
     /// would be N times the outbound fetches for the same document, which is
     /// the amplification `cimd.min_cache_secs` exists to bound.
     pub cimd_cache: ClientMetadataCache,
+    /// H-009 — the first legs of authorization requests that demand an
+    /// interaction, while the browser is on the sign-in page.
+    pub login_hop_repo: axiam_db::SurrealLoginHopRepository<C>,
 }
 
 /// Inbound SAML and OIDC federation.
@@ -283,8 +286,17 @@ pub struct FederationState<C: Connection + Clone> {
     /// guard for the same reason: what it guards is an upstream provider's
     /// assertion, and the native sign-in grant is its only writer.
     pub provider_id_token_replay_repo: axiam_db::SurrealProviderIdTokenReplayRepository<C>,
+    /// H-092 — where an external token exchange spends a subject token of a
+    /// single-use provider (`external_token_exchange_replay`).
+    pub external_token_replay_repo: axiam_db::SurrealExternalTokenReplayRepository<C>,
     /// U-2b — administrators' invitations to link a provider to an account.
     pub federation_link_invitation_repo: axiam_db::SurrealFederationLinkInvitationRepository<C>,
+    /// H-134 — proven sign-ins at a linked provider, which confirm a change to
+    /// the links of an account without a password of its own.
+    pub federation_link_step_up_repo: axiam_db::SurrealFederationLinkStepUpRepository<C>,
+    /// LINK-AT-SIGN-IN — offers to link the provider of a first sign-in to the
+    /// account that already has its address.
+    pub federation_link_offer_repo: axiam_db::SurrealFederationLinkOfferRepository<C>,
     /// `None` when `AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY` is unset — the
     /// OIDC federation encryption key is baked into `OidcFederationService`
     /// at construction, so absence is resolved once at startup rather than
@@ -457,24 +469,6 @@ impl<C: Connection + Clone> SsfState<C> {
     }
 }
 
-#[cfg(test)]
-mod poll_waiter_tests {
-    use super::*;
-
-    #[test]
-    fn one_slot_per_stream_released_on_drop() {
-        let waiters = Arc::new(PollWaiters::default());
-        let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-        let first = waiters.try_enter(a).expect("the first takes the slot");
-        assert!(waiters.try_enter(a).is_none(), "the second finds it taken");
-        assert!(waiters.try_enter(b).is_some(), "another stream is free");
-        assert_eq!(waiters.waiting(), 1, "b's guard was a temporary");
-        drop(first);
-        assert!(waiters.try_enter(a).is_some(), "released on drop");
-        assert_eq!(waiters.waiting(), 0);
-    }
-}
-
 /// What starting an on-demand SCIM reconciliation came to (G-6, T23.6.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScimReconcileStart {
@@ -530,4 +524,22 @@ pub struct ScimTargetsState<C: Connection + Clone> {
     /// test it): *reconcile now* then answers `503`, and enabling a target
     /// starts nothing.
     pub reconcile: Option<Arc<dyn ScimReconcileTrigger>>,
+}
+
+#[cfg(test)]
+mod poll_waiter_tests {
+    use super::*;
+
+    #[test]
+    fn one_slot_per_stream_released_on_drop() {
+        let waiters = Arc::new(PollWaiters::default());
+        let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let first = waiters.try_enter(a).expect("the first takes the slot");
+        assert!(waiters.try_enter(a).is_none(), "the second finds it taken");
+        assert!(waiters.try_enter(b).is_some(), "another stream is free");
+        assert_eq!(waiters.waiting(), 1, "b's guard was a temporary");
+        drop(first);
+        assert!(waiters.try_enter(a).is_some(), "released on drop");
+        assert_eq!(waiters.waiting(), 0);
+    }
 }

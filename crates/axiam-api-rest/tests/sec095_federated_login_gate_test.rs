@@ -69,7 +69,15 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
+
+#[cfg(feature = "saml")]
+#[path = "support/returning_user.rs"]
+mod returning_user;
+
+#[path = "support/mock_idp.rs"]
+mod mock_idp;
+use mock_idp::MockServer;
 
 type TestDb = surrealdb::engine::local::Db;
 
@@ -88,7 +96,9 @@ const TEST_FED_ENC_KEY: [u8; 32] = [0x2a; 32];
 // `axiam_amqp::reactor::gate`. What is under test here is the CALL SITE — that
 // there is one on each federated path at all.
 
-type GateLog = Arc<Mutex<Vec<(&'static str, serde_json::Value)>>>;
+#[path = "support/event_gate.rs"]
+mod event_gate;
+use event_gate::GateLog;
 
 struct FixedGate {
     outcome: ReactorOutcome,
@@ -103,7 +113,13 @@ impl DynReactorGate for FixedGate {
         payload: serde_json::Value,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ReactorOutcome> + Send + 'a>> {
         self.seen.lock().unwrap().push((event, payload));
-        let outcome = self.outcome.clone();
+        // The event under test; `user.pre_create`, asked first about a new
+        // account (PC-1), passes.
+        let outcome = if event == "login.post_auth" {
+            self.outcome.clone()
+        } else {
+            ReactorOutcome::Allow
+        };
         Box::pin(std::future::ready(outcome))
     }
 
@@ -505,7 +521,7 @@ async fn run_oidc_sso_with(
         .to_request();
     let resp = test::call_service(&app, callback_req).await;
 
-    OidcOutcome {
+    let outcome = OidcOutcome {
         status: resp.status().as_u16(),
         has_access_cookie: resp
             .response()
@@ -513,7 +529,13 @@ async fn run_oidc_sso_with(
             .any(|c| c.name() == "axiam_access"),
         sessions: session_count(&db).await,
         payloads: login_calls(&seen),
-    }
+    };
+    // `MockServer`'s drop blocks this thread on a tokio lock. Dropped by a task
+    // that has used up its cooperative budget, the lock answers "pending" and
+    // waits for a runtime that this very thread is blocking. Yielding first
+    // starts a fresh budget.
+    tokio::task::yield_now().await;
+    outcome
 }
 
 #[actix_rt::test]
@@ -652,9 +674,15 @@ async fn a_require_mfa_a_federated_path_cannot_honour_refuses_rather_than_procee
 #[cfg(feature = "saml")]
 mod saml {
     use super::*;
-    use axiam_core::repository::{FederationLoginState, FederationLoginStateRepository};
+    use axiam_core::repository::{
+        FederationLoginState, FederationLoginStateRepository, UserRepository as _,
+    };
     use base64::engine::general_purpose::STANDARD;
 
+    use super::returning_user::ReturningUser;
+
+    /// The `NameID` baked into `scd_valid_response.xml`.
+    const FIXTURE_NAME_ID: &str = "user@example.com";
     const FIXTURES_DIR: &str = "../axiam-federation/tests/fixtures/saml";
     /// The `@InResponseTo` baked into `scd_valid_response.xml`.
     const FIXTURE_REQUEST_ID: &str = "_axiam-req-1";
@@ -675,6 +703,8 @@ mod saml {
         has_access_cookie: bool,
         sessions: usize,
         payloads: Vec<serde_json::Value>,
+        events: Vec<&'static str>,
+        usernames: Vec<(Uuid, String)>,
         /// Users and federation links in the tenant after the ACS answered.
         users: u64,
         federation_links: u64,
@@ -703,8 +733,41 @@ mod saml {
         fixture_name: &str,
         suspended: bool,
     ) -> SamlOutcome {
+        run_saml_acs_gated(gate(outcome), fixture_name, suspended, None).await
+    }
+
+    async fn run_saml_acs_gated(
+        (g, seen): (SharedReactorGate, GateLog),
+        fixture_name: &str,
+        suspended: bool,
+        returning: Option<&ReturningUser>,
+    ) -> SamlOutcome {
+        run_saml_acs_beside(None, (g, seen), fixture_name, suspended, returning).await
+    }
+
+    /// [`run_saml_acs_gated`], beside a local account holding `local`'s
+    /// username and address.
+    async fn run_saml_acs_beside(
+        local: Option<(&str, &str)>,
+        (g, seen): (SharedReactorGate, GateLog),
+        fixture_name: &str,
+        suspended: bool,
+        returning: Option<&ReturningUser>,
+    ) -> SamlOutcome {
         let (db, _org_id, tenant_id) = setup_db().await;
         let auth = test_auth_config();
+        if let Some((username, email)) = local {
+            axiam_db::repository::SurrealUserRepository::new(db.clone())
+                .create(axiam_core::models::user::CreateUser {
+                    tenant_id,
+                    username: username.into(),
+                    email: email.into(),
+                    password: axiam_test_support::test_password(),
+                    metadata: None,
+                })
+                .await
+                .unwrap();
+        }
 
         let config_id = Uuid::new_v4();
         db.query(
@@ -724,7 +787,6 @@ mod saml {
         .check()
         .expect("check insert");
 
-        let (g, seen) = gate(outcome);
         let state = state_with_gate(
             &db,
             &auth,
@@ -754,6 +816,9 @@ mod saml {
                 ))),
                 reauthenticate_after: None,
                 link_user_id: None,
+                purpose: None,
+                step_up_link_id: None,
+                lineage_id: None,
             })
             .await
             .expect("seed federation_login_state");
@@ -772,6 +837,9 @@ mod saml {
                 .unwrap();
         }
 
+        if let Some(user) = returning {
+            user.link(&db, tenant_id, config_id, FIXTURE_NAME_ID).await;
+        }
         let app = app_for!(auth, state);
         let req = test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
@@ -790,6 +858,9 @@ mod saml {
             }))
             .to_request();
         let resp = test::call_service(&app, req).await;
+        if let Some(user) = returning {
+            user.observe(&db).await;
+        }
         let status = resp.status().as_u16();
         let has_access_cookie = resp
             .response()
@@ -804,6 +875,22 @@ mod saml {
             has_access_cookie,
             sessions: session_count(&db).await,
             payloads: login_calls(&seen),
+            events: event_gate::events(&seen),
+            usernames: axiam_db::repository::SurrealUserRepository::new(db.clone())
+                .list(
+                    tenant_id,
+                    axiam_core::repository::Pagination {
+                        offset: 0,
+                        limit: 100,
+                        search: None,
+                    },
+                )
+                .await
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|u| (u.id, u.username))
+                .collect(),
             users: count_in_tenant(
                 &db,
                 "SELECT count() AS total FROM user WHERE tenant_id = $tenant GROUP ALL",
@@ -828,6 +915,18 @@ mod saml {
     /// endpoint a real IdP posts to — after seeding the login-state row a
     /// sign-in started with `FIXTURE_ACS_URL` writes. The status.
     async fn run_saml_acs_form(fixture_name: &str) -> u16 {
+        run_saml_acs_form_gated(fixture_name, gate(ReactorOutcome::Allow), None)
+            .await
+            .0
+    }
+
+    /// [`run_saml_acs_form`] under a gate: the status, and the accounts and
+    /// links the tenant holds afterwards.
+    async fn run_saml_acs_form_gated(
+        fixture_name: &str,
+        (g, _seen): (SharedReactorGate, GateLog),
+        returning: Option<&ReturningUser>,
+    ) -> (u16, u64, u64) {
         let (db, _org_id, tenant_id) = setup_db().await;
         let auth = test_auth_config();
 
@@ -849,7 +948,6 @@ mod saml {
         .check()
         .expect("check insert");
 
-        let (g, _seen) = gate(ReactorOutcome::Allow);
         let state = state_with_gate(
             &db,
             &auth,
@@ -877,10 +975,16 @@ mod saml {
                 ))),
                 reauthenticate_after: None,
                 link_user_id: None,
+                purpose: None,
+                step_up_link_id: None,
+                lineage_id: None,
             })
             .await
             .expect("seed federation_login_state");
 
+        if let Some(user) = returning {
+            user.link(&db, tenant_id, config_id, FIXTURE_NAME_ID).await;
+        }
         let app = app_for!(auth, state);
         let form = format!(
             "SAMLResponse={}&RelayState={relay_state}",
@@ -900,7 +1004,127 @@ mod saml {
             .insert_header(("content-type", "application/x-www-form-urlencoded"))
             .set_payload(form)
             .to_request();
-        test::call_service(&app, req).await.status().as_u16()
+        let status = test::call_service(&app, req).await.status().as_u16();
+        if let Some(user) = returning {
+            user.observe(&db).await;
+        }
+        let rows = async |table: &str| {
+            count_in_tenant(
+                &db,
+                &format!(
+                    "SELECT count() AS total FROM {table} WHERE tenant_id = $tenant GROUP ALL"
+                ),
+                tenant_id,
+            )
+            .await
+        };
+        (status, rows("user").await, rows("federation_link").await)
+    }
+
+    /// PC-1: `user.pre_create`, then `login.post_auth`, are asked about the
+    /// account a first assertion would create, on both ACS endpoints, before
+    /// anything is written; a mutation shapes it.
+    #[actix_rt::test]
+    async fn pc1_a_first_assertion_is_judged_before_the_account_exists() {
+        const BOTH: &[&str] = &["user.pre_create", "login.post_auth"];
+        const RESPONSE: &str = "scd_valid_response.xml";
+        for (event, asked) in [("user.pre_create", &BOTH[..1]), ("login.post_auth", BOTH)] {
+            for gate in [event_gate::denying, event_gate::requiring_mfa] {
+                let out = run_saml_acs_gated(gate(&[event]), RESPONSE, false, None).await;
+                assert_eq!((out.users, out.federation_links), (0, 0), "{event}");
+                assert_eq!(out.status, 401, "{event}: {}", out.body);
+                assert_eq!(out.events, asked, "{event}");
+                assert_eq!(out.sessions, 0, "{event}");
+                assert_eq!(
+                    run_saml_acs_form_gated(RESPONSE, gate(&[event]), None).await,
+                    (401, 0, 0),
+                    "{event}, form ACS"
+                );
+            }
+        }
+
+        let gate = event_gate::patching("user.pre_create", &[("username", "renamed")]);
+        let out = run_saml_acs_gated(gate, RESPONSE, false, None).await;
+        assert_eq!(out.status, 200, "{}", out.body);
+        assert_eq!(
+            out.events,
+            ["user.pre_create", "login.post_auth", "token.pre_issue"]
+        );
+        assert_eq!(out.usernames.len(), 1);
+        assert_eq!(out.usernames[0].1, "renamed");
+        assert_eq!(out.payloads[0]["username"], "renamed");
+        assert_eq!(out.payloads[0]["user_id"], out.usernames[0].0.to_string());
+    }
+
+    /// H-152: the token of a SAML sign-in is asked about when it is made. A veto
+    /// there leaves no session; the account and the link of a first sign-in
+    /// stay, because they were allowed.
+    #[actix_rt::test]
+    async fn a_veto_on_the_token_of_a_saml_sign_in_leaves_no_session() {
+        let gate = event_gate::denying(&["token.pre_issue"]);
+        let out = run_saml_acs_gated(gate, "scd_valid_response.xml", false, None).await;
+        assert_eq!(out.status, 401, "{}", out.body);
+        assert!(!out.has_access_cookie);
+        assert_eq!(out.sessions, 0);
+        assert_eq!((out.users, out.federation_links), (1, 1));
+        assert_eq!(
+            out.events,
+            ["user.pre_create", "login.post_auth", "token.pre_issue"]
+        );
+    }
+
+    /// A returning user whose account is locked out is refused at both ACS
+    /// endpoints as an account locked by an administrator is: no session, no
+    /// reactor asked, nothing written to the account. A served lockout stops
+    /// nobody.
+    #[actix_rt::test]
+    async fn a_locked_out_account_is_not_signed_in_through_a_saml_provider() {
+        const RESPONSE: &str = "scd_valid_response.xml";
+        let allow = || gate(ReactorOutcome::Allow);
+
+        let locked_out = ReturningUser::locked_for(3600);
+        let out = run_saml_acs_gated(allow(), RESPONSE, false, Some(&locked_out)).await;
+        assert_eq!(out.status, 401, "{}", out.body);
+        assert!(!out.has_access_cookie);
+        assert_eq!(out.sessions, 0);
+        assert!(out.events.is_empty(), "{:?}", out.events);
+        locked_out.assert_refused_untouched("saml acs");
+
+        let by_admin = ReturningUser::locked_by_an_administrator();
+        let reference = run_saml_acs_gated(allow(), RESPONSE, false, Some(&by_admin)).await;
+        assert_eq!((out.status, out.body), (reference.status, reference.body));
+
+        let locked_out = ReturningUser::locked_for(3600);
+        let (status, ..) = run_saml_acs_form_gated(RESPONSE, allow(), Some(&locked_out)).await;
+        assert_eq!(status, 401, "form ACS");
+        locked_out.assert_refused_untouched("saml form acs");
+
+        let served = ReturningUser::locked_for(-60);
+        let out = run_saml_acs_gated(allow(), RESPONSE, false, Some(&served)).await;
+        assert_eq!(out.status, 200, "{}", out.body);
+    }
+
+    /// S2 review A-O4 — the address of a first SAML sign-in already has an
+    /// account: the `409` an OIDC provider's first sign-in gets, with the same
+    /// message, and nothing written. The local account is not joined.
+    #[actix_rt::test]
+    async fn a_first_saml_sign_in_for_an_existing_local_address_is_a_409() {
+        let out = run_saml_acs_beside(
+            Some(("somebody", FIXTURE_NAME_ID)),
+            gate(ReactorOutcome::Allow),
+            "scd_valid_response.xml",
+            false,
+            None,
+        )
+        .await;
+        assert_eq!(out.status, 409, "{}", out.body);
+        assert_eq!(out.body["error"], "conflict");
+        assert_eq!(
+            out.body["message"],
+            axiam_federation::error::UNLINKED_ACCOUNT_MESSAGE
+        );
+        assert!(!out.has_access_cookie);
+        assert_eq!((out.users, out.federation_links, out.sessions), (1, 0, 0));
     }
 
     /// Percent-encode the base64 alphabet's `+`, `/` and `=` for a form body.

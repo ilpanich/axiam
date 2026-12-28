@@ -212,7 +212,9 @@ pub fn is_locked_out(user: &axiam_core::models::user::User) -> bool {
 ///
 /// D-06: always-on accrual — callers must invoke this on every failed
 /// credential check (wrong password against an existing, non-locked user),
-/// never behind a config flag.
+/// never behind a config flag. The repository leaves an account without a
+/// password of its own uncounted (S2-R1); the caller does not tell the two
+/// apart and must not.
 pub async fn record_failed_login<U: UserRepository>(
     user_repo: &U,
     policy: &LockoutPolicy,
@@ -229,6 +231,45 @@ pub async fn record_failed_login<U: UserRepository>(
             policy.max_lockout_duration_secs as i64,
         )
         .await
+}
+
+/// Clear the failed attempts of `user`, just read, who has signed in through an
+/// external provider: whoever holds the account has shown it, as a right
+/// password shows it (S2-R1). Never a running lockout: `false` when one is in
+/// force, whenever it started, and the sign-in is then refused. Also `false`
+/// when the account could not be written.
+pub async fn clear_after_provider_sign_in<U: UserRepository>(user_repo: &U, user: &User) -> bool {
+    if is_locked_out(user) {
+        return false;
+    }
+    if user.failed_login_attempts == 0 && user.locked_until.is_none() {
+        return true;
+    }
+    user_repo
+        .admit_unless_locked(user.tenant_id, user.id, true)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(
+                target: "axiam::auth",
+                tenant_id = %user.tenant_id,
+                user_id = %user.id,
+                %error,
+                "provider sign-in refused: the failed attempts could not be cleared"
+            );
+            false
+        })
+}
+
+/// The write [`record_failed_login`] makes, for an attempt refused because
+/// `user` is already serving a lockout: it counts nothing and leaves the lock
+/// as it is (S2-R1). Callers make it so that a locked account costs what an
+/// unlocked one costs, and the accounts that never lock do not stand out.
+pub async fn note_refused_login<U: UserRepository>(
+    user_repo: &U,
+    tenant_id: Uuid,
+    user: &User,
+) -> AxiamResult<()> {
+    user_repo.note_refused_login(tenant_id, user.id).await
 }
 
 #[cfg(test)]

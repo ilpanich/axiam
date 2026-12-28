@@ -187,6 +187,21 @@ To accept any release rather than one version, anchor the pattern on the tag ref
   --certificate-identity-regexp '^https://github\.com/ilpanich/axiam/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 ```
 
+Each architecture is built **once**: `build-images` pushes it to GHCR untagged, scans that
+digest with Trivy, and only a digest that passed reaches `merge-images`, which tags and signs
+it. The image you pull is the image that was scanned. A leg that fails the scan leaves an
+untagged, unsigned manifest in the package; delete it from the package page if unwanted.
+The index digest that `merge-images` creates is what it signs and attests, and what
+`publish-dockerhub` copies (an `index-digest-<image>` artifact); no job looks it up again by
+tag. On both registries `major.minor` and `latest` move only after `cosign verify` succeeds.
+
+**Re-running a release.** Use **Re-run failed jobs**: it reuses the per-arch digests, so the
+index is the same (its `created` annotation is the commit date). **Re-run all jobs** rebuilds
+the images; once the version tag exists on GHCR, `merge-images` refuses to move it and the run
+fails there. If the version tag was pushed but never signed and the images must be rebuilt,
+cut a new version. Re-running the image jobs of an **older** release moves `major.minor` and
+`latest` back to it; do not.
+
 Release tarballs and SBOMs carry a GitHub build-provenance attestation; pin the workflow and
 ref as well, because `--repo` alone accepts an attestation from any workflow of the repository:
 
@@ -199,7 +214,7 @@ gh attestation verify axiam-server-x86_64-linux.tar.gz --repo ilpanich/axiam \
 **Hosted half (not enforceable from the repository).** `release.yml` runs the jobs that hold
 a production write secret or mint signatures/attestations (`merge-images`, `publish-dockerhub`,
 `attest-artifacts`) under `environment: production`; one release therefore needs approval for
-those three jobs. The environment must exist with required reviewers and a deployment-ref
+those three jobs. `release-opaque.yml`'s `attest` job is under it too. The environment must exist with required reviewers and a deployment-ref
 rule allowing **both** `v*` and `axiam-opaque-v*` tags: `release-opaque.yml` (`publish-crate`,
 `publish-wasm`) uses the same `production` environment, and the crates.io and npm Trusted
 Publishing bindings name it. Do not rename it. The environment protects secrets and adds
@@ -509,6 +524,18 @@ vendoring one can pin what it vendored. They are **not** on any package registry
 cross-language one to put them on, which is precisely why the C-ABI SDKs report
 `opaqueAvailable() == false` rather than failing at login when the library is absent.
 
+The libraries and `opaque.h` carry a GitHub build-provenance attestation (`SHA256SUMS` alone
+sits next to the files it describes and says nothing about their origin). Verify before
+vendoring, pinning the workflow and tag:
+
+```bash
+gh attestation verify x86_64-unknown-linux-gnu-libaxiam_opaque_ffi.so --repo ilpanich/axiam \
+  --signer-workflow ilpanich/axiam/.github/workflows/release-opaque.yml \
+  --source-ref refs/tags/axiam-opaque-v1.0.0
+```
+
+The `attest` job does not gate `release`: check that it is green on the tag run.
+
 Everything except the two publishing jobs also runs on pull requests, in dry-run mode — a
 manifest that cannot be packaged, a wasm build that cannot be produced or a C ABI that will not
 link should fail on the PR that broke it, not on the tag someone pushes three weeks later
@@ -650,6 +677,7 @@ These files are authored here and **vendored** into every SDK repo:
 | `sdks/management-registry.json` | `management-registry.json` |
 | `sdks/opaque-test-vectors.json` | `opaque-test-vectors.json` |
 | `proto/` | `proto/` |
+| `sdks/webhook-signature-vectors.json` | in the test tree: `testdata/` (Rust, TypeScript), `tests/fixtures/` (Python), `src/test/resources/` (Java, Kotlin), `tests/Axiam.Sdk.Tests/Fixtures/` (C#), `webhook/testdata/` (Go), `tests/Fixtures/` (PHP), `Tests/AxiamSDKTests/Support/` (Swift), `tests/testdata/` (C, C++) |
 | `crates/axiam-amqp/tests/fixtures/v2_reference_vectors.json` | `testdata/v2_reference_vectors.json` (Rust/TS/Python/Go; C#/Java/PHP carry their own equivalent fixture in their test tree) |
 
 This repo's CI still guards the **sources**: `sdk-openapi-drift.yml` fails if
@@ -667,8 +695,8 @@ for. `scripts/mass-tag.sh` runs that script with `--write` right after it bumps
 
 A stale copy **downstream** is now detected by `sdk-artifact-drift.yml`, which runs
 `scripts/check-sdk-artifact-drift.py` daily. It compares the git **blob hash** of
-`CONTRACT.md`, `openapi.json` and the `proto/axiam/v1/*.proto` set in each SDK repo's default
-branch against this repo's sources, and fails with a per-repo staleness report naming every
+`CONTRACT.md`, `openapi.json`, the webhook vectors (at each repo's own path) and the
+`proto/axiam/v1/*.proto` set in each SDK repo's default branch against this repo's sources, and fails with a per-repo staleness report naming every
 artifact that drifted. This is the single sharpest edge introduced by the multi-repo split —
 a silently stale `proto/` in one SDK produces stubs that compile fine and talk to the server
 incorrectly.

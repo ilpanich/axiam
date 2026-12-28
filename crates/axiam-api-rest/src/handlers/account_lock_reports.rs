@@ -1,8 +1,9 @@
 //! Email-change notices and account-lock reports (O-7; SB-08 review L2,
 //! audit lead N1).
 //!
-//! When an account's email address changes — by its owner (step-up, SB-08) or
-//! by an administrator through `PUT /api/v1/users/{id}` — the address it had
+//! When an account's email address changes — by its owner (step-up, SB-08), by
+//! an administrator through `PUT /api/v1/users/{id}`, or by SCIM
+//! (SCIM-NOTICE) — the address it had
 //! BEFORE the change is told, if that address was verified. The notice carries
 //! a single-use "this wasn't me" link, valid for seven days and bound to the
 //! change (tenant, account, both addresses, change id).
@@ -41,7 +42,8 @@
 //! (D-b): back to the report's old address (`restore_previous`, refused 409
 //! while another account holds it) or to its new one (`reject_report`). The
 //! unlock completes the wipe, puts the account on the chosen address, marked
-//! verified, replaces the password, makes the account `Active`, resolves the
+//! verified, replaces the password, returns the account to the status it had
+//! before the report ([`status_after_unlock`]), resolves the
 //! report LAST (L3: an unlock that fails part-way leaves it open for a retry)
 //! and mails the reset to that address and no other. Whether the request is
 //! legitimate is the reviewer's call, checked out of band; AXIAM gives them
@@ -60,13 +62,12 @@ use axiam_core::models::account_lock_report::{
 };
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
-use axiam_core::models::user::{UpdateUser, User, UserStatus};
+use axiam_core::models::user::{ReplacedAddress, UpdateUser, User, UserStatus};
 use axiam_core::repository::{
     AccountLockReportRepository, AuditLogRepository, PaginatedResult, Pagination, TenantRepository,
     UserRepository,
 };
 use chrono::Utc;
-use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use surrealdb::Connection;
@@ -76,6 +77,7 @@ use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
 use crate::extractors::client_info::client_ip;
+use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use crate::state::AppState;
 
 /// The permission that reads and resolves account-lock reports.
@@ -164,12 +166,15 @@ pub struct UnlockRequest {
 pub struct UnlockResponse {
     /// The resolved report.
     pub report: AccountLockReport,
-    /// The account's status after the unlock (`Active` unless it was in a
-    /// state other than `Locked`, which the unlock leaves alone).
+    /// The account's status after the unlock: `Active`, unless the account was
+    /// `Inactive` or `Locked` before the report, or has been given a status
+    /// other than `Locked` since, which the unlock leaves alone. `Inactive`
+    /// while an erasure of the account is pending.
     pub account_status: UserStatus,
     /// Whether a password-reset mail was enqueued to the address `outcome`
     /// chose. `false` for an account whose password is not AXIAM's (directory
-    /// or federated) and when the daily reset limit refused it.
+    /// or federated), for one the unlock leaves disabled (`account_status` is
+    /// `Inactive`), and when the daily reset limit refused it.
     pub password_reset_sent: bool,
 }
 
@@ -180,7 +185,8 @@ pub struct UnlockResponse {
 /// `409` while `user_id` has an open account-lock report (O-7b, D-a).
 ///
 /// Called by the legacy `POST /api/v1/users/{id}/unlock` and by
-/// `PUT /api/v1/users/{id}` when it would set the account `Active`: while a
+/// `PUT /api/v1/users/{id}` when it would set the account `Active` or
+/// `PendingVerification`: while a
 /// report is open, only the report's own unlock (which completes the
 /// credential wipe and lets the reviewer choose the reset target) reactivates
 /// the account. The legacy paths would re-enable whatever credential the
@@ -206,31 +212,68 @@ pub(crate) async fn refuse_if_open_report<C: Connection + Clone>(
 }
 
 // ---------------------------------------------------------------------------
-// The notice (called by `users::update`)
+// The notice (called by every writer that changes an account's address)
 // ---------------------------------------------------------------------------
 
-/// Tell `before.email` that the account's address is now `after.email`, with
-/// the "this wasn't me" link.
+/// How long the notice may hold up its caller, whose write is already
+/// committed.
+const NOTICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What the notice adds, after its first paragraph, when the write that changed
+/// the address also set the password.
+const PASSWORD_NOTE: &str = " The password of the account was changed in the same step.";
+
+/// Who changed an address, for the notice's audit row.
+pub struct AddressChangedBy {
+    /// The account that made the request; nil for the system.
+    pub actor_id: Uuid,
+    /// What `actor_id` is.
+    pub actor_type: ActorType,
+    /// Where the request came from, if there was one.
+    pub ip_address: Option<String>,
+    /// What wrote the address, as further metadata of the row: ids and fixed
+    /// words, never an address. `Null` for the user routes.
+    pub source: serde_json::Value,
+}
+
+/// Tell the address a write replaced that the account's address is now
+/// `after.email`, with the "this wasn't me" link. Call it once per write, after
+/// it, with what `UserRepository::update_with_replaced_address` returned.
+/// `password_changed`: the same write set the password, and the notice says so.
 ///
 /// Sent only when the previous address was verified: an address that never
 /// proved its control must not be handed a link that puts the account back on
 /// it (a chain A → B (unverified) → C would otherwise let B's holder revert
 /// the account to B). Best-effort, like every mail AXIAM sends from a request
-/// that already committed its write: a failure is logged, never returned.
-pub(crate) async fn notify_previous_address<C: Connection + Clone>(
+/// that already committed its write: a failure is logged, never returned, and
+/// the caller waits at most [`NOTICE_TIMEOUT`].
+pub async fn notify_previous_address<C: Connection + Clone>(
     state: &AppState<C>,
-    before: &User,
+    replaced: Option<&ReplacedAddress>,
     after: &User,
-    actor_id: Uuid,
-    http_req: &HttpRequest,
+    password_changed: bool,
+    by: AddressChangedBy,
 ) {
-    if before.email == after.email || before.email_verified_at.is_none() {
+    let Some(previous) = replaced.filter(|r| r.verified) else {
         return;
+    };
+    let sending = send_notice(state, &previous.email, after, password_changed, by);
+    if tokio::time::timeout(NOTICE_TIMEOUT, sending).await.is_err() {
+        tracing::warn!(
+            tenant_id = %after.tenant_id,
+            user_id = %after.id,
+            "O-7: the email-change notice was not enqueued in time; continuing"
+        );
     }
-    if matches!(before.status, UserStatus::Deleted | UserStatus::Anonymized) {
-        return;
-    }
+}
 
+async fn send_notice<C: Connection + Clone>(
+    state: &AppState<C>,
+    previous_email: &str,
+    after: &User,
+    password_changed: bool,
+    by: AddressChangedBy,
+) {
     let raw_token = generate_token();
     let expires_at = Utc::now() + chrono::Duration::days(EMAIL_CHANGE_NOTICE_VALIDITY_DAYS);
     let notice = match state
@@ -239,7 +282,7 @@ pub(crate) async fn notify_previous_address<C: Connection + Clone>(
         .create_notice(CreateEmailChangeNotice {
             tenant_id: after.tenant_id,
             user_id: after.id,
-            old_email: before.email.clone(),
+            old_email: previous_email.to_owned(),
             new_email: after.email.clone(),
             token_hash: crate::handlers::gdpr::sha256_hex(&raw_token),
             expires_at,
@@ -276,7 +319,7 @@ pub(crate) async fn notify_previous_address<C: Connection + Clone>(
         tenant_id: after.tenant_id,
         org_id,
         user_id: after.id,
-        // The previous address, read from the user row before the write. The
+        // The previous address, read from the user row by the write. The
         // mail consumer sends this one type to the message's address (its
         // SEC-055 exception); every other type goes to the record's address.
         to_address: notice.old_email.clone(),
@@ -284,6 +327,7 @@ pub(crate) async fn notify_previous_address<C: Connection + Clone>(
             "change_id": notice.id.to_string(),
             "new_email": notice.new_email,
             "changed_at": notice.created_at.to_rfc3339(),
+            "password_note": if password_changed { PASSWORD_NOTE } else { "" },
             "action_url": report_url,
             "expiry_time": notice.expires_at.to_rfc3339(),
         }),
@@ -295,15 +339,22 @@ pub(crate) async fn notify_previous_address<C: Connection + Clone>(
         return;
     }
 
+    let mut metadata = serde_json::json!({ "user_id": after.id, "change_id": notice.id });
+    if let serde_json::Value::Object(source) = by.source {
+        metadata
+            .as_object_mut()
+            .expect("an object literal")
+            .extend(source);
+    }
     append_audit(
         state,
         after.tenant_id,
-        actor_id,
-        ActorType::User,
+        by.actor_id,
+        by.actor_type,
         AUDIT_NOTICE_SENT,
         after.id,
-        client_ip(http_req),
-        serde_json::json!({ "user_id": after.id, "change_id": notice.id }),
+        by.ip_address,
+        metadata,
     )
     .await;
 }
@@ -444,6 +495,9 @@ async fn complete_lock<C: Connection + Clone>(
     }
 
     let failed = wipe_credentials(state, authz, tenant_id, user_id, true).await;
+    if !failed.contains(&"password") {
+        mail_password_changed(state, tenant_id, user_id, PasswordChangedBy::MailedLink).await;
+    }
     state
         .ssf
         .emitter
@@ -549,8 +603,7 @@ async fn wipe_credentials<C: Connection + Clone>(
         match state.user_repo.get_by_id(tenant_id, user_id).await {
             Ok(account) if account.is_directory_account() => {}
             Ok(_) => {
-                let pepper = state.auth_config.pepper.as_ref().map(|p| p.expose_secret());
-                let written = match axiam_auth::password::hash_password(&generate_token(), pepper) {
+                let written = match state.auth_config.peppers().hash(&generate_token()) {
                     Ok(hash) => state
                         .user_repo
                         .update(
@@ -558,6 +611,7 @@ async fn wipe_credentials<C: Connection + Clone>(
                             user_id,
                             UpdateUser {
                                 password_hash: Some(hash),
+                                password_unusable: true,
                                 ..Default::default()
                             },
                         )
@@ -664,6 +718,18 @@ pub async fn get<C: Connection + Clone>(
     Ok(HttpResponse::Ok().json(report))
 }
 
+/// The status an unlock writes, or `None` to leave the account `Locked` (F2):
+/// an account that was deactivated or locked before the report is not opened by
+/// resolving it. `PendingVerification` does not come back, because the reviewer
+/// confirmed the address.
+fn status_after_unlock(before: Option<&UserStatus>) -> Option<UserStatus> {
+    match before {
+        Some(UserStatus::Inactive) => Some(UserStatus::Inactive),
+        Some(UserStatus::Locked) => None,
+        _ => Some(UserStatus::Active),
+    }
+}
+
 /// `POST /api/v1/account-lock-reports/{report_id}/unlock`
 ///
 /// Unlocks the account of an open report, sending the password reset to the
@@ -672,7 +738,11 @@ pub async fn get<C: Connection + Clone>(
 /// In order: the lock's credential wipe is completed (every TOTP secret and
 /// WebAuthn credential, every session and refresh token); the account is put
 /// on the chosen address, marked verified, its password replaced by an
-/// unusable one, and a `Locked` account made `Active`; the report is resolved
+/// unusable one, and a `Locked` account returned to the status it had before
+/// the report: `Inactive` or `Locked` stay so, any other status and one that
+/// was not recorded become `Active`. An account whose erasure is pending stays
+/// `Inactive`, and cancelling the erasure restores that status. An account that
+/// had no password of its own still has none. The report is resolved
 /// LAST (L3), so an unlock that fails part-way leaves it open and can simply
 /// be retried; then the reset mail is sent.
 #[utoipa::path(
@@ -682,7 +752,7 @@ pub async fn get<C: Connection + Clone>(
     params(("report_id" = Uuid, Path, description = "Report ID")),
     request_body = UnlockRequest,
     responses(
-        (status = 200, description = "Account unlocked on the chosen address, report resolved, reset mail enqueued to that address", body = UnlockResponse),
+        (status = 200, description = "Account unlocked on the chosen address, report resolved, reset mail enqueued to that address if the account is `Active` again", body = UnlockResponse),
         (status = 400, description = "`validation_error`: `outcome` is missing or not `restore_previous`/`reject_report`, or the note is longer than 2000 characters"),
         (status = 403, description = "Missing `users:review_lock_reports`, a token minted for an OAuth2 client, or the report is about the caller's own account"),
         (status = 404, description = "No such report in the tenant, or its account no longer exists"),
@@ -766,7 +836,7 @@ pub async fn unlock<C: Connection + Clone>(
         .into());
     }
 
-    let pepper = state.auth_config.pepper.as_ref().map(|p| p.expose_secret());
+    let peppers = state.auth_config.peppers();
     // The password goes in the same write: an account must never be Active
     // with a password the person who changed its address may know. A
     // directory account's password is its directory's, and the repository
@@ -782,13 +852,15 @@ pub async fn unlock<C: Connection + Clone>(
         ..Default::default()
     };
     if !account.is_directory_account() {
+        update.password_unusable = true;
         update.password_hash = Some(
-            axiam_auth::password::hash_password(&generate_token(), pepper)
+            peppers
+                .hash(&generate_token())
                 .map_err(|e| AxiamError::Crypto(e.to_string()))?,
         );
     }
     if account.status == UserStatus::Locked {
-        update.status = Some(UserStatus::Active);
+        update.status = status_after_unlock(report.previous_status.as_ref());
         update.failed_login_attempts = Some(0);
         update.locked_until = Some(None);
         update.last_failed_login_at = Some(None);
@@ -805,6 +877,13 @@ pub async fn unlock<C: Connection + Clone>(
         }
         Err(other) => return Err(other.into()),
     };
+    mail_password_changed(
+        &state,
+        tenant_id,
+        report.user_id,
+        PasswordChangedBy::AdministratorOrSystem,
+    )
+    .await;
     state
         .auth_service
         .revoke_all_sessions(tenant_id, report.user_id)
@@ -861,7 +940,7 @@ pub async fn unlock<C: Connection + Clone>(
             tenant_id,
             &target,
             state.auth_config.password_reset_token_expiry_hours,
-            pepper,
+            &peppers,
         )
         .await
     {

@@ -15,6 +15,8 @@ export interface RegistrationToken {
   created_by: string;
   expires_at: string;
   used_at: string | null;
+  /** Absent on a server that predates revocation. */
+  revoked_at?: string | null;
   /** Reserved; always absent in this build — see the backend doc comment. */
   used_by_client_id?: string;
   created_at: string;
@@ -51,4 +53,10 @@ export const registrationTokenService = {
         payload
       )
       .then((r) => r.data),
+
+  /** `204` also when already revoked or expired unused; `409` when already used. */
+  revoke: (tokenId: string): Promise<void> =>
+    api
+      .delete(`/api/v1/oauth2-clients/registration-tokens/${tokenId}`)
+      .then(() => undefined),
 };

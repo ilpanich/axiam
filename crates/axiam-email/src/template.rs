@@ -319,8 +319,9 @@ ignore this email and the request will expire.</p>
         ),
         // O-7: the account's email address was changed. Sent to the address it
         // had BEFORE the change (the mail consumer's one SEC-055 exception
-        // besides notification mail). `new_email` and `changed_at` come from the
-        // publisher; `action_url` is the confirmation page of the "this wasn't
+        // besides notification mail). `new_email`, `changed_at` and
+        // `password_note` (empty, or one sentence with a leading space) come from
+        // the publisher; `action_url` is the confirmation page of the "this wasn't
         // me" link, which locks the account only after an explicit POST, so a
         // scanner that pre-fetches the link changes nothing.
         TemplateKind::EmailChangeNotice => (
@@ -331,7 +332,7 @@ ignore this email and the request will expire.</p>
 <p>Hi {{username}},</p>
 <p>The email address of your <strong>{{tenant_name}}</strong> account was changed
 to <strong>{{new_email}}</strong> at {{changed_at}}. This address will no longer
-receive password resets for the account.</p>
+receive password resets for the account.{{password_note}}</p>
 <p>If you made this change, you do not need to do anything.</p>
 <p>If you did <strong>not</strong> make this change, someone else may have access
 to your account. <a href="{{action_url}}">Lock my account and report it</a>: the
@@ -342,7 +343,7 @@ administrators are asked to review it.</p>
             "Hi {{username}},\n\n\
              The email address of your {{tenant_name}} account was changed to \
              {{new_email}} at {{changed_at}}. This address will no longer receive \
-             password resets for the account.\n\n\
+             password resets for the account.{{password_note}}\n\n\
              If you made this change, you do not need to do anything.\n\n\
              If you did NOT make this change, lock your account and report it:\n\
              {{action_url}}\n\n\
@@ -420,6 +421,33 @@ administrator.</p>
              {{unlinked_at}}. You can no longer sign in with it.\n\n\
              If you made this change, you do not need to do anything.\n\n\
              If you did NOT, sign in, change your password, and tell your administrator.",
+        ),
+        // PWD-NOTICE: the password of an existing account was changed. No link
+        // to follow, so that a copy of this mail teaches nobody to click one.
+        TemplateKind::PasswordChanged => (
+            "The password of your {{tenant_name}} account was changed",
+            r#"<!DOCTYPE html>
+<html><body>
+<h1>Your password was changed</h1>
+<p>Hi {{username}},</p>
+<p>The password of your <strong>{{tenant_name}}</strong> account was changed at
+{{changed_at}} {{changed_by}}.</p>
+<p>Sign-in providers linked to the account: <strong>{{linked_providers}}</strong>.
+Linked providers can still be used to sign in. Remove any you do not recognise under
+<em>Profile &rarr; Linked sign-in providers</em>.</p>
+<p>If you expected this change, you do not need to do anything.</p>
+<p>If you did <strong>not</strong>, use <em>Forgot password</em> on the sign-in page to
+set a new password, and tell your administrator.</p>
+</body></html>"#,
+            "Hi {{username}},\n\n\
+             The password of your {{tenant_name}} account was changed at {{changed_at}} \
+             {{changed_by}}.\n\n\
+             Sign-in providers linked to the account: {{linked_providers}}. \
+             Linked providers can still be used to sign in. Remove any you do not \
+             recognise under Profile > Linked sign-in providers.\n\n\
+             If you expected this change, you do not need to do anything.\n\n\
+             If you did NOT, use \"Forgot password\" on the sign-in page to set a new \
+             password, and tell your administrator.",
         ),
     };
 
@@ -660,6 +688,7 @@ mod tests {
         let mut ctx = full_context();
         ctx.insert("new_email".into(), "<new>@example.test".into());
         ctx.insert("changed_at".into(), "2026-12-18T10:00:00Z".into());
+        ctx.insert("password_note".into(), String::new());
         ctx.insert(
             PH_ACTION_URL.into(),
             "https://id.example/auth/email-change-report?change_id=c&token=t".into(),
@@ -674,6 +703,14 @@ mod tests {
         assert!(html.contains("&lt;new&gt;@example.test"));
         assert!(!html.contains("{{"));
         assert!(!render(&t.subject, &ctx).contains("{{"));
+        // Without a password change the paragraph ends as it always did.
+        assert!(text.contains("password resets for the account.\n\nIf you made"));
+        assert!(html.contains("receive password resets for the account.</p>"));
+
+        ctx.insert("password_note".into(), " It changed too.".into());
+        let text = render(&t.text_body, &ctx);
+        assert!(text.contains("for the account. It changed too.\n\nIf you made"));
+        assert!(render_html(&t.html_body, &ctx).contains("the account. It changed too.</p>"));
     }
 
     #[test]
@@ -710,6 +747,40 @@ mod tests {
         assert!(text.contains("<Okta>") && !text.contains("{{"));
         assert!(!render_html(&unlinked.html_body, &ctx).contains("{{"));
         assert!(!render(&unlinked.subject, &ctx).contains("{{"));
+    }
+
+    #[test]
+    fn builtin_password_changed_says_when_how_and_which_providers() {
+        let t = builtin_template(TemplateKind::PasswordChanged);
+        let mut ctx = full_context();
+        ctx.insert("changed_at".into(), "2026-12-26 10:00:00 UTC".into());
+        ctx.insert(
+            "changed_by".into(),
+            "by the account's owner, while signed in".into(),
+        );
+        ctx.insert("linked_providers".into(), "GitHub, <b>Okta</b>".into());
+
+        let text = render(&t.text_body, &ctx);
+        assert!(text.contains(
+            "was changed at 2026-12-26 10:00:00 UTC by the account's owner, while signed in."
+        ));
+        assert!(text.contains("linked to the account: GitHub, <b>Okta</b>."));
+        assert!(text.contains("Forgot password") && text.contains("administrator"));
+        // The name is an operator's text: in the HTML body it is not markup.
+        let html = render_html(&t.html_body, &ctx);
+        assert!(html.contains("GitHub, &lt;b&gt;Okta&lt;/b&gt;"));
+        for part in [text, html, render(&t.subject, &ctx)] {
+            assert!(!part.contains("{{"), "{part}");
+            assert!(!part.contains("https://example.com/act"), "no link");
+        }
+
+        // A tenant's own template takes the place of the built-in one.
+        let mut own = t.clone();
+        own.scope = SettingsScope::Tenant;
+        own.subject = "Passwort: {{changed_at}}".into();
+        let used = resolve_template(TemplateKind::PasswordChanged, None, Some(&own));
+        let mail = render_email(&used, "alice@example.com", &ctx);
+        assert_eq!(mail.subject, "Passwort: 2026-12-26 10:00:00 UTC");
     }
 
     // --- render_html / escape_html ---

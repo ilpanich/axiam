@@ -96,11 +96,17 @@ enum Behaviour {
     Mutate(&'static [(&'static str, &'static str)]),
     /// Never answers — the timeout row.
     Silent,
+    /// Allows, but answers no refresh until [`ScriptedReactor::held`] has a
+    /// permit for it.
+    HoldRefreshes,
+    /// As [`Behaviour::HoldRefreshes`], for every question.
+    HoldAll,
 }
 
 struct ScriptedReactor {
     behaviour: Mutex<Behaviour>,
     calls: Mutex<Vec<(String, serde_json::Value)>>,
+    held: tokio::sync::Semaphore,
 }
 
 impl ScriptedReactor {
@@ -108,6 +114,7 @@ impl ScriptedReactor {
         Arc::new(Self {
             behaviour: Mutex::new(behaviour),
             calls: Mutex::new(Vec::new()),
+            held: tokio::sync::Semaphore::new(0),
         })
     }
     fn calls(&self) -> Vec<(String, serde_json::Value)> {
@@ -129,6 +136,7 @@ impl ReactorTransport for SharedReactor {
         payload: serde_json::Value,
         _timeout_ms: u32,
     ) -> Result<ReactorReply, DispatchFailure> {
+        let refresh = payload["door"] == "first_party_refresh";
         self.0
             .calls
             .lock()
@@ -138,6 +146,12 @@ impl ReactorTransport for SharedReactor {
         let behaviour = self.0.behaviour.lock().unwrap().clone();
         let (decision, reason, patch) = match behaviour {
             Behaviour::Silent => return Err(DispatchFailure::Timeout),
+            held @ (Behaviour::HoldRefreshes | Behaviour::HoldAll) => {
+                if refresh || matches!(held, Behaviour::HoldAll) {
+                    self.0.held.acquire().await.unwrap().forget();
+                }
+                (ReplyDecision::Allow, None, None)
+            }
             Behaviour::Allow => (ReplyDecision::Allow, None, None),
             Behaviour::Deny(r) => (ReplyDecision::Deny, Some(r.to_string()), None),
             Behaviour::Mutate(pairs) => (
@@ -739,6 +753,343 @@ async fn token_pre_issue_enriches_a_client_credentials_token_over_http() {
     let ext = claims.ext.expect("the reactor's claims are present");
     assert_eq!(ext["department"], "engineering");
     assert_eq!(claims.sub, client_id, "and nothing outside `ext.` moved");
+    assert_eq!(
+        reactor.calls()[0].1,
+        json!({
+            "sub": client_id,
+            "sub_kind": "oauth2_client",
+            "client_id": client_id,
+            "tenant_id": env.tenant_id,
+            "scopes": ["api"],
+        }),
+        "an OAuth2 grant names its client and no `door` (H-152)"
+    );
+}
+
+/// What a refresh answered: the status, the `Set-Cookie`s, and the refresh
+/// cookie to go on with.
+struct Refreshed {
+    status: u16,
+    cookies: Vec<String>,
+    refresh: Option<String>,
+    access: Option<String>,
+}
+
+fn session_cookies(resp: &actix_web::dev::ServiceResponse) -> Refreshed {
+    let value = |name: &str| {
+        resp.response()
+            .cookies_0_18()
+            .find(|c| c.name() == name)
+            .map(|c| c.value().to_owned())
+    };
+    Refreshed {
+        status: resp.status().as_u16(),
+        cookies: resp
+            .headers()
+            .get_all("set-cookie")
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect(),
+        refresh: value("axiam_refresh"),
+        access: value("axiam_access"),
+    }
+}
+
+/// H-152: a console sign-in and a refresh ask `token.pre_issue` through the
+/// production chain, under the registration's own failure policy. A refused
+/// sign-in sets no cookie. A refused refresh clears none and leaves the refresh
+/// token usable.
+#[actix_web::test]
+async fn token_pre_issue_guards_the_console_sign_in_and_the_refresh_over_http() {
+    let env = setup().await;
+    let reactor = ScriptedReactor::new(Behaviour::Mutate(&[("ext.department", "engineering")]));
+    let state = state_with_gate(&env, Arc::clone(&reactor), Duration::from_millis(50));
+    let app = app_for!(env, state);
+    let token = mint_token(&env);
+    let refresh = async |refresh_token: &str| {
+        let req = test::TestRequest::post()
+            .uri("/api/v1/auth/refresh")
+            .peer_addr(TEST_PEER.parse::<std::net::SocketAddr>().unwrap())
+            .insert_header((
+                "Cookie",
+                format!("axiam_refresh={refresh_token}; axiam_csrf={CSRF_TOKEN}"),
+            ))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .set_json(json!({ "tenant_id": env.tenant_id, "org_id": env.org_id }))
+            .to_request();
+        session_cookies(&test::call_service(&app, req).await)
+    };
+    let set = |behaviour| *reactor.behaviour.lock().unwrap() = behaviour;
+
+    let created = register_reactor(
+        &app,
+        &token,
+        json!({ "name": "claims", "events": ["token.pre_issue"], "mode": "intercept" }),
+    )
+    .await;
+    assert_eq!(created["failure_policy"], "fail_open");
+
+    let resp = test::call_service(&app, login_request(&env).to_request()).await;
+    let signed_in = session_cookies(&resp);
+    assert_eq!(signed_in.status, 200);
+    let department = |access: &str| {
+        axiam_auth::token::validate_access_token(access, &env.auth)
+            .unwrap()
+            .0
+            .ext
+            .map(|ext| ext["department"].clone())
+    };
+    assert_eq!(
+        department(&signed_in.access.unwrap()).as_deref(),
+        Some("engineering")
+    );
+
+    // A veto. Nothing is cleared, and the token is good again afterwards.
+    set(Behaviour::Deny("off duty"));
+    let vetoed = refresh(signed_in.refresh.as_deref().unwrap()).await;
+    assert_eq!((vetoed.status, vetoed.cookies.len()), (401, 0));
+    let resp = test::call_service(&app, login_request(&env).to_request()).await;
+    let refused = session_cookies(&resp);
+    assert_eq!((refused.status, refused.cookies.len()), (401, 0));
+
+    // Down, and `fail_open`: as if it were not registered.
+    set(Behaviour::Silent);
+    let current = refresh(signed_in.refresh.as_deref().unwrap()).await;
+    assert_eq!(current.status, 200);
+    assert_eq!(department(&current.access.unwrap()), None);
+
+    // Down, and `fail_closed`: refused, and the token survives the outage.
+    let resp = test::call_service(
+        &app,
+        authed!(
+            put,
+            &format!("/api/v1/reactors/{}", created["id"].as_str().unwrap()),
+            token
+        )
+        .set_json(json!({ "failure_policy": "fail_closed" }))
+        .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let current = current.refresh.unwrap();
+    assert_eq!(refresh(&current).await.status, 401);
+    set(Behaviour::Allow);
+    assert_eq!(refresh(&current).await.status, 200);
+
+    let doors: Vec<String> = reactor
+        .calls()
+        .iter()
+        .map(|(event, payload)| {
+            assert_eq!(event, "token.pre_issue");
+            payload["door"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    let (l, r) = ("first_party_login", "first_party_refresh");
+    assert_eq!(doors, [l, r, l, r, r, r]);
+}
+
+/// B1: one account's refreshes do not take the tenant's places at the reactors
+/// (64). More of them than that wait or are refused, and another user's sign-in
+/// is still asked about and passes. A refused refresh adds no reactor row.
+#[actix_web::test]
+async fn one_accounts_refreshes_leave_room_for_another_users_sign_in() {
+    const MORE_THAN_THE_TENANT_HAS: usize = 80;
+    let env = setup().await;
+    let bob = {
+        let users = SurrealUserRepository::new(env.db.clone());
+        let bob = users
+            .create(CreateUser {
+                tenant_id: env.tenant_id,
+                username: "bob".into(),
+                email: "bob@example.com".into(),
+                password: TEST_PASSWORD.into(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+        let active = UpdateUser {
+            status: Some(UserStatus::Active),
+            ..Default::default()
+        };
+        users.update(env.tenant_id, bob.id, active).await.unwrap();
+        bob.id
+    };
+    let reactor = ScriptedReactor::new(Behaviour::HoldRefreshes);
+    let state = state_with_gate(&env, Arc::clone(&reactor), Duration::from_secs(60));
+    let auth_service = state.auth_service.clone();
+    let app = app_for!(env, state);
+    register_reactor(
+        &app,
+        &mint_token(&env),
+        json!({
+            "name": "claims",
+            "events": ["login.post_auth", "token.pre_issue"],
+            "mode": "intercept",
+            "failure_policy": "fail_closed",
+        }),
+    )
+    .await;
+
+    // Alice, from two browsers.
+    let mut tokens = Vec::new();
+    for _ in 0..2 {
+        let resp = test::call_service(&app, login_request(&env).to_request()).await;
+        assert_eq!(resp.status().as_u16(), 200);
+        tokens.push(session_cookies(&resp).refresh.unwrap());
+    }
+    let refreshes: Vec<_> = (0..MORE_THAN_THE_TENANT_HAS)
+        .map(|n| {
+            let service = auth_service.clone();
+            let input = axiam_auth::service::RefreshInput {
+                tenant_id: env.tenant_id,
+                org_id: env.org_id,
+                raw_refresh_token: tokens[n % tokens.len()].clone(),
+                ip_address: None,
+                user_agent: None,
+            };
+            tokio::spawn(async move { service.refresh(input).await.is_ok() })
+        })
+        .collect();
+    let asked = || {
+        let calls = reactor.calls();
+        let refresh = |c: &&(String, Value)| c.1["door"] == "first_party_refresh";
+        calls.iter().filter(refresh).count()
+    };
+    // Until every refresh asked, waits for the one that did, or was refused.
+    let waiting = 4 * tokens.len();
+    let settled = async {
+        while asked() + waiting + refreshes.iter().filter(|r| r.is_finished()).count()
+            < MORE_THAN_THE_TENANT_HAS
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), settled)
+        .await
+        .expect("every refresh waits or was refused");
+
+    let body = json!({
+        "tenant_id": env.tenant_id,
+        "org_id": env.org_id,
+        "username_or_email": "bob",
+        "password": TEST_PASSWORD,
+    });
+    let sign_in = test::TestRequest::post()
+        .uri("/api/v1/auth/login")
+        .peer_addr(TEST_PEER.parse::<std::net::SocketAddr>().unwrap())
+        .set_json(body)
+        .to_request();
+    let resp = test::call_service(&app, sign_in).await;
+    assert_eq!(resp.status().as_u16(), 200, "bob signs in meanwhile");
+    let about_bob =
+        |(_, p): &&(String, Value)| p["user_id"] == bob.to_string() || p["sub"] == bob.to_string();
+    assert_eq!(reactor.calls().iter().filter(about_bob).count(), 2);
+
+    assert_eq!(asked(), tokens.len(), "one question for each refresh token");
+    reactor.held.add_permits(MORE_THAN_THE_TENANT_HAS);
+    let mut rotated = 0;
+    for refresh in refreshes {
+        rotated += usize::from(refresh.await.unwrap());
+    }
+    assert_eq!(rotated, tokens.len(), "each token was used once");
+    let failures = audit_actions(&env).await;
+    assert!(
+        !failures.iter().any(|a| a == "reactor.dispatch_failed"),
+        "{failures:?}"
+    );
+}
+
+/// S5g2-R5: four questions about the sign-ins of an account and four about its
+/// refreshes are open at a time, and more are refused although the reactor is
+/// registered with `fail_open`: no reactor was asked, so there is no failure to
+/// be lenient about.
+#[actix_web::test]
+async fn an_accounts_open_questions_are_limited_under_fail_open_too() {
+    const EACH: usize = 6;
+    const OPEN: usize = 4;
+    let env = setup().await;
+    let reactor = ScriptedReactor::new(Behaviour::Allow);
+    let state = state_with_gate(&env, Arc::clone(&reactor), Duration::from_secs(60));
+    let service = state.auth_service.clone();
+    let app = app_for!(env, state);
+    register_reactor(
+        &app,
+        &mint_token(&env),
+        json!({
+            "name": "claims",
+            "events": ["login.post_auth", "token.pre_issue"],
+            "mode": "intercept",
+            "failure_policy": "fail_open",
+        }),
+    )
+    .await;
+    let mut tokens = Vec::new();
+    for _ in 0..EACH {
+        let resp = test::call_service(&app, login_request(&env).to_request()).await;
+        assert_eq!(resp.status().as_u16(), 200);
+        tokens.push(session_cookies(&resp).refresh.unwrap());
+    }
+
+    *reactor.behaviour.lock().unwrap() = Behaviour::HoldAll;
+    let before = reactor.calls().len();
+    let refreshes = tokens.into_iter().map(|raw_refresh_token| {
+        let service = service.clone();
+        let input = axiam_auth::service::RefreshInput {
+            tenant_id: env.tenant_id,
+            org_id: env.org_id,
+            raw_refresh_token,
+            ip_address: None,
+            user_agent: None,
+        };
+        tokio::spawn(async move { service.refresh(input).await.is_ok() })
+    });
+    let refreshes: Vec<_> = refreshes.collect();
+    let sign_ins = (0..EACH).map(|_| {
+        let service = service.clone();
+        let input = axiam_auth::service::LoginInput {
+            tenant_id: env.tenant_id,
+            org_id: env.org_id,
+            username_or_email: "alice".into(),
+            password: TEST_PASSWORD.into(),
+            ip_address: None,
+            user_agent: None,
+            mfa_policy: None,
+            lockout_policy: None,
+        };
+        tokio::spawn(async move { service.login(input).await.is_ok() })
+    });
+    let sign_ins: Vec<_> = sign_ins.collect();
+
+    let refused = |asked: &[tokio::task::JoinHandle<bool>]| {
+        asked.iter().filter(|request| request.is_finished()).count()
+    };
+    let settled = async {
+        while refused(&refreshes) + refused(&sign_ins) < 2 * (EACH - OPEN)
+            || reactor.calls().len() - before < 2 * OPEN
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), settled)
+        .await
+        .expect("every request asked or was refused");
+    let calls = reactor.calls().split_off(before);
+    let of = |event: &str| calls.iter().filter(|(asked, _)| asked == event).count();
+    assert_eq!(of("login.post_auth"), OPEN);
+    assert_eq!(of("token.pre_issue"), OPEN, "the refreshes");
+
+    reactor.held.add_permits(100);
+    for (kind, requests) in [("refreshes", refreshes), ("sign-ins", sign_ins)] {
+        let mut passed = 0;
+        for request in requests {
+            passed += usize::from(request.await.unwrap());
+        }
+        assert_eq!(passed, OPEN, "{kind}");
+    }
+    let rows = audit_actions(&env).await;
+    assert!(
+        !rows.iter().any(|a| a == "reactor.dispatch_failed"),
+        "{rows:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------

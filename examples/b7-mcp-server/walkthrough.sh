@@ -183,6 +183,10 @@ TENANT_ID=$(printf '%s' "${ADMIN_LOGIN_BODY}" | jq -r '.user.tenant_id')
 # therefore signs in as the bootstrap super-admin with NO tenant -- the same
 # sign-in examples/b6-organization-scope uses -- and only this step uses it.
 #
+# `cimd.allow_http` is refused with 400 unless the server runs with
+# AXIAM__OAUTH2__CIMD_ALLOW_HTTP=true (see README.md and
+# docker-compose.cimd-http.override.yml).
+#
 # PUT /organizations/{id}/settings takes the flat SetOrgSettings shape while
 # GET returns SecuritySettings grouped by policy, so the groups are merged
 # back into one object rather than a body being hand-written -- that way this

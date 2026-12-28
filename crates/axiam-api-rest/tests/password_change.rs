@@ -6,6 +6,7 @@
 //! - Other concurrent session (B) is invalidated after the change → 401.
 //! - Wrong current password → 401, password unchanged.
 //! - Weak new password (policy violation) → 422.
+//! - Wrong current passwords count toward the account lockout (H-003).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -122,6 +123,13 @@ async fn setup_db() -> (Surreal<TestDb>, Uuid, Uuid, Uuid) {
 
 macro_rules! test_app {
     ($db:expr, $auth:expr) => {
+        test_app!(
+            $db,
+            $auth,
+            web::Data::new(AppState::for_test($db.clone(), $auth.clone()))
+        )
+    };
+    ($db:expr, $auth:expr, $state:expr) => {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($auth.clone()))
@@ -129,10 +137,7 @@ macro_rules! test_app {
                     Arc::new(SurrealSessionRepository::new($db.clone()))
                         as Arc<dyn axiam_api_rest::SessionValidator>,
                 ))
-                .app_data(web::Data::new(AppState::for_test(
-                    $db.clone(),
-                    $auth.clone(),
-                )))
+                .app_data($state.clone())
                 .app_data(web::Data::new(
                     Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
                 ))
@@ -216,8 +221,24 @@ async fn change_password(
     current_password: &str,
     new_password: &str,
 ) -> u16 {
+    let peer = TEST_PEER.parse().unwrap();
+    change_password_from(app, peer, access, csrf, current_password, new_password).await
+}
+
+async fn change_password_from(
+    app: &impl actix_web::dev::Service<
+        actix_http::Request,
+        Response = actix_web::dev::ServiceResponse,
+        Error = actix_web::Error,
+    >,
+    peer: SocketAddr,
+    access: &str,
+    csrf: &str,
+    current_password: &str,
+    new_password: &str,
+) -> u16 {
     let req = test::TestRequest::post()
-        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .peer_addr(peer)
         .uri("/api/v1/auth/password/change")
         .insert_header((
             "Cookie",
@@ -340,4 +361,174 @@ async fn weak_new_password_returns_422() {
 
     let status = change_password(&app, &access, &csrf, INITIAL_PASSWORD, WEAK_PASSWORD).await;
     assert_eq!(status, 422, "policy-failing new password must return 422");
+}
+
+/// Change the password from a new address each time, so that the per-address
+/// limiter is not what answers.
+macro_rules! guess {
+    ($app:expr, $session:expr, $n:expr, $current:expr) => {
+        change_password_from(
+            $app,
+            SocketAddr::from(([10, 3, 0, $n], 40_000)),
+            &$session.0,
+            &$session.1,
+            $current,
+            NEW_PASSWORD,
+        )
+        .await
+    };
+}
+
+async fn set_threshold(db: &Surreal<TestDb>, org_id: Uuid, threshold: u32) {
+    let mut settings = system_defaults();
+    settings.max_failed_login_attempts = threshold;
+    SurrealSettingsRepository::new(db.clone())
+        .set_org_settings(org_id, settings)
+        .await
+        .unwrap();
+}
+
+async fn load_user(
+    db: &Surreal<TestDb>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> axiam_core::models::user::User {
+    SurrealUserRepository::new(db.clone())
+        .get_by_id(tenant_id, user_id)
+        .await
+        .unwrap()
+}
+
+/// H-003: a session alone must not be able to guess the password here without
+/// bound. A wrong current password counts as a failed sign-in, the tenant's
+/// threshold locks the account, and during the lockout the right one is refused
+/// like a wrong one and changes nothing.
+#[actix_rt::test]
+async fn wrong_current_passwords_lock_the_account() {
+    let (db, org_id, tenant_id, user_id) = setup_db().await;
+    set_threshold(&db, org_id, 3).await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let session = login(&app, org_id, tenant_id, INITIAL_PASSWORD)
+        .await
+        .expect("login must succeed");
+    let before = load_user(&db, tenant_id, user_id).await.password_hash;
+
+    for n in 1..=3 {
+        assert_eq!(guess!(&app, session, n, "WrongCurrentPw123"), 401);
+        let user = load_user(&db, tenant_id, user_id).await;
+        assert_eq!(user.failed_login_attempts, u32::from(n));
+        assert_eq!(axiam_auth::lockout::is_locked_out(&user), n == 3);
+    }
+
+    assert_eq!(guess!(&app, session, 4, INITIAL_PASSWORD), 401);
+    assert_eq!(guess!(&app, session, 5, "WrongCurrentPw123"), 401);
+    let user = load_user(&db, tenant_id, user_id).await;
+    assert_eq!(user.password_hash, before, "nothing was changed");
+    assert_eq!(
+        user.failed_login_attempts, 3,
+        "a guess during the lockout does not extend it"
+    );
+    assert!(
+        login(&app, org_id, tenant_id, INITIAL_PASSWORD)
+            .await
+            .is_none(),
+        "the lockout is the one sign-in has"
+    );
+}
+
+/// H-003: guesses sent together all read the account before the first of them
+/// has locked it. The right one among them must not get through once the
+/// threshold is reached. Here it is held between the read and the verify, by
+/// taking every hash permit, until the lock is stored.
+#[actix_rt::test]
+async fn a_lock_that_lands_while_the_password_is_verified_stops_the_change() {
+    let (db, org_id, tenant_id, user_id) = setup_db().await;
+    let auth = test_auth_config();
+    let state = web::Data::new(AppState::for_test(db.clone(), auth.clone()));
+    let permits = Arc::clone(&state.crypto_semaphore);
+    let app = test_app!(db, auth, state);
+    let session = login(&app, org_id, tenant_id, INITIAL_PASSWORD)
+        .await
+        .expect("login must succeed");
+    let before = load_user(&db, tenant_id, user_id).await;
+
+    let all = u32::try_from(permits.available_permits()).unwrap();
+    let held = permits.acquire_many(all).await.unwrap();
+    let right = async { guess!(&app, session, 9, INITIAL_PASSWORD) };
+    let lock = async {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        SurrealUserRepository::new(db.clone())
+            .increment_failed_logins(tenant_id, user_id, 1, 300, 2.0, 3600)
+            .await
+            .unwrap();
+        drop(held);
+    };
+    let (right, ()) = futures::join!(right, lock);
+
+    assert_eq!(right, 401);
+    let user = load_user(&db, tenant_id, user_id).await;
+    assert_eq!(user.password_hash, before.password_hash);
+    assert!(axiam_auth::lockout::is_locked_out(&user));
+    assert_eq!(user.failed_login_attempts, 1);
+}
+
+/// S2-R1 holds here too: an account without a password of its own is refused,
+/// but not counted.
+#[actix_rt::test]
+async fn an_account_without_its_own_password_is_not_counted() {
+    let (db, org_id, tenant_id, user_id) = setup_db().await;
+    set_threshold(&db, org_id, 2).await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let session = login(&app, org_id, tenant_id, INITIAL_PASSWORD)
+        .await
+        .expect("login must succeed");
+    db.query(
+        "UPDATE type::record('user', $id) SET federation_provisioned_at = time::now(), \
+         credential_changed_at = NONE",
+    )
+    .bind(("id", user_id.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    for n in 1..=4 {
+        assert_eq!(guess!(&app, session, n, "WrongCurrentPw123"), 401);
+    }
+    let user = load_user(&db, tenant_id, user_id).await;
+    assert_eq!(user.failed_login_attempts, 0);
+    assert!(!axiam_auth::lockout::is_locked_out(&user));
+}
+
+/// The per-address limiter still answers first: one address runs out of
+/// attempts whatever the account's threshold is, and a request it refuses is
+/// not counted against the account.
+#[actix_rt::test]
+async fn the_per_address_limiter_still_applies() {
+    let (db, org_id, tenant_id, user_id) = setup_db().await;
+    set_threshold(&db, org_id, 100).await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let session = login(&app, org_id, tenant_id, INITIAL_PASSWORD)
+        .await
+        .expect("login must succeed");
+
+    let mut checked = 0;
+    let mut limited = 0;
+    for _ in 0..10 {
+        match guess!(&app, session, 1, "WrongCurrentPw123") {
+            401 => checked += 1,
+            429 => limited += 1,
+            _ => panic!("unexpected answer to a wrong current password"),
+        }
+    }
+    assert!(limited > 0, "one address is limited");
+    assert_eq!(
+        load_user(&db, tenant_id, user_id)
+            .await
+            .failed_login_attempts,
+        checked
+    );
 }

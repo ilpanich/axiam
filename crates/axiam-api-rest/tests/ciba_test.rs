@@ -2203,8 +2203,7 @@ fn with_assertion_verifier(f: &mut Fixture) {
                 axiam_federation::jwks_cache::JwksCache::new(),
                 reqwest::Client::new(),
                 axiam_db::repository::SurrealProofReplayRepository::new(f.db.clone()),
-                ROOT_ISSUER.into(),
-                vec![format!("{ROOT_ISSUER}/oauth2/token")],
+                f.auth.clone(),
             ),
         ));
 }

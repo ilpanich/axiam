@@ -165,3 +165,36 @@ describe("AssignRoleDialog — inherit (S-10b)", () => {
     );
   });
 });
+
+describe("AssignRoleDialog — a role already held (RS-1)", () => {
+  const held = (resource_id: string | null, tenant_scope?: string[]) => [
+    { role: ROLES[1], resource_id, tenant_scope },
+  ];
+  const render = (rows: ReturnType<typeof held>) =>
+    renderWithProviders(
+      <AssignRoleDialog open onClose={() => {}} subject="user" held={rows} onAssign={vi.fn()} />
+    );
+
+  it("says a global role already applies to every resource", async () => {
+    render(held("res-other"));
+    await pick("role-global", "res1");
+    expect(screen.getByRole("note")).toHaveTextContent(/already applies to every resource/);
+  });
+
+  it("claims nothing about a tenant-restricted unscoped assignment", async () => {
+    render([{ role: ROLES[0], resource_id: null, tenant_scope: ["t2"] }]);
+    await pick("role-scoped", "res1");
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  });
+});
+
+describe("AssignRoleDialog — scope caption", () => {
+  it("follows the chosen role: confined only when the role is not global", async () => {
+    renderForUser();
+    await pick("role-global", "res1");
+    expect(screen.getByText(/every resource of the tenant, not only the selected one/)).toBeInTheDocument();
+    expect(screen.queryByText(/only under the selected resource/)).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Role"), "role-scoped");
+    expect(screen.getByText(/only under the selected resource/)).toBeInTheDocument();
+  });
+});

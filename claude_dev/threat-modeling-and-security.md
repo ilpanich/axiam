@@ -767,6 +767,30 @@
 > environment with the write token in it, and a `v*` tag ruleset). **T-148** is
 > amended for N10 and N11 and stays Open.
 >
+> **The hardening round after the 2026-12-16 audit (model 2.50.0, 2026-12-27).** The model is
+> **578 threats, 546 mitigated / 22 open / 10 not applicable** (Critical 43, High 217, Medium
+> 258, Low 60). 16 entries enter Mitigated, **T-563 … T-578**: the super-administrator of any
+> organization creates further organizations (T-563); strangers lock out a person who has no
+> password by guessing one (T-564); an account under a failed-login lockout is signed in
+> through a provider or an exchange (T-565); the offer to link a provider during a sign-in
+> joins the wrong person's account (T-566); a person without a password changes the ways in to
+> an account on the strength of a session alone, or never can (T-567); somebody whose company
+> removed them at its provider keeps a way in that they linked themselves (T-568); a connected
+> system changes somebody's address without anybody hearing of it (T-569); the password pepper
+> cannot be replaced after it leaks (T-570); one account's sign-ins or refreshes hold every
+> place a reactor has (T-571); a client that registered itself gets a user's data without the
+> user being asked (T-572); a spent proof is forgotten before it expires, or a replayed code
+> revokes somebody else's tokens (T-573); a certificate names an organization, a group or a
+> system account its holder does not belong to (T-574); an imported CA brings along others
+> that nobody sees, or blocks the trust anchors of everybody (T-575); personal data survives
+> an erasure, or its purpose, in rows no job looks at (T-576); a directory account is bound to
+> an attribute its owner can write (T-577); access is reported as removed and remains (T-578).
+> 25 entries are amended and no status changes; T-84 is corrected, because the check it
+> described did not exist. The record per task is in
+> [`security-next-round-plan.md`](security-next-round-plan.md). The section bodies and
+> coverage tables below were **not** brought up in the same pass; the website's generated
+> counts are the current ones.
+>
 > **Website pass at `1.4.1` (2026-12-05; model 2.47.0).** The website's Security
 > section (`website/src/security.ts`) was brought up to `main` at `1.4.1` (version
 > prepared, untagged at the time of the pass) and its stamp moved. What the pass
@@ -2470,7 +2494,7 @@ have to be re-established — nothing is assumed across a boundary.
   never stored or logged.
 - **Login is enumeration-safe and brute-force-resistant**: an unknown user, a
   bad password and an account serving a lockout return the same uniform failure,
-  and each costs one Argon2id verify under the same bounded hash permit — against
+  and each costs one Argon2id verify (two while a previous pepper is configured) under the same bounded hash permit — against
   a dummy hash when there is no real one to check, never the locked account's own
   — so neither timing nor, under load, the `503` status distinguishes them, and
   gRPC `ValidateCredentials` equalises every refusal the same way; failed
@@ -3579,10 +3603,14 @@ against the pinned upstream image.
   falling back to plaintext.
 - **Post-quantum key exchange where AXIAM terminates or originates TLS.** The
   REST and gRPC listeners and the outbound clients (Vault, identity providers,
-  the broker, LDAP, SMTP) support the hybrid `X25519MLKEM768` group on TLS 1.3
-  through rustls' `aws-lc-rs` provider, next to X25519, P-256 and P-384. The
-  client's preference decides the group, so AXIAM's clients offer it first, and
-  a client without it falls back to X25519; nothing requires it. Contract §6.2
+  the broker, LDAP, SMTP) support the hybrid groups `X25519MLKEM768`,
+  `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` on TLS 1.3
+  through rustls' `aws-lc-rs` provider, before X25519, P-256 and P-384 (the
+  outbound clients list `SecP384r1MLKEM1024` behind X25519, so an OpenSSL 3.5
+  peer with no other hybrid group can choose X25519). The
+  listeners pick any hybrid group the client lists before a classical one, in the
+  client's order among the hybrid ones; AXIAM's clients offer `X25519MLKEM768`
+  first, and a client without any falls back to X25519; nothing requires them. Contract §6.2
   (1.70) requires the SDKs to offer it too; all eleven implement it from their
   first release carrying §6.2, with the per-SDK runtime floor recorded in the
   §6.2 posture table, and older SDK releases negotiate X25519. Only key exchange is post-quantum: certificates,

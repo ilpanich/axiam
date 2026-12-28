@@ -60,6 +60,7 @@ pub(crate) const TOMBSTONE_STATEMENTS: &str = "\
      DELETE saml_service_provider WHERE tenant_id = $tombstone_id; \
      DELETE saml_idp_credential WHERE tenant_id = $tombstone_id; \
      DELETE saml_authn_request WHERE tenant_id = $tombstone_id; \
+     DELETE oauth2_login_hop WHERE tenant_id = $tombstone_id; \
      DELETE saml_sp_session WHERE tenant_id = $tombstone_id; \
      DELETE saml_logout_run WHERE tenant_id = $tombstone_id; \
      DELETE ssf_event_buffer WHERE tenant_id = $tombstone_id; \
@@ -144,7 +145,7 @@ fn status_to_str(s: &TenantStatus) -> &'static str {
 /// a parse failure, it is the answer. An *unrecognised* value is still an
 /// error: that is a row from a future version, and guessing at it would be
 /// guessing about an authorization boundary.
-fn parse_kind(s: Option<&str>) -> Result<TenantKind, DbError> {
+pub(crate) fn parse_kind(s: Option<&str>) -> Result<TenantKind, DbError> {
     match s.unwrap_or("").trim() {
         "" | "standard" => Ok(TenantKind::Standard),
         "organization" => Ok(TenantKind::Organization),

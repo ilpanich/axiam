@@ -27,3 +27,8 @@ services:
       # variant needs none (optional_self_signed).
       AXIAM__SERVER__TLS__CLIENT_CA_PATH: "/etc/axiam/server-tls/client-ca.pem"
       AXIAM_HEALTHCHECK_URL: "https://@ISSUER_HOST@:@MTLS_PORT@/health"
+      # From install.env, each optional: install.sh leaves out a line whose value
+      # is empty, so the server uses its own default.
+      AXIAM__DEPLOYMENT_OPERATORS: "@DEPLOYMENT_OPERATORS@"  # optional
+      AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT: "@PASSWORD_HASH_1_7_COMPAT@"  # optional
+      AXIAM__AMQP__AUTHZ_REPLY_QUEUES: "@AMQP_AUTHZ_REPLY_QUEUES@"  # optional

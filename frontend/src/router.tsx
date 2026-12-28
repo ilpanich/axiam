@@ -47,6 +47,7 @@ import { LinkProviderInvitationPage } from "@/pages/auth/LinkProviderInvitationP
 import { DevicePage } from "@/pages/device/DevicePage";
 import { CibaApprovalPage } from "@/pages/ciba/CibaApprovalPage";
 import { ConsentPage } from "@/pages/ConsentPage";
+import { consentCrumb } from "@/lib/consentRequest";
 import { PrivacyPage } from "@/pages/privacy/PrivacyPage";
 
 export const router = createBrowserRouter([
@@ -439,7 +440,7 @@ export const router = createBrowserRouter([
         // same self-service class as /privacy and /device.
         path: "consent",
         element: <ConsentPage />,
-        handle: { crumb: "Share your details" },
+        handle: { crumb: consentCrumb },
       },
       {
         // GDPR Art. 15/17 self-service export & erasure -- every

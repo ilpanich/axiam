@@ -16,6 +16,13 @@
 pub struct PkiConfig {
     pub encryption_key: Option<[u8; 32]>,
 
+    /// Whether a certificate's common name may start with `system:` (S2-R4).
+    /// Kubernetes reads the common name as the user name and gives those names
+    /// rights of their own, so `false` (the default) refuses them on every
+    /// issuance path. Set it only to issue a cluster's own certificates.
+    /// Env: `AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES`.
+    pub allow_system_common_names: bool,
+
     // -----------------------------------------------------------------
     // FIDO MDS3 ingestion (D10)
     // -----------------------------------------------------------------
@@ -72,11 +79,12 @@ pub const DEFAULT_MDS_REFRESH_INTERVAL_SECS: u64 = 604_800;
 pub const DEFAULT_MDS_LEAF_DNS: &str = "mds.fidoalliance.org";
 
 impl Default for PkiConfig {
-    /// Matches today's behavior byte-for-byte: no encryption key configured,
-    /// and MDS ingestion fully disabled (no outbound calls).
+    /// No encryption key configured, no `system:` common names, and MDS
+    /// ingestion fully disabled (no outbound calls).
     fn default() -> Self {
         Self {
             encryption_key: None,
+            allow_system_common_names: false,
             mds_enabled: false,
             mds_blob_url: DEFAULT_MDS_BLOB_URL.to_string(),
             mds_blob_path: None,

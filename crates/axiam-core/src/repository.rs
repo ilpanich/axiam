@@ -27,7 +27,8 @@ use crate::models::{
     },
     federation::{
         CreateFederationConfig, CreateFederationLink, CreateFederationLinkInvitation,
-        FederationConfig, FederationLink, FederationLinkInvitation, UpdateFederationConfig,
+        FederationConfig, FederationLink, FederationLinkInvitation, LinkProtocols,
+        UpdateFederationConfig,
     },
     gdpr::{
         AccountDeletion, Consent, CreateAccountDeletion, CreateConsent, CreateErasureProof,
@@ -42,9 +43,11 @@ use crate::models::{
         AuthorizationCode, CreateAuthorizationCode, CreateDeviceGrant, CreateOAuth2Client,
         CreatePushedAuthRequest, CreateRefreshToken, CreateSessionClient,
         DcrRegistrationReplacement, DeviceGrant, ManagedBy, OAuth2Client, PushedAuthRequest,
-        RefreshToken, SessionClient, UpdateOAuth2Client,
+        RefreshToken, ReplayedCode, SessionClient, UpdateOAuth2Client,
     },
-    oauth2_registration_token::{CreateOAuth2RegistrationToken, OAuth2RegistrationToken},
+    oauth2_registration_token::{
+        CreateOAuth2RegistrationToken, OAuth2RegistrationToken, RegistrationTokenRevocation,
+    },
     opaque::{CreateOpaqueCredential, OpaqueCredential, OpaqueServerSetup, OpaqueSuite},
     organization::{CreateOrganization, Organization, UpdateOrganization},
     password_history::{CreatePasswordHistoryEntry, PasswordHistoryEntry},
@@ -68,7 +71,9 @@ use crate::models::{
     settings::{SecuritySettings, SetOrgSettings, SetTenantOverride, TenantSettingsOverride},
     tenant::{CreateTenant, Tenant, UpdateTenant},
     uma::{CreatePermissionTicket, PermissionTicket},
-    user::{CreateDirectoryAccount, CreateUser, IdentityCollision, UpdateUser, User},
+    user::{
+        CreateDirectoryAccount, CreateUser, IdentityCollision, ReplacedAddress, UpdateUser, User,
+    },
     webauthn_credential::{CreateWebauthnCredential, WebauthnCredential},
     webauthn_policy::WebauthnAttestationPolicy,
     webhook::{CreateWebhook, UpdateWebhook, Webhook},
@@ -264,6 +269,25 @@ pub trait TenantRepository: Send + Sync {
 
 pub trait UserRepository: Send + Sync {
     fn create(&self, input: CreateUser) -> impl Future<Output = AxiamResult<User>> + Send;
+
+    /// [`Self::create`] under an id the caller generated with
+    /// [`new_id`](crate::id::new_id).
+    ///
+    /// For the federated sign-ins that create an account, which name it to a
+    /// `login.post_auth` reactor before they create it (H-153, PC-1). The default implementation refuses, so a test double that
+    /// never provisions this way needs nothing new.
+    fn create_with_id(
+        &self,
+        _id: Uuid,
+        _input: CreateUser,
+    ) -> impl Future<Output = AxiamResult<User>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not create an account under a given id".into(),
+            ))
+        }
+    }
+
     fn get_by_id(
         &self,
         tenant_id: Uuid,
@@ -349,6 +373,29 @@ pub trait UserRepository: Send + Sync {
         input: UpdateUser,
     ) -> impl Future<Output = AxiamResult<User>> + Send;
 
+    /// [`Self::update`], and the address the write replaced: `None` when the
+    /// stored `email` stayed what it was.
+    ///
+    /// For the writers that tell the previous address of a change (O-7,
+    /// SCIM-NOTICE). The address comes from the write's own transaction. One the
+    /// caller read earlier may be older than a change by somebody else, and of
+    /// two writers of the same address only the first changed anything.
+    ///
+    /// The default implementation refuses, so a test double that never changes
+    /// an address needs nothing new.
+    fn update_with_replaced_address(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+        _input: UpdateUser,
+    ) -> impl Future<Output = AxiamResult<(User, Option<ReplacedAddress>)>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not report a replaced address".into(),
+            ))
+        }
+    }
+
     /// Redeem an email-verification token by its hash, in **one transaction**:
     /// consume the token, then mark the account's address verified (and a
     /// `PendingVerification` account `Active`) only while the account's
@@ -402,6 +449,23 @@ pub trait UserRepository: Send + Sync {
         pagination: Pagination,
     ) -> impl Future<Output = AxiamResult<PaginatedResult<User>>> + Send;
 
+    /// The users of a tenant whose SCIM `externalId` is `external_id`, exactly
+    /// and whole, in the order of [`Self::list`]. Nothing keeps the value
+    /// unique, so there may be several. Defaulted to a refusal, so a test double
+    /// cannot pass "none" off as the answer.
+    fn list_by_external_id(
+        &self,
+        _tenant_id: Uuid,
+        _external_id: &str,
+        _pagination: Pagination,
+    ) -> impl Future<Output = AxiamResult<PaginatedResult<User>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "list_by_external_id is not implemented by this repository".into(),
+            ))
+        }
+    }
+
     /// Atomically increment the failed-login counter (SEC-032).
     ///
     /// Avoids read-modify-write TOCTOU by delegating the increment to the DB
@@ -418,6 +482,12 @@ pub trait UserRepository: Send + Sync {
     ///
     /// so the first lockout lasts `base_lockout_secs`, the next
     /// `base * multiplier`, and so on, capped at `max_lockout_secs`.
+    ///
+    /// An account without a password of its own (a federated sign-in created
+    /// it and no credential was set since) is neither counted nor locked
+    /// (S2-R1): nobody can guess a password that does not exist, and counting
+    /// let a stranger keep its owner out. The row is written all the same, so
+    /// the call costs what it costs for any other account.
     fn increment_failed_logins(
         &self,
         tenant_id: Uuid,
@@ -427,6 +497,21 @@ pub trait UserRepository: Send + Sync {
         backoff_multiplier: f64,
         max_lockout_secs: i64,
     ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// Write the row of a locked account that was just refused, without
+    /// counting the attempt or touching the lock (S2-R1).
+    ///
+    /// The refusal of a locked account costs what
+    /// [`Self::increment_failed_logins`] costs. Otherwise the accounts that
+    /// never lock would stand out, past the threshold, as the ones still
+    /// written to. The default does nothing, which is enough for a test double.
+    fn note_refused_login(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        async { Ok(()) }
+    }
 
     /// Admit a sign-in whose credential has just verified — **unless** the
     /// account is serving a lockout at this moment — and, when
@@ -489,12 +574,15 @@ pub trait UserRepository: Send + Sync {
     /// call cancels its charge, so a right password costs nothing, exactly as
     /// on `/auth/login`.
     ///
-    /// The refund applies only while the counter still reads `charged` — no
-    /// failure, reset or other refund has landed since — and then sets it to
-    /// `charged − 1` and lifts the lock. Under that condition a lock in force
-    /// can only be the one this exchange's own charge set: `login/start`
-    /// serves a real record only to an account that was not locked before it
-    /// charged. Returns whether the refund applied.
+    /// The refund applies only while the failure `login/start` recorded is still
+    /// the last one: the counter reads `charged` and `last_failed_login_at` is
+    /// `charged_at`. It then sets the counter to `charged − 1` and lifts the
+    /// lock. The count alone does not show it (H-148): after a refund or a
+    /// reset, later failures bring the counter back to the same number, and an
+    /// exchange sent again would take one of those back. Under both conditions
+    /// a lock in force can only be the one this exchange's own charge set:
+    /// `login/start` serves a real record only to an account that was not locked
+    /// before it charged. Returns whether the refund applied.
     ///
     /// The default implementation reads and then writes — not atomic, which is
     /// acceptable only for test doubles; the SurrealDB repository overrides it
@@ -504,13 +592,16 @@ pub trait UserRepository: Send + Sync {
         tenant_id: Uuid,
         user_id: Uuid,
         charged: u32,
+        charged_at: DateTime<Utc>,
     ) -> impl Future<Output = AxiamResult<bool>> + Send {
         async move {
             if charged == 0 {
                 return Ok(false);
             }
             let user = self.get_by_id(tenant_id, user_id).await?;
-            if user.failed_login_attempts != charged {
+            if user.failed_login_attempts != charged
+                || user.last_failed_login_at != Some(charged_at)
+            {
                 return Ok(false);
             }
             self.update(
@@ -730,14 +821,16 @@ pub trait UserRepository: Send + Sync {
     }
 
     /// Record that `user_id` was provisioned by a federated sign-in (OIDC,
-    /// OAuth2 or SAML just-in-time provisioning) and so holds no password of
-    /// its own (U-bundle review L3).
+    /// OAuth2 or SAML just-in-time provisioning), or by SCIM without a
+    /// password (S2-R1), and so holds no password of its own (U-bundle review
+    /// L3).
     ///
     /// The marker (`user.federation_provisioned_at`, schema v128) is written
-    /// only here, by the provisioning path, and no REST, SCIM or gRPC write
-    /// reaches it — unlike `metadata.provisioned_by`, which the account's owner
+    /// only here, by the provisioning paths, and no REST, SCIM or gRPC request
+    /// chooses it — unlike `metadata.provisioned_by`, which the account's owner
     /// can rewrite. "Federated-only" is the marker with no credential change
-    /// since (`credential_changed_at` unset). The default implementation
+    /// since (`credential_changed_at` unset); a password that verifies removes
+    /// it ([`note_own_password`](Self::note_own_password)). The default implementation
     /// refuses, so a test double that never provisions needs nothing new; the
     /// provisioning path logs a refusal and continues.
     fn mark_federation_provisioned(
@@ -750,6 +843,43 @@ pub trait UserRepository: Send + Sync {
                 "this user repository does not record federation provisioning".into(),
             ))
         }
+    }
+
+    /// Record that a password of `user_id` has just verified. An account
+    /// marked as having none of its own
+    /// ([`mark_federation_provisioned`](Self::mark_federation_provisioned),
+    /// or the backfill of schema v132) has shown that it does: the marker goes,
+    /// with whatever was counted while it stood, so wrong passwords count
+    /// against the account from here on (S2 review N3). Any other account is
+    /// left alone.
+    ///
+    /// Not for a sign-in through a provider, which proves no password.
+    fn note_own_password(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        async { Ok(()) }
+    }
+
+    /// Replace the stored hash of a password that has just verified by a
+    /// newer hash of the **same** password (CA-02), only while the account
+    /// still stores `verified_hash`. `false` when it does not: somebody set
+    /// another password meanwhile, and that one stays.
+    ///
+    /// The password did not change, so nothing else does: not the credential
+    /// epoch or version (which would end the sessions, as
+    /// [`update`](Self::update) does), nor the OPAQUE record, the password
+    /// history, the failure counters or the mark of an account without a
+    /// password of its own. The default implementation upgrades nothing.
+    fn upgrade_password_hash(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+        _verified_hash: &str,
+        _upgraded_hash: &str,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send {
+        async { Ok(false) }
     }
 
     /// Create a directory account in **one write** (G-3, T23.3.3): `Active`,
@@ -869,11 +999,15 @@ pub trait UserRepository: Send + Sync {
 
     /// Set a directory account `Inactive` — the sync job's soft-delete (D-31) —
     /// **as one compare-and-set**: the write applies only while the row still
-    /// carries a directory marker and is `Active`, `PendingVerification` or
-    /// `Locked`. `Some(user)` is the account after the change; `None` means it
-    /// did not apply (the account is already `Inactive`, was deleted or
-    /// anonymised meanwhile, or lost its marker), which is never an error and
-    /// never overwrites a state an administrator chose.
+    /// carries a directory marker and is `Active` or `PendingVerification`, or
+    /// is `Locked` and not withdrawn yet. A `Locked` account keeps its status,
+    /// which only an administrator changes, and is recorded as withdrawn
+    /// instead: lifting the lock then makes it `Inactive`
+    /// ([`restore_directory_account`](Self::restore_directory_account) takes
+    /// that back). `Some(user)` is the account after the change; `None` means it
+    /// did not apply (the account is already `Inactive` or withdrawn, was
+    /// deleted or anonymised meanwhile, or lost its marker), which is never an
+    /// error and never overwrites a state an administrator chose.
     ///
     /// This is the only status the directory path can write: there is no
     /// directory-driven way to `Deleted`, and none to re-enable.
@@ -891,10 +1025,77 @@ pub trait UserRepository: Send + Sync {
         }
     }
 
+    /// The directory has the account again, enabled: forget that it was
+    /// withdrawn, so that lifting a lock makes it usable. No status changes.
+    ///
+    /// The default implementation refuses.
+    fn restore_directory_account(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
+    /// The tenant's `Locked` accounts the directory has already withdrawn: the
+    /// sync job has nothing left to do for them, and does not count them as
+    /// deactivations to come.
+    ///
+    /// The default implementation refuses.
+    fn list_withdrawn_locked_accounts(
+        &self,
+        _tenant_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<Vec<Uuid>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
+    /// Which of `user_ids` have at least one federation link in the tenant
+    /// (H-135): the sync job counts them before it deletes any.
+    ///
+    /// The default implementation refuses.
+    fn users_with_federation_links(
+        &self,
+        _tenant_id: Uuid,
+        _user_ids: &[Uuid],
+    ) -> impl Future<Output = AxiamResult<Vec<Uuid>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
+    /// Delete the federation links of a directory account whose entry has
+    /// vanished (H-135), returning how many went. Decided inside the
+    /// transaction that deletes: nothing goes unless the account still carries
+    /// the marker `external_id` the directory was asked about **and** is still
+    /// `Inactive`, so an account re-enabled meanwhile keeps its links.
+    ///
+    /// The default implementation refuses.
+    fn delete_links_of_vanished_directory_account(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+        _external_id: &str,
+    ) -> impl Future<Output = AxiamResult<usize>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
     /// How many of the tenant's directory accounts are **live** — carry a
     /// directory marker and are `Active`, `PendingVerification` or `Locked`,
-    /// i.e. the ones `deactivate_directory_account` would still deactivate and
-    /// that a deleted or disabled directory leaves with sessions and passkeys
+    /// i.e. the ones that a deleted or disabled directory leaves with sessions and passkeys
     /// that keep working (G-3, T23.3.8). One count, no rows hydrated: the audit
     /// row of a configuration delete or disable records it (CONTRACT §30.3
     /// rule 5).
@@ -1433,6 +1634,23 @@ pub trait ServiceAccountRepository: Send + Sync {
         tenant_id: Uuid,
         id: Uuid,
     ) -> impl Future<Output = AxiamResult<ServiceAccount>> + Send;
+
+    /// [`Self::get_by_id`], possibly answered from a short-TTL record cache:
+    /// for a status check on every request of a machine token (H-026), never
+    /// for a read whose result is written back. The answer carries **no
+    /// credential material**: `client_secret_hash` is blank.
+    fn get_by_id_cached(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> impl Future<Output = AxiamResult<ServiceAccount>> + Send {
+        async move {
+            let mut account = self.get_by_id(tenant_id, id).await?;
+            account.client_secret_hash = String::new();
+            Ok(account)
+        }
+    }
+
     fn get_by_client_id(
         &self,
         tenant_id: Uuid,
@@ -1776,6 +1994,23 @@ pub trait GroupRepository: Send + Sync {
         pagination: Pagination,
     ) -> impl Future<Output = AxiamResult<PaginatedResult<Group>>> + Send;
 
+    /// The groups of a tenant whose SCIM `externalId` is `external_id`, exactly
+    /// and whole, in the order of [`Self::list`]. Nothing keeps the value
+    /// unique, so there may be several. Defaulted to a refusal, so a test double
+    /// cannot pass "none" off as the answer.
+    fn list_by_external_id(
+        &self,
+        _tenant_id: Uuid,
+        _external_id: &str,
+        _pagination: Pagination,
+    ) -> impl Future<Output = AxiamResult<PaginatedResult<Group>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "list_by_external_id is not implemented by this repository".into(),
+            ))
+        }
+    }
+
     /// Add a user to a group (creates a `member_of` edge).
     fn add_member(
         &self,
@@ -1799,6 +2034,39 @@ pub trait GroupRepository: Send + Sync {
         group_id: Uuid,
         pagination: Pagination,
     ) -> impl Future<Output = AxiamResult<PaginatedResult<User>>> + Send;
+
+    /// The ids of **every** user in a group, however many there are; service
+    /// accounts are left out, as in [`Self::get_members`]. For a caller that
+    /// works out who has to go: a page would leave the rest in. Defaulted to a
+    /// refusal, so a test double cannot pass an empty group off as the answer.
+    fn get_member_ids(
+        &self,
+        _tenant_id: Uuid,
+        _group_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<Vec<Uuid>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "get_member_ids is not implemented by this repository".into(),
+            ))
+        }
+    }
+
+    /// Remove these users from a group, in bounded steps, each one statement.
+    /// Users who are not in it are passed over, so an `Err`, after which the
+    /// earlier steps stay done, is answered by calling again. Defaulted to a
+    /// refusal.
+    fn remove_members(
+        &self,
+        _tenant_id: Uuid,
+        _group_id: Uuid,
+        _user_ids: &[Uuid],
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "remove_members is not implemented by this repository".into(),
+            ))
+        }
+    }
 
     /// Get all groups a user belongs to.
     fn get_user_groups(
@@ -2125,6 +2393,17 @@ pub trait OAuth2ClientRepository: Send + Sync {
         client_id: &str,
     ) -> impl Future<Output = AxiamResult<OAuth2Client>> + Send;
 
+    /// [`Self::get_by_client_id`], possibly answered from a short-TTL record
+    /// cache: for checking on every request of a client's token that the
+    /// client is still registered (H-026).
+    fn get_by_client_id_cached(
+        &self,
+        tenant_id: Uuid,
+        client_id: &str,
+    ) -> impl Future<Output = AxiamResult<OAuth2Client>> + Send {
+        self.get_by_client_id(tenant_id, client_id)
+    }
+
     /// [`Self::get_by_client_id`], with the reads a token endpoint makes right
     /// after it — the tenant's liveness and, when the caller names one, the
     /// account behind the token — in the same round trip.
@@ -2396,8 +2675,9 @@ pub trait OAuth2RegistrationTokenRepository: Send + Sync {
     /// Spend a token, atomically.
     ///
     /// Returns the row **only** when this call is the one that spent it: an
-    /// expired token, a token belonging to another tenant, and a token a
-    /// concurrent request already spent all return `None`, indistinguishably.
+    /// expired token, a revoked one, a token belonging to another tenant, and a
+    /// token a concurrent request already spent all return `None`,
+    /// indistinguishably.
     /// The `tenant_id` is part of the condition rather than checked
     /// afterwards, so a handle minted for one tenant cannot register a client
     /// in another even for the instant between the read and the write.
@@ -2420,6 +2700,20 @@ pub trait OAuth2RegistrationTokenRepository: Send + Sync {
         token_hash: &str,
         now: chrono::DateTime<chrono::Utc>,
     ) -> impl Future<Output = AxiamResult<Option<OAuth2RegistrationToken>>> + Send;
+
+    /// End a token that has not been used, atomically (H-063).
+    ///
+    /// One conditional write, as [`Self::consume_by_token_hash`] is: of a
+    /// registration and a revocation at the same moment one wins, and the other
+    /// is told so. Another tenant's token is
+    /// [`RegistrationTokenRevocation::NotFound`].
+    fn revoke(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        revoked_by: Uuid,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> impl Future<Output = AxiamResult<RegistrationTokenRevocation>> + Send;
 
     /// The tenant's tokens, newest first, for the admin list. Never includes a
     /// handle — the row does not hold one.
@@ -2909,7 +3203,7 @@ pub trait AuthorizationCodeRepository: Send + Sync {
         code_hash: &str,
         client_id: &str,
         redirect_uri: &str,
-    ) -> impl Future<Output = AxiamResult<Option<Uuid>>> + Send;
+    ) -> impl Future<Output = AxiamResult<Option<ReplayedCode>>> + Send;
 
     /// Delete expired and already-used codes (garbage collection).
     fn delete_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;
@@ -3266,6 +3560,15 @@ pub trait FederationLinkRepository: Send + Sync {
         user_id: Uuid,
     ) -> impl Future<Output = AxiamResult<Vec<FederationLink>>> + Send;
 
+    /// What the user's links are, by the stored protocol of each provider
+    /// (H-134), in one statement. The configuration is read by its id alone:
+    /// an inherited provider belongs to another tenant than the link.
+    fn link_protocols(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<LinkProtocols>> + Send;
+
     /// Delete a federation link.
     fn delete(&self, tenant_id: Uuid, id: Uuid) -> impl Future<Output = AxiamResult<()>> + Send;
 }
@@ -3299,6 +3602,152 @@ pub trait FederationLinkInvitationRepository: Send + Sync {
         federation_config_id: Uuid,
         token_hash: &str,
     ) -> impl Future<Output = AxiamResult<FederationLinkInvitation>> + Send;
+}
+
+/// A proven new sign-in at a linked provider, about to be stored (H-134).
+///
+/// It belongs to one account, one session (by lineage) and the link it was
+/// proven with. Only hashes are stored.
+#[derive(Debug, Clone)]
+pub struct CreateFederationLinkStepUp {
+    pub tenant_id: Uuid,
+    pub user_id: Uuid,
+    pub lineage_id: Uuid,
+    pub federation_link_id: Uuid,
+    /// Lowercase hex SHA-256 of the step-up token.
+    pub token_hash: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// A new sign-in that a provider proved by posting its answer to this server
+/// (SAML, Sign in with Apple), waiting for the browser that asked for it
+/// (H-134).
+///
+/// That cross-site request carries no session, so nothing is handed to the
+/// account there: the browser takes `state` and a short-lived code back to the
+/// page, and the signed-in completion redeems them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReturnedFederationLinkStepUp {
+    pub tenant_id: Uuid,
+    pub user_id: Uuid,
+    pub lineage_id: Uuid,
+    pub federation_link_id: Uuid,
+    /// Lowercase hex SHA-256 of the code the browser takes back.
+    pub return_code_hash: String,
+    /// Lowercase hex SHA-256 of the `state` the attempt was started with.
+    pub state_hash: String,
+    /// The browser the attempt was started in, as on its login state.
+    pub browser_binding_hash: Option<String>,
+    /// When the code expires.
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Storage for the step-up of an account without a password of its own
+/// (H-134).
+pub trait FederationLinkStepUpRepository: Send + Sync {
+    /// Store a proof whose token was just handed out.
+    fn create(
+        &self,
+        input: CreateFederationLinkStepUp,
+    ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// Store a proof that waits for its browser.
+    fn create_returned(
+        &self,
+        input: ReturnedFederationLinkStepUp,
+    ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// Take the proof waiting under both hashes, if it has not expired. The
+    /// row is removed, so it is found once; the caller judges whose it is.
+    fn take_returned(
+        &self,
+        return_code_hash: &str,
+        state_hash: &str,
+    ) -> impl Future<Output = AxiamResult<Option<ReturnedFederationLinkStepUp>>> + Send;
+
+    /// Spend a token: in one statement, mark the unspent, unexpired proof with
+    /// this hash as spent, if it is this account's and this session's and the
+    /// link it was proven with is still the account's.
+    ///
+    /// Answers whether it was; two concurrent spends of one token cannot both
+    /// succeed.
+    fn spend(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        lineage_id: Uuid,
+        token_hash: &str,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send;
+
+    /// Remove proofs past their expiry. Returns how many.
+    fn cleanup_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;
+}
+
+/// An offer to link the provider of a first sign-in to the account that
+/// already has the address the provider reported (LINK-AT-SIGN-IN).
+///
+/// It links nothing by itself: the account's owner has to sign in to the
+/// account, in the browser the provider sign-in was made in.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FederationLinkOffer {
+    pub id: Uuid,
+    /// Lowercase hex SHA-256 of the offer token.
+    pub token_hash: String,
+    /// The tenant of the sign-in and of the account, which need not be the
+    /// provider configuration's.
+    pub tenant_id: Uuid,
+    /// The account that has the address.
+    pub target_user_id: Uuid,
+    pub federation_config_id: Uuid,
+    pub external_subject: String,
+    /// The address, as the provider reported it.
+    pub external_email: String,
+    /// The provider's name for the person, if it gave one.
+    pub external_name: Option<String>,
+    /// The browser the provider sign-in was made in.
+    pub browser_binding_hash: String,
+    /// A sign-in made after it is a proof, one made before it is not.
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Names no person: the row holds a subject, an address and a name.
+impl std::fmt::Debug for FederationLinkOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FederationLinkOffer")
+            .field("id", &self.id)
+            .field("tenant_id", &self.tenant_id)
+            .field("target_user_id", &self.target_user_id)
+            .field("federation_config_id", &self.federation_config_id)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Storage for the offers to link a provider during a sign-in
+/// (LINK-AT-SIGN-IN).
+pub trait FederationLinkOfferRepository: Send + Sync {
+    /// Store an offer in place of an earlier one for the same account,
+    /// provider, subject and browser.
+    fn replace(&self, offer: FederationLinkOffer) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// Read the offer with this hash, expired or not; the caller judges it.
+    fn find(
+        &self,
+        token_hash: &str,
+    ) -> impl Future<Output = AxiamResult<Option<FederationLinkOffer>>> + Send;
+
+    /// Remove the unexpired offer with this hash, if it is this account's.
+    /// Answers whether it was there; of two concurrent calls one is told so.
+    fn spend(
+        &self,
+        tenant_id: Uuid,
+        target_user_id: Uuid,
+        token_hash: &str,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send;
+
+    /// Remove offers past their expiry. Returns how many.
+    fn cleanup_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;
 }
 
 // ---------------------------------------------------------------------------
@@ -3383,9 +3832,37 @@ pub struct FederationLoginState {
     /// [`Self::tenant_id`]. Every sign-in completion refuses such a row, so a
     /// link's `state` can never be spent as a sign-in, and a sign-in's can
     /// never be spent as a link. `None` — every sign-in, and every row
-    /// written before v127.
+    /// written before v127. With a [`Self::purpose`], the account that started
+    /// that flow; the datastore keeps it apart from a link's (schema v143).
     pub link_user_id: Option<uuid::Uuid>,
+    /// H-134 — what a link row is for when it is not a browser link
+    /// (schema v138): [`LOGIN_STATE_LINK_STEP_UP`],
+    /// [`LOGIN_STATE_NATIVE_LINK`] or [`LOGIN_STATE_INVITED_LINK`].
+    ///
+    /// Each completion takes only rows of its own purpose, so a `state` of one
+    /// flow is never spent in another. `None` — a sign-in or a browser link,
+    /// and every row written before v138.
+    pub purpose: Option<String>,
+    /// H-134 — the existing link a step-up proves a new sign-in for
+    /// (schema v138).
+    pub step_up_link_id: Option<uuid::Uuid>,
+    /// H-134 — the session that started a row with a [`Self::purpose`], by its
+    /// lineage, so that a refresh in between changes nothing (schema v138).
+    pub lineage_id: Option<uuid::Uuid>,
 }
+
+/// [`FederationLoginState::purpose`]: a new sign-in at a provider the account
+/// is already linked to, which confirms a change to its links (H-134).
+pub const LOGIN_STATE_LINK_STEP_UP: &str = "link_step_up";
+
+/// [`FederationLoginState::purpose`]: an app links a provider with the ID token
+/// of a sign-in the server asked for (H-136).
+pub const LOGIN_STATE_NATIVE_LINK: &str = "native_link";
+
+/// [`FederationLoginState::purpose`]: a browser link of an account that is
+/// managed by its provider, started with an administrator's invitation: the one
+/// link such a person completes (LINK-MANAGED).
+pub const LOGIN_STATE_INVITED_LINK: &str = "invited_link";
 
 impl FederationLoginState {
     /// The `redirect_uri` to echo at the token endpoint.
@@ -3575,6 +4052,36 @@ pub trait AmqpNonceRepository: Send + Sync {
     /// Delete expired AMQP nonce rows across all tenants.
     ///
     /// Returns the number of rows deleted.
+    fn cleanup_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;
+}
+
+// ---------------------------------------------------------------------------
+// External subject-token replay (H-092)
+// ---------------------------------------------------------------------------
+
+/// Repository recording the partner tokens an external token exchange spent on
+/// a provider whose `token_exchange.single_use` is on.
+///
+/// Same insert-or-conflict semantics as the other replay stores: the UNIQUE
+/// index on `(tenant_id, issuer, token_key)` decides, with no read in the path.
+/// The rows are the tenant's and are purged with it: only that tenant's
+/// providers accept the token under them.
+pub trait ExternalTokenReplayRepository: Send + Sync {
+    /// Spend a subject token.
+    ///
+    /// `issuer` is the token's verified `iss`; `token_key` identifies the token
+    /// among that issuer's (a digest, never the token). Returns
+    /// `Err(AxiamError::ReplayDetected)` when it is already spent, and any
+    /// other error when it could not be recorded: the caller must then refuse.
+    fn insert_subject_token(
+        &self,
+        tenant_id: Uuid,
+        issuer: &str,
+        token_key: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// Delete the expired rows of every tenant; answers how many.
     fn cleanup_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;
 }
 
@@ -3785,15 +4292,43 @@ pub trait CaCertificateRepository: Send + Sync {
         enabled: bool,
     ) -> impl Future<Output = AxiamResult<CaCertificate>> + Send;
 
+    /// Take, or extend, the lease under which a CA's key is moved to another
+    /// custodian. One migration at a time: two of them work on the same copy at
+    /// the target, and the one that fails would delete the other's.
+    ///
+    /// Answers the row as it is under the lease, or `None` when it was not
+    /// taken: the CA does not exist, is not active, is not at `custody`, or
+    /// another holder's lease has not expired. The database's clock decides.
+    fn claim_custody_lease(
+        &self,
+        organization_id: Uuid,
+        id: Uuid,
+        custody: crate::ca_keys::CaKeyCustody,
+        holder: Uuid,
+        ttl: std::time::Duration,
+    ) -> impl Future<Output = AxiamResult<Option<CaCertificate>>> + Send;
+
+    /// Give a lease back. Nothing happens when `holder` does not have it.
+    fn release_custody_lease(
+        &self,
+        organization_id: Uuid,
+        id: Uuid,
+        holder: Uuid,
+    ) -> impl Future<Output = AxiamResult<()>> + Send;
+
     /// Record that a CA's signing key now lives with a different custodian.
+    ///
+    /// Writes only while the CA is still active, so a revocation that raced the
+    /// move wins, and only while the row names `from` and `lease` holds the
+    /// lease: a `Conflict` means nothing was written (H-055).
     ///
     /// The row is the authority on where a key is: the signing path asks the
     /// record, not the environment, which is what lets a deployment that adopts
     /// Vault keep issuing from the CAs it already had. Moving a key is therefore
     /// two acts — copy the material, then update this — and this is the second.
     ///
-    /// `encrypted_private_key` is set to exactly what is passed, and the two
-    /// arguments are how a custodian says where the key went: a referencing
+    /// `encrypted_private_key` is set to exactly what is passed, and it and
+    /// `key_locator` are how a custodian says where the key went: a referencing
     /// custodian (Vault) supplies `key_locator` and no ciphertext, an inlining
     /// one (database) supplies ciphertext and no locator.
     ///
@@ -3811,9 +4346,7 @@ pub trait CaCertificateRepository: Send + Sync {
         &self,
         organization_id: Uuid,
         id: Uuid,
-        custody: crate::ca_keys::CaKeyCustody,
-        key_locator: Option<String>,
-        encrypted_private_key: Option<Vec<u8>>,
+        key_move: crate::models::certificate::CaKeyMove,
     ) -> impl Future<Output = AxiamResult<CaCertificate>> + Send;
 
     /// Every active CA flagged as an mTLS trust anchor, across all organizations.
@@ -4289,6 +4822,10 @@ pub trait WebhookRepository: Send + Sync {
         tenant_id: Uuid,
         id: Uuid,
     ) -> impl Future<Output = AxiamResult<Webhook>> + Send;
+    /// Update a webhook. A new secret keeps the one it replaces as the previous
+    /// secret for `secret_grace_secs`, in the one statement that writes it
+    /// (CA-08). `Conflict` when `expected_secret` is given and is no longer the
+    /// stored one; nothing is written then.
     fn update(
         &self,
         tenant_id: Uuid,
@@ -4307,6 +4844,13 @@ pub trait WebhookRepository: Send + Sync {
         tenant_id: Uuid,
         event_type: &str,
     ) -> impl Future<Output = AxiamResult<Vec<Webhook>>> + Send;
+    /// Delete the previous secrets whose grace window ended at or before `now`,
+    /// in every tenant; returns how many webhooks held one. Housekeeping: a
+    /// delivery reads the end of the window itself.
+    fn clear_expired_previous_secrets(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> impl Future<Output = AxiamResult<u64>> + Send;
 }
 
 // ---------------------------------------------------------------------------
@@ -5514,6 +6058,54 @@ pub trait PendingSamlRequestRepository: Send + Sync {
     ) -> impl Future<
         Output = AxiamResult<Option<crate::models::saml_authn_request::PendingSamlRequest>>,
     > + Send;
+
+    /// Remove every expired row, in every tenant; returns how many.
+    fn cleanup_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;
+}
+
+// ---------------------------------------------------------------------------
+// Login-hop records (tenant-scoped) (H-009)
+// ---------------------------------------------------------------------------
+
+/// Storage for the first leg of an authorization request that demands an
+/// interaction; see [`crate::models::login_hop`].
+///
+/// Every method takes the `tenant_id`; a handle digest belonging to another
+/// tenant is not found, exactly as one that does not exist.
+pub trait LoginHopRepository: Send + Sync {
+    /// Store a first leg.
+    fn create(
+        &self,
+        input: crate::models::login_hop::NewLoginHop,
+    ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// The pending, unexpired record with this handle digest, or `None`. A
+    /// read: it consumes nothing.
+    fn get_pending(
+        &self,
+        tenant_id: Uuid,
+        handle_hash: &str,
+    ) -> impl Future<Output = AxiamResult<Option<crate::models::login_hop::LoginHop>>> + Send;
+
+    /// Let the pending, unexpired record that was written for the request `from`
+    /// serve the request `to` instead: the same one under a new `request_uri`.
+    /// `false` when no such record matched.
+    fn rebind(
+        &self,
+        tenant_id: Uuid,
+        handle_hash: &str,
+        from: &str,
+        to: &str,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send;
+
+    /// Consume the record with this handle digest: `true` for exactly one
+    /// caller, `false` for every other (consumed, expired, unknown, or lost the
+    /// race). The X6 two-layer arbiter.
+    fn consume(
+        &self,
+        tenant_id: Uuid,
+        handle_hash: &str,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send;
 
     /// Remove every expired row, in every tenant; returns how many.
     fn cleanup_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;

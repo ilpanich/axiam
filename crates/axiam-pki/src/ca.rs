@@ -1,12 +1,12 @@
 //! CA certificate generation and management service.
 
 use axiam_core::ca_keys::{
-    CaGenerationRequest, CaKeyCustody, CaKeyRef, IntermediateCaRequest, IntermediateSigningRequest,
-    IntermediateSpec, StoredCaKey,
+    CaGenerationRequest, CaKeyCustody, CaKeyRef, CaKeyStore, IntermediateCaRequest,
+    IntermediateSigningRequest, IntermediateSpec, StoredCaKey,
 };
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::certificate::{
-    CaCertificate, CertificateStatus, CreateCaCertificate, CreateIntermediateCa,
+    CaCertificate, CaKeyMove, CertificateStatus, CreateCaCertificate, CreateIntermediateCa,
     GeneratedCaCertificate, ImportCaCertificate, KeyAlgorithm, SignIntermediateCsr,
     StoreCaCertificate,
 };
@@ -26,13 +26,15 @@ use x509_parser::time::ASN1Time;
 use zeroize::Zeroize;
 
 use crate::ca_key_store::CaKeyCustodians;
+use crate::ca_text::{certificate_pem, check_trust_anchor, only_certificate, recorded_certificate};
 use crate::cert::{
     CUSTODIAN_REVOKE_ATTEMPTS, CUSTODIAN_REVOKE_BUDGET, CustodianRevocation, attempt_custodian,
     serial_hex,
 };
 use crate::crl::CrlDistribution;
 use crate::crypto::{compute_fingerprint, generate_keypair, private_key_pem};
-use crate::subject::subject_common_name;
+use crate::subject::{CsrSubject, SubjectNames};
+use crate::subject::{check_common_name_reserved, subject_common_name};
 
 pub use crate::config::PkiConfig;
 
@@ -42,6 +44,13 @@ pub use crate::config::PkiConfig;
 /// certificate lifetimes. Values above this are rejected to prevent
 /// chrono/time overflow and to enforce security best practice.
 pub const MAX_CA_VALIDITY_DAYS: u32 = 7300;
+
+/// How long one custody migration keeps every other one off the same CA.
+///
+/// Longer than the custodians' own timeouts allow a migration to take (at most
+/// five calls of 60 seconds each into Vault's PKI engine). It ends earlier when
+/// the migration ends; only a migration that was cut off leaves it to expire.
+const CUSTODY_LEASE: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Service for CA certificate operations.
 #[derive(Clone)]
@@ -123,6 +132,14 @@ impl<R: CaCertificateRepository> CaService<R> {
         input.subject = subject_common_name(&input.subject)?;
         if let Some(intermediate) = input.intermediate_subject.take() {
             input.intermediate_subject = Some(subject_common_name(&intermediate)?);
+        }
+        for (name, what) in [
+            (Some(&input.subject), "subject"),
+            (input.intermediate_subject.as_ref(), "intermediate_subject"),
+        ] {
+            if let Some(name) = name {
+                check_common_name_reserved(name, what, self.config.allow_system_common_names)?;
+            }
         }
 
         if input.validity_days == 0 || input.validity_days > MAX_CA_VALIDITY_DAYS {
@@ -340,8 +357,17 @@ impl<R: CaCertificateRepository> CaService<R> {
     /// anything is written. Storing a mismatched pair would produce a CA that
     /// looks issuable and fails at the first signature, with a message about
     /// key parsing that names nothing an operator did.
-    pub async fn import(&self, input: ImportCaCertificate) -> AxiamResult<CaCertificate> {
+    ///
+    /// The text must hold exactly one certificate, and one the TLS stack takes
+    /// as a trust anchor. It is stored as encoded here, not as supplied
+    /// (S4-AB1).
+    pub async fn import(&self, mut input: ImportCaCertificate) -> AxiamResult<CaCertificate> {
+        let der = only_certificate(&input.public_cert_pem)?;
+        input.public_cert_pem = certificate_pem(&der);
         let parsed = parse_ca_certificate(&input.public_cert_pem)?;
+        check_trust_anchor(&der).map_err(|e| AxiamError::Validation {
+            message: format!("the supplied CA certificate cannot be used as a trust anchor: {e}"),
+        })?;
 
         if let Some(ref key_pem) = input.private_key_pem {
             verify_key_matches_certificate(key_pem, &input.public_cert_pem)?;
@@ -413,6 +439,11 @@ impl<R: CaCertificateRepository> CaService<R> {
         // DF-023, as in [`Self::generate`]: one common name, agreed between
         // the certificate's DN and the row that describes it.
         input.subject = subject_common_name(&input.subject)?;
+        check_common_name_reserved(
+            &input.subject,
+            "subject",
+            self.config.allow_system_common_names,
+        )?;
 
         if input.validity_days == 0 || input.validity_days > MAX_CA_VALIDITY_DAYS {
             return Err(AxiamError::Validation {
@@ -562,7 +593,7 @@ impl<R: CaCertificateRepository> CaService<R> {
                 parent_ca_id: Some(parent.id),
                 subject: input.subject,
                 public_cert_pem,
-                chain_pem: Some(chain_below(&parent)),
+                chain_pem: Some(chain_below(&parent)?),
                 fingerprint,
                 key_algorithm: input.key_algorithm,
                 not_before,
@@ -587,13 +618,17 @@ impl<R: CaCertificateRepository> CaService<R> {
     /// records custody `External`, and issuance against this CA happens
     /// wherever the key actually lives.
     ///
-    /// The CSR's subject is honoured; its requested extensions are not. A
+    /// The CSR's common name and country are honoured, its `O` and `OU` only
+    /// as far as they match `names` (H-056; under `vault_pki` a mismatch is
+    /// refused), and nothing else of its subject. Its requested extensions are
+    /// not honoured. A
     /// request that asked to be an unconstrained CA, or a TLS server, would
     /// otherwise decide its own powers — AXIAM decides them, and they are
     /// exactly "sign leaves".
     pub async fn sign_intermediate_csr(
         &self,
         input: SignIntermediateCsr,
+        names: &SubjectNames,
     ) -> AxiamResult<CaCertificate> {
         if input.validity_days == 0 || input.validity_days > MAX_CA_VALIDITY_DAYS {
             return Err(AxiamError::Validation {
@@ -611,13 +646,23 @@ impl<R: CaCertificateRepository> CaService<R> {
 
         // Parsed here rather than inside the signing task so that a malformed
         // CSR — by far the likeliest failure on this endpoint — is a 400 naming
-        // the request, not a 500 out of a custodian.
-        let csr_subject = csr_common_name(&input.csr_pem)?;
+        // the request, not a 500 out of a custodian. The key meets the same
+        // rules as on the leaf path, ahead of either custody path.
+        let facts = inspect_csr(&input.csr_pem)?;
+        check_csr_modulus(&facts)?;
+        check_common_name_reserved(
+            &facts.common_name,
+            CSR_COMMON_NAME,
+            self.config.allow_system_common_names,
+        )?;
+        let csr_subject = facts.common_name;
+        let csr_names = facts.subject;
 
         let ca_id = Uuid::new_v4();
         let parent_store = self.custodians.store_for(parent.key_custody)?;
 
         if parent_store.signs_remotely() {
+            csr_names.refuse_foreign(names)?;
             let parent_ref = Self::key_ref(&parent);
             let signed = parent_store
                 .sign_intermediate_csr(
@@ -625,6 +670,15 @@ impl<R: CaCertificateRepository> CaService<R> {
                     &IntermediateSigningRequest {
                         csr_pem: input.csr_pem,
                         subject: csr_subject,
+                        // `sign-intermediate` reads nothing off the CSR's
+                        // subject, so what is kept has to be stated.
+                        country: csr_names
+                            .kept_country()
+                            .map(str::to_owned)
+                            .into_iter()
+                            .collect(),
+                        organization: csr_names.kept_organization(names).map(str::to_owned),
+                        organizational_unit: csr_names.kept_unit(names).map(str::to_owned),
                         ttl_seconds: (not_after - not_before).num_seconds(),
                     },
                 )
@@ -667,6 +721,7 @@ impl<R: CaCertificateRepository> CaService<R> {
         let parent_cert_pem = parent.public_cert_pem.clone();
         let csr_pem = input.csr_pem.clone();
         let subject = csr_subject.clone();
+        let distinguished_name = csr_names.distinguished_name(names, &csr_subject);
         let not_before_ts = not_before.timestamp();
         let not_after_ts = not_after.timestamp();
         let crl_points = self.crl_points_under(&parent);
@@ -685,13 +740,14 @@ impl<R: CaCertificateRepository> CaService<R> {
 
                 // The request's own signature — the only proof that whoever
                 // sent it holds the matching private key — was verified by
-                // `inspect_csr` (through `csr_common_name`) on these bytes.
+                // `inspect_csr` on these bytes.
                 // Only the public key is taken from it.
                 let public_key = csr_public_key(&csr_pem)?;
                 // Everything the request asked to be, overwritten by what AXIAM
                 // has decided it is — the DN included, so the row and the
                 // certificate cannot disagree.
                 let mut params = intermediate_params(&subject, not_before_ts, not_after_ts)?;
+                params.distinguished_name = distinguished_name;
                 params.use_authority_key_identifier_extension = true;
                 params.crl_distribution_points = crl_points;
 
@@ -718,7 +774,7 @@ impl<R: CaCertificateRepository> CaService<R> {
                 parent_ca_id: Some(parent.id),
                 subject: parsed.subject,
                 public_cert_pem,
-                chain_pem: Some(chain_below(&parent)),
+                chain_pem: Some(chain_below(&parent)?),
                 fingerprint,
                 key_algorithm: parsed.key_algorithm,
                 not_before: parsed.not_before,
@@ -851,15 +907,32 @@ impl<R: CaCertificateRepository> CaService<R> {
     ///    ciphertext cleared in the same statement.
     /// 4. Best-effort release from the old custodian.
     ///
+    /// All of it under a lease on the CA ([`CUSTODY_LEASE`]), so that two
+    /// migrations never work on the same copy: a key is deleted at a custodian
+    /// only by the migration that holds the lease at that moment.
+    ///
     /// A failure at step 1 or 2 leaves the CA exactly as it was: the row still
     /// names the old custodian, which still holds the key, and issuance is
-    /// unaffected. A failure at step 4 leaves an orphaned secret behind — a
-    /// cleanup task, not a security failure, and the same trade-off revocation
-    /// already makes. What must never happen is the reverse order, which would
-    /// delete a key the new custodian had not accepted.
+    /// unaffected. A failure at step 3 releases the copy made at step 2, unless
+    /// the row names it after all. A failure at step 4 leaves the key at the
+    /// old custodian, which is a CA signing key that still has to be deleted
+    /// there. What must never happen is the reverse order, which would delete a
+    /// key the new custodian had not accepted.
+    ///
+    /// # When AXIAM stops between step 2 and step 3
+    ///
+    /// The copy stays at the target and no row names it. In Vault's KV engine it
+    /// is a secret at this CA's own path, which running the migration again
+    /// overwrites. In Vault's PKI engine it is a **live issuer**: whoever may
+    /// call the mount can sign with it, until the migration is run again, which
+    /// finds and records it ([`crate::VaultPkiCaKeyStore`]), or an operator
+    /// deletes it. The lease of the migration that stopped runs out first.
     ///
     /// # Errors
     ///
+    /// - The CA is revoked, expired or not yet valid (`Conflict`), including a
+    ///   revocation that arrives while the key is being copied.
+    /// - Another migration of this CA is under way (`Conflict`).
     /// - No custodian configured, or the CA is already under the configured one.
     /// - The CA is under `external` custody: AXIAM holds no key to move.
     /// - The CA is under a custodian that will not hand its key over
@@ -871,6 +944,19 @@ impl<R: CaCertificateRepository> CaService<R> {
         id: Uuid,
     ) -> AxiamResult<CaCertificate> {
         let certificate = self.repo.get_by_id(organization_id, id).await?;
+        // H-055: a revoked or expired CA still holds a sealed key. Moving it —
+        // into Vault's PKI engine above all — would make it a live issuer.
+        // The row update below repeats the status test, so a revocation that
+        // lands after this line still wins.
+        let now = Utc::now();
+        if certificate.status != CertificateStatus::Active
+            || now < certificate.not_before
+            || now > certificate.not_after
+        {
+            return Err(AxiamError::Conflict {
+                reason: "only an active, currently valid CA can have its key moved".into(),
+            });
+        }
         let target = self.custodians.default_store()?;
 
         if certificate.key_custody == target.custody() {
@@ -901,7 +987,87 @@ impl<R: CaCertificateRepository> CaService<R> {
             });
         }
 
-        let key_ref = Self::key_ref(&certificate);
+        let lease = Uuid::new_v4();
+        let Some(certificate) = self
+            .repo
+            .claim_custody_lease(
+                organization_id,
+                id,
+                certificate.key_custody,
+                lease,
+                CUSTODY_LEASE,
+            )
+            .await?
+        else {
+            let row = self.repo.get_by_id(organization_id, id).await?;
+            let reason = if row.status != CertificateStatus::Active {
+                "only an active, currently valid CA can have its key moved".into()
+            } else if row.key_custody != certificate.key_custody {
+                format!(
+                    "this CA's key was moved to the `{}` custodian meanwhile",
+                    row.key_custody
+                )
+            } else {
+                "another migration of this CA's key is under way, or was cut off less than ten \
+                 minutes ago"
+                    .into()
+            };
+            return Err(AxiamError::Conflict { reason });
+        };
+
+        let moved = self.move_key(&certificate, source, target, lease).await;
+        if let Err(error) = self
+            .repo
+            .release_custody_lease(organization_id, id, lease)
+            .await
+        {
+            tracing::warn!(
+                %error,
+                %organization_id,
+                ca_id = %id,
+                "the lease of a custody migration could not be given back; the next migration \
+                 of this CA is refused until it expires"
+            );
+        }
+        moved
+    }
+
+    /// Whether the copy of this CA's key that its row (which names `custody`)
+    /// does not name may be deleted: `lease` is extended, so that no other
+    /// migration can be using it, or the CA is gone or no longer active, so
+    /// that none can start or be recorded. `false` when that cannot be told.
+    async fn may_delete_copy(
+        &self,
+        organization_id: Uuid,
+        id: Uuid,
+        custody: CaKeyCustody,
+        lease: Uuid,
+    ) -> bool {
+        match self
+            .repo
+            .claim_custody_lease(organization_id, id, custody, lease, CUSTODY_LEASE)
+            .await
+        {
+            Ok(Some(_)) => true,
+            Ok(None) => match self.repo.get_by_id(organization_id, id).await {
+                Ok(row) => row.status != CertificateStatus::Active,
+                Err(e) => matches!(e, AxiamError::NotFound { .. }),
+            },
+            Err(_) => false,
+        }
+    }
+
+    /// The four steps of [`Self::migrate_key_custody`], under `lease`.
+    async fn move_key(
+        &self,
+        certificate: &CaCertificate,
+        source: &dyn CaKeyStore,
+        target: &dyn CaKeyStore,
+        lease: Uuid,
+    ) -> AxiamResult<CaCertificate> {
+        let (organization_id, id) = (certificate.organization_id, certificate.id);
+        let key_ref = Self::key_ref(certificate);
+        let recorded = recorded_certificate(certificate)?;
         let private_key_pem = source
             .load(&key_ref, certificate.encrypted_private_key.as_deref())
             .await?;
@@ -910,12 +1076,7 @@ impl<R: CaCertificateRepository> CaService<R> {
         // than a safe needs the certificate alongside the key, and every other
         // custodian's default body ignores it and calls `store`.
         let stored = target
-            .import_ca(
-                organization_id,
-                id,
-                &certificate.public_cert_pem,
-                &private_key_pem,
-            )
+            .import_ca(organization_id, id, &recorded.pem, &private_key_pem)
             .await?;
         // Both halves, not just the locator: an inlining custodian (database)
         // hands back ciphertext and no locator, and the row's column is the
@@ -924,12 +1085,101 @@ impl<R: CaCertificateRepository> CaService<R> {
         // copy, which destroyed the signing key.
         let (ciphertext, locator) = split_stored(stored);
 
-        let updated = self
+        let updated = match self
             .repo
-            .update_key_custody(organization_id, id, target.custody(), locator, ciphertext)
-            .await?;
+            .update_key_custody(
+                organization_id,
+                id,
+                CaKeyMove {
+                    from: certificate.key_custody,
+                    to: target.custody(),
+                    lease,
+                    key_locator: locator.clone(),
+                    encrypted_private_key: ciphertext,
+                },
+            )
+            .await
+        {
+            Ok(updated) => updated,
+            Err(e) => {
+                // The copy at the target is a live issuer under Vault's PKI
+                // engine, so it goes unless the row names it. An error does not
+                // tell: `Conflict` and `NotFound` mean nothing was written, any
+                // other may have come after the write, so the row is asked.
+                match self.repo.get_by_id(organization_id, id).await {
+                    Ok(row)
+                        if row.key_custody == target.custody() && row.key_locator == locator =>
+                    {
+                        if row.status != CertificateStatus::Active {
+                            // Moved and then revoked, which releases the key.
+                            return Err(e);
+                        }
+                        row
+                    }
+                    Ok(_) | Err(AxiamError::NotFound { .. })
+                        if !self
+                            .may_delete_copy(organization_id, id, certificate.key_custody, lease)
+                            .await =>
+                    {
+                        tracing::warn!(
+                            %organization_id,
+                            ca_id = %id,
+                            custody = %target.custody(),
+                            locator = locator.as_deref().unwrap_or_default(),
+                            "custody migration failed after another one took over; the copy at \
+                             the new custodian was kept, because that one may be using it"
+                        );
+                        return Err(e);
+                    }
+                    Ok(_) | Err(AxiamError::NotFound { .. }) => {
+                        let target_ref = CaKeyRef {
+                            organization_id,
+                            ca_id: id,
+                            custody: target.custody(),
+                            locator: locator.unwrap_or_default(),
+                        };
+                        if let Err(error) = target.delete(&target_ref).await {
+                            tracing::warn!(
+                                %error,
+                                %organization_id,
+                                ca_id = %id,
+                                custody = %target.custody(),
+                                locator = %target_ref.locator,
+                                "custody migration failed; the copy made at the new custodian \
+                                 could not be released: it can still sign and must be deleted \
+                                 there, or the migration run again"
+                            );
+                        }
+                        return Err(e);
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            %organization_id,
+                            ca_id = %id,
+                            custody = %target.custody(),
+                            locator = locator.as_deref().unwrap_or_default(),
+                            "custody migration failed and the CA could not be read again; the \
+                             copy at the new custodian was kept, because the CA may already \
+                             name it. Run the migration again"
+                        );
+                        return Err(e);
+                    }
+                }
+            }
+        };
 
-        if let Err(e) = source.delete(&key_ref).await {
+        let released = if self
+            .may_delete_copy(organization_id, id, updated.key_custody, lease)
+            .await
+        {
+            source.delete(&key_ref).await
+        } else {
+            Err(AxiamError::Conflict {
+                reason: "the migration's lease could not be kept".into(),
+            })
+        };
+        if let Err(e) = released {
             tracing::warn!(
                 error = %e,
                 %organization_id,
@@ -999,8 +1249,10 @@ impl<R: CaCertificateRepository> CaService<R> {
         attempts: u32,
         deadline: Option<tokio::time::Instant>,
     ) -> AxiamResult<CustodianRevocation> {
-        let certificate = self.repo.get_by_id(organization_id, id).await?;
         self.repo.revoke(organization_id, id).await?;
+        // Read after the revocation: from here a custody migration can no longer
+        // move the key (H-055), so this names the custodian that holds it.
+        let certificate = self.repo.get_by_id(organization_id, id).await?;
 
         // Release custody after the revocation, and never before: the row is
         // the record of what exists, and a custodian that could not be reached
@@ -1020,9 +1272,8 @@ impl<R: CaCertificateRepository> CaService<R> {
             }
         }
 
-        // The row as read before the revocation: neither the revocation nor
-        // the release changes what the forward reads (the certificate, the
-        // custody, the parent).
+        // Neither the revocation nor the release changes what the forward reads
+        // (the certificate, the custody, the parent).
         let deadline =
             deadline.unwrap_or_else(|| tokio::time::Instant::now() + CUSTODIAN_REVOKE_BUDGET);
         Ok(forward_ca_revocation(
@@ -1365,12 +1616,12 @@ fn intermediate_params(
 
 /// The chain a certificate signed by `parent` needs: the parent, then whatever
 /// the parent itself chains to.
-fn chain_below(parent: &CaCertificate) -> String {
-    let mut blocks = vec![parent.public_cert_pem.clone()];
+fn chain_below(parent: &CaCertificate) -> AxiamResult<String> {
+    let mut blocks = vec![recorded_certificate(parent)?.pem];
     if let Some(ref above) = parent.chain_pem {
         blocks.push(above.clone());
     }
-    join_pem(&blocks)
+    Ok(join_pem(&blocks))
 }
 
 /// The validity window for a certificate signed by `parent`.
@@ -1428,6 +1679,9 @@ fn window_days(not_before: DateTime<Utc>, not_after: DateTime<Utc>) -> u32 {
 /// reach one of the facts without having verified anything at all.
 #[derive(Debug)]
 pub(crate) struct CsrFacts {
+    /// Every attribute the request's subject states besides the common name
+    /// (H-056).
+    pub(crate) subject: CsrSubject,
     /// The common name the request asks for. Non-empty: a subject is what
     /// distinguishes one certificate from another in every list that shows
     /// them.
@@ -1467,6 +1721,9 @@ pub(crate) struct CsrFacts {
     /// `a_csr_that_asked_to_be_a_ca_does_not_get_to_be_one` asserts.
     pub(crate) refused_extensions: Vec<String>,
 }
+
+/// What a refusal calls the common name of a CSR.
+pub(crate) const CSR_COMMON_NAME: &str = "the certificate signing request's common name";
 
 /// Read a CSR, refusing anything that does not prove possession of its own key.
 ///
@@ -1535,20 +1792,19 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
     // #649 — the other way a name reaches a certificate. The name is the CSR's
     // and is not rewritten (a remote signer signs these very bytes), so it is
     // refused, not repaired, by the rules a request's `subject` meets.
-    crate::subject::check_common_name_value(
-        &common_name,
-        "the certificate signing request's common name",
-    )?;
+    crate::subject::check_common_name_value(&common_name, CSR_COMMON_NAME)?;
+    crate::subject::check_no_dn_metacharacter(&common_name, CSR_COMMON_NAME)?;
     // R110W1-02 — and so is every other attribute of the subject. The local
-    // signing paths keep nothing of the subject but the common name (the DN is
-    // rebuilt from it), so an `O=`/`OU=` is dropped there; but `sign-verbatim`
-    // writes them into the certificate as given, so a newline or a bidi
+    // signing paths rebuild the DN ([`CsrSubject::distinguished_name`]), but
+    // `sign-verbatim` writes the subject into the certificate as given, so a
+    // newline or a bidi
     // override in an `OU` would reach an issued subject exactly as #649 closed
     // for the CN. Refused on every custodian, so the same CSR is not accepted
     // on one and refused on another, by the same value rules and not by a
     // narrower list: an ordinary `openssl req -subj /C=…/O=…/CN=…` request,
     // which is signed today, keeps being signed. A value that is not a string
     // type cannot be checked and is refused (fail closed).
+    let mut csr_subject = CsrSubject::default();
     for attr in subject.iter().flat_map(|rdn| rdn.iter()) {
         if attr.attr_type() == &x509_parser::oid_registry::OID_X509_COMMON_NAME {
             continue;
@@ -1561,6 +1817,7 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
             message: format!("{what} is not a text string"),
         })?;
         crate::subject::check_common_name_value(value, &what)?;
+        csr_subject.push(&attr.attr_type().to_id_string(), value);
     }
 
     let spki = &csr.certification_request_info.subject_pki;
@@ -1651,11 +1908,36 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
     }
 
     Ok(CsrFacts {
+        subject: csr_subject,
         common_name,
         key_algorithm,
         rsa_modulus_bits,
         refused_extensions,
     })
+}
+
+/// The minimum RSA modulus AXIAM will sign a certificate over, in bits.
+///
+/// Stated here rather than inferred from [`KeyAlgorithm::Rsa4096`]'s name,
+/// because that variant is a label and not a measurement:
+/// [`parse_ca_certificate`] maps *any* RSA OID onto it, deliberately, so that an
+/// imported root of some other size is still a usable root. A path that enforces
+/// a floor cannot reuse that mapping, and an RSA-2048 CSR signed and then
+/// recorded as `Rsa4096` is the exact shape of T-96.
+pub(crate) const MIN_CSR_RSA_MODULUS_BITS: usize = 4096;
+
+/// Refuse an RSA key below [`MIN_CSR_RSA_MODULUS_BITS`], on every CSR path.
+pub(crate) fn check_csr_modulus(facts: &CsrFacts) -> AxiamResult<()> {
+    match facts.rsa_modulus_bits {
+        Some(bits) if bits < MIN_CSR_RSA_MODULUS_BITS => Err(AxiamError::Validation {
+            message: format!(
+                "the certificate signing request carries an RSA key with a {bits}-bit \
+                 modulus; AXIAM signs Ed25519 keys and RSA keys of at least \
+                 {MIN_CSR_RSA_MODULUS_BITS} bits"
+            ),
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// A CSR's public key, as rcgen signs over it: its SubjectPublicKeyInfo,
@@ -1679,15 +1961,6 @@ pub(crate) fn csr_public_key(pem: &str) -> AxiamResult<rcgen::SubjectPublicKeyIn
             .map_err(|e| refused(e.to_string()))?;
     rcgen::SubjectPublicKeyInfo::from_der(csr.certification_request_info.subject_pki.raw)
         .map_err(|e| refused(e.to_string()))
-}
-
-/// The common name a CSR asks for, with its signature verified.
-///
-/// A thin reading of [`inspect_csr`], kept because the intermediate path wants
-/// only this one fact. The verification is the shared part, and sharing it is
-/// the point: two possession checks are two places for one to be forgotten.
-fn csr_common_name(pem: &str) -> AxiamResult<String> {
-    Ok(inspect_csr(pem)?.common_name)
 }
 
 /// RFC 5480 `id-ecPublicKey`.
@@ -2007,6 +2280,35 @@ mod import_tests {
             .push(DnType::CommonName, "leaf.example");
         let leaf = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
         (leaf_key.serialize_pem(), leaf.pem())
+    }
+
+    /// S4-AB1: a chain is handed to every client of the CA below, so of a
+    /// parent stored with more than one certificate it carries the recorded
+    /// one alone.
+    #[test]
+    fn a_chain_holds_only_the_certificate_the_parent_is_recorded_as() {
+        let ((_, recorded), (_, other)) = (self_signed_ca("Parent", 10), self_signed_ca("X", 10));
+        let parsed = parse_ca_certificate(&recorded).unwrap();
+        let parent = CaCertificate {
+            id: Uuid::new_v4(),
+            organization_id: Uuid::new_v4(),
+            tenant_id: None,
+            parent_ca_id: None,
+            subject: parsed.subject,
+            public_cert_pem: format!("{recorded}{other}"),
+            chain_pem: None,
+            fingerprint: parsed.fingerprint,
+            key_algorithm: parsed.key_algorithm,
+            not_before: parsed.not_before,
+            not_after: parsed.not_after,
+            status: CertificateStatus::Active,
+            encrypted_private_key: None,
+            key_custody: CaKeyCustody::External,
+            key_locator: None,
+            mtls_trust_anchor: false,
+            created_at: Utc::now(),
+        };
+        assert_eq!(chain_below(&parent).unwrap(), recorded);
     }
 
     #[test]

@@ -37,7 +37,7 @@ fn target_for(server: &TestServer) -> DirectoryTarget {
         base_dn: BASE_DN.into(),
         user_filter: "(uid={username})".into(),
         attributes: DirectoryKind::OpenLdap.default_user_attribute_map(),
-        tls: client_config(std::slice::from_ref(&server.ca.pem)).unwrap(),
+        tls: client_config(std::slice::from_ref(&server.ca.pem), false).unwrap(),
     }
 }
 

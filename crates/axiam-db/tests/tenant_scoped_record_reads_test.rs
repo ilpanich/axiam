@@ -114,7 +114,11 @@ async fn a_session_is_read_and_validated_in_its_own_tenant_only() {
         sessions.get_by_id(a, session.id).await.unwrap().id,
         session.id
     );
-    assert!(sessions.is_session_active_checked(a, session.id).await);
+    assert!(
+        sessions
+            .is_session_active_checked(a, session.id, session.user_id)
+            .await
+    );
 
     for wrong in [b, Uuid::new_v4(), Uuid::nil()] {
         assert!(matches!(
@@ -122,7 +126,9 @@ async fn a_session_is_read_and_validated_in_its_own_tenant_only() {
             Err(AxiamError::NotFound { .. })
         ));
         assert!(
-            !sessions.is_session_active_checked(wrong, session.id).await,
+            !sessions
+                .is_session_active_checked(wrong, session.id, session.user_id)
+                .await,
             "a session is never active for another tenant"
         );
     }
@@ -190,19 +196,25 @@ async fn the_session_check_with_the_account_answers_as_the_two_reads() {
             .await;
         assert_eq!(
             active,
-            sessions.is_session_active_checked(tenant, session).await
+            sessions
+                .is_session_active_checked(tenant, session, alice)
+                .await
         );
         assert!(!active);
         assert!(account.is_none());
     }
 
-    // An account outside the session's tenant is NotFound, as get_by_id says.
+    // Another user's session is not active for this one, in the same tenant or
+    // not, and no account is handed on (H-041).
     let bob = user_in(&db, b, "bob").await;
-    let (active, account) = sessions
-        .is_session_active_checked_with_account(a, live, bob)
-        .await;
-    assert!(active);
-    assert!(matches!(account, Some(Err(AxiamError::NotFound { .. }))));
+    let carol = user_in(&db, a, "carol").await;
+    for other in [bob, carol] {
+        let (active, account) = sessions
+            .is_session_active_checked_with_account(a, live, other)
+            .await;
+        assert!(!active);
+        assert!(account.is_none());
+    }
 }
 
 /// The client lookup with its tenant and an account: the client as

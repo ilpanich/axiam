@@ -236,6 +236,9 @@ pub struct DirectoryClient {
     network: NetworkGuard,
     /// The per-message cap of the frame guard ([`crate::frame`]).
     max_message_bytes: usize,
+    /// Whether the TLS configurations made for this client's connections put
+    /// `SecP384r1MLKEM1024` first ([`crate::tls::client_config`]).
+    prefer_strongest_kex: bool,
 }
 
 impl Default for DirectoryClient {
@@ -257,6 +260,7 @@ impl DirectoryClient {
             tenants: Mutex::new(HashMap::new()),
             network: NetworkGuard::default(),
             max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
+            prefer_strongest_kex: false,
         }
     }
 
@@ -280,6 +284,20 @@ impl DirectoryClient {
     pub fn with_max_message_bytes(mut self, bytes: usize) -> Self {
         self.max_message_bytes = crate::frame::clamp_max_message_bytes(bytes);
         self
+    }
+
+    /// Offer the strongest key-exchange group first to every directory
+    /// (`AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`).
+    #[must_use]
+    pub fn with_prefer_strongest_kex(mut self, prefer: bool) -> Self {
+        self.prefer_strongest_kex = prefer;
+        self
+    }
+
+    /// Whether this client offers the strongest key-exchange group first.
+    #[must_use]
+    pub fn prefers_strongest_kex(&self) -> bool {
+        self.prefer_strongest_kex
     }
 
     /// The address policy this client applies.

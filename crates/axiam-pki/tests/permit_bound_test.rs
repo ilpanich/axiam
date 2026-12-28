@@ -173,13 +173,16 @@ async fn ca_sign_intermediate_csr_answers_503_under_a_held_gate() {
     let f = fixture().await;
     answers_503_within_the_bound(
         &f,
-        f.ca.sign_intermediate_csr(SignIntermediateCsr {
-            organization_id: f.org_id,
-            tenant_id: Uuid::new_v4(),
-            parent_ca_id: f.root_id,
-            csr_pem: csr("Offline Tenant CA"),
-            validity_days: 365,
-        }),
+        f.ca.sign_intermediate_csr(
+            SignIntermediateCsr {
+                organization_id: f.org_id,
+                tenant_id: Uuid::new_v4(),
+                parent_ca_id: f.root_id,
+                csr_pem: csr("Offline Tenant CA"),
+                validity_days: 365,
+            },
+            &Default::default(),
+        ),
     )
     .await;
 }
@@ -230,6 +233,7 @@ async fn cert_sign_csr_answers_503_under_a_held_gate() {
             },
             None,
             &[],
+            &Default::default(),
         ),
     )
     .await;

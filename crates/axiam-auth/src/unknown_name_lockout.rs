@@ -95,10 +95,12 @@ fn idle_limit(policy: &LockoutPolicy) -> Duration {
 /// it, capped — the shape `UserRepository::increment_failed_logins` gives an
 /// account.
 fn lock_for(policy: &LockoutPolicy, failures: u32) -> Option<Duration> {
-    if policy.max_failed_login_attempts == 0 || failures < policy.max_failed_login_attempts {
+    // H-104: a 0 stored before it was refused reads as 1, as for accounts.
+    let threshold = policy.max_failed_login_attempts.max(1);
+    if failures < threshold {
         return None;
     }
-    let past = failures - policy.max_failed_login_attempts;
+    let past = failures - threshold;
     let multiplier = policy
         .lockout_backoff_multiplier
         .max(1.0)
@@ -233,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn success_clears_and_a_zero_threshold_never_locks() {
+    fn success_clears_the_count() {
         let lockout = UnknownNameLockout::default();
         let (tenant, now) = (Uuid::new_v4(), Instant::now());
         lockout.record_failure(tenant, "alice", &policy(), now);
@@ -244,15 +246,25 @@ mod tests {
             !lockout.is_locked(tenant, "alice", now),
             "the count restarted"
         );
+    }
 
-        let off = LockoutPolicy {
+    /// H-104: a stored threshold of 0 locks an account on its first failure,
+    /// so a name with no account must lock the same way, or the two can be
+    /// told apart.
+    #[test]
+    fn a_zero_threshold_locks_an_unknown_name_as_a_threshold_of_one_does() {
+        let zero = LockoutPolicy {
             max_failed_login_attempts: 0,
             ..policy()
         };
-        for _ in 0..10 {
-            lockout.record_failure(tenant, "carol", &off, now);
+        let one = LockoutPolicy {
+            max_failed_login_attempts: 1,
+            ..policy()
+        };
+        for failures in 1..5 {
+            assert_eq!(lock_for(&zero, failures), lock_for(&one, failures));
         }
-        assert!(!lockout.is_locked(tenant, "carol", now));
+        assert_eq!(lock_for(&zero, 1), Some(Duration::from_secs(60)));
     }
 
     #[test]

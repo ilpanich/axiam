@@ -186,22 +186,32 @@ fn mint_token(auth: &AuthConfig, user_id: Uuid, tenant_id: Uuid, org_id: Uuid) -
 
 macro_rules! test_app {
     ($db:expr, $auth:expr) => {
+        test_app!($db, $auth, &[], AllowAllAuthzChecker)
+    };
+    // With these user IDs configured as deployment operators.
+    ($db:expr, $auth:expr, $operators:expr) => {
+        test_app!($db, $auth, $operators, AllowAllAuthzChecker)
+    };
+    ($db:expr, $auth:expr, $operators:expr, $authz:expr) => {{
+        let operators: &[Uuid] = $operators;
+        let mut state = AppState::for_test($db.clone(), $auth.clone());
+        state.deployment_operators =
+            serde_json::from_value(serde_json::json!(operators)).expect("user IDs");
         test::init_service(
             App::new()
                 .app_data(web::Data::new($auth.clone()))
-                .app_data(web::Data::new(AppState::for_test(
-                    $db.clone(),
-                    $auth.clone(),
-                )))
+                .app_data(web::Data::new(state))
                 .app_data(web::Data::new(
-                    Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
+                    Arc::new(SurrealTenantRepository::new($db.clone()))
+                        as Arc<dyn axiam_api_rest::TenantScopeResolver>,
                 ))
+                .app_data(web::Data::new(Arc::new($authz) as Arc<dyn AuthzChecker>))
                 .configure(|cfg| {
                     register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())
                 }),
         )
         .await
-    };
+    }};
 }
 
 // ---------------------------------------------------------------------------
@@ -216,7 +226,7 @@ async fn create_organization_returns_201() {
     // live in the organization's own reserved tenant, not merely hold the
     // permission. See `handlers::org_scope`.
     let org_tenant = organization_scope_tenant(&db, org_id).await;
-    // create/list requires super-admin
+    // ...and be a deployment operator (H-105).
     let user_id = create_user_with_role(
         &db,
         org_tenant,
@@ -226,7 +236,7 @@ async fn create_organization_returns_201() {
     )
     .await;
     let token = mint_token(&auth, user_id, org_tenant, org_id);
-    let app = test_app!(db, auth);
+    let app = test_app!(db, auth, &[user_id]);
 
     let req = test::TestRequest::post()
         .uri("/api/v1/organizations")
@@ -275,6 +285,42 @@ async fn list_organizations_returns_200() {
     let body: serde_json::Value = test::read_body_json(resp).await;
     assert_eq!(body["total"], 1); // setup_db created one
     assert!(body["items"].is_array());
+}
+
+/// The list has at most one organization, so every page after the first is
+/// empty: a client that pages until it gets an empty page comes to an end.
+/// `total` is the size of the whole set on every page.
+#[actix_rt::test]
+async fn list_organizations_honours_the_offset() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_user_with_role(
+        &db,
+        tenant_id,
+        "admin",
+        "admin@example.com",
+        Some("super-admin"),
+    )
+    .await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+
+    for (query, offset, items) in [
+        ("offset=0&limit=1", 0, 1),
+        ("offset=1&limit=1", 1, 0),
+        ("offset=50", 50, 0),
+    ] {
+        let req = test::TestRequest::get()
+            .uri(&format!("/api/v1/organizations?{query}"))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 200, "{query}");
+        let body: serde_json::Value = test::read_body_json(resp).await;
+        assert_eq!(body["items"].as_array().unwrap().len(), items, "{query}");
+        assert_eq!(body["total"], 1, "{query}");
+        assert_eq!(body["offset"], offset, "{query}");
+    }
 }
 
 #[actix_rt::test]
@@ -579,9 +625,9 @@ async fn non_super_admin_list_organizations_returns_403() {
     );
 }
 
-/// A super-admin caller gets 2xx on POST /organizations.
+/// A super-admin that is a deployment operator gets 2xx on POST /organizations.
 #[actix_rt::test]
-async fn super_admin_create_organization_returns_2xx() {
+async fn operator_create_organization_returns_2xx() {
     let (db, org_id, _tenant_id) = setup_db().await;
     // Organization *lifecycle* is an organization-level action: the caller must
     // live in the organization's own reserved tenant, not merely hold the
@@ -597,7 +643,7 @@ async fn super_admin_create_organization_returns_2xx() {
     )
     .await;
     let token = mint_token(&auth, user_id, tenant_id, org_id);
-    let app = test_app!(db, auth);
+    let app = test_app!(db, auth, &[user_id]);
 
     let req = test::TestRequest::post()
         .uri("/api/v1/organizations")
@@ -614,7 +660,7 @@ async fn super_admin_create_organization_returns_2xx() {
     let status = resp.status().as_u16();
     assert!(
         (200..300).contains(&status),
-        "super-admin create must return 2xx, got {status}"
+        "an operator's create must return 2xx, got {status}"
     );
 }
 
@@ -645,4 +691,332 @@ async fn super_admin_list_organizations_returns_2xx() {
         (200..300).contains(&status),
         "super-admin list must return 2xx, got {status}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// H-105: creating an organization is a deployment operator's act
+// ---------------------------------------------------------------------------
+
+/// `POST /organizations` as `token`, for a slug nobody has.
+macro_rules! create_org {
+    ($app:expr, $token:expr, $slug:expr) => {{
+        let req = test::TestRequest::post()
+            .uri("/api/v1/organizations")
+            .insert_header(("Authorization", format!("Bearer {}", $token)))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .set_json(serde_json::json!({ "name": "New Org", "slug": $slug }))
+            .to_request();
+        let resp = test::call_service(&$app, req).await;
+        let status = resp.status().as_u16();
+        let body: serde_json::Value = test::read_body_json(resp).await;
+        (status, body)
+    }};
+}
+
+/// The defect: every organization's `super-admin`, in its own organization
+/// scope and with the permission, could create organizations.
+#[actix_rt::test]
+async fn h105_an_organizations_super_admin_is_not_an_operator() {
+    let (db, org_id, _tenant_id) = setup_db().await;
+    let org_tenant = organization_scope_tenant(&db, org_id).await;
+    let auth = test_auth_config();
+    let user_id = create_user_with_role(
+        &db,
+        org_tenant,
+        "admin",
+        "admin@example.com",
+        Some("super-admin"),
+    )
+    .await;
+    let token = mint_token(&auth, user_id, org_tenant, org_id);
+    let app = test_app!(db, auth);
+
+    let (status, body) = create_org!(app, token, "h105-org");
+    assert_eq!(status, 403, "{body}");
+    assert!(
+        SurrealOrganizationRepository::new(db.clone())
+            .get_by_slug("h105-org")
+            .await
+            .is_err(),
+        "nothing was created"
+    );
+    let said = body.to_string();
+    assert!(said.contains("AXIAM__DEPLOYMENT_OPERATORS"), "{said}");
+    assert!(said.contains(&user_id.to_string()), "{said}");
+}
+
+/// An organization-level account with the seeded role `role`, and its token.
+async fn organization_account(
+    db: &Surreal<TestDb>,
+    auth: &AuthConfig,
+    org_id: Uuid,
+    org_tenant: Uuid,
+    name: &str,
+    role: &str,
+) -> (Uuid, String) {
+    let email = format!("{name}@example.com");
+    let id = create_user_with_role(db, org_tenant, name, &email, Some(role)).await;
+    (id, mint_token(auth, id, org_tenant, org_id))
+}
+
+/// Whose organization the operator belongs to does not matter; which one of its
+/// tenants it has selected does not either.
+#[actix_rt::test]
+async fn h105_a_listed_operator_of_any_organization_may_create() {
+    let (db, org_id, _) = setup_db().await;
+    let auth = test_auth_config();
+    let first = organization_scope_tenant(&db, org_id).await;
+    let other = SurrealOrganizationRepository::new(db.clone())
+        .create(CreateOrganization {
+            name: "Other Org".into(),
+            slug: "other-org".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let other_scope = organization_scope_tenant(&db, other).await;
+    let child = SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: other,
+            kind: TenantKind::Standard,
+            name: "Child".into(),
+            slug: "child".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let (operator, token) =
+        organization_account(&db, &auth, other, other_scope, "op", "super-admin").await;
+    let (_, stranger) =
+        organization_account(&db, &auth, org_id, first, "stranger", "super-admin").await;
+    let app = test_app!(db, auth, &[operator]);
+
+    let (status, body) = create_org!(app, token, "by-operator");
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(create_org!(app, stranger, "by-stranger").0, 403);
+
+    // Acting on a child tenant changes neither answer: the account counts.
+    let req = test::TestRequest::post()
+        .uri("/api/v1/organizations")
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header((axiam_api_rest::ACTIVE_TENANT_HEADER, child.to_string()))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({ "name": "From child", "slug": "from-child" }))
+        .to_request();
+    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 201);
+
+    // The list is as it was: the caller's own organization.
+    let req = test::TestRequest::get()
+        .uri("/api/v1/organizations")
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .to_request();
+    let listed: serde_json::Value = test::read_body_json(test::call_service(&app, req).await).await;
+    assert_eq!(listed["total"], 1, "{listed}");
+    assert_eq!(listed["items"][0]["id"], other.to_string());
+}
+
+/// A listed account that is shut out is no operator, even with a live token.
+#[actix_rt::test]
+async fn h105_a_shut_out_account_is_not_an_operator() {
+    use axiam_core::models::user::{UpdateUser, UserStatus};
+
+    let (db, org_id, _) = setup_db().await;
+    let auth = test_auth_config();
+    let org_tenant = organization_scope_tenant(&db, org_id).await;
+    let (operator, token) =
+        organization_account(&db, &auth, org_id, org_tenant, "op", "super-admin").await;
+    let app = test_app!(db, auth, &[operator]);
+    let users = SurrealUserRepository::new(db.clone());
+
+    for (n, (status, expected)) in [
+        (UserStatus::Inactive, 403),
+        (UserStatus::Locked, 403),
+        (UserStatus::Active, 201),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let set = UpdateUser {
+            status: Some(status.clone()),
+            ..Default::default()
+        };
+        users.update(org_tenant, operator, set).await.unwrap();
+        let slug = format!("shut-out-{n}");
+        assert_eq!(create_org!(app, token, slug).0, expected, "{status:?}");
+    }
+    users.delete(org_tenant, operator).await.unwrap();
+    assert_eq!(create_org!(app, token, "deleted").0, 403);
+}
+
+/// Being listed replaces neither the permission nor the organization scope.
+#[actix_rt::test]
+async fn h105_an_operator_still_needs_the_permission_and_the_scope() {
+    use axiam_db::repository::{
+        SurrealGroupRepository, SurrealPermissionRepository, SurrealResourceRepository,
+        SurrealScopeRepository,
+    };
+
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let org_tenant = organization_scope_tenant(&db, org_id).await;
+    let (viewer, viewer_token) =
+        organization_account(&db, &auth, org_id, org_tenant, "viewer", "viewer").await;
+    let (allowed, allowed_token) =
+        organization_account(&db, &auth, org_id, org_tenant, "allowed", "super-admin").await;
+    let (local, local_token) =
+        organization_account(&db, &auth, org_id, tenant_id, "local", "super-admin").await;
+    let engine = axiam_authz::AuthorizationEngine::new(
+        SurrealRoleRepository::new(db.clone()),
+        SurrealPermissionRepository::new(db.clone()),
+        SurrealResourceRepository::new(db.clone()),
+        SurrealScopeRepository::new(db.clone()),
+        SurrealGroupRepository::new(db.clone()),
+    );
+    let app = test_app!(db, auth, &[viewer, allowed, local], engine);
+    assert_eq!(create_org!(app, viewer_token, "by-viewer").0, 403);
+    assert_eq!(create_org!(app, local_token, "by-local").0, 403);
+    assert_eq!(create_org!(app, allowed_token, "by-allowed").0, 201);
+
+    // Permission aside, an ordinary tenant's account stays out.
+    let app = test_app!(db, auth, &[local]);
+    assert_eq!(create_org!(app, local_token, "by-local").0, 403);
+}
+
+/// A machine token is no account of a person, whatever ID it carries.
+#[actix_rt::test]
+async fn h105_a_machine_token_is_not_an_operator() {
+    let (db, org_id, _) = setup_db().await;
+    let auth = test_auth_config();
+    let org_tenant = organization_scope_tenant(&db, org_id).await;
+    let (operator, _) =
+        organization_account(&db, &auth, org_id, org_tenant, "op", "super-admin").await;
+    let machine = issue_access_token(
+        operator,
+        org_tenant,
+        org_id,
+        &[],
+        &auth,
+        Uuid::new_v4().to_string(),
+        axiam_auth::token::AUD_M2M,
+    )
+    .unwrap();
+    let app = test_app!(db, auth, &[operator]);
+    assert_eq!(create_org!(app, machine, "by-machine").0, 401);
+}
+
+/// S4-AB9: creating an organization takes the session of a sign-in to AXIAM.
+/// Every token of an operator that a grant produced is refused, whether or not
+/// it names the operator's live session, and the sign-in's own is not.
+#[actix_rt::test]
+async fn only_an_operators_own_sign_in_creates_an_organization() {
+    use axiam_auth::token::{
+        AUD_M2M, AUD_USER, AccessTokenSpec, SubjectKind, exchanged_token_spec, issue_rpt,
+    };
+    use axiam_core::models::session::CreateSession;
+    use axiam_core::repository::SessionRepository;
+
+    let (db, org_id, _) = setup_db().await;
+    let auth = test_auth_config();
+    let scope = organization_scope_tenant(&db, org_id).await;
+    let (operator, _) = organization_account(&db, &auth, org_id, scope, "op", "super-admin").await;
+    let sessions = axiam_db::repository::SurrealSessionRepository::new(db.clone());
+    let session = sessions
+        .create(CreateSession {
+            tenant_id: scope,
+            user_id: operator,
+            token_hash: Uuid::new_v4().to_string(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            authenticated_at: chrono::Utc::now(),
+            amr: vec![],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let mut state = AppState::for_test(db.clone(), auth.clone());
+    state.deployment_operators =
+        serde_json::from_value(serde_json::json!([operator])).expect("user IDs");
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new(state))
+            .app_data(web::Data::new(
+                Arc::new(sessions) as Arc<dyn axiam_api_rest::SessionValidator>
+            ))
+            .app_data(web::Data::new(
+                Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
+            ))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+
+    let fresh = || Uuid::new_v4().to_string();
+    // The code, refresh, CIBA and native sign-in grants mint this shape, and
+    // the device grant without a session.
+    let client = |session: Option<Uuid>| {
+        AccessTokenSpec::user(operator, scope, org_id, fresh())
+            .client_id(Some("oa_app"))
+            .session(session)
+            .issue(&auth)
+            .unwrap()
+    };
+    let exchanged = |session: Option<Uuid>| {
+        let expires = chrono::Utc::now().timestamp() + 300;
+        exchanged_token_spec(
+            &operator.to_string(),
+            SubjectKind::User,
+            scope,
+            org_id,
+            &[],
+            fresh(),
+            AUD_USER,
+            expires,
+            None,
+            None,
+            None,
+            "oa_exchanger",
+        )
+        .session(session)
+        .issue(&auth)
+        .unwrap()
+    };
+    let rpt = |session: Option<Uuid>| {
+        issue_rpt(operator, scope, org_id, vec![], 300, session, &auth, None).unwrap()
+    };
+    let service_account = AccessTokenSpec::service_account(operator, scope, org_id, fresh())
+        .aud(AUD_M2M)
+        .issue(&auth)
+        .unwrap();
+
+    let mut got = Vec::new();
+    for (name, token, expected) in [
+        ("client", client(Some(session)), 403),
+        ("client without a session", client(None), 403),
+        ("exchanged", exchanged(Some(session)), 403),
+        ("exchanged without a session", exchanged(None), 403),
+        ("rpt", rpt(Some(session)), 401),
+        ("rpt without a session", rpt(None), 401),
+        ("service account", service_account, 401),
+    ] {
+        let (status, body) = create_org!(app, token, format!("by-{}", name.replace(' ', "-")));
+        if status != expected {
+            got.push((name, status, body));
+        } else if status == 403 {
+            assert_eq!(body["error"], "authorization_denied", "{name}: {body}");
+        }
+    }
+    assert!(got.is_empty(), "{got:?}");
+
+    let sign_in = AccessTokenSpec::user(operator, scope, org_id, session.to_string())
+        .issue(&auth)
+        .unwrap();
+    let (status, body) = create_org!(app, sign_in, "by-sign-in");
+    assert_eq!(status, 201, "{body}");
 }

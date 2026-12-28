@@ -34,6 +34,36 @@ pub enum FederationProtocol {
     OAuth2,
 }
 
+/// What the provider links of one account are, for the rule that decides
+/// whether it may have a password reset (H-134).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkProtocols {
+    /// The account has no provider link.
+    None,
+    /// Every link is to a [`FederationProtocol::OAuth2`] provider.
+    OnlyOAuth2,
+    /// At least one link is to an OpenID Connect or SAML provider, enabled or
+    /// not, or to a provider whose configuration cannot be found or read. Also,
+    /// for an account that no password was ever set for, a link to a provider
+    /// of any protocol that manages its accounts
+    /// ([`FederationConfig::manages_accounts`]).
+    Other,
+}
+
+impl LinkProtocols {
+    /// Judge the stored protocol of each link's provider; `None` for a link
+    /// whose configuration does not exist.
+    pub fn of<'a>(protocols: impl IntoIterator<Item = Option<&'a str>>) -> Self {
+        protocols
+            .into_iter()
+            .fold(Self::None, |so_far, protocol| match (so_far, protocol) {
+                (Self::Other, _) => Self::Other,
+                (_, Some(p)) if p == FederationProtocol::OAuth2.as_str() => Self::OnlyOAuth2,
+                _ => Self::Other,
+            })
+    }
+}
+
 impl FederationProtocol {
     /// The wire/storage spelling. One function so the REST layer, the
     /// repository and the schema `ASSERT` cannot drift apart.
@@ -494,6 +524,8 @@ pub const MAX_TOKEN_AGE_CEILING_SECS: i64 = 3600;
 /// per-request cost an admin can set.
 pub const MAX_ACCEPTED_AUDIENCES: usize = 64;
 pub const MAX_SCOPE_MAP_ENTRIES: usize = 256;
+/// Bound on [`TokenExchangeTrust::allowed_client_ids`], for the same reason.
+pub const MAX_ALLOWED_CLIENTS: usize = 64;
 
 /// Per-provider trust configuration for RFC 8693 exchange of that provider's
 /// tokens (X4).
@@ -529,6 +561,26 @@ pub struct TokenExchangeTrust {
     /// applied on top of "never outlives its subject" and the server-wide
     /// exchange maximum.
     pub max_lifetime_secs: Option<i64>,
+    /// The OAuth2 clients (`client_id`) that may exchange this provider's
+    /// tokens (H-092). Empty means every client of the tenant that is
+    /// registered for the exchange grant.
+    #[serde(default)]
+    pub allowed_client_ids: Vec<String>,
+    /// Accept each of this provider's tokens for one exchange only (H-092).
+    /// Off by default: a gateway legitimately exchanges one token again for
+    /// another audience.
+    #[serde(default)]
+    pub single_use: bool,
+}
+
+/// What an exchange must record to spend a subject token of a
+/// [`TokenExchangeTrust::single_use`] provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubjectTokenUse {
+    /// Identifies the token among its issuer's: a digest, never the token.
+    pub token_key: String,
+    /// When no node can accept the token any more, so its record may go.
+    pub expires_at: DateTime<Utc>,
 }
 
 impl Default for TokenExchangeTrust {
@@ -540,6 +592,8 @@ impl Default for TokenExchangeTrust {
             scope_map: BTreeMap::new(),
             max_token_age_secs: DEFAULT_MAX_TOKEN_AGE_SECS,
             max_lifetime_secs: None,
+            allowed_client_ids: Vec::new(),
+            single_use: false,
         }
     }
 }
@@ -556,6 +610,8 @@ pub enum TrustConfigError {
     BlankScopeMapKey,
     EmptyScopeMapValue(String),
     BlankScopeName(String),
+    TooManyAllowedClients(usize),
+    BlankAllowedClient,
 }
 
 impl std::fmt::Display for TrustConfigError {
@@ -601,6 +657,15 @@ impl std::fmt::Display for TrustConfigError {
             Self::BlankScopeName(k) => write!(
                 f,
                 "token_exchange.scope_map entry '{k}' maps to a blank scope name"
+            ),
+            Self::TooManyAllowedClients(n) => write!(
+                f,
+                "token_exchange.allowed_client_ids has {n} entries; \
+                 the maximum is {MAX_ALLOWED_CLIENTS}"
+            ),
+            Self::BlankAllowedClient => write!(
+                f,
+                "token_exchange.allowed_client_ids contains a blank entry"
             ),
         }
     }
@@ -652,7 +717,21 @@ impl TokenExchangeTrust {
                 return Err(TrustConfigError::BlankScopeName(key.clone()));
             }
         }
+        if self.allowed_client_ids.len() > MAX_ALLOWED_CLIENTS {
+            return Err(TrustConfigError::TooManyAllowedClients(
+                self.allowed_client_ids.len(),
+            ));
+        }
+        if self.allowed_client_ids.iter().any(|c| c.trim().is_empty()) {
+            return Err(TrustConfigError::BlankAllowedClient);
+        }
         Ok(())
+    }
+
+    /// Whether the OAuth2 client `client_id` may exchange this provider's
+    /// tokens. An empty list allows every client; the comparison is exact.
+    pub fn allows_client(&self, client_id: &str) -> bool {
+        self.allowed_client_ids.is_empty() || self.allowed_client_ids.iter().any(|c| c == client_id)
     }
 
     /// Whether `aud` (already flattened to a list) names an accepted audience.
@@ -1053,6 +1132,11 @@ pub struct FederationConfig {
     /// (`federation.sha1_signatures_allowed`) whenever it is turned on.
     #[serde(default)]
     pub allow_sha1_signatures: bool,
+    /// LINK-MANAGED: an account linked to this provider is managed by it: the
+    /// person changes none of its provider links and sets no first password by
+    /// reset mail. Holds while the provider is disabled too.
+    #[serde(default)]
+    pub manages_accounts: bool,
     /// SAML only: the PEM certificate that signs the IdP's **metadata
     /// document** (#530, P23W3-07). Distinct from [`Self::idp_signing_cert_pem`],
     /// which verifies assertions: many IdPs sign their metadata with a
@@ -1166,6 +1250,7 @@ impl std::fmt::Debug for FederationConfig {
             .field("apple_key_id", &self.apple_key_id)
             .field("require_pkce", &self.require_pkce)
             .field("allow_sha1_signatures", &self.allow_sha1_signatures)
+            .field("manages_accounts", &self.manages_accounts)
             .field(
                 "idp_metadata_signing_cert_pem",
                 &self.idp_metadata_signing_cert_pem,
@@ -1174,7 +1259,10 @@ impl std::fmt::Debug for FederationConfig {
             // the one thing a reader wants to know is whether one is set.
             .field(
                 "button_icon",
-                &self.button_icon.as_ref().map(|i| format!("<{} chars>", i.len())),
+                &self
+                    .button_icon
+                    .as_ref()
+                    .map(|i| format!("<{} chars>", i.len())),
             )
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
@@ -1226,9 +1314,26 @@ pub struct CreateFederationConfig {
     pub button_icon: Option<String>,
     /// SAML only: accept SHA-1 signatures (#531). Omitted ⇒ `false`.
     pub allow_sha1_signatures: Option<bool>,
+    /// See [`FederationConfig::manages_accounts`]. Omitted ⇒ `false`.
+    pub manages_accounts: Option<bool>,
     /// SAML only: the certificate that signs the IdP's metadata (#530).
     /// Omitted ⇒ the metadata is not signature-checked.
     pub idp_metadata_signing_cert_pem: Option<String>,
+}
+
+/// A client secret as it is stored: AES-256-GCM, nonce and ciphertext in
+/// base64 (SEC-045).
+#[derive(Clone)]
+pub struct EncryptedClientSecret {
+    pub nonce: String,
+    pub ciphertext: String,
+    pub key_version: i64,
+}
+
+impl std::fmt::Debug for EncryptedClientSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EncryptedClientSecret(<redacted>)")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1237,6 +1342,11 @@ pub struct UpdateFederationConfig {
     pub metadata_url: Option<Option<String>>,
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
+    /// The new client secret, encrypted. It replaces the stored one, a legacy
+    /// plaintext one included, in the write that changes the other fields, so
+    /// a secret is never stored beside an endpoint it does not belong to.
+    #[serde(skip)]
+    pub encrypted_client_secret: Option<EncryptedClientSecret>,
     pub attribute_map: Option<serde_json::Value>,
     pub enabled: Option<bool>,
     /// PEM-encoded X.509 cert used to verify SAML assertions (CQ-B40/REQ-14 AC-5).
@@ -1281,6 +1391,8 @@ pub struct UpdateFederationConfig {
     pub button_icon: Option<Option<String>>,
     /// SAML only: accept SHA-1 signatures (#531).
     pub allow_sha1_signatures: Option<bool>,
+    /// See [`FederationConfig::manages_accounts`].
+    pub manages_accounts: Option<bool>,
     /// SAML only: the certificate that signs the IdP's metadata (#530).
     /// `Some(None)` clears it.
     pub idp_metadata_signing_cert_pem: Option<Option<String>>,
@@ -1422,6 +1534,7 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
             allow_sha1_signatures: false,
+            manages_accounts: false,
             idp_metadata_signing_cert_pem: None,
         };
 
@@ -1674,6 +1787,7 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
             allow_sha1_signatures: false,
+            manages_accounts: false,
             idp_metadata_signing_cert_pem: None,
         }
     }
@@ -2006,7 +2120,32 @@ mod tests {
             scope_map: BTreeMap::new(),
             max_token_age_secs: 300,
             max_lifetime_secs: None,
+            allowed_client_ids: Vec::new(),
+            single_use: false,
         }
+    }
+
+    /// H-092: no list means every client, a list means exactly its entries,
+    /// and a block stored before the fields existed restricts nothing.
+    #[test]
+    fn an_empty_client_list_allows_any_client_and_a_list_only_its_own() {
+        let open = a_valid_trust();
+        assert!(open.allows_client("oa_gateway"));
+        let listed = TokenExchangeTrust {
+            allowed_client_ids: vec!["oa_gateway".into()],
+            ..a_valid_trust()
+        };
+        assert!(listed.allows_client("oa_gateway"));
+        for other in ["oa_other", "OA_GATEWAY", "oa_gateway ", ""] {
+            assert!(!listed.allows_client(other), "{other:?}");
+        }
+
+        let mut stored = serde_json::to_value(&listed).unwrap();
+        let block = stored.as_object_mut().unwrap();
+        block.remove("allowed_client_ids");
+        block.remove("single_use");
+        let read: TokenExchangeTrust = serde_json::from_value(stored).unwrap();
+        assert!(read.allowed_client_ids.is_empty() && !read.single_use);
     }
 
     #[test]
@@ -2086,6 +2225,20 @@ mod tests {
                 TrustConfigError::EmptyScopeMapValue("upstream".to_string()),
                 TokenExchangeTrust {
                     scope_map: BTreeMap::from([("upstream".to_string(), Vec::new())]),
+                    ..a_valid_trust()
+                },
+            ),
+            (
+                TrustConfigError::TooManyAllowedClients(MAX_ALLOWED_CLIENTS + 1),
+                TokenExchangeTrust {
+                    allowed_client_ids: vec!["oa_x".into(); MAX_ALLOWED_CLIENTS + 1],
+                    ..a_valid_trust()
+                },
+            ),
+            (
+                TrustConfigError::BlankAllowedClient,
+                TokenExchangeTrust {
+                    allowed_client_ids: vec![" ".into()],
                     ..a_valid_trust()
                 },
             ),

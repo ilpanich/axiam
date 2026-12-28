@@ -28,6 +28,8 @@ fn sample_webhook() -> Webhook {
         url: "https://hooks.example.com/x".into(),
         events: vec!["user.created".into()],
         secret: "super-secret-hmac".into(),
+        previous_secret: Some(Uuid::new_v4().to_string()),
+        previous_secret_expires_at: Some(Utc::now()),
         enabled: true,
         retry_policy: RetryPolicy::default(),
         created_at: Utc::now(),
@@ -76,13 +78,16 @@ fn create_webhook_debug_redacts_secret() {
 
 #[test]
 fn update_webhook_debug_redacts_secret_when_present_and_absent() {
+    let expected = Uuid::new_v4().to_string();
     let with_secret = UpdateWebhook {
         secret: Some("rotated".into()),
+        expected_secret: Some(expected.clone()),
         ..Default::default()
     };
     let d1 = format!("{with_secret:?}");
-    assert!(d1.contains("[REDACTED]"));
+    assert_eq!(d1.matches("[REDACTED]").count(), 2);
     assert!(!d1.contains("rotated"));
+    assert!(!d1.contains(&expected));
 
     let without = UpdateWebhook::default();
     let d2 = format!("{without:?}");

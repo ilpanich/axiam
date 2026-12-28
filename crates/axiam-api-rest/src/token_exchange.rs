@@ -17,13 +17,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use axiam_auth::machine::MachineAdmission;
+use axiam_auth::new_account::NewAccountGate;
+use axiam_auth::token::SubjectKind;
+use axiam_core::error::AxiamError;
+use axiam_core::models::federation::SubjectTokenUse;
 use axiam_core::models::permission::PermissionEffect;
-use axiam_core::repository::{PermissionRepository, RoleRepository};
+use axiam_core::repository::{ExternalTokenReplayRepository, PermissionRepository, RoleRepository};
 use axiam_federation::oidc::OidcFederationService;
 use axiam_federation::token_exchange::ExternalSubjectError;
 use axiam_oauth2::token_exchange::{
-    ExternalSubjectRejection, ExternalSubjectResolver, ResolvedExternalSubject, SubjectLiveness,
-    SubjectScopeAuthority,
+    ExternalSubjectRejection, ExternalSubjectResolver, ProvisionedAccount, ResolvedExternalSubject,
+    SubjectLiveness, SubjectScopeAuthority,
 };
 use uuid::Uuid;
 
@@ -31,17 +36,27 @@ use crate::extractors::auth::SessionValidator;
 
 /// Wave-5 review F2 — the same-domain exchange's session and account check,
 /// over the [`SessionValidator`] the REST extractor and introspection use and
-/// the cached account read every grant makes. Pure delegation: the rule
-/// (user tokens only, `sid` else `jti`, then `account_may_act`) lives in
+/// the cached account read every grant makes, and (H-026) the
+/// [`MachineAdmission`] the machine extractors use. Pure delegation: the rule
+/// (`sid` else `jti`, then `account_may_act`, for a user's token) lives in
 /// `axiam_oauth2::token_exchange`, where its refusals are decided.
 pub struct SessionAndAccountLiveness<UR> {
     sessions: Arc<dyn SessionValidator>,
     users: UR,
+    machines: Arc<dyn MachineAdmission>,
 }
 
 impl<UR> SessionAndAccountLiveness<UR> {
-    pub fn new(sessions: Arc<dyn SessionValidator>, users: UR) -> Self {
-        Self { sessions, users }
+    pub fn new(
+        sessions: Arc<dyn SessionValidator>,
+        users: UR,
+        machines: Arc<dyn MachineAdmission>,
+    ) -> Self {
+        Self {
+            sessions,
+            users,
+            machines,
+        }
     }
 }
 
@@ -53,8 +68,10 @@ where
         &'a self,
         tenant_id: Uuid,
         session_id: Uuid,
+        user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
-        self.sessions.is_session_active(tenant_id, session_id)
+        self.sessions
+            .is_session_active(tenant_id, session_id, user_id)
     }
 
     fn account<'a>(
@@ -70,6 +87,15 @@ where
     > {
         Box::pin(self.users.get_by_id_cached(tenant_id, user_id))
     }
+
+    fn machine<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        kind: SubjectKind,
+        subject: &'a str,
+    ) -> Pin<Box<dyn Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>> {
+        self.machines.admit(tenant_id, kind, subject)
+    }
 }
 
 /// Resolves an external IdP's subject token through `axiam-federation`.
@@ -78,18 +104,20 @@ where
 /// signature is checked, which user an `(issuer, sub)` pair means — belongs to
 /// [`OidcFederationService::verify_external_subject_token`], where it sits
 /// beside the login path that answers the same questions.
-pub struct FederationSubjectResolver<FC, FL, UR> {
+pub struct FederationSubjectResolver<FC, FL, UR, RP> {
     federation: OidcFederationService<FC, FL, UR>,
+    replay: RP,
 }
 
-impl<FC, FL, UR> FederationSubjectResolver<FC, FL, UR> {
-    pub fn new(federation: OidcFederationService<FC, FL, UR>) -> Self {
-        Self { federation }
+impl<FC, FL, UR, RP> FederationSubjectResolver<FC, FL, UR, RP> {
+    pub fn new(federation: OidcFederationService<FC, FL, UR>, replay: RP) -> Self {
+        Self { federation, replay }
     }
 }
 
-impl<FC, FL, UR> ExternalSubjectResolver for FederationSubjectResolver<FC, FL, UR>
+impl<FC, FL, UR, RP> ExternalSubjectResolver for FederationSubjectResolver<FC, FL, UR, RP>
 where
+    RP: ExternalTokenReplayRepository,
     FC: axiam_core::repository::FederationConfigRepository,
     FL: axiam_core::repository::FederationLinkRepository,
     UR: axiam_core::repository::UserRepository,
@@ -97,6 +125,7 @@ where
     fn resolve<'a>(
         &'a self,
         tenant_id: Uuid,
+        client_id: &'a str,
         subject_token: &'a str,
     ) -> Pin<
         Box<
@@ -109,7 +138,7 @@ where
             let now = chrono::Utc::now().timestamp();
             match self
                 .federation
-                .verify_external_subject_token(tenant_id, subject_token, now)
+                .verify_external_subject_token(tenant_id, client_id, subject_token, now)
                 .await
             {
                 Ok(s) => Ok(ResolvedExternalSubject {
@@ -120,27 +149,94 @@ where
                     user_id: s.user_id,
                     username: s.username,
                     mfa_enabled: s.mfa_enabled,
-                    newly_provisioned: s.newly_provisioned,
+                    account_exists: s.account_exists,
                     candidate_scopes: s.candidate_scopes,
                     subject_exp: s.subject_exp,
                     max_lifetime_secs: s.max_lifetime_secs,
+                    single_use: s.single_use,
                 }),
-                Err(ExternalSubjectError::IssuerNotTrusted) => {
-                    Err(ExternalSubjectRejection::IssuerNotTrusted)
-                }
-                Err(ExternalSubjectError::Server(m)) => Err(ExternalSubjectRejection::Server(m)),
-                // "Not linked", "not active" and every token-level failure
-                // collapse to one wire answer on purpose: they are all facts
-                // about the *presented token's subject*, and distinguishing
-                // them for the caller would turn the grant into a probe for
-                // which partner identities exist in this tenant and what state
-                // they are in. The distinction survives where it is useful —
-                // the reason code below goes to the audit record.
-                Err(other) => Err(ExternalSubjectRejection::Rejected(
-                    other.reason_code().to_string(),
-                )),
+                Err(e) => Err(rejection(e)),
             }
         })
+    }
+
+    fn provision<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        subject: &'a ResolvedExternalSubject,
+        new_account: &'a NewAccountGate,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<ProvisionedAccount, ExternalSubjectRejection>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let account = self
+                .federation
+                .provision_external_subject(
+                    tenant_id,
+                    subject.provider_id,
+                    &subject.external_subject,
+                    subject.user_id,
+                    new_account,
+                )
+                .await
+                .map_err(rejection)?;
+            Ok(ProvisionedAccount {
+                user_id: account.user_id,
+                username: account.username,
+                mfa_enabled: account.mfa_enabled,
+                newly_provisioned: account.newly_provisioned,
+            })
+        })
+    }
+
+    fn consume<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        issuer: &'a str,
+        token: &'a SubjectTokenUse,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ExternalSubjectRejection>> + Send + 'a>> {
+        Box::pin(async move {
+            self.replay
+                .insert_subject_token(tenant_id, issuer, &token.token_key, token.expires_at)
+                .await
+                .map_err(|e| match e {
+                    AxiamError::ReplayDetected => {
+                        tracing::info!(
+                            target: "axiam::audit",
+                            event = "oauth2.token_exchange.subject_token_replayed",
+                            tenant_id = %tenant_id,
+                            issuer,
+                            "a single-use subject token was presented again"
+                        );
+                        ExternalSubjectRejection::Rejected("token_replayed".into())
+                    }
+                    other => ExternalSubjectRejection::Server(other.to_string()),
+                })
+        })
+    }
+}
+
+/// `axiam-federation`'s refusal in the exchange's vocabulary.
+fn rejection(e: ExternalSubjectError) -> ExternalSubjectRejection {
+    match e {
+        // A client kept from a provider learns what it would learn if there
+        // were no such provider (H-092).
+        ExternalSubjectError::IssuerNotTrusted | ExternalSubjectError::ClientNotAllowed => {
+            ExternalSubjectRejection::IssuerNotTrusted
+        }
+        ExternalSubjectError::Server(m) => ExternalSubjectRejection::Server(m),
+        // Answered as the refusals below; the exchange records it.
+        ExternalSubjectError::UserNotActive(refusal) => {
+            ExternalSubjectRejection::AccountRefused(refusal)
+        }
+        // "Not linked", "not active" and every token-level failure
+        // collapse to one wire answer on purpose: they are all facts
+        // about the *presented token's subject*, and distinguishing
+        // them for the caller would turn the grant into a probe for
+        // which partner identities exist in this tenant and what state
+        // they are in. The distinction survives where it is useful —
+        // the reason code below.
+        other => ExternalSubjectRejection::Rejected(other.reason_code().to_string()),
     }
 }
 
@@ -166,6 +262,10 @@ where
 /// So this reads the same two tables the engine reads and answers the question
 /// the engine is never asked: **does this user hold this action anywhere in
 /// this tenant?**
+///
+/// Only assignments that reach the tenant count
+/// ([`RoleAssignment::reaches_tenant`](axiam_core::models::role::RoleAssignment::reaches_tenant)),
+/// for an allow and for a deny alike, as in the engine (H-087).
 ///
 /// # Deny-override, at its broadest reading
 ///
@@ -215,11 +315,12 @@ where
                 return Ok(Vec::new());
             }
 
-            let assignments = self
+            let mut assignments = self
                 .role_repo
                 .get_user_role_assignments(tenant_id, subject_id)
                 .await
                 .map_err(|e| e.to_string())?;
+            assignments.retain(|a| a.reaches_tenant(tenant_id));
             if assignments.is_empty() {
                 return Ok(Vec::new());
             }
@@ -271,8 +372,9 @@ where
 }
 
 /// Boxed pair, as the exchange service takes them.
-pub fn external_collaborators<FC, FL, UR, RR, PR>(
+pub fn external_collaborators<FC, FL, UR, RP, RR, PR>(
     federation: OidcFederationService<FC, FL, UR>,
+    replay: RP,
     role_repo: RR,
     permission_repo: PR,
 ) -> (
@@ -283,11 +385,12 @@ where
     FC: axiam_core::repository::FederationConfigRepository + 'static,
     FL: axiam_core::repository::FederationLinkRepository + 'static,
     UR: axiam_core::repository::UserRepository + 'static,
+    RP: ExternalTokenReplayRepository + 'static,
     RR: RoleRepository + Send + Sync + 'static,
     PR: PermissionRepository + Send + Sync + 'static,
 {
     (
-        Arc::new(FederationSubjectResolver::new(federation)),
+        Arc::new(FederationSubjectResolver::new(federation, replay)),
         Arc::new(RbacScopeAuthority::new(role_repo, permission_repo)),
     )
 }
@@ -507,6 +610,62 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// H-087 — only assignments that reach the exchange's tenant support a
+    /// scope, or veto one, as in the engine. A role held on several scopes
+    /// counts if any of them reaches it.
+    #[tokio::test]
+    async fn an_assignment_that_does_not_reach_the_tenant_neither_grants_nor_denies() {
+        let tenant = Uuid::new_v4();
+        let elsewhere = Some(vec![Uuid::new_v4()]);
+        let assignment = |role: &Role, tenant_scope: Option<Vec<Uuid>>| RoleAssignment {
+            role: role.clone(),
+            resource_id: None,
+            tenant_scope,
+            inherit: true,
+        };
+        let (allower, denier) = (role("reader"), role("embargoed"));
+        let mut grants = HashMap::new();
+        grants.insert(
+            allower.id,
+            vec![grant("read:orders", PermissionEffect::Allow)],
+        );
+        grants.insert(
+            denier.id,
+            vec![grant("read:orders", PermissionEffect::Deny)],
+        );
+
+        for (assignments, held) in [
+            (vec![assignment(&allower, elsewhere.clone())], false),
+            (
+                vec![
+                    assignment(&allower, elsewhere.clone()),
+                    assignment(&allower, Some(vec![tenant])),
+                ],
+                true,
+            ),
+            (
+                vec![
+                    assignment(&allower, None),
+                    assignment(&denier, elsewhere.clone()),
+                ],
+                true,
+            ),
+            (
+                vec![
+                    assignment(&allower, None),
+                    assignment(&denier, Some(vec![tenant])),
+                ],
+                false,
+            ),
+        ] {
+            let got = authority(assignments.clone(), grants.clone())
+                .held_scopes(tenant, Uuid::new_v4(), &v(&["read:orders"]))
+                .await
+                .unwrap();
+            assert_eq!(!got.is_empty(), held, "{assignments:?}");
+        }
     }
 
     /// The port's contract: a filter, never a source. Whatever comes back was

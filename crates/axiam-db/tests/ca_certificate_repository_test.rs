@@ -703,3 +703,60 @@ async fn list_visible_to_returns_org_cas_and_the_named_tenants_only() {
         .unwrap();
     assert_eq!(other_org.total, 0);
 }
+
+// ---------------------------------------------------------------------------
+// Row by row (S4-AB1)
+// ---------------------------------------------------------------------------
+
+/// A flagged row that does not decode is named, and the others are read.
+#[tokio::test]
+async fn an_undecodable_anchor_row_hides_no_other() {
+    let (db, org_id) = setup().await;
+    let repo = SurrealCaCertificateRepository::new(db.clone());
+    let mut ids = Vec::new();
+    for fingerprint in ["one", "two"] {
+        let mut ca = sample_ca(org_id);
+        ca.fingerprint = fingerprint.into();
+        let id = repo.create(ca).await.unwrap().id;
+        repo.set_mtls_trust_anchor(org_id, id, true).await.unwrap();
+        ids.push(id);
+    }
+    db.query(
+        "DEFINE FIELD OVERWRITE key_algorithm ON ca_certificate TYPE string; \
+         UPDATE type::record('ca_certificate', $id) SET key_algorithm = 'Unreadable'",
+    )
+    .bind(("id", ids[0].to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let read = repo.read_mtls_trust_anchors().await.unwrap();
+    assert_eq!(read.anchors.len(), 1);
+    assert_eq!(read.anchors[0].id, ids[1]);
+    assert_eq!(read.unreadable.len(), 1);
+    assert_eq!(read.unreadable[0].0, ids[0].to_string());
+    assert_eq!(repo.list_mtls_trust_anchors().await.unwrap().len(), 1);
+}
+
+/// The CAs stored before an import took exactly one certificate.
+#[tokio::test]
+async fn a_ca_stored_with_a_second_block_is_listed() {
+    let (db, org_id) = setup().await;
+    let repo = SurrealCaCertificateRepository::new(db);
+    let block = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n";
+    let mut one = sample_ca(org_id);
+    one.fingerprint = "one".into();
+    one.public_cert_pem = block.into();
+    repo.create(one).await.unwrap();
+    let mut two = sample_ca(org_id);
+    two.fingerprint = "two".into();
+    two.public_cert_pem = format!("{block}{block}");
+    let two = repo.create(two).await.unwrap();
+
+    let listed = repo.list_with_several_certificates().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].record_id, two.id.to_string());
+    assert_eq!(listed[0].organization_id, org_id.to_string());
+    assert_eq!(listed[0].mtls_trust_anchor, Some(false));
+}

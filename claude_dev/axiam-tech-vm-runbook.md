@@ -789,6 +789,16 @@ checking out the next release cannot clobber it:
 | `AXIAM__SERVER__TLS__CLIENT_CA_PATH` | `/etc/axiam/server-tls/client-ca.pem` | Trust anchors for `tls_client_auth` |
 | `AXIAM_HEALTHCHECK_URL` + `extra_hosts` | `https://id.axiam.tech:8443/health`, `id.axiam.tech:host-gateway` | The container probe defaults to `https://127.0.0.1:8090`, which fails the hostname check against a public leaf: the server would read `unhealthy` for ever. Inside the container the issuer now resolves to the Docker host, so the probe, and any call the server makes to its own public URL, takes the public path |
 
+Three more settings come from `install.env`, each optional. Left empty, the line is left out of the
+override and the server uses its own default. The installer checks their form first, because a value
+the server refuses would stop it at start:
+
+| In `install.env` | Server setting | When |
+|---|---|---|
+| `PASSWORD_HASH_1_7_COMPAT` | `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT` | `true` before the first start after 1.7, while going back to 1.7 is still possible |
+| `DEPLOYMENT_OPERATORS` | `AXIAM__DEPLOYMENT_OPERATORS` | The user IDs that may create organizations. Needed here, because this VM was set up before AXIAM recorded its first administrator. `./run.sh accounts` lists them |
+| `AMQP_AUTHZ_REPLY_QUEUES` | `AXIAM__AMQP__AUTHZ_REPLY_QUEUES` | Only for a program on the VM itself that uses a fixed reply queue |
+
 The certification window's two rate limits live in a **separate** file, `window.override.yml`,
 layered only while the window is open (§11.3). An empty `AXIAM__RATE_LIMIT__…_PER_MIN` is not
 "the default", so the values are never left blank (this closes O-8).
@@ -1179,46 +1189,91 @@ monitor) is the cheapest way to learn about a sealed Vault before a visitor does
 
 ### 13.2 Upgrading AXIAM
 
+**The step-by-step guide is [`infra/axiam-tech-vm/UPGRADE.md`](../infra/axiam-tech-vm/UPGRADE.md):**
+what to decide before, what can go wrong at each step, and the way back. This section only says how
+the command works.
+
 ```bash
-./run.sh upgrade 1.5.7
+./run.sh upgrade --dry-run <version>
+./run.sh upgrade <version>
 ```
 
 In order, and stopping at the first failure:
 
-1. Asks `ghcr.io` (anonymously, the images are public) whether `server:<version>` and
+1. Reads which release really runs on the VM, and refuses an older one: going back is another
+   command. Coming from 1.7, it also refuses until `PASSWORD_HASH_1_7_COMPAT` is decided (§9.2).
+2. Asks `ghcr.io` (anonymously, the images are public) whether `server:<version>` and
    `frontend:<version>` exist with a `linux/amd64` image. A release whose Release workflow is
-   still building them is refused **before anything changes**; otherwise the VM would point at a
-   tag it cannot pull, and the next reboot would find no image.
-2. Rewrites `AXIAM_TAG` (`v<version>`) and `AXIAM_IMAGE_TAG` in `host/install.env`, keeping the
-   previous file as `host/install.env.bak`.
-3. Runs `./run.sh install --from checkout`: verifies the release tag's signature, re-renders the
-   edge and the stack configuration, recreates the containers whose image changed (`docker
-   compose up -d` pulls them; Vault's image does not change, so Vault stays unsealed and no shares
-   are asked for), and runs stage `verify`, which now also checks that `axiam-server` and
-   `axiam-frontend` run the new tag.
+   still building them is refused **before anything changes**.
+3. Prints the plan. `--dry-run` ends here. Otherwise it asks for a confirmation, and rewrites
+   `AXIAM_TAG` and `AXIAM_IMAGE_TAG` in `host/install.env` (the previous file is
+   `host/install.env.bak`; a failure in points 4 or 5 puts the old version back).
+4. Runs the stages `checkout`, `images`, `cert` and `edge`: the tag's signature is verified and the
+   images are pulled while the old release still answers.
+5. Backs up (§13.3), with AXIAM stopped, and goes on only with a proven copy on your PC.
+6. Runs the stages from `config` on: the server starts and migrates the database, and `verify` also
+   compares the database's migration with the last one in the release's own code, and prints the
+   server's warnings. Vault's image does not change, so Vault stays unsealed.
 
-Rolling back is the same command with the previous version, **only** if the release's notes do
-not migrate the schema; otherwise restore from the backups of §13.3 taken before the upgrade.
+Going back has two forms, `./run.sh rollback --keep-data <version>` and `./run.sh rollback
+<archive>`. The guide says when to use which, and what each loses. If a later release's notes say
+that it adds a secret to `secret/axiam`, re-seed first with a temporary root token (§9.4, point 3);
+the step from 1.7.1 adds none.
 
-The manual equivalent: change both lines in `host/install.env`, then `./run.sh install --from
-checkout`. If the
-release's notes say it adds a secret to `secret/axiam`, re-seed first with a temporary root
-token (§9.4, point 3). Read the release's upgrade notes
-first (`claude_dev/release-*-upgrade-notes.md`, `docs/deployment/README.md`, "Upgrading…").
-**A release that touches the OAuth2/OIDC surface triggers a re-run of the plans** against the new
-digest (the re-certification commitment in the §X5.4 letter).
+**A release that touches the OAuth2/OIDC surface triggers a re-run of the plans** (§11) against the
+new digest (the re-certification commitment in the §X5.4 letter). The release after 1.7.1 does.
 
 Docker and containerd upgrades, which unattended-upgrades skips (§8.1): in a window, `apt-get
 upgrade` them, then `./run.sh up` and three shares.
 
 ### 13.3 Backups
 
-- Vault: `vault operator raft snapshot save`, as in the Pi guide's §7.5 (consistent while running).
-- SurrealDB: the export procedure of `docs/deployment/README.md`, "Storage engine".
-- `docker/.secrets/` (stack credentials, JWT keys, broker and Vault TLS) and `~/axiam-tech/`.
+```bash
+./run.sh backup
+```
 
-Pull them off the VM to your PC (`rsync` over SSH) on a schedule you will actually keep. A backup
-that only exists on the VM does not survive the case it is for.
+One archive with everything AXIAM needs: the database (a copy of its volume, and an export as text
+beside it), a snapshot of Vault, `docker/.secrets/` without the TLS key, which can be issued again,
+and `~/axiam-tech/`. Not in it: messages waiting in RabbitMQ (mail and webhooks not yet sent).
+
+- It asks for **three shares**. A snapshot needs a root token, and this VM has none; the script
+  makes a temporary one and revokes it.
+- **AXIAM stops** while the database is copied and tested, so that the copy is one consistent state.
+- It **tests the copy** in throwaway containers without a network: the database must show the same
+  migration and the same number of rows in every table, and Vault must open with your shares and
+  give the server its secrets.
+- The archive ends up on your PC, in `~/axiam-infra/backups/axiam-tech/`. The VM keeps the two
+  newest. Do it on a schedule you will actually keep: a backup that only exists on the VM does not
+  survive the case it is for.
+
+`./run.sh rollback <archive>` puts the **database** back on the same VM. It leaves Vault and
+`docker/.secrets/` alone, and refuses an archive whose database credentials differ.
+
+#### Rebuilding a lost VM from an archive
+
+For a VM that is gone, with its disk. You need a new, empty VM on the same public address
+(`./run.sh vm apply`), an archive that was made **with** Vault's part, and three of your five shares:
+
+```bash
+./run.sh rebuild ~/axiam-infra/backups/axiam-tech/axiam-<version>-<time>.tar
+```
+
+It installs the release the archive was made with, gets a new TLS certificate, puts the secrets,
+the database and Vault's data back, and starts AXIAM. It asks for your three shares twice: to test
+Vault's copy, and to unseal the real one. It refuses a VM that already holds data. Issuer, signing
+key, passwords, sessions and the shares are those of the archive; everything written after it is
+lost, as with a restore.
+
+- If it stops before AXIAM starts, run it again. It removes the volumes it had begun to fill.
+  If it stops later, go on with `./run.sh install --from config`.
+- The server's Vault token lives for 32 days without renewal. **An archive older than that still
+  holds all secrets, but the test of Vault's copy fails**, because it reads them with that token.
+  There is no script for this case; so take a backup at least once a month.
+- Check afterwards as after an upgrade (`infra/axiam-tech-vm/UPGRADE.md`, step 5).
+
+Rehearsed twice in the closed test system, with 1.7.1 and with the release after it: all sign-ins,
+sessions and tokens of the archive worked. Not rehearsed: a real new VM, and with it the stages
+`base`, `docker` and `caddy` (O-14).
 
 ### 13.4 Snapshots of the instance
 
@@ -1238,8 +1293,8 @@ compute while keeping the address, delete the instance only:
 ```
 
 A later `./run.sh vm apply` recreates it on the same address; then run `./run.sh install`
-again and unseal. The data volumes were on the instance's disk, so restore them from §13.3
-first, or start clean.
+again and unseal. The data volumes were on the instance's disk, so take a backup **before** you
+delete it. Then use `./run.sh rebuild <archive>` (§13.3) in place of `./run.sh install`, or start clean.
 
 To delete everything: `./run.sh dns destroy`, then remove the `prevent_destroy` line in
 `tofu/vm/main.tf`, `./run.sh vm apply`, and `tofu -chdir=tofu/vm destroy`. Revoke the Cloudflare
@@ -1281,4 +1336,5 @@ token when you no longer need it.
 | O-10 | `rpi5-prod-google-federation-guide.md` §7.3 tells you to keep running `just prod-up` after a Shamir init, and `prod-up` then exits (no `vault-init.json`). Its scoped token is also never renewed. Either `prod-up` learns a "Vault already initialised elsewhere" mode, or the guide adopts `axiam-tech-up`'s flow | maintainer |
 | O-11 | Not yet run: stages `preflight`, `base`, `docker`, `caddy`, `cert` and `edge` on a real Ubuntu 24.04 VM with real DNS, and the browser-driven modules against the hosted suite | first `run.sh install`; first plan |
 | O-13 | `rpi5-prod-google-federation-guide.md` §4.5 says "Caddy starts as root and reads the files before dropping" and installs the key `0600 root`. The Debian/Ubuntu `caddy` package runs Caddy as user `caddy` from the start, so it cannot read that key. On axiam.tech this stopped Caddy, and the dry-run renewal failed (2026-12-14); fixed here with the key `root:caddy 0640` in a `0755` directory (a `0750` directory then hid the certificate from the operator's `axiam-tech-up`). The Pi guide needs the same fix | maintainer |
+| O-14 | `./run.sh rebuild` (§13.3) once on a real, spare VM | maintainer |
 | O-12 | Port 8443 is AXIAM's own listener, so `/health`, `/ready` and `/health/jobs` answer there to anyone, although Caddy hides them on 443 (§8.4). The conformance baseline has the same shape. Decide whether `/health/jobs` should need authentication, or be bound to the loopback only | maintainer |

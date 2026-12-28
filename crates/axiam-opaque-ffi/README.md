@@ -28,12 +28,16 @@ constant factor on messages that top out at 320 bytes.
    the caller's allocator.
 2. **Every state handle must be released** — either by passing it to its
    `finish` function, which consumes it, or by calling the matching `_free`. A
-   handle is single-use; `finish` takes ownership, so calling it twice is not
-   expressible.
+   handle is single-use: `finish` frees it on every outcome, so passing it to
+   `finish` or `_free` again is a double free. C cannot prevent that; clear your
+   copy of the pointer. `finish` does not consume the `ksf` handle, which stays
+   yours to release.
 3. **A `NULL` return means failure.** `axiam_opaque_last_error` returns a
    description for the calling thread. It is deliberately coarse: a caller that
    could distinguish "the server sent a malformed KE2" from "your password is
    wrong" would be reporting a fact it cannot establish.
+4. **A failed call leaves `NULL` in every out-parameter you passed**, so they may
+   be released unconditionally. Releasing `NULL` is a no-op.
 
 ## Thread safety and panics
 
@@ -63,6 +67,15 @@ The released Windows `axiam_opaque_ffi.dll` is built with a static C runtime
 (`-C target-feature=+crt-static`, set in `release-opaque.yml`) and the release
 job fails if it imports `VCRUNTIME*.dll` or the UCRT, so loading it never
 resolves a runtime DLL from the working directory.
+
+Released libraries carry a GitHub build-provenance attestation (releases cut
+before the `attest` job was added do not):
+
+```bash
+gh attestation verify <file> --repo ilpanich/axiam \
+  --signer-workflow ilpanich/axiam/.github/workflows/release-opaque.yml \
+  --source-ref refs/tags/axiam-opaque-vX.Y.Z
+```
 
 ## Related
 

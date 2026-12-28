@@ -163,10 +163,10 @@ grant() {  # (re-)assign the seeded role; also a cache-invalidating mutation
 }
 # NOTE: the seeded assignment is RESOURCE-SCOPED, and `unassign_from_user`
 # without `?resource_id=` deletes only the *global* (resource_id = NONE)
-# assignment — while still answering 204. Omitting the query parameter here
-# makes the revocation a silent no-op, and the "stale allow" that follows is
-# then a correct allow, not a cache bug. The DB assertion below exists so that
-# failure mode can never be mistaken for a broken invalidation hook.
+# assignment. A server that has this fix answers 404 when there is none; an older
+# one answers 204 and removes nothing, and the "stale allow" that follows is then
+# a correct allow, not a cache bug. The DB assertion below exists so that failure
+# mode can never be mistaken for a broken invalidation hook.
 revoke_via_api() {
   local resp code left
   resp=$(api "$ADMIN_JAR" DELETE \

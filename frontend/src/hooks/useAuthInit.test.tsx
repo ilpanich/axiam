@@ -34,6 +34,8 @@ beforeEach(() => {
   // test's chosen tenant is the next one's "already selected", and the
   // auto-selection below correctly declines to override it.
   setActiveTenant(null);
+  localStorage.clear();
+  document.cookie = "axiam_csrf=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
   useAuthStore.setState({
     user: null,
     tenantSlug: null,
@@ -60,21 +62,60 @@ describe("useAuthInit", () => {
     expect(useAuthStore.getState().tenantSlug).toBeNull();
   });
 
-  it("attempts a single boot refresh, then re-fetches, on an initial null", async () => {
+  // A new tab has an empty store: the tenant the refresh body needs comes from
+  // the hint the store persisted when the session was last seen.
+  it("renews from the persisted tenant at boot when the access cookie expired", async () => {
+    localStorage.setItem("axiam.sessionTenant", "t-principal");
+    document.cookie = "axiam_csrf=tok";
     mockFetch.mockResolvedValueOnce(null).mockResolvedValueOnce(user);
+    apiMock.get.mockRejectedValue({ response: { status: 401 } });
     apiMock.post.mockResolvedValue(res({}));
     renderHook(() => useAuthInit());
     await waitFor(() => expect(useAuthStore.getState().isAuthenticated).toBe(true));
-    expect(apiMock.post).toHaveBeenCalledWith("/api/v1/auth/refresh", {});
+    expect(apiMock.post).toHaveBeenCalledExactlyOnceWith(
+      "/api/v1/auth/refresh",
+      { tenant_id: "t-principal" },
+      expect.anything(),
+    );
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
-  it("clears auth when refresh fails and the user stays null", async () => {
+  it.each([
+    ["no tenant is known", null, "axiam_csrf=tok"],
+    ["no session cookie is left", "t-principal", null],
+  ])("sends no refresh when %s", async (_n, hint, cookie) => {
+    if (hint) localStorage.setItem("axiam.sessionTenant", hint);
+    if (cookie) document.cookie = cookie;
     mockFetch.mockResolvedValue(null);
-    apiMock.post.mockRejectedValue(new Error("no refresh cookie"));
     renderHook(() => useAuthInit());
     await waitFor(() => expect(useAuthStore.getState().isInitializing).toBe(false));
+    expect(apiMock.post).not.toHaveBeenCalled();
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
+  });
+
+  it("clears auth and forgets the tenant when the refresh is refused", async () => {
+    localStorage.setItem("axiam.sessionTenant", "t-principal");
+    document.cookie = "axiam_csrf=tok";
+    mockFetch.mockResolvedValue(null);
+    apiMock.get.mockRejectedValue({ response: { status: 401 } });
+    apiMock.post.mockRejectedValue({ response: { status: 401 } });
+    renderHook(() => useAuthInit());
+    await waitFor(() => expect(useAuthStore.getState().isInitializing).toBe(false), {
+      timeout: 5_000,
+    });
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    expect(apiMock.post).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem("axiam.sessionTenant")).toBeNull();
+  });
+
+  // The session row is keyed by the tenant the principal LIVES IN.
+  it.each([
+    ["a tenant user", {}, "t1"],
+    ["an organization-level principal acting in a tenant", { principal_tenant_id: "t-org" }, "t-org"],
+  ])("persists only the session tenant id of %s", (_n, extra, expected) => {
+    useAuthStore.getState().setUser({ ...user, ...extra });
+    expect(localStorage.getItem("axiam.sessionTenant")).toBe(expected);
+    expect(localStorage.length).toBe(1);
   });
 
   it("lands a tenant-restricted organization principal in a tenant it reaches", async () => {

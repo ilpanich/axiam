@@ -462,7 +462,7 @@ export const GETTING_STARTED_PAGES: DocPage[] = [
         type: "list",
         items: [
           "**Two concurrent first-run requests** — both attempt the lock, one wins, the loser gets `409 Conflict` and rolls back completely. At most one super-admin can exist, with no orphaned role assignment left behind.",
-          "**Any later call** — is refused `403` by the gate, because the first bootstrap consumed the setup token; the lock behind it would refuse it too. Additional organizations, tenants and admins are created through the authenticated admin API from then on.",
+          "**Any later call** — is refused `403` by the gate, because the first bootstrap consumed the setup token; the lock behind it would refuse it too. Additional organizations, tenants and admins are created through the authenticated admin API from then on. The server remembers the account created here as a deployment operator, the only kind of account that can create an organization; `AXIAM__DEPLOYMENT_OPERATORS` can name more.",
         ],
       },
       { type: "h", id: "request", text: "Request fields" },

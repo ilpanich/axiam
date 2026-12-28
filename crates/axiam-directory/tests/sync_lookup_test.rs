@@ -85,7 +85,7 @@ fn session_with(
         base_dn: config.base_dn.clone(),
         user_filter: config.user_filter.clone(),
         attributes: config.user_attribute_map.clone(),
-        tls: client_config(std::slice::from_ref(&server.ca.pem)).unwrap(),
+        tls: client_config(std::slice::from_ref(&server.ca.pem), false).unwrap(),
     };
     DirectorySession::new(
         config,

@@ -392,6 +392,8 @@ pub const TENANT_PURGE_ORDER: &[PurgeStep] = &[
     // O-7 (schema v124): the "this wasn't me" link of an email-change notice.
     PurgeStep::by_tenant("email_change_notice", Grants),
     PurgeStep::by_tenant("saml_authn_request", Grants),
+    // H-009 (schema v133): the login hops waiting for their return leg.
+    PurgeStep::by_tenant("oauth2_login_hop", Grants),
     PurgeStep::by_tenant("saml_sp_session", Grants),
     PurgeStep::by_tenant("saml_logout_run", Grants),
     PurgeStep::by_tenant("ssf_step_up", Grants),
@@ -399,6 +401,8 @@ pub const TENANT_PURGE_ORDER: &[PurgeStep] = &[
     PurgeStep::by_tenant("oauth2_proof_replay", Grants),
     PurgeStep::by_tenant("saml_assertion_replay", Grants),
     PurgeStep::by_tenant("amqp_nonce_replay", Grants),
+    // H-092 (schema v129): spent subject tokens of the external exchange.
+    PurgeStep::by_tenant("external_token_exchange_replay", Grants),
     // Not `federation_id_token_replay`: its key is deployment-wide (D-N19),
     // it has no tenant, and its rows leave with the expiry sweep — removing a
     // purged tenant's early could re-enable a token elsewhere before `exp`.
@@ -406,6 +410,10 @@ pub const TENANT_PURGE_ORDER: &[PurgeStep] = &[
     PurgeStep::by_tenant("federation_link", IdentityLinks),
     // U-2b (schema v127): administrators' invitations to link a provider.
     PurgeStep::by_tenant("federation_link_invitation", IdentityLinks),
+    // H-134 (schema v138): proven sign-ins that confirm a change to the links.
+    PurgeStep::by_tenant("federation_link_step_up", IdentityLinks),
+    // LINK-AT-SIGN-IN (schema v139): offers to link a provider at sign-in.
+    PurgeStep::by_tenant("federation_link_offer", IdentityLinks),
     // (b2) Stored credential material.
     PurgeStep::by_tenant("webauthn_credential", Credentials),
     PurgeStep::by_tenant("opaque_credential", Credentials),

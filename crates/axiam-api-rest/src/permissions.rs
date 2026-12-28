@@ -707,6 +707,12 @@ pub const PUBLIC_PATHS: &[&str] = &[
     // session yet — obtaining one is what the call is for. The code is the
     // credential: 256 bits, single-use, 60-second TTL, stored only as a hash.
     "/api/v1/auth/federation/handoff",
+    // LINK-AT-SIGN-IN: describe and decline a link offer. Public because the
+    // person has not signed in yet. The offer is a 256-bit token stored only as
+    // a hash and is of no use without the browser's binding cookie. Accepting
+    // one needs the account's own session and is not here.
+    "/api/v1/auth/federation/link-offer",
+    "/api/v1/auth/federation/link-offer/decline",
     // Admin bootstrap (public until first admin is created; handler enforces one-shot logic)
     "/api/v1/admin/bootstrap",
     // OpenAPI docs
@@ -1191,6 +1197,11 @@ pub const ROUTE_PERMISSION_MAP: &[(&str, &str, &str)] = &[
         "GET",
         "/api/v1/oauth2-clients/registration-tokens",
         "oauth2_clients:list",
+    ),
+    (
+        "DELETE",
+        "/api/v1/oauth2-clients/registration-tokens/{token_id}",
+        "oauth2_clients:delete",
     ),
     ("GET", "/api/v1/oauth2-clients/{id}", "oauth2_clients:get"),
     (

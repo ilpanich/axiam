@@ -446,6 +446,7 @@ async fn sp_accepts_with(
             expected_request_id,
             expected_destination,
             require_in_response_to,
+            &axiam_auth::new_account::NewAccountGate::open(),
         )
         .await
 }

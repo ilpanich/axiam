@@ -599,6 +599,43 @@ fn replay_filter_from_docs() -> String {
     readme[start..end].to_string()
 }
 
+/// Whether `jq` is there. CI must have it; a developer machine without it skips
+/// rather than fails.
+async fn jq_present() -> bool {
+    let present = tokio::process::Command::new("jq")
+        .arg("--version")
+        .output()
+        .await
+        .is_ok_and(|o| o.status.success());
+    if !present {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "jq is required to check the replay recipe in CI"
+        );
+        eprintln!("jq not installed: replay recipe not checked");
+    }
+    present
+}
+
+/// The statements the recipe's filter makes of `lines`, passed to it in `file`.
+async fn replay_statements(file: &std::path::Path, lines: &str) -> String {
+    tokio::fs::write(file, lines).await.unwrap();
+    let out = tokio::process::Command::new("jq")
+        .arg("-r")
+        .arg(replay_filter_from_docs())
+        .arg(file)
+        .output()
+        .await
+        .expect("run jq");
+    let _ = tokio::fs::remove_file(file).await;
+    assert!(
+        out.status.success(),
+        "the recipe's jq filter failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
 /// The recipe turns each line of the file into a `CREATE audit_log` statement.
 /// This runs the recipe's own filter, taken from the README, over lines written
 /// by the dead-letter writer and applies the statements to a migrated datastore:
@@ -609,17 +646,7 @@ fn replay_filter_from_docs() -> String {
 /// `GET /api/v1/audit-logs/system` to nobody.
 #[actix_web::test]
 async fn the_replay_recipe_in_the_docs_restores_dead_lettered_rows() {
-    let jq_present = std::process::Command::new("jq")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !jq_present {
-        // CI has jq; a developer machine without it skips rather than fails.
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "jq is required to check the replay recipe in CI"
-        );
-        eprintln!("jq not installed: replay recipe not checked");
+    if !jq_present().await {
         return;
     }
 
@@ -695,21 +722,7 @@ async fn the_replay_recipe_in_the_docs_restores_dead_lettered_rows() {
     }
     contents.push_str(&serde_json::to_string(&bare_form).unwrap());
     contents.push('\n');
-    std::fs::write(&file, contents).unwrap();
-
-    let out = std::process::Command::new("jq")
-        .arg("-r")
-        .arg(replay_filter_from_docs())
-        .arg(&file)
-        .output()
-        .expect("run jq");
-    let _ = std::fs::remove_file(&file);
-    assert!(
-        out.status.success(),
-        "the recipe's jq filter failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let statements = String::from_utf8(out.stdout).unwrap();
+    let statements = replay_statements(&file, &contents).await;
     assert_eq!(statements.lines().count(), 4, "one statement per line");
 
     f.db.query(statements)
@@ -772,4 +785,284 @@ async fn the_replay_recipe_in_the_docs_restores_dead_lettered_rows() {
     assert_eq!(got.actor_id, system_row.actor_id);
     assert_eq!(got.resource_id, system_row.resource_id);
     assert_eq!(got.metadata, want_meta(&system_row, Some(2)));
+}
+
+/// H-073: a line written before the person was erased still names them and
+/// carries their address. Replayed after the erasure, the recipe writes it as
+/// the erasure's scrub would have left it, and leaves every other line, the
+/// erasure's own record included, as it was.
+#[actix_web::test]
+async fn the_replay_recipe_does_not_bring_an_erased_person_back() {
+    use axiam_core::repository::ErasureProofRepository as _;
+
+    if !jq_present().await {
+        return;
+    }
+
+    let f = setup().await;
+    let erased = Uuid::new_v4();
+    let admin = Uuid::new_v4();
+    axiam_db::SurrealErasureProofRepository::new(f.db.clone())
+        .create(axiam_core::models::gdpr::CreateErasureProof {
+            pseudonym: "pseudonym-1".into(),
+            tenant_id: f.tenant_id,
+            user_id: erased,
+            erased_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+
+    let entry = |action: &str, actor_id, resource_id, metadata| CreateAuditLogEntry {
+        tenant_id: f.tenant_id,
+        actor_id,
+        actor_type: ActorType::User,
+        action: action.into(),
+        resource_id,
+        outcome: AuditOutcome::Success,
+        ip_address: Some("203.0.113.9".into()),
+        metadata: Some(metadata),
+        organization_id: None,
+    };
+    let lines = [
+        entry(
+            "own",
+            erased,
+            Some(erased),
+            json!({ "email": "a@example.com", "forwarded_for_claimed": "198.51.100.7", "note": "kept" }),
+        ),
+        entry("on-them", admin, Some(erased), json!({ "note": "kept" })),
+        entry("other", admin, None, json!({ "email": "b@example.com" })),
+        entry(
+            "gdpr.user_pseudonymized",
+            erased,
+            None,
+            json!({ "pseudonym": "pseudonym-1" }),
+        ),
+        entry(
+            "network_role.unassigned",
+            admin,
+            None,
+            json!({ "grantee": { "kind": "user", "id": erased.to_string() }, "note": "kept" }),
+        ),
+    ];
+    let file = dead_letter_file("recipe-erased");
+    let contents: String = lines
+        .iter()
+        .map(|line| {
+            let record = axiam_audit::dead_letter::DeadLetterRecord::new(
+                line.clone(),
+                chrono::Utc::now(),
+                axiam_audit::dead_letter::DeadLetterReason::DatastoreError,
+            );
+            axiam_audit::dead_letter::encode_line(&record).unwrap() + "\n"
+        })
+        .collect();
+    let statements = replay_statements(&file, &contents).await;
+    assert_eq!(statements.lines().count(), 5, "one statement per line");
+    f.db.query(statements)
+        .await
+        .expect("the recipe's statements run")
+        .check()
+        .expect("accepted by the audit_log schema");
+
+    let mut response =
+        f.db.query(
+            "SELECT action, actor_id, resource_id, ip_address ?? '' AS ip, metadata \
+             FROM audit_log WHERE tenant_id = $tenant AND action IN $actions",
+        )
+        .bind(("tenant", f.tenant_id.to_string()))
+        .bind((
+            "actions",
+            vec![
+                "own",
+                "on-them",
+                "other",
+                "gdpr.user_pseudonymized",
+                "network_role.unassigned",
+            ],
+        ))
+        .await
+        .unwrap();
+    let rows: Vec<serde_json::Value> = response.take(0).unwrap();
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    let row = |action: &str| rows.iter().find(|r| r["action"] == action).unwrap();
+    let nil = Uuid::nil().to_string();
+
+    let own = row("own");
+    assert_eq!(own["actor_id"], json!(nil));
+    assert_eq!(own["resource_id"], json!(nil));
+    assert_eq!(own["ip"], json!(""));
+    assert_eq!(own["metadata"]["actor_pseudonym"], json!("pseudonym-1"));
+    assert_eq!(own["metadata"]["email"], json!("[redacted]"));
+    assert!(own["metadata"]["forwarded_for_claimed"].is_null(), "{own}");
+    assert_eq!(own["metadata"]["note"], json!("kept"));
+
+    let on_them = row("on-them");
+    assert_eq!(on_them["actor_id"], json!(admin.to_string()));
+    assert_eq!(on_them["resource_id"], json!(nil));
+    assert_eq!(on_them["ip"], json!("203.0.113.9"));
+
+    let other = row("other");
+    assert_eq!(other["actor_id"], json!(admin.to_string()));
+    assert_eq!(other["metadata"]["email"], json!("b@example.com"));
+    assert!(other["metadata"]["actor_pseudonym"].is_null(), "{other}");
+
+    let role = row("network_role.unassigned");
+    assert_eq!(role["metadata"]["grantee"]["id"], json!(nil));
+    assert_eq!(role["metadata"]["grantee"]["kind"], json!("user"));
+    assert_eq!(role["metadata"]["note"], json!("kept"));
+
+    let record = row("gdpr.user_pseudonymized");
+    assert_eq!(record["actor_id"], json!(erased.to_string()));
+}
+
+/// A replayed line of an erased person is what the erasure's scrub leaves of the
+/// same row, for every member the scrub knows: each row is written to the trail
+/// and scrubbed, dead-lettered and replayed, and the two must be equal.
+#[actix_web::test]
+async fn a_replayed_line_equals_the_row_the_erasure_scrubbed() {
+    use axiam_core::repository::ErasureProofRepository as _;
+
+    if !jq_present().await {
+        return;
+    }
+
+    let f = setup().await;
+    let (erased, admin) = (Uuid::new_v4(), Uuid::new_v4());
+    let id = erased.to_string();
+    let refused = |side: &str, other: &str| {
+        json!({
+            "rule": "H6",
+            side: { "role": "net-admin", "user": id },
+            other: { "assignments": "none" },
+        })
+    };
+    let grantee = json!({ "grantee": { "kind": "user", "id": id }, "note": "kept" });
+    let rows = [
+        (
+            "own",
+            erased,
+            Some(erased),
+            json!({
+                "email": "a@example.com", "username": "a", "name": "A", "display_name": "A",
+                "phone": "1", "forwarded_for_claimed": "198.51.100.7", "note": "kept",
+            }),
+        ),
+        ("on-them", admin, Some(erased), json!({ "email": "kept" })),
+        ("network_role.assigned", admin, None, grantee.clone()),
+        ("network_role.unassigned", erased, None, grantee),
+        (
+            "network_role.assign_refused",
+            admin,
+            None,
+            refused("after", "before"),
+        ),
+        (
+            "network_role.unassign_refused",
+            erased,
+            None,
+            refused("before", "after"),
+        ),
+        // Both sides at once; and the same members under another action, which
+        // the scrub leaves alone.
+        (
+            "network_role.assign_refused",
+            admin,
+            Some(admin),
+            json!({ "before": { "user": id }, "after": { "user": id } }),
+        ),
+        (
+            "network_role.grant_refused",
+            admin,
+            None,
+            refused("after", "before"),
+        ),
+        // A reactor's question about them, and the member under another action.
+        (
+            "reactor.denied",
+            admin,
+            None,
+            json!({ "event": "login.post_auth", "account_id": id }),
+        ),
+        ("other", admin, None, json!({ "account_id": id })),
+        // Not the erased person.
+        (
+            "network_role.unassign_refused",
+            admin,
+            Some(admin),
+            json!({ "before": { "user": admin.to_string() }, "after": "none" }),
+        ),
+    ]
+    .map(
+        |(action, actor_id, resource_id, metadata)| CreateAuditLogEntry {
+            tenant_id: f.tenant_id,
+            actor_id,
+            actor_type: ActorType::User,
+            action: action.into(),
+            resource_id,
+            outcome: AuditOutcome::Denied,
+            ip_address: Some("203.0.113.9".into()),
+            metadata: Some(metadata),
+            organization_id: None,
+        },
+    );
+
+    let audit = SurrealAuditLogRepository::new(f.db.clone());
+    for row in &rows {
+        audit.append(row.clone()).await.unwrap();
+    }
+    audit
+        .pseudonymize_actor(f.tenant_id, erased, "pseudonym-1")
+        .await
+        .unwrap();
+    let trail = || async {
+        let mut response =
+            f.db.query(
+                "SELECT meta::id(id) AS id, action, actor_id, resource_id, ip_address, outcome, \
+                 metadata FROM audit_log WHERE tenant_id = $tenant ORDER BY id",
+            )
+            .bind(("tenant", f.tenant_id.to_string()))
+            .await
+            .unwrap();
+        let rows: Vec<serde_json::Value> = response.take(0).unwrap();
+        rows
+    };
+    let scrubbed = trail().await;
+    assert_eq!(scrubbed.len(), rows.len());
+
+    axiam_db::SurrealErasureProofRepository::new(f.db.clone())
+        .create(axiam_core::models::gdpr::CreateErasureProof {
+            pseudonym: "pseudonym-1".into(),
+            tenant_id: f.tenant_id,
+            user_id: erased,
+            erased_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    let file = dead_letter_file("recipe-equal");
+    // The bare form, so that the replayed row has nothing the first lacks.
+    let lines: String = rows
+        .iter()
+        .map(|row| serde_json::to_string(row).unwrap() + "\n")
+        .collect();
+    let statements = replay_statements(&file, &lines).await;
+    for statement in statements.lines() {
+        f.db.query(statement)
+            .await
+            .expect("the recipe's statement runs")
+            .check()
+            .expect("accepted by the audit_log schema");
+    }
+
+    let known: Vec<_> = scrubbed.iter().map(|r| r["id"].clone()).collect();
+    let mut replayed = trail().await;
+    replayed.retain(|r| !known.contains(&r["id"]));
+    assert_eq!(replayed.len(), scrubbed.len());
+    let content = |mut row: serde_json::Value| {
+        row.as_object_mut().unwrap().remove("id");
+        row
+    };
+    for (scrubbed, replayed) in scrubbed.into_iter().zip(replayed) {
+        assert_eq!(content(replayed), content(scrubbed));
+    }
 }

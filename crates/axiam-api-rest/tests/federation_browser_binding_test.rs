@@ -139,6 +139,8 @@ fn test_auth_config() -> AuthConfig {
         .into(),
         access_token_lifetime_secs: 900,
         jwt_issuer: "axiam-test".into(),
+        // The login hop resolves its `return_to` against the deployment origin.
+        oauth2_issuer_url: "https://spa.example.com".into(),
         // R-3: since the deployment-origin rule applies to all four federated
         // start paths (not only the cross-site two), a fixture whose SPA is on
         // a different origin than the issuer has to name it — exactly what a
@@ -261,12 +263,30 @@ const BINDING_COOKIE: &str = "__Host-axiam_fed_bind";
 const WELL_FORMED: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
 
 struct Idp {
-    server: MockServer,
+    /// Read through `server()`; an `Option` only so that `drop` can move it.
+    server: Option<MockServer>,
     keys: TestKeys,
     client_id: &'static str,
 }
 
+// `MockServer::drop` verifies inside `block_on`, which hangs for ever if this
+// task's tokio budget is nearly spent; a new thread has no budget to spend.
+impl Drop for Idp {
+    fn drop(&mut self) {
+        let server = self.server.take();
+        if let Err(unmet) = std::thread::spawn(move || drop(server)).join()
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(unmet);
+        }
+    }
+}
+
 impl Idp {
+    fn server(&self) -> &MockServer {
+        self.server.as_ref().expect("taken only by `drop`")
+    }
+
     async fn start() -> Self {
         let server = MockServer::start().await;
         let keys = TestKeys::generate("mock-idp-kid");
@@ -287,7 +307,7 @@ impl Idp {
             .mount(&server)
             .await;
         Self {
-            server,
+            server: Some(server),
             keys,
             client_id: "mock-idp-client",
         }
@@ -299,7 +319,7 @@ impl Idp {
         let now = now_secs();
         let mut claims = json!({
             "sub": "fed-bind-subject",
-            "iss": self.server.uri(),
+            "iss": self.server().uri(),
             "aud": self.client_id,
             "exp": now + 3600,
             "iat": now,
@@ -320,7 +340,7 @@ impl Idp {
             })))
             .up_to_n_times(expect.max(1))
             .expect(expect)
-            .mount(&self.server)
+            .mount(self.server())
             .await;
     }
 }
@@ -351,7 +371,7 @@ macro_rules! fixture {
             .set_json(json!({
                 "provider": "MockIdP",
                 "protocol": "OidcConnect",
-                "metadata_url": format!("{}/.well-known/openid-configuration", $idp.server.uri()),
+                "metadata_url": format!("{}/.well-known/openid-configuration", $idp.server().uri()),
                 "client_id": $idp.client_id,
                 "client_secret": "mock-idp-secret",
             }))
@@ -547,11 +567,6 @@ async fn a_callback_from_a_browser_that_did_not_start_it_is_refused_before_the_e
     let (status, body) = callback(&app, &other.state, None).await;
     assert_eq!(status, 401, "{body}");
     assert!(body.contains("not started in this browser"), "{body}");
-
-    // Verify here, not only in `MockServer`'s `Drop`. That `Drop` calls
-    // `block_on`, and with this task's tokio budget spent the lock it awaits
-    // wakes through a runtime the `block_on` is holding: the test hangs forever.
-    idp.server.verify().await;
 }
 
 /// A row with no binding — the authenticated account-linking path writes one
@@ -577,6 +592,9 @@ async fn an_unbound_login_state_row_is_refused_by_the_public_callback() {
             browser_binding_hash: None,
             reauthenticate_after: None,
             link_user_id: None,
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await
         .unwrap();
@@ -651,7 +669,7 @@ async fn the_handoff_redemption_checks_the_binding_the_return_carried() {
 }
 
 /// Wave-4 review of SB-14 (L3): a handoff code minted for an account that is
-/// then locked, deactivated or deleted does not become a session. The
+/// then locked, locked out by failed attempts, deactivated or deleted does not become a session. The
 /// redemption asks the account question every federated sign-in asks, and
 /// answers a refused account as it answers a spent code (U-5: the status is
 /// never named).
@@ -672,12 +690,23 @@ async fn l3_a_handoff_code_does_not_outlive_its_account() {
     let users = SurrealUserRepository::new(db.clone());
     let digest = |v: &str| hex::encode(Sha256::digest(v.as_bytes()));
 
+    let lockout = || UpdateUser {
+        locked_until: Some(Some(chrono::Utc::now() + chrono::Duration::hours(1))),
+        ..Default::default()
+    };
+    let to = |status| UpdateUser {
+        status: Some(status),
+        ..Default::default()
+    };
     let mut observed = Vec::new();
-    for (n, status) in [UserStatus::Locked, UserStatus::Inactive]
-        .into_iter()
-        .map(Some)
-        .chain([None])
-        .enumerate()
+    for (n, (what, change)) in [
+        ("Locked", Some(to(UserStatus::Locked))),
+        ("Inactive", Some(to(UserStatus::Inactive))),
+        ("locked out", Some(lockout())),
+        ("Deleted", None),
+    ]
+    .into_iter()
+    .enumerate()
     {
         // A fresh account each round; `None` is the administrator's delete.
         let user_id = users
@@ -714,19 +743,9 @@ async fn l3_a_handoff_code_does_not_outlive_its_account() {
         })
         .await
         .unwrap();
-        match &status {
-            Some(s) => {
-                users
-                    .update(
-                        tenant_id,
-                        user_id,
-                        UpdateUser {
-                            status: Some(s.clone()),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .unwrap();
+        match change {
+            Some(change) => {
+                users.update(tenant_id, user_id, change).await.unwrap();
             }
             None => users.delete(tenant_id, user_id).await.unwrap(),
         }
@@ -744,13 +763,7 @@ async fn l3_a_handoff_code_does_not_outlive_its_account() {
             .response()
             .cookies_0_18()
             .any(|c| c.name() == "axiam_access");
-        observed.push((
-            status
-                .clone()
-                .map_or("Deleted".to_string(), |s| format!("{s:?}")),
-            resp.status().as_u16(),
-            session,
-        ));
+        observed.push((what, resp.status().as_u16(), session));
     }
     eprintln!("l3 handoff observed (status, http, session): {observed:?}");
     for (status, http, session) in observed {
@@ -820,4 +833,112 @@ async fn reauthentication_an_old_auth_time_on_an_ordinary_sign_in_is_accepted() 
     idp.mount_token(&s.nonce, Some(now_secs() - 3600), 1).await;
     let (status, body) = callback(&app, &s.state, Some(s.binding.clone())).await;
     assert_eq!(status, 200, "{body}");
+}
+
+/// S2 review B, L2: the provider authenticated the user again, and its clock is
+/// ten seconds behind. `check_fresh` allows that, so the session must also
+/// answer the `prompt=login` that sent the browser there.
+#[actix_rt::test]
+async fn reauthentication_at_a_provider_with_a_lagging_clock_answers_prompt_login() {
+    fixture!(db, org_id, tenant_id, auth, app, idp, config_id);
+    let create = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/oauth2-clients")
+        .insert_header((
+            "Authorization",
+            format!(
+                "Bearer {}",
+                mint_token(&auth, Uuid::new_v4(), tenant_id, org_id)
+            ),
+        ))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(json!({
+            "name": "L2",
+            "redirect_uris": ["https://rp.example.com/cb"],
+            "grant_types": ["authorization_code"],
+            "scopes": ["openid"],
+            "authn_request_params": "honour",
+            "browser_sso": true,
+        }))
+        .to_request();
+    let resp = test::call_service(&app, create).await;
+    assert_eq!(resp.status().as_u16(), 201);
+    let client: serde_json::Value = test::read_body_json(resp).await;
+
+    let first = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/oauth2/authorize?response_type=code&client_id={}&scope=openid&state=s\
+             &redirect_uri=https://rp.example.com/cb&prompt=login&tenant_id={tenant_id}",
+            client["client_id"].as_str().unwrap()
+        ))
+        .to_request();
+    let first = test::call_service(&app, first).await;
+    let sent_to = first
+        .headers()
+        .get("Location")
+        .map(|l| l.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    assert!(sent_to.starts_with("/login?"), "{sent_to}");
+    let hop_cookie = first
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name().starts_with("axiam_login_hop_"))
+        .expect("the binding cookie")
+        .into_owned();
+    let login = url::Url::parse("https://spa.example.com")
+        .unwrap()
+        .join(&sent_to)
+        .unwrap();
+    let return_to = login
+        .query_pairs()
+        .find(|(k, _)| k == "return_to")
+        .unwrap()
+        .1
+        .into_owned();
+
+    let s = start(&app, org_id, tenant_id, &config_id, None, true).await;
+    idp.mount_token(&s.nonce, Some(now_secs() - 10), 1).await;
+    let signed_in = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/federation/oidc/callback")
+        .cookie_0_18(s.binding.clone())
+        .set_json(json!({ "state": s.state, "code": "mock-authorization-code" }))
+        .to_request();
+    let signed_in = test::call_service(&app, signed_in).await;
+    assert_eq!(signed_in.status().as_u16(), 200);
+    let session = signed_in
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name() == "axiam_op_session")
+        .expect("the OP session cookie")
+        .into_owned();
+
+    let back = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&return_to)
+        .cookie_0_18(session)
+        .cookie_0_18(hop_cookie)
+        .to_request();
+    let back = test::call_service(&app, back).await;
+    let location = back
+        .headers()
+        .get("Location")
+        .map(|l| l.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    assert!(
+        location.starts_with("https://rp.example.com/cb?code="),
+        "{location}"
+    );
+
+    // Dated no earlier than the sign-in began, and no later than now.
+    let mut result = db
+        .query("SELECT VALUE authenticated_at FROM session")
+        .await
+        .unwrap();
+    let dated: Vec<chrono::DateTime<chrono::Utc>> = result.take(0).unwrap();
+    assert_eq!(dated.len(), 1);
+    let age = chrono::Utc::now() - dated[0];
+    assert!(age >= chrono::Duration::zero() && age < chrono::Duration::seconds(10));
 }

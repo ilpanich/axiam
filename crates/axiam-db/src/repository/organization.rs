@@ -58,6 +58,13 @@ impl OrganizationRowWithId {
     }
 }
 
+/// How often a running organization delete stamps its mark again.
+pub const DELETE_MARK_REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// How long after its last stamp a delete mark counts as left behind (H-139):
+/// twelve missed refreshes, so no delete that is still running has one this old.
+pub const DELETE_MARK_STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 /// SurrealDB implementation of the Organization repository.
 #[derive(Clone)]
 pub struct SurrealOrganizationRepository<C: Connection> {
@@ -77,9 +84,8 @@ impl<C: Connection> SurrealOrganizationRepository<C> {
     /// Refused as the delete itself is, in the same transaction as the mark:
     /// [`AxiamError::Conflict`](axiam_core::error::AxiamError::Conflict) while a
     /// tenant other than the scope is live, `NotFound` when no such
-    /// organization is stored. Idempotent: a retried delete marks again and
-    /// keeps the first stamp. A failed delete clears it with
-    /// [`Self::abort_delete`].
+    /// organization is stored. Idempotent: a retried delete marks again, with
+    /// a new stamp. A failed delete clears it with [`Self::abort_delete`].
     ///
     /// # Errors
     ///
@@ -94,7 +100,7 @@ impl<C: Connection> SurrealOrganizationRepository<C> {
                    AND (kind = NONE OR kind != 'organization') LIMIT 1); \
              IF array::len($live) > 0 {{ THROW '{ORGANIZATION_HAS_TENANTS}'; }}; \
              UPDATE type::record('organization', $id) \
-                 SET deleting_at = deleting_at ?? time::now(); \
+                 SET deleting_at = time::now(); \
              COMMIT TRANSACTION;"
         );
         let mut result = self
@@ -145,6 +151,54 @@ impl<C: Connection> SurrealOrganizationRepository<C> {
             .check()
             .map_err(|e| classify_write_error(e, "organization"))?;
         Ok(())
+    }
+
+    /// Stamp the mark of a delete that is still running again, so the cleanup
+    /// task does not take it for a left-over one. Marks nothing that is not
+    /// marked.
+    ///
+    /// # Errors
+    ///
+    /// A datastore failure.
+    pub async fn keep_delete_mark(&self, id: Uuid) -> AxiamResult<()> {
+        self.db
+            .current()
+            .query(
+                "UPDATE type::record('organization', $id) SET deleting_at = time::now() \
+                 WHERE deleting_at != NONE",
+            )
+            .bind(("id", id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| classify_write_error(e, "organization"))?;
+        Ok(())
+    }
+
+    /// Clear every delete mark not stamped for `max_age` (H-139): one left by a
+    /// process that stopped in the middle of a delete, which would otherwise
+    /// refuse new tenants for good. Both times are the datastore's. Returns the
+    /// number cleared.
+    ///
+    /// # Errors
+    ///
+    /// A datastore failure.
+    pub async fn clear_stale_delete_marks(&self, max_age: std::time::Duration) -> AxiamResult<u64> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT count() AS total FROM (UPDATE organization SET deleting_at = NONE \
+                 WHERE deleting_at != NONE AND deleting_at < time::now() - $max_age \
+                 RETURN AFTER) GROUP ALL",
+            )
+            .bind(("max_age", max_age))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| classify_write_error(e, "organization"))?;
+        let rows: Vec<crate::helpers::CountRow> = result.take(0).map_err(DbError::from)?;
+        Ok(rows.first().map(|r| r.total).unwrap_or(0))
     }
 }
 

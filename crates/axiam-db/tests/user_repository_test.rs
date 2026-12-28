@@ -1,9 +1,9 @@
 //! Integration tests for User repository using in-memory SurrealDB.
 
-use axiam_auth::password::verify_password;
+use axiam_auth::password::{Peppers, verify_password};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
+use axiam_core::models::user::{CreateDirectoryAccount, CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     OrganizationRepository, Pagination, TenantRepository, UserRepository,
 };
@@ -125,24 +125,98 @@ async fn password_verification() {
 async fn password_with_pepper() {
     let (db, tenant_id) = setup().await;
     let pepper = "server-secret-pepper".to_string();
-    let repo = SurrealUserRepository::with_pepper(db, pepper.clone());
+    let repo =
+        SurrealUserRepository::with_peppers(db, Peppers::new(Some(pepper.as_str().into()), None));
 
+    let password = fixture_password();
     let user = repo
         .create(CreateUser {
             tenant_id,
             username: "carol".into(),
             email: "carol@example.com".into(),
-            password: "PepperedPass!".into(),
+            password: password.clone(),
             metadata: None,
         })
         .await
         .unwrap();
 
     // Verify with pepper should succeed.
-    assert!(verify_password("PepperedPass!", &user.password_hash, Some(&pepper)).unwrap());
+    assert!(verify_password(&password, &user.password_hash, Some(&pepper)).unwrap());
 
     // Verify without pepper should fail.
-    assert!(!verify_password("PepperedPass!", &user.password_hash, None).unwrap());
+    assert!(!verify_password(&password, &user.password_hash, None).unwrap());
+}
+
+/// CA-02: the hash of the same password made anew. Only `password_hash` moves,
+/// only from the value that was verified, and only in the account's tenant.
+#[tokio::test]
+async fn upgrading_a_password_hash_changes_nothing_else() {
+    let (db, tenant_id) = setup().await;
+    let repo = SurrealUserRepository::new(db.clone());
+    let password = fixture_password();
+    let user = repo
+        .create(CreateUser {
+            tenant_id,
+            username: "dave".into(),
+            email: "dave@example.com".into(),
+            password: password.clone(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    // A row where every column the write must leave alone holds something.
+    db.query(
+        "UPDATE user SET credential_changed_at = d'2026-01-01T00:00:00Z', \
+         credential_version = 7, federation_provisioned_at = d'2026-01-02T00:00:00Z', \
+         failed_login_attempts = 3, last_failed_login_at = d'2026-01-03T00:00:00Z'; \
+         CREATE opaque_credential SET tenant_id = $tenant, user_id = $user, \
+         credential_identifier = '00', suite = 'ristretto255_sha512', ksf = 'argon2id', \
+         ksf_memory_kib = 19456, ksf_iterations = 2, ksf_parallelism = 1, record = '11'",
+    )
+    .bind(("tenant", tenant_id.to_string()))
+    .bind(("user", user.id.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let rest = || async {
+        let mut rows = db
+            .query(
+                "SELECT * OMIT password_hash, id FROM user; \
+                 SELECT * OMIT id FROM opaque_credential; \
+                 SELECT * OMIT id FROM password_history",
+            )
+            .await
+            .unwrap();
+        (0..3)
+            .map(|i| rows.take::<Vec<serde_json::Value>>(i).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = rest().await;
+    assert_eq!((before[0].len(), before[1].len()), (1, 1));
+
+    let upgraded = axiam_auth::password::hash_password(&password, Some("a-pepper")).unwrap();
+    let old = user.password_hash.as_str();
+    for (tenant, id, verified) in [
+        (uuid::Uuid::new_v4(), user.id, old),
+        (tenant_id, uuid::Uuid::new_v4(), old),
+        (tenant_id, user.id, "$argon2id$replaced-meanwhile"),
+    ] {
+        let written = repo.upgrade_password_hash(tenant, id, verified, &upgraded);
+        assert!(!written.await.unwrap());
+    }
+    let hash = || async {
+        repo.get_by_id(tenant_id, user.id)
+            .await
+            .unwrap()
+            .password_hash
+    };
+    assert_eq!(hash().await, old);
+
+    let written = repo.upgrade_password_hash(tenant_id, user.id, old, &upgraded);
+    assert!(written.await.unwrap());
+    assert_eq!(hash().await, upgraded);
+    assert_eq!(rest().await, before);
 }
 
 #[tokio::test]
@@ -697,5 +771,173 @@ fn qr17_4_no_writer_of_the_credential_epoch_binds_an_application_clock() {
             source.contains("credential_changed_at = time::now()"),
             "{name} no longer stamps the epoch with the datastore clock"
         );
+    }
+}
+
+/// H-085: whether a write changes the address is decided on the row the write
+/// itself reads. The writer here still believes the account has its first
+/// address, which another writer has replaced and verified meanwhile: the
+/// verification given for the other address must not stay on this one.
+#[tokio::test]
+async fn a_changed_address_is_unverified_whatever_its_writer_read() {
+    const FIRST: &str = "first@example.com";
+    const OTHER: &str = "other@example.com";
+    let (db, tenant_id) = setup().await;
+    let repo = SurrealUserRepository::new(db);
+    let user = repo
+        .create(CreateUser {
+            tenant_id,
+            username: "renamed".into(),
+            email: FIRST.into(),
+            password: fixture_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let verified = Some(Some(chrono::Utc::now()));
+    for (stored, written, unverify, stays) in [
+        (OTHER, FIRST, true, false),
+        (FIRST, FIRST, true, true),
+        // A writer that does not ask for it.
+        (OTHER, FIRST, false, true),
+    ] {
+        repo.update(
+            tenant_id,
+            user.id,
+            UpdateUser {
+                email: Some(stored.into()),
+                email_verified_at: verified,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let after = repo
+            .update(
+                tenant_id,
+                user.id,
+                UpdateUser {
+                    email: Some(written.into()),
+                    unverify_changed_email: unverify,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(after.email, written);
+        assert_eq!(
+            after.email_verified_at.is_some(),
+            stays,
+            "{stored} -> {written}, unverify={unverify}"
+        );
+    }
+}
+
+/// SCIM-NOTICE: the write says which address it replaced, as its own
+/// transaction read it.
+#[tokio::test]
+async fn a_write_reports_the_address_it_replaced() {
+    const FIRST: &str = "first@example.com";
+    let (db, tenant_id) = setup().await;
+    let repo = SurrealUserRepository::new(db);
+    let user = repo
+        .create(CreateUser {
+            tenant_id,
+            username: "renamed".into(),
+            email: FIRST.into(),
+            password: fixture_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let to = |email: &str| UpdateUser {
+        email: Some(email.into()),
+        unverify_changed_email: true,
+        // The slot of the read must hold in the longest statement too.
+        username: Some("renamed".into()),
+        password_hash: Some(user.password_hash.clone()),
+        ..Default::default()
+    };
+    let replaced = async |input: UpdateUser| {
+        let (after, replaced) = repo
+            .update_with_replaced_address(tenant_id, user.id, input)
+            .await
+            .unwrap();
+        (after.email, replaced.map(|r| (r.email, r.verified)))
+    };
+    let verified = UpdateUser {
+        email_verified_at: Some(Some(chrono::Utc::now())),
+        ..Default::default()
+    };
+
+    assert_eq!(replaced(verified).await, (FIRST.into(), None));
+    assert_eq!(replaced(to(FIRST)).await, (FIRST.into(), None));
+    assert_eq!(
+        replaced(to("First@example.com")).await,
+        ("First@example.com".into(), Some((FIRST.into(), true)))
+    );
+    assert_eq!(
+        replaced(to("b@example.com")).await,
+        (
+            "b@example.com".into(),
+            Some(("First@example.com".into(), false))
+        )
+    );
+
+    // Two writers of one address: one of them replaced the old one.
+    let (one, two) = tokio::join!(replaced(to("c@example.com")), replaced(to("c@example.com")));
+    let told: Vec<_> = [one.1, two.1].into_iter().flatten().collect();
+    assert_eq!(told, [("b@example.com".to_owned(), false)]);
+}
+
+/// CA-02: every hash this repository makes itself, the random ones of directory
+/// accounts included, follows the setting that keeps the form of 1.7.
+#[tokio::test]
+async fn every_hash_written_here_follows_the_1_7_setting() {
+    let (db, tenant_id) = setup().await;
+    let pepper = fixture_password();
+    for compat in [true, false] {
+        let repo = SurrealUserRepository::with_peppers(
+            db.clone(),
+            Peppers::new(Some(pepper.as_str().into()), None).in_the_form_of_1_7(compat),
+        );
+        let input = |kind: &str| CreateUser {
+            tenant_id,
+            username: format!("{kind}-{compat}"),
+            email: format!("{kind}-{compat}@example.com"),
+            password: fixture_password(),
+            metadata: None,
+        };
+        let created = repo.create(input("created")).await.unwrap();
+        let consenting = repo
+            .create_with_consent(input("consenting"), "terms_of_service", "1", None, None)
+            .await
+            .unwrap();
+        let marked = repo.create(input("marked")).await.unwrap();
+        repo.mark_directory_account(tenant_id, marked.id, &format!("marked-{compat}"))
+            .await
+            .unwrap();
+        let provisioned = repo
+            .create_directory_account(CreateDirectoryAccount {
+                id: uuid::Uuid::new_v4(),
+                tenant_id,
+                username: format!("provisioned-{compat}"),
+                email: format!("provisioned-{compat}@example.com"),
+                external_id: format!("provisioned-{compat}"),
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        let form = if compat { "$argon2id$" } else { "v2." };
+        for (i, id) in [created.id, consenting.id, marked.id, provisioned.id]
+            .into_iter()
+            .enumerate()
+        {
+            let user = repo.get_by_id(tenant_id, id).await.unwrap();
+            assert!(
+                user.password_hash.starts_with(form),
+                "account #{i}: not in the form {form}"
+            );
+        }
     }
 }

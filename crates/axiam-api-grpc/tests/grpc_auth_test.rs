@@ -276,7 +276,14 @@ async fn start_test_server<U: UserRepository + Clone + 'static>(
         AuthInterceptor::new(auth_config.clone()),
     );
     let token_svc = TokenServiceServer::with_interceptor(
-        TokenServiceImpl::new(auth_config.clone(), user_repo),
+        TokenServiceImpl::new(
+            auth_config.clone(),
+            user_repo,
+            std::sync::Arc::new(axiam_auth::machine::MachinePrincipals::new(
+                axiam_db::SurrealServiceAccountRepository::new(db.clone()),
+                axiam_db::SurrealOAuth2ClientRepository::new(db.clone()),
+            )),
+        ),
         AuthInterceptor::new(auth_config),
     );
 
@@ -665,6 +672,127 @@ async fn grpc_validate_credentials_wrong_password_accrues_lockout() {
         "account must be locked after {} consecutive wrong-password attempts",
         auth_config.max_failed_login_attempts
     );
+}
+
+/// S2-R1 — the same call locks nobody out who has no password of its own: an
+/// account a provider created. Its answer is that of any wrong password, and a
+/// guess past the threshold writes the row of either account once.
+#[tokio::test]
+async fn grpc_validate_credentials_does_not_lock_an_account_without_a_password() {
+    let (db, tenant_id, user_id) = setup().await;
+    let auth_config = test_auth_config();
+    let sa_id = create_service_account(&db, tenant_id).await;
+    grant_action(
+        &db,
+        tenant_id,
+        "users:validate_credentials",
+        Grantee::ServiceAccount(sa_id),
+    )
+    .await;
+    let token = mint_m2m_token(tenant_id, sa_id, &auth_config);
+    let user_repo = SurrealUserRepository::new(db.clone());
+    let own_password = Uuid::new_v4().to_string();
+    let federated = user_repo
+        .create(CreateUser {
+            tenant_id,
+            username: "federated".into(),
+            email: "federated@example.com".into(),
+            password: own_password.clone(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    user_repo
+        .mark_federation_provisioned(tenant_id, federated.id)
+        .await
+        .unwrap();
+    for id in [user_id, federated.id] {
+        user_repo
+            .update(
+                tenant_id,
+                id,
+                UpdateUser {
+                    status: Some(UserStatus::Active),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let (endpoint, _shutdown) = start_test_server(
+        &db,
+        make_engine(&db),
+        user_repo.clone(),
+        auth_config.clone(),
+    )
+    .await;
+    let channel = Channel::from_shared(endpoint)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let mut client =
+        UserServiceClient::with_interceptor(channel, move |mut req: tonic::Request<()>| {
+            req.metadata_mut()
+                .insert("authorization", format!("Bearer {token}").parse().unwrap());
+            Ok(req)
+        });
+
+    let mut last = Vec::new();
+    for attempt in 0..auth_config.max_failed_login_attempts + 2 {
+        for name in ["auth-tester", "federated"] {
+            let answer = client
+                .validate_credentials(ValidateCredentialsRequest {
+                    tenant_id: tenant_id.to_string(),
+                    username_or_email: name.into(),
+                    password: axiam_test_support::other_password(),
+                })
+                .await
+                .expect("the call succeeds")
+                .into_inner();
+            assert!(
+                !answer.valid && answer.user_id.is_empty(),
+                "{attempt} {name}"
+            );
+        }
+        let mut written = Vec::new();
+        for id in [user_id, federated.id] {
+            let row = user_repo.get_by_id(tenant_id, id).await.unwrap();
+            written.push(row.last_failed_login_at.expect("written"));
+        }
+        assert!(
+            last.iter().zip(&written).all(|(before, now)| now > before),
+            "attempt {attempt}: one write each"
+        );
+        last = written;
+    }
+
+    let locked = user_repo.get_by_id(tenant_id, user_id).await.unwrap();
+    assert!(axiam_auth::lockout::is_locked_out(&locked));
+    let row = user_repo.get_by_id(tenant_id, federated.id).await.unwrap();
+    assert!(row.locked_until.is_none());
+    assert_eq!(row.failed_login_attempts, 0);
+
+    // S2 review N3: the right password shows that it has one after all, and
+    // wrong ones count from then on.
+    let mut ask = async |password: String| {
+        client
+            .validate_credentials(ValidateCredentialsRequest {
+                tenant_id: tenant_id.to_string(),
+                username_or_email: "federated".into(),
+                password,
+            })
+            .await
+            .expect("the call succeeds")
+            .into_inner()
+            .valid
+    };
+    assert!(ask(own_password).await);
+    for _ in 0..auth_config.max_failed_login_attempts {
+        assert!(!ask(axiam_test_support::other_password()).await);
+    }
+    let row = user_repo.get_by_id(tenant_id, federated.id).await.unwrap();
+    assert!(axiam_auth::lockout::is_locked_out(&row));
 }
 
 // ---------------------------------------------------------------------------
@@ -1116,4 +1244,123 @@ async fn grpc_validate_credentials_admits_a_permitted_service_account_and_audits
     let mut outcomes: Vec<_> = rows.iter().map(|r| format!("{:?}", r.outcome)).collect();
     outcomes.sort();
     assert_eq!(outcomes, ["Failure", "Success"]);
+}
+
+// ---------------------------------------------------------------------------
+// F1 on gRPC: an RPT is not a caller's credential
+// ---------------------------------------------------------------------------
+
+/// An RPT for `user_id`, the shape the UMA ticket grant signs.
+fn mint_rpt(tenant_id: Uuid, user_id: Uuid, auth_config: &AuthConfig) -> String {
+    axiam_auth::token::issue_rpt(
+        user_id,
+        tenant_id,
+        Uuid::nil(),
+        vec![axiam_core::models::uma::RptPermission {
+            resource_id: Uuid::new_v4(),
+            resource_scopes: vec!["view".into()],
+            exp: chrono::Utc::now().timestamp() + 300,
+        }],
+        300,
+        Some(Uuid::new_v4()),
+        auth_config,
+        None,
+    )
+    .expect("RPT issuance must succeed")
+}
+
+/// An RPT carries the permissions of one UMA grant, not a sign-in, so it does
+/// not authenticate a gRPC caller. The controls: the user's own token passes
+/// the same two calls.
+#[tokio::test]
+async fn grpc_rejects_an_rpt_as_the_callers_credential() {
+    let (db, tenant_id, user_id) = setup().await;
+    let auth_config = test_auth_config();
+    let rpt = mint_rpt(tenant_id, user_id, &auth_config);
+    let own = mint_test_token(tenant_id, user_id, &auth_config);
+    let (endpoint, _shutdown) = start_test_server(
+        &db,
+        make_engine(&db),
+        SurrealUserRepository::new(db.clone()),
+        auth_config,
+    )
+    .await;
+
+    for (token, admitted) in [(own, true), (rpt, false)] {
+        let user = user_client_with!(endpoint.clone(), token.clone())
+            .get_user(GetUserRequest {
+                tenant_id: tenant_id.to_string(),
+                user_id: user_id.to_string(),
+            })
+            .await
+            .map(|_| ());
+
+        let channel = Channel::from_shared(endpoint.clone())
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        let check = AuthorizationServiceClient::with_interceptor(
+            channel,
+            move |mut req: tonic::Request<()>| {
+                req.metadata_mut()
+                    .insert("authorization", format!("Bearer {token}").parse().unwrap());
+                Ok(req)
+            },
+        )
+        .check_access(CheckAccessRequest {
+            tenant_id: tenant_id.to_string(),
+            subject_id: user_id.to_string(),
+            action: "read".into(),
+            resource_id: Uuid::new_v4().to_string(),
+            scope: None,
+        })
+        .await
+        .map(|_| ());
+
+        for (call, result) in [("GetUser", user), ("CheckAccess", check)] {
+            if admitted {
+                assert!(
+                    result.is_ok(),
+                    "{call} refused an ordinary token: {result:?}"
+                );
+            } else {
+                let err = match result {
+                    Ok(()) => panic!("{call} accepted an RPT as its caller's credential"),
+                    Err(err) => err,
+                };
+                assert_eq!(err.code(), tonic::Code::Unauthenticated, "{call}: {err:?}");
+            }
+        }
+    }
+}
+
+/// The refusal is about the caller's credential, not about the token being
+/// asked about: an ordinary caller still introspects an RPT.
+#[tokio::test]
+async fn grpc_an_ordinary_caller_can_still_introspect_an_rpt() {
+    let (db, tenant_id, user_id) = setup().await;
+    let auth_config = test_auth_config();
+    let rpt = mint_rpt(tenant_id, user_id, &auth_config);
+    let own = mint_test_token(tenant_id, user_id, &auth_config);
+    let (endpoint, _shutdown) = start_test_server(
+        &db,
+        make_engine(&db),
+        SurrealUserRepository::new(db.clone()),
+        auth_config,
+    )
+    .await;
+    let channel = Channel::from_shared(endpoint)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    TokenServiceClient::with_interceptor(channel, move |mut req: tonic::Request<()>| {
+        req.metadata_mut()
+            .insert("authorization", format!("Bearer {own}").parse().unwrap());
+        Ok(req)
+    })
+    .introspect_token(IntrospectTokenRequest { access_token: rpt })
+    .await
+    .expect("an ordinary caller may introspect an RPT");
 }

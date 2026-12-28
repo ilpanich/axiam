@@ -1,6 +1,6 @@
 import { test, expect, APIRequestContext } from "@playwright/test";
 import { Api } from "../helpers/api";
-import { readFixture } from "../helpers/matrix";
+import { readFixture, blocked } from "../helpers/matrix";
 import { storageStateFor } from "../helpers/matrix-fixture";
 
 /**
@@ -65,16 +65,15 @@ test.describe("service-account authorization", () => {
     }) => {
       const token = await clientCredentialsToken(request, c.name);
       if (!token) {
-        test.skip(
-          true,
-          `unverified — blocked: no usable client credentials for ${c.name}. ` +
-            `${fx.problems.join("; ") || "the fixture recorded no reason"}`,
+        blocked(
+          `no usable client credentials for ${c.name}. ` +
+            `${fx.problems.join("; ") || "the fixture recorded no reason"}`
         );
         return;
       }
       const root = fx.resources["root"];
       if (!root) {
-        test.skip(true, "unverified — blocked: the fixture resource tree was not built");
+        blocked("the fixture resource tree was not built");
         return;
       }
 
@@ -115,7 +114,7 @@ test.describe("service-account authorization", () => {
     // the machine surface and nothing else. Asserting it locks the narrowing in.
     const token = await clientCredentialsToken(request, "mx-sa-direct");
     if (!token) {
-      test.skip(true, "unverified — blocked: no usable client credentials for mx-sa-direct");
+      blocked("no usable client credentials for mx-sa-direct");
       return;
     }
 
@@ -137,7 +136,7 @@ test.describe("service-account authorization", () => {
     // it is the operation an operator reaches for after a leak.
     const sa = fx.serviceAccounts["mx-sa-direct"];
     if (!sa?.clientId || !sa.clientSecret) {
-      test.skip(true, "unverified — blocked: no client credentials for mx-sa-direct");
+      blocked("no client credentials for mx-sa-direct");
       return;
     }
 
@@ -149,7 +148,7 @@ test.describe("service-account authorization", () => {
     try {
       admin = await Api.fromStorageState(storageStateFor("org-admin"));
     } catch (e) {
-      test.skip(true, `unverified — blocked: no captured org-admin session (${e})`);
+      blocked(`no captured org-admin session (${e})`);
       return;
     }
     try {

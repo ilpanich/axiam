@@ -263,7 +263,7 @@ the deployment guides describe, and the one the admin UI is built for
 (`baseURL: "/"`).
 
 A deployment serving the admin UI from a different host than the API cannot
-complete the hop. `AXIAM__AUTH__SSO_SPA_ORIGINS`, which governs where a
+complete the hop. `AXIAM__AUTH__SSO_SPA_ORIGINS` (comma-separated), which governs where a
 federation SSO handoff code may be sent, does not change that — the cookie is
 the binding constraint, not the redirect check.
 
@@ -272,8 +272,8 @@ the binding constraint, not the redirect check.
 ## The PAR window bounds the hop
 
 A pushed authorization request's `request_uri` lives **60 seconds** (RFC 9126
-§2.2). A user who takes longer than that to type a password comes back to a
-handle that no longer exists.
+§2.2). A user who is not signed in and takes longer than that to type a password
+comes back to a handle that no longer exists.
 
 That is not worked around, because RFC 9126 §2.2 intends it. It is reported so
 the relying party can act:
@@ -282,8 +282,9 @@ the relying party can act:
 {
   "error": "invalid_request_uri",
   "error_description": "the pushed authorization request expired while signing in
-                        (a request_uri lives 60 seconds); push it again and
-                        restart the authorization request"
+                        or giving consent (a request_uri lives 60 seconds, and
+                        ten minutes for a user who was signed in already); push
+                        it again and restart the authorization request"
 }
 ```
 
@@ -292,8 +293,16 @@ The relying party pushes again and restarts. Two operational consequences:
 - A `require_par` client whose users routinely take longer than a minute to
   sign in will see this. Either the relying party retries on
   `invalid_request_uri` (the correct fix), or that client does not use PAR.
-- An **already signed-in** user never sees it: the cookie resolves on the first
-  leg and there is no hop to outlive the window.
+- An **already signed-in** user has ten minutes instead. When the request still
+  needs them (a fresh sign-in, a second factor, or consent), its `request_uri` is
+  spent by the time the browser leaves. AXIAM then stores the same parameters
+  under a new `request_uri` and puts that one into the `return_to`. It is bound
+  to the tenant, the client and that browser (by an `axiam_login_hop_…` cookie,
+  see below), works once, and expires 599 seconds after the client's push, below
+  the 600 seconds FAPI 2.0 allows. The `request_uri` the client pushed stays
+  spent. If AXIAM cannot store it, the relying party gets `server_error` and the
+  user sees no sign-in page. For the consent page, the `return_to` also carries
+  the pushed `scope`.
 
 ### A handle that is already dead never reaches the sign-in page
 
@@ -330,9 +339,9 @@ that is gone, and an audit trail that cannot tell the two apart is worth less.
 could produce a third — a browser refusing cookies, a user signing into a
 different tenant, a session expiring between the legs.
 
-It cannot. Every login redirect the server builds carries `axiam_login_hop=1`
+It cannot. Every login redirect the server builds carries `axiam_login_hop`
 inside its `return_to`, and an authorization request that **arrives** carrying
-that marker is never redirected again. If it still has no principal it is
+that marker is never redirected again, whatever its value. If it still has no principal it is
 answered:
 
 ```json
@@ -352,6 +361,39 @@ the two candidates: the browser is refusing the cookie (a third-party-cookie
 blocker with an over-broad rule, a `Secure` cookie on a plaintext origin), or
 the user signed into a tenant other than the `tenant_id` the request named.
 It is logged at `warn` with the tenant and client id.
+
+### The marker is not proof of a sign-in
+
+Anybody holding the browser can add the marker to a URL. On the `honour` lane,
+a request that asks for an interaction (`prompt=login`, `prompt=consent`,
+`prompt=select_account` or `max_age=0`) is therefore recorded on the server when
+the browser leaves for the sign-in page, for ten minutes. For such a request the
+marker's value is an opaque handle of that record instead of `1`, and the
+response sets a cookie, `axiam_login_hop_` and sixteen hex digits (`HttpOnly`,
+`Secure`, `SameSite=Lax`, scoped to the authorization endpoint).
+
+The request gets a code when it comes back only if the record is still live, was
+written for the same tenant, client and browser, has not been used, the request
+is the one it was written for, with every parameter unchanged, and the session
+authenticated **after** it was written. For `prompt=consent` and
+`prompt=select_account` from a browser that held no session, any sign-in counts,
+also one through a provider that authenticated the user earlier. Anything else is
+answered `login_required` at the relying party. Two tabs have a record each. A
+browser keeps at most ten of these cookies; an eleventh removes the oldest, and
+the sign-in that one belonged to is answered `login_required`.
+
+What a user can run into: `login_required` after a sign-in page was left open for
+more than ten minutes, after the cookie was blocked or deleted, and,
+once, for a sign-in that was under way while the server was upgraded to this
+version. Starting again from the relying party is the way out of the first and
+the last.
+
+Clocks matter here. A re-authentication at a federated provider whose clock is up
+to 60 seconds behind is dated at the moment AXIAM sent the user there, so it
+counts; a provider further behind is refused as before. AXIAM's own nodes are
+compared without any tolerance: if the node that signs the user in is behind the
+node that recorded the request by more than the sign-in took, the answer is
+`login_required`. Run NTP on every node.
 
 ---
 
@@ -416,3 +458,10 @@ second per-client switch — see
 [Standard-lane OIDC parameters](oidc-authn-parameters.md). The hop is the
 mechanism a `prompt=login`, an unmet `max_age` and an authentication step-up
 all ride: one `return_to`, one loop guard, one sign-in page.
+
+After a re-authentication at a provider, `auth_time` can be up to 60 seconds
+later than the instant the provider stated, and `max_age` is judged by that
+later value: AXIAM allows 60 seconds between the two clocks and dates such a
+sign-in no earlier than its start, because one dated earlier would never satisfy
+the request that asked for it. See
+[Standard-lane OIDC parameters](oidc-authn-parameters.md).

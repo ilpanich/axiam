@@ -66,8 +66,11 @@ certificate in that organization chains to.
 > `vault_pki` CA signs the CSR's subject as given, so what AXIAM would not let
 > through in a name it must not let through in an `OU` either; a CA whose key
 > AXIAM holds keeps only the common name, so the other attributes are checked
-> and then dropped. A `vault_pki` root with no `intermediate_subject`
-> takes `<subject> Intermediate Authority`; if that would pass 64 characters the
+> and then dropped, except a `C`, `O` or `OU` it can vouch for
+> ([which attributes](#which-csr-subject-attributes-are-certified)). The common
+> name must not contain `=`, as in the API's `subject` field: rendered without
+> escaping, `gw,O=Partner` reads as two attributes. A `vault_pki` root with no
+> `intermediate_subject` takes `<subject> Intermediate Authority`; if that would pass 64 characters the
 > request is refused and asks for `intermediate_subject`.
 >
 > **Recommended for a `Device` or `Service` name that another system reads:**
@@ -144,6 +147,8 @@ The certificate is refused unless it is genuinely usable as a CA:
 | Refusal | Why |
 | --- | --- |
 | Not a PEM-encoded X.509 certificate | Nothing to import. |
+| More than one PEM block | AXIAM records and shows one certificate per CA. Import each CA on its own, and the chain above it not at all. |
+| The TLS stack does not accept it as a trust anchor (bytes after the certificate, for example) | It could be flagged for mTLS, but no listener could trust it. |
 | Basic Constraints does not say `CA:TRUE` | A leaf imported as a CA appears in the issuing-CA list and everything it signs is rejected by anything that checks the chain. |
 | Already expired | Leaf validity is capped to the CA's, so it could never issue anything. |
 | Public key algorithm is not Ed25519, RSA, or ECDSA on P-384 or P-521 | AXIAM cannot sign with it. A P-256 CA is refused by name: AXIAM does not issue under P-256 CA keys, which the Chrome Root Program stops accepting in Chrome 164 (2027-03-15). |
@@ -157,6 +162,9 @@ The certificate is refused unless it is genuinely usable as a CA:
   more. It records custody `external`, and `/api/v1/certificates` refuses to
   issue against it with a message saying so — rather than failing at the point
   of use with an error about a missing key.
+
+AXIAM stores the certificate alone, encoded anew: text around it, such as what
+`openssl x509 -text` prints, is accepted and dropped.
 
 Importing needs `ca_certificates:generate`, the same permission as generating:
 from every relying party's point of view the two are the same act, because both
@@ -363,8 +371,9 @@ on the data path soft-deletes the latest version and leaves it readable by
 version number, which for a CA signing key is not deletion. A failure to reach
 Vault during revocation is logged and does not block the revocation — the record
 is the truth of what exists, and AXIAM will not sign with a revoked CA whatever
-the custodian still holds. What is left behind is an orphaned secret: a cleanup
-task, not a security failure.
+the custodian still holds. What is left behind is a CA signing key, and under
+`vault_pki` a live issuer: AXIAM signs nothing with it, but whoever may reach it
+in Vault can, so delete it there.
 
 ### Moving a CA you already have into Vault
 
@@ -400,10 +409,16 @@ lives and the signing path reads it per request.
 The order is copy, record, then release: the key is loaded from the custodian
 the row names, handed to the configured one, and only then is the row updated
 and the old copy deleted. A failure before the record is written leaves the CA
-exactly as it was and issuance is unaffected; a failure of the final delete
-leaves an orphaned secret behind, which is a cleanup task and the same trade-off
-revocation already makes. The row's own ciphertext is cleared in the same
-statement that records the new custodian — a key in Vault *and* still sealed in
+exactly as it was and issuance is unaffected, and releases the copy again; a
+failure of the final delete leaves the key at the old custodian, where it has to
+be deleted by hand. If AXIAM itself stops half-way, the copy stays at the new
+custodian with no record naming it, and in the PKI engine that copy is a live
+issuer: **run the move again**, which finds it and completes. That is possible
+ten minutes after the first move started: one move at a time holds a lease on
+the CA, and a second one is answered `409` until the first has ended or its
+lease has run out. Nodes still on a version before the lease do not respect it,
+so move no key during a rolling upgrade. The row's own
+ciphertext is cleared in the same statement that records the new custodian — a key in Vault *and* still sealed in
 its row has not been moved, it has been duplicated.
 
 Three cases are refused rather than silently doing nothing:
@@ -525,8 +540,16 @@ path "pki_int/issuers/import/bundle"          { capabilities = ["update"] }
 path "pki_int/issuer/+/sign-verbatim"         { capabilities = ["update"] }
 path "pki_int/revoke"                         { capabilities = ["update"] }
 path "pki_int/issuer/+"                       { capabilities = ["delete"] }
-path "pki_int/key/+"                          { capabilities = ["delete"] }
+path "pki_int/key/+"                          { capabilities = ["read", "delete"] }
+path "pki_int/keys/import"                    { capabilities = ["update"] }
 ```
+
+`pki_int/keys/import`, and `read` on `pki_int/key/+`, let AXIAM import a CA's
+key under a name made of the CA's id and find it again. That is what makes a
+[move into this engine](#moving-a-ca-you-already-have-into-vault) that was
+interrupted safe to repeat. A policy without them still works: AXIAM logs a
+warning at each import, and an interrupted one then has to be cleaned up by hand.
+Reading a key returns its name and type, never the key.
 
 `sign-verbatim` takes the CSR's subject and extensions as given, because AXIAM
 has already decided what the certificate says — subject, validity, algorithm,
@@ -962,10 +985,11 @@ else's key rather than mint your own:
   self-signature verifies — that is what a PKCS#10 signature is for, and a
   CSR that does not verify against its own declared key never reaches the CA.
   A malformed or unsigned CSR is refused with `400`.
-- **The subject is kept, not restated.** `subject` and `key_algorithm` are
-  read off the CSR itself, not accepted as separate request fields — the
-  certificate says what the CSR asked for its name and key to be, and there
-  is no second place for those two facts to disagree.
+- **The name and key are kept, not restated.** `subject` and `key_algorithm`
+  are read off the CSR itself, not accepted as separate request fields, so
+  there is no second place for those two facts to disagree. `subject` is the
+  common name; for the rest of the CSR's subject see
+  [Which CSR subject attributes are certified](#which-csr-subject-attributes-are-certified).
 - **Any requested extension other than `basicConstraints` and the key's own
   `subjectKeyIdentifier` is refused outright — not silently dropped.** That
   covers `subjectAltName`, `keyUsage`, `extendedKeyUsage`, CRL distribution
@@ -1033,6 +1057,66 @@ EOF
 # → 201, a Certificate with no private_key_pem field — the key stayed on
 #   whatever device produced service.csr.pem.
 ```
+
+### Which CSR subject attributes are certified
+
+Relying parties authorize on a certificate's `O` and `OU` — Kubernetes reads
+`O` as a group — so a CSR may only state there what AXIAM knows to be true.
+The rule is the same for `certificates/sign-csr` and `signing-cas/sign-csr`:
+
+| CSR attribute | CA whose key AXIAM holds (`database`, `vault`) | `vault_pki` CA |
+|---|---|---|
+| `CN` (exactly one) | kept | kept |
+| `CN` that contains `=`, or starts with `system:` (see below) | refused with `400` | refused with `400` |
+| `C`, one value of two capital letters | kept | kept |
+| any other `C` | dropped | refused with `400` |
+| `O` equal to the AXIAM organization's name | kept | kept |
+| `OU` equal to the tenant's name | kept | kept |
+| any other `O` or `OU` | dropped | refused with `400` |
+| `O` or `OU` that starts with `system:` or contains `=`, even as the organization's or tenant's name | dropped | refused with `400` |
+| `L`, `ST`, `street` | dropped | leaf: **copied by Vault's `sign-verbatim`**, refused with `400` if the value contains `=`; signing CA: dropped |
+| any other attribute (`serialNumber`, `UID`, `emailAddress`, `DC`, ...) | dropped | leaf: refused with `400`, naming it; signing CA: dropped |
+
+- The comparison is exact: case, spacing and Unicode normalisation all count.
+- Where `O` or `OU` is repeated, every value must match, or the attribute is
+  treated as foreign.
+- The tenant is the one the certificate is issued in (for a signing CA, the one
+  it is for). The organization's own scope is not a tenant, so no `OU` matches
+  there.
+- Kubernetes gives names that start with `system:` rights of their own
+  (`O=system:masters` is cluster administrator). An organization or a tenant
+  may be called that, but no certificate carries the name as `O` or `OU`. The
+  test ignores case and surrounding spaces.
+- Kubernetes reads the common name as the user name, and `system:` names have
+  rights there too (`system:kube-controller-manager`). In a cluster that trusts
+  an AXIAM CA, anyone who may have a certificate issued could become that user.
+  Such a common name is therefore refused with `400` on every issuance path:
+  generated leaves and CAs as well as CSRs. An operator who issues a cluster's
+  own certificates with AXIAM allows it for the whole deployment with
+  `AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES=true`. `O` and `OU` stay refused.
+- `=` starts a new attribute where a subject is written without escaping, so it is
+  refused in every common name, and an organization's or a tenant's name that
+  contains it is not certified.
+- **`vault_pki` leaves:** `sign-verbatim` signs the CSR's subject as it is, so
+  `L`, `ST` and `street` reach the certificate unchecked against anything. They
+  name a place, not a holder: a relying party must not authorize on them.
+
+**Upgrading.** Under a CA AXIAM holds the key for, certificates signed from a
+CSR now carry `C`, and a matching `O`/`OU`, where they used to carry the common
+name only. Under `vault_pki`, a `sign-csr` request with any other `O` or `OU`
+(for example `openssl req -subj "/O=Acme Ltd/..."` where the organization is
+named `Acme`) is now refused, and a signing CA signed from a CSR now carries
+`C` and the matching `O`/`OU`.
+
+**Upgrading past 1.7.1.** Under `vault_pki`, a leaf CSR whose subject has a
+`serialNumber`, `UID`, `emailAddress`, `DC` or any other attribute that is not
+in the table above is refused with `400`: remove it from the CSR. A `C` that is
+not two capital letters is refused there and dropped elsewhere, and a common
+name that contains `=` is refused everywhere. A common name that starts with
+`system:` is refused everywhere, for generated certificates too, unless
+`AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES=true` is set: set it before the upgrade if
+AXIAM issues certificates such as `system:node:<name>`. Certificates issued
+before stay valid.
 
 ## Bind a certificate for mTLS
 
@@ -1168,14 +1252,14 @@ AXIAM then, **immediately and without a restart**:
 1. collects every flagged CA that is `Active` and unexpired, across all
    organizations (there is one TLS listener per process, presenting one trust
    store);
-2. writes their **public** certificates as a single PEM bundle to
+2. installs that set on the running listener, which asks for a certificate from
+   then on (`CLIENT_AUTH=optional`, unless you set it);
+3. writes their **public** certificates as a single PEM bundle to
    `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH` — defaulting to
-   `client-ca-bundle.pem` beside `AXIAM__SERVER__TLS__CERT_PATH`;
-3. sets `CLIENT_AUTH=optional` and points `CLIENT_CA_PATH` at that bundle;
-4. installs the new anchor set on the running listener.
+   `client-ca-bundle.pem` beside `AXIAM__SERVER__TLS__CERT_PATH`.
 
-The same three steps run at every boot, from the same bundle, so a restart
-reaches exactly the same state by the same path.
+Every start reads the same set from the database, so a restart reaches the same
+state.
 
 `optional`, never `required`: a server that suddenly refuses every client
 without a certificate would lock every browser out of the admin UI the moment
@@ -1227,17 +1311,106 @@ to (`client-ca-bundle.pem` beside `CERT_PATH`, or `CLIENT_CA_BUNDLE_PATH`):
 whether the path is yours is decided from your configuration before boot
 touches anything, and a file you named is never written — boot logs a warning
 that the flagged CAs are not trusted, and every reload re-reads your file.
+The response to the flag change says so too: its `message` names
+`CLIENT_CA_PATH` as what decides, and `trusted_anchors` counts the CAs in your
+bundle. To stop trusting a CA there, take it out of the bundle; un-flagging it is
+not enough.
 
 Under `CLIENT_AUTH=required`, un-flagging the last CA when the listener reads
 the flagged-CA bundle **fails closed**: the listener keeps requesting a client
 certificate and refuses every one (`trusted_anchors: 0`) until a CA is flagged
 again. It neither keeps trusting the CA you just un-flagged nor drops
 `required` to "no certificate requested". Boot is stricter still and unchanged:
-it refuses to start under `required` with no anchors, so after a restart in
-that state the server does not come up until a CA is flagged or `CLIENT_AUTH`
-is changed. Earlier releases let a flag change replace your bundle, drop
+it refuses to start with no anchors under any `CLIENT_AUTH` you set other than
+`off`, so after a restart in that state the server does not come up until
+`CLIENT_AUTH` is changed or `CLIENT_CA_PATH` names a bundle of yours. Flagging a CA
+needs the running server, so flag the next one before you restart. Earlier releases let a flag change replace your bundle, drop
 `required` to "no certificate requested", or keep the un-flagged CA trusted
 until the next restart (audit lead N19, wave-5 review).
+
+### When no CA is flagged
+
+The last CA can be un-flagged, revoked, or simply expire. Whether any is flagged is
+decided from the database, not from the bundle file. "Follows the flagged CAs"
+below means a REST listener without a `CLIENT_CA_PATH` of yours, and a gRPC
+listener whose `AXIAM__GRPC_TLS_CLIENT_CA_PATH` is the bundle AXIAM writes.
+
+| Listener | At start | While running |
+|---|---|---|
+| REST, follows the flagged CAs, `required` | the server refuses to start | refuses every client |
+| REST, follows the flagged CAs, `optional` set by you | the server refuses to start | asks for no certificate |
+| REST, follows the flagged CAs, `optional_self_signed` | the server refuses to start | asks for no certificate, so OAuth2 clients with a self-signed certificate cannot sign in either |
+| REST, follows the flagged CAs, `off` in your configuration | starts, asks for no certificate | asks for no certificate |
+| gRPC, follows the flagged CAs, `required` | **starts, refuses every client**, logs it | refuses every client |
+| gRPC, follows the flagged CAs, `optional` | starts, asks for no certificate, so a certificate-bound token is refused | the same |
+| Either, on a bundle of your own that is empty or unreadable | the server refuses to start | keeps its previous set |
+
+A gRPC listener under `required` with nothing flagged does not stop the server
+(since 1.8), because flagging a CA needs the running server. The first CA flagged
+is trusted without a restart.
+
+**A bundle file that lists CAs while none is flagged.** AXIAM starts every bundle it
+writes with a comment line, `# Written by AXIAM from the CAs flagged as mTLS trust
+anchors.` Such a file is out of date and is not trusted. A file without that line,
+as 1.7 wrote it, counts as AXIAM's too when every certificate in it belongs to a CA
+that AXIAM has on record, flagged or not. When a gRPC listener is configured on
+such a file, the server replaces it, seconds after the start, by one that lists
+nothing. Any other file is taken to be one you wrote
+by hand at that path: the gRPC listener trusts it, the server does not write to it,
+and a warning at start names it. **A bundle you write by hand belongs at a path of
+its own**, because three limits follow:
+
+- If you copied the certificate of a CA that AXIAM holds into that file yourself
+  and never flagged the CA, it is no longer trusted there. Flag it, or move your
+  bundle.
+- The same happens when somebody imports the CAs your file lists. Any organization
+  may import a public certificate (`ca_certificates:generate`), and once all of them
+  are on record AXIAM takes the file for its own: gRPC no longer trusts it.
+- A file left by 1.7 with the CA of an organization that was deleted before the
+  first start of 1.8 looks like one of yours, so that CA stays trusted. Look for the
+  warning and delete the file. The same holds when 1.8 recognised the file but could
+  not write to it, and the organization was deleted before a later start.
+
+If the file cannot be read, or the database fails just when the server asks whose it
+is, the gRPC listener does not take it: at start it trusts nothing, later it keeps
+the set it has. The question is asked again after 5 seconds, then at growing
+intervals up to the configured one, so a file of yours is trusted at the first of
+these tries that gets an answer. A bundle at a path of its own that cannot be read
+still stops the start.
+
+**Before AXIAM replaces a file without its comment line**, whoever wrote it, it keeps
+a copy beside it as `<name>.replaced-<hash>` and logs that. The hash is of the
+content, so no copy replaces another, also when several replicas share the volume, and
+the same file is copied once. Delete the copies you do not need. If the copy cannot be written, the file is left as it is, which is
+logged at `ERROR` and tried again; what the listeners trust does not depend on it.
+
+**If the flagged CAs cannot be read at start**, a gRPC listener on that bundle starts
+with what the file lists, or with nothing if it cannot be used. The first read that
+works brings it in step: the flagged CAs, or, when none is flagged, the table above.
+If none is flagged and it cannot be told whose the file is, the listener keeps what
+the file listed, an un-flagged CA included, until a later try can tell. It is tried 5 seconds after the start, then at growing intervals up to the configured
+one, with or without a broker.
+
+### What is trusted of a flagged CA
+
+Exactly one certificate per flagged CA: the one AXIAM recorded and shows,
+found in the stored text by its fingerprint. Releases before 1.8 stored whatever
+text was imported, and every certificate in it was trusted once the CA was
+flagged. Startup logs a warning for each stored CA with more than one PEM block;
+if a second CA in it was meant to be trusted too, import it on its own and flag
+it. No listener reads anything else that is stored, but `GET` of such a CA still
+returns the whole text, and the `chain_pem` of a tenant CA made under it before 1.8
+may hold the further certificates: do not install either as a trust store unread.
+
+A flagged CA whose stored certificate cannot be used is left out, is named in the
+log at `ERROR`, and stops no other CA from being trusted or removed. If it was
+trusted before, it no longer is.
+
+A CA flagged by one organization is trusted by the listener, which serves every
+organization. An organization can import and flag the public certificate of a CA
+it does not own. That lets clients of that CA complete a handshake; it does not
+sign them in. A device certificate must be on record in the tenant, and
+`tls_client_auth` accepts only a CA of the client's own organization.
 
 ### The private key never leaves its custodian
 
@@ -1258,8 +1431,12 @@ used to take effect only at the next boot.
 What rustls *does* consult per handshake is the **verifier**. AXIAM installs a
 `ReloadableClientCertVerifier` that delegates to a swappable anchor set, so the
 config has something permanent to hold while what it trusts changes underneath
-it. Flagging a CA rebuilds the set from the database, writes the bundle, and
-swaps it in.
+it. Flagging a CA rebuilds the set from the database, swaps it in from memory,
+and then writes the bundle. Startup does the same. The bundle file is for
+whatever else reads it, so a volume that is read-only, full or gone keeps no
+un-flagged CA trusted and does not switch client verification off: the failure is
+logged at `ERROR` and the write is tried again. Until 1.8 the file came first, and
+a listener kept its old set when it could not be written.
 
 The verifier is installed even when `client_auth` is `off`, and starts in
 exactly that posture: it offers no client authentication until anchors exist.
@@ -1267,21 +1444,69 @@ That is what lets a deployment that boots with no flagged CA reach the anchored
 state without a restart — the decision made when the listener is constructed is
 the one that cannot be revisited.
 
-Three properties worth knowing:
+Properties worth knowing:
 
 - **Connections already established keep the verifier they handshook with.**
   That is correct rather than a limitation: a certificate accepted a moment ago
   does not become invalid mid-connection. Ending a session that is already
   authenticated is what session revocation is for.
-- **A failed reload changes nothing.** The replacement set is parsed and the
-  verifier fully built before anything is swapped, so a malformed bundle leaves
-  the listener verifying exactly as it was. The flag is still saved — it is
-  what the next boot reads — and the response says `restart_required: true`
-  rather than reporting success for a change that did not take effect.
-- **`restart_required` is now usually `false`.** It is `true` only when there
-  was no listener to reload into: a plaintext deployment, or one whose operator
-  set `client_auth = off`. The response also carries `trusted_anchors`, the
-  number of CAs the listener now trusts.
+- **Removing an anchor ends TLS session resumption.** A resumed session skips
+  the client-certificate check, so when a CA leaves the trust store both
+  listeners forget every session opened before, and offer no new one for 30
+  seconds. The next connection of each client is a full handshake. A change that
+  only adds a CA ends nothing. The listeners serve every organization, so an
+  administrator of one who keeps flagging and un-flagging a CA keeps resumption
+  off for all of them. That costs CPU time and latency and nothing else, and each
+  change is in the audit log.
+- **A set that cannot be installed changes nothing.** The replacement is parsed
+  and the verifier fully built before anything is swapped, so a malformed bundle
+  of your own leaves the listener verifying exactly as it was. The flag is still saved, the
+  response says that it could not be applied (`restart_required: true`), and the
+  server tries again by itself.
+- **`restart_required` is usually `false`.** It is `true` when there was no
+  listener to reload into (a plaintext deployment), or when the reload of one of
+  the listeners failed. The response also carries `trusted_anchors`, the number of
+  CAs the HTTPS listener now trusts (without one, the gRPC listener), and a
+  `message` that names the listeners the change reached and those it did not. A CA
+  that is revoked or has expired can be flagged; the message then says that it is
+  not trusted.
+
+### Every replica follows
+
+The replica that serves the request reloads its own listeners and sends a
+signed AMQP broadcast (exchange `axiam.mtls.trust_anchors.reload`) that says
+"read again" and nothing else. Every other replica then reads the flagged CAs
+from the database itself, REST and gRPC listener alike. The message carries no
+anchors, so the broker never decides what a listener trusts. This needs no
+setting beyond the AMQP signing key every replica shares; the user AXIAM
+connects as must be allowed to declare and bind the exchange.
+
+Each replica also re-reads the database every
+`AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS` seconds (default 60),
+and whenever it reconnects to the broker. That is what brings a change whose
+message was lost, and the only way in a deployment without a broker. The
+interval, plus the seconds the read itself takes, is therefore the longest an
+un-flagged or revoked CA stays trusted for new connections on another replica
+while the database can be read. It cannot be turned off; values outside 5 to 3600
+are brought into that range with a warning in the log. A CA that expires leaves the
+trust store by the same read. From 30 days before the *last* flagged CA expires,
+that read logs a warning once a day.
+
+- **A read that fails changes nothing.** The listeners keep the set they have,
+  the failure is logged at `ERROR`, and the read is tried again after 5 seconds,
+  then at growing intervals up to the configured one. Only a read that
+  succeeded and found no flagged CA empties the set.
+- **A replica in which nothing changed does nothing.** It compares what it read
+  with what it installed, so files are written, and an operator's own
+  `CLIENT_CA_PATH` bundle is read again, only after a flag change, as before.
+- **The last CA leaves both listeners.** See
+  [When no CA is flagged](#when-no-ca-is-flagged).
+
+A replica of a release before 1.8 neither sends nor receives the message. While
+both run side by side, a change made on the older one reaches the newer by the
+periodic read, and a change made on the newer one reaches the older at its next
+restart or flag change. Un-flag and revoke CAs before or after a rolling
+upgrade, not during it, or restart the older replicas.
 
 ### Full walkthrough
 
@@ -1299,14 +1524,14 @@ curl -X PUT \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"enabled":true}'
 # → {"restart_required":false, "trusted_anchors":1,
-#    "message":"This CA is now in the mTLS client trust store. Clients
-#    presenting a certificate it issued are verified by TLS itself, on
-#    connections opened from now on. 1 CA(s) are trusted."}
+#    "message":"This CA is now in the mTLS client trust store of this
+#    server's HTTPS listener. Clients presenting a certificate it issued are
+#    verified by TLS itself, on connections opened from now on; other replicas
+#    follow shortly. 1 CA(s) are trusted."}
 
-# 3. Make sure the bundle has somewhere to go — set this BEFORE step 2 if you
-#    can. Skip if CERT_PATH is set; the bundle defaults to that directory.
-#    Without a path there is nothing for the next boot to read, and the
-#    response says restart_required.
+# 3. Give the bundle a place the server can write to. It defaults to the
+#    directory of CERT_PATH, which is often a read-only mount; the Kubernetes
+#    manifests and the production compose file set this already.
 export AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH=/etc/axiam/tls/client-ca-bundle.pem
 
 # 4. No restart. Issue a Device certificate under that CA and hand it to the

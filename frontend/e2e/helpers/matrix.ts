@@ -1,4 +1,4 @@
-import { Page } from "@playwright/test";
+import { Page, test } from "@playwright/test";
 import { existsSync, readFileSync } from "node:fs";
 import {
   FIXTURE_STATE,
@@ -286,6 +286,16 @@ export function readFixture(): MatrixFixture {
     };
   }
   return JSON.parse(readFileSync(FIXTURE_STATE, "utf8")) as MatrixFixture;
+}
+
+/**
+ * For a test whose fixture or session is missing. In CI that is a broken setup,
+ * so the test fails; on a developer's machine it is skipped as unverified.
+ */
+export function blocked(reason: string): void {
+  const message = `unverified — blocked: ${reason}`;
+  if (process.env["CI"]) throw new Error(message);
+  test.skip(true, message);
 }
 
 /**

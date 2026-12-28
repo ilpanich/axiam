@@ -60,17 +60,19 @@ async fn fixture() -> Fixture {
         config.clone(),
         Arc::new(
             DirectoryClient::new(ClientLimits {
-            acquire_timeout: Duration::from_millis(300),
-            connect_timeout: Duration::from_millis(500),
-            operation_timeout: Duration::from_millis(500),
-            authentication_deadline: Duration::from_secs(2),
-            ..ClientLimits::default()
-        })
-        // The "unreachable" directory is a closed port on localhost. Since
-        // T23.3.7 the production policy refuses loopback outright (that would
-        // read as misconfigured); admitting it here keeps this suite about an
-        // outage, which is what it tests.
-        .with_address_policy(Arc::new(AddressPolicy::new().admitting_loopback_for_tests())),
+                acquire_timeout: Duration::from_millis(300),
+                connect_timeout: Duration::from_millis(500),
+                operation_timeout: Duration::from_millis(500),
+                authentication_deadline: Duration::from_secs(2),
+                ..ClientLimits::default()
+            })
+            // The "unreachable" directory is a closed port on localhost. Since
+            // T23.3.7 the production policy refuses loopback outright (that would
+            // read as misconfigured); admitting it here keeps this suite about an
+            // outage, which is what it tests.
+            .with_address_policy(Arc::new(
+                AddressPolicy::new().admitting_loopback_for_tests(),
+            )),
         ),
     ));
     let job = DirectorySync::new(
@@ -154,6 +156,7 @@ async fn an_unreachable_directory_is_a_failure_in_job_health_and_changes_nothing
     let users = SurrealUserRepository::new(f.db.clone());
     let account = users
         .create_directory_account(CreateDirectoryAccount {
+            id: axiam_core::id::new_id(),
             tenant_id,
             username: "alice".into(),
             email: "alice@example.com".into(),
@@ -208,6 +211,7 @@ async fn one_tenants_failure_is_counted_and_does_not_stop_the_others() {
         // about, so it is not asked; one account makes the outage matter.
         users
             .create_directory_account(CreateDirectoryAccount {
+                id: axiam_core::id::new_id(),
                 tenant_id,
                 username: "alice".into(),
                 email: "alice@example.com".into(),

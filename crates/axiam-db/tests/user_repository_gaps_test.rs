@@ -6,11 +6,15 @@
 //! `clear_deletion_pending`.
 
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::password_reset::CreatePasswordResetToken;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::{CreateUser, UserStatus};
-use axiam_core::repository::{OrganizationRepository, TenantRepository, UserRepository};
+use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
+use axiam_core::repository::{
+    OrganizationRepository, PasswordResetTokenRepository, TenantRepository, UserRepository,
+};
 use axiam_db::repository::{
-    SurrealOrganizationRepository, SurrealTenantRepository, SurrealUserRepository,
+    SurrealAccountDeletionRepository, SurrealOrganizationRepository,
+    SurrealPasswordResetTokenRepository, SurrealTenantRepository, SurrealUserRepository,
 };
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
@@ -205,18 +209,19 @@ async fn refund_failed_login_takes_back_only_its_own_charge() {
     let locked = repo.get_by_id(tenant_id, user.id).await.unwrap();
     assert_eq!(locked.failed_login_attempts, 3);
     assert!(locked.locked_until.is_some());
+    let charged_at = locked.last_failed_login_at.unwrap();
 
     // A refund for a count the account no longer reads (a failure landed
     // after that charge) changes nothing.
     assert!(
         !repo
-            .refund_failed_login(tenant_id, user.id, 2)
+            .refund_failed_login(tenant_id, user.id, 2, charged_at)
             .await
             .unwrap()
     );
     assert!(
         !repo
-            .refund_failed_login(tenant_id, user.id, 0)
+            .refund_failed_login(tenant_id, user.id, 0, charged_at)
             .await
             .unwrap()
     );
@@ -230,7 +235,7 @@ async fn refund_failed_login_takes_back_only_its_own_charge() {
     // The refund for the charge that set the lock takes back one attempt and
     // the lock with it.
     assert!(
-        repo.refund_failed_login(tenant_id, user.id, 3)
+        repo.refund_failed_login(tenant_id, user.id, 3, charged_at)
             .await
             .unwrap()
     );
@@ -241,7 +246,7 @@ async fn refund_failed_login_takes_back_only_its_own_charge() {
     // ...once.
     assert!(
         !repo
-            .refund_failed_login(tenant_id, user.id, 3)
+            .refund_failed_login(tenant_id, user.id, 3, charged_at)
             .await
             .unwrap()
     );
@@ -252,6 +257,21 @@ async fn refund_failed_login_takes_back_only_its_own_charge() {
             .failed_login_attempts,
         2
     );
+
+    // H-148: ...not even when a later failure brings the counter back to the
+    // number the charge left. That failure, and its lock, are not the charge.
+    repo.increment_failed_logins(tenant_id, user.id, threshold, 30, 2.0, 3600)
+        .await
+        .unwrap();
+    assert!(
+        !repo
+            .refund_failed_login(tenant_id, user.id, 3, charged_at)
+            .await
+            .unwrap()
+    );
+    let later = repo.get_by_id(tenant_id, user.id).await.unwrap();
+    assert_eq!(later.failed_login_attempts, 3);
+    assert!(later.locked_until.is_some());
 }
 
 // ---------------------------------------------------------------------------
@@ -344,4 +364,110 @@ async fn update_sets_and_clears_mfa_secret_and_metadata() {
         .await
         .unwrap();
     assert!(cleared.mfa_secret.is_none());
+}
+
+/// H-104: a threshold of 0 is one of 1 — the lock, and how long it lasts, are
+/// what a name with no account earns.
+#[tokio::test]
+async fn a_zero_lockout_threshold_backs_off_as_a_threshold_of_one() {
+    let (db, tenant_id) = setup().await;
+    let repo = SurrealUserRepository::new(db);
+    let user = repo
+        .create(CreateUser {
+            tenant_id,
+            username: "zero-threshold".into(),
+            email: "zero-threshold@example.com".into(),
+            password: test_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+
+    repo.increment_failed_logins(tenant_id, user.id, 0, 600, 2.0, 36_000)
+        .await
+        .unwrap();
+    let locked = repo.get_by_id(tenant_id, user.id).await.unwrap();
+    let secs = (locked.locked_until.unwrap() - locked.last_failed_login_at.unwrap()).num_seconds();
+    assert!(
+        (599..=601).contains(&secs),
+        "locked for {secs} s, not the base 600 s"
+    );
+}
+
+/// H-147: every write that shuts an account out by status drops its pending
+/// password-reset token — through `update` and through a deletion request.
+#[tokio::test]
+async fn shutting_an_account_out_drops_its_reset_token() {
+    let (db, tenant_id) = setup().await;
+    let repo = SurrealUserRepository::new(db.clone());
+    let tokens = SurrealPasswordResetTokenRepository::new(db.clone());
+    let deletions = SurrealAccountDeletionRepository::new(db);
+
+    for (n, (status, dropped)) in [
+        (Some(UserStatus::Locked), true),
+        (Some(UserStatus::Inactive), true),
+        (Some(UserStatus::Deleted), true),
+        (Some(UserStatus::Anonymized), true),
+        (Some(UserStatus::Active), false),
+        // `None`: the account asks for its own deletion.
+        (None, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let user = repo
+            .create(CreateUser {
+                tenant_id,
+                username: format!("reset-{n}"),
+                email: format!("reset-{n}@example.com"),
+                password: test_password(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+        tokens
+            .create(CreatePasswordResetToken {
+                tenant_id,
+                user_id: user.id,
+                token_hash: format!("hash-{n}"),
+                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            })
+            .await
+            .unwrap();
+
+        match status.clone() {
+            Some(status) => {
+                repo.update(
+                    tenant_id,
+                    user.id,
+                    UpdateUser {
+                        status: Some(status),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            None => {
+                deletions
+                    .create_with_pending_flag(
+                        tenant_id,
+                        user.id,
+                        chrono::Utc::now() + chrono::Duration::days(30),
+                        format!("cancel-{n}"),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+
+        assert_eq!(
+            tokens
+                .consume(tenant_id, &format!("hash-{n}"))
+                .await
+                .is_err(),
+            dropped,
+            "status written: {status:?}"
+        );
+    }
 }

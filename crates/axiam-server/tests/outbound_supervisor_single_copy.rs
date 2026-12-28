@@ -111,17 +111,47 @@ fn the_provisioning_sink_reaches_every_repository_that_writes_a_provisioned_fiel
         1,
         "one handle, created once"
     );
-    // The only user-repository construction left without the sink reads
+    // The only construction without the sink reads
     // (`ScimTokenResolver::resolve` calls `get_by_id` and nothing else).
-    let bare: Vec<&str> = MAIN
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .filter(|line| {
-            line.contains("SurrealUserRepository::new(")
-                || line.contains("SurrealGroupRepository::new(")
-        })
+    let constructions = user_and_group_repositories();
+    assert_eq!(constructions.len(), 4, "{constructions:#?}");
+    let bare: Vec<_> = constructions
+        .iter()
+        .filter(|(_, chained)| !chained.starts_with(".with_provisioning_sink("))
         .collect();
-    assert_eq!(bare.len(), 3, "{bare:?}");
+    assert_eq!(bare.len(), 1, "{bare:#?}");
+    assert!(
+        bare[0].0.contains("SurrealScimTokenResolver::new("),
+        "{bare:#?}"
+    );
+}
+
+/// Every construction of a user or group repository in `boot.rs`, as the
+/// statement up to it and the calls chained on it.
+fn user_and_group_repositories() -> Vec<(String, String)> {
+    let code: String = MAIN
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
+        .collect();
+    let mut found = Vec::new();
+    for repository in ["SurrealUserRepository::", "SurrealGroupRepository::"] {
+        for (at, _) in code.match_indices(repository) {
+            // Both constructors, `new` and `with_peppers`, and any later one.
+            let open = at + code[at..].find('(').unwrap();
+            let mut depth = 0;
+            let close = code[open..]
+                .find(|c| {
+                    depth += i32::from(c == '(') - i32::from(c == ')');
+                    depth == 0
+                })
+                .unwrap();
+            let before = code[..at].rsplit(';').next().unwrap();
+            let after = code[open + close + 1..].split(';').next().unwrap();
+            found.push((before.to_owned(), after.to_owned()));
+        }
+    }
+    found
 }
 
 #[test]

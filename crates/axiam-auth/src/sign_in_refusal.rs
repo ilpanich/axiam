@@ -20,7 +20,7 @@ use axiam_core::models::directory::DirectoryFuture;
 use axiam_core::models::sign_in_refusal::{
     AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS, SignInRefusal, SignInRefusalSink,
 };
-use axiam_core::models::user::UserStatus;
+use axiam_core::models::user::{User, UserStatus};
 use axiam_core::repository::{
     AuditLogRepository, EmailVerificationTokenRepository, FederationLinkRepository, MailPublisher,
     TenantRepository, UserRepository,
@@ -29,6 +29,30 @@ use uuid::Uuid;
 
 use crate::config::AuthConfig;
 use crate::verification::{EmailVerificationService, verification_mail};
+
+/// The record of `user` being refused on `path` for its status or a running
+/// failed-login lockout.
+pub fn refusal_of(user: &User, path: &'static str, ip_address: Option<&str>) -> SignInRefusal {
+    // A lockout is recorded as what it is, not as a status that would have
+    // let the account in. Every federated account is pending verification
+    // for life, and a row saying so would also have a new verification mail
+    // sent.
+    let status =
+        if crate::lockout::is_locked_out(user) && crate::service::account_may_act(user).is_ok() {
+            UserStatus::Locked
+        } else {
+            user.status.clone()
+        };
+    SignInRefusal {
+        tenant_id: user.tenant_id,
+        user_id: user.id,
+        email: user.email.clone(),
+        status,
+        path,
+        ip_address: ip_address.map(str::to_owned),
+        client_ip_unverified: None,
+    }
+}
 
 /// How long after one verification mail was sent *because of a refused
 /// sign-in* the same account is not sent another by that path (U-5).
@@ -96,8 +120,16 @@ fn status_name(status: &UserStatus) -> &'static str {
 impl<A: AuditLogRepository> SignInRefusalSink for RepositorySignInRefusalSink<A> {
     fn refused<'a>(&'a self, refusal: SignInRefusal) -> DirectoryFuture<'a, ()> {
         Box::pin(async move {
-            // The row names the status and the path and nothing else: no
-            // credential, no token, no address.
+            // The row names the status and the path, and what a token exchange
+            // said about the end user's address: no credential, no token, no
+            // mail address.
+            let mut metadata = serde_json::json!({
+                "status": status_name(&refusal.status),
+                "path": refusal.path,
+            });
+            if let Some(ip) = &refusal.client_ip_unverified {
+                metadata["client_ip_unverified"] = ip.as_str().into();
+            }
             let entry = CreateAuditLogEntry {
                 tenant_id: refusal.tenant_id,
                 actor_id: refusal.user_id,
@@ -106,10 +138,7 @@ impl<A: AuditLogRepository> SignInRefusalSink for RepositorySignInRefusalSink<A>
                 resource_id: Some(refusal.user_id),
                 outcome: AuditOutcome::Denied,
                 ip_address: refusal.ip_address.clone(),
-                metadata: Some(serde_json::json!({
-                    "status": status_name(&refusal.status),
-                    "path": refusal.path,
-                })),
+                metadata: Some(metadata),
                 organization_id: None,
             };
             if let Err(error) = self.audit.append(entry).await {

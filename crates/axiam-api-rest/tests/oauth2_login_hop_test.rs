@@ -760,6 +760,7 @@ async fn push_handle(
                 ..Default::default()
             },
             expires_at: chrono::Utc::now() + chrono::Duration::seconds(lifetime_secs),
+            resumed: None,
         })
         .await
         .expect("the pushed request must store");
@@ -1989,6 +1990,7 @@ async fn push_handle_with_pkce(db: &Surreal<TestDb>, tenant_id: Uuid, client_id:
                 ..Default::default()
             },
             expires_at: chrono::Utc::now() + chrono::Duration::seconds(60),
+            resumed: None,
         })
         .await
         .expect("the pushed request must store");

@@ -35,6 +35,12 @@
 //! while `created_at` is exported and deliberately not erased. Both are
 //! expressible only because the two questions are asked separately.
 //!
+//! # Outside the `user` row
+//!
+//! [`STORES_OUTSIDE_USER_ROW`] declares the other places that hold an IP
+//! address, a user agent or a copy of a person's data, and what erasure does
+//! to each (H-074). A gate fails when a table with such a column is missing.
+//!
 //! # What this inventory does not decide
 //!
 //! Each erasure path keeps its own path-specific clauses: the terminal
@@ -352,14 +358,112 @@ pub const USER_COLUMNS: &[UserColumn] = &[
         name: "federation_provisioned_at",
         erasure: Some(Erasure::ToNone),
         export: None,
-        note: "U-bundle L3 (schema v128): when federated first sign-in created \
-               the account, written only by the server. It marks an account \
+        note: "U-bundle L3 (schema v128): when federated first sign-in, or \
+               SCIM without a password, created the account, written only by \
+               the server. It marks an account \
                with no password of its own, so the last-way-in rule and the \
                link step-up treat it as federated-only; unlike the legacy \
                `metadata.provisioned_by` it is not user-writable. Both erasure \
                paths clear it. Not exported: it describes how AXIAM created \
                the account rather than the subject (like \
                `credential_changed_at`).",
+    },
+    UserColumn {
+        name: "no_password_version",
+        erasure: Some(Erasure::ToNone),
+        export: None,
+        note: "S5g-M2 (schema v145): the `credential_version` at which the \
+               lock or the unlock of an account-lock report wrote a random \
+               hash to an account that had no password of its own, so that it \
+               still counts as one. Written only by the server; a counter's \
+               value, which says nothing about the subject. Not exported, like \
+               `federation_provisioned_at`, which it qualifies.",
+    },
+    UserColumn {
+        name: "directory_withdrawn_at",
+        erasure: Some(Erasure::ToNone),
+        export: None,
+        note: "S2 review N4 (schema v134): when the directory sync found the \
+               account's entry disabled or gone, written only by the server. \
+               Lifting an administrator's lock then makes the account \
+               `Inactive`. Both erasure paths clear it. Not exported: like \
+               `directory_external_id` it belongs to the directory link, and \
+               the account's status says the same.",
+    },
+];
+
+/// What erasing an account does to a store outside the `user` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtErasure {
+    /// The account's rows are deleted.
+    Deleted,
+    /// The rows stay with the columns cleared; the store's note says by which
+    /// kinds of erasure.
+    Scrubbed,
+    /// Nothing: the rows age out on their own.
+    Expires,
+    /// Nothing: the rows stay.
+    Kept,
+}
+
+/// One store outside the `user` row that holds personal data.
+#[derive(Debug, Clone, Copy)]
+pub struct StoreOutsideUserRow {
+    /// The table.
+    pub table: &'static str,
+    /// The columns that hold the data.
+    pub columns: &'static [&'static str],
+    /// What erasure does to the account's rows.
+    pub at_erasure: AtErasure,
+    /// Why, and until when the data lives.
+    pub note: &'static str,
+}
+
+/// The stores outside the `user` row that hold an IP address, a user agent or a
+/// copy of a person's data.
+pub const STORES_OUTSIDE_USER_ROW: &[StoreOutsideUserRow] = &[
+    StoreOutsideUserRow {
+        table: "session",
+        columns: &["ip_address", "user_agent"],
+        at_erasure: AtErasure::Deleted,
+        note: "deleted by Art. 17 erasure and by account deletion",
+    },
+    StoreOutsideUserRow {
+        table: "session_client",
+        columns: &["user_id", "client_id"],
+        at_erasure: AtErasure::Deleted,
+        note: "which clients took part in a session; goes with the sessions",
+    },
+    StoreOutsideUserRow {
+        table: "export_job",
+        columns: &["encrypted_blob"],
+        at_erasure: AtErasure::Deleted,
+        note: "a ready job holds the whole export, addresses and user agents included; \
+               also deleted once the job is over",
+    },
+    StoreOutsideUserRow {
+        table: "audit_log",
+        columns: &["ip_address"],
+        at_erasure: AtErasure::Scrubbed,
+        note: "the append-only audit trail keeps the event; Art. 17 erasure clears the \
+               address, an administrator's deletion does not, and the rows leave with \
+               audit retention",
+    },
+    StoreOutsideUserRow {
+        table: "consent",
+        columns: &["ip_address", "user_agent"],
+        at_erasure: AtErasure::Scrubbed,
+        note: "the row stays as the Art. 7(1) record that consent was given; Art. 17 \
+               erasure and an administrator's deletion clear the address and user agent, \
+               and the `erased_consent_client_data` job clears them for accounts removed \
+               before they did",
+    },
+    StoreOutsideUserRow {
+        table: "rate_limit_bucket",
+        columns: &["id"],
+        at_erasure: AtErasure::Expires,
+        note: "the record key can hold a client address; the `rate_limit_bucket` job \
+               deletes a bucket once no limiter can read it, within the hour",
     },
 ];
 
@@ -486,7 +590,9 @@ mod tests {
              phone_number_verified_at = NONE, \
              address = NONE, \
              directory_external_id = NONE, \
-             federation_provisioned_at = NONE"
+             federation_provisioned_at = NONE, \
+             no_password_version = NONE, \
+             directory_withdrawn_at = NONE"
         );
     }
 

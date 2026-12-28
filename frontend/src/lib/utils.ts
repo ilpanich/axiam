@@ -70,6 +70,14 @@ export function formatDateTime(iso: string): string {
 }
 
 /**
+ * Whether `iso` names a moment after now. Null, absent and unparseable values
+ * do not.
+ */
+export function isFutureDate(iso: string | null | undefined): boolean {
+  return !!iso && new Date(iso).getTime() > Date.now();
+}
+
+/**
  * Converts a string to a URL/slug-safe format.
  * E.g. "My Organization" -> "my-organization"
  */

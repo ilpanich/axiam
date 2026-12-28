@@ -130,7 +130,7 @@ jobs:
       - run: npm run build
 
   validate-workflow-and-compose-yaml:
-    name: Validate — this workflow + the b3/b5 compose overrides
+    name: Validate — this workflow + the b3/b5/b7 compose overrides
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -139,6 +139,7 @@ jobs:
           python3 -c "import yaml; yaml.safe_load(open('.github/workflows/examples-smoke.yml')); print('examples-smoke.yml OK')"
           python3 -c "import yaml; yaml.safe_load(open('examples/b3-mesh-delegation-grpc/docker-compose.grpc-port.override.yml')); print('docker-compose.grpc-port.override.yml OK')"
           python3 -c "import yaml; yaml.safe_load(open('examples/b5-rp-logout-app/docker-compose.host-gateway.override.yml')); print('docker-compose.host-gateway.override.yml OK')"
+          python3 -c "import yaml; yaml.safe_load(open('examples/b7-mcp-server/docker-compose.cimd-http.override.yml')); print('docker-compose.cimd-http.override.yml OK')"
 
   # ---------------------------------------------------------------------
   # Tier 2 — the real thing: every example run against the actual e2e
@@ -187,7 +188,7 @@ jobs:
       # visibility).
       - run: sudo apt-get update && sudo apt-get install -y jq protobuf-compiler python3
 
-      # Two example-scoped overrides, each explained in its own header comment:
+      # Three example-scoped overrides, each explained in its own header comment:
       #
       #   b3's docker-compose.grpc-port.override.yml publishes the gRPC port
       #   and widens its bind address (the base e2e stack does neither by
@@ -199,7 +200,11 @@ jobs:
       #   it is the only one for which "localhost" means the container rather
       #   than this runner; without the alias every delivery is refused and
       #   b5 step 3 fails.
-      - name: Bring up the e2e stack (+ b3 gRPC port and b5 host-gateway overrides)
+      #
+      #   b7's docker-compose.cimd-http.override.yml sets
+      #   AXIAM__OAUTH2__CIMD_ALLOW_HTTP, without which the server refuses the
+      #   tenant setting b7's client metadata mode needs.
+      - name: Bring up the e2e stack (+ the b3, b5 and b7 overrides)
         run: |
           # Three secrets are mandatory in a release build; each one unset makes
           # the server fail closed and panic on startup with exit 101, long
@@ -218,6 +223,12 @@ jobs:
           export AXIAM__AMQP__SIGNING_KEY
           AXIAM__AUTH__PEPPER="$(openssl rand -hex 32)"
           export AXIAM__AUTH__PEPPER
+          # E2E-1: throwaway 32-byte key (hex) so the stack can create CAs.
+          AXIAM__AUTH__PKI_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          export AXIAM__AUTH__PKI_ENCRYPTION_KEY
+          # E2E-2: the same for MFA secrets.
+          AXIAM__AUTH__MFA_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          export AXIAM__AUTH__MFA_ENCRYPTION_KEY
           # A6: AMQP is TLS-only — mint the broker's throwaway CA and
           # certificate before compose starts, the same as ci.yml's E2E job.
           bash scripts/gen-broker-tls.sh
@@ -228,6 +239,7 @@ jobs:
             -f docker/docker-compose.e2e.yml \
             -f examples/b3-mesh-delegation-grpc/docker-compose.grpc-port.override.yml \
             -f examples/b5-rp-logout-app/docker-compose.host-gateway.override.yml \
+            -f examples/b7-mcp-server/docker-compose.cimd-http.override.yml \
             up -d --build --wait --wait-timeout 300
 
       - name: Seed org/tenant/admin
@@ -332,4 +344,5 @@ jobs:
             -f docker/docker-compose.e2e.yml \
             -f examples/b3-mesh-delegation-grpc/docker-compose.grpc-port.override.yml \
             -f examples/b5-rp-logout-app/docker-compose.host-gateway.override.yml \
+            -f examples/b7-mcp-server/docker-compose.cimd-http.override.yml \
             down -v

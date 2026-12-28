@@ -39,6 +39,9 @@ export interface AccountLockReport {
   tenant_id: string;
   user_id: string;
   change_id: string;
+  /** The account's status before the lock, which an unlock returns it to.
+   * Absent on an older server and on a report filed before it was recorded. */
+  previous_status?: string | null;
   old_email: string;
   new_email: string;
   changed_at: string;

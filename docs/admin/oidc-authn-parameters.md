@@ -169,6 +169,13 @@ interaction `prompt=none` forbids. A positive `max_age` is unchanged: the
 comparison is `elapsed >= max_age` with no leeway in the relying party's favour,
 and a sign-in that still does not meet it is answered `login_required`.
 
+**The sign-in must have happened.** For `prompt=login`, `prompt=consent`,
+`prompt=select_account` and `max_age=0` the server records the request when it
+sends the browser to the sign-in page, and answers it with a code only for a
+sign-in after that, in the same browser and once. Otherwise the relying party
+gets `login_required`. See
+[the loop guard](browser-login-hop.md#the-marker-is-not-proof-of-a-sign-in).
+
 **`prompt=none` is a login-status oracle, and it is audited.** A registered
 relying party learns, without interaction, whether this browser is signed in.
 That is inherent to the parameter; it is bounded to clients registered in the
@@ -199,6 +206,8 @@ renders the consent screen and no relying party has to change.
 lives 60 seconds (RFC 9126 §2.2). A relying party that uses PAR *and* needs its
 end users to sign in at AXIAM will see `invalid_request_uri` whenever a user
 takes longer than a minute to type a password; the recovery is to push again.
+A user who is signed in already and is asked to sign in again or to consent has
+[ten minutes](browser-login-hop.md#the-par-window-bounds-the-hop).
 A `prompt=none` inside a pushed request cannot be read before the hop is built,
 so an anonymous browser is sent to sign in first and the request is then
 refused rather than converted into a code — no token is ever issued behind an
@@ -416,7 +425,14 @@ provider **by itself**, for OIDC, OAuth2, SAML and Apple providers alike:
   Where the provider states when it authenticated the person (OIDC `auth_time`,
   SAML `AuthnInstant`), the callback **refuses** an instant earlier than the
   start of the sign-in by more than the 60-second clock-skew allowance: the
-  provider answered from a session it already held. Where it states nothing
+  provider answered from a session it already held. An instant within the
+  allowance is accepted and recorded as the start of the sign-in, not as
+  stated: recorded earlier, it would predate the authorization request, which
+  would then never be satisfied. A session, and the `auth_time` of its ID
+  tokens, can therefore look **up to 60 seconds younger** than the
+  authentication the provider stated, and a `max_age` can be met by one that is
+  up to 60 seconds older than it allows. An ordinary sign-in is dated as the
+  provider states it. Where it states nothing
   (every plain-OAuth2 provider, an OIDC provider that omits `auth_time`) the
   sign-in is accepted on the strength of the request alone and logged at
   `info`; the `honour` lane then judges the session that results, exactly as

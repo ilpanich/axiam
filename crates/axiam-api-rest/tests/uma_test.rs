@@ -20,8 +20,11 @@ use axiam_api_rest::authz::AuthzChecker;
 use axiam_api_rest::register_api_v1_routes;
 use axiam_api_rest::state::AppState;
 use axiam_auth::config::AuthConfig;
+use axiam_auth::machine::{MachineAdmission, MachinePrincipals};
 use axiam_auth::token::{AUD_M2M, AUD_USER, SubjectKind, issue_access_token};
 use axiam_authz::AuthorizationEngine;
+use axiam_authz::decision_cache::{DecisionCache, DecisionCacheConfig};
+use axiam_authz::types::{AccessRequest, SubjectScope};
 use axiam_core::models::oauth2_client::AuthnRequestParamsMode;
 use axiam_core::models::oauth2_client::CreateOAuth2Client;
 use axiam_core::models::organization::CreateOrganization;
@@ -41,8 +44,8 @@ use axiam_core::repository::{
 use axiam_db::repository::{
     SurrealGroupRepository, SurrealOAuth2ClientRepository, SurrealOrganizationRepository,
     SurrealPermissionRepository, SurrealResourceRepository, SurrealRoleRepository,
-    SurrealScopeRepository, SurrealSessionRepository, SurrealTenantRepository,
-    SurrealUserRepository,
+    SurrealScopeRepository, SurrealServiceAccountRepository, SurrealSessionRepository,
+    SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_db::{SharedRateLimitConfig, SharedRateLimitCounter};
 use serde_json::{Value, json};
@@ -385,11 +388,20 @@ fn uma_state(f: &Fixture) -> AppState<TestDb> {
     state
 }
 
+/// The machine-principal check the composition root registers (H-026).
+fn machine_admission(db: &Surreal<TestDb>) -> Arc<dyn MachineAdmission> {
+    Arc::new(MachinePrincipals::new(
+        SurrealServiceAccountRepository::new(db.clone()),
+        SurrealOAuth2ClientRepository::new(db.clone()),
+    ))
+}
+
 macro_rules! test_app {
     ($f:expr) => {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($f.auth.clone()))
+                .app_data(web::Data::new(machine_admission(&$f.db)))
                 .app_data(web::Data::new(uma_state(&$f)))
                 .app_data(web::Data::new(make_authz(&$f.db)))
                 .configure(|cfg| {
@@ -564,6 +576,28 @@ async fn permission_endpoint_refuses_a_user_token_even_with_the_scope() {
         status, 403,
         "a permission ticket must be bound to a client, and a user token names none"
     );
+}
+
+/// H-026: a PAT ends with the client it was issued to. Deleting the resource
+/// server's client refuses the token it still holds, instead of leaving it good
+/// until its `exp`; another client's PAT is unaffected.
+#[actix_web::test]
+async fn permission_endpoint_refuses_the_pat_of_a_deleted_client() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let clients = SurrealOAuth2ClientRepository::new(f.db.clone());
+    let ask = json!([{ "resource_id": f.resource_id, "resource_scopes": ["view"] }]);
+
+    let (status, body) = perm!(app, f, pat(&f, &f.rs_client_id), ask.clone());
+    assert_eq!(status, 201, "a live client's PAT: {body}");
+
+    let client = clients
+        .get_by_client_id(f.tenant_id, &f.rs_client_id)
+        .await
+        .unwrap();
+    clients.delete(f.tenant_id, client.id).await.unwrap();
+    let (status, body) = perm!(app, f, pat(&f, &f.rs_client_id), ask.clone());
+    assert_eq!(status, 401, "a deleted client's PAT: {body}");
 }
 
 /// A scope the resource never declared is refused at mint time. The resource
@@ -1564,6 +1598,48 @@ async fn the_grant_refuses_a_claim_token_whose_session_is_revoked() {
     assert_eq!(body["error"], "invalid_grant");
 }
 
+/// H-041: a `claim_token` naming another user's live session is refused as one
+/// whose session is revoked.
+#[actix_web::test]
+async fn the_grant_refuses_a_claim_token_naming_another_users_session() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let ticket = mint_view_ticket!(app, f);
+    // The requesting party's own token, over a session that is somebody else's.
+    let foreign = SurrealSessionRepository::new(f.db.clone())
+        .create(CreateSession {
+            tenant_id: f.tenant_id,
+            user_id: Uuid::new_v4(),
+            token_hash: Uuid::new_v4().to_string(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            authenticated_at: chrono::Utc::now(),
+            amr: vec![],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
+        .await
+        .unwrap();
+    let claim = issue_access_token(
+        f.user_id,
+        f.tenant_id,
+        f.org_id,
+        &[],
+        &f.auth,
+        foreign.id.to_string(),
+        AUD_USER,
+    )
+    .unwrap();
+
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, ticket, claim);
+    assert_eq!(
+        status, 400,
+        "a mismatched claim_token minted an RPT: {body}"
+    );
+    assert_eq!(body["error"], "invalid_grant");
+}
+
 /// **N3.** A locked account's token is refused too, so a resource server that
 /// verifies RPTs locally never receives one.
 #[actix_web::test]
@@ -1720,6 +1796,36 @@ async fn an_rpt_is_never_a_user_credential_on_the_rest_api() {
         .await
         .unwrap();
     assert_eq!(introspect!(app, f, rpt)["active"], false);
+}
+
+/// An RPT is not the requesting party's sign-in, so it cannot be the
+/// `claim_token` of another ticket: a client holding one RPT could otherwise
+/// obtain further permissions of that user. The refusal comes before the
+/// ticket is consumed, so the user's own token still redeems it.
+#[actix_web::test]
+async fn the_grant_refuses_an_rpt_as_the_claim_token() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let first = mint_view_ticket!(app, f);
+    let own = user_token(&f);
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, first, own);
+    assert_eq!(status, 200, "redemption failed: {body}");
+    let rpt = body["access_token"].as_str().unwrap().to_string();
+
+    let second = mint_view_ticket!(app, f);
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, second, rpt);
+    assert_eq!(status, 400, "an RPT redeemed another ticket: {body}");
+    assert_eq!(body["error"], "invalid_grant", "{body}");
+    assert_eq!(
+        body["error_description"], "the claim_token is not a live user access token",
+        "the refusal must read like every other claim_token refusal"
+    );
+
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, second, own);
+    assert_eq!(
+        status, 200,
+        "the refused claim_token burned the ticket: {body}"
+    );
 }
 
 /// Wave-5 review F5. Every claim_token refusal answers the same
@@ -1887,4 +1993,73 @@ async fn a_token_pre_issue_patch_enriches_the_rpt() {
         claims.permissions.is_some(),
         "the RPT keeps its permissions"
     );
+}
+
+/// S2 review N1, #1061: narrowing or deregistering a resource set takes access
+/// away as the resource routes do, so it flushes the decision cache, also when a
+/// retry finds the scope or the set gone.
+#[actix_web::test]
+async fn narrowing_or_deregistering_a_resource_set_flushes_the_decision_cache() {
+    let f = setup().await;
+    let cache = Arc::new(DecisionCache::new(DecisionCacheConfig {
+        ttl: std::time::Duration::from_secs(300),
+        max_entries_per_tenant: 1000,
+    }));
+    let engine: Arc<dyn AuthzChecker> = Arc::new(
+        AuthorizationEngine::new(
+            SurrealRoleRepository::new(f.db.clone()),
+            SurrealPermissionRepository::new(f.db.clone()),
+            SurrealResourceRepository::new(f.db.clone()),
+            SurrealScopeRepository::new(f.db.clone()),
+            SurrealGroupRepository::new(f.db.clone()),
+        )
+        .with_decision_cache(Arc::clone(&cache)),
+    );
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(f.auth.clone()))
+            .app_data(web::Data::new(machine_admission(&f.db)))
+            .app_data(web::Data::new(uma_state(&f)))
+            .app_data(web::Data::new(Arc::clone(&engine)))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+
+    let put = || {
+        test::TestRequest::put()
+            .set_json(json!({ "name": "narrowed", "type": "document", "resource_scopes": [] }))
+    };
+    for (what, request, status) in [
+        ("update", put(), 200),
+        ("repeated update", put(), 200),
+        ("delete", test::TestRequest::delete(), 204),
+        ("repeated delete", test::TestRequest::delete(), 404),
+    ] {
+        engine
+            .check_access(&AccessRequest {
+                tenant_id: f.tenant_id,
+                subject_scope: SubjectScope::Tenant,
+                subject_id: f.user_id,
+                action: "view".into(),
+                resource_id: f.resource_id,
+                scope: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(cache.tenant_len(f.tenant_id), 1, "{what}: cached");
+        let request = request
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/uma2/rreg/resource_set/{}", f.resource_id))
+            .insert_header((
+                "Authorization",
+                format!("Bearer {}", pat(&f, &f.rs_client_id)),
+            ))
+            .to_request();
+        assert_eq!(
+            test::call_service(&app, request).await.status(),
+            status,
+            "{what}"
+        );
+        assert_eq!(cache.tenant_len(f.tenant_id), 0, "{what}: flushed");
+    }
 }

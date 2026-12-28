@@ -28,10 +28,12 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axiam_auth::service::{RepositoryDirectoryAuditSink, account_may_act};
+use axiam_core::models::account_lock_report::CreateEmailChangeNotice;
 use axiam_core::models::audit::AuditLogEntry;
 use axiam_core::models::directory::{
     DirectoryAuthError, DirectoryKind, GroupMapping, NewDirectoryConfig,
@@ -41,17 +43,23 @@ use axiam_core::models::directory_sync::{
     AUDIT_GROUPS_MAPPED, AUDIT_SYNC_ATTRIBUTE_SKIPPED, AUDIT_SYNC_RUN, AUDIT_SYNC_SAFETY_VALVE,
     AUDIT_SYNC_USER_SKIPPED, DirectorySyncResult, DirectorySyncState,
 };
+use axiam_core::models::federation::CreateFederationLink;
 use axiam_core::models::group::CreateGroup;
 use axiam_core::models::oauth2_client::CreateRefreshToken;
 use axiam_core::models::session::CreateSession;
-use axiam_core::models::user::{CreateDirectoryAccount, CreateUser, UpdateUser, User, UserStatus};
+use axiam_core::models::user::{
+    AddressChangeSink, CreateDirectoryAccount, CreateUser, ReplacedAddress, UpdateUser, User,
+    UserStatus,
+};
 use axiam_core::repository::{
-    AuditLogFilter, AuditLogRepository, DirectoryConfigRepository, DirectorySyncStateRepository,
-    GroupRepository, Pagination, RefreshTokenRepository, SessionRepository, UserRepository,
+    AccountLockReportRepository, AuditLogFilter, AuditLogRepository, DirectoryConfigRepository,
+    DirectorySyncStateRepository, FederationLinkRepository, GroupRepository, Pagination,
+    RefreshTokenRepository, SessionRepository, UserRepository,
 };
 use axiam_db::repository::{
-    SurrealAuditLogRepository, SurrealDirectoryConfigRepository,
-    SurrealDirectorySyncStateRepository, SurrealGroupRepository, SurrealRefreshTokenRepository,
+    SurrealAccountLockReportRepository, SurrealAuditLogRepository,
+    SurrealDirectoryConfigRepository, SurrealDirectorySyncStateRepository,
+    SurrealFederationLinkRepository, SurrealGroupRepository, SurrealRefreshTokenRepository,
     SurrealSessionRepository, SurrealUserRepository,
 };
 use axiam_directory::config::validate;
@@ -127,12 +135,19 @@ struct Harness {
     sessions: SurrealSessionRepository<Db>,
     refresh: SurrealRefreshTokenRepository<Db>,
     states: SurrealDirectorySyncStateRepository<Db>,
+    links: SurrealFederationLinkRepository<Db>,
+    lock_reports: SurrealAccountLockReportRepository<Db>,
     config_repo: ConfigRepo,
     sync: Sync,
     /// `(tenant, user)` for every decision-cache flush the mapper made.
     flushes: Arc<Mutex<Vec<(Uuid, Uuid)>>>,
+    /// When set, the next flush first lets a sign-in land: a session for the
+    /// user the flush names, as a concurrent login would write it.
+    sign_in_at_flush: Arc<AtomicBool>,
     /// What the job reported to the SSF port (G-5, T23.5.3).
     ssf: Arc<RecordingAccountSink>,
+    /// The address changes the job reported (SCIM-NOTICE).
+    changes: Arc<RecordingAddressSink>,
     staff: Uuid,
     ops: Uuid,
 }
@@ -163,6 +178,23 @@ impl axiam_core::models::ssf::SsfSystemAccountSink for RecordingAccountSink {
         _user: &'a axiam_core::models::user::User,
     ) -> axiam_core::models::ssf::SsfFuture<'a, ()> {
         Box::pin(async {})
+    }
+}
+
+/// One address change: `(user, previous address, was it verified, new address)`.
+type AddressChange = (Uuid, String, bool, String);
+
+#[derive(Default)]
+struct RecordingAddressSink(Mutex<Vec<AddressChange>>);
+
+impl AddressChangeSink for RecordingAddressSink {
+    fn address_changed(&self, replaced: ReplacedAddress, after: &User) {
+        self.0.lock().unwrap().push((
+            after.id,
+            replaced.email,
+            replaced.verified,
+            after.email.clone(),
+        ));
     }
 }
 
@@ -271,12 +303,20 @@ async fn build(setup: Setup) -> Harness {
         Arc::new(support::loopback_client(client_limits())),
     ));
     let flushes = Arc::new(Mutex::new(Vec::new()));
+    let sign_in_at_flush = Arc::new(AtomicBool::new(false));
     let slot = MembershipChangeSlot::new();
     {
         let flushes = Arc::clone(&flushes);
+        let sign_in = Arc::clone(&sign_in_at_flush);
+        let sessions = sessions.clone();
         slot.set(Arc::new(move |tenant, user| {
             let flushes = Arc::clone(&flushes);
+            let sign_in = sign_in.swap(false, Ordering::SeqCst);
+            let sessions = sessions.clone();
             Box::pin(async move {
+                if sign_in {
+                    write_session(&sessions, tenant, user).await;
+                }
                 flushes.lock().unwrap().push((tenant, user));
             })
         }));
@@ -284,6 +324,7 @@ async fn build(setup: Setup) -> Harness {
     let mapper = RepositoryGroupMapper::new(Arc::clone(&authenticator), groups.clone())
         .with_change_slot(slot);
     let ssf = Arc::new(RecordingAccountSink::default());
+    let changes = Arc::new(RecordingAddressSink::default());
     let sync = DirectorySync::new(
         config_repo.clone(),
         authenticator,
@@ -295,7 +336,8 @@ async fn build(setup: Setup) -> Harness {
         Arc::new(RepositoryDirectoryAuditSink(audit.clone())),
     )
     .with_limits(setup.limits)
-    .with_ssf_sink(ssf.clone());
+    .with_ssf_sink(ssf.clone())
+    .with_address_sink(changes.clone());
 
     Harness {
         tenant_id,
@@ -306,13 +348,43 @@ async fn build(setup: Setup) -> Harness {
         sessions,
         refresh,
         states,
+        links: SurrealFederationLinkRepository::new(db.clone()),
+        lock_reports: SurrealAccountLockReportRepository::new(db.clone()),
         config_repo,
         sync,
         flushes,
+        sign_in_at_flush,
         ssf,
+        changes,
         staff,
         ops,
     }
+}
+
+/// A live session for `user_id`, as a sign-in writes it: `(id, token_hash)`.
+async fn write_session(
+    sessions: &SurrealSessionRepository<Db>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> (Uuid, String) {
+    let token_hash = Uuid::new_v4().to_string();
+    let id = sessions
+        .create(CreateSession {
+            tenant_id,
+            user_id,
+            token_hash: token_hash.clone(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: Utc::now() + Age::hours(1),
+            authenticated_at: Utc::now(),
+            amr: vec![],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    (id, token_hash)
 }
 
 impl Harness {
@@ -322,6 +394,7 @@ impl Harness {
     async fn account(&self, name: &str, external_id: &str) -> Uuid {
         self.users
             .create_directory_account(CreateDirectoryAccount {
+                id: axiam_core::id::new_id(),
                 tenant_id: self.tenant_id,
                 username: name.into(),
                 email: format!("{name}@example.com"),
@@ -368,6 +441,25 @@ impl Harness {
             .unwrap();
     }
 
+    async fn set_verified(&self, id: Uuid) {
+        self.users
+            .update(
+                self.tenant_id,
+                id,
+                UpdateUser {
+                    email_verified_at: Some(Some(Utc::now())),
+                    ..UpdateUser::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The address changes reported since the last call.
+    fn take_changes(&self) -> Vec<AddressChange> {
+        std::mem::take(&mut self.changes.0.lock().unwrap())
+    }
+
     async fn rows(&self, action: &str) -> Vec<AuditLogEntry> {
         self.audit
             .list(
@@ -408,6 +500,36 @@ impl Harness {
         let mut state = self.state().await;
         state.last_attempt_at = Some(Utc::now() - Age::hours(2));
         self.states.save(&state).await.unwrap();
+    }
+
+    /// Make the tenant due for a **full** run.
+    async fn age_full(&self) {
+        let mut state = self.state().await;
+        state.last_attempt_at = Some(Utc::now() - Age::hours(2));
+        state.full_required = true;
+        self.states.save(&state).await.unwrap();
+    }
+
+    /// Link a provider identity to `user_id`, as "link an identity" does.
+    async fn link(&self, user_id: Uuid) {
+        self.links
+            .create(CreateFederationLink {
+                tenant_id: self.tenant_id,
+                user_id,
+                federation_config_id: Uuid::new_v4(),
+                external_subject: format!("sub-{user_id}"),
+                external_email: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn link_count(&self, user_id: Uuid) -> usize {
+        self.links
+            .get_by_user_id(self.tenant_id, user_id)
+            .await
+            .unwrap()
+            .len()
     }
 
     /// A state that makes the next run an incremental one from `watermark`.
@@ -458,25 +580,7 @@ impl Harness {
     }
 
     async fn live_session(&self, user_id: Uuid) -> (Uuid, String) {
-        let token_hash = Uuid::new_v4().to_string();
-        let id = self
-            .sessions
-            .create(CreateSession {
-                tenant_id: self.tenant_id,
-                user_id,
-                token_hash: token_hash.clone(),
-                ip_address: None,
-                user_agent: None,
-                expires_at: Utc::now() + Age::hours(1),
-                authenticated_at: Utc::now(),
-                amr: vec![],
-                browser_token_hash: None,
-                lineage_id: None,
-            })
-            .await
-            .unwrap()
-            .id;
-        (id, token_hash)
+        write_session(&self.sessions, self.tenant_id, user_id).await
     }
 
     async fn live_refresh_token(&self, user_id: Uuid) -> String {
@@ -622,6 +726,37 @@ async fn a_vanished_entry_deactivates_the_account_and_takes_back_what_the_direct
     );
 }
 
+/// S1 gate A: a sign-in that lands after the job's first revocation and before
+/// the status change must not leave a session on the deactivated account.
+#[tokio::test]
+async fn a_sign_in_during_the_deactivation_leaves_no_session() {
+    let mut setup = Setup::open_ldap(vec![bob()]);
+    setup.mapped = true;
+    let h = build(setup).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.account("bob", BOB_UUID).await;
+    h.groups
+        .add_directory_member(h.tenant_id, alice_id, h.staff)
+        .await
+        .unwrap();
+    h.sign_in_at_flush.store(true, Ordering::SeqCst);
+
+    h.run_one().await;
+
+    assert!(
+        !h.sign_in_at_flush.load(Ordering::SeqCst),
+        "the interleaving must have been exercised"
+    );
+    assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
+    assert!(
+        h.sessions
+            .list_by_user(h.tenant_id, alice_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[tokio::test]
 async fn a_second_run_changes_and_audits_nothing_more() {
     let h = build(Setup::open_ldap(vec![bob()])).await;
@@ -661,21 +796,110 @@ async fn a_deactivation_is_reported_to_the_ssf_port_once() {
     assert_eq!(h.ssf.disabled.lock().unwrap().len(), 1);
 }
 
-/// A pending-verification and a locked directory account are deactivated too:
-/// the directory's word is about the person, whatever AXIAM thought of the
-/// account's state.
+/// The directory's word is about the person, whatever AXIAM thought of the
+/// account's state: a pending account is deactivated. A locked one keeps the
+/// lock, which only an administrator lifts (S2 review N4), and loses its
+/// sessions and what the directory gave it all the same. Once, not at each run.
 #[tokio::test]
-async fn pending_and_locked_accounts_are_deactivated_when_their_entry_vanishes() {
-    let h = build(Setup::open_ldap(vec![])).await;
+async fn a_pending_account_is_deactivated_and_a_locked_one_stays_locked() {
+    let mut setup = Setup::open_ldap(vec![]);
+    setup.mapped = true;
+    let h = build(setup).await;
     let pending = h.account("pending", ALICE_UUID).await;
     let locked = h.account("locked", BOB_UUID).await;
+    h.groups
+        .add_directory_member(h.tenant_id, locked, h.staff)
+        .await
+        .unwrap();
     h.set_status(pending, UserStatus::PendingVerification).await;
     h.set_status(locked, UserStatus::Locked).await;
+    let (session, _) = h.live_session(locked).await;
+    let refresh = h.live_refresh_token(locked).await;
 
     let report = h.run_one().await;
     assert_eq!(report.deactivated_vanished, 2);
     assert_eq!(h.status(pending).await, UserStatus::Inactive);
-    assert_eq!(h.status(locked).await, UserStatus::Inactive);
+    assert_eq!(h.status(locked).await, UserStatus::Locked);
+    assert!(h.sessions.get_by_id(h.tenant_id, session).await.is_err());
+    assert!(
+        h.refresh
+            .get_by_token_hash(h.tenant_id, &refresh)
+            .await
+            .is_err()
+    );
+    assert!(h.group_ids(locked).await.is_empty());
+    let rows = h.rows_for(AUDIT_ACCOUNT_DEACTIVATED, locked).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].metadata["status"], "Locked");
+    let told: Vec<Uuid> = h
+        .ssf
+        .disabled
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, user, _)| *user)
+        .collect();
+    assert_eq!(told, [pending], "the lock was there before");
+
+    h.age_full().await;
+    assert_eq!(h.run_one().await.changed(), 0);
+    assert_eq!(h.rows(AUDIT_ACCOUNT_DEACTIVATED).await.len(), 2);
+}
+
+/// The unlock of an account its directory has disabled does not make it
+/// usable: it becomes what the sync would have made it. Setting it `Active`
+/// after that is the administrator's explicit choice, as for any other.
+#[tokio::test]
+async fn an_unlock_while_the_directory_disables_the_entry_leaves_the_account_inactive() {
+    let disabled = || alice().with_values("pwdAccountLockedTime", &["000001010000Z"]);
+    let h = build(Setup::open_ldap(vec![disabled(), bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.set_status(alice_id, UserStatus::Locked).await;
+    assert_eq!(h.run_one().await.deactivated_disabled, 1);
+    assert_eq!(h.status(alice_id).await, UserStatus::Locked);
+
+    h.set_status(alice_id, UserStatus::Active).await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
+    assert!(account_may_act(&h.user(alice_id).await).is_err());
+
+    h.set_status(alice_id, UserStatus::Active).await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Active);
+}
+
+/// The entry is enabled again: the account stays locked, and the unlock then
+/// makes it usable.
+#[tokio::test]
+async fn an_unlock_after_the_entry_returned_makes_the_account_active() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.set_status(alice_id, UserStatus::Locked).await;
+    h.run_one().await;
+
+    h.server.set_entries(vec![alice(), bob()]);
+    h.age_full().await;
+    h.run_one().await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Locked);
+    h.set_status(alice_id, UserStatus::Active).await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Active);
+}
+
+/// Locked accounts whose entries are long gone are not deactivations waiting to
+/// happen: they do not trip the valve at every run.
+#[tokio::test]
+async fn locked_accounts_already_handled_do_not_count_for_the_valve() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    h.account("bob", BOB_UUID).await;
+    for i in 0..6 {
+        let marker = format!("00000000-0000-4000-8000-0000000005{i:02}");
+        let id = h.account(&format!("gone{i}"), &marker).await;
+        h.set_status(id, UserStatus::Locked).await;
+        h.users
+            .deactivate_directory_account(h.tenant_id, id)
+            .await
+            .unwrap()
+            .expect("handled");
+    }
+    assert_eq!(h.run_one().await.changed(), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -947,6 +1171,178 @@ async fn a_colliding_change_is_skipped_and_audited_and_the_rest_is_applied() {
     // The local accounts are exactly as they were.
     assert_eq!(h.user(carol.id).await.email, "carol@example.com");
     assert_eq!(h.user(dave.id).await.username, "dave");
+}
+
+/// H-144: a locked account keeps its identity whatever the directory says; the
+/// skip is recorded, the display name still follows and the run is not failed.
+#[tokio::test]
+async fn a_locked_account_keeps_its_username_and_address_and_the_skip_is_recorded() {
+    let h = build(Setup::open_ldap(vec![
+        alice()
+            .with_values("uid", &["alice.other"])
+            .with_values("mail", &["other@example.com"])
+            .with_values("displayName", &["Alice Changed"]),
+        bob().with_values("mail", &["bob.new@example.com"]),
+    ]))
+    .await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    let bob_id = h.account("bob", BOB_UUID).await;
+    h.set_status(alice_id, UserStatus::Locked).await;
+
+    let report = h.run_one().await;
+
+    let after = h.user(alice_id).await;
+    assert_eq!(after.email, "alice@example.com");
+    assert_eq!(after.username, "alice");
+    assert_eq!(after.status, UserStatus::Locked);
+    assert_eq!(after.metadata["oidc"]["name"], "Alice Changed");
+    assert_eq!(report.attributes_skipped, 2);
+    assert_eq!(report.accounts_skipped, 0);
+    assert_eq!(
+        h.user(bob_id).await.email,
+        "bob.new@example.com",
+        "the run went on"
+    );
+    let skipped = h.rows_for(AUDIT_SYNC_ATTRIBUTE_SKIPPED, alice_id).await;
+    assert_eq!(skipped.len(), 2);
+    assert!(
+        skipped
+            .iter()
+            .all(|row| row.metadata["reason"] == "account_locked")
+    );
+
+    // Unlocked, the account follows its entry again at the next full run.
+    h.set_status(alice_id, UserStatus::Active).await;
+    h.age_full().await;
+    h.run_one().await;
+    assert_eq!(h.user(alice_id).await.email, "other@example.com");
+}
+
+/// H-144: the owner of the old address reported the change; the report restored
+/// it. An entry that still carries the attacker's address must not bring it
+/// back.
+#[tokio::test]
+async fn an_open_lock_report_keeps_the_restored_address() {
+    const ATTACKER: &str = "attacker@example.net";
+    let h = build(Setup::open_ldap(vec![
+        alice().with_values("mail", &[ATTACKER]),
+    ]))
+    .await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.users
+        .update(
+            h.tenant_id,
+            alice_id,
+            UpdateUser {
+                email: Some(ATTACKER.into()),
+                ..UpdateUser::default()
+            },
+        )
+        .await
+        .unwrap();
+    let notice = h
+        .lock_reports
+        .create_notice(CreateEmailChangeNotice {
+            tenant_id: h.tenant_id,
+            user_id: alice_id,
+            old_email: "alice@example.com".into(),
+            new_email: ATTACKER.into(),
+            token_hash: "a".repeat(64),
+            expires_at: Utc::now() + Age::days(7),
+        })
+        .await
+        .unwrap();
+    h.lock_reports
+        .redeem_notice(h.tenant_id, notice.id, &"a".repeat(64))
+        .await
+        .unwrap();
+    assert_eq!(h.user(alice_id).await.email, "alice@example.com");
+    assert_eq!(h.status(alice_id).await, UserStatus::Locked);
+
+    h.run_one().await;
+    assert_eq!(h.user(alice_id).await.email, "alice@example.com");
+}
+
+/// SCIM-NOTICE: the verification belonged to the previous address. The change
+/// is told once, with that address, and the account stays usable.
+#[tokio::test]
+async fn a_changed_address_is_unverified_and_told_once() {
+    let h = build(Setup::open_ldap(vec![
+        alice().with_values("mail", &["alice.new@example.com"]),
+        bob().with_values("displayName", &["Bob Renamed"]),
+    ]))
+    .await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    let bob_id = h.account("bob", BOB_UUID).await;
+    h.set_verified(alice_id).await;
+    h.set_verified(bob_id).await;
+
+    assert_eq!(h.run_one().await.attributes_updated, 2);
+    let after = h.user(alice_id).await;
+    assert_eq!(after.email, "alice.new@example.com");
+    assert!(after.email_verified_at.is_none());
+    assert!(
+        account_may_act(&after).is_ok(),
+        "an unverified address locks out nobody"
+    );
+    assert_eq!(
+        h.take_changes(),
+        [(
+            alice_id,
+            "alice@example.com".to_owned(),
+            true,
+            "alice.new@example.com".to_owned()
+        )]
+    );
+    // Another attribute is not the address.
+    assert!(h.user(bob_id).await.email_verified_at.is_some());
+
+    // The address is verified; the next run finds nothing to change.
+    h.set_verified(alice_id).await;
+    h.age_full().await;
+    h.run_one().await;
+    assert!(h.user(alice_id).await.email_verified_at.is_some());
+    assert_eq!(h.take_changes(), []);
+}
+
+/// Nothing is told of a change that was not made.
+#[tokio::test]
+async fn an_address_that_is_not_applied_is_not_told() {
+    let h = build(Setup::open_ldap(vec![
+        alice()
+            .with_values("mail", &["other@example.com"])
+            .with_values("displayName", &["Alice Changed"]),
+        bob().with_values("mail", &["carol@example.com"]),
+    ]))
+    .await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    let bob_id = h.account("bob", BOB_UUID).await;
+    h.local_account("carol").await;
+    for id in [alice_id, bob_id] {
+        h.set_verified(id).await;
+    }
+    h.set_status(alice_id, UserStatus::Locked).await;
+
+    h.run_one().await;
+    assert_eq!(h.take_changes(), []);
+    for id in [alice_id, bob_id] {
+        assert!(h.user(id).await.email_verified_at.is_some());
+    }
+}
+
+/// Two replicas run the job at the same time: one of them changed the address.
+#[tokio::test]
+async fn two_runs_at_once_tell_a_change_once() {
+    let h = build(Setup::open_ldap(vec![
+        alice().with_values("mail", &["alice.new@example.com"]),
+    ]))
+    .await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.set_verified(alice_id).await;
+    let (one, two) = tokio::join!(h.run(), h.run());
+    assert_eq!(one.reports.len() + two.reports.len(), 2, "both ran");
+    assert_eq!(h.user(alice_id).await.email, "alice.new@example.com");
+    assert_eq!(h.take_changes().len(), 1);
 }
 
 /// A name that differs from the account's only in case is the account's own, not
@@ -1652,6 +2048,129 @@ async fn an_empty_directory_does_not_disable_the_tenant() {
     ));
     for id in ids {
         assert_eq!(h.status(id).await, UserStatus::Active);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Federation links (H-135)
+// ---------------------------------------------------------------------------
+
+/// A vanished entry suspends the links with the account; the next full run,
+/// which finds the entry still gone, deletes them.
+#[tokio::test]
+async fn the_links_of_a_vanished_account_are_deleted_by_the_next_full_run() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    let bob_id = h.account("bob", BOB_UUID).await;
+    h.link(alice_id).await;
+    h.link(bob_id).await;
+
+    h.run_one().await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
+    assert_eq!(h.link_count(alice_id).await, 1, "suspended, not yet gone");
+
+    h.age_full().await;
+    h.run_one().await;
+    assert_eq!(h.link_count(alice_id).await, 0);
+    assert_eq!(h.link_count(bob_id).await, 1);
+}
+
+/// A disable, by the directory or by an administrator, keeps the links: a
+/// re-enabled account has them back.
+#[tokio::test]
+async fn a_disabled_account_keeps_its_links() {
+    let h = build(Setup::open_ldap(vec![
+        alice().with_values("pwdAccountLockedTime", &["000001010000Z"]),
+        bob(),
+    ]))
+    .await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    let bob_id = h.account("bob", BOB_UUID).await;
+    h.link(alice_id).await;
+    h.link(bob_id).await;
+    h.set_status(bob_id, UserStatus::Inactive).await;
+
+    h.run_one().await;
+    h.age_full().await;
+    h.run_one().await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
+    assert_eq!(h.status(bob_id).await, UserStatus::Inactive);
+    assert_eq!(h.link_count(alice_id).await, 1);
+    assert_eq!(h.link_count(bob_id).await, 1);
+
+    // The entry was gone for one run and is back: nothing was lost.
+    h.server.set_entries(vec![bob()]);
+    h.set_status(alice_id, UserStatus::Active).await;
+    h.age_full().await;
+    h.run_one().await;
+    h.server.set_entries(vec![alice(), bob()]);
+    h.set_status(alice_id, UserStatus::Active).await;
+    h.age_full().await;
+    h.run_one().await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Active);
+    assert_eq!(h.link_count(alice_id).await, 1);
+}
+
+/// The deletion decides on the stored row: an account that is live again, or
+/// that carries another marker by then, keeps its links.
+#[tokio::test]
+async fn the_deletion_itself_refuses_a_live_or_relinked_account() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.link(alice_id).await;
+    let delete = |marker: &'static str| {
+        h.users
+            .delete_links_of_vanished_directory_account(h.tenant_id, alice_id, marker)
+    };
+    assert_eq!(delete(ALICE_UUID).await.unwrap(), 0, "active");
+    h.set_status(alice_id, UserStatus::Inactive).await;
+    assert_eq!(delete(BOB_UUID).await.unwrap(), 0, "another entry");
+    assert_eq!(h.link_count(alice_id).await, 1);
+    assert_eq!(delete(ALICE_UUID).await.unwrap(), 1);
+    assert_eq!(h.link_count(alice_id).await, 0);
+}
+
+/// A wrong base DN answers "not found" for everyone. With nobody present there
+/// is no evidence that anyone left, however small the tenant.
+#[tokio::test]
+async fn a_run_that_finds_nobody_deletes_no_link() {
+    let h = build(Setup::open_ldap(vec![])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.link(alice_id).await;
+    for _ in 0..3 {
+        h.run_one().await;
+        h.age_full().await;
+    }
+    assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
+    assert_eq!(h.link_count(alice_id).await, 1);
+}
+
+/// The safety valve covers the links too, on its own thresholds: too many of
+/// them at once are kept, and the rest of the run is applied.
+#[tokio::test]
+async fn the_valve_keeps_the_links_when_too_many_would_go() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let bob_id = h.account("bob", BOB_UUID).await;
+    let carol_id = h.account("carol", CAROL_UUID).await;
+    let mut gone = Vec::new();
+    for i in 0..5 {
+        let id = h
+            .account(
+                &format!("u{i}"),
+                &format!("00000000-0000-4000-8000-0000000005{i:02}"),
+            )
+            .await;
+        h.link(id).await;
+        h.set_status(id, UserStatus::Inactive).await;
+        gone.push(id);
+    }
+
+    let report = h.run_one().await;
+    assert_eq!(report.deactivated_vanished, 1, "carol is still handled");
+    assert_eq!(h.status(carol_id).await, UserStatus::Inactive);
+    assert_eq!(h.status(bob_id).await, UserStatus::Active);
+    for id in gone {
+        assert_eq!(h.link_count(id).await, 1);
     }
 }
 

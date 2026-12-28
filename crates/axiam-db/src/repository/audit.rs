@@ -41,19 +41,23 @@ use crate::helpers::{CountRow, paginate, take_first_or_not_found};
 // ---------------------------------------------------------------------------
 
 /// Query 2b of `pseudonymize_actor` (#808): one `SELECT` over the four
-/// network-role actions, then one `UPDATE` that clears, per row, the field its
-/// action names. The `IF` per field leaves every other field as it was.
+/// network-role actions and the rows about a reactor's question (S5g-L3), then
+/// one `UPDATE` that clears, per row, the field its action names. The `IF` per
+/// field leaves every other field as it was.
 ///
 /// `{scope}` is the erasure's partition clause ([`erasure_scope_clause`]).
 const ERASE_GRANTEE_SQL: &str = "\
     LET $rows = (SELECT VALUE id FROM audit_log \
         WHERE {scope} \
-        AND action IN ['network_role.assigned', 'network_role.unassigned', \
-                       'network_role.assign_refused', 'network_role.unassign_refused'] \
+        AND (action IN ['network_role.assigned', 'network_role.unassigned', \
+                        'network_role.assign_refused', 'network_role.unassign_refused'] \
+             OR string::starts_with(action, 'reactor.')) \
         AND ((action IN ['network_role.assigned', 'network_role.unassigned'] \
               AND metadata.grantee.kind = 'user' AND metadata.grantee.id = $user_id) \
              OR (action IN ['network_role.assign_refused', 'network_role.unassign_refused'] \
-                 AND (metadata.after.user = $user_id OR metadata.before.user = $user_id)))); \
+                 AND (metadata.after.user = $user_id OR metadata.before.user = $user_id)) \
+             OR (string::starts_with(action, 'reactor.') \
+                 AND metadata.account_id = $user_id))); \
     UPDATE $rows SET \
         metadata.grantee.id = IF action IN ['network_role.assigned', 'network_role.unassigned'] \
             AND metadata.grantee.kind = 'user' AND metadata.grantee.id = $user_id \
@@ -63,7 +67,10 @@ const ERASE_GRANTEE_SQL: &str = "\
             THEN $nil_uuid ELSE metadata.after.user END, \
         metadata.before.user = IF action IN ['network_role.assign_refused', \
                 'network_role.unassign_refused'] AND metadata.before.user = $user_id \
-            THEN $nil_uuid ELSE metadata.before.user END";
+            THEN $nil_uuid ELSE metadata.before.user END, \
+        metadata.account_id = IF string::starts_with(action, 'reactor.') \
+                AND metadata.account_id = $user_id \
+            THEN $nil_uuid ELSE metadata.account_id END";
 
 #[derive(Debug, SurrealValue)]
 struct AuditLogRow {
@@ -682,6 +689,8 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         // (e) resource_id → nil UUID in entries where resource_id == user_id
         // (f) metadata.grantee.id → nil UUID in `network_role.assigned` /
         //     `.unassigned` rows naming the user as grantee (#758 (e))
+        // (g) metadata.account_id → nil UUID in `reactor.*` rows about a
+        //     question whose sign-in or token was the user's (S5g-L3)
         //
         // NOTE: In SurrealDB in-memory engine (used by tests) the $auth context is not
         // set, so the permission check may be bypassed. The application-layer guard
@@ -719,7 +728,8 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         // Query 1: scrub actor fields + metadata PII on all entries for this actor.
         // `metadata.forwarded_for_claimed` is the request row's second client
         // address (the caller's leftmost `X-Forwarded-For` entry, #752), so it
-        // goes with `ip_address` (#794).
+        // goes with `ip_address` (#794), as does the address a backend named
+        // for the user on a token exchange (H-149).
         // Not the erasure's own record (#784): it names the erased account as
         // its actor on purpose, is written after the scrub, and carries only
         // the pseudonym — a unit stalled past its claim's lease that scrubs
@@ -730,7 +740,8 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
              actor_id = $nil_uuid, \
              metadata.actor_pseudonym = $pseudonym, \
              ip_address = NONE, \
-             metadata.forwarded_for_claimed = NONE{} \
+             metadata.forwarded_for_claimed = NONE, \
+             metadata.client_ip_unverified = NONE{} \
              WHERE {scope} AND actor_id = $user_id \
              AND NOT (action = 'gdpr.user_pseudonymized' AND metadata.pseudonym = $pseudonym)",
             pii_set
@@ -786,7 +797,10 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         // R112-09 (a)). A service account's or a group's key is not `user`,
         // so it is not matched.
         //
-        // One `SELECT` reads the trail for all four actions (#808, R112-15:
+        // The rows about a reactor's question (`reactor.*`) name the account
+        // it was about in `metadata.account_id`, with the system as actor.
+        //
+        // One `SELECT` reads the trail for all these actions (#808, R112-15:
         // three of them read the tenant's whole prefix three times), and one
         // `UPDATE` clears each field only where its own action and predicate
         // hold, so a row is changed exactly as the three statements did.

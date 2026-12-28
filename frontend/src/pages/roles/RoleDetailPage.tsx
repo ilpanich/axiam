@@ -2,6 +2,8 @@ import { useState } from "react";
 import { useParams } from "react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  alreadyAssignedMessage,
+  assignErrorMessage,
   canChangeInherit,
   roleService,
   type RoleGroupAssignment,
@@ -24,7 +26,7 @@ import {
 import { resourceService } from "@/services/resources";
 import { scopeService } from "@/services/scopes";
 import { useToast } from "@/hooks/useToast";
-import { getApiErrorMessage } from "@/lib/apiError";
+import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FormDialog } from "@/components/FormDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -47,6 +49,7 @@ import { cn, formatDate } from "@/lib/utils";
 import { Textarea } from "@/components/ui/textarea";
 import { SectionCard, InfoRow, ActionBadge } from "@/components/shared";
 import {
+  AssignmentRedundancyHint,
   AssignmentScopeBadge,
   InheritToggle,
   ResourceScopePicker,
@@ -58,6 +61,12 @@ import {
   type InheritChangeTarget,
 } from "@/components/AssignmentInheritChange";
 import { useResourceNames } from "@/hooks/useResourceNames";
+import {
+  ASSIGNMENT_GONE,
+  otherAssignmentsNote,
+  unassignLabelSuffix,
+} from "@/lib/assignmentText";
+import { useIsOrganizationScope } from "@/lib/grantReach";
 import { invalidateEntity } from "@/lib/queryInvalidation";
 import { useMakeRoleGlobalGuard } from "@/hooks/useMakeRoleGlobalGuard";
 import { MakeRoleGlobalConfirm } from "@/components/MakeRoleGlobalConfirm";
@@ -450,6 +459,8 @@ interface AssignGroupDialogProps {
   roleId: string;
   /** A global role takes no `inherit` flag — the server refuses it (S-10). */
   roleIsGlobal: boolean;
+  /** Who holds the role now, and where. */
+  assignments: readonly RoleGroupAssignment[];
   onAssigned: () => void;
 }
 
@@ -458,6 +469,7 @@ function AssignGroupDialog({
   onClose,
   roleId,
   roleIsGlobal,
+  assignments,
   onAssigned,
 }: AssignGroupDialogProps) {
   const [selectedGroupId, setSelectedGroupId] = useState("");
@@ -472,6 +484,12 @@ function AssignGroupDialog({
   const [assigning, setAssigning] = useState(false);
   const [error, setError] = useState("");
 
+  const takenIds = new Set(
+    assignments
+      .filter((a) => a.resource_id === (scopeResourceId || null))
+      .map((a) => a.group.id),
+  );
+
   const { data: groups = [], isLoading } = useQuery({
     queryKey: ["groups"],
     queryFn: () => groupService.list(),
@@ -482,6 +500,10 @@ function AssignGroupDialog({
     e.preventDefault();
     if (!selectedGroupId) {
       setError("Please select a group.");
+      return;
+    }
+    if (takenIds.has(selectedGroupId)) {
+      setError(alreadyAssignedMessage("group"));
       return;
     }
     setAssigning(true);
@@ -500,10 +522,9 @@ function AssignGroupDialog({
       setInherit(true);
       onClose();
     } catch (err) {
-      // Surfaced verbatim: the server refuses a second assignment of the same
-      // role to the same group with 409 whatever scope is asked for, and
-      // "Failed to assign group" would hide which of the two it was.
-      setError(getApiErrorMessage(err));
+      // "Failed to assign group" would hide that it already holds the role on
+      // this scope.
+      setError(assignErrorMessage(err, "group"));
     } finally {
       setAssigning(false);
     }
@@ -549,8 +570,9 @@ function AssignGroupDialog({
           >
             <option value="">Select a group…</option>
             {groups.map((g: Group) => (
-              <option key={g.id} value={g.id}>
+              <option key={g.id} value={g.id} disabled={takenIds.has(g.id)}>
                 {g.name}
+                {takenIds.has(g.id) ? " (already assigned)" : ""}
               </option>
             ))}
           </select>
@@ -559,9 +581,18 @@ function AssignGroupDialog({
       <div className="mt-4">
         <ResourceScopePicker
           id="assign-group-scope"
+          roleIsGlobal={roleIsGlobal}
           value={scopeResourceId}
           onChange={setScopeResourceId}
           subject="group"
+        />
+      </div>
+      <div className="mt-2">
+        <AssignmentRedundancyHint
+          subject="group"
+          held={assignments.filter((a) => a.group.id === selectedGroupId)}
+          resourceId={scopeResourceId}
+          roleIsGlobal={roleIsGlobal}
         />
       </div>
       {inheritOffered && (
@@ -591,6 +622,8 @@ interface AssignServiceAccountDialogProps {
   roleId: string;
   /** A global role takes no `inherit` flag — the server refuses it (S-10). */
   roleIsGlobal: boolean;
+  /** Who holds the role now, and where. */
+  assignments: readonly RoleServiceAccountAssignment[];
   onAssigned: () => void;
 }
 
@@ -607,6 +640,7 @@ function AssignServiceAccountDialog({
   onClose,
   roleId,
   roleIsGlobal,
+  assignments,
   onAssigned,
 }: AssignServiceAccountDialogProps) {
   const [selectedId, setSelectedId] = useState("");
@@ -619,6 +653,12 @@ function AssignServiceAccountDialog({
   const [assigning, setAssigning] = useState(false);
   const [error, setError] = useState("");
 
+  const takenIds = new Set(
+    assignments
+      .filter((a) => a.resource_id === (scopeResourceId || null))
+      .map((a) => a.service_account.id),
+  );
+
   const { data: serviceAccounts = [], isLoading } = useQuery({
     queryKey: ["service-accounts"],
     queryFn: () => serviceAccountService.getAll(),
@@ -629,6 +669,10 @@ function AssignServiceAccountDialog({
     e.preventDefault();
     if (!selectedId) {
       setError("Please select a service account.");
+      return;
+    }
+    if (takenIds.has(selectedId)) {
+      setError(alreadyAssignedMessage("service account"));
       return;
     }
     setAssigning(true);
@@ -647,10 +691,8 @@ function AssignServiceAccountDialog({
       setInherit(true);
       onClose();
     } catch (err) {
-      // Verbatim, for the same reason the group dialog is: a 409 means this
-      // account already holds the role, whichever scope was asked for, and a
-      // generic message would hide which of the two failures it was.
-      setError(getApiErrorMessage(err));
+      // As in the group dialog.
+      setError(assignErrorMessage(err, "service account"));
     } finally {
       setAssigning(false);
     }
@@ -696,8 +738,9 @@ function AssignServiceAccountDialog({
           >
             <option value="">Select a service account…</option>
             {serviceAccounts.map((sa: ServiceAccount) => (
-              <option key={sa.id} value={sa.id}>
+              <option key={sa.id} value={sa.id} disabled={takenIds.has(sa.id)}>
                 {sa.name}
+                {takenIds.has(sa.id) ? " (already assigned)" : ""}
               </option>
             ))}
           </select>
@@ -706,9 +749,18 @@ function AssignServiceAccountDialog({
       <div className="mt-4">
         <ResourceScopePicker
           id="assign-service-account-scope"
+          roleIsGlobal={roleIsGlobal}
           value={scopeResourceId}
           onChange={setScopeResourceId}
           subject="service account"
+        />
+      </div>
+      <div className="mt-2">
+        <AssignmentRedundancyHint
+          subject="service account"
+          held={assignments.filter((a) => a.service_account.id === selectedId)}
+          resourceId={scopeResourceId}
+          roleIsGlobal={roleIsGlobal}
         />
       </div>
       {inheritOffered && (
@@ -878,7 +930,7 @@ export function RoleDetailPage() {
     setEditOpen(true);
   }
 
-  // S-10b — making a role global widens its non-inheritable assignments to
+  // S-10b, RS-2 — making a role global widens its scoped assignments to
   // everywhere; the guard asks first, and otherwise saves exactly as before.
   const makeGlobalGuard = useMakeRoleGlobalGuard();
 
@@ -966,6 +1018,15 @@ export function RoleDetailPage() {
   // Resource names for the scope badges on both member lists.
   const { nameFor } = useResourceNames();
 
+  const organizationScope = useIsOrganizationScope();
+  // One subject can appear once per scope: these count its rows.
+  const userRows = (id: string) =>
+    assignedUsers.filter((a) => a.user.id === id).length;
+  const groupRows = (id: string) =>
+    assignedGroups.filter((a) => a.group.id === id).length;
+  const serviceAccountRows = (id: string) =>
+    assignedServiceAccounts.filter((a) => a.service_account.id === id).length;
+
   const unassignUserMutation = useMutation({
     mutationFn: (a: RoleUserAssignment) =>
       roleService.unassignFromUser(roleId!, a.user.id, a.resource_id),
@@ -974,6 +1035,12 @@ export function RoleDetailPage() {
       setUnassignUser(null);
     },
     onError: (err: unknown) => {
+      if (getApiErrorStatus(err) === 404) {
+        invalidateEntity(queryClient, "role-users");
+        setUnassignUser(null);
+        toast({ description: ASSIGNMENT_GONE });
+        return;
+      }
       toast({ description: getApiErrorMessage(err), variant: "destructive" });
     },
   });
@@ -986,6 +1053,12 @@ export function RoleDetailPage() {
       setUnassignGroup(null);
     },
     onError: (err: unknown) => {
+      if (getApiErrorStatus(err) === 404) {
+        invalidateEntity(queryClient, "role-groups");
+        setUnassignGroup(null);
+        toast({ description: ASSIGNMENT_GONE });
+        return;
+      }
       toast({ description: getApiErrorMessage(err), variant: "destructive" });
     },
   });
@@ -1002,6 +1075,12 @@ export function RoleDetailPage() {
       setUnassignServiceAccount(null);
     },
     onError: (err: unknown) => {
+      if (getApiErrorStatus(err) === 404) {
+        invalidateEntity(queryClient, "role-service-accounts");
+        setUnassignServiceAccount(null);
+        toast({ description: ASSIGNMENT_GONE });
+        return;
+      }
       toast({ description: getApiErrorMessage(err), variant: "destructive" });
     },
   });
@@ -1214,6 +1293,7 @@ export function RoleDetailPage() {
                         nameFor={nameFor}
                         tenantScope={a.tenant_scope}
                         inherit={a.inherit}
+                        roleIsGlobal={role.is_global}
                       />
                     </div>
                     <p className="text-xs text-muted-foreground">{a.user.email}</p>
@@ -1234,7 +1314,11 @@ export function RoleDetailPage() {
                       />
                     )}
                     <button
-                      aria-label={`Unassign ${a.user.username}`}
+                      aria-label={`Unassign ${a.user.username}${unassignLabelSuffix(
+                        userRows(a.user.id),
+                        a.resource_id,
+                        nameFor,
+                      )}`}
                       onClick={() => setUnassignUser(a)}
                       className="p-1.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-colors"
                     >
@@ -1270,6 +1354,7 @@ export function RoleDetailPage() {
                       nameFor={nameFor}
                       tenantScope={a.tenant_scope}
                       inherit={a.inherit}
+                      roleIsGlobal={role.is_global}
                     />
                   </div>
                   <div className="flex items-center gap-2">
@@ -1288,7 +1373,11 @@ export function RoleDetailPage() {
                       />
                     )}
                     <button
-                      aria-label={`Unassign group ${a.group.name}`}
+                      aria-label={`Unassign group ${a.group.name}${unassignLabelSuffix(
+                        groupRows(a.group.id),
+                        a.resource_id,
+                        nameFor,
+                      )}`}
                       onClick={() => setUnassignGroup(a)}
                       className="p-1.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-colors"
                     >
@@ -1330,6 +1419,7 @@ export function RoleDetailPage() {
                         nameFor={nameFor}
                         tenantScope={a.tenant_scope}
                         inherit={a.inherit}
+                        roleIsGlobal={role.is_global}
                       />
                     </div>
                     <p className="text-xs text-muted-foreground font-mono">
@@ -1352,7 +1442,11 @@ export function RoleDetailPage() {
                       />
                     )}
                     <button
-                      aria-label={`Unassign service account ${a.service_account.name}`}
+                      aria-label={`Unassign service account ${a.service_account.name}${unassignLabelSuffix(
+                        serviceAccountRows(a.service_account.id),
+                        a.resource_id,
+                        nameFor,
+                      )}`}
                       onClick={() => setUnassignServiceAccount(a)}
                       className="p-1.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-colors"
                     >
@@ -1427,14 +1521,31 @@ export function RoleDetailPage() {
         }}
         title="Assign User"
         actionLabel="Assign"
+        existingIds={
+          new Set(
+            assignedUsers
+              .filter((a) => a.resource_id === (assignUserScope || null))
+              .map((a) => a.user.id),
+          )
+        }
+        existingLabel="Already assigned"
         header={
           <div className="flex flex-col gap-4">
             <ResourceScopePicker
               id="assign-user-scope"
+              roleIsGlobal={role.is_global}
               value={assignUserScope}
               onChange={setAssignUserScope}
               subject="user"
             />
+            {assignUserScope &&
+              assignedUsers.some((a) => a.resource_id === null) && (
+                <p role="note" className="text-xs text-amber-300/90">
+                  {role.is_global
+                    ? "This role is global: it already applies to every resource for the users who hold it."
+                    : `For a user who already holds this role ${organizationScope ? "organization-wide" : "tenant-wide"}, a scoped assignment adds nothing unless a deny or “this resource only” is involved.`}
+                </p>
+              )}
             {assignUserScope && !role.is_global && (
               <InheritToggle
                 id="assign-user-inherit"
@@ -1463,7 +1574,10 @@ export function RoleDetailPage() {
           } catch (err) {
             // The dialog swallows the rejection, so the 409 an already-assigned
             // user produces would otherwise look like a click that did nothing.
-            toast({ description: getApiErrorMessage(err), variant: "destructive" });
+            toast({
+              description: assignErrorMessage(err, "user"),
+              variant: "destructive",
+            });
             throw err;
           }
         }}
@@ -1475,6 +1589,7 @@ export function RoleDetailPage() {
         onClose={() => setAssignGroupOpen(false)}
         roleId={roleId!}
         roleIsGlobal={role.is_global}
+        assignments={assignedGroups}
         onAssigned={() => {
           invalidateEntity(queryClient, "role-groups");
           setAssignGroupOpen(false);
@@ -1488,9 +1603,18 @@ export function RoleDetailPage() {
         onConfirm={() => unassignUser && unassignUserMutation.mutate(unassignUser)}
         title="Unassign User"
         description={
-          unassignUser?.resource_id
-            ? `Remove this role from "${unassignUser.user.display_name ?? unassignUser.user.username}" under "${nameFor(unassignUser.resource_id)}"? Any global assignment of the same role is left alone.`
-            : `Remove this role from "${unassignUser?.user.display_name ?? unassignUser?.user.username}"?`
+          unassignUser
+            ? `Remove this role from "${unassignUser.user.display_name ?? unassignUser.user.username}"${
+                unassignUser.resource_id
+                  ? ` under "${nameFor(unassignUser.resource_id)}"`
+                  : ""
+              }?${otherAssignmentsNote(
+                userRows(unassignUser.user.id) - 1,
+                unassignUser.resource_id,
+                role.is_global,
+                organizationScope,
+              )}`
+            : ""
         }
         isLoading={unassignUserMutation.isPending}
       />
@@ -1502,9 +1626,18 @@ export function RoleDetailPage() {
         onConfirm={() => unassignGroup && unassignGroupMutation.mutate(unassignGroup)}
         title="Unassign Group"
         description={
-          unassignGroup?.resource_id
-            ? `Remove this role from group "${unassignGroup.group.name}" under "${nameFor(unassignGroup.resource_id)}"? Any global assignment of the same role is left alone.`
-            : `Remove this role from group "${unassignGroup?.group.name}"?`
+          unassignGroup
+            ? `Remove this role from group "${unassignGroup.group.name}"${
+                unassignGroup.resource_id
+                  ? ` under "${nameFor(unassignGroup.resource_id)}"`
+                  : ""
+              }?${otherAssignmentsNote(
+                groupRows(unassignGroup.group.id) - 1,
+                unassignGroup.resource_id,
+                role.is_global,
+                organizationScope,
+              )}`
+            : ""
         }
         isLoading={unassignGroupMutation.isPending}
       />
@@ -1515,6 +1648,7 @@ export function RoleDetailPage() {
         onClose={() => setAssignServiceAccountOpen(false)}
         roleId={roleId!}
         roleIsGlobal={role.is_global}
+        assignments={assignedServiceAccounts}
         onAssigned={() => {
           invalidateEntity(queryClient, "role-service-accounts");
           setAssignServiceAccountOpen(false);
@@ -1545,9 +1679,18 @@ export function RoleDetailPage() {
         }
         title="Unassign Service Account"
         description={
-          unassignServiceAccount?.resource_id
-            ? `Remove this role from service account "${unassignServiceAccount.service_account.name}" under "${nameFor(unassignServiceAccount.resource_id)}"? Any global assignment of the same role is left alone.`
-            : `Remove this role from service account "${unassignServiceAccount?.service_account.name}"?`
+          unassignServiceAccount
+            ? `Remove this role from service account "${unassignServiceAccount.service_account.name}"${
+                unassignServiceAccount.resource_id
+                  ? ` under "${nameFor(unassignServiceAccount.resource_id)}"`
+                  : ""
+              }?${otherAssignmentsNote(
+                serviceAccountRows(unassignServiceAccount.service_account.id) - 1,
+                unassignServiceAccount.resource_id,
+                role.is_global,
+                organizationScope,
+              )}`
+            : ""
         }
         isLoading={unassignServiceAccountMutation.isPending}
       />

@@ -251,7 +251,10 @@ access token carries `client_id` and `sid` (see [Session](#the-session-it-create
 or replayed token, a provider that is switched off, a provider that does not
 exist, an account that may not sign in, a first sign-in whose mapped username
 or email is already taken by another account, and a `login.post_auth` veto are
-all the same `invalid_grant` with the same description. A caller cannot tell a wrong token from a wrong
+all the same `invalid_grant` with the same description. The browser sign-in's
+offer to link the provider to the existing account
+([linking during a sign-in](federation-account-linking.md#4-during-a-sign-in))
+is not made here. A caller cannot tell a wrong token from a wrong
 configuration. The reason is in the server log and the audit record
 (`reason_code`), where an operator can read it.
 
@@ -340,7 +343,9 @@ The order is the design. Each step runs before the next.
    `aud` containing a listed ID or the provider's web client ID; or, with no
    `azp`, a single listed `aud`. `exp` is in the future (60 seconds of clock
    leeway). `iat` is no older than `max_token_age_secs` and not in the future
-   beyond the leeway.
+   beyond the leeway. An `nbf`, when present, is not in the future beyond the
+   leeway, and `exp`, `iat` and `nbf` are numbers from 0 to the end of the year
+   9999; a fraction of a second is accepted.
 6. **Shape and nonce.** The token has ID-token shape: `nonce` present and
    equal to the SHA-256 hex of the request's `nonce` (hex case ignored), and no access-token,
    refresh-token or logout-token `typ` (`at+jwt` and the like) in the header or
@@ -356,7 +361,9 @@ The order is the design. Each step runs before the next.
    interactive sign-in ([`sdks/CONTRACT.md`](../../sdks/CONTRACT.md) §22): a
    veto, a `require_mfa` (this grant has no step-up to perform) or a
    `fail_closed` reactor failure refuses the sign-in as the same generic
-   `invalid_grant`, before any session or token exists.
+   `invalid_grant`, before any session or token exists. For a first sign-in
+   `user.pre_create` and then `login.post_auth` fire before the account is
+   created, and a refusal of either creates nothing.
 9. **Consent**, then **issue**: the session, the access token, the optional
    refresh token and the optional ID token.
 
@@ -507,7 +514,8 @@ The `reason_code` is where a refusal is told apart: `provider_not_found`,
 `nonce_missing`, `nonce_mismatch`, `replayed`, `replay_guard_unavailable`,
 `subject_unmapped`, `provisioning_conflict` (a first sign-in whose mapped
 username or email another account already holds), `account_refused`,
-`reactor_denied` (the `login.post_auth` gate refused), `server_error`, the
+`reactor_denied` (a `login.post_auth` reactor refused, or `user.pre_create` on a
+first sign-in), `server_error`, the
 OAuth2 error code of a request-level refusal (`invalid_request` for a missing
 `provider`, `id_token` or `nonce` or an over-long nonce, `invalid_scope`,
 `consent_required`), and `accepted`.

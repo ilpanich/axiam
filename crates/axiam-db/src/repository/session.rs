@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{CountRow, take_first_or_not_found, thrown};
+use crate::helpers::{CountRow, retry_on_write_conflict, take_first_or_not_found, thrown};
 use crate::repository::user::{UserRow, user_by_id_sql, user_in_tenant_from_rows};
 use crate::session_validation_cache::SessionValidationCache;
 
@@ -561,8 +561,8 @@ impl<C: Connection> SurrealSessionRepository<C> {
         Ok(counted.first().map_or(0, |r| r.total))
     }
 
-    /// Is the session behind an access token's `jti` still usable? (D-15 /
-    /// REQ-7.)
+    /// Is the session behind an access token still usable, by `user_id`, the
+    /// token's subject? (D-15 / REQ-7.)
     ///
     /// Named `_checked` rather than `is_session_active` so it can never be
     /// confused with `axiam_api_rest::SessionValidator::is_session_active`,
@@ -575,17 +575,25 @@ impl<C: Connection> SurrealSessionRepository<C> {
     /// request. With one attached, a repeat check inside the TTL is answered in
     /// process.
     ///
+    /// Another user's session is not usable (H-041): the answer is the `false`
+    /// of a revoked one, from the cache and from the database alike.
+    ///
     /// Negative answers are never cached (see the module docs), so a revoked or
     /// unknown session always costs a read and can never be resurrected.
-    pub async fn is_session_active_checked(&self, tenant_id: Uuid, session_id: Uuid) -> bool {
+    pub async fn is_session_active_checked(
+        &self,
+        tenant_id: Uuid,
+        session_id: Uuid,
+        user_id: Uuid,
+    ) -> bool {
         if let Some(cache) = &self.validation_cache
-            && cache.get(tenant_id, session_id) == Some(true)
+            && cache.get(tenant_id, session_id, user_id) == Some(true)
         {
             return true;
         }
 
         match self.get_by_id(tenant_id, session_id).await {
-            Ok(session) if session.expires_at > Utc::now() => {
+            Ok(session) if usable_by(&session, user_id) => {
                 if let Some(cache) = &self.validation_cache {
                     cache.insert_valid(tenant_id, session_id, session.user_id, session.expires_at);
                 }
@@ -611,7 +619,7 @@ impl<C: Connection> SurrealSessionRepository<C> {
         user_id: Uuid,
     ) -> (bool, Option<AxiamResult<User>>) {
         if let Some(cache) = &self.validation_cache
-            && cache.get(tenant_id, session_id) == Some(true)
+            && cache.get(tenant_id, session_id, user_id) == Some(true)
         {
             return (true, None);
         }
@@ -635,7 +643,7 @@ impl<C: Connection> SurrealSessionRepository<C> {
             .map_err(DbError::from)
             .and_then(|rows| session_in_tenant_from_rows(rows, &tenant_id.to_string(), session_id));
         match session {
-            Ok(session) if session.expires_at > Utc::now() => {
+            Ok(session) if usable_by(&session, user_id) => {
                 if let Some(cache) = &self.validation_cache {
                     cache.insert_valid(tenant_id, session_id, session.user_id, session.expires_at);
                 }
@@ -649,6 +657,293 @@ impl<C: Connection> SurrealSessionRepository<C> {
             _ => (false, None),
         }
     }
+}
+
+/// The rows one page of a session sweep reads: `$limit` of `table` after the
+/// record key `after` (nil for the start). A range of keys, so a page costs the
+/// same wherever it lies; `due` marks the rows to look at more closely, because
+/// a condition here would make a page read on until enough rows match it.
+#[doc(hidden)]
+pub fn session_sweep_page(table: &str, after: Uuid) -> String {
+    let columns = match table {
+        "session" => "meta::id(id) AS session_id, expires_at < $before AS due",
+        _ => {
+            "session_id, created_at < $before \
+             AND type::record('session', session_id).tenant_id IS NONE AS due"
+        }
+    };
+    format!(
+        "SELECT meta::id(id) AS key, tenant_id, lineage_id, {columns} \
+         FROM {table}:⟨{after}⟩>.. LIMIT $limit"
+    )
+}
+
+/// The reads that decide whether a refresh token still needs the session
+/// `$session_{n}` or the lineage `$lineage_{n}` of tenant `$tenant_{n}`; no
+/// rows from any of them means none does. A token rotated since `$before`
+/// counts: its successor may be the row a concurrent refresh is writing.
+///
+/// Each row gets its own numbered parameters, bound with the query. SurrealDB
+/// 4.0 uses the second column of an index only for a value it knows before the
+/// statement runs: with a variable of a closure or a `FOR` body it reads every
+/// token of the tenant instead, for every row.
+#[doc(hidden)]
+pub fn session_sweep_token_reads(n: usize) -> [String; 3] {
+    [
+        format!("session_id = $session_{n}"),
+        format!("session_id = $lineage_{n}"),
+        format!("lineage_id = $lineage_{n}"),
+    ]
+    .map(|key| {
+        format!(
+            "SELECT VALUE id FROM oauth2_refresh_token \
+             WHERE tenant_id = $tenant_{n} AND {key} AND expires_at > time::now() \
+               AND (revoked = false OR rotated_at > $before) LIMIT 1"
+        )
+    })
+}
+
+/// As [`session_sweep_token_reads`], for a session of the lineage.
+#[doc(hidden)]
+pub fn session_sweep_lineage_read(n: usize) -> String {
+    format!(
+        "SELECT VALUE id FROM session \
+         WHERE tenant_id = $tenant_{n} AND lineage_id = $lineage_{n} LIMIT 1"
+    )
+}
+
+fn no_live_token(n: usize) -> String {
+    session_sweep_token_reads(n)
+        .map(|read| format!("array::len(({read})) = 0"))
+        .join(" AND ")
+}
+
+/// Whether the session and the lineage of row `n` have no session row and no
+/// refresh token left.
+fn nothing_behind(n: usize) -> String {
+    format!(
+        "type::record('session', $session_{n}).tenant_id IS NONE \
+         AND type::record('session', $lineage_{n}).tenant_id IS NONE \
+         AND array::len(({})) = 0 AND {}",
+        session_sweep_lineage_read(n),
+        no_live_token(n)
+    )
+}
+
+/// Rows the sweep decides on in one request, which has a statement for each.
+const SWEEP_CHUNK: usize = 100;
+
+/// What one page of [`SurrealSessionRepository::sweep_expired`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSweepPage {
+    /// Rows deleted.
+    pub removed: u64,
+    /// The last row read, where the next page starts; `None` at the end.
+    pub next: Option<Uuid>,
+}
+
+/// What one page of
+/// [`SurrealSessionRepository::find_orphaned_participants`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrphanedParticipants {
+    /// The participations nothing needs at the moment.
+    pub orphaned: Vec<Uuid>,
+    /// The last row read, where the next page starts; `None` at the end.
+    pub next: Option<Uuid>,
+}
+
+/// A `session` or `session_client` row as the sweep reads it.
+#[derive(Debug, Clone, SurrealValue)]
+struct SweptRow {
+    key: String,
+    tenant_id: String,
+    session_id: String,
+    #[surreal(default)]
+    lineage_id: Option<String>,
+    due: bool,
+}
+
+/// The last of `rows`, where the next page starts, unless the page was short.
+fn next_page(rows: &[SweptRow], limit: u32) -> AxiamResult<Option<Uuid>> {
+    rows.last()
+        .filter(|_| rows.len() >= limit as usize)
+        .map(|row| record_key(&row.key))
+        .transpose()
+}
+
+fn record_key(key: &str) -> AxiamResult<Uuid> {
+    Uuid::parse_str(key).map_err(|e| DbError::Migration(format!("invalid UUID: {e}")).into())
+}
+
+impl<C: Connection> SurrealSessionRepository<C> {
+    /// SESSION-SWEEP: read the `limit` sessions after `after` (nil for the
+    /// start) and delete those that expired before `before` and that no refresh
+    /// token still needs.
+    ///
+    /// An expired session authenticates nothing: every read of it filters on
+    /// `expires_at`, so nothing is published and no cache entry is dropped.
+    pub async fn sweep_expired(
+        &self,
+        before: DateTime<Utc>,
+        after: Uuid,
+        limit: u32,
+    ) -> AxiamResult<SessionSweepPage> {
+        let page = self.sweep_page("session", before, after, limit).await?;
+        let due: Vec<_> = page.iter().filter(|row| row.due).cloned().collect();
+        let removed = self
+            .delete_swept("session", before, &due, |n| {
+                format!("expires_at < $before AND {}", no_live_token(n))
+            })
+            .await?;
+        Ok(SessionSweepPage {
+            removed,
+            next: next_page(&page, limit)?,
+        })
+    }
+
+    /// SESSION-SWEEP: read the `limit` `session_client` rows after `after` (nil
+    /// for the start) and name those recorded before `before` whose session and
+    /// lineage have no session row and no refresh token left. Until then
+    /// back-channel logout still has somebody to tell.
+    ///
+    /// Nothing is deleted yet: a console refresh deletes the old session row
+    /// and then writes the new one, and in between the lineage looks finished.
+    /// [`Self::delete_orphaned_participants`] looks again, later.
+    pub async fn find_orphaned_participants(
+        &self,
+        before: DateTime<Utc>,
+        after: Uuid,
+        limit: u32,
+    ) -> AxiamResult<OrphanedParticipants> {
+        let page = self
+            .sweep_page("session_client", before, after, limit)
+            .await?;
+        let due: Vec<_> = page.iter().filter(|row| row.due).cloned().collect();
+        let mut orphaned = Vec::new();
+        for rows in due.chunks(SWEEP_CHUNK) {
+            let query: String = (0..rows.len())
+                .map(|n| format!("RETURN {}; ", nothing_behind(n)))
+                .collect();
+            let mut answers = self.swept(&query, before, rows).await?;
+            for (n, row) in rows.iter().enumerate() {
+                let free: Option<bool> = answers.take(n).map_err(DbError::from)?;
+                if free == Some(true) {
+                    orphaned.push(record_key(&row.key)?);
+                }
+            }
+        }
+        Ok(OrphanedParticipants {
+            orphaned,
+            next: next_page(&page, limit)?,
+        })
+    }
+
+    /// SESSION-SWEEP: delete those of the participations `keys` that still have
+    /// nothing behind them, and report how many. `before` as for
+    /// [`Self::find_orphaned_participants`].
+    pub async fn delete_orphaned_participants(
+        &self,
+        before: DateTime<Utc>,
+        keys: &[Uuid],
+    ) -> AxiamResult<u64> {
+        let keys: Vec<String> = keys.iter().map(Uuid::to_string).collect();
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT meta::id(id) AS key, tenant_id, session_id, lineage_id, true AS due \
+                 FROM array::map($keys, |$key| type::record('session_client', $key))",
+            )
+            .bind(("keys", keys))
+            .await
+            .map_err(DbError::from)?;
+        let rows: Vec<SweptRow> = result.take(0).map_err(DbError::from)?;
+        self.delete_swept("session_client", before, &rows, nothing_behind)
+            .await
+    }
+
+    async fn sweep_page(
+        &self,
+        table: &str,
+        before: DateTime<Utc>,
+        after: Uuid,
+        limit: u32,
+    ) -> AxiamResult<Vec<SweptRow>> {
+        let mut result = self
+            .db
+            .current()
+            .query(session_sweep_page(table, after))
+            .bind(("before", before))
+            .bind(("limit", limit))
+            .await
+            .map_err(DbError::from)?;
+        Ok(result.take(0).map_err(DbError::from)?)
+    }
+
+    /// Delete those of `rows` for which `condition` (of the row's number) still
+    /// holds, each in the statement that checks it, and report how many.
+    async fn delete_swept(
+        &self,
+        table: &str,
+        before: DateTime<Utc>,
+        rows: &[SweptRow],
+        condition: impl Fn(usize) -> String,
+    ) -> AxiamResult<u64> {
+        let mut removed = 0;
+        for rows in rows.chunks(SWEEP_CHUNK) {
+            let deletes: String = (0..rows.len())
+                .map(|n| {
+                    format!(
+                        "LET $gone_{n} = (DELETE type::record('{table}', $key_{n}) \
+                         WHERE {} RETURN BEFORE); ",
+                        condition(n)
+                    )
+                })
+                .collect();
+            let counts: Vec<String> = (0..rows.len())
+                .map(|n| format!("array::len($gone_{n})"))
+                .collect();
+            let query = format!("{deletes}RETURN math::sum([{}])", counts.join(", "));
+            let mut answers = self.swept(&query, before, rows).await?;
+            let gone: Option<u64> = answers.take(rows.len()).map_err(DbError::from)?;
+            removed += gone.unwrap_or_default();
+        }
+        Ok(removed)
+    }
+
+    /// Run one of the sweep's queries with the parameters of `rows` bound under
+    /// their numbers, replayed if a concurrent write conflicts with it.
+    async fn swept(
+        &self,
+        query: &str,
+        before: DateTime<Utc>,
+        rows: &[SweptRow],
+    ) -> AxiamResult<surrealdb::IndexedResults> {
+        let answers = retry_on_write_conflict(|| async {
+            let db = self.db.current();
+            let mut query = db.query(query).bind(("before", before));
+            for (n, row) in rows.iter().enumerate() {
+                let lineage = row.lineage_id.as_ref().unwrap_or(&row.session_id);
+                query = query
+                    .bind((format!("key_{n}"), row.key.clone()))
+                    .bind((format!("tenant_{n}"), row.tenant_id.clone()))
+                    .bind((format!("session_{n}"), row.session_id.clone()))
+                    .bind((format!("lineage_{n}"), lineage.clone()));
+            }
+            query
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(DbError::from)
+        })
+        .await?;
+        Ok(answers)
+    }
+}
+
+/// Whether `session` is unexpired and `user_id`'s own (H-041).
+fn usable_by(session: &Session, user_id: Uuid) -> bool {
+    session.user_id == user_id && session.expires_at > Utc::now()
 }
 
 /// `get_by_id`'s statement: the bare record fetch; the tenant is checked on
@@ -753,10 +1048,7 @@ impl<C: Connection> SurrealSessionRepository<C> {
             // this row's own id — on every sign-in. Written explicitly rather
             // than left absent, so that "absent" keeps meaning "written before
             // v115" and nothing else.
-            .bind((
-                "lineage_id",
-                input.lineage_id.unwrap_or(id).to_string(),
-            ));
+            .bind(("lineage_id", input.lineage_id.unwrap_or(id).to_string()));
         if let Some(expected) = expected_credential_version {
             query = query.bind(("expected_cv", expected));
         }
@@ -2037,7 +2329,8 @@ mod tests {
             for i in 0..n {
                 let s = seed_session(&repo, tenant_id, user_id, &format!("{i}")).await;
                 assert!(
-                    repo.is_session_active_checked(tenant_id, s.id).await,
+                    repo.is_session_active_checked(tenant_id, s.id, s.user_id)
+                        .await,
                     "session must warm the cache before the delete path runs"
                 );
                 sessions.push(s);
@@ -2201,7 +2494,10 @@ mod tests {
         let repo = SurrealSessionRepository::new(db).with_validation_cache(cache.clone());
 
         let s = seed_session(&repo, tenant_id, Uuid::new_v4(), "cached").await;
-        assert!(repo.is_session_active_checked(tenant_id, s.id).await);
+        assert!(
+            repo.is_session_active_checked(tenant_id, s.id, s.user_id)
+                .await
+        );
         assert_eq!(cache.len(), 1, "the positive answer is cached");
 
         repo.consume_by_token_hash(tenant_id, "hash-cached")
@@ -2273,7 +2569,10 @@ mod tests {
         let b = seed_session(&repo, tenant_id, user_id, "2").await;
         let c = seed_session(&repo, tenant_id, user_id, "3").await;
         for s in [&a, &b, &c] {
-            assert!(repo.is_session_active_checked(tenant_id, s.id).await);
+            assert!(
+                repo.is_session_active_checked(tenant_id, s.id, s.user_id)
+                    .await
+            );
         }
         assert_eq!(cache.len(), 3);
 

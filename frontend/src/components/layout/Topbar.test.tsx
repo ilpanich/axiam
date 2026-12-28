@@ -70,6 +70,35 @@ describe("Topbar", () => {
     expect(screen.getByText("Organization Details")).toBeInTheDocument();
   });
 
+  // A client consent asks a different question than a scope release, in the
+  // language the request named; the breadcrumb must say the same thing.
+  it.each([
+    ["en", "address", "Share your details"],
+    ["en", "openid", "Allow an application"],
+    ["it", "address", "Condividi i tuoi dati"],
+    ["it", "openid", "Autorizza un'applicazione"],
+    ["fr", "openid", "Autoriser une application"],
+    ["de", "openid", "Anwendung zulassen"],
+    ["es", "openid", "Autorizar una aplicación"],
+  ])("names the consent question in %s for scope %s", async (locale, scope, crumb) => {
+    const { router: appRouter } = await import("@/router");
+    type Route = { path?: string; handle?: unknown; children?: Route[] };
+    const find = (routes: Route[]): Route | undefined =>
+      routes.map((r) => (r.path === "consent" ? r : find(r.children ?? []))).find(Boolean);
+    const returnTo = `/oauth2/authorize?client_id=app&scope=${scope}`;
+    renderTopbar(vi.fn(), {
+      routes: [
+        {
+          path: "/consent",
+          element: <Topbar onMenuClick={vi.fn()} />,
+          handle: find(appRouter.routes as Route[])?.handle,
+        },
+      ],
+      initialPath: `/consent?ui_locale=${locale}&return_to=${encodeURIComponent(returnTo)}`,
+    });
+    expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent(crumb);
+  });
+
   it("calls onMenuClick when the hamburger button is clicked", async () => {
     const onMenuClick = vi.fn();
     renderTopbar(onMenuClick);
@@ -77,15 +106,12 @@ describe("Topbar", () => {
     expect(onMenuClick).toHaveBeenCalledTimes(1);
   });
 
-  it("shows 'Select tenant' when no tenant context is set", () => {
+  it("offers an organization-level user with no context the organization scope", () => {
+    useAuthStore.setState({ user: { ...user, organization_level: true } });
     renderTopbar();
-    expect(screen.getByText("Select tenant")).toBeInTheDocument();
-  });
-
-  it("shows org/tenant slugs when tenant context is set", () => {
-    useAuthStore.setState({ tenantSlug: "acme", orgSlug: "org1" });
-    renderTopbar();
-    expect(screen.getByText("org1 / acme")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /org \/ Organization/ })
+    ).toBeInTheDocument();
   });
 
   it("shows the user's initial and username, falling back to 'U'/'User' when absent", () => {
@@ -104,16 +130,30 @@ describe("Topbar", () => {
   });
 
   it("opens the tenant menu and closes the user menu when tenant button clicked", async () => {
+    useAuthStore.setState({ user: { ...user, organization_level: true } });
     renderTopbar();
     await userEvent.click(screen.getByLabelText("User menu"));
     expect(screen.getByRole("menu", { name: "User menu" })).toBeInTheDocument();
 
-    await userEvent.click(screen.getByText(/Select tenant/).closest("button")!);
+    await userEvent.click(screen.getByText(/org \/ Organization/).closest("button")!);
     expect(screen.getByRole("menu", { name: "Tenant selector" })).toBeInTheDocument();
     expect(screen.queryByRole("menu", { name: "User menu" })).not.toBeInTheDocument();
   });
 
   // ─── Tenant switching ───────────────────────────────────────────────────────
+
+  const member: AuthUser = {
+    ...user,
+    permissions: ["tenants:list"],
+    org_id: "o1",
+    tenant_name: "Default",
+  };
+
+  async function openSwitcher() {
+    await userEvent.click(
+      await screen.findByRole("button", { name: /axiam-corp \/ default/ })
+    );
+  }
 
   const orgs = [{ id: "o1", name: "AXIAM Corp", slug: "axiam-corp" }];
   const tenantRows = [
@@ -132,13 +172,11 @@ describe("Topbar", () => {
   }
 
   it("lists the organization's tenants and marks the current one", async () => {
-    useAuthStore.setState({ user, tenantSlug: "default", orgSlug: "axiam-corp" });
+    useAuthStore.setState({ user: member, tenantSlug: "default", orgSlug: "axiam-corp" });
     mockTenantLookup();
     renderTopbar();
 
-    await userEvent.click(
-      screen.getByText(/axiam-corp \/ default/).closest("button")!
-    );
+    await openSwitcher();
 
     const current = await screen.findByRole("menuitem", { name: /Default/ });
     expect(current).toHaveAttribute("aria-current", "true");
@@ -152,14 +190,12 @@ describe("Topbar", () => {
     // so switching cannot re-scope the current session — it has to end it and
     // re-authenticate against the target. The pre-filled slugs are what keep
     // that from being a dead end.
-    useAuthStore.setState({ user, tenantSlug: "default", orgSlug: "axiam-corp" });
+    useAuthStore.setState({ user: member, tenantSlug: "default", orgSlug: "axiam-corp" });
     mockTenantLookup();
     apiMock.post.mockResolvedValue(res({}));
     renderTopbar();
 
-    await userEvent.click(
-      screen.getByText(/axiam-corp \/ default/).closest("button")!
-    );
+    await openSwitcher();
     await userEvent.click(
       await screen.findByRole("menuitem", { name: /Research & Development/ })
     );
@@ -173,14 +209,12 @@ describe("Topbar", () => {
   });
 
   it("picking the tenant you are already in just closes the menu", async () => {
-    useAuthStore.setState({ user, tenantSlug: "default", orgSlug: "axiam-corp" });
+    useAuthStore.setState({ user: member, tenantSlug: "default", orgSlug: "axiam-corp" });
     mockTenantLookup();
     apiMock.post.mockResolvedValue(res({}));
     renderTopbar();
 
-    await userEvent.click(
-      screen.getByText(/axiam-corp \/ default/).closest("button")!
-    );
+    await openSwitcher();
     await userEvent.click(await screen.findByRole("menuitem", { name: /Default/ }));
 
     await waitFor(() =>
@@ -192,38 +226,76 @@ describe("Topbar", () => {
     expect(useAuthStore.getState().isAuthenticated).toBe(true);
   });
 
-  it("says so plainly when no tenant is visible", async () => {
-    useAuthStore.setState({ user, tenantSlug: "default", orgSlug: "axiam-corp" });
-    apiMock.get.mockResolvedValue(res({ items: [], total: 0 }));
+  // ─── One tenant (tenant-level) ──────────────────────────────────────────────
+
+  /** The label is text: no button, no menu, nothing to focus. */
+  function expectTenantLabel(text: string) {
+    const label = screen.getByText(text).closest("p")!;
+    expect(label).toHaveTextContent(`Current tenant: ${text}`);
+    expect(label.closest("button, [tabindex], [aria-haspopup]")).toBeNull();
+    expect(label.querySelector("button, a, [tabindex]")).toBeNull();
+    expect(screen.getAllByRole("button")).toHaveLength(2); // navigation, user menu
+  }
+
+  const tenantCalls = () =>
+    apiMock.get.mock.calls.filter(([url]) => String(url).includes("/organizations"));
+
+  it("shows the only tenant's name as a read-only label", async () => {
+    useAuthStore.setState({ user: member, tenantSlug: "default", orgSlug: "axiam-corp" });
+    apiMock.get.mockImplementation((url: string) =>
+      url === "/api/v1/organizations/o1/tenants"
+        ? res({ items: [tenantRows[0]], total: 1 })
+        : res({ items: [], total: 0 })
+    );
     renderTopbar();
 
-    await userEvent.click(
-      screen.getByText(/axiam-corp \/ default/).closest("button")!
-    );
-    expect(
-      await screen.findByText(/No other tenant is visible to you/)
-    ).toBeInTheDocument();
+    await waitFor(() => expect(tenantCalls()).toHaveLength(1));
+    expectTenantLabel("axiam-corp / Default");
+    // Never the organization listing, which this caller is refused.
+    expect(tenantCalls()[0]![0]).toBe("/api/v1/organizations/o1/tenants");
   });
 
-  it("does not query tenants without the permissions to list them", async () => {
+  it("shows the label while the list is loading and when it fails", async () => {
+    useAuthStore.setState({ user: member, tenantSlug: "default", orgSlug: "axiam-corp" });
+    let fail!: (reason: Error) => void;
+    apiMock.get.mockImplementation((url: string) =>
+      url === "/api/v1/organizations/o1/tenants"
+        ? new Promise((_, reject) => (fail = reject))
+        : res({ items: [], total: 0 })
+    );
+    renderTopbar();
+
+    await waitFor(() => expect(tenantCalls()).toHaveLength(1));
+    expectTenantLabel("axiam-corp / Default");
+
+    fail(new Error("500"));
+    await waitFor(() => expectTenantLabel("axiam-corp / Default"));
+  });
+
+  it("shows the label, and asks for nothing, without tenants:list", async () => {
     useAuthStore.setState({
-      user: { ...user, permissions: ["users:list"] },
+      user: { ...member, permissions: [] },
       tenantSlug: "default",
       orgSlug: "axiam-corp",
     });
-    mockTenantLookup();
     renderTopbar();
 
-    await userEvent.click(
-      screen.getByText(/axiam-corp \/ default/).closest("button")!
-    );
-    expect(
-      await screen.findByText(/No other tenant is visible to you/)
-    ).toBeInTheDocument();
-    // The only read is the user menu's pending sign-in list, never a tenant lookup.
-    for (const [url] of apiMock.get.mock.calls) {
-      expect(url).toBe("/api/v1/ciba/requests");
-    }
+    expectTenantLabel("axiam-corp / Default");
+    expect(tenantCalls()).toHaveLength(0);
+  });
+
+  it("falls back to the slug, never the id, when the server sends no name", () => {
+    useAuthStore.setState({ tenantSlug: "acme", orgSlug: "org1" });
+    renderTopbar();
+
+    expectTenantLabel("org1 / acme");
+    expect(screen.queryByText(/t1/)).not.toBeInTheDocument();
+  });
+
+  it("shows nothing for a tenant it can neither name nor slug", () => {
+    renderTopbar();
+    expect(screen.queryByText(/Current tenant/)).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button")).toHaveLength(2);
   });
 
   it("opens the user menu showing username/email and a sign-out option", async () => {
@@ -272,6 +344,8 @@ describe("Topbar", () => {
 
   it("logs out successfully: posts to logout, clears query cache and auth, navigates to /login", async () => {
     apiMock.post.mockResolvedValue(res({}));
+    // A link offer does not outlive the sign-out.
+    sessionStorage.setItem("axiam.sso.link-offer", "{}");
     renderTopbar(vi.fn(), {
       routes: [
         {
@@ -294,6 +368,7 @@ describe("Topbar", () => {
     await waitFor(() => expect(apiMock.post).toHaveBeenCalledWith("/api/v1/auth/logout"));
     await waitFor(() => expect(screen.getByText("Login screen")).toBeInTheDocument());
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    expect(sessionStorage.getItem("axiam.sso.link-offer")).toBeNull();
   });
 
   // ─── Pending sign-in requests (CIBA, D-74, #566) ────────────────────────────
@@ -495,6 +570,29 @@ describe("Topbar — organization-level tenant selector", () => {
     await openMenu(/axiam-corp \/ Research/);
     await screen.findByRole("menuitem", { name: /Research/ });
     expect(screen.queryByRole("menuitem", { name: /^Organization/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps the menu, and says so, when no tenant is visible", async () => {
+    useAuthStore.setState({ user: orgUser, orgSlug: "axiam-corp" });
+    apiMock.get.mockResolvedValue(res({ items: [], total: 0 }));
+    renderTopbar();
+
+    await openMenu(/axiam-corp \/ Organization/);
+    expect(await screen.findByText(/No other tenant is visible to you/)).toBeInTheDocument();
+  });
+
+  it("keeps the menu for one reachable tenant, without querying until it opens", async () => {
+    useAuthStore.setState({
+      user: { ...orgUser, permissions: ["users:list"], org_id: "o1" },
+      orgSlug: "axiam-corp",
+    });
+    mockLookups();
+    renderTopbar();
+
+    await openMenu(/axiam-corp \/ Organization/);
+    for (const [url] of apiMock.get.mock.calls) {
+      expect(url).toBe("/api/v1/ciba/requests");
+    }
   });
 });
 

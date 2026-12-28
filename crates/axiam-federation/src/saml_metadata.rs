@@ -261,11 +261,22 @@ pub fn parse_idp_metadata(
         return Err(metadata_failed("IdP SSO endpoint must use HTTPS"));
     }
 
+    // Under the same rule, for a caller that can only send the browser to a
+    // URL (H-134). One that is not HTTPS is left out rather than refused: the
+    // preferred endpoint above still serves sign-ins.
+    let redirect_sso_url = idp
+        .single_sign_on_services
+        .iter()
+        .filter(|ep| ep.binding == HTTP_REDIRECT_BINDING)
+        .find(|ep| url::Url::parse(&ep.location).is_ok_and(|u| u.scheme() == "https"))
+        .map(|ep| ep.location.clone());
+
     Ok(ParsedIdpMetadata {
         metadata: IdpMetadata {
             entity_id,
             sso_url: sso_endpoint.location.clone(),
             sso_binding: sso_endpoint.binding.clone(),
+            redirect_sso_url,
         },
         valid_until,
         cache_duration,
@@ -542,16 +553,27 @@ impl SamlMetadataCache {
         };
         let previous = self.entries().insert(config.id, entry);
 
-        let new_host = sso_host(&parsed.metadata.sso_url);
-        let sso_host_change = previous
-            .map(|p| sso_host(&p.metadata.sso_url))
-            .filter(|old_host| *old_host != new_host)
-            .map(|old_host| SsoHostChange { old_host, new_host });
+        let sso_host_change = previous.and_then(|p| sso_host_change(&p.metadata, &parsed.metadata));
         Ok(ResolvedIdpMetadata {
             metadata: parsed.metadata,
             sso_host_change,
         })
     }
+}
+
+/// The first SSO endpoint, of the two a browser is sent to, that both documents
+/// name and that moved to another host.
+fn sso_host_change(old: &IdpMetadata, new: &IdpMetadata) -> Option<SsoHostChange> {
+    let moved = |old: &str, new: &str| {
+        let (old_host, new_host) = (sso_host(old), sso_host(new));
+        (old_host != new_host).then_some(SsoHostChange { old_host, new_host })
+    };
+    moved(&old.sso_url, &new.sso_url).or_else(|| {
+        moved(
+            old.redirect_sso_url.as_deref()?,
+            new.redirect_sso_url.as_deref()?,
+        )
+    })
 }
 
 /// The host of an SSO URL `parse_idp_metadata` accepted (so it parses).
@@ -613,6 +635,34 @@ mod tests {
         }
     }
 
+    /// H-134: the redirect endpoint is known beside the preferred POST one, is
+    /// HTTPS or absent, and its move to another host is reported too.
+    #[test]
+    fn the_redirect_endpoint_is_read_beside_the_post_one() {
+        let parse = |redirect: &str| {
+            let post = r#"<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://idp.example.test/post"/></md:IDPSSODescriptor>"#;
+            let text = document(redirect, "").replace("</md:IDPSSODescriptor>", post);
+            parse_idp_metadata(&text, None, Utc::now())
+                .unwrap()
+                .metadata
+        };
+        let both = parse("https://idp.example.test/redirect");
+        assert_eq!(both.sso_url, "https://idp.example.test/post");
+        assert_eq!(
+            both.redirect_sso_url.as_deref(),
+            Some("https://idp.example.test/redirect")
+        );
+        assert_eq!(
+            parse("http://idp.example.test/redirect").redirect_sso_url,
+            None
+        );
+        assert_eq!(sso_host_change(&both, &both), None);
+        assert_eq!(
+            sso_host_change(&both, &parse("https://elsewhere.test/redirect")).map(|c| c.new_host),
+            Some("elsewhere.test".into())
+        );
+    }
+
     #[test]
     fn freshness_honours_cache_duration_under_the_cap_and_valid_until() {
         let now = Utc::now();
@@ -621,6 +671,7 @@ mod tests {
                 entity_id: String::new(),
                 sso_url: String::new(),
                 sso_binding: String::new(),
+                redirect_sso_url: None,
             },
             valid_until,
             cache_duration,

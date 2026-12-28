@@ -205,7 +205,7 @@ async fn direct_role_assignment_lookup_is_index_satisfied() {
     let plan: Vec<Json> = res.take(0).unwrap();
 
     assert_no_table_scan(&plan, "direct has_role lookup");
-    assert_uses_index(&plan, "idx_has_role_unique", "direct has_role lookup");
+    assert_uses_index(&plan, "idx_has_role_scope_unique", "direct has_role lookup");
 }
 
 // ---------------------------------------------------------------------------
@@ -276,7 +276,7 @@ async fn inherited_role_assignment_lookup_is_index_satisfied() {
     assert_no_table_scan(&plan, "group-inherited has_role lookup");
     assert_uses_index(
         &plan,
-        "idx_has_role_unique",
+        "idx_has_role_scope_unique",
         "group-inherited has_role lookup",
     );
 }
@@ -519,7 +519,7 @@ async fn one_round_trip_grant_lookup_is_index_satisfied() {
     assert_no_table_scan(&inherited, "one-round-trip inherited has_role lookup");
     assert_uses_index(
         &inherited,
-        "idx_has_role_unique",
+        "idx_has_role_scope_unique",
         "one-round-trip inherited has_role lookup",
     );
 }

@@ -602,6 +602,42 @@ async fn the_webauthn_and_federation_gates_answer_generically_and_record() {
     }
 }
 
+/// A running failed-login lockout refuses a federated sign-in as a status does.
+/// The row names the lock, not the status underneath it, and nobody is mailed:
+/// every federated account is pending verification, and a new link would not
+/// open the lock. A served lockout refuses nothing.
+#[tokio::test]
+async fn the_federation_gate_refuses_a_locked_out_account() {
+    let (fx, outbox, audit) = recording_fixture(Duration::from_secs(900)).await;
+    fx.set_status(UserStatus::PendingVerification).await;
+    let mut user = fx.users.get_by_id(fx.tenant_id, fx.victim).await.unwrap();
+
+    user.locked_until = Some(chrono::Utc::now() - chrono::Duration::minutes(1));
+    fx.svc
+        .admit_federated_account(&user, "federation", None)
+        .await
+        .expect("a served lockout");
+
+    user.locked_until = Some(chrono::Utc::now() + chrono::Duration::minutes(1));
+    let err = fx
+        .svc
+        .admit_federated_account(&user, "federation", None)
+        .await
+        .expect_err("a running lockout");
+    assert_eq!(
+        format!("{err:?}"),
+        format!(
+            "{:?}",
+            AxiamError::from(axiam_auth::error::AuthError::InvalidCredentials)
+        )
+    );
+    let rows = refusal_rows(&audit, fx.tenant_id).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].metadata["status"], "locked");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(outbox.len(), 0, "a lockout is not answered with a mail");
+}
+
 #[tokio::test]
 async fn only_a_pending_account_is_mailed() {
     for status in [

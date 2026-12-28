@@ -527,19 +527,27 @@ export function ServiceAccountsPage() {
         }
       />
 
-      {/* A service account cannot hold RBAC permissions at all: the has_role
-          edge is scoped to the `user` table (RoleRepository::assign_to_user),
-          so one created for SCIM silently authenticates and then 403s on every
-          call. Operators reach for this page first because machine-to-machine
-          is what it is for, so the dead end is named here rather than
-          discovered. */}
+      {/* A service account holds roles like any principal, assigned from the
+          role's page or through a group. SCIM is the exception that catches
+          people here: its endpoints accept a user's token or a provisioning
+          token, never a service account's (`aud: axiam:m2m`), and operators
+          reach for this page first because machine-to-machine is what it is
+          for. */}
+      <p className="mb-4 text-sm text-muted-foreground">
+        To give a service account a role, open the role under{" "}
+        <Link to="/roles" className="text-primary">
+          Roles
+        </Link>{" "}
+        and use its service accounts tab under Assignments, or add the account
+        to a group.
+      </p>
       <div
         role="note"
         className="mb-4 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-300/90"
       >
         <strong className="font-medium">Setting up SCIM provisioning?</strong>{" "}
-        Service accounts cannot hold roles or permissions, so one created for an
-        Okta or Entra integration will authenticate and then be refused. Use{" "}
+        The SCIM endpoints do not accept a service account&apos;s token,
+        whatever roles it holds. Use{" "}
         <Link
           to="/scim-tokens"
           className="underline underline-offset-2 hover:text-amber-200"

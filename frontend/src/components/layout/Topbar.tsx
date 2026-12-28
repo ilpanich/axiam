@@ -1,4 +1,4 @@
-import { useNavigate, useMatches } from "react-router";
+import { useLocation, useNavigate, useMatches } from "react-router";
 import {
   Menu,
   LogOut,
@@ -7,6 +7,7 @@ import {
   Check,
   ShieldQuestion,
 } from "lucide-react";
+import { clearLinkOffer } from "@/services/linkOffer";
 import { useAuthStore } from "@/stores/auth";
 import { useCanActOnOrganization } from "@/lib/grantReach";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -35,6 +36,7 @@ interface TopbarProps {
 export function Topbar({ onMenuClick }: TopbarProps) {
   const navigate = useNavigate();
   const matches = useMatches();
+  const { search } = useLocation();
   const {
     user,
     tenantSlug,
@@ -116,23 +118,36 @@ export function Topbar({ onMenuClick }: TopbarProps) {
     [],
   );
 
-  // The tenants of the caller's own organization.
+  // The tenants the caller can see.
   //
-  // `orgService.list()` returns only that organization — the endpoint refuses
-  // any other — so resolving the id from the slug the auth store carries costs
-  // one request and needs no extra permission beyond the two checked here.
-  // Fetched only while the menu is open: an operator who never switches tenants
-  // should not pay for this on every page.
+  // Organization-level: `orgService.list()` returns only the caller's own
+  // organization, so resolving its id from the slug the auth store carries
+  // costs one request. Fetched only while the menu is open: an operator who
+  // never switches tenants should not pay for this on every page.
+  //
+  // Tenant-level: listing organizations is refused to most of these callers, so
+  // the id comes from `/auth/me`. Fetched up front, because the answer decides
+  // whether there is a menu at all.
   const { data: tenants = [], isLoading: tenantsLoading } = useQuery({
     queryKey: ["topbar-tenants", orgSlug],
-    enabled: tenantMenuOpen && can("organizations:list") && can("tenants:list"),
+    enabled:
+      can("tenants:list") &&
+      (isOrgLevel
+        ? tenantMenuOpen && can("organizations:list")
+        : Boolean(user?.org_id)),
     queryFn: async () => {
+      if (!isOrgLevel) return tenantService.list(user!.org_id!);
       const orgs = await orgService.list();
       const org = orgSlug ? orgs.find((o) => o.slug === orgSlug) : orgs[0];
       if (!org) return [];
       return tenantService.list(org.id);
     },
   });
+  // A tenant-level caller with no other tenant to pick gets a label, not a
+  // menu. That includes "not loaded" and "not allowed to list": its session is
+  // bound to the tenant it is in either way.
+  const hasTenantMenu = isOrgLevel || tenants.length > 1;
+  const tenantName = user?.tenant_name || tenantSlug;
 
   /**
    * Act on a different tenant, for an organization-level principal.
@@ -187,6 +202,7 @@ export function Topbar({ onMenuClick }: TopbarProps) {
       // alive server-side expires on its own.
     }
     queryClientInstance.clear();
+    clearLinkOffer();
     clearAuth();
     const params = new URLSearchParams({
       tenant: targetSlug,
@@ -204,17 +220,19 @@ export function Topbar({ onMenuClick }: TopbarProps) {
       // Ignore errors — still clear local state
     }
     queryClientInstance.clear();
+    clearLinkOffer();
     clearAuth();
     navigate("/login");
   };
 
-  // Build breadcrumb from current route matches
-  const breadcrumbs = matches
-    .filter(
-      (m) =>
-        m.handle && typeof (m.handle as { crumb?: string }).crumb === "string",
-    )
-    .map((m) => (m.handle as { crumb: string }).crumb);
+  // Build breadcrumb from current route matches. A crumb that depends on the
+  // query string (the consent screen's) is a function of it.
+  const breadcrumbs = matches.flatMap((m) => {
+    const crumb = (m.handle as { crumb?: string | ((search: string) => string) })
+      ?.crumb;
+    if (!crumb) return [];
+    return [typeof crumb === "function" ? crumb(search) : crumb];
+  });
 
   return (
     <header className="h-14 flex items-center justify-between px-4 border-b border-primary/10 bg-[#0d0d2b]/60 backdrop-blur-xs shrink-0">
@@ -256,134 +274,148 @@ export function Topbar({ onMenuClick }: TopbarProps) {
 
       {/* Right: tenant selector + user menu */}
       <div className="flex items-center gap-2">
-        {/* Tenant selector */}
-        <div className="relative">
-          <button
-            onClick={() => {
-              setTenantMenuOpen((v) => !v);
-              setUserMenuOpen(false);
-            }}
-            className={cn(
-              "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm",
-              "border border-primary/20 bg-white/5",
-              "text-muted-foreground hover:text-foreground hover:border-primary/40",
-              "transition-all duration-200",
-            )}
-            aria-expanded={tenantMenuOpen}
-            aria-haspopup="menu"
-          >
+        {/* One tenant: say which, offer nothing. */}
+        {!hasTenantMenu && tenantName && (
+          <p className="flex items-center gap-2 px-3 py-1.5 text-sm text-muted-foreground">
             <Building2 size={14} aria-hidden="true" />
-            <span className="hidden sm:inline">
-              {isOrgLevel
-                ? `${orgSlug ?? "org"} / ${activeTenantName ?? "Organization"}`
-                : tenantSlug
-                  ? `${orgSlug ?? "org"} / ${tenantSlug}`
-                  : "Select tenant"}
+            <span className="sr-only">Current tenant: </span>
+            {/* Hidden visually on narrow screens, never from a screen reader. */}
+            <span className="sr-only sm:not-sr-only">
+              {`${orgSlug ?? "org"} / ${tenantName}`}
             </span>
-            <ChevronDown size={14} aria-hidden="true" />
-          </button>
-          {tenantMenuOpen && (
-            <div
-              ref={tenantPanelRef}
-              className={cn(
-                "absolute right-0 top-full mt-1 z-50 min-w-48",
-                "glass-menu px-0 py-1 shadow-glass",
-              )}
-              role="menu"
-              aria-label="Tenant selector"
-              onKeyDown={handleMenuKeyDown}
-            >
-              <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">
-                {orgSlug ? `Tenants in ${orgSlug}` : "Tenants"}
-              </p>
-              {tenantsLoading && (
-                <p className="px-3 py-2 text-xs text-muted-foreground">
-                  Loading…
-                </p>
-              )}
-              {!tenantsLoading && tenants.length === 0 && (
-                <p className="px-3 py-2 text-xs text-muted-foreground">
-                  No other tenant is visible to you.
-                </p>
-              )}
-              {/* Organization scope: only an organization-level principal has
-                  one to return to, and it is where its own record lives.
+          </p>
+        )}
 
-                  Not offered to one whose roles name particular tenants. Those
-                  assignments apply only inside the tenants they name — the
-                  organization scope is deliberately never one of them — so
-                  selecting it would drop the operator into a scope where they
-                  hold nothing, which reads as a broken session rather than as a
-                  restriction. `useCanActOnOrganization` is the same predicate
-                  the server's own organization-level guard uses. */}
-              {isOrgLevel && canActOnOrganization && (
-                <button
-                  role="menuitem"
-                  onClick={() => selectActiveTenant(null, null)}
-                  aria-current={activeTenantId === null ? "true" : undefined}
-                  className={cn(
-                    "w-full flex items-center justify-between gap-2 px-3 py-2 text-sm text-left",
-                    "hover:bg-white/5 transition-colors border-b border-primary/10",
-                    activeTenantId === null
-                      ? "text-foreground"
-                      : "text-muted-foreground",
-                  )}
-                >
-                  <span className="truncate font-medium">Organization</span>
-                  {activeTenantId === null && (
-                    <Check
-                      size={14}
-                      className="shrink-0 text-primary"
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
+        {/* Tenant selector */}
+        {hasTenantMenu && (
+          <div className="relative">
+            <button
+              onClick={() => {
+                setTenantMenuOpen((v) => !v);
+                setUserMenuOpen(false);
+              }}
+              className={cn(
+                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm",
+                "border border-primary/20 bg-white/5",
+                "text-muted-foreground hover:text-foreground hover:border-primary/40",
+                "transition-all duration-200",
               )}
-              {tenants
-                // The organization scope is offered above, by name, and is not
-                // a tenant an operator picks from a list of tenants.
-                .filter((t) => t.kind !== "organization")
-                .map((t) => {
-                  const current = isOrgLevel
-                    ? activeTenantId === t.id
-                    : t.slug === tenantSlug;
-                  return (
-                    <button
-                      key={t.id}
-                      role="menuitem"
-                      onClick={() =>
-                        isOrgLevel
-                          ? selectActiveTenant(t.id, t.name)
-                          : void switchTenant(t.slug)
-                      }
-                      aria-current={current ? "true" : undefined}
-                      className={cn(
-                        "w-full flex items-center justify-between gap-2 px-3 py-2 text-sm text-left",
-                        "hover:bg-white/5 transition-colors",
-                        current ? "text-foreground" : "text-muted-foreground",
-                      )}
-                    >
-                      <span className="truncate">{t.name}</span>
-                      {current && (
-                        <Check
-                          size={14}
-                          className="shrink-0 text-primary"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-              <p className="px-3 pt-2 pb-1 border-t border-primary/10 text-xs text-muted-foreground">
+              aria-expanded={tenantMenuOpen}
+              aria-haspopup="menu"
+            >
+              <Building2 size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">
                 {isOrgLevel
-                  ? "Your roles are held at organization level, so switching " +
-                    "tenant takes effect immediately — no sign-in needed."
-                  : "A session belongs to one tenant, so switching signs you " +
-                    "out and asks you to sign in to the tenant you picked."}
-              </p>
-            </div>
-          )}
-        </div>
+                  ? `${orgSlug ?? "org"} / ${activeTenantName ?? "Organization"}`
+                  : tenantSlug
+                    ? `${orgSlug ?? "org"} / ${tenantSlug}`
+                    : "Select tenant"}
+              </span>
+              <ChevronDown size={14} aria-hidden="true" />
+            </button>
+            {tenantMenuOpen && (
+              <div
+                ref={tenantPanelRef}
+                className={cn(
+                  "absolute right-0 top-full mt-1 z-50 min-w-48",
+                  "glass-menu px-0 py-1 shadow-glass",
+                )}
+                role="menu"
+                aria-label="Tenant selector"
+                onKeyDown={handleMenuKeyDown}
+              >
+                <p className="px-3 pt-2 pb-1 text-xs text-muted-foreground">
+                  {orgSlug ? `Tenants in ${orgSlug}` : "Tenants"}
+                </p>
+                {tenantsLoading && (
+                  <p className="px-3 py-2 text-xs text-muted-foreground">
+                    Loading…
+                  </p>
+                )}
+                {!tenantsLoading && tenants.length === 0 && (
+                  <p className="px-3 py-2 text-xs text-muted-foreground">
+                    No other tenant is visible to you.
+                  </p>
+                )}
+                {/* Organization scope: only an organization-level principal has
+                    one to return to, and it is where its own record lives.
+
+                    Not offered to one whose roles name particular tenants. Those
+                    assignments apply only inside the tenants they name — the
+                    organization scope is deliberately never one of them — so
+                    selecting it would drop the operator into a scope where they
+                    hold nothing, which reads as a broken session rather than as a
+                    restriction. `useCanActOnOrganization` is the same predicate
+                    the server's own organization-level guard uses. */}
+                {isOrgLevel && canActOnOrganization && (
+                  <button
+                    role="menuitem"
+                    onClick={() => selectActiveTenant(null, null)}
+                    aria-current={activeTenantId === null ? "true" : undefined}
+                    className={cn(
+                      "w-full flex items-center justify-between gap-2 px-3 py-2 text-sm text-left",
+                      "hover:bg-white/5 transition-colors border-b border-primary/10",
+                      activeTenantId === null
+                        ? "text-foreground"
+                        : "text-muted-foreground",
+                    )}
+                  >
+                    <span className="truncate font-medium">Organization</span>
+                    {activeTenantId === null && (
+                      <Check
+                        size={14}
+                        className="shrink-0 text-primary"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                )}
+                {tenants
+                  // The organization scope is offered above, by name, and is not
+                  // a tenant an operator picks from a list of tenants.
+                  .filter((t) => t.kind !== "organization")
+                  .map((t) => {
+                    const current = isOrgLevel
+                      ? activeTenantId === t.id
+                      : t.slug === tenantSlug;
+                    return (
+                      <button
+                        key={t.id}
+                        role="menuitem"
+                        onClick={() =>
+                          isOrgLevel
+                            ? selectActiveTenant(t.id, t.name)
+                            : void switchTenant(t.slug)
+                        }
+                        aria-current={current ? "true" : undefined}
+                        className={cn(
+                          "w-full flex items-center justify-between gap-2 px-3 py-2 text-sm text-left",
+                          "hover:bg-white/5 transition-colors",
+                          current ? "text-foreground" : "text-muted-foreground",
+                        )}
+                      >
+                        <span className="truncate">{t.name}</span>
+                        {current && (
+                          <Check
+                            size={14}
+                            className="shrink-0 text-primary"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                <p className="px-3 pt-2 pb-1 border-t border-primary/10 text-xs text-muted-foreground">
+                  {isOrgLevel
+                    ? "Your roles are held at organization level, so switching " +
+                      "tenant takes effect immediately — no sign-in needed."
+                    : "A session belongs to one tenant, so switching signs you " +
+                      "out and asks you to sign in to the tenant you picked."}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* User menu */}
         <div className="relative">

@@ -4,6 +4,7 @@ use actix_web::{HttpResponse, web};
 use axiam_core::error::AxiamError;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::certificate::CertificateStatus;
+use axiam_core::models::deployment::DEPLOYMENT_OPERATORS_ENV;
 use axiam_core::models::organization::{CreateOrganization, Organization, UpdateOrganization};
 use axiam_core::repository::{
     OrganizationRepository, PaginatedResult, Pagination, RoleRepository, TenantRepository,
@@ -15,7 +16,7 @@ use uuid::Uuid;
 
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
-use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::handlers::gdpr::write_audit_with_dead_letter;
 use crate::handlers::tenants::TENANT_DELETED_ACTION;
 use crate::state::AppState;
@@ -40,6 +41,16 @@ pub struct UpdateOrganizationRequest {
 }
 
 /// `POST /api/v1/organizations`
+///
+/// Only a deployment operator may create an organization: the account created at
+/// bootstrap, or an account whose user ID is listed in the server configuration
+/// (`AXIAM__DEPLOYMENT_OPERATORS`). No API makes an account one. The operator
+/// also needs `organizations:create` in the scope of its own organization.
+///
+/// It takes the session of the operator's own sign-in to AXIAM (S4-AB9). A token
+/// that AXIAM issued to an OAuth2 client, and one obtained by token exchange, is
+/// refused: an application the operator signs in to cannot do this in their
+/// name.
 #[utoipa::path(
     post,
     path = "/api/v1/organizations",
@@ -47,11 +58,16 @@ pub struct UpdateOrganizationRequest {
     request_body = CreateOrganizationRequest,
     responses(
         (status = 201, description = "Organization created", body = Organization),
+        (status = 403, description = "`authorization_denied`: the caller is not a deployment \
+                                      operator, lacks `organizations:create`, or is not an \
+                                      organization-level principal; or the token does not come \
+                                      from the operator's own sign-in to AXIAM but was issued to \
+                                      an OAuth2 client or obtained by token exchange"),
     ),
     security(("bearer" = []))
 )]
 pub async fn create<C: Connection + Clone>(
-    user: AuthenticatedUser,
+    ConsoleSignIn(user): ConsoleSignIn,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     body: web::Json<CreateOrganizationRequest>,
@@ -69,16 +85,7 @@ pub async fn create<C: Connection + Clone>(
     )
     .await?;
 
-    // Restrict organization creation to system-wide super-admin only.
-    if !caller_is_super_admin(&state, &user).await? {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "organization creation is restricted to super-admin".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    require_deployment_operator(&state, &user).await?;
 
     let req = body.into_inner();
     let input = CreateOrganization {
@@ -88,6 +95,47 @@ pub async fn create<C: Connection + Clone>(
     };
     let org = state.org_repo.create(input).await?;
     Ok(HttpResponse::Created().json(org))
+}
+
+/// H-105: refuses a caller that is not a deployment operator.
+///
+/// The checks before this one all speak for the caller's own organization, and
+/// every organization has a `super-admin`; an organization is created in the
+/// deployment. So the answer comes from outside the API's reach: the server
+/// configuration, or the record the bootstrap wrote.
+///
+/// The account is read again, because a session alone does not say that it is
+/// still usable. A temporary sign-in lockout does not count: it keeps a guesser
+/// out, not the person who has signed in.
+async fn require_deployment_operator<C: Connection + Clone>(
+    state: &AppState<C>,
+    user: &AuthenticatedUser,
+) -> Result<(), AxiamApiError> {
+    use axiam_db::deployment_operator::{BootstrapAccount, bootstrap_account, operator_obstacle};
+
+    let db = state.db.current();
+    let named = state.deployment_operators.contains(user.user_id)
+        || bootstrap_account(&db).await.map_err(AxiamError::from)?
+            == BootstrapAccount::Recorded(user.user_id);
+    if named
+        && operator_obstacle(&db, user.user_id)
+            .await
+            .map_err(AxiamError::from)?
+            .is_none()
+    {
+        return Ok(());
+    }
+    Err(AxiamError::AuthorizationDenied {
+        reason: format!(
+            "only a deployment operator may create an organization: the account created at \
+             bootstrap, or an account whose user ID is listed in {DEPLOYMENT_OPERATORS_ENV} \
+             (this account: {})",
+            user.user_id
+        ),
+        action: None,
+        resource_id: None,
+    }
+    .into())
 }
 
 /// Whether the caller holds the `super-admin` role.
@@ -156,11 +204,16 @@ pub async fn list<C: Connection + Clone>(
     // tenant one, and nothing in the admin UI wants it: the certificates page
     // calls this endpoint solely to turn the caller's org slug into its UUID.
     let pagination = query.into_inner();
-    let items = match state.org_repo.get_by_id(user.org_id).await {
+    let mut items = match state.org_repo.get_by_id(user.org_id).await {
         Ok(org) => vec![org],
         Err(_) => vec![],
     };
     let total = items.len() as u64;
+    // The one organization is on the first page. A client that pages until it
+    // gets an empty page has to get one.
+    if pagination.offset > 0 {
+        items.clear();
+    }
     Ok(HttpResponse::Ok().json(PaginatedResult {
         items,
         total,
@@ -310,7 +363,22 @@ pub async fn delete<C: Connection + Clone>(
     // (tenant signing CAs included), compared after the delete.
     let anchors_before =
         crate::handlers::ca_certificates::organization_anchor_ids(state.get_ref(), org_id).await;
-    let ended = match end_organization(state.get_ref(), org_id).await {
+    // H-139: a mark nothing stamps for an hour is taken for a crashed delete's,
+    // so a long one stamps it while it runs.
+    let ending = while_beating(
+        axiam_db::repository::DELETE_MARK_REFRESH_EVERY,
+        end_organization(state.get_ref(), org_id),
+        || async {
+            if let Err(error) = state.org_repo.keep_delete_mark(org_id).await {
+                tracing::warn!(
+                    organization_id = %org_id,
+                    %error,
+                    "could not refresh the delete mark"
+                );
+            }
+        },
+    );
+    let ended = match ending.await {
         Ok(ended) => ended,
         Err(error) => {
             if let Err(clear) = state.org_repo.abort_delete(org_id).await {
@@ -376,6 +444,22 @@ pub async fn delete<C: Connection + Clone>(
     }
 
     Ok(HttpResponse::NoContent().finish())
+}
+
+/// Run `work` to its end, calling `beat` every `every` while it runs.
+async fn while_beating<T, B: Future<Output = ()>>(
+    every: std::time::Duration,
+    work: impl Future<Output = T>,
+    mut beat: impl FnMut() -> B,
+) -> T {
+    let mut work = std::pin::pin!(work);
+    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    loop {
+        tokio::select! {
+            out = &mut work => return out,
+            _ = ticks.tick() => beat().await,
+        }
+    }
 }
 
 /// What [`end_organization`] revoked, for the scope's deletion record.
@@ -524,4 +608,27 @@ async fn revoke_organization_cas<C: Connection + Clone>(
         active = next;
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_delete_keeps_beating_and_returns_its_result() {
+        let beats = AtomicU32::new(0);
+        let out = super::while_beating(
+            Duration::from_secs(300),
+            async {
+                tokio::time::sleep(Duration::from_secs(1000)).await;
+                7
+            },
+            || async {
+                beats.fetch_add(1, Ordering::Relaxed);
+            },
+        )
+        .await;
+        assert_eq!((out, beats.load(Ordering::Relaxed)), (7, 3));
+    }
 }

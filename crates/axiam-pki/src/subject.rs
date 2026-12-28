@@ -25,9 +25,25 @@
 //! [`is_invisible_format`]), and at most [`MAX_COMMON_NAME_CHARS`] characters.
 //! The same rules apply to the common name of a caller's CSR, which is the
 //! other way a name reaches a certificate ([`check_common_name_value`]).
+//!
+//! **The rest of a CSR's subject (H-056).** A relying party authorizes on `O`
+//! and `OU` — Kubernetes reads `O` as a group — so a CSR may only state what
+//! AXIAM knows to be true: a two-letter `C` is kept, `O` only when it is the
+//! organization's name and `OU` only when it is the tenant's
+//! ([`SubjectNames`]), and neither when it starts with `system:`
+//! ([`is_reserved_name`]) or holds an `=`. A signer that copies the CSR's
+//! subject may also carry `L`, `ST` and `street`; any other attribute is
+//! refused there
+//! ([`CsrSubject::refuse_uncertifiable`]).
+//!
+//! **Nor a common name that is a Kubernetes user (S2-R4).** Kubernetes reads
+//! the common name as the user name and gives those that start with `system:`
+//! rights of their own, so no certificate gets such a name unless the operator
+//! allows it ([`check_common_name_reserved`]).
 
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::directory_profile::is_bidi_control;
+use rcgen::{DistinguishedName, DnType, DnValue};
 
 /// The longest common name AXIAM issues, **in characters** (Unicode scalar
 /// values, `str::chars().count()`), not bytes.
@@ -41,13 +57,229 @@ use axiam_core::models::directory_profile::is_bidi_control;
 /// what the standard says.)
 pub const MAX_COMMON_NAME_CHARS: usize = 64;
 
+/// What the `O` and `OU` of a CSR are held to (H-056), compared exactly: no
+/// case folding, trimming or Unicode normalisation. `None` admits no value.
+#[derive(Debug, Clone, Default)]
+pub struct SubjectNames {
+    /// The AXIAM organization's name.
+    pub organization: Option<String>,
+    /// The name of the tenant the certificate is for; `None` in the
+    /// organization's own scope, which is no tenant.
+    pub tenant: Option<String>,
+}
+
+/// The subject attributes of a CSR, besides the common name, that can reach a
+/// certificate AXIAM signs.
+#[derive(Debug, Default)]
+pub(crate) struct CsrSubject {
+    /// Every `C` value, in order.
+    pub(crate) country: Vec<String>,
+    /// Every `O` value, in order.
+    pub(crate) organization: Vec<String>,
+    /// Every `OU` value, in order.
+    pub(crate) organizational_unit: Vec<String>,
+    /// Every `L`, `ST` and `street` value, with the attribute's name.
+    pub(crate) address: Vec<(&'static str, String)>,
+    /// The name of every attribute that is none of these and not the common
+    /// name, in order.
+    pub(crate) other: Vec<String>,
+}
+
+impl CsrSubject {
+    /// Record one attribute, whose value has already met the value rules.
+    pub(crate) fn push(&mut self, oid: &str, value: &str) {
+        let value = value.to_owned();
+        match oid {
+            "2.5.4.6" => self.country.push(value),
+            "2.5.4.10" => self.organization.push(value),
+            "2.5.4.11" => self.organizational_unit.push(value),
+            "2.5.4.7" => self.address.push(("L (localityName)", value)),
+            "2.5.4.8" => self.address.push(("ST (stateOrProvinceName)", value)),
+            "2.5.4.9" => self.address.push(("street (streetAddress)", value)),
+            "2.5.4.5" => self.other.push("serialNumber".into()),
+            "0.9.2342.19200300.100.1.1" => self.other.push("UID (userId)".into()),
+            "0.9.2342.19200300.100.1.25" => self.other.push("DC (domainComponent)".into()),
+            "1.2.840.113549.1.9.1" => self.other.push("emailAddress".into()),
+            _ => self.other.push(oid.to_owned()),
+        }
+    }
+}
+
+/// Whether relying parties give `name` a meaning of their own as an `O`, an
+/// `OU` or a common name: Kubernetes reads `O` as a group and the common name
+/// as the user, and reserves the prefix `system:` in both (`system:masters` is
+/// cluster administrator). An organization or a tenant may be called that; the
+/// name is never certified.
+fn is_reserved_name(name: &str) -> bool {
+    name.trim_start()
+        .get(.."system:".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("system:"))
+}
+
+/// `expected`, when the CSR states it and states nothing else, and it may be
+/// certified at all: neither reserved nor, for the `=` in it, readable as
+/// several attributes ([`check_no_dn_metacharacter`]).
+fn kept<'a>(values: &[String], expected: Option<&'a str>) -> Option<&'a str> {
+    expected.filter(|e| {
+        !is_reserved_name(e)
+            && !e.contains('=')
+            && !values.is_empty()
+            && values.iter().all(|v| v == e)
+    })
+}
+
+/// Refuse a common name that starts with `system:` (S2-R4), which Kubernetes
+/// reads as one of its built-in users (`system:kube-controller-manager`): in a
+/// cluster that trusts the CA, whoever may have a certificate issued would
+/// become that user. `allowed` is
+/// [`crate::config::PkiConfig::allow_system_common_names`], for an operator who
+/// issues a cluster's own certificates.
+pub(crate) fn check_common_name_reserved(
+    value: &str,
+    what: &str,
+    allowed: bool,
+) -> AxiamResult<()> {
+    if is_reserved_name(value) && !allowed {
+        return Err(AxiamError::Validation {
+            message: format!(
+                "{what} must not start with `system:`, which Kubernetes reserves for its own \
+                 users; an operator allows it with AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES"
+            ),
+        });
+    }
+    Ok(())
+}
+
+impl CsrSubject {
+    /// The `C` to certify, if any: a single ISO 3166 shape, two capital
+    /// letters. Anything longer is free text, and `IT, O=Partner` reads as two
+    /// attributes in an unescaped rendering of the subject.
+    pub(crate) fn kept_country(&self) -> Option<&str> {
+        match self.country.as_slice() {
+            [c] if c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The `O` to certify, if any.
+    pub(crate) fn kept_organization<'a>(&self, names: &'a SubjectNames) -> Option<&'a str> {
+        kept(&self.organization, names.organization.as_deref())
+    }
+
+    /// The `OU` to certify, if any.
+    pub(crate) fn kept_unit<'a>(&self, names: &'a SubjectNames) -> Option<&'a str> {
+        kept(&self.organizational_unit, names.tenant.as_deref())
+    }
+
+    /// Refuse a `C`, `O` or `OU` that would not be kept. For a signer other
+    /// than AXIAM, so that every `vault_pki` path answers alike instead of
+    /// issuing something other than what was asked for.
+    pub(crate) fn refuse_foreign(&self, names: &SubjectNames) -> AxiamResult<()> {
+        let refused = if !self.country.is_empty() && self.kept_country().is_none() {
+            "C (countryName), which may only be a single two-letter code in capitals"
+        } else if self
+            .organization
+            .iter()
+            .chain(&self.organizational_unit)
+            .any(|name| is_reserved_name(name))
+        {
+            "O or OU that starts with `system:`, which AXIAM never certifies"
+        } else if self
+            .organization
+            .iter()
+            .chain(&self.organizational_unit)
+            .any(|name| name.contains('='))
+        {
+            "O or OU that contains `=`, which separates a name's attributes and which AXIAM \
+             never certifies"
+        } else if !self.organization.is_empty() && self.kept_organization(names).is_none() {
+            "O (organizationName), which may only be the organization's name, stated exactly"
+        } else if !self.organizational_unit.is_empty() && self.kept_unit(names).is_none() {
+            "OU (organizationalUnitName), which may only be the tenant's name, stated exactly"
+        } else {
+            return Ok(());
+        };
+        Err(refused_attribute(refused))
+    }
+
+    /// [`Self::refuse_foreign`], and every attribute AXIAM cannot vouch for:
+    /// `serialNumber`, `UID`, `emailAddress`, `DC` and any other type but `L`,
+    /// `ST` and `street`, which identify nobody. For a signer that copies the
+    /// CSR's subject into the certificate (Vault's `sign-verbatim`), where
+    /// nothing can be dropped.
+    pub(crate) fn refuse_uncertifiable(&self, names: &SubjectNames) -> AxiamResult<()> {
+        self.refuse_foreign(names)?;
+        if let Some(other) = self.other.first() {
+            return Err(refused_attribute(&format!(
+                "{other}, which AXIAM cannot verify"
+            )));
+        }
+        for (name, value) in &self.address {
+            check_no_dn_metacharacter(
+                value,
+                &format!("the certificate signing request's subject attribute {name}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The subject a certificate signed by AXIAM itself carries: `C`, then `O`
+    /// and `OU` as far as they are kept, then the common name. Every other
+    /// attribute of the CSR is dropped.
+    pub(crate) fn distinguished_name(
+        &self,
+        names: &SubjectNames,
+        common_name: &str,
+    ) -> DistinguishedName {
+        let mut dn = DistinguishedName::new();
+        // X.520 types countryName as PrintableString, which two capital
+        // letters always are.
+        if let Some(country) = self
+            .kept_country()
+            .and_then(|c| rcgen::string::PrintableString::try_from(c).ok())
+        {
+            dn.push(DnType::CountryName, DnValue::PrintableString(country));
+        }
+        if let Some(organization) = self.kept_organization(names) {
+            dn.push(DnType::OrganizationName, organization);
+        }
+        if let Some(unit) = self.kept_unit(names) {
+            dn.push(DnType::OrganizationalUnitName, unit);
+        }
+        dn.push(DnType::CommonName, common_name);
+        dn
+    }
+}
+
+fn refused_attribute(what: &str) -> AxiamError {
+    AxiamError::Validation {
+        message: format!(
+            "the certificate signing request's subject has a {what}: remove it and submit \
+             the CSR again"
+        ),
+    }
+}
+
+/// Refuse a value holding `=`, the one character that starts a new attribute
+/// when a distinguished name is rendered without escaping: `gw,O=Partner`
+/// reads as two attributes, `Acme, Inc` as one value. It is what
+/// [`subject_common_name`] refuses in a request's `subject`.
+pub(crate) fn check_no_dn_metacharacter(value: &str, what: &str) -> AxiamResult<()> {
+    if value.contains('=') {
+        return Err(AxiamError::Validation {
+            message: format!("{what} must not contain `=`, which separates a name's attributes"),
+        });
+    }
+    Ok(())
+}
+
 /// The common name to put in a certificate's DN, and in the row beside it.
 ///
 /// - `device-001` → `device-001` (unchanged; the I4 twin pins this)
 /// - `CN=device-001` → `device-001` (the prefix is understood, once)
 /// - `cn=device-001` → `device-001` (RFC 4514 attribute types are
 ///   case-insensitive)
-/// - `O=Acme, CN=device-001` → refused
+/// - `O=Acme, CN=device-001`, `CN=gw=7` → refused
 /// - `CN=` , `` , `   ` → refused
 /// - `device\n001`, `a\tb`, `a\u{0}b`, a name of more than 64 characters,
 ///   `a  b` (two spaces), a name with a bidi override → refused (#649; see
@@ -84,6 +316,7 @@ pub fn subject_common_name(subject: &str) -> AxiamResult<String> {
         let value = value.trim_matches(' ');
         if !value.is_empty() && !value.contains(',') && !value.contains('+') {
             check_common_name_value(value, "subject")?;
+            check_no_dn_metacharacter(value, "subject")?;
             return Ok(value.to_owned());
         }
     }
@@ -238,6 +471,18 @@ mod tests {
                 matches!(&err, AxiamError::Validation { message }
                     if message.contains("bare common name")),
                 "{s} should have been refused, got {err:?}"
+            );
+        }
+    }
+
+    /// S2 review A, O2: `=` is refused behind `CN=` as it is without it.
+    #[test]
+    fn a_second_equals_sign_is_refused_in_the_cn_form() {
+        for s in ["CN=gw=7", "CN=CN=gw", "cn=a=b", "CN==gw"] {
+            let err = subject_common_name(s).unwrap_err();
+            assert!(
+                matches!(&err, AxiamError::Validation { message } if message.contains("`=`")),
+                "{s}: {err:?}"
             );
         }
     }

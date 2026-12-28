@@ -45,6 +45,7 @@ use axiam_core::models::oauth2_client::{DcrRegistrationReplacement, ManagedBy};
 use axiam_core::models::oauth2_registration_token::{
     CreateOAuth2RegistrationToken, DEFAULT_REGISTRATION_TOKEN_TTL_HOURS,
     MAX_REGISTRATION_TOKEN_TTL_HOURS, OAuth2RegistrationToken, REGISTRATION_TOKEN_PREFIX,
+    RegistrationTokenRevocation,
 };
 use axiam_core::models::settings::{DynamicRegistrationMode, OidcPolicy};
 use axiam_core::repository::{
@@ -1077,6 +1078,10 @@ pub struct RegistrationTokenResponse {
     /// here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub used_by_client_id: Option<String>,
+    /// When it was revoked before it was used; `null` if it was not. Its
+    /// `expires_at` is the same moment then, so the next cleanup run removes
+    /// it from the list, as it does an expired token.
+    pub revoked_at: Option<DateTime<Utc>>,
     /// Row creation time.
     pub created_at: DateTime<Utc>,
 }
@@ -1091,6 +1096,7 @@ impl From<OAuth2RegistrationToken> for RegistrationTokenResponse {
             expires_at: t.expires_at,
             used_at: t.used_at,
             used_by_client_id: t.used_by_client_id,
+            revoked_at: t.revoked_at,
             created_at: t.created_at,
         }
     }
@@ -1247,4 +1253,76 @@ pub async fn list_registration_tokens<C: Connection + Clone>(
             .map(RegistrationTokenResponse::from)
             .collect::<Vec<_>>(),
     ))
+}
+
+/// `DELETE /api/v1/oauth2-clients/registration-tokens/{token_id}`
+///
+/// Ends an initial access token that has not been used, so that a handle that
+/// reached the wrong hands registers nothing. Gated on `oauth2_clients:delete`.
+/// A registration that presents it afterwards gets the answer every unusable
+/// token gets.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/oauth2-clients/registration-tokens/{token_id}",
+    tag = "oauth2-clients",
+    params(("token_id" = Uuid, Path, description = "The token's `id`, not its handle")),
+    responses(
+        (status = 204, description = "Revoked, or it was already revoked or had expired unused"),
+        (status = 404, description = "The tenant has no such token"),
+        (status = 409, description = "The token has already been used; if a client was registered \
+                                      with it, delete that client"),
+    ),
+    security(("bearer" = []))
+)]
+pub async fn revoke_registration_token<C: Connection + Clone>(
+    user: AuthenticatedUser,
+    authz: AuthzData,
+    state: web::Data<AppState<C>>,
+    http_req: HttpRequest,
+    path: web::Path<Uuid>,
+) -> Result<HttpResponse, AxiamApiError> {
+    RequirePermission::new("oauth2_clients:delete", Uuid::nil())
+        .check(&user, authz.get_ref().as_ref())
+        .await?;
+    let token_id = path.into_inner();
+    let outcome = state
+        .oauth2_registration_token_repo
+        .revoke(user.tenant_id, token_id, user.user_id, Utc::now())
+        .await?;
+    match outcome {
+        RegistrationTokenRevocation::Revoked(token) => {
+            // The act, once: a repeated request ends nothing and adds only its
+            // request row. Never the hash.
+            super::common::append_user_audit_or_log(
+                &state,
+                &http_req,
+                &user,
+                user.tenant_id,
+                "oauth2.registration_token_revoked",
+                Some(token.id),
+                AuditOutcome::Success,
+                serde_json::json!({
+                    "token_id": token.id,
+                    "name": token.name,
+                    "created_by": token.created_by,
+                }),
+                |tenant_id, action, error| {
+                    tracing::error!(%tenant_id, action, %error, "an audit row could not be written");
+                },
+            )
+            .await;
+            Ok(HttpResponse::NoContent().finish())
+        }
+        RegistrationTokenRevocation::AlreadyEnded => Ok(HttpResponse::NoContent().finish()),
+        RegistrationTokenRevocation::Used => Err(AxiamApiError(AxiamError::Conflict {
+            // Spent before the client is written, so there need not be one.
+            reason: "it has already been used; if a client was registered with it, delete that \
+                     client"
+                .into(),
+        })),
+        RegistrationTokenRevocation::NotFound => Err(AxiamApiError(AxiamError::NotFound {
+            entity: "oauth2_registration_token".into(),
+            id: token_id.to_string(),
+        })),
+    }
 }

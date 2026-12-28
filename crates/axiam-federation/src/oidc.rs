@@ -7,13 +7,15 @@
 
 use std::sync::Arc;
 
+use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
+use axiam_core::models::directory_profile::clean_display_name;
 use axiam_core::models::federation::{
-    CreateFederationLink, FederationConfig, FederationLink, FederationProtocol, ProviderKind,
+    FederationConfig, FederationLink, FederationProtocol, ProviderKind,
 };
 use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
 use axiam_core::models::tenant::SharedTenantAdmission;
-use axiam_core::models::user::{CreateUser, User};
+use axiam_core::models::user::{PLACEHOLDER_EMAIL_DOMAIN, User};
 use axiam_core::repository::{
     FederationConfigRepository, FederationLinkRepository, UserRepository,
 };
@@ -27,7 +29,9 @@ use crate::credentialed_fetch::redirect_refusal;
 use crate::discovery_cache::DiscoveryCache;
 use crate::error::FederationError;
 use crate::jwks_cache::JwksCache;
+use crate::provisioning::{NewAccount, Provisioning};
 use crate::secrets::decrypt_client_secret_or_legacy;
+use crate::token_shape::numeric_date;
 // X4: the unverified-issuer reader is shared with `axiam-oauth2`'s exchange
 // grant, so it lives in `axiam-auth` (the crate both depend on) rather than
 // being written twice. Re-exported here so this crate's own call sites and
@@ -74,7 +78,11 @@ pub struct IdTokenClaims {
     pub sub: String,
     pub iss: Option<String>,
     pub aud: Option<serde_json::Value>,
+    /// Whole seconds; a fraction is rounded down.
+    #[serde(default, deserialize_with = "floored_date")]
     pub exp: Option<u64>,
+    /// Whole seconds; a fraction is rounded up.
+    #[serde(default, deserialize_with = "ceiled_date")]
     pub iat: Option<u64>,
     pub email: Option<String>,
     pub email_verified: Option<bool>,
@@ -87,7 +95,37 @@ pub struct IdTokenClaims {
     /// provider replaying an SSO session it established hours ago would
     /// otherwise have that login recorded as having happened just now, which
     /// overstates freshness to every relying party downstream.
+    ///
+    /// Whole seconds; a fraction is rounded down.
+    #[serde(default, deserialize_with = "floored_auth_time")]
     pub auth_time: Option<i64>,
+}
+
+/// A time claim that is present, by the rules of [`numeric_date`].
+fn date_claim<'de, D: serde::Deserializer<'de>>(
+    claim: D,
+    round: fn(f64) -> f64,
+) -> Result<Option<u64>, D::Error> {
+    let value = serde_json::Value::deserialize(claim)?;
+    numeric_date(Some(&value), round)
+        .map(|date| date.map(i64::unsigned_abs))
+        .map_err(|()| serde::de::Error::custom("a time claim is not a usable NumericDate"))
+}
+
+fn floored_date<'de, D: serde::Deserializer<'de>>(claim: D) -> Result<Option<u64>, D::Error> {
+    date_claim(claim, f64::floor)
+}
+
+fn ceiled_date<'de, D: serde::Deserializer<'de>>(claim: D) -> Result<Option<u64>, D::Error> {
+    date_claim(claim, f64::ceil)
+}
+
+/// `auth_time`, which only dates the session: `null` is as good as absent, and
+/// a number out of range is kept (the cast saturates) for [`upstream_instant`]
+/// to drop.
+fn floored_auth_time<'de, D: serde::Deserializer<'de>>(claim: D) -> Result<Option<i64>, D::Error> {
+    Ok(Option::<serde_json::Number>::deserialize(claim)?
+        .and_then(|n| n.as_i64().or_else(|| n.as_f64().map(|n| n.floor() as i64))))
 }
 
 /// A verified ID token: the typed claims AXIAM needs, plus the full claim
@@ -133,23 +171,19 @@ impl From<FederationError> for IdTokenCheckError {
     }
 }
 
-/// Merge provider-supplied, **unsigned** values under a verified claim set.
+/// The display name of `unsigned`, values a provider sent **outside** the
+/// signed ID token.
 ///
 /// Apple is why this exists: the user's name arrives once, in a form field of
-/// the `response_mode=form_post` callback, and never in the ID token. The merge
-/// is deliberately one-directional — an existing verified claim is never
-/// overwritten — so an attacker who can shape the form POST cannot restate a
-/// claim the signature already fixed.
-fn merge_unsigned_claims(verified: &mut serde_json::Value, unsigned: &serde_json::Value) {
-    let (Some(target), Some(source)) = (verified.as_object_mut(), unsigned.as_object()) else {
-        return;
-    };
-    for (key, value) in source {
-        // `sub`, `iss`, `aud`, `exp` and every other signed claim are already
-        // present and therefore untouchable. Only genuinely absent keys can be
-        // contributed.
-        target.entry(key.clone()).or_insert_with(|| value.clone());
-    }
+/// the `response_mode=form_post` callback, and never in the ID token. That
+/// field passes through the browser, so whoever signs in chooses its content.
+/// A display name identifies nobody and may come from there; an address, a
+/// username or a subject may not (H-066), so nothing else is read.
+fn unsigned_display_name(unsigned: &serde_json::Value) -> Option<String> {
+    unsigned
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .and_then(clean_display_name)
 }
 
 /// Result of a successful OIDC callback: the local user and their
@@ -533,6 +567,9 @@ where
     /// Exchanges the authorization code for tokens, cryptographically
     /// validates the ID token (JWKS signature + iss/aud/exp/nonce claims),
     /// and provisions or links the user.
+    ///
+    /// Asks no reactor about an account it creates: the public callbacks, which
+    /// must, call [`Self::handle_callback_for`].
     pub async fn handle_callback(
         &self,
         tenant_id: Uuid,
@@ -550,6 +587,7 @@ where
             expected_nonce,
             None,
             None,
+            &NewAccountGate::open(),
         )
         .await
     }
@@ -564,9 +602,13 @@ where
     ///
     /// `extra_claims` carries data a provider sends *outside* the ID token.
     /// Apple is the reason it exists: the user's name arrives once, in a form
-    /// field of the `response_mode=form_post` callback, and never again. Values
-    /// there are merged **under** the ID token's, so a signed claim always wins
-    /// over an unsigned form field.
+    /// field of the `response_mode=form_post` callback, and never again. It is
+    /// unsigned, so only its `name` is read, as the display name, and only when
+    /// the ID token gives none (H-066).
+    ///
+    /// `new_account` is asked before a first sign-in's account is created
+    /// (PC-1); its verdict covers `login.post_auth`, so the caller asks that
+    /// event only for an account that existed.
     #[allow(clippy::too_many_arguments)]
     pub async fn handle_callback_for(
         &self,
@@ -577,6 +619,7 @@ where
         expected_nonce: &str,
         code_verifier: Option<&str>,
         extra_claims: Option<&serde_json::Value>,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
         let verified = self
             .verify_callback_identity_for(
@@ -602,7 +645,12 @@ where
         // X7.2 — attached here, where the verified ID token is still in hand;
         // `provision_or_link_identity` links an identity and never sees one.
         let mut result = self
-            .provision_or_link_identity(requesting_tenant_id, config.id, &verified.identity)
+            .provision_or_link_identity(
+                requesting_tenant_id,
+                config.id,
+                &verified.identity,
+                new_account,
+            )
             .await?;
         result.upstream_auth_time = verified.upstream_auth_time;
         Ok(result)
@@ -719,16 +767,20 @@ where
         // Apply the configured attribute map to the *verified* claim set. The
         // raw object is used rather than the typed `IdTokenClaims` so an
         // operator can map a claim AXIAM has no field for.
-        let mut merged = verified.raw;
-        if let Some(extra) = extra_claims {
-            merge_unsigned_claims(&mut merged, extra);
-        }
-        let identity = map_identity(config.provider_kind, &config.attribute_map, &merged)
+        //
+        // H-066: only the signed claims are mapped. An unsigned value could
+        // otherwise become an address, or — through a map that reads the
+        // username or the subject from `name` or `email` — an identity.
+        let mut identity = map_identity(config.provider_kind, &config.attribute_map, &verified.raw)
             .ok_or_else(|| {
                 FederationError::IdTokenValidationFailed(
                     "no external subject could be mapped from the ID token".into(),
                 )
             })?;
+
+        if identity.display_name.is_none() {
+            identity.display_name = extra_claims.and_then(unsigned_display_name);
+        }
 
         Ok(VerifiedFederatedIdentity {
             identity,
@@ -825,7 +877,8 @@ where
     ///    (D-01..D-03) — no new fetch surface;
     /// 5. signature, `iss` (templated issuers resolved, §6), `aud` ∈
     ///    `audiences` (string or array), `exp` with the 60 s leeway (D-05),
-    ///    and `iss`/`aud`/`exp`/`iat` required.
+    ///    `nbf`, when the token has one, with the same leeway, and
+    ///    `iss`/`aud`/`exp`/`iat` required.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn verify_id_token_core(
         &self,
@@ -921,6 +974,19 @@ where
         let claims: IdTokenClaims = serde_json::from_value(raw.clone()).map_err(|e| {
             FederationError::JwtClaimRejected(format!("ID token claims are not usable: {e}"))
         })?;
+
+        // `nbf` is optional and honoured when present (H-089, S2 review A, L1).
+        // Not left to the decoder, which ignores one it cannot read.
+        if numeric_date(raw.get("nbf"), f64::ceil)
+            .map_err(|()| FederationError::JwtClaimRejected("unusable 'nbf'".into()))?
+            .is_some_and(|nbf| {
+                nbf > chrono::Utc::now()
+                    .timestamp()
+                    .saturating_add(CLOCK_SKEW_LEEWAY_SECS as i64)
+            })
+        {
+            return Err(FederationError::JwtClaimRejected("not valid yet".into()).into());
+        }
 
         Ok(CheckedIdToken {
             verified: VerifiedIdToken { claims, raw },
@@ -1037,21 +1103,16 @@ where
 
     /// Provision a new user or link an existing one to the external IdP
     /// identity.
-    ///
-    /// `pub(crate)` since X4: the external token-exchange path
-    /// ([`crate::token_exchange`]) resolves its subject through **this exact
-    /// function** rather than a parallel one, so a partner token and a browser
-    /// login can never disagree about which AXIAM user an `(issuer, sub)` pair
-    /// means, and the JIT provisioning rules are written down once.
+    #[cfg(test)]
     pub(crate) async fn provision_or_link_user(
         &self,
         tenant_id: Uuid,
         config_id: Uuid,
         claims: &IdTokenClaims,
     ) -> Result<FederationCallbackResult, FederationError> {
-        // The X4 exchange path has typed claims and no config in hand, so it
-        // gets the standard OIDC mapping — which is exactly what this function
-        // did before `attribute_map` was applied anywhere.
+        // Typed claims and no config in hand: the standard OIDC mapping, which
+        // is exactly what this function did before `attribute_map` was applied
+        // anywhere.
         let identity = MappedIdentity {
             external_subject: claims.sub.clone(),
             username: claims.email.clone(),
@@ -1059,7 +1120,7 @@ where
             email_verified: claims.email_verified.unwrap_or(false),
             display_name: claims.name.clone(),
         };
-        self.provision_or_link_identity(tenant_id, config_id, &identity)
+        self.provision_or_link_identity(tenant_id, config_id, &identity, &NewAccountGate::open())
             .await
     }
 
@@ -1080,79 +1141,41 @@ where
         tenant_id: Uuid,
         config_id: Uuid,
         identity: &MappedIdentity,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
-        let existing_link = self
-            .federation_link_repo
-            .get_by_external_subject(tenant_id, config_id, &identity.external_subject)
-            .await;
-
-        match existing_link {
-            Ok(link) => {
-                let user = self
-                    .user_repo
-                    .get_by_id(tenant_id, link.user_id)
-                    .await
-                    .map_err(|e| {
-                        FederationError::ProvisioningFailed(format!(
-                            "Failed to fetch linked user: {e}"
-                        ))
-                    })?;
-
-                info!(
-                    tenant_id = %tenant_id,
-                    user_id = %user.id,
-                    external_subject = %identity.external_subject,
-                    "Returning existing federated user"
-                );
-
-                Ok(FederationCallbackResult {
-                    user,
-                    federation_link: link,
-                    newly_provisioned: false,
-                    // Set by the caller that owns the assertion: this function
-                    // links an identity and never sees a token.
-                    upstream_auth_time: None,
-                })
-            }
-            Err(AxiamError::NotFound { .. }) => {
-                self.provision_new_user(tenant_id, config_id, identity)
-                    .await
-            }
-            Err(e) => Err(FederationError::ProvisioningFailed(format!(
-                "Failed to check existing federation link: {e}"
-            ))),
-        }
+        self.provision_or_link_identity_as(
+            tenant_id,
+            config_id,
+            identity,
+            axiam_core::id::new_id(),
+            new_account,
+        )
+        .await
     }
 
-    async fn provision_new_user(
+    /// [`Self::provision_or_link_identity`], creating a new account under
+    /// `new_user_id`.
+    ///
+    /// The external token exchange ([`crate::token_exchange`]) chooses it,
+    /// because it named the subject before asking for the account. It
+    /// resolves its subject through this function rather than a parallel one,
+    /// so a partner token and a browser login can never disagree about which
+    /// AXIAM user an `(issuer, sub)` pair means.
+    pub(crate) async fn provision_or_link_identity_as(
         &self,
         tenant_id: Uuid,
         config_id: Uuid,
         identity: &MappedIdentity,
+        new_user_id: Uuid,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
         // The fallbacks are unchanged from before `attribute_map` was applied,
         // and with an empty map the mapped values are the same ones this used
         // to read directly — so an existing config provisions identically.
-        let username = identity
-            .username
-            .clone()
-            .unwrap_or_else(|| format!("federated-{}-{}", config_id, identity.external_subject));
-
-        let email = identity.email.clone().unwrap_or_else(|| {
-            format!(
-                "{}.{}@federated.local",
-                identity.external_subject, config_id
-            )
-        });
-
-        // Deliberately v4, not `new_id()`: a non-usable password must still be
-        // unguessable, and v7 trades randomness for a sortable timestamp.
-        // See `axiam_core::id` — v7 is for identifiers, never for secrets.
-        let random_password = Uuid::new_v4().to_string();
-
+        let subject = &identity.external_subject;
         let mut metadata = serde_json::json!({
             "federation_config_id": config_id.to_string(),
-            "external_subject": identity.external_subject,
+            "external_subject": subject,
             "provisioned_by": "oidc_federation",
         });
         // `User` has no display-name column, so a mapped one goes here rather
@@ -1161,92 +1184,35 @@ where
         if let Some(ref display_name) = identity.display_name {
             metadata["display_name"] = serde_json::Value::String(display_name.clone());
         }
-
-        // U-bundle review L6: a username is not an account's identity, an
-        // email is. When the mapped username alone is taken (by an account
-        // with another address), the newcomer gets a free variant of it rather
-        // than the refusal meant for an address that already has an account
-        // ("not linked, sign in with your password"), which would send them to
-        // sign in as somebody else.
-        let mut candidate = username.clone();
-        let mut renamed = 0;
-        let user = loop {
-            let create_user = CreateUser {
-                tenant_id,
-                username: candidate.clone(),
-                email: email.clone(),
-                password: random_password.clone(),
-                metadata: Some(metadata.clone()),
-            };
-            match self.user_repo.create(create_user).await {
-                Ok(user) => break user,
-                Err(AxiamError::AlreadyExists { .. })
-                    if !self.email_in_use(tenant_id, &email).await? =>
-                {
-                    if renamed == USERNAME_VARIANT_ATTEMPTS {
-                        return Err(FederationError::ProvisioningFailed(
-                            "no free variant of the mapped username was found".into(),
-                        ));
-                    }
-                    renamed += 1;
-                    candidate = username_variant(&username);
-                }
-                // The mapped email is another account's. Its own variant so
-                // native sign-in can answer it as a refusal (F4-W2-10) and the
-                // browser callback as a 409 (U-2a).
-                Err(e @ AxiamError::AlreadyExists { .. }) => {
-                    return Err(FederationError::ProvisioningConflict(format!(
-                        "Failed to create user: {e}"
-                    )));
-                }
-                Err(e) => {
-                    return Err(FederationError::ProvisioningFailed(format!(
-                        "Failed to create user: {e}"
-                    )));
-                }
-            }
-        };
-        if renamed > 0 {
-            info!(
-                tenant_id = %tenant_id,
-                user_id = %user.id,
-                "federated sign-in: the mapped username was taken by another account; \
-                 provisioned under a variant of it"
-            );
-        }
-        mark_federation_provisioned(&self.user_repo, tenant_id, user.id).await;
-
-        let create_link = CreateFederationLink {
+        Provisioning {
+            link_repo: &self.federation_link_repo,
+            user_repo: &self.user_repo,
             tenant_id,
-            user_id: user.id,
-            federation_config_id: config_id,
-            external_subject: identity.external_subject.clone(),
-            external_email: identity.email.clone(),
-        };
-
-        let link = self
-            .federation_link_repo
-            .create(create_link)
-            .await
-            .map_err(|e| {
-                FederationError::ProvisioningFailed(format!(
-                    "Failed to create federation link: {e}"
-                ))
-            })?;
-
-        info!(
-            tenant_id = %tenant_id,
-            user_id = %user.id,
-            external_subject = %identity.external_subject,
-            "Provisioned new federated user"
-        );
-
-        Ok(FederationCallbackResult {
-            user,
-            federation_link: link,
-            newly_provisioned: true,
-            upstream_auth_time: None,
-        })
+            config_id,
+            external_subject: subject,
+        }
+        .link_or_create(
+            NewAccount {
+                user_id: new_user_id,
+                username: identity
+                    .username
+                    .clone()
+                    .unwrap_or_else(|| unmapped_username(config_id, subject)),
+                email: identity
+                    .email
+                    .clone()
+                    .unwrap_or_else(|| format!("{subject}.{config_id}@{PLACEHOLDER_EMAIL_DOMAIN}")),
+                link_email: identity.email.clone(),
+                person: identity
+                    .display_name
+                    .clone()
+                    .or_else(|| identity.username.clone()),
+                transient_subject: false,
+                metadata,
+            },
+            new_account,
+        )
+        .await
     }
 }
 
@@ -1254,54 +1220,9 @@ where
 // Private helpers (also used by unit tests via direct calls)
 // ---------------------------------------------------------------------------
 
-/// How many variants of a taken username a first federated sign-in tries.
-const USERNAME_VARIANT_ATTEMPTS: u32 = 3;
-
-/// `username` with a short random suffix: a candidate for a newcomer whose
-/// mapped username another account already holds.
-fn username_variant(username: &str) -> String {
-    let suffix = Uuid::new_v4().simple().to_string();
-    format!("{username}-{}", &suffix[..8])
-}
-
-impl<FC, FL, UR> OidcFederationService<FC, FL, UR>
-where
-    UR: UserRepository,
-{
-    /// Whether `email` is already an account's address in `tenant_id` — what
-    /// tells a provisioning conflict on the address (refused) from one on the
-    /// username alone (renamed).
-    async fn email_in_use(&self, tenant_id: Uuid, email: &str) -> Result<bool, FederationError> {
-        match self.user_repo.get_by_email(tenant_id, email).await {
-            Ok(_) => Ok(true),
-            Err(AxiamError::NotFound { .. }) => Ok(false),
-            Err(e) => Err(FederationError::ProvisioningFailed(format!(
-                "Failed to look up the address: {e}"
-            ))),
-        }
-    }
-}
-
-/// Record that a just-provisioned account came from a federated sign-in
-/// (U-bundle review L3, schema v128). The account exists either way; a
-/// failure here only leaves the pre-v128 metadata marker to say so, and is
-/// logged.
-pub(crate) async fn mark_federation_provisioned<UR: UserRepository>(
-    user_repo: &UR,
-    tenant_id: Uuid,
-    user_id: Uuid,
-) {
-    if let Err(error) = user_repo
-        .mark_federation_provisioned(tenant_id, user_id)
-        .await
-    {
-        tracing::warn!(
-            %tenant_id,
-            %user_id,
-            %error,
-            "federated provisioning: the federation marker was not recorded"
-        );
-    }
+/// The username of an account provisioned for an identity that maps none.
+pub(crate) fn unmapped_username(config_id: Uuid, external_subject: &str) -> String {
+    format!("federated-{config_id}-{external_subject}")
 }
 
 /// Belt-and-suspenders `alg=none` rejection (D-04).
@@ -1853,7 +1774,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     use axiam_core::error::{AxiamError, AxiamResult};
     use axiam_core::models::federation::{
-        CreateFederationConfig, FederationConfig, UpdateFederationConfig,
+        CreateFederationConfig, CreateFederationLink, FederationConfig, UpdateFederationConfig,
     };
     use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
     use axiam_core::repository::{PaginatedResult, Pagination};
@@ -1960,6 +1881,13 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
         async fn get_by_user_id(&self, _: Uuid, _: Uuid) -> AxiamResult<Vec<FederationLink>> {
             unimplemented!()
         }
+        async fn link_protocols(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> AxiamResult<axiam_core::models::federation::LinkProtocols> {
+            unimplemented!()
+        }
         async fn delete(&self, _: Uuid, _: Uuid) -> AxiamResult<()> {
             unimplemented!()
         }
@@ -1981,11 +1909,14 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     }
     impl UserRepository for StubUserRepo {
         async fn create(&self, input: CreateUser) -> AxiamResult<User> {
+            self.create_with_id(Uuid::new_v4(), input).await
+        }
+        async fn create_with_id(&self, id: Uuid, input: CreateUser) -> AxiamResult<User> {
             if self.fail_create {
                 return Err(AxiamError::Database("user create boom".into()));
             }
             let user = User {
-                id: Uuid::new_v4(),
+                id,
                 tenant_id: input.tenant_id,
                 username: input.username.clone(),
                 email: input.email.clone(),
@@ -2020,10 +1951,16 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             })
         }
         async fn get_by_username(&self, _: Uuid, _: &str) -> AxiamResult<User> {
-            unimplemented!()
+            Err(AxiamError::NotFound {
+                entity: "user".into(),
+                id: "by-username".into(),
+            })
         }
         async fn get_by_email(&self, _: Uuid, _: &str) -> AxiamResult<User> {
-            unimplemented!()
+            Err(AxiamError::NotFound {
+                entity: "user".into(),
+                id: "by-email".into(),
+            })
         }
         async fn update(&self, _: Uuid, _: Uuid, _: UpdateUser) -> AxiamResult<User> {
             unimplemented!()
@@ -2701,6 +2638,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             require_pkce: false,
             button_icon: None,
             allow_sha1_signatures: false,
+            manages_accounts: false,
             idp_metadata_signing_cert_pem: None,
         }
     }
@@ -3357,6 +3295,65 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             .await
             .expect("valid token via real service method must be accepted");
         assert_eq!(result.sub, "user-sub-123");
+    }
+
+    /// S2 review A, L1 and Q1: the shared check honours `nbf`, with the clock
+    /// tolerance of the other claims, and reads each time claim as the
+    /// `NumericDate` of RFC 7519, a fraction included.
+    #[tokio::test]
+    async fn verify_id_token_honours_nbf_and_reads_fractional_time_claims() {
+        let (tid, cid) = (Uuid::new_v4(), Uuid::new_v4());
+        let cache = Arc::new(JwksCache::new());
+        populate_cache(Arc::clone(&cache), tid, cid, test_jwks()).await;
+        let svc = make_config_service(ConfigOutcome::NotFound, Arc::clone(&cache));
+        let d = disc("https://idp.example.com");
+        let now = now_secs() as f64;
+        let check = async |patch: serde_json::Value| {
+            let mut claims = make_claims_json("https://idp.example.com", "client-abc", 300, None);
+            for (name, value) in patch.as_object().unwrap() {
+                claims[name] = value.clone();
+            }
+            let token = token_with_kid(&test_enc_key(), &claims, "test-key-1");
+            svc.verify_id_token(&token, &d, "client-abc", &["EdDSA".to_string()], (tid, cid))
+                .await
+        };
+
+        for patch in [
+            serde_json::json!({ "nbf": now + 3600.0 }),
+            serde_json::json!({ "nbf": now as u64 + 3600 }),
+            serde_json::json!({ "nbf": "soon" }),
+            serde_json::json!({ "nbf": null }),
+            serde_json::json!({ "nbf": -1 }),
+            serde_json::json!({ "exp": 253_402_300_800_i64 }),
+            serde_json::json!({ "iat": -1 }),
+            serde_json::json!({ "iat": u64::MAX }),
+        ] {
+            let refused = check(patch.clone()).await;
+            assert!(
+                matches!(refused, Err(FederationError::JwtClaimRejected(_))),
+                "{patch}: {refused:?}"
+            );
+        }
+        for patch in [
+            serde_json::json!({ "nbf": now - 10.0 }),
+            serde_json::json!({ "nbf": now + 30.0 }),
+            serde_json::json!({ "auth_time": null }),
+            serde_json::json!({}),
+        ] {
+            let claims = check(patch.clone()).await.expect("accepted");
+            assert_eq!(claims.auth_time, None, "{patch}");
+        }
+        let claims = check(serde_json::json!({
+            "exp": now + 300.5, "iat": now - 10.5, "auth_time": now - 99.5,
+        }))
+        .await
+        .expect("a fraction is a NumericDate");
+        // Rounded so that no token lives longer for its fraction, and no
+        // authentication looks fresher.
+        let now = now as u64;
+        assert_eq!(claims.exp, Some(now + 300));
+        assert_eq!(claims.iat, Some(now - 10));
+        assert_eq!(claims.auth_time, Some(now as i64 - 100));
     }
 
     #[tokio::test]

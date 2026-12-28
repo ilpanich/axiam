@@ -423,3 +423,31 @@ impl ScimTokenResolver for StubResolver {
         Box::pin(async {})
     }
 }
+
+/// CA-02: a password written over SCIM follows the setting that keeps the form
+/// of 1.7, like every other.
+#[actix_rt::test]
+async fn a_scim_password_is_stored_in_the_configured_form() {
+    let (db, org_id, tenant_id) = setup_tenant().await;
+    for (compat, form) in [(true, "$argon2id$"), (false, "v2.")] {
+        let auth = AuthConfig {
+            pepper: Some(generated_secret("pepper").into()),
+            password_hash_1_7_compat: compat,
+            ..test_auth_config()
+        };
+        let authz = make_authz(&db);
+        let app = test_app!(db, auth, authz);
+        let admin = user_with_role(&db, tenant_id, "admin").await;
+        let target = user_with_role(&db, tenant_id, "viewer").await;
+        let token = console_token(&auth, admin, tenant_id, org_id);
+        let password = axiam_test_support::other_password();
+        let body = json!({
+            "schemas": [PATCH_SCHEMA],
+            "Operations": [{ "op": "replace", "path": "password", "value": password }]
+        });
+        assert_eq!(call(&app, "PATCH", target, &token, Some(body)).await, 200);
+        let hash = stored(&db, tenant_id, target).await.password_hash;
+        assert!(hash.starts_with(form), "not in the form {form}");
+        assert!(auth.peppers().verify(&password, &hash).unwrap().is_match());
+    }
+}

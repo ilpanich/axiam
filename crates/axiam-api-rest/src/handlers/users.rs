@@ -375,11 +375,11 @@ pub async fn get<C: Connection + Clone>(
     request_body = UpdateUserRequest,
     responses(
         (status = 200, description = "User updated. When the email changes (by the user or by an administrator) the new address is sent the verification mail and stays unverified (and receives no password reset) until its link is followed; the previous, verified address is sent an email-change notice", body = UserResponse),
-        (status = 400, description = "`validation_error`, including a self-service email change without `current_password`"),
+        (status = 400, description = "`validation_error`, including a self-service email change without `current_password`, and `status: Deleted` or `status: Anonymized`, which only a deletion or an erasure sets"),
         (status = 401, description = "A self-service email change with a wrong `current_password`"),
         (status = 403, description = "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"),
         (status = 404, description = "User not found"),
-        (status = 409, description = "`conflict`: `status: Active` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"),
+        (status = 409, description = "`conflict`: `status: Active` or `PendingVerification` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"),
     ),
     security(("bearer" = []))
 )]
@@ -411,13 +411,30 @@ pub async fn update<C: Connection + Clone>(
     let scope = user_scope_tenant(&user, target_id);
     let req = body.into_inner();
 
+    // Both statuses say that the account was erased, and are final. Written
+    // here nothing would be erased, on `users:update` alone.
+    if matches!(
+        req.status,
+        Some(UserStatus::Deleted | UserStatus::Anonymized)
+    ) {
+        return Err(AxiamError::Validation {
+            message: "status: `Deleted` and `Anonymized` cannot be set by an update; delete the \
+                      user instead"
+                .into(),
+        }
+        .into());
+    }
+
     // SEC-050: Self-update guards:
     // 1. Strip `status` — a user cannot change their own account status.
     // 2. Gate email change — if the new email differs from the stored one,
     //    mark the address unverified so it cannot be used until re-verified.
     let effective_status = if self_update { None } else { req.status };
 
-    // Load the current email to detect email changes on self-update.
+    // Load the current email to detect email changes on self-update. The write
+    // comes later, so an address somebody else changes in between can be written
+    // back without the password (S4-AB12). It then ends unverified and gets no
+    // reset mail, so nobody gains the account by it.
     let email_changed_for_self = if self_update {
         if let Some(ref new_email) = req.email {
             let current = state.user_repo.get_by_id(scope, target_id).await?;
@@ -456,6 +473,14 @@ pub async fn update<C: Connection + Clone>(
         } else {
             None // no change
         },
+        // O-7b (D-c): ANY write that changes the address clears its
+        // verification, an administrator's as well as the user's own (SEC-050
+        // above). An administrator's word is not proof that the new mailbox is
+        // the person's: the new address is sent the first-verification mail
+        // below, as on a self change. Decided inside the write: the address
+        // read here may have changed by then (S3 re-check, N1). A writer that
+        // sets the verification itself keeps its value.
+        unverify_changed_email: true,
         ..Default::default()
     };
 
@@ -470,9 +495,9 @@ pub async fn update<C: Connection + Clone>(
     // G-5 (D-52): a status written by an administrator can disable or enable
     // the account, which is a RISC event. What it was is read before the write.
     //
-    // O-7: so is the address, when the write carries one — read AFTER the
-    // reactor hook above, which may itself have set `email`. The previous
-    // address is told of the change (see `account_lock_reports`).
+    // So is the address, when the write carries one — read AFTER the reactor
+    // hook above, which may itself have set `email`: the new address may need
+    // the verification mail (below).
     let before = if input.status.is_some() || input.email.is_some() {
         state.user_repo.get_by_id(scope, target_id).await.ok()
     } else {
@@ -481,51 +506,27 @@ pub async fn update<C: Connection + Clone>(
 
     // O-7b (D-a): while an account-lock report is open, only the report's own
     // unlock reactivates the account (it completes the credential wipe and the
-    // reviewer chooses where the reset goes).
-    if input.status == Some(UserStatus::Active) {
+    // reviewer chooses where the reset goes). `PendingVerification` is such a
+    // status too: the account may sign in under it.
+    if input.status.as_ref().is_some_and(|s| !s.shuts_out()) {
         crate::handlers::account_lock_reports::refuse_if_open_report(&state, scope, target_id)
             .await?;
     }
 
-    // O-7b (D-c): ANY write that changes the address clears its verification,
-    // an administrator's as well as the user's own (SEC-050 above). An
-    // administrator's word is not proof that the new mailbox is the person's:
-    // the new address is sent the first-verification mail below, as on a self
-    // change. A writer that sets the verification itself keeps its value.
-    let email_changed = match (&input.email, &before) {
-        (Some(new_email), Some(before)) => new_email != &before.email,
-        (Some(_), None) => true,
-        _ => false,
-    };
-    if email_changed && input.email_verified_at.is_none() {
-        input.email_verified_at = Some(None);
-    }
+    let writes_email = input.email.is_some();
     let status_before = match input.status {
         Some(_) => before.as_ref().map(|u| u.status.clone()),
         None => None,
     };
 
-    let updated = state.user_repo.update(scope, target_id, input).await?;
+    // H-025: asked of the status being written, not of a transition, so that
+    // repeating the request retries a revocation that failed.
+    let shuts_out = input.status.as_ref().is_some_and(UserStatus::shuts_out);
 
-    if let Some(before) = status_before {
-        match (before, updated.status.clone()) {
-            (previous, UserStatus::Inactive) if previous != UserStatus::Inactive => {
-                state
-                    .ssf
-                    .emitter
-                    .account_disabled(updated.tenant_id, &updated)
-                    .await;
-            }
-            (UserStatus::Inactive, UserStatus::Active) => {
-                state
-                    .ssf
-                    .emitter
-                    .account_enabled(updated.tenant_id, &updated)
-                    .await;
-            }
-            _ => {}
-        }
-    }
+    let (updated, replaced_address) = state
+        .user_repo
+        .update_with_replaced_address(scope, target_id, input)
+        .await?;
 
     // A rename used to need work here: SRP derived `x` over
     // `username ":" password`, so this handler had to read the pre-update
@@ -544,11 +545,51 @@ pub async fn update<C: Connection + Clone>(
     // the flush is a single targeted per-subject removal, and gating it on which
     // field moved is exactly the kind of reasoning that goes stale as the update
     // surface grows.
-    authz
+    //
+    // The update is committed, so from here every step is attempted and the
+    // first failure is answered last (S1 gate B): a retry sees no change, and
+    // would never announce this one.
+    let mut failed: Option<AxiamApiError> = authz
         .get_ref()
         .as_ref()
         .invalidate_subject(scope, target_id)
-        .await?;
+        .await
+        .err()
+        .map(Into::into);
+
+    // H-025: a disabled or locked account keeps nothing it is signed in with,
+    // as after SCIM `active: false` and `DELETE`: sessions and both kinds of
+    // refresh token. G-5 (D-52): the change and the revocations are one cause.
+    with_cause(Some(InitiatingEntity::Admin), async {
+        if shuts_out
+            && let Err(e) = state
+                .auth_service
+                .revoke_all_sessions(scope, target_id)
+                .await
+        {
+            failed.get_or_insert(e.into());
+        }
+        if let Some(before) = status_before {
+            match (before, updated.status.clone()) {
+                (previous, UserStatus::Inactive) if previous != UserStatus::Inactive => {
+                    state
+                        .ssf
+                        .emitter
+                        .account_disabled(updated.tenant_id, &updated)
+                        .await;
+                }
+                (UserStatus::Inactive, UserStatus::Active) => {
+                    state
+                        .ssf
+                        .emitter
+                        .account_enabled(updated.tenant_id, &updated)
+                        .await;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await;
 
     // CQ-B22: dispatch the domain event to subscribed webhooks (best-effort).
     state
@@ -564,8 +605,14 @@ pub async fn update<C: Connection + Clone>(
     // `POST /auth/verify-email`. Until then `email_verified_at` stays unset
     // (above) and no password reset is mailed to it. Best-effort, as at user
     // creation: the update is committed, and `resend-verification` mints a
-    // fresh link if this one is lost.
-    if (email_changed_for_self || email_changed) && updated.email_verified_at.is_none() {
+    // fresh link if this one is lost. An address equal to the one read above
+    // can have lost its verification too, if it was written over another.
+    if writes_email
+        && updated.email_verified_at.is_none()
+        && before
+            .as_ref()
+            .is_none_or(|b| b.email != updated.email || b.email_verified_at.is_some())
+    {
         crate::handlers::email_verification::enqueue_verification_email(
             &state,
             updated.tenant_id,
@@ -581,18 +628,26 @@ pub async fn update<C: Connection + Clone>(
     // session can be stolen too, and the person whose recovery address moved
     // is the one who can tell whether they asked for it. Only a verified
     // previous address is told (see `notify_previous_address`).
-    if let Some(before) = before.as_ref() {
-        crate::handlers::account_lock_reports::notify_previous_address(
-            &state,
-            before,
-            &updated,
-            user.user_id,
-            &http_req,
-        )
-        .await;
-    }
+    crate::handlers::account_lock_reports::notify_previous_address(
+        &state,
+        replaced_address.as_ref(),
+        &updated,
+        false,
+        crate::handlers::account_lock_reports::AddressChangedBy {
+            actor_id: user.user_id,
+            actor_type: axiam_core::models::audit::ActorType::User,
+            ip_address: client_ip(&http_req),
+            source: serde_json::Value::Null,
+        },
+    )
+    .await;
 
-    Ok(HttpResponse::Ok().json(UserResponse::from(updated)))
+    // The same request again retries what failed: the flush always runs, and
+    // the revocation follows the status written.
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(HttpResponse::Ok().json(UserResponse::from(updated))),
+    }
 }
 
 /// Audit action: deleting a user revoked the `User` certificates issued for
@@ -721,7 +776,19 @@ pub async fn delete<C: Connection + Clone>(
         }
         Ok::<u64, AxiamApiError>(certificates_revoked)
     })
-    .await?;
+    .await;
+
+    // D7 (REVOCATION — security critical): the subject no longer exists, so every
+    // cached `Allow` naming it is now a decision about a deleted principal. Flush
+    // this subject before returning; without it the deleted user's cached allows
+    // survive until the TTL expires. A deletion that failed part-way flushes too:
+    // the memberships and roles may have gone before the step that failed.
+    let flushed = authz
+        .get_ref()
+        .as_ref()
+        .invalidate_subject(user.tenant_id, target_id)
+        .await;
+    let certificates_revoked = certificates_revoked?;
 
     // One row for the certificates the deletion revoked (#533). They are on
     // their issuers' lists already; a `vault_pki` issuer's list in Vault is
@@ -738,15 +805,7 @@ pub async fn delete<C: Connection + Clone>(
     )
     .await;
 
-    // D7 (REVOCATION — security critical): the subject no longer exists, so every
-    // cached `Allow` naming it is now a decision about a deleted principal. Flush
-    // this subject before returning; without it the deleted user's cached allows
-    // survive until the TTL expires.
-    authz
-        .get_ref()
-        .as_ref()
-        .invalidate_subject(user.tenant_id, target_id)
-        .await?;
+    flushed?;
 
     // CQ-B22: dispatch the domain event to subscribed webhooks (best-effort).
     state
@@ -763,7 +822,9 @@ pub async fn delete<C: Connection + Clone>(
 /// `POST /api/v1/users/{user_id}/unlock`
 ///
 /// Resets a locked user account: clears `locked_until`, resets
-/// `failed_login_attempts` to 0, and sets status back to `Active`.
+/// `failed_login_attempts` to 0, and sets status back to `Active`. A locked
+/// directory account that its directory has disabled or no longer has becomes
+/// `Inactive` instead; the response carries the status.
 ///
 /// Refused (`409`) while the account has an open account-lock report (O-7b,
 /// D-a): that lock is lifted only by the report's own unlock.
@@ -776,7 +837,7 @@ pub async fn delete<C: Connection + Clone>(
     tag = "users",
     params(("user_id" = Uuid, Path, description = "User ID")),
     responses(
-        (status = 200, description = "User unlocked", body = UserResponse),
+        (status = 200, description = "User unlocked. `status` is `Active`, or `Inactive` for a locked directory account that its directory has disabled or no longer has", body = UserResponse),
         (status = 404, description = "User not found"),
         (status = 409, description = "`conflict`: the account has an open account-lock report (resolve it with `POST /api/v1/account-lock-reports/{id}/unlock`), or the account was deleted or anonymized and cannot be reactivated"),
     ),

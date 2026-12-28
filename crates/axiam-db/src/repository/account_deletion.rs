@@ -16,6 +16,7 @@ use crate::handle::DbHandle;
 use crate::helpers::{
     CountRow, TxFail, classify_write_error, parse_uuid, retry_hot_row, retry_on_write_conflict,
 };
+use crate::record_cache::RecordCaches;
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -78,6 +79,8 @@ pub struct SurrealAccountDeletionRepository<C: Connection> {
     db: DbHandle<C>,
     /// Told when a deletion request disables the account (G-6, D-57).
     provisioning_sink: Option<Arc<dyn ProvisioningSink>>,
+    /// The record caches a write to a user row drops from.
+    record_caches: Option<Arc<RecordCaches>>,
 }
 
 impl<C: Connection> Clone for SurrealAccountDeletionRepository<C> {
@@ -85,6 +88,7 @@ impl<C: Connection> Clone for SurrealAccountDeletionRepository<C> {
         Self {
             db: self.db.clone(),
             provisioning_sink: self.provisioning_sink.clone(),
+            record_caches: self.record_caches.clone(),
         }
     }
 }
@@ -95,6 +99,7 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
         Self {
             db,
             provisioning_sink: None,
+            record_caches: None,
         }
     }
 
@@ -106,6 +111,14 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
     #[must_use]
     pub fn with_provisioning_sink(mut self, sink: Arc<dyn ProvisioningSink>) -> Self {
         self.provisioning_sink = Some(sink);
+        self
+    }
+
+    /// Share the process's record caches, so a write to a user row drops the
+    /// cached account.
+    #[must_use]
+    pub fn with_record_caches(mut self, caches: Arc<RecordCaches>) -> Self {
+        self.record_caches = Some(caches);
         self
     }
 
@@ -202,9 +215,11 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
     /// let a later status write make it `Active`, and its erasure is already
     /// done.
     ///
+    /// H-147: a pending password-reset link goes with the status.
+    ///
     /// Result slots: BEGIN=0, LET $prior=1, IF/THROW=2, UPDATE user=3,
-    /// LET $existing=4, IF/THROW=5, CREATE account_deletion=6, COMMIT=7. Every
-    /// field of the returned
+    /// DELETE reset tokens=4, LET $existing=5, IF/THROW=6,
+    /// CREATE account_deletion=7, COMMIT=8. Every field of the returned
     /// `AccountDeletion` is already known client-side (the id is generated
     /// here, everything else is an input or a literal), so we don't
     /// `.take()` any statement result — `.check()` alone proves the whole
@@ -216,6 +231,7 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
         scheduled_purge_at: DateTime<Utc>,
         cancel_token_hash: String,
     ) -> AxiamResult<AccountDeletion> {
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
         let id = new_id();
         let created_at = Utc::now();
 
@@ -231,6 +247,8 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
                 status = 'Inactive', \
                 updated_at = time::now() \
                 WHERE tenant_id = $tenant_id; \
+            DELETE password_reset_token WHERE tenant_id = $tenant_id \
+                AND user_id = $user_id AND consumed_at IS NONE; \
             LET $existing = (SELECT id FROM account_deletion \
                 WHERE tenant_id = $tenant_id AND user_id = $user_id \
                 AND status = 'pending'); \
@@ -354,7 +372,7 @@ pub enum PurgeClaimOutcome {
 /// What [`SurrealAccountDeletionRepository::cancel_pending`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelOutcome {
-    /// The request is cancelled and the account active again.
+    /// The request is cancelled and the account back in its former status.
     Cancelled,
     /// The request was cancelled before; nothing changed.
     AlreadyCancelled,
@@ -363,6 +381,15 @@ pub enum CancelOutcome {
     /// The purge sweep has claimed the request (or completed it): the erasure
     /// has started, and nothing changed.
     Erasing,
+}
+
+/// What a cancel did, beside its [`CancelOutcome`].
+struct Cancelled {
+    outcome: CancelOutcome,
+    /// The account whose request was cancelled.
+    user_id: Option<Uuid>,
+    /// See [`SurrealAccountDeletionRepository::cancel_reporting_reenabled`].
+    reenabled: bool,
 }
 
 impl<C: Connection> SurrealAccountDeletionRepository<C> {
@@ -375,25 +402,46 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
     /// checks and both writes are one transaction. `NotFound` when there is no
     /// such request in the tenant.
     pub async fn cancel_pending(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<CancelOutcome> {
-        let outcome = retry_on_write_conflict(|| self.cancel_tx(tenant_id, id))
+        self.cancel_reporting_reenabled(tenant_id, id)
             .await
-            .map_err(AxiamError::from)?;
-        if let (CancelOutcome::Cancelled, Some(sink), Some(user_id)) =
-            (outcome.0, &self.provisioning_sink, outcome.1)
-        {
-            // The account is `Active` again: a provisioned field changed.
-            sink.user_changed(tenant_id, user_id).await;
-        }
-        Ok(outcome.0)
+            .map(|(outcome, _)| outcome)
     }
 
-    async fn cancel_tx(
+    /// [`Self::cancel_pending`], naming the account if this cancel ends a
+    /// disabling that receivers of account events were told of.
+    ///
+    /// A request parks the account `Inactive` without an `account-disabled`, so
+    /// an ordinary cancel announces nothing either. An account-lock report
+    /// announces one, and its unlock leaves the account parked while a request
+    /// is pending (S5g-L2): then it is the cancel that opens the account. It is
+    /// recognised by a report that was not yet resolved when the request was
+    /// made, read in the same transaction.
+    pub async fn cancel_reporting_reenabled(
         &self,
         tenant_id: Uuid,
         id: Uuid,
-    ) -> Result<(CancelOutcome, Option<Uuid>), TxFail> {
+    ) -> AxiamResult<(CancelOutcome, Option<Uuid>)> {
+        // The request is named by its own id, so the account is not known here.
+        let _forget = RecordCaches::users_of_tenant_write(self.record_caches.as_deref(), tenant_id);
+        let cancelled = retry_on_write_conflict(|| self.cancel_tx(tenant_id, id))
+            .await
+            .map_err(AxiamError::from)?;
+        if let (CancelOutcome::Cancelled, Some(sink), Some(user_id)) = (
+            cancelled.outcome,
+            &self.provisioning_sink,
+            cancelled.user_id,
+        ) {
+            // The account is `Active` again: a provisioned field changed.
+            sink.user_changed(tenant_id, user_id).await;
+        }
+        let reenabled = cancelled.user_id.filter(|_| cancelled.reenabled);
+        Ok((cancelled.outcome, reenabled))
+    }
+
+    async fn cancel_tx(&self, tenant_id: Uuid, id: Uuid) -> Result<Cancelled, TxFail> {
         // Slots: BEGIN=0, LET $row=1, four IF/THROW=2..=5, UPDATE deletion=6,
-        // LET $user=7, IF/THROW=8, $user=9, COMMIT=10.
+        // LET $parked=7, LET $user=8, IF/THROW=9, $user=10, the reports that
+        // disabled the account=11, COMMIT=12.
         //
         // SA-09 (N11): the account returns to the status it had before the
         // request (`prior_status`, schema v120). A request written before v120
@@ -415,13 +463,15 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
         let query = format!(
             "BEGIN TRANSACTION; \
              LET $row = (SELECT status, purge_claimed_at, scheduled_purge_at, user_id, \
-                 prior_status FROM type::record('account_deletion', $id) WHERE tenant_id = $tenant_id); \
+                 prior_status, created_at FROM type::record('account_deletion', $id) WHERE tenant_id = $tenant_id); \
              IF array::len($row) = 0 {{ THROW '{DELETION_GONE}'; }}; \
              IF $row[0].status = 'cancelled' {{ THROW '{DELETION_CANCELLED}'; }}; \
              IF $row[0].status != 'pending' OR $row[0].purge_claimed_at != NONE \
                  {{ THROW '{DELETION_ERASING}'; }}; \
              IF $row[0].scheduled_purge_at <= time::now() {{ THROW '{DELETION_EXPIRED}'; }}; \
              UPDATE type::record('account_deletion', $id) SET status = 'cancelled'; \
+             LET $parked = (SELECT VALUE status FROM type::record('user', $row[0].user_id) \
+                 WHERE tenant_id = $tenant_id)[0] = 'Inactive'; \
              LET $user = (UPDATE type::record('user', $row[0].user_id) SET \
                  deletion_pending = false, scheduled_purge_at = NONE, \
                  status = IF status = 'Inactive' THEN ($row[0].prior_status ?? 'Active') \
@@ -431,6 +481,11 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
                  RETURN VALUE meta::id(id)); \
              IF array::len($user) = 0 {{ THROW '{DELETION_ERASING}'; }}; \
              $user; \
+             IF $parked AND ($row[0].prior_status ?? 'Active') = 'Active' {{ \
+                 (SELECT VALUE meta::id(id) FROM account_lock_report \
+                     WHERE tenant_id = $tenant_id AND user_id = $row[0].user_id \
+                       AND (resolved_at = NONE OR resolved_at >= $row[0].created_at)) \
+             }} ELSE {{ [] }}; \
              COMMIT TRANSACTION"
         );
         let mut result = self
@@ -468,11 +523,19 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
                     "account_deletion",
                 )));
             };
-            return Ok((refused, None));
+            return Ok(Cancelled {
+                outcome: refused,
+                user_id: None,
+                reenabled: false,
+            });
         }
-        let users: Vec<String> = result.take(9).map_err(DbError::from)?;
-        let user_id = users.first().map(|u| parse_uuid(u, "user")).transpose()?;
-        Ok((CancelOutcome::Cancelled, user_id))
+        let users: Vec<String> = result.take(10).map_err(DbError::from)?;
+        let reports: Vec<String> = result.take(11).map_err(DbError::from)?;
+        Ok(Cancelled {
+            outcome: CancelOutcome::Cancelled,
+            user_id: users.first().map(|u| parse_uuid(u, "user")).transpose()?,
+            reenabled: !reports.is_empty(),
+        })
     }
 
     /// Claim `user_id`'s erasure for the purge sweep, before its first
@@ -1533,6 +1596,7 @@ mod tests {
         let user_repo = SurrealUserRepository::new(db.clone());
         let user = user_repo
             .create_directory_account(CreateDirectoryAccount {
+                id: axiam_core::id::new_id(),
                 tenant_id: tenant.id,
                 username: "dir".into(),
                 email: "dir@example.com".into(),

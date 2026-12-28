@@ -463,6 +463,7 @@ async fn a_newly_issued_certificate_carries_the_crl_distribution_point() {
             },
             None,
             &[],
+            &Default::default(),
         )
         .await
         .expect("sign the CSR");
@@ -525,6 +526,7 @@ async fn the_same_csr_signed_twice_gets_two_serials_and_one_revocation_lists_one
                     },
                     None,
                     &[],
+                    &Default::default(),
                 )
                 .await
                 .expect("the same CSR may be signed twice"),

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import { restoredActiveTenant, setActiveTenant } from "@/lib/activeTenant";
+import { rememberSessionTenant } from "@/lib/sessionHint";
 
 export interface AuthUser {
   id: string;
@@ -13,6 +14,11 @@ export interface AuthUser {
    * `resendVerification` (ResendVerificationRequest.tenant_id: Uuid).
    */
   tenant_id: string;
+  /**
+   * Display name of `tenant_id`, from /auth/me. Absent from an older server, or
+   * when the lookup fails; show the slug then, never the id.
+   */
+  tenant_name?: string;
   /**
    * The tenant this principal **lives in**, where `tenant_id` is the one it is
    * currently **acting on**.
@@ -143,12 +149,15 @@ const initialState: AuthState = {
 export const useAuthStore = create<AuthState & AuthActions>()((set) => ({
   ...initialState,
 
-  setUser: (user) =>
+  setUser: (user) => {
+    // The tenant the caller lives in, not the one it acts on.
+    rememberSessionTenant(user.principal_tenant_id ?? user.tenant_id);
     set({
       user,
       isAuthenticated: true,
       isInitializing: false,
-    }),
+    });
+  },
 
   clearAuth: () => {
     // Clear the header too. A stale active tenant surviving a logout would be

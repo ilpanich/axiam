@@ -2326,9 +2326,10 @@ async fn a_non_inheritable_group_assignment_stops_at_its_node_end_to_end() {
     assert!(!listed[0].inherit);
 }
 
-/// Changing the flag is an unassign-and-assign. `has_role` is `UNIQUE(in,
-/// out)`, so assigning the same role again with a different flag is refused
-/// rather than silently producing a second edge or overwriting the first.
+/// Changing the flag is an unassign-and-assign. An assignment is keyed on
+/// (subject, role, resource), so assigning the same role again on the same
+/// resource with a different flag is refused rather than silently producing a
+/// second edge or overwriting the first.
 #[tokio::test]
 async fn the_flag_changes_only_through_unassign_and_assign() {
     let (db, tenant_id, user_id) = setup().await;
@@ -2379,4 +2380,183 @@ async fn the_flag_changes_only_through_unassign_and_assign() {
         reason_codes(&decisions),
         ["allowed", "no_grant", "no_grant"]
     );
+}
+
+// -----------------------------------------------------------------------
+// RS-1 — one role on several scopes
+//
+// The engine deduplicates role ids after it has judged every assignment, so
+// each edge's own resource, `inherit` and `tenant_scope` count. Held directly
+// and through a group, singly and in a batch.
+// -----------------------------------------------------------------------
+
+/// Hold `role_id` at each of `scopes`, directly or through a new group.
+async fn hold_at(
+    db: &Surreal<TestDb>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    role_id: Uuid,
+    through_group: bool,
+    scopes: Vec<AssignmentScope>,
+) {
+    let role_repo = SurrealRoleRepository::new(db.clone());
+    let group_id = if through_group {
+        let group_repo = SurrealGroupRepository::new(db.clone());
+        let group = group_repo
+            .create(CreateGroup {
+                tenant_id,
+                name: format!("g-{role_id}"),
+                description: String::new(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+        group_repo
+            .add_member(tenant_id, user_id, group.id)
+            .await
+            .unwrap();
+        Some(group.id)
+    } else {
+        None
+    };
+    for scope in scopes {
+        match group_id {
+            Some(id) => {
+                role_repo
+                    .assign_to_group(tenant_id, id, role_id, scope)
+                    .await
+            }
+            None => {
+                role_repo
+                    .assign_to_user(tenant_id, user_id, role_id, scope)
+                    .await
+            }
+        }
+        .unwrap();
+    }
+}
+
+/// A role holding `read` with `effect`, assigned to nobody.
+async fn unassigned_role(
+    db: &Surreal<TestDb>,
+    tenant_id: Uuid,
+    name: &str,
+    effect: PermissionEffect,
+) -> Uuid {
+    let role = SurrealRoleRepository::new(db.clone())
+        .create(CreateRole {
+            tenant_id,
+            name: name.into(),
+            description: String::new(),
+            is_global: false,
+        })
+        .await
+        .unwrap();
+    let permission_id = ensure_permission(db, tenant_id, "read").await;
+    SurrealPermissionRepository::new(db.clone())
+        .grant_to_role_with_effect(tenant_id, role.id, permission_id, vec![], effect)
+        .await
+        .unwrap();
+    role.id
+}
+
+/// An allow on two sites reaches both, each with its own `inherit`, and not a
+/// third; the order the assignments were made in does not matter.
+#[tokio::test]
+async fn one_role_on_two_scopes_allows_at_each_with_its_own_inherit() {
+    for through_group in [false, true] {
+        for reversed in [false, true] {
+            let (db, tenant_id, user_id) = setup().await;
+            let mut nodes = Vec::new();
+            for site in ["site-1", "site-2", "site-3"] {
+                let parent = create_resource(&db, tenant_id, site, None).await;
+                nodes.push(parent);
+                let child = format!("{site}-door");
+                nodes.push(create_resource(&db, tenant_id, &child, Some(parent)).await);
+            }
+            let role = unassigned_role(&db, tenant_id, "reader", PermissionEffect::Allow).await;
+            let mut scopes = vec![
+                AssignmentScope::resource(nodes[0]),
+                AssignmentScope::resource_only(nodes[2]),
+            ];
+            if reversed {
+                scopes.reverse();
+            }
+            hold_at(&db, tenant_id, user_id, role, through_group, scopes).await;
+
+            let decisions = decide_both_ways(make_engine(&db), tenant_id, user_id, &nodes).await;
+            assert_eq!(
+                reason_codes(&decisions),
+                [
+                    "allowed", "allowed", "allowed", "no_grant", "no_grant", "no_grant"
+                ],
+                "through_group: {through_group}, reversed: {reversed}"
+            );
+        }
+    }
+}
+
+/// A deny on two of three sites wins there, over a tenant-wide allow, and
+/// nowhere else; lifting one leaves the other.
+#[tokio::test]
+async fn one_role_denying_on_two_scopes_wins_there_and_only_there() {
+    for through_group in [false, true] {
+        let (db, tenant_id, user_id) = setup().await;
+        let mut nodes = Vec::new();
+        for site in ["site-1", "site-2", "site-3"] {
+            nodes.push(create_resource(&db, tenant_id, site, None).await);
+        }
+        let allow = unassigned_role(&db, tenant_id, "reader", PermissionEffect::Allow).await;
+        let deny = unassigned_role(&db, tenant_id, "blocked", PermissionEffect::Deny).await;
+        let anywhere = vec![AssignmentScope::global()];
+        hold_at(&db, tenant_id, user_id, allow, false, anywhere).await;
+        let two = vec![
+            AssignmentScope::resource(nodes[0]),
+            AssignmentScope::resource(nodes[1]),
+        ];
+        hold_at(&db, tenant_id, user_id, deny, through_group, two).await;
+
+        let decisions = decide_both_ways(make_engine(&db), tenant_id, user_id, &nodes).await;
+        assert_eq!(
+            reason_codes(&decisions),
+            ["denied_by_rule", "denied_by_rule", "allowed"],
+            "through_group: {through_group}"
+        );
+
+        if !through_group {
+            SurrealRoleRepository::new(db.clone())
+                .unassign_from_user(tenant_id, user_id, deny, Some(nodes[0]))
+                .await
+                .unwrap();
+            let decisions = decide_both_ways(make_engine(&db), tenant_id, user_id, &nodes).await;
+            assert_eq!(
+                reason_codes(&decisions),
+                ["allowed", "denied_by_rule", "allowed"]
+            );
+        }
+    }
+}
+
+/// `tenant_scope` is each assignment's own: one that does not reach this tenant
+/// does not hide the one that does.
+#[tokio::test]
+async fn tenant_scope_is_judged_per_assignment_of_one_role() {
+    let (db, tenant_id, user_id) = setup().await;
+    let elsewhere = create_resource(&db, tenant_id, "site-1", None).await;
+    let here = create_resource(&db, tenant_id, "site-2", None).await;
+    let role = unassigned_role(&db, tenant_id, "reader", PermissionEffect::Allow).await;
+    let scoped_to = |resource: Uuid, tenant: Uuid| AssignmentScope {
+        resource_id: Some(resource),
+        tenant_scope: Some(vec![tenant]),
+        inherit: true,
+    };
+    let scopes = vec![
+        scoped_to(elsewhere, Uuid::new_v4()),
+        scoped_to(here, tenant_id),
+    ];
+    hold_at(&db, tenant_id, user_id, role, false, scopes).await;
+
+    let nodes = [elsewhere, here];
+    let decisions = decide_both_ways(make_engine(&db), tenant_id, user_id, &nodes).await;
+    assert_eq!(reason_codes(&decisions), ["no_grant", "allowed"]);
 }

@@ -103,6 +103,11 @@ jemalloc = ["dep:tikv-jemallocator"]
 [dev-dependencies]
 rand = { workspace = true }
 axiam-test-support = { workspace = true }
+# The in-process test directory of axiam-directory's tests, shared by path
+# (tests/directory_address_notice.rs).
+ldap3_proto = "0.9.0"
+tokio-util = { version = "0.7", features = ["codec"] }
+futures-util = { version = "0.3", features = ["sink"] }
 axiam-core = { workspace = true }
 axiam-db = { workspace = true }
 axiam-auth = { workspace = true }

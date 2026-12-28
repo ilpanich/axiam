@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use jsonwebtoken::{DecodingKey, EncodingKey};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
 fn default_true() -> bool {
@@ -235,8 +235,8 @@ pub struct AuthConfig {
     #[serde(default)]
     pub revocation_feed_enabled: bool,
     /// Extra browser origins this deployment will hand a **federation SSO
-    /// handoff code** to (`AXIAM__AUTH__SSO_SPA_ORIGINS`; a list, set the same
-    /// way as `AXIAM__SERVER__CORS_ALLOWED_ORIGINS`).
+    /// handoff code** to (`AXIAM__AUTH__SSO_SPA_ORIGINS`: origins separated by
+    /// commas, or a TOML array).
     ///
     /// # Why this exists
     ///
@@ -279,8 +279,10 @@ pub struct AuthConfig {
     /// requirement the SAML and Apple flows have imposed since beta08. The
     /// shipped same-origin topology needs nothing. The `400` names this
     /// variable, so the failure says what to set.
+    #[serde(deserialize_with = "axiam_core::string_list::comma_separated")]
     pub sso_spa_origins: Vec<String>,
-    /// Optional pepper prepended to passwords before Argon2id verification.
+    /// Optional password pepper: the `secret` input of Argon2id
+    /// ([`crate::password`]), and the key of client-secret hashes.
     /// Wrapped in `SecretString` so `Debug`/logging never leaks it by
     /// accident (SECHRD-12) — exposed only via `.expose_secret()` at the
     /// `&str` boundary where a pepper value is consumed.
@@ -300,9 +302,20 @@ pub struct AuthConfig {
     /// rotation drains itself. Unset it once the fleet has drained; nothing is
     /// ever *written* under this key.
     ///
-    /// It does **not** apply to Argon2id password peppering, which has its own
-    /// migration story — only to client-secret hashing.
+    /// Passwords (CA-02) are verified under both in the same way
+    /// ([`Self::peppers`]) and rewritten when their owner signs in. While it is
+    /// set, every password check costs a second Argon2id run.
     pub pepper_previous: Option<SecretString>,
+    /// Keep storing password hashes in the form that 1.7 and earlier read
+    /// (`AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT`, CA-02), until every replica
+    /// runs 1.8 or later and going back is ruled out. Off by default.
+    ///
+    /// 1.7 answers a hash in the newer form with an internal error, at sign-in
+    /// and at a password reset alike. Hashes already in the newer form verify
+    /// while this is on, and go back to the older one when their owner next
+    /// enters the password. Not together with [`Self::pepper_previous`]
+    /// ([`Self::check_password_hash_form`]).
+    pub password_hash_1_7_compat: bool,
     /// Minimum password length for policy enforcement.
     pub min_password_length: usize,
     /// 256-bit AES-GCM key for encrypting TOTP secrets at rest.
@@ -485,6 +498,33 @@ pub struct AuthConfig {
 }
 
 impl AuthConfig {
+    /// The peppers a password is hashed and verified with.
+    #[must_use]
+    pub fn peppers(&self) -> crate::password::Peppers {
+        crate::password::Peppers::new(self.pepper.clone(), self.pepper_previous.clone())
+            .in_the_form_of_1_7(self.password_hash_1_7_compat)
+    }
+
+    /// Refuses [`Self::password_hash_1_7_compat`] together with a previous
+    /// pepper. Call at start, once both peppers are resolved.
+    pub fn check_password_hash_form(&self) -> Result<(), &'static str> {
+        let rotating = self
+            .pepper_previous
+            .as_ref()
+            .is_some_and(|p| !p.expose_secret().is_empty());
+        if self.password_hash_1_7_compat && rotating {
+            return Err(
+                "AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT=true cannot be combined with a previous \
+                 pepper (AXIAM__AUTH__PEPPER_PREVIOUS, or auth_pepper_previous from the secret \
+                 provider): the 1.7 form of a password hash does not name its pepper, so the \
+                 progress of a rotation cannot be seen, and 1.7 checks passwords under the \
+                 current pepper only. Unset one of the two; finish the upgrade from 1.7 before \
+                 rotating the pepper.",
+            );
+        }
+        Ok(())
+    }
+
     /// Effective issuer for JWT `iss` claims and OIDC discovery.
     ///
     /// Returns `oauth2_issuer_url` when set, falling back to
@@ -776,6 +816,7 @@ impl Default for AuthConfig {
             sso_spa_origins: Vec::new(),
             pepper: None,
             pepper_previous: None,
+            password_hash_1_7_compat: false,
             min_password_length: 12,
             mfa_encryption_key: None,
             opaque_session_key: None,

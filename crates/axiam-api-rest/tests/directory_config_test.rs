@@ -2225,3 +2225,79 @@ async fn the_spec_has_the_six_operations_and_the_secret_on_exactly_two_request_t
     );
     assert!(schemas["UpdateDirectoryConfig"].get("required").is_none());
 }
+
+// ---------------------------------------------------------------------------
+// H-083: the identifier an account is bound to is not one its owner writes
+// ---------------------------------------------------------------------------
+
+fn body_with_external_id(attribute: &str) -> serde_json::Value {
+    let bind = bind_value();
+    let mut body = config_body(Some(&bind));
+    body["user_attribute_map"] = serde_json::json!({
+        "username": "uid",
+        "email": "mail",
+        "display_name": "displayName",
+        "external_id": attribute,
+    });
+    body
+}
+
+#[actix_rt::test]
+async fn h083_an_external_id_users_write_themselves_is_a_400_on_put_and_on_patch() {
+    let w = world().await;
+    let app = app!(w.state(true), w.auth, w.authz);
+    for attribute in ["mail", "telephoneNumber", "DISPLAYNAME", "rfc822Mailbox"] {
+        let (status, body, _) = put_config(&app, &w, body_with_external_id(attribute)).await;
+        assert_eq!(status, 400, "{attribute}: {body}");
+        assert!(message_of(&body).contains("external_id"), "{body}");
+    }
+    let (status, body, _) = put_config(&app, &w, body_with_external_id("entryUUID")).await;
+    assert_eq!(status, 201, "{body}");
+    let (status, body, _) = patch_config(
+        &app,
+        &w,
+        serde_json::json!({ "user_attribute_map": {
+            "username": "uid", "email": "mail",
+            "display_name": "displayName", "external_id": "mail",
+        } }),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+}
+
+/// An attribute AXIAM does not know is the administrator's decision: accepted,
+/// and the audit row says it is not a known immutable identifier.
+#[actix_rt::test]
+async fn h083_an_unknown_external_id_is_accepted_and_recorded() {
+    let w = world().await;
+    let app = app!(w.state(true), w.auth, w.authz);
+    let (status, body, _) = put_config(&app, &w, body_with_external_id("employeeNumber")).await;
+    assert_eq!(status, 201, "{body}");
+    let rows = w.audit_rows("directory.config_created").await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].metadata["external_id_not_known_immutable"], true);
+}
+
+/// A configuration stored before the rule keeps working and can still be
+/// edited: only a write that *chooses* such an attribute is refused.
+#[actix_rt::test]
+async fn h083_a_stored_mapping_can_be_saved_again_but_not_chosen_anew() {
+    let w = world().await;
+    let app = app!(w.state(true), w.auth, w.authz);
+    let (status, body, _) = put_config(&app, &w, body_with_external_id("entryUUID")).await;
+    assert_eq!(status, 201, "{body}");
+    w.db.query("UPDATE directory_config SET attr_external_id = 'mail'")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+    let (status, body, _) = put_config(&app, &w, body_with_external_id("mail")).await;
+    assert_eq!(status, 200, "unchanged: {body}");
+    let (status, body, _) =
+        patch_config(&app, &w, serde_json::json!({ "sync_interval_secs": 7200 })).await;
+    assert_eq!(status, 200, "another field: {body}");
+    assert_eq!(body["user_attribute_map"]["external_id"], "mail");
+    let (status, body, _) = put_config(&app, &w, body_with_external_id("mobile")).await;
+    assert_eq!(status, 400, "another such attribute: {body}");
+}

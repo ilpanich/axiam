@@ -41,8 +41,14 @@ pub enum FederationError {
     /// [`Self::ProvisioningFailed`] so native sign-in can refuse it as a token
     /// problem rather than a server error (F4-W2-10); the browser callbacks
     /// map it to a `409` with [`UNLINKED_ACCOUNT_MESSAGE`] (U-2a).
-    #[error("User provisioning failed: {0}")]
-    ProvisioningConflict(String),
+    #[error("User provisioning failed: {reason}")]
+    ProvisioningConflict {
+        /// For the log.
+        reason: String,
+        /// Whom the browser callbacks may offer to link the provider to
+        /// (LINK-AT-SIGN-IN). Every other caller ignores it.
+        candidate: Option<Box<LinkCandidate>>,
+    },
 
     // ------------------------------------------------------------------
     // JWKS / signature verification errors (plan 04-02)
@@ -157,6 +163,13 @@ pub enum FederationError {
     /// that never existed, and is not reported as a server error.
     #[error("invalid federation request")]
     TenantGone,
+
+    /// A reactor refused the account this sign-in would create, on
+    /// `user.pre_create` or `login.post_auth` (PC-1). Nothing was written.
+    /// Maps to the refusal it carries, the one every reactor-refused sign-in
+    /// gets.
+    #[error("a reactor refused the sign-in")]
+    SignInRefused(axiam_core::error::AxiamError),
 }
 
 impl From<FederationError> for axiam_core::error::AxiamError {
@@ -234,6 +247,7 @@ impl From<FederationError> for axiam_core::error::AxiamError {
             // The refusal the session step gives, so the answer does not
             // depend on which of the two checks saw the suspension first.
             FederationError::TenantSuspended => axiam_core::error::AxiamError::TenantSuspended,
+            FederationError::SignInRefused(refusal) => refusal,
             FederationError::TenantGone => axiam_core::error::AxiamError::AuthenticationFailed {
                 reason: "invalid federation request".into(),
             },
@@ -244,15 +258,40 @@ impl From<FederationError> for axiam_core::error::AxiamError {
             // reachable after the provider authenticated the caller and
             // vouched for the email, so it tells them nothing about an address
             // they have not proven control of.
-            FederationError::ProvisioningConflict(_) => axiam_core::error::AxiamError::Conflict {
-                reason: UNLINKED_ACCOUNT_MESSAGE.into(),
-            },
+            FederationError::ProvisioningConflict { .. } => {
+                axiam_core::error::AxiamError::Conflict {
+                    reason: UNLINKED_ACCOUNT_MESSAGE.into(),
+                }
+            }
             other => axiam_core::error::AxiamError::Internal(other.to_string()),
         }
     }
 }
 
-/// What a person is told when the provider's verified email already belongs to
-/// a local account that is not linked to that provider.
+/// A verified external identity whose address already has an account
+/// (LINK-AT-SIGN-IN).
+///
+/// The address only says which account to **ask for**: a provider may assert
+/// one it never verified. The identity is linked by nothing less than that
+/// account's own sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkCandidate {
+    /// The account that holds the address.
+    pub target_user_id: uuid::Uuid,
+    /// The identity's subject at the provider.
+    pub external_subject: String,
+    /// The address, as the provider reported it.
+    pub email: String,
+    /// The provider's name for the person: the display name, else the user
+    /// name. `None` when it gave neither, or only the address again.
+    pub display_name: Option<String>,
+}
+
+/// What a person is told when the address the provider reported already belongs
+/// to a local account that is not linked to that provider.
+///
+/// The browser callbacks answer it together with an offer to link the provider
+/// (LINK-AT-SIGN-IN), for a client that does not use the offer; native sign-in
+/// and token exchange have answers of their own.
 pub const UNLINKED_ACCOUNT_MESSAGE: &str = "This account is not linked to this identity provider. \
      Sign in with your password and link it from your profile, or ask your administrator.";

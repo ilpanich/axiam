@@ -122,6 +122,12 @@ meaning.
 | `X-Axiam-Tenant` naming another tenant | `403` at the header, rather than a 403 on every request that follows |
 | `GET /auth/me` | `permissions` is computed for the tenant being acted on, and the `*` wildcard is **not** emitted |
 
+Creating an organization needs more than an organization-level account: it is
+reserved to a
+[deployment operator](../deployment/README.md#deployment-operators), whom only
+the server configuration or the bootstrap names, and takes that person's own
+sign-in to AXIAM, not a token issued to an application.
+
 ### Reach is a property of the whole set
 
 Holding one *unrestricted* assignment makes the principal unrestricted, however

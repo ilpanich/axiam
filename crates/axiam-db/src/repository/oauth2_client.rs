@@ -473,8 +473,9 @@ impl OAuth2ClientRowWithId {
 #[derive(Clone)]
 pub struct SurrealOAuth2ClientRepository<C: Connection> {
     db: DbHandle<C>,
-    /// Serves `get_by_client_id_with_context`; every client write here drops
-    /// the affected entries, every tenant/user write in their repositories.
+    /// Serves `get_by_client_id_with_context` and `get_by_client_id_cached`;
+    /// every client write here drops the affected entries, every tenant/user
+    /// write in their repositories.
     record_caches: Option<Arc<RecordCaches>>,
 }
 
@@ -1322,6 +1323,22 @@ impl<C: Connection> OAuth2ClientRepository for SurrealOAuth2ClientRepository<C> 
         )?;
 
         row.try_into_client().map_err(Into::into)
+    }
+
+    async fn get_by_client_id_cached(
+        &self,
+        tenant_id: Uuid,
+        client_id: &str,
+    ) -> AxiamResult<OAuth2Client> {
+        let caches = self.record_caches.as_deref();
+        if let Some(client) = caches.and_then(|c| c.client(tenant_id, client_id)) {
+            return Ok(client);
+        }
+        let client = self.get_by_client_id(tenant_id, client_id).await?;
+        if let Some(caches) = caches {
+            caches.put_client(&client);
+        }
+        Ok(client)
     }
 
     async fn get_by_client_id_with_context(

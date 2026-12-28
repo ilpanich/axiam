@@ -1,5 +1,9 @@
 import api from "@/lib/api";
-import { getApiErrorMessage } from "@/lib/apiError";
+import {
+  getApiErrorCode,
+  getApiErrorMessage,
+  getApiErrorStatus,
+} from "@/lib/apiError";
 import { fetchAllPages } from "@/services/_pagination";
 import type { PermissionEffect, PermissionGrant } from "@/services/permissions";
 import type { User } from "@/services/users";
@@ -149,11 +153,56 @@ export function canChangeInherit(
 /** Which kind of principal an assignment belongs to. */
 export type AssignmentSubjectKind = "user" | "group" | "service account";
 
-/** One non-inheritable assignment of a role, named for a confirmation. */
-export interface NonInheritableAssignment {
+/** What is said when the role is already held on the scope that was asked for. */
+export function alreadyAssignedMessage(kind: AssignmentSubjectKind): string {
+  return `This ${kind} already has this role on the selected scope.`;
+}
+
+/**
+ * The sentence for a refused assignment: the duplicate `409` is reworded, and
+ * every other refusal (a stale write included) is the server's own.
+ */
+export function assignErrorMessage(
+  err: unknown,
+  kind: AssignmentSubjectKind,
+  fallback?: string
+): string {
+  return getApiErrorStatus(err) === 409 &&
+    getApiErrorCode(err) === "already_exists"
+    ? alreadyAssignedMessage(kind)
+    : getApiErrorMessage(err, fallback);
+}
+
+/** One assignment of a role that names a resource, named for a confirmation. */
+export interface ScopedAssignment {
   kind: AssignmentSubjectKind;
   name: string;
   resource_id: string;
+  /** `false`: made to stop at its resource. */
+  inherit: boolean;
+}
+
+/** An assignment of a role that names no resource. */
+export interface UnscopedAssignment {
+  kind: AssignmentSubjectKind;
+  /** Confined to particular tenants (organization scope only). */
+  tenantRestricted: boolean;
+}
+
+/** What `is_global` would change for a role's current assignments. */
+export interface GlobalWidening {
+  /**
+   * The scoped assignments that would widen. One also limited to particular
+   * tenants is not among them: it names a resource of the organization scope,
+   * which its tenant limit excludes, so it grants nothing before or after.
+   */
+  scoped: ScopedAssignment[];
+  /**
+   * Assignments naming no resource. Nothing changes for them in an ordinary
+   * tenant; at organization scope a global role carries them into the tenants
+   * (only the selected ones for a tenant-limited assignment).
+   */
+  unscoped: UnscopedAssignment[];
 }
 
 /**
@@ -244,8 +293,9 @@ export const roleService = {
    * Assign a role to a user, optionally scoped to a resource.
    *
    * Omitting `resourceId` creates a global assignment — the pre-scoping
-   * behaviour. Note the server holds `has_role` unique on (subject, role): a
-   * user already holding this role gets a 409, whichever scope is asked for.
+   * behaviour. The server holds `has_role` unique on (subject, role,
+   * resource): a role can be held on several scopes, and repeating one of them
+   * is a 409.
    */
   assignToUser: (
     roleId: string,
@@ -379,43 +429,56 @@ export const roleService = {
       .then(() => undefined),
 
   /**
-   * The role's non-inheritable assignments, across all three kinds of
-   * principal, read from the server's own listings.
+   * The role's assignments as making it global would affect them, across all
+   * three kinds of principal and every page of each listing.
    *
-   * What making the role global would widen (S-10 item 6, T-285): `is_global`
-   * applies a role everywhere whatever its assignments say, so each of these —
-   * made to stop at its resource — would then reach every resource. The server
-   * does not refuse that change, deliberately; the console asks first.
+   * `is_global` applies a role everywhere whatever its assignments say, so
+   * each scoped one would widen (S-10 item 6, T-285). The server does not
+   * refuse that change, deliberately; the console asks first. Rejects if any
+   * listing fails: a partial count would be a wrong one.
    */
-  nonInheritableAssignments: async (
-    roleId: string
-  ): Promise<NonInheritableAssignment[]> => {
+  assignmentsWidenedByGlobal: async (roleId: string): Promise<GlobalWidening> => {
     const [users, groups, serviceAccounts] = await Promise.all([
       roleService.listUsers(roleId),
       roleService.listGroups(roleId),
       roleService.listServiceAccounts(roleId),
     ]);
-    const stopped = <T extends { resource_id: string | null; inherit?: boolean }>(
-      a: T
-    ): a is T & { resource_id: string } =>
-      a.resource_id !== null && !assignmentInherits(a);
-    return [
-      ...users.filter(stopped).map((a) => ({
+    const rows = [
+      ...users.map((a) => ({
+        ...a,
         kind: "user" as const,
         name: a.user.display_name ?? a.user.username,
-        resource_id: a.resource_id,
       })),
-      ...groups.filter(stopped).map((a) => ({
+      ...groups.map((a) => ({
+        ...a,
         kind: "group" as const,
         name: a.group.name,
-        resource_id: a.resource_id,
       })),
-      ...serviceAccounts.filter(stopped).map((a) => ({
+      ...serviceAccounts.map((a) => ({
+        ...a,
         kind: "service account" as const,
         name: a.service_account.name,
-        resource_id: a.resource_id,
       })),
     ];
+    const restricted = (a: { tenant_scope?: string[] | null }) =>
+      Boolean(a.tenant_scope?.length);
+    return {
+      scoped: rows.flatMap((a) =>
+        a.resource_id === null || restricted(a)
+          ? []
+          : [
+              {
+                kind: a.kind,
+                name: a.name,
+                resource_id: a.resource_id,
+                inherit: assignmentInherits(a),
+              },
+            ]
+      ),
+      unscoped: rows
+        .filter((a) => a.resource_id === null)
+        .map((a) => ({ kind: a.kind, tenantRestricted: restricted(a) })),
+    };
   },
 
   // ─── Changing `inherit` on an existing assignment ─────────────────────────
@@ -423,12 +486,11 @@ export const roleService = {
   /**
    * Change an assignment's `inherit` flag: **unassign, then assign again**.
    *
-   * There is no update endpoint, and a second assign is refused with 409 by
-   * design — `has_role` is `UNIQUE(in, out)`, so a subject holds a role once —
-   * so the change is two calls, each of which flushes the subject's cached
-   * decisions server-side. Between them the subject does not hold the role at
-   * all; that is the cost of the model, stated in the confirmation that
-   * precedes this call.
+   * There is no update endpoint, and a second assign on the same resource is
+   * refused with 409 by design, so the change is two calls, each of which
+   * flushes the subject's cached decisions server-side. Between them the
+   * subject does not hold the role on that resource; that is the cost of the
+   * model, stated in the confirmation that precedes this call.
    *
    * What this never does is leave the subject without the role **silently**:
    *

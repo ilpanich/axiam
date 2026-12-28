@@ -3,7 +3,7 @@
 //! Until this module, a federation link (external subject to AXIAM user) was
 //! only ever created by JIT provisioning of a **new** user, so a person who
 //! already had a local account could not add "Sign in with Google" to it: their
-//! first federated sign-in answered `409` (U-2a). Three ways in now exist, and
+//! first federated sign-in answered `409` (U-2a). Four ways in now exist, and
 //! every one binds the provider identity to the account that is **already
 //! signed in** — never to an account chosen by the request:
 //!
@@ -24,12 +24,16 @@
 //!    single-use, seven-day link that opens their profile on that provider.
 //!    It grants nothing: the user still signs in, re-enters their password and
 //!    completes flow 1. The invitation is spent when that flow starts.
-//! 3. **Native ID-token link** (`/api/v1/users/me/federation-links/native`).
+//! 3. **Native ID-token link** (`/api/v1/users/me/federation-links/native`,
+//!    after `/native/start`, which chooses the nonce and dates the attempt).
 //!    A signed-in app presents the ID token the provider's mobile SDK
 //!    produced. Verified exactly as a native sign-in is
 //!    ([`axiam_federation::native_login`]: listed client IDs, signature,
 //!    issuer, audience, age, nonce, shape, single-use replay guard), after the
 //!    password step-up.
+//! 4. **Offer at sign-in** ([`super::federation_link_offer`]). A first provider
+//!    sign-in that is refused because its address has an account carries an
+//!    offer; the person signs in to that account and redeems it.
 //!
 //! In every case the same rules decide ([`bind_identity`]): a provider identity
 //! already linked to **another** account is a `409` (audited); one already
@@ -46,15 +50,18 @@
 //!
 //! # The link step-up (U-bundle review H1)
 //!
-//! Every path that adds or removes a link proves the caller's password first
-//! ([`require_link_step_up`]), whatever kind of account it is:
+//! Every path that adds or removes a link proves first that it is the account's
+//! owner: see [`super::federation_link_step_up`].
 //!
-//! * a local account: its password, as every other self-service change;
-//! * a directory account: its password **verified by a bind to its directory**
-//!   (there is no exemption for a directory account without a second factor);
-//! * a federated-only account (provisioned by a federated sign-in, never set a
-//!   password of its own): it has no password to prove, so it is refused with
-//!   `403` and told to set one first (a password reset) — never let through.
+//! # Accounts managed by their provider (LINK-MANAGED)
+//!
+//! A provider may be set to manage its accounts
+//! ([`FederationConfig::manages_accounts`]). While an account is linked to one,
+//! enabled or not, the person changes none of its links: every request above is
+//! refused with `reason_code` `managed_by_provider` ([`refuse_if_managed`]),
+//! before a proof is spent, and the write itself is conditional on it. The one
+//! way through is an administrator's invitation (2): it starts and completes a
+//! browser link to its provider, and lets the person confirm the change first.
 
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::AxiamError;
@@ -70,7 +77,8 @@ use axiam_core::models::user::{User, UserStatus};
 use axiam_core::repository::{
     AuditLogRepository, FederationConfigRepository, FederationLinkInvitationRepository,
     FederationLinkRepository, FederationLoginState, FederationLoginStateRepository,
-    SettingsRepository, TenantRepository, UserRepository, WebauthnCredentialRepository,
+    LOGIN_STATE_INVITED_LINK, LOGIN_STATE_LINK_STEP_UP, LOGIN_STATE_NATIVE_LINK, TenantRepository,
+    UserRepository, WebauthnCredentialRepository,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -84,9 +92,13 @@ use crate::extractors::client_info::client_ip;
 use crate::state::AppState;
 
 use super::federation::{random_base64url, validate_redirect_uri, validation_err};
+use super::federation_link_step_up::{
+    FirstPassword, LinkStepUpKind, can_step_up, config_of, first_password, lineage_of_caller,
+    require_link_step_up, step_up_of,
+};
 use super::federation_login::{
-    EffectiveProvider, browser_binding_for_start, effective_providers, oidc_service,
-    require_browser_binding, require_deployment_spa_origin, resolve_config_for_login,
+    EffectiveProvider, browser_binding_for_start, effective_providers, idp_redirect_uri_for,
+    oidc_service, require_browser_binding, require_deployment_spa_origin, resolve_config_for_login,
     workspace_for_tenant,
 };
 
@@ -103,7 +115,90 @@ pub const AUDIT_LINK_INVITATION_SENT: &str = "federation.link_invitation_sent";
 pub const AUDIT_LINK_INVITATION_ACCEPTED: &str = "federation.link_invitation_accepted";
 
 /// How long a link's state row lives: the sign-in's ten minutes.
-const LINK_STATE_TTL_MINUTES: i64 = 10;
+pub(crate) const LINK_STATE_TTL_MINUTES: i64 = 10;
+
+/// `reason_code`: the account is linked to a provider that manages it.
+pub(crate) const MANAGED_BY_PROVIDER: &str = "managed_by_provider";
+
+/// The refusal of a change that a managed person makes to the links.
+pub(crate) fn managed_by_provider() -> AxiamApiError {
+    AxiamError::StepUpUnavailable {
+        reason_code: MANAGED_BY_PROVIDER,
+        message: "This account is managed by your organization's sign-in provider, so you \
+                  cannot add or remove sign-in providers yourself. Please ask your administrator."
+            .into(),
+    }
+    .into()
+}
+
+/// Whether the caller's account is linked to a provider that manages it.
+pub(crate) async fn is_managed<C: Connection + Clone>(
+    state: &AppState<C>,
+    user: &AuthenticatedUser,
+) -> Result<bool, AxiamApiError> {
+    Ok(state
+        .federation
+        .federation_link_repo
+        .is_managed(user.principal_tenant_id, user.user_id)
+        .await?)
+}
+
+/// Audit a refusal and answer it ([`managed_by_provider`]).
+async fn refused_as_managed<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> AxiamApiError {
+    audit(
+        state,
+        http_req,
+        tenant_id,
+        user_id,
+        AUDIT_IDENTITY_LINK_REFUSED,
+        user_id,
+        AuditOutcome::Failure,
+        serde_json::json!({
+            "user_id": user_id,
+            "reason": MANAGED_BY_PROVIDER,
+        }),
+    )
+    .await;
+    managed_by_provider()
+}
+
+/// Refuse a change to the caller's links when a provider manages the account.
+pub(crate) async fn refuse_if_managed<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+) -> Result<(), AxiamApiError> {
+    if !is_managed(state, user).await? {
+        return Ok(());
+    }
+    Err(refused_as_managed(state, http_req, user.principal_tenant_id, user.user_id).await)
+}
+
+/// [`refuse_if_managed`] for the step-up, which changes no link itself: it
+/// passes while an administrator's invitation waits for the person, who may
+/// have no other way to confirm the invited link.
+pub(crate) async fn refuse_step_up_if_managed<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+) -> Result<(), AxiamApiError> {
+    let (tenant_id, user_id) = (user.principal_tenant_id, user.user_id);
+    if !is_managed(state, user).await?
+        || state
+            .federation
+            .federation_link_invitation_repo
+            .has_open(tenant_id, user_id)
+            .await?
+    {
+        return Ok(());
+    }
+    Err(refused_as_managed(state, http_req, tenant_id, user_id).await)
+}
 
 /// What a link to another account is answered with. Names the provider, never
 /// the account.
@@ -140,6 +235,10 @@ pub struct LinkedProviderResponse {
     /// provider's subject identifier, masked to its last four characters
     /// (U-bundle review M2).
     pub external_account: String,
+    /// Whether a new sign-in at this provider can confirm a change to the
+    /// links (H-134). `true` does not promise it: the provider may turn out
+    /// not to say when the person signed in.
+    pub can_step_up: bool,
     /// When the link was made.
     pub created_at: DateTime<Utc>,
 }
@@ -159,7 +258,7 @@ pub(crate) fn external_account(email: Option<&str>, subject: &str) -> String {
     format!("account ****{tail}")
 }
 
-fn linked_response(
+pub(crate) fn linked_response(
     link: FederationLink,
     config: Option<&FederationConfig>,
 ) -> LinkedProviderResponse {
@@ -174,6 +273,7 @@ fn linked_response(
             .unwrap_or_default(),
         external_account: external_account(link.external_email.as_deref(), &link.external_subject),
         external_email: link.external_email,
+        can_step_up: can_step_up(config),
         created_at: link.created_at,
     }
 }
@@ -205,6 +305,16 @@ pub struct MyFederationLinksResponse {
     pub links: Vec<LinkedProviderResponse>,
     /// The providers effective for the caller's tenant.
     pub providers: Vec<LinkableProviderResponse>,
+    /// How the account confirms a change to its links (H-134).
+    pub step_up: LinkStepUpKind,
+    /// With `step_up` `unavailable`: how the account can get a password.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_password: Option<FirstPassword>,
+    /// Whether the account is linked to a provider that manages its accounts
+    /// (LINK-MANAGED). Then the caller adds and removes no provider: each
+    /// attempt is a `403` with `reason_code` `managed_by_provider`. Only an
+    /// administrator removes one, or invites the caller to add one.
+    pub managed: bool,
 }
 
 /// `POST /api/v1/users/me/federation-links/start`.
@@ -215,11 +325,16 @@ pub struct StartFederationLinkRequest {
     /// The SPA route the provider returns the browser to: the same callback
     /// route a federated sign-in uses, on an origin this deployment owns.
     pub redirect_uri: String,
-    /// The caller's current password (step-up). Required.
+    /// The caller's current password (step-up). Required, or `step_up_token`.
     #[serde(default)]
     pub current_password: Option<String>,
+    /// The token of a step-up at a linked provider (H-134), in place of the
+    /// password, for an account without one.
+    #[serde(default)]
+    pub step_up_token: Option<String>,
     /// The secret of an administrator's invitation for this provider, when
-    /// the flow was opened from one. Spent by this call.
+    /// the flow was opened from one. Spent by this call. A caller whose account
+    /// is managed by its provider links another one only with it.
     #[serde(default)]
     pub invitation_token: Option<String>,
 }
@@ -278,11 +393,21 @@ pub struct NativeFederationLinkRequest {
     pub provider: String,
     /// The ID token the provider's mobile SDK issued to the app.
     pub id_token: String,
-    /// The raw nonce the app generated (the SDK was given its SHA-256 hex).
+    /// The raw nonce whose SHA-256 hex the SDK was given: the one
+    /// `/native/start` answered, or, without a `state`, one the app generated.
     pub nonce: String,
-    /// The caller's current password (step-up). Required.
+    /// The `state` of `/native/start` (H-136). With it, the ID token must have
+    /// been issued, for a sign-in made, after that start. Without it neither is
+    /// checked.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// The caller's current password (step-up). Required, or `step_up_token`.
     #[serde(default)]
     pub current_password: Option<String>,
+    /// The token of a step-up at a linked provider (H-134), in place of the
+    /// password, for an account without one.
+    #[serde(default)]
+    pub step_up_token: Option<String>,
 }
 
 impl std::fmt::Debug for NativeFederationLinkRequest {
@@ -293,12 +418,45 @@ impl std::fmt::Debug for NativeFederationLinkRequest {
     }
 }
 
+/// `POST /api/v1/users/me/federation-links/native/start`.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct StartNativeFederationLinkRequest {
+    /// The provider: its id or its `provider_slug`.
+    pub provider: String,
+}
+
+/// Answer to `native/start` (H-136).
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct StartNativeFederationLinkResponse {
+    /// Send it back to `/native` with the ID token.
+    pub state: String,
+    /// Send it back to `/native` as `nonce`. Not for the provider.
+    pub nonce: String,
+    /// The lower-case SHA-256 hex of `nonce`: give this one to the provider's
+    /// SDK.
+    pub nonce_sha256: String,
+    /// Seconds until the link attempt expires.
+    pub expires_in_secs: i64,
+}
+
+impl std::fmt::Debug for StartNativeFederationLinkResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartNativeFederationLinkResponse")
+            .field("expires_in_secs", &self.expires_in_secs)
+            .finish_non_exhaustive()
+    }
+}
+
 /// `DELETE /api/v1/users/me/federation-links/{link_id}` (U-bundle review L3).
 #[derive(Default, Deserialize, utoipa::ToSchema)]
 pub struct UnlinkFederationLinkRequest {
-    /// The caller's current password (step-up). Required.
+    /// The caller's current password (step-up). Required, or `step_up_token`.
     #[serde(default)]
     pub current_password: Option<String>,
+    /// The token of a step-up at a linked provider (H-134), in place of the
+    /// password, for an account without one.
+    #[serde(default)]
+    pub step_up_token: Option<String>,
 }
 
 impl std::fmt::Debug for UnlinkFederationLinkRequest {
@@ -353,7 +511,7 @@ fn protocol_name(p: &FederationProtocol) -> &'static str {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn audit<C: Connection + Clone>(
+pub(crate) async fn audit<C: Connection + Clone>(
     state: &AppState<C>,
     http_req: &HttpRequest,
     tenant_id: Uuid,
@@ -450,6 +608,10 @@ async fn mail_unlinked<C: Connection + Clone>(
 
 /// Bind a verified provider identity to the signed-in account. The one place
 /// the 409 / idempotent / audit / mail rules live, for all three flows.
+///
+/// A new link is not written when a provider manages the account by then
+/// (LINK-MANAGED), except for an `invited` one.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn bind_identity<C: Connection + Clone>(
     state: &AppState<C>,
     http_req: &HttpRequest,
@@ -458,6 +620,7 @@ pub(crate) async fn bind_identity<C: Connection + Clone>(
     config: &FederationConfig,
     identity: &MappedIdentity,
     flow: &str,
+    invited: bool,
 ) -> Result<(FederationLink, bool), AxiamApiError> {
     let repo = &state.federation.federation_link_repo;
     let existing = repo
@@ -471,17 +634,23 @@ pub(crate) async fn bind_identity<C: Connection + Clone>(
     let link = match existing {
         Some(link) => link,
         None => {
-            match repo
-                .create(CreateFederationLink {
-                    tenant_id,
-                    user_id,
-                    federation_config_id: config.id,
-                    external_subject: identity.external_subject.clone(),
-                    external_email: identity.email.clone(),
-                })
-                .await
-            {
-                Ok(link) => {
+            let input = CreateFederationLink {
+                tenant_id,
+                user_id,
+                federation_config_id: config.id,
+                external_subject: identity.external_subject.clone(),
+                external_email: identity.email.clone(),
+            };
+            let created = if invited {
+                repo.create(input).await.map(Some)
+            } else {
+                repo.create_unless_managed(input).await
+            };
+            match created {
+                Ok(None) => {
+                    return Err(refused_as_managed(state, http_req, tenant_id, user_id).await);
+                }
+                Ok(Some(link)) => {
                     audit(
                         state,
                         http_req,
@@ -543,80 +712,19 @@ pub(crate) async fn bind_identity<C: Connection + Clone>(
 ///
 /// Decided by `user.federation_provisioned_at` (schema v128), which only the
 /// provisioning path writes, and `credential_changed_at`, which only a
-/// credential change writes — neither is the owner's to edit. The pre-v128
-/// marker `metadata.provisioned_by`, which the owner CAN rewrite, still counts
-/// for accounts provisioned before v128, but only ever towards
-/// "federated-only": writing it can add a refusal for the writer's own
-/// account, and removing it releases nothing the v128 marker holds.
+/// credential change writes — neither is the owner's to edit. The random hash
+/// of an account-lock report is no credential (S5g-M2). The pre-v128
+/// marker `metadata.provisioned_by`, which the owner CAN rewrite, is not read:
+/// schema v132 copied it into the protected field where a federation link
+/// corroborated it (H-137).
 pub(crate) async fn is_federated_only<C: Connection + Clone>(
     state: &AppState<C>,
     account: &User,
 ) -> Result<bool, AxiamApiError> {
-    if account.is_directory_account() || account.credential_changed_at.is_some() {
-        return Ok(false);
-    }
-    let legacy_marker = account
-        .metadata
-        .get("provisioned_by")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|p| p.ends_with("_federation"));
-    if legacy_marker {
-        return Ok(true);
-    }
     Ok(state
         .user_repo
-        .is_federation_provisioned(account.tenant_id, account.id)
+        .has_no_own_password(account.tenant_id, account.id)
         .await?)
-}
-
-/// The step-up every link and unlink takes (U-bundle review H1): see the
-/// module docs. Missing password: `400`; wrong: `401`, counted against the
-/// tenant's lockout policy (for a directory account, as a refused bind);
-/// an account without a password of its own: `403`.
-pub(crate) async fn require_link_step_up<C: Connection + Clone>(
-    state: &AppState<C>,
-    user: &AuthenticatedUser,
-    current_password: Option<&str>,
-    action: &str,
-) -> Result<(), AxiamApiError> {
-    let tenant_id = user.principal_tenant_id;
-    let account = state.user_repo.get_by_id(tenant_id, user.user_id).await?;
-    if is_federated_only(state, &account).await? {
-        return Err(AxiamError::AuthorizationDenied {
-            reason: format!(
-                "this account has no password of its own; set a password (reset it from the \
-                 sign-in page) before you {action}"
-            ),
-            action: None,
-            resource_id: None,
-        }
-        .into());
-    }
-    if !account.is_directory_account() {
-        return super::auth::require_step_up(state, user, current_password, action).await;
-    }
-    let Some(password) = current_password.filter(|p| !p.is_empty()) else {
-        return Err(AxiamError::Validation {
-            message: format!("current_password is required to {action}"),
-        }
-        .into());
-    };
-    if password.len() > 1024 {
-        return Err(AxiamError::Validation {
-            message: "current_password exceeds maximum length of 1024 bytes".into(),
-        }
-        .into());
-    }
-    let tenant = state.tenant_repo.get_by_id(tenant_id).await?;
-    let settings = state
-        .settings_repo
-        .get_effective_settings(tenant.organization_id, tenant_id)
-        .await?;
-    state
-        .auth_service
-        .verify_directory_password(tenant_id, user.user_id, password, Some(&settings.lockout))
-        .await?;
-    Ok(())
 }
 
 /// Whether the account keeps a way to sign in once `removing` is gone.
@@ -655,7 +763,7 @@ async fn keeps_a_way_in<C: Connection + Clone>(
 /// does not exist or belongs to another tenant is not told apart), and the
 /// tenant's own disabled provider is a `400` — the answers the authenticated
 /// `oidc/authorize` gave before U-2b.
-async fn resolve_config_for_link<C: Connection + Clone>(
+pub(crate) async fn resolve_config_for_link<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
     config_id: Uuid,
@@ -698,7 +806,8 @@ pub(crate) struct StartedLink {
 /// naming the caller.
 ///
 /// The step-up is the caller's (it differs between the two routes only in
-/// where the password is read from).
+/// where the password is read from). `invited`: a managed account starts it with
+/// an administrator's invitation, and the row says so.
 ///
 /// The provider is asked to authenticate the user again and the completion
 /// refuses an answer from an earlier provider session where the provider
@@ -713,18 +822,67 @@ pub(crate) async fn start_browser_link<C: Connection + Clone>(
     redirect_uri: &str,
     state_value: String,
     browser_binding_hash: Option<String>,
+    invited: bool,
 ) -> Result<StartedLink, AxiamApiError> {
-    let service = oidc_service(state)?;
-    let tenant_id = user.principal_tenant_id;
-    let resolved = resolve_config_for_link(state, tenant_id, config_id).await?;
-    let config = &resolved.config;
-    if !linkable_in_browser(config) {
+    oidc_service(state)?;
+    let resolved = resolve_config_for_link(state, user.principal_tenant_id, config_id).await?;
+    if !linkable_in_browser(&resolved.config) {
         return Err(validation_err(
             "this provider cannot be linked from the browser; SAML providers cannot be \
              linked yet, and Sign in with Apple is linked from an app with a native ID token",
         ));
     }
+    start_browser_flow(
+        state,
+        user,
+        &resolved.config,
+        redirect_uri,
+        state_value,
+        browser_binding_hash,
+        if invited {
+            BrowserFlow::InvitedLink
+        } else {
+            BrowserFlow::Link
+        },
+    )
+    .await
+}
 
+/// What a browser flow at a provider is for.
+pub(crate) enum BrowserFlow {
+    /// Link the provider.
+    Link,
+    /// Link it to a managed account, on an administrator's invitation.
+    InvitedLink,
+    /// Prove a new sign-in at a provider that is linked already.
+    StepUp(StepUpTarget),
+}
+
+/// The link a step-up proves a new sign-in for, and the session asking (H-134).
+pub(crate) struct StepUpTarget {
+    pub link_id: Uuid,
+    pub lineage_id: Uuid,
+}
+
+/// Build the authorization URL and store the state row of `flow`.
+pub(crate) async fn start_browser_flow<C: Connection + Clone>(
+    state: &AppState<C>,
+    user: &AuthenticatedUser,
+    config: &FederationConfig,
+    redirect_uri: &str,
+    state_value: String,
+    browser_binding_hash: Option<String>,
+    flow: BrowserFlow,
+) -> Result<StartedLink, AxiamApiError> {
+    let (purpose, target) = match flow {
+        BrowserFlow::Link => (None, None),
+        BrowserFlow::InvitedLink => (Some(LOGIN_STATE_INVITED_LINK), None),
+        BrowserFlow::StepUp(target) => (Some(LOGIN_STATE_LINK_STEP_UP), Some(target)),
+    };
+    let service = oidc_service(state)?;
+    // Apple posts its answer to this server (a step-up only; see
+    // `linkable_in_browser`); every other provider sends the browser back.
+    let (sent_redirect_uri, idp_redirect_uri) = idp_redirect_uri_for(state, config, redirect_uri)?;
     let nonce = random_base64url();
     let pkce = axiam_federation::pkce::generate();
     let authorize_url = match config.protocol {
@@ -732,7 +890,7 @@ pub(crate) async fn start_browser_link<C: Connection + Clone>(
             service
                 .build_oauth2_authorization_url(
                     config,
-                    redirect_uri,
+                    &sent_redirect_uri,
                     &state_value,
                     &pkce.challenge,
                     true,
@@ -743,7 +901,7 @@ pub(crate) async fn start_browser_link<C: Connection + Clone>(
             service
                 .build_authorization_url_for(
                     config,
-                    redirect_uri,
+                    &sent_redirect_uri,
                     &state_value,
                     &nonce,
                     Some(pkce.challenge.as_str()),
@@ -766,16 +924,19 @@ pub(crate) async fn start_browser_link<C: Connection + Clone>(
             } else {
                 nonce
             },
-            tenant_id,
+            tenant_id: user.principal_tenant_id,
             federation_config_id: config.id,
             redirect_uri: redirect_uri.to_owned(),
             expires_at: Utc::now() + chrono::Duration::minutes(LINK_STATE_TTL_MINUTES),
             request_id: String::new(),
             code_verifier: Some(pkce.verifier),
-            idp_redirect_uri: None,
+            idp_redirect_uri,
             browser_binding_hash,
             reauthenticate_after: Some(Utc::now()),
             link_user_id: Some(user.user_id),
+            purpose: purpose.map(str::to_owned),
+            step_up_link_id: target.as_ref().map(|t| t.link_id),
+            lineage_id: target.map(|t| t.lineage_id),
         })
         .await?;
 
@@ -805,7 +966,8 @@ fn with_account_chooser(kind: ProviderKind, url: String) -> String {
 }
 
 /// Consume a link row and refuse it unless it is a link started by the
-/// signed-in caller, in their own tenant, for `expected_config` when given.
+/// signed-in caller, in their own tenant, for `expected_config` when given,
+/// and of one of these `purposes` (`None`: a browser link).
 ///
 /// Consumed first, then judged: a row presented by the wrong account is
 /// burned, so it cannot be retried from the right one by whoever planted it.
@@ -815,6 +977,7 @@ pub(crate) async fn consume_link_state<C: Connection + Clone>(
     user: &AuthenticatedUser,
     state_value: &str,
     expected_config: Option<Uuid>,
+    purposes: &[Option<&str>],
 ) -> Result<FederationLoginState, AxiamApiError> {
     let row = state
         .federation
@@ -826,9 +989,11 @@ pub(crate) async fn consume_link_state<C: Connection + Clone>(
                 reason: "this link attempt has expired or was already used; start it again".into(),
             })
         })?;
+    let started_for_this = purposes.contains(&row.purpose.as_deref());
     let owned = row.link_user_id == Some(user.user_id)
         && row.tenant_id == user.principal_tenant_id
-        && expected_config.is_none_or(|c| c == row.federation_config_id);
+        && expected_config.is_none_or(|c| c == row.federation_config_id)
+        && started_for_this;
     if !owned {
         audit(
             state,
@@ -842,6 +1007,8 @@ pub(crate) async fn consume_link_state<C: Connection + Clone>(
                 "user_id": user.user_id,
                 "reason": if row.link_user_id.is_none() {
                     "not_a_link_attempt"
+                } else if !started_for_this {
+                    "started_for_another_purpose"
                 } else {
                     "started_by_another_account"
                 },
@@ -856,15 +1023,20 @@ pub(crate) async fn consume_link_state<C: Connection + Clone>(
     Ok(row)
 }
 
-/// Redeem the provider's code for a consumed, owned link row and bind the
-/// identity to the caller.
-pub(crate) async fn complete_browser_link<C: Connection + Clone>(
+/// What the provider answered to a consumed, owned state row, verified.
+pub(crate) struct BrowserAnswer {
+    pub config: FederationConfig,
+    pub identity: MappedIdentity,
+    /// When the provider says it authenticated the person: its own value.
+    pub upstream_auth_time: Option<DateTime<Utc>>,
+}
+
+/// Redeem the provider's code for a consumed, owned state row.
+pub(crate) async fn verify_browser_answer<C: Connection + Clone>(
     state: &AppState<C>,
-    http_req: &HttpRequest,
-    user: &AuthenticatedUser,
     row: &FederationLoginState,
     code: &str,
-) -> Result<(FederationLink, bool, FederationConfig), AxiamApiError> {
+) -> Result<BrowserAnswer, AxiamApiError> {
     let workspace = workspace_for_tenant(state, row.tenant_id).await?;
     let resolved = resolve_config_for_login(state, workspace, row.federation_config_id).await?;
     let config = resolved.config;
@@ -899,6 +1071,27 @@ pub(crate) async fn complete_browser_link<C: Connection + Clone>(
             (verified.identity, verified.upstream_auth_time)
         }
     };
+    Ok(BrowserAnswer {
+        config,
+        identity,
+        upstream_auth_time,
+    })
+}
+
+/// Redeem the provider's code for a consumed, owned link row and bind the
+/// identity to the caller.
+pub(crate) async fn complete_browser_link<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    row: &FederationLoginState,
+    code: &str,
+) -> Result<(FederationLink, bool, FederationConfig), AxiamApiError> {
+    let BrowserAnswer {
+        config,
+        identity,
+        upstream_auth_time,
+    } = verify_browser_answer(state, row, code).await?;
     // M2 — a provider asked to authenticate again that answered from an
     // earlier session is refused, before anything is linked.
     super::federation_login::require_fresh_upstream(
@@ -914,6 +1107,7 @@ pub(crate) async fn complete_browser_link<C: Connection + Clone>(
         &config,
         &identity,
         "browser",
+        row.purpose.as_deref() == Some(LOGIN_STATE_INVITED_LINK),
     )
     .await?;
     Ok((link, already, config))
@@ -948,13 +1142,12 @@ pub async fn list_my_links<C: Connection + Clone>(
         .federation_link_repo
         .get_by_user_id(tenant_id, user.user_id)
         .await?;
+    let account = state.user_repo.get_by_id(tenant_id, user.user_id).await?;
+    let (step_up, first_password) = step_up_of(&state, &account, &links, &effective).await?;
     let links = links
         .into_iter()
         .map(|l| {
-            let config = effective
-                .iter()
-                .map(|p| &p.config)
-                .find(|c| c.id == l.federation_config_id);
+            let config = config_of(&l, &effective);
             linked_response(l, config)
         })
         .collect();
@@ -969,13 +1162,19 @@ pub async fn list_my_links<C: Connection + Clone>(
             linkable_with_native_token: p.config.native_login.enabled,
         })
         .collect();
-    Ok(HttpResponse::Ok().json(MyFederationLinksResponse { links, providers }))
+    Ok(HttpResponse::Ok().json(MyFederationLinksResponse {
+        links,
+        providers,
+        step_up,
+        first_password,
+        managed: is_managed(&state, &user).await?,
+    }))
 }
 
 /// `POST /api/v1/users/me/federation-links/start`
 ///
 /// Start linking a provider to the caller's own account. Requires the
-/// caller's current password. Sets the browser-binding cookie; the provider
+/// caller's current password or a step-up token. Sets the browser-binding cookie; the provider
 /// returns the browser to `redirect_uri` with `code` and `state`, which the
 /// SPA posts to `/complete`.
 #[utoipa::path(
@@ -987,7 +1186,13 @@ pub async fn list_my_links<C: Connection + Clone>(
         (status = 200, description = "Authorization URL built", body = StartFederationLinkResponse),
         (status = 400, description = "Missing step-up, invalid redirect, provider disabled or \
          not linkable in the browser, or invitation not valid"),
-        (status = 401, description = "Wrong current password"),
+        (status = 401, description = "Wrong current password, or a step-up token that is \
+         unknown, spent or expired"),
+        (status = 403, description = "The account has no password of its own: \
+         `step_up_required` (confirm at a linked provider, `/step-up/start`) or \
+         `step_up_unavailable` (with `reason_code`; `message` says what to do instead). \
+         `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it \
+         is linked to a provider that manages its accounts"),
         (status = 404, description = "No such provider for the caller's tenant"),
     ),
     security(("bearer" = []))
@@ -999,18 +1204,24 @@ pub async fn start_link<C: Connection + Clone>(
     body: web::Json<StartFederationLinkRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let b = body.into_inner();
-    require_link_step_up(
-        &state,
-        &user,
-        b.current_password.as_deref(),
-        "link a sign-in provider",
-    )
-    .await?;
     if b.redirect_uri.is_empty() {
         return Err(validation_err("redirect_uri must not be empty"));
     }
     validate_redirect_uri(&b.redirect_uri)?;
     require_deployment_spa_origin(&state, &b.redirect_uri)?;
+    // Whether the invitation is valid is judged where it is spent, below.
+    let managed = is_managed(&state, &user).await?;
+    if managed && b.invitation_token.as_deref().is_none_or(str::is_empty) {
+        refuse_if_managed(&state, &http_req, &user).await?;
+    }
+    require_link_step_up(
+        &state,
+        &user,
+        b.current_password.as_deref(),
+        b.step_up_token.as_deref(),
+        "link a sign-in provider",
+    )
+    .await?;
 
     let binding = browser_binding_for_start(&http_req, state.auth_config.cookie_secure);
     let started = start_browser_link(
@@ -1020,6 +1231,7 @@ pub async fn start_link<C: Connection + Clone>(
         &b.redirect_uri,
         random_base64url(),
         Some(binding.hash),
+        managed,
     )
     .await?;
 
@@ -1097,6 +1309,8 @@ pub async fn start_link<C: Connection + Clone>(
         (status = 200, description = "Linked (or already linked to the caller)",
          body = FederationLinkResultResponse),
         (status = 401, description = "Unknown, expired, used, or another account's link attempt"),
+        (status = 403, description = "`step_up_unavailable` with `reason_code` \
+         `managed_by_provider`: the account is linked to a provider that manages its accounts"),
         (status = 409, description = "The provider identity is linked to another account"),
     ),
     security(("bearer" = []))
@@ -1114,7 +1328,14 @@ pub async fn complete_link<C: Connection + Clone>(
     if b.code.is_empty() {
         return Err(validation_err("code must not be empty"));
     }
-    let row = consume_link_state(&state, &http_req, &user, &b.state, None).await?;
+    let managed = is_managed(&state, &user).await?;
+    let purposes = [None, Some(LOGIN_STATE_INVITED_LINK)];
+    let row = consume_link_state(&state, &http_req, &user, &b.state, None, &purposes).await;
+    let invited = matches!(&row, Ok(r) if r.purpose.is_some());
+    if managed && !invited {
+        refuse_if_managed(&state, &http_req, &user).await?;
+    }
+    let row = row?;
     require_browser_binding(
         &http_req,
         state.auth_config.cookie_secure,
@@ -1128,12 +1349,190 @@ pub async fn complete_link<C: Connection + Clone>(
     }))
 }
 
+/// `POST /api/v1/users/me/federation-links/native/start`
+///
+/// Start a native link (H-136): the server chooses the nonce, so that the ID
+/// token presented to `/native` is one the app asked for in this attempt. Give
+/// `nonce_sha256` to the provider's SDK and ask it for a **new** sign-in.
+#[utoipa::path(
+    post,
+    path = "/api/v1/users/me/federation-links/native/start",
+    tag = "federation",
+    request_body = StartNativeFederationLinkRequest,
+    responses(
+        (status = 200, description = "Started; ten minutes, single use",
+         body = StartNativeFederationLinkResponse),
+        (status = 400, description = "No such provider, or it accepts no native ID token"),
+        (status = 403, description = "`step_up_unavailable` with `reason_code` \
+         `managed_by_provider`: the account is linked to a provider that manages its accounts"),
+    ),
+    security(("bearer" = []))
+)]
+pub async fn start_native_link<C: Connection + Clone>(
+    ConsoleSignIn(user): ConsoleSignIn,
+    state: web::Data<AppState<C>>,
+    http_req: HttpRequest,
+    body: web::Json<StartNativeFederationLinkRequest>,
+) -> Result<HttpResponse, AxiamApiError> {
+    refuse_if_managed(&state, &http_req, &user).await?;
+    let config = native_provider(&state, user.principal_tenant_id, &body.provider).await?;
+    let (state_value, nonce) = (random_base64url(), random_base64url());
+    state
+        .federation
+        .federation_login_state_repo
+        .insert(&FederationLoginState {
+            state: state_value.clone(),
+            nonce: nonce.clone(),
+            tenant_id: user.principal_tenant_id,
+            federation_config_id: config.id,
+            redirect_uri: String::new(),
+            expires_at: Utc::now() + chrono::Duration::minutes(LINK_STATE_TTL_MINUTES),
+            request_id: String::new(),
+            code_verifier: None,
+            idp_redirect_uri: None,
+            // An app, not a browser: the session binds the attempt.
+            browser_binding_hash: None,
+            reauthenticate_after: Some(Utc::now()),
+            link_user_id: Some(user.user_id),
+            purpose: Some(LOGIN_STATE_NATIVE_LINK.to_owned()),
+            step_up_link_id: None,
+            lineage_id: Some(lineage_of_caller(&state, &user).await?),
+        })
+        .await?;
+    Ok(HttpResponse::Ok().json(StartNativeFederationLinkResponse {
+        nonce_sha256: super::gdpr::sha256_hex(&nonce),
+        state: state_value,
+        nonce,
+        expires_in_secs: LINK_STATE_TTL_MINUTES * 60,
+    }))
+}
+
+/// The one description of a refused native ID token or provider; the reason is
+/// in the audit row only.
+fn native_refusal() -> AxiamApiError {
+    validation_err(axiam_federation::native_login::PUBLIC_REFUSAL_DESCRIPTION)
+}
+
+fn native_error(e: &axiam_federation::native_login::NativeLoginError) -> AxiamApiError {
+    match e.refusal() {
+        axiam_federation::native_login::NativeLoginRefusal::ServerError => {
+            AxiamError::Internal("native ID-token link: datastore failure".into()).into()
+        }
+        axiam_federation::native_login::NativeLoginRefusal::InvalidGrant => native_refusal(),
+    }
+}
+
+/// The provider a native link names, if it accepts native ID tokens.
+async fn native_provider<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    provider: &str,
+) -> Result<FederationConfig, AxiamApiError> {
+    let Some(service) = state.federation.oidc_federation_service.as_ref() else {
+        return Err(native_refusal());
+    };
+    service
+        .native_provider_for_link(&state.tenant_repo, tenant_id, provider)
+        .await
+        .map_err(|e| native_error(&e))
+}
+
+/// Consume the attempt a native link names, refused unless the caller started
+/// it in this session, for this provider, and presents its nonce.
+async fn consume_native_attempt<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    state_value: &str,
+    provider: &str,
+    nonce: &str,
+) -> Result<FederationLoginState, AxiamApiError> {
+    use subtle::ConstantTimeEq;
+
+    let config = native_provider(state, user.principal_tenant_id, provider).await?;
+    let row = consume_link_state(
+        state,
+        http_req,
+        user,
+        state_value,
+        Some(config.id),
+        &[Some(LOGIN_STATE_NATIVE_LINK)],
+    )
+    .await?;
+    let refused = if row.lineage_id != Some(lineage_of_caller(state, user).await?) {
+        Some((
+            "another_session",
+            "this link attempt was started in another session; start it again",
+        ))
+    } else if !bool::from(nonce.as_bytes().ct_eq(row.nonce.as_bytes())) {
+        Some((
+            "nonce_mismatch",
+            "the nonce is not the one of this link attempt; start it again",
+        ))
+    } else {
+        None
+    };
+    if let Some((reason, message)) = refused {
+        audit_native_refusal(state, http_req, user, reason).await;
+        return Err(AxiamError::AuthenticationFailed {
+            reason: message.into(),
+        }
+        .into());
+    }
+    Ok(row)
+}
+
+async fn audit_native_refusal<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    reason: &str,
+) {
+    audit(
+        state,
+        http_req,
+        user.principal_tenant_id,
+        user.user_id,
+        AUDIT_IDENTITY_LINK_REFUSED,
+        user.user_id,
+        AuditOutcome::Failure,
+        serde_json::json!({
+            "user_id": user.user_id,
+            "reason": reason,
+            "flow": "native",
+        }),
+    )
+    .await;
+}
+
+/// Refuse an ID token issued before the attempt was started, or for a sign-in
+/// made before it where the provider says when it was; sixty seconds of clock
+/// difference are forgiven.
+fn native_answer_is_new(
+    config: &FederationConfig,
+    started: Option<DateTime<Utc>>,
+    issued_at: DateTime<Utc>,
+    upstream_auth_time: Option<DateTime<Utc>>,
+) -> Result<(), AxiamApiError> {
+    if axiam_federation::reauth::check_fresh(started, Some(issued_at)).is_err() {
+        return Err(AxiamError::AuthenticationFailed {
+            reason: "the ID token was issued before this link attempt was started; start it \
+                     again and ask the provider for a new sign-in"
+                .into(),
+        }
+        .into());
+    }
+    super::federation_login::require_fresh_upstream(config, started, upstream_auth_time).map(|_| ())
+}
+
 /// `POST /api/v1/users/me/federation-links/native`
 ///
 /// Link the identity behind a provider ID token an app obtained from the
-/// provider's mobile SDK. Requires the caller's current password. Verified
+/// provider's mobile SDK. Requires the caller's current password or a
+/// step-up token. Verified
 /// exactly as native sign-in verifies (see `docs/api/native-sign-in.md`); the
-/// token is single-use across both.
+/// token is single-use across both. With the `state` of `/native/start` it must
+/// also answer that attempt.
 #[utoipa::path(
     post,
     path = "/api/v1/users/me/federation-links/native",
@@ -1143,7 +1542,14 @@ pub async fn complete_link<C: Connection + Clone>(
         (status = 200, description = "Linked (or already linked to the caller)",
          body = FederationLinkResultResponse),
         (status = 400, description = "Missing step-up, or the ID token is not acceptable"),
-        (status = 401, description = "Wrong current password"),
+        (status = 401, description = "Wrong current password, or a step-up token that is \
+         unknown, spent or expired; with `state`, an attempt that is unknown, expired, used or \
+         another's, or an ID token or sign-in from before its start"),
+        (status = 403, description = "The account has no password of its own: \
+         `step_up_required` (confirm at a linked provider, `/step-up/start`) or \
+         `step_up_unavailable` (with `reason_code`; `message` says what to do instead). \
+         `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it \
+         is linked to a provider that manages its accounts"),
         (status = 409, description = "The provider identity is linked to another account"),
     ),
     security(("bearer" = []))
@@ -1155,16 +1561,26 @@ pub async fn native_link<C: Connection + Clone>(
     body: web::Json<NativeFederationLinkRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let b = body.into_inner();
+    if b.state.as_deref() == Some("") {
+        return Err(validation_err("state must not be empty"));
+    }
+    refuse_if_managed(&state, &http_req, &user).await?;
     require_link_step_up(
         &state,
         &user,
         b.current_password.as_deref(),
+        b.step_up_token.as_deref(),
         "link a sign-in provider",
     )
     .await?;
-    let refusal = || validation_err(axiam_federation::native_login::PUBLIC_REFUSAL_DESCRIPTION);
     let Some(service) = state.federation.oidc_federation_service.as_ref() else {
-        return Err(refusal());
+        return Err(native_refusal());
+    };
+    let attempt = match b.state.as_deref() {
+        Some(value) => Some(
+            consume_native_attempt(&state, &http_req, &user, value, &b.provider, &b.nonce).await?,
+        ),
+        None => None,
     };
     let tenant_id = user.principal_tenant_id;
     let request = axiam_federation::native_login::NativeIdTokenRequest {
@@ -1184,29 +1600,21 @@ pub async fn native_link<C: Connection + Clone>(
     {
         Ok(v) => v,
         Err(e) => {
-            audit(
-                &state,
-                &http_req,
-                tenant_id,
-                user.user_id,
-                AUDIT_IDENTITY_LINK_REFUSED,
-                user.user_id,
-                AuditOutcome::Failure,
-                serde_json::json!({
-                    "user_id": user.user_id,
-                    "reason": e.reason_code(),
-                    "flow": "native",
-                }),
-            )
-            .await;
-            return Err(match e.refusal() {
-                axiam_federation::native_login::NativeLoginRefusal::ServerError => {
-                    AxiamError::Internal("native ID-token link: datastore failure".into()).into()
-                }
-                axiam_federation::native_login::NativeLoginRefusal::InvalidGrant => refusal(),
-            });
+            audit_native_refusal(&state, &http_req, &user, e.reason_code()).await;
+            return Err(native_error(&e));
         }
     };
+    if let Some(attempt) = &attempt
+        && let Err(e) = native_answer_is_new(
+            &verified.config,
+            attempt.reauthenticate_after,
+            verified.issued_at,
+            verified.upstream_auth_time,
+        )
+    {
+        audit_native_refusal(&state, &http_req, &user, "before_the_start").await;
+        return Err(e);
+    }
     let (link, already_linked) = bind_identity(
         &state,
         &http_req,
@@ -1215,6 +1623,7 @@ pub async fn native_link<C: Connection + Clone>(
         &verified.config,
         &verified.identity,
         "native",
+        false,
     )
     .await?;
     Ok(HttpResponse::Ok().json(FederationLinkResultResponse {
@@ -1226,7 +1635,7 @@ pub async fn native_link<C: Connection + Clone>(
 /// `DELETE /api/v1/users/me/federation-links/{link_id}`
 ///
 /// Remove one of the caller's own provider links. Requires the caller's
-/// current password, as a link does (U-bundle review L3), and mails the
+/// current password or a step-up token, as a link does (U-bundle review L3), and mails the
 /// account. Refused with `409` when it is the account's last way to sign in.
 #[utoipa::path(
     delete,
@@ -1237,8 +1646,13 @@ pub async fn native_link<C: Connection + Clone>(
     responses(
         (status = 204, description = "Unlinked"),
         (status = 400, description = "Missing step-up"),
-        (status = 401, description = "Wrong current password"),
-        (status = 403, description = "The account has no password of its own to step up with"),
+        (status = 401, description = "Wrong current password, or a step-up token that is \
+         unknown, spent or expired"),
+        (status = 403, description = "The account has no password of its own: \
+         `step_up_required` (confirm at a linked provider, `/step-up/start`) or \
+         `step_up_unavailable` (with `reason_code`; `message` says what to do instead). \
+         `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it \
+         is linked to a provider that manages its accounts"),
         (status = 404, description = "No such link on the caller's account"),
         (status = 409, description = "It is the account's last way to sign in"),
     ),
@@ -1253,6 +1667,7 @@ pub async fn unlink<C: Connection + Clone>(
 ) -> Result<HttpResponse, AxiamApiError> {
     let link_id = path.into_inner();
     let body = body.map(web::Json::into_inner).unwrap_or_default();
+    refuse_if_managed(&state, &http_req, &user).await?;
     let tenant_id = user.principal_tenant_id;
     let links = state
         .federation
@@ -1269,9 +1684,10 @@ pub async fn unlink<C: Connection + Clone>(
     let account = state.user_repo.get_by_id(tenant_id, user.user_id).await?;
     if !keeps_a_way_in(&state, &account, &links, link_id).await? {
         return Err(AxiamError::Conflict {
-            reason: "this is the only way to sign in to your account; set a password or add \
-                     a passkey before unlinking it"
-                .into(),
+            reason: format!(
+                "This is your only way to sign in, and this account has no password. {}",
+                first_password(&state, &account).await?.sentence()
+            ),
         }
         .into());
     }
@@ -1279,14 +1695,18 @@ pub async fn unlink<C: Connection + Clone>(
         &state,
         &user,
         body.current_password.as_deref(),
+        body.step_up_token.as_deref(),
         "unlink a sign-in provider",
     )
     .await?;
-    state
+    let removed = state
         .federation
         .federation_link_repo
-        .delete(tenant_id, link_id)
+        .delete_unless_managed(tenant_id, user.user_id, link_id)
         .await?;
+    if !removed {
+        return Err(refused_as_managed(&state, &http_req, tenant_id, user.user_id).await);
+    }
     audit(
         &state,
         &http_req,
@@ -1323,6 +1743,8 @@ pub async fn unlink<C: Connection + Clone>(
 /// their own account. Permission `users:update`, in the acting tenant. The
 /// invitation grants nothing: the user signs in, confirms their password and
 /// completes the provider flow themselves. No subject is ever entered here.
+/// For an account that is managed by its provider this is the only way to a
+/// further one.
 #[utoipa::path(
     post,
     path = "/api/v1/users/{user_id}/federation-link-invitations",

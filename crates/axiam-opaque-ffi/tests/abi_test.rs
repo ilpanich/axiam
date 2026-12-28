@@ -288,3 +288,69 @@ fn malformed_hex_from_the_server_is_refused() {
 fn availability_is_reported_for_a_loaded_library() {
     assert_eq!(axiam_opaque_available(), 1);
 }
+
+/// S1 gate L: an out-parameter is NULL after any failure, whatever it held
+/// before the call, so a caller that frees it unconditionally frees nothing.
+#[test]
+fn a_failed_call_leaves_null_in_every_out_parameter() {
+    let password = password("out");
+    // Stands for the uninitialised or stale value a C caller passes. Never
+    // dereferenced.
+    let stale = std::ptr::NonNull::<c_char>::dangling().as_ptr();
+
+    let mut out = stale;
+    assert!(unsafe { axiam_opaque_registration_start(std::ptr::null(), &mut out) }.is_null());
+    assert!(out.is_null(), "registration_start");
+
+    let mut out = stale;
+    assert!(unsafe { axiam_opaque_login_start(std::ptr::null(), &mut out) }.is_null());
+    assert!(out.is_null(), "login_start");
+
+    // Every way a finish fails: no state, no ksf, a malformed server message.
+    let ksf = axiam_opaque_ksf_argon2id(8192, 1, 1);
+    let junk = c("zz");
+    for case in ["state", "ksf", "message"] {
+        let used_ksf = if case == "ksf" { std::ptr::null() } else { ksf };
+
+        let mut sent = std::ptr::null_mut();
+        let mut state = std::ptr::null_mut();
+        if case != "state" {
+            state = unsafe { axiam_opaque_registration_start(password.as_ptr(), &mut sent) };
+            drop(unsafe { take(sent) });
+        }
+        let mut export_key = stale;
+        let record = unsafe {
+            axiam_opaque_registration_finish(
+                state,
+                password.as_ptr(),
+                junk.as_ptr(),
+                used_ksf,
+                &mut export_key,
+            )
+        };
+        assert!(record.is_null());
+        assert!(export_key.is_null(), "registration_finish: {case}");
+
+        let mut state = std::ptr::null_mut();
+        if case != "state" {
+            state = unsafe { axiam_opaque_login_start(password.as_ptr(), &mut sent) };
+            drop(unsafe { take(sent) });
+        }
+        let (mut session_key, mut export_key) = (stale, stale);
+        let ke3 = unsafe {
+            axiam_opaque_login_finish(
+                state,
+                password.as_ptr(),
+                junk.as_ptr(),
+                used_ksf,
+                &mut session_key,
+                &mut export_key,
+            )
+        };
+        assert!(ke3.is_null());
+        assert!(session_key.is_null(), "login_finish session key: {case}");
+        assert!(export_key.is_null(), "login_finish export key: {case}");
+    }
+    // `finish` borrows the parameters: they are still the caller's to free.
+    unsafe { axiam_opaque_ksf_free(ksf) };
+}

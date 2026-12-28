@@ -153,6 +153,7 @@ impl Fixture {
                 },
                 None,
                 &[],
+                &Default::default(),
             )
             .await?;
         let d = der(&issued.public_cert_pem);

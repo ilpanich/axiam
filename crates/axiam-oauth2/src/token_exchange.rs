@@ -17,13 +17,17 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use axiam_auth::config::AuthConfig;
+use axiam_auth::new_account::NewAccountGate;
 use axiam_auth::token::{
     AUD_M2M, AUD_USER, AccessTokenClaims, ActClaim, ExtExchangeClaim, MAX_ACT_CHAIN_DEPTH,
     SubjectKind, decode_access_token, exchanged_token_spec, unverified_issuer_of,
 };
+use axiam_core::models::federation::SubjectTokenUse;
 use axiam_core::models::oauth2_client::OAuth2Client;
+use axiam_core::models::sign_in_refusal::{SharedSignInRefusalSink, SignInRefusal};
 use axiam_core::repository::TenantRepository;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -187,7 +191,10 @@ pub struct ResolvedExternalSubject {
     pub username: String,
     /// Whether the resolved user has MFA enrolled, for the same payload.
     pub mfa_enabled: bool,
-    pub newly_provisioned: bool,
+    /// False when the subject has no account yet. `user_id` and `username` are
+    /// then the ones [`ExternalSubjectResolver::provision`] would create it
+    /// under.
+    pub account_exists: bool,
     /// AXIAM scope names the provider's `scope_map` produced.
     ///
     /// A **candidate** set and nothing more. Names in here have been agreed by
@@ -198,6 +205,8 @@ pub struct ResolvedExternalSubject {
     /// The external token's `exp`, so the issued token cannot outlive it.
     pub subject_exp: i64,
     pub max_lifetime_secs: Option<i64>,
+    /// Set when the provider accepts each token once (H-092).
+    pub single_use: Option<SubjectTokenUse>,
 }
 
 /// Why an external subject token was refused, in the shape this crate answers.
@@ -205,6 +214,10 @@ pub struct ResolvedExternalSubject {
 pub enum ExternalSubjectRejection {
     /// No trusted, exchange-enabled provider claims the token's issuer.
     IssuerNotTrusted,
+    /// The token is good and names an account that may not be issued one, for
+    /// its status or a running failed-login lockout. The payload is for the
+    /// audit record; the wire answer is that of [`Self::Rejected`].
+    AccountRefused(Box<SignInRefusal>),
     /// Anything else about the token. The payload is for the audit record.
     Rejected(String),
     Server(String),
@@ -215,17 +228,31 @@ impl ExternalSubjectRejection {
     pub fn reason_code(&self) -> &'static str {
         match self {
             Self::IssuerNotTrusted => "issuer_not_trusted",
+            Self::AccountRefused(_) => "user_not_active",
             Self::Rejected(_) => "token_rejected",
             Self::Server(_) => "server_error",
         }
     }
 }
 
+/// The account behind an external subject that had none before (H-153).
+#[derive(Debug, Clone)]
+pub struct ProvisionedAccount {
+    pub user_id: Uuid,
+    pub username: String,
+    pub mfa_enabled: bool,
+    /// False when another request provisioned the identity meanwhile.
+    pub newly_provisioned: bool,
+}
+
 /// Resolves an external IdP's token to an AXIAM subject (X4).
 pub trait ExternalSubjectResolver: Send + Sync {
+    /// Verify the `subject_token` that `client_id` presented and name its
+    /// subject. Writes nothing.
     fn resolve<'a>(
         &'a self,
         tenant_id: Uuid,
+        client_id: &'a str,
         subject_token: &'a str,
     ) -> Pin<
         Box<
@@ -234,6 +261,27 @@ pub trait ExternalSubjectResolver: Send + Sync {
                 + 'a,
         >,
     >;
+
+    /// Create the account of a subject [`Self::resolve`] answered with
+    /// `account_exists: false`, once `new_account` has allowed it, or answer
+    /// the one that exists by now.
+    fn provision<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        subject: &'a ResolvedExternalSubject,
+        new_account: &'a NewAccountGate,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<ProvisionedAccount, ExternalSubjectRejection>> + Send + 'a>,
+    >;
+
+    /// Spend a single-use subject token of `issuer`: refused when it is
+    /// already spent, and a server error when that cannot be recorded.
+    fn consume<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        issuer: &'a str,
+        token: &'a SubjectTokenUse,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ExternalSubjectRejection>> + Send + 'a>>;
 }
 
 /// Answers "which of these scope names does this subject actually hold" (X4).
@@ -457,11 +505,92 @@ fn parse_scopes(raw: Option<&str>) -> Option<Vec<String>> {
 ///
 /// The caller of a token exchange is the **exchanging backend** (a server
 /// calling `/oauth2/token` with its client credentials), so `ip_address` and
-/// `user_agent` are that backend's, never the end user's.
+/// `user_agent` are that backend's, never the end user's. The end user's
+/// address is at most `client_ip_unverified`: what the backend said it was.
 #[derive(Debug, Clone, Default)]
 pub struct ExchangeOrigin {
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
+    pub client_ip_unverified: Option<UnverifiedClientIp>,
+}
+
+impl ExchangeOrigin {
+    /// The text recorded as `client_ip_unverified`.
+    fn client_ip_recorded(&self) -> Option<String> {
+        self.client_ip_unverified
+            .as_ref()
+            .map(UnverifiedClientIp::as_recorded)
+    }
+}
+
+/// The end user's address as the calling backend states it in the form
+/// parameter [`CLIENT_IP_PARAMETER`] (H-149).
+///
+/// A statement, not evidence: it is recorded, and no rate limit, lockout,
+/// network rule or authorization decision may use it. So the type gives out
+/// nothing but the text to record. It is not an address:
+///
+/// ```compile_fail
+/// use axiam_oauth2::token_exchange::UnverifiedClientIp;
+/// fn into_limiter(ip: UnverifiedClientIp) -> std::net::IpAddr {
+///     ip.into()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use axiam_oauth2::token_exchange::UnverifiedClientIp;
+/// fn is_loopback(ip: &UnverifiedClientIp) -> bool {
+///     ip.is_loopback()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use axiam_oauth2::token_exchange::UnverifiedClientIp;
+/// fn as_address(ip: UnverifiedClientIp) -> std::net::IpAddr {
+///     ip.0
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use axiam_oauth2::token_exchange::UnverifiedClientIp;
+/// fn as_text(ip: &UnverifiedClientIp) -> &str {
+///     ip
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnverifiedClientIp(std::net::IpAddr);
+
+/// The form parameter of the token-exchange grant that names the end user's
+/// address.
+pub const CLIENT_IP_PARAMETER: &str = "axiam_client_ip";
+
+impl UnverifiedClientIp {
+    /// Read the parameter: one IPv4 or IPv6 literal, with no port, brackets,
+    /// zone, list or space. An IPv4-mapped address becomes the IPv4 one.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_request` for anything else, the empty string included.
+    pub fn parse(stated: &str) -> Result<Self, OAuth2Error> {
+        stated
+            .parse::<std::net::IpAddr>()
+            .map(|ip| Self(ip.to_canonical()))
+            .map_err(|_| Self::invalid())
+    }
+
+    /// The refusal of a value that is not one address, or of a repeated
+    /// parameter.
+    #[must_use]
+    pub fn invalid() -> OAuth2Error {
+        OAuth2Error::InvalidRequest(format!("{CLIENT_IP_PARAMETER} is not a valid IP address"))
+    }
+
+    /// The canonical text, for the record under the name
+    /// `client_ip_unverified`.
+    #[must_use]
+    pub fn as_recorded(&self) -> String {
+        self.0.to_string()
+    }
 }
 
 /// The `sub_kind` label a `token.pre_issue` payload carries for a subject.
@@ -473,21 +602,23 @@ fn pre_issue_subject_kind(kind: SubjectKind) -> &'static str {
     }
 }
 
-/// Whether the user a same-domain subject or actor token names is still live
-/// (wave-5 review F2, the N3 rule the uma-ticket grant applies to its
-/// `claim_token`): the session the token names, then the account.
+/// Whether the principal a same-domain subject or actor token names is still
+/// live. For a user (wave-5 review F2, the N3 rule the uma-ticket grant applies
+/// to its `claim_token`): the session the token names, then the account. For a
+/// service account or an OAuth2 client (H-026): the principal itself.
 ///
 /// A seam rather than repositories in this crate: the session check is the
 /// one the REST extractor and introspection use
 /// (`axiam_api_rest::SessionValidator`), and the account read is the cached one
 /// every grant makes. The REST state implements it over both.
 pub trait SubjectLiveness: Send + Sync {
-    /// Whether a non-expired, non-revoked session `session_id` exists in
-    /// `tenant_id`.
+    /// Whether a non-expired, non-revoked session `session_id` of `user_id`
+    /// exists in `tenant_id`.
     fn session_is_live<'a>(
         &'a self,
         tenant_id: Uuid,
         session_id: Uuid,
+        user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
     /// The account `user_id` names in `tenant_id`, as the user repository
@@ -503,6 +634,16 @@ pub trait SubjectLiveness: Send + Sync {
                 + 'a,
         >,
     >;
+
+    /// Whether the machine principal `subject` may still act
+    /// (`axiam_auth::machine::machine_may_act`): `Err(AuthenticationFailed)`
+    /// when it may not, any other error when it could not be read.
+    fn machine<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        kind: SubjectKind,
+        subject: &'a str,
+    ) -> Pin<Box<dyn Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>>;
 }
 
 /// The one `error_description` every liveness refusal answers: whether the
@@ -541,11 +682,15 @@ pub struct TokenExchangeService<TR> {
     /// `TokenService::reactor_gate` is: a deployment without reactors holds the
     /// no-op gate, so every exchange runs the same code.
     reactor_gate: axiam_core::models::reactor::SharedReactorGate,
-    /// Wave-5 review F2 — the session and account check a user subject or
-    /// actor token faces. `None` refuses every user subject (`server_error`),
+    /// Wave-5 review F2, H-026 — the liveness check a same-domain subject or
+    /// actor token faces. `None` refuses every such token (`server_error`),
     /// as an unwired role source refuses `roles`: a deployment that forgot to
     /// wire it fails closed rather than exchanging a logged-out user's token.
     liveness: Option<std::sync::Arc<dyn SubjectLiveness>>,
+    /// Where an exchange refused for the account's status is recorded, as a
+    /// refused sign-in is (S2 review A, L2). `None` leaves it to the log.
+    sign_in_refusal: Option<SharedSignInRefusalSink>,
+    audit_minimisation: axiam_core::audit_minimisation::AuditMinimisation,
 }
 
 impl<TR> TokenExchangeService<TR>
@@ -562,11 +707,46 @@ where
             role_source: crate::roles_claim::unwired(),
             reactor_gate: axiam_core::models::reactor::noop_reactor_gate(),
             liveness: None,
+            sign_in_refusal: None,
+            audit_minimisation: Default::default(),
         }
     }
 
+    /// Install the record of refused accounts. The answer is the same with and
+    /// without it.
+    #[must_use]
+    pub fn with_sign_in_refusal_sink(mut self, sink: SharedSignInRefusalSink) -> Self {
+        self.sign_in_refusal = Some(sink);
+        self
+    }
+
+    /// Record that the account behind a token was refused for its status.
+    async fn record_refused_account(&self, refusal: SignInRefusal) {
+        if let Some(sink) = &self.sign_in_refusal {
+            sink.refused(refusal).await;
+        }
+    }
+
+    /// The wire answer to an external subject's refusal, the refusal of an
+    /// account recorded.
+    async fn refuse_external(
+        &self,
+        e: ExternalSubjectRejection,
+        origin: &ExchangeOrigin,
+    ) -> OAuth2Error {
+        if let ExternalSubjectRejection::AccountRefused(refusal) = &e {
+            self.record_refused_account(SignInRefusal {
+                ip_address: origin.ip_address.clone(),
+                client_ip_unverified: origin.client_ip_recorded(),
+                ..(**refusal).clone()
+            })
+            .await;
+        }
+        external_refusal(e)
+    }
+
     /// Install the subject liveness check (wave-5 review F2). Until one is
-    /// installed a user subject or actor token is refused with
+    /// installed a same-domain subject or actor token is refused with
     /// `server_error`.
     #[must_use]
     pub fn with_subject_liveness(mut self, liveness: std::sync::Arc<dyn SubjectLiveness>) -> Self {
@@ -574,25 +754,23 @@ where
         self
     }
 
-    /// The N3 rule for a same-domain user token (wave-5 review F2): it names a
-    /// live session of an account that may still act. Answers the session id
-    /// the exchanged token is stamped with; `None` for a token that is not a
-    /// user's (a client's or a service account's names no session and is
-    /// unchanged).
+    /// The liveness rule for a same-domain token. A user's (the N3 rule, wave-5
+    /// review F2) names a live session of an account that may still act; the
+    /// answer is the session id the exchanged token is stamped with. A client's
+    /// or a service account's names no session (`None`), and its principal must
+    /// still exist and be active (H-026).
     ///
     /// Every refusal is the same `invalid_grant`; the reason is logged for the
     /// audit trail. A datastore failure is a generic `server_error`, its
     /// detail logged and never sent.
-    async fn live_user_session(
+    async fn live_principal_session(
         &self,
         tenant_id: Uuid,
         client_id: &str,
         role: &'static str,
         claims: &axiam_auth::token::AccessTokenClaims,
+        origin: &ExchangeOrigin,
     ) -> Result<Option<Uuid>, OAuth2Error> {
-        if claims.sub_kind != SubjectKind::User {
-            return Ok(None);
-        }
         let refuse = |reason: &str| {
             tracing::info!(
                 target: "axiam::audit",
@@ -601,17 +779,38 @@ where
                 client_id = %client_id,
                 token = role,
                 subject = %claims.sub,
+                client_ip_unverified =
+                    self.client_ip_logged(origin.client_ip_unverified.as_ref()),
                 reason = %reason,
-                "token exchange refused: the user token is not live"
+                "token exchange refused: the token's principal is not live"
             );
             OAuth2Error::InvalidGrant(SUBJECT_NOT_LIVE.into())
         };
         let Some(liveness) = self.liveness.as_ref() else {
             tracing::error!(
-                "token exchange: no subject liveness check is wired; refusing a user token"
+                "token exchange: no subject liveness check is wired; refusing the token"
             );
             return Err(OAuth2Error::ServerError("server error".into()));
         };
+        if claims.sub_kind != SubjectKind::User {
+            return match liveness
+                .machine(tenant_id, claims.sub_kind, &claims.sub)
+                .await
+            {
+                Ok(()) => Ok(None),
+                Err(axiam_core::error::AxiamError::AuthenticationFailed { .. }) => {
+                    Err(refuse("the machine principal may not act"))
+                }
+                Err(e) => {
+                    tracing::error!(
+                        tenant_id = %tenant_id,
+                        error = %e,
+                        "token exchange: the subject's machine principal could not be read"
+                    );
+                    Err(OAuth2Error::ServerError("server error".into()))
+                }
+            };
+        }
         let Ok(user_id) = Uuid::parse_str(&claims.sub) else {
             return Err(refuse("the subject is not a user id"));
         };
@@ -622,12 +821,29 @@ where
             Some(Ok(session_id)) => session_id,
             _ => return Err(refuse("the token names no session")),
         };
-        if !liveness.session_is_live(tenant_id, session_id).await {
-            return Err(refuse("the session is revoked or expired"));
+        if !liveness
+            .session_is_live(tenant_id, session_id, user_id)
+            .await
+        {
+            return Err(refuse("the session is revoked, expired or another user's"));
         }
         match liveness.account(tenant_id, user_id).await {
             Ok(account) => {
-                if let Err(reason) = axiam_auth::service::account_may_act(&account) {
+                if let Err(reason) = axiam_auth::service::account_may_be_issued_a_token(&account) {
+                    let path = if role == "actor" {
+                        "token_exchange_actor"
+                    } else {
+                        "token_exchange_subject"
+                    };
+                    self.record_refused_account(SignInRefusal {
+                        client_ip_unverified: origin.client_ip_recorded(),
+                        ..axiam_auth::sign_in_refusal::refusal_of(
+                            &account,
+                            path,
+                            origin.ip_address.as_deref(),
+                        )
+                    })
+                    .await;
                     return Err(refuse(&format!("the account may not act: {reason}")));
                 }
             }
@@ -655,6 +871,25 @@ where
     ) -> Self {
         self.reactor_gate = gate;
         self
+    }
+
+    /// Reduce the stated client address in this grant's log lines as the audit
+    /// rows are reduced (`AXIAM__AUDIT__MINIMISE`, B10). Off until set.
+    #[must_use]
+    pub fn with_audit_minimisation(
+        mut self,
+        minimisation: axiam_core::audit_minimisation::AuditMinimisation,
+    ) -> Self {
+        self.audit_minimisation = minimisation;
+        self
+    }
+
+    /// The stated client address as this grant's log lines write it. The rows
+    /// and the reactors get [`UnverifiedClientIp::as_recorded`]; the rows are
+    /// reduced where they are written.
+    #[must_use]
+    pub fn client_ip_logged(&self, stated: Option<&UnverifiedClientIp>) -> Option<String> {
+        stated.and_then(|ip| self.audit_minimisation.address(&ip.as_recorded()))
     }
 
     /// Install the role source for the `roles` claim (SA-18). Until one is
@@ -907,12 +1142,20 @@ where
             ));
         }
 
+        // An RPT carries the permissions of one UMA grant, not a sign-in, so it
+        // does not authorize an exchange in its user's name.
+        if subject.is_rpt() {
+            return Err(OAuth2Error::InvalidGrant(
+                "subject token is not valid".into(),
+            ));
+        }
+
         // Wave-5 review F2 (the N3 rule): the signature and `exp` alone would
         // let a logged-out or locked user's unexpired token buy a new one. A
         // user subject must name a live session of an account that may act,
         // and the exchanged token names that session, so it ends with it.
         let subject_session = self
-            .live_user_session(tenant_id, &client.client_id, "subject", &subject)
+            .live_principal_session(tenant_id, &client.client_id, "subject", &subject, origin)
             .await?;
 
         // No unbounded re-exchange. A token already carrying a full `act`
@@ -940,7 +1183,8 @@ where
                 }
                 let actor = decode_access_token(actor_token, &self.auth_config)
                     .map_err(|_| OAuth2Error::InvalidGrant("actor token is not valid".into()))?;
-                if actor.tenant_id != tenant_id.to_string() {
+                // As for the subject: an RPT is nobody's sign-in.
+                if actor.tenant_id != tenant_id.to_string() || actor.is_rpt() {
                     return Err(OAuth2Error::InvalidGrant("actor token is not valid".into()));
                 }
                 // #518 — the actor is a party the exchanging client can show
@@ -956,7 +1200,7 @@ where
                 }
                 // F2: a user actor (a code-grant token of this client) is held
                 // to the same rule as a user subject.
-                self.live_user_session(tenant_id, &client.client_id, "actor", &actor)
+                self.live_principal_session(tenant_id, &client.client_id, "actor", &actor, origin)
                     .await?;
                 (ExchangeKind::Delegation, Some(actor.sub))
             }
@@ -1090,6 +1334,7 @@ where
             pre_issue_subject_kind(subject.sub_kind),
             &client.client_id,
             &granted,
+            origin.client_ip_recorded().as_deref(),
         )
         .await?;
         let access_token = exchanged_token_spec(
@@ -1186,21 +1431,51 @@ where
             ));
         }
 
-        let external = resolver
-            .resolve(tenant_id, &req.subject_token)
+        let mut external = match resolver
+            .resolve(tenant_id, &client.client_id, &req.subject_token)
             .await
-            .map_err(|e| match e {
-                ExternalSubjectRejection::IssuerNotTrusted => {
-                    OAuth2Error::InvalidGrant(ISSUER_NOT_TRUSTED.into())
-                }
-                // The precise reason goes to the audit record, not to the
-                // wire: which of a dozen checks refused a token is a map of
-                // our validation order, drawn one request at a time.
-                ExternalSubjectRejection::Rejected(_) => {
-                    OAuth2Error::InvalidGrant("subject token is not valid".into())
-                }
-                ExternalSubjectRejection::Server(m) => OAuth2Error::ServerError(m),
-            })?;
+        {
+            Ok(external) => external,
+            Err(e) => return Err(self.refuse_external(e, origin).await),
+        };
+
+        let tenant = self
+            .tenant_repo
+            .get_by_id(tenant_id)
+            .await
+            .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
+        // SA-13 (N16, D-3): the tenant is in hand; a suspended one issues
+        // nothing (the client's authentication refused it already).
+        if !axiam_core::models::tenant::tenant_accepts_principals(&tenant) {
+            return Err(OAuth2Error::TenantSuspended);
+        }
+
+        // H-153, PC-1: a subject with no account yet is judged before it gets
+        // one, on `user.pre_create` and `login.post_auth`, so a veto, or a
+        // `fail_closed` reactor that times out, leaves nothing behind.
+        let mut newly_provisioned = false;
+        let mut sign_in_allowed = false;
+        if !external.account_exists {
+            let new_account = NewAccountGate::new(
+                Arc::clone(&self.reactor_gate),
+                tenant.organization_id,
+                origin.ip_address.clone(),
+                origin.user_agent.clone(),
+            )
+            .with_client_ip_unverified(origin.client_ip_recorded());
+            let account = match resolver.provision(tenant_id, &external, &new_account).await {
+                Ok(account) => account,
+                Err(e) => return Err(self.refuse_external(e, origin).await),
+            };
+            // Another request may have provisioned the identity while the
+            // reactors were deciding. The verdict was about an account that then
+            // never came to exist, so the one that does is judged below.
+            sign_in_allowed = account.newly_provisioned;
+            newly_provisioned = account.newly_provisioned;
+            external.user_id = account.user_id;
+            external.username = account.username;
+            external.mfa_enabled = account.mfa_enabled;
+        }
 
         // --- scopes: four gates, and the partner's token is not one of them --
         //
@@ -1320,50 +1595,11 @@ where
         }
 
         // --- issue --------------------------------------------------------------
-        let tenant = self
-            .tenant_repo
-            .get_by_id(tenant_id)
-            .await
-            .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
-        // SA-13 (N16, D-3): the tenant is in hand; a suspended one issues
-        // nothing (the client's authentication refused it already).
-        if !axiam_core::models::tenant::tenant_accepts_principals(&tenant) {
-            return Err(OAuth2Error::TenantSuspended);
+        // The sign-in gate, for a subject whose account existed already.
+        if !sign_in_allowed {
+            self.external_sign_in_verdict(&tenant, client, &external, origin)
+                .await?;
         }
-
-        // X1 / SB-18 (N17, D-3) — the partner's token is the credential and the
-        // resolved user is who it signs in, so this is a sign-in door and
-        // `login.post_auth` fires: after the credentials verify (the partner's
-        // signature, audience and age, and the link or JIT provisioning, all
-        // above) and before any token exists. It is the same verdict function
-        // the SAML, OIDC, passkey and native-grant doors use (SEC-095), so a
-        // `require_mfa` this one-round-trip grant cannot perform is refused
-        // rather than dropped. A veto is the generic `invalid_grant` the
-        // partner-token refusals already are, so it tells the caller nothing a
-        // bad token would not.
-        axiam_auth::service::federated_login_post_auth_verdict(
-            &self.reactor_gate,
-            tenant_id,
-            tenant.organization_id,
-            external.user_id,
-            &external.username,
-            external.mfa_enabled,
-            origin.ip_address.as_deref(),
-            origin.user_agent.as_deref(),
-        )
-        .await
-        .map_err(|e| {
-            tracing::info!(
-                target: "axiam::audit",
-                event = "oauth2.token_exchange.reactor_refused",
-                tenant_id = %tenant_id,
-                client_id = %client.client_id,
-                user_id = %external.user_id,
-                error = %e,
-                "external token exchange refused by a login.post_auth reactor"
-            );
-            OAuth2Error::InvalidGrant("subject token is not valid".into())
-        })?;
         // ... and `token.pre_issue`, the hook every grant that mints an access
         // token goes through.
         let ext = crate::token::run_pre_issue_gate(
@@ -1373,6 +1609,7 @@ where
             "user",
             &client.client_id,
             &granted,
+            origin.client_ip_recorded().as_deref(),
         )
         .await?;
 
@@ -1385,6 +1622,16 @@ where
             &granted,
         )
         .await?;
+
+        // H-092: spent last, after everything that can refuse the exchange, so
+        // a refused one does not burn the token; and before a token exists, so
+        // of two concurrent exchanges only one is issued.
+        if let Some(token) = &external.single_use {
+            resolver
+                .consume(tenant_id, &external.issuer, token)
+                .await
+                .map_err(external_refusal)?;
+        }
         let access_token = exchanged_token_spec(
             &external.user_id.to_string(),
             // The subject is an AXIAM user — resolved through the federation
@@ -1432,9 +1679,75 @@ where
                 provider_id: external.provider_id,
                 provider_name: external.provider_name,
                 external_subject: external.external_subject,
-                newly_provisioned: external.newly_provisioned,
+                newly_provisioned,
             }),
         })
+    }
+
+    /// X1 / SB-18 (N17, D-3) — `login.post_auth` on the external exchange.
+    ///
+    /// The partner's token is the credential and the resolved user is who it
+    /// signs in, so this is a sign-in door: the event fires after the
+    /// credentials verify (the partner's signature, audience and age, and the
+    /// link) and before an account is provisioned (H-153) or a token exists. It
+    /// is the same verdict function the SAML, OIDC, passkey and native-grant
+    /// doors use (SEC-095), so a `require_mfa` this one-round-trip grant cannot
+    /// perform is refused rather than dropped. A veto is the generic
+    /// `invalid_grant` the partner-token refusals already are, so it tells the
+    /// caller nothing a bad token would not.
+    async fn external_sign_in_verdict(
+        &self,
+        tenant: &axiam_core::models::tenant::Tenant,
+        client: &OAuth2Client,
+        external: &ResolvedExternalSubject,
+        origin: &ExchangeOrigin,
+    ) -> Result<(), OAuth2Error> {
+        axiam_auth::service::federated_login_post_auth_verdict(
+            &self.reactor_gate,
+            tenant.id,
+            tenant.organization_id,
+            external.user_id,
+            &external.username,
+            external.mfa_enabled,
+            origin.ip_address.as_deref(),
+            origin.user_agent.as_deref(),
+            &axiam_auth::service::LoginPostAuthExtra {
+                client_ip_unverified: origin.client_ip_recorded(),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|e| {
+            tracing::info!(
+                target: "axiam::audit",
+                event = "oauth2.token_exchange.reactor_refused",
+                tenant_id = %tenant.id,
+                client_id = %client.client_id,
+                user_id = %external.user_id,
+                account_exists = external.account_exists,
+                client_ip_unverified =
+                    self.client_ip_logged(origin.client_ip_unverified.as_ref()),
+                error = %e,
+                "external token exchange refused by a login.post_auth reactor"
+            );
+            OAuth2Error::InvalidGrant("subject token is not valid".into())
+        })
+    }
+}
+
+/// The wire answer to an external subject's refusal.
+fn external_refusal(e: ExternalSubjectRejection) -> OAuth2Error {
+    match e {
+        ExternalSubjectRejection::IssuerNotTrusted => {
+            OAuth2Error::InvalidGrant(ISSUER_NOT_TRUSTED.into())
+        }
+        // The precise reason is not for the wire: which of a dozen checks
+        // refused a token is a map of our validation order, drawn one request
+        // at a time.
+        ExternalSubjectRejection::Rejected(_) | ExternalSubjectRejection::AccountRefused(_) => {
+            OAuth2Error::InvalidGrant("subject token is not valid".into())
+        }
+        ExternalSubjectRejection::Server(m) => OAuth2Error::ServerError(m),
     }
 }
 
@@ -1451,6 +1764,46 @@ pub const ISSUER_NOT_TRUSTED: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stated_client_ip_is_one_address_recorded_canonically() {
+        for (stated, recorded) in [
+            ("203.0.113.9", "203.0.113.9"),
+            ("2001:DB8:0:0:0:0:0:9", "2001:db8::9"),
+            ("::ffff:203.0.113.9", "203.0.113.9"),
+            ("10.0.0.7", "10.0.0.7"),
+            ("::1", "::1"),
+            ("0000:0000:0000:0000:0000:ffff:203.000.113.009", ""),
+            ("0000:0000:0000:0000:0000:ffff:203.0.113.9", "203.0.113.9"),
+        ] {
+            let parsed = UnverifiedClientIp::parse(stated).map(|ip| ip.as_recorded());
+            assert_eq!(parsed.unwrap_or_default(), recorded, "{stated}");
+        }
+        for refused in [
+            "",
+            " ",
+            "203.0.113.9:443",
+            "[2001:db8::9]",
+            "[2001:db8::9]:443",
+            "fe80::1%eth0",
+            "203.0.113.9, 10.0.0.7",
+            "203.0.113.9 ",
+            "203.0.113.0/24",
+            "localhost",
+            "unknown",
+            // 46 characters, one more than the longest address.
+            "00000:0000:0000:0000:0000:ffff:255.255.255.255",
+        ] {
+            let refusal = UnverifiedClientIp::parse(refused).expect_err(refused);
+            assert_eq!(refusal.error_code(), "invalid_request", "{refused}");
+            assert!(
+                refusal
+                    .to_string()
+                    .contains("axiam_client_ip is not a valid IP address"),
+                "{refusal}"
+            );
+        }
+    }
     use axiam_core::models::oauth2_client::AuthnRequestParamsMode;
 
     /// F4-W1-04 (#823) — hand-built actor claims for the fail-closed arms of
@@ -1749,6 +2102,7 @@ mod tests {
             fn resolve<'a>(
                 &'a self,
                 _tenant_id: Uuid,
+                _client_id: &'a str,
                 _subject_token: &'a str,
             ) -> Pin<
                 Box<
@@ -1760,6 +2114,31 @@ mod tests {
                 self.called.store(true, Ordering::SeqCst);
                 let outcome = self.outcome.clone();
                 Box::pin(async move { outcome })
+            }
+
+            fn provision<'a>(
+                &'a self,
+                _tenant_id: Uuid,
+                _subject: &'a ResolvedExternalSubject,
+                _new_account: &'a NewAccountGate,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = Result<ProvisionedAccount, ExternalSubjectRejection>>
+                        + Send
+                        + 'a,
+                >,
+            > {
+                unreachable!("every stubbed subject has an account")
+            }
+
+            fn consume<'a>(
+                &'a self,
+                _tenant_id: Uuid,
+                _issuer: &'a str,
+                _token: &'a SubjectTokenUse,
+            ) -> Pin<Box<dyn Future<Output = Result<(), ExternalSubjectRejection>> + Send + 'a>>
+            {
+                unreachable!("no stubbed provider is single-use")
             }
         }
 
@@ -1813,10 +2192,11 @@ mod tests {
                 user_id: Uuid::new_v4(),
                 username: "partner-user".into(),
                 mfa_enabled: false,
-                newly_provisioned: false,
+                account_exists: true,
                 candidate_scopes: candidates.iter().map(|s| (*s).to_string()).collect(),
                 subject_exp: Utc::now().timestamp() + 600,
                 max_lifetime_secs: None,
+                single_use: None,
             }
         }
 
@@ -1894,7 +2274,7 @@ mod tests {
             .with_subject_liveness(Arc::new(LiveSubjects))
         }
 
-        /// Every user session live and every account active (wave-5 review
+        /// Every session live and every principal active (wave-5 review
         /// F2): these tests are about the external path and the actor rule,
         /// which a user subject reaches only past the liveness check.
         struct LiveSubjects;
@@ -1904,6 +2284,7 @@ mod tests {
                 &'a self,
                 _tenant_id: Uuid,
                 _session_id: Uuid,
+                _user_id: Uuid,
             ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
                 Box::pin(async { true })
             }
@@ -1944,6 +2325,15 @@ mod tests {
                     updated_at: now,
                 };
                 Box::pin(async move { Ok(user) })
+            }
+
+            fn machine<'a>(
+                &'a self,
+                _tenant_id: Uuid,
+                _kind: SubjectKind,
+                _subject: &'a str,
+            ) -> Pin<Box<dyn Future<Output = AxiamResult<()>> + Send + 'a>> {
+                Box::pin(async { Ok(()) })
             }
         }
 

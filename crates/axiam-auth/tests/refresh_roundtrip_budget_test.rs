@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use axiam_auth::{AuthConfig, AuthService, LoginInput, LoginResult, RefreshInput};
 use axiam_core::error::AxiamResult;
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::reactor::{ReactorGate, ReactorOutcome};
 use axiam_core::models::session::{CreateSession, Session};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
@@ -318,4 +319,33 @@ async fn refresh_rotation_stays_within_its_datastore_round_trip_budget() {
         .is_err(),
         "replaying the consumed refresh token must fail (single-use rotation)"
     );
+
+    // H-152: where a `token.pre_issue` interceptor is registered, the session
+    // is read once more, to ask before the token is consumed. Only there: the
+    // budget above holds for a tenant without one.
+    let hooked = svc.with_reactor_gate(Arc::new(AllowingGate));
+    session_repo.take_count();
+    hooked
+        .refresh(RefreshInput {
+            tenant_id: tenant.id,
+            org_id: org.id,
+            raw_refresh_token: out.refresh_token,
+            ip_address: None,
+            user_agent: None,
+        })
+        .await
+        .expect("refresh with an interceptor");
+    assert_eq!(
+        session_repo.take_count(),
+        MAX_SESSION_ROUND_TRIPS_PER_REFRESH + 1
+    );
+}
+
+/// A tenant with an interceptor that allows everything.
+struct AllowingGate;
+
+impl ReactorGate for AllowingGate {
+    async fn intercept(&self, _: Uuid, _: &'static str, _: serde_json::Value) -> ReactorOutcome {
+        ReactorOutcome::Allow
+    }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router";
 import { AlertCircle, Loader2 } from "lucide-react";
 
@@ -9,7 +9,11 @@ import {
   withReachableTenantSelected,
 } from "@/lib/fetchCurrentUser";
 import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
-import { resumeLoginHop } from "@/lib/returnTo";
+import { useLinkOfferEnd } from "@/components/federation/useLinkOfferEnd";
+import {
+  parseOfferToken,
+  rememberLinkOffer,
+} from "@/services/linkOffer";
 import {
   HANDOFF_QUERY_PARAM,
   clearAutoRedirect,
@@ -20,7 +24,15 @@ import {
   type SsoLoginHop,
 } from "@/services/ssoLogin";
 import { useAuthStore } from "@/stores/auth";
-import { federationLinksService, takePendingLink } from "@/services/federationLinks";
+import {
+  federationLinksService,
+  isManagedRefusal,
+  MANAGED_ACCOUNT_MESSAGE,
+  takePendingLink,
+  takePendingStepUp,
+  type StepUpAction,
+} from "@/services/federationLinks";
+import { finishStepUp, stepUpReasonMessage } from "@/services/federationStepUp";
 
 /**
  * Where the browser lands after an identity provider is done with it.
@@ -43,6 +55,11 @@ import { federationLinksService, takePendingLink } from "@/services/federationLi
  * whose ten-minute state row expired, and one whose GitHub email is unverified
  * need three different next actions.
  *
+ * **A step-up** (H-134) returns here too: a new sign-in at a linked provider,
+ * started to confirm a change to the linked providers. It is recognised by the
+ * `state` its pending action stored. A signed-in browser arriving with no
+ * pending record of any kind is told so and nothing is sent.
+ *
  * **Back to the relying party** (#832, F4-W3-01). A sign-in started from a
  * login hop — by the `idp` auto-redirect or by a button on a hop page — carries
  * the hop in the pending record. On success the page resumes it through
@@ -61,6 +78,7 @@ export function SsoCallbackPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { setUser } = useAuthStore();
+  const linkOfferEnd = useLinkOfferEnd({ navigateOptions: { replace: true } });
   const [error, setError] = useState<string | null>(null);
   // The hop this sign-in was started from, for the failure link. State rather
   // than a ref so the link renders with it; set once, from the pending record.
@@ -72,10 +90,51 @@ export function SsoCallbackPage() {
   // Set when this arrival completes a profile link rather than a sign-in, so a
   // failure offers the way back to the profile instead of to the sign-in page.
   const [isLinkArrival, setIsLinkArrival] = useState(false);
+  const [isStepUp, setIsStepUp] = useState(false);
+  // A failed step-up worth another try: the action to offer again.
+  const [retry, setRetry] = useState<StepUpAction | null>(null);
+  // Focus moves to the failure, which is all the page then has to say.
+  const errorRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (error) errorRef.current?.focus();
+  }, [error]);
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
+
+    // A link offer is a token: out of the address bar before anything else,
+    // whatever this arrival turns out to be.
+    if (searchParams.has(LINK_OFFER_PARAM)) {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+
+    // H-134 — a step-up started from Profile. The pending action is removed by
+    // this read, so a reload or a second arrival cannot run it again.
+    const pendingStepUp = takePendingStepUp(searchParams.get("state"));
+    if (pendingStepUp) {
+      const confirm = async () => {
+        window.history.replaceState(null, "", window.location.pathname);
+        setIsLinkArrival(true);
+        setIsStepUp(true);
+        const outcome = await finishStepUp(pendingStepUp, searchParams);
+        if (outcome.kind === "offer") {
+          linkOfferEnd.settle(outcome.result, null);
+        } else if (outcome.kind === "link") {
+          window.location.assign(outcome.authorizeUrl);
+        } else if (outcome.kind === "unlinked") {
+          navigate("/profile", {
+            replace: true,
+            state: { unlinkedProvider: outcome.providerName },
+          });
+        } else {
+          setRetry(outcome.canRetry ? pendingStepUp.action : null);
+          setError(outcome.message);
+        }
+      };
+      void confirm();
+      return;
+    }
 
     // U-2b — a link started from Profile returns here too. Only an arrival
     // carrying the very `state` that link stored is completed as a link; the
@@ -114,6 +173,17 @@ export function SsoCallbackPage() {
     }
 
     const pending = takePendingSso();
+    // Signed in, nothing pending and no handoff: an answer nobody here is
+    // waiting for (a reloaded or replayed return). Send nothing.
+    if (!pending && useAuthStore.getState().isAuthenticated && !searchParams.get(HANDOFF_QUERY_PARAM)) {
+      const refuse = async () => {
+        window.history.replaceState(null, "", window.location.pathname);
+        setIsLinkArrival(true);
+        setError(NOTHING_PENDING);
+      };
+      void refuse();
+      return;
+    }
     const providerName = pending?.displayName ?? "your identity provider";
     // #835 (D-N29) — the hop belongs to the sign-in that stored it, and only
     // that sign-in's callback (same `state`) may resume it or offer it again.
@@ -129,9 +199,28 @@ export function SsoCallbackPage() {
       const clean = () =>
         window.history.replaceState(null, "", window.location.pathname);
 
+      /**
+       * Keep the offer for after the sign-in, and go to the sign-in page with
+       * the hop (never `idp`). `false` when there is no offer to keep.
+       */
+      const offerLink = (raw: unknown) => {
+        const offer = parseOfferToken(raw);
+        if (!offer || !rememberLinkOffer(offer, hop, pending?.displayName)) return false;
+        navigate(loginHopRetryPath(hop), { replace: true });
+        return true;
+      };
+
       const idpError = searchParams.get("error");
       if (idpError) {
         clean();
+        // SAML and Apple return cross-site with the offer in the URL. It is
+        // used only when this arrival is the answer to a sign-in started here.
+        if (idpError === "account_exists") {
+          const mine = !!pending?.state && pending.state === searchParams.get("state");
+          if (mine && offerLink(searchParams.get(LINK_OFFER_PARAM))) return;
+          setError(notLinkedMessage(providerName));
+          return;
+        }
         setError(errorMessageFor(idpError, providerName));
         return;
       }
@@ -160,6 +249,7 @@ export function SsoCallbackPage() {
           return;
         }
       } catch (err) {
+        if (getApiErrorStatus(err) === 409 && offerLink(linkOfferOf(err))) return;
         setError(completionMessage(err, providerName));
         return;
       }
@@ -175,15 +265,16 @@ export function SsoCallbackPage() {
       setUser(await withReachableTenantSelected(hydrated));
       // Resume the authorization request this sign-in was for, if there was
       // one; the dashboard otherwise. `resumeLoginHop` re-validates the value.
-      resumeLoginHop(hop?.returnTo, (path) =>
-        navigate(path, { replace: true }),
-      );
+      // A stored link offer is redeemed first.
+      await linkOfferEnd.finish(hop?.returnTo ?? null);
     };
 
     void finish();
     // Deliberately once per mount: every value read here is single-use.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  if (linkOfferEnd.view) return linkOfferEnd.view;
 
   if (!error) {
     return (
@@ -195,7 +286,7 @@ export function SsoCallbackPage() {
         >
           <Loader2 size={28} className="animate-spin text-primary" aria-hidden="true" />
           <p className="text-sm text-muted-foreground">
-            Completing sign-in&hellip;
+            {isStepUp ? "Confirming your sign-in\u2026" : "Completing sign-in\u2026"}
           </p>
         </div>
       </PublicLayout>
@@ -205,13 +296,22 @@ export function SsoCallbackPage() {
   return (
     <PublicLayout>
       <div
+        ref={errorRef}
+        tabIndex={-1}
         role="alert"
         className="mb-4 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
       >
         <AlertCircle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
         <span>{error}</span>
       </div>
-      <Button asChild className="w-full">
+      {retry && (
+        <Button asChild className="mb-2 w-full">
+          <Link to="/profile" state={{ retryStepUp: retry }}>
+            Try again
+          </Link>
+        </Button>
+      )}
+      <Button asChild className="w-full" variant={retry ? "outline" : "default"}>
         {isLinkArrival ? (
           <Link to="/profile">Back to your profile</Link>
         ) : (
@@ -230,6 +330,9 @@ export function SsoCallbackPage() {
  * message that at least says which provider refused.
  */
 function errorMessageFor(code: string, providerName: string): string {
+  // A step-up's refusal that arrived without its pending action.
+  const reason = stepUpReasonMessage(code, providerName);
+  if (reason) return reason;
   switch (code) {
     case "access_denied":
     case "user_cancelled_authorize":
@@ -250,13 +353,30 @@ function errorMessageFor(code: string, providerName: string): string {
   }
 }
 
+/** The query parameter a cross-site return carries a link offer in. */
+const LINK_OFFER_PARAM = "axiam_link_offer";
+
+/** The offer a `409` from a completion call may carry. */
+function linkOfferOf(err: unknown): unknown {
+  return (err as { response?: { data?: { link_offer?: unknown } } } | null)?.response?.data
+    ?.link_offer;
+}
+
+/** A provider identity whose address belongs to an account without the link. */
+function notLinkedMessage(providerName: string): string {
+  return `This account is not linked to ${providerName}. Sign in with your password and link it from your profile, or ask your administrator.`;
+}
+
+const NOTHING_PENDING =
+  "Nothing in this tab is waiting for this answer, so nothing was done. Check your profile and start again if the change is missing.";
+
 /** The message for a failure on AXIAM's own completion call. */
 function completionMessage(err: unknown, providerName: string): string {
   if (getApiErrorStatus(err) === 409) {
     // The provider vouched for an email that already belongs to a local
     // account which is not linked to it. Not a generic failure: the person has
     // a way forward, and it is not "try again".
-    return `This account is not linked to ${providerName}. Sign in with your password and link it from your profile, or ask your administrator.`;
+    return notLinkedMessage(providerName);
   }
   if (getApiErrorStatus(err) === 401) {
     // The single-use state or handoff row was missing or expired — which is
@@ -279,6 +399,7 @@ function completionMessage(err: unknown, providerName: string): string {
 
 /** The message for a failure completing a profile link (U-2b). */
 function linkCompletionMessage(err: unknown, providerName: string): string {
+  if (isManagedRefusal(err)) return MANAGED_ACCOUNT_MESSAGE;
   const status = getApiErrorStatus(err);
   if (status === 409) {
     return `This ${providerName} account is already linked to another account. Sign in to that account and unlink it first, or ask your administrator.`;

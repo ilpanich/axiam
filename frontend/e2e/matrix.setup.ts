@@ -22,11 +22,12 @@ import {
  * test would dominate the runtime of every wave. Each principal logs in once,
  * here, and the specs load the resulting session with `storageState`.
  *
- * Nothing in this file uses a hard `expect` on a fixture step. A wave that
- * aborts because one CA failed to generate measures nothing behind it, and the
- * backend image is too slow to rebuild for that to be an acceptable trade — see
- * `claude_dev/E2E-TESTS.md` §5. Fixture failures are collected in `fixture.problems` and
- * the specs report the areas they block as *unverified*, never as green.
+ * No fixture step aborts the build: failures are collected in
+ * `fixture.problems`, so one run reports all of them. In CI a non-empty list
+ * then fails this project, so a broken setup cannot pass as skipped tests. On a
+ * developer's machine it is only logged, the backend image being slow to
+ * rebuild (`claude_dev/E2E-TESTS.md` §5), and the specs report the areas it
+ * blocks as *unverified*, never as green.
  */
 
 setup("build the RBAC / PKI fixture", async () => {
@@ -46,16 +47,15 @@ setup("build the RBAC / PKI fixture", async () => {
   mkdirSync(dirname(FIXTURE_STATE), { recursive: true });
   writeFileSync(FIXTURE_STATE, JSON.stringify(fixture, null, 2));
 
-  if (fixture.problems.length > 0) {
-    // Printed, not thrown. These are findings for the log, and the wave still
-    // has to measure everything they do not block.
-    console.log(
-      `\n[matrix-setup] ${fixture.problems.length} fixture step(s) did not complete:\n` +
-        fixture.problems.map((p) => `  - ${p}`).join("\n") +
-        "\n",
-    );
-  }
   await api.dispose();
+  if (fixture.problems.length > 0) {
+    const report =
+      `\n[matrix-setup] ${fixture.problems.length} fixture step(s) did not complete:\n` +
+      fixture.problems.map((p) => `  - ${p}`).join("\n") +
+      "\n";
+    if (process.env["CI"]) throw new Error(report);
+    console.log(report);
+  }
 });
 
 /**
@@ -95,7 +95,7 @@ const PRINCIPALS: Array<{
  * faster than debugging the same timeout eight times.
  *
  * A principal whose sign-in genuinely fails still costs only its own session:
- * the failure is collected and reported at the end, and the other seven
+ * the failure is collected and reported at the end (and fails CI), and the other
  * storageState files are written regardless.
  */
 setup("sign in as every principal", async ({ browser }) => {
@@ -134,12 +134,12 @@ setup("sign in as every principal", async ({ browser }) => {
         "\n",
     );
   }
-  // Hard only if NO principal got a session: the matrix would then be measuring
-  // nothing at all, and a green run would be a lie.
+  // In CI any missing session is a failed setup. Elsewhere it is hard only if
+  // NO principal got one: the matrix would then be measuring nothing at all.
   expect(
     failures.length,
-    `every principal failed to sign in:\n${failures.join("\n")}`,
-  ).toBeLessThan(PRINCIPALS.length);
+    `principal(s) could not sign in:\n${failures.join("\n")}`,
+  ).toBeLessThan(process.env["CI"] ? 1 : PRINCIPALS.length);
 });
 
 /**

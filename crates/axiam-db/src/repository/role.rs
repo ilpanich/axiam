@@ -631,8 +631,9 @@ impl<C: Connection> SurrealRoleRepository<C> {
         let tenant_id_str = tenant_id.to_string();
 
         // D-13/CQ-B07/SEC-058: has_role/grants edge tables carry no
-        // tenant_id field of their own (schema v19 defines
-        // idx_has_role_unique / idx_grants_unique on (in, out) only), so
+        // tenant_id field of their own (their unique indexes,
+        // idx_has_role_scope_unique and idx_grants_unique, start with
+        // (in, out)), so
         // tenant scoping on these two DELETEs is expressed as a
         // node-tenant subquery guard on the edge's out/in endpoint record
         // (out.tenant_id / in.tenant_id — dereferencing the linked
@@ -805,6 +806,7 @@ impl<C: Connection> SurrealRoleRepository<C> {
     }
 
     /// [`RoleRepository::unassign_from_service_account`], claiming `claim`.
+    /// Answers whether an assignment was removed.
     ///
     /// # Errors
     ///
@@ -816,7 +818,7 @@ impl<C: Connection> SurrealRoleRepository<C> {
         role_id: Uuid,
         resource_id: Option<Uuid>,
         claim: Option<RoleClaim>,
-    ) -> AxiamResult<()> {
+    ) -> AxiamResult<bool> {
         self.unrelate_subject_from_role(
             "service_account",
             "service account",
@@ -827,7 +829,6 @@ impl<C: Connection> SurrealRoleRepository<C> {
             claim.as_ref(),
         )
         .await
-        .map(|_| ())
     }
 
     /// [`RoleRepository::assign_to_group`], claiming `claim`. Rule 2 is
@@ -858,6 +859,7 @@ impl<C: Connection> SurrealRoleRepository<C> {
     }
 
     /// [`RoleRepository::unassign_from_group`], claiming `claim`.
+    /// Answers whether an assignment was removed.
     ///
     /// # Errors
     ///
@@ -869,7 +871,7 @@ impl<C: Connection> SurrealRoleRepository<C> {
         role_id: Uuid,
         resource_id: Option<Uuid>,
         claim: Option<RoleClaim>,
-    ) -> AxiamResult<()> {
+    ) -> AxiamResult<bool> {
         self.unrelate_subject_from_role(
             "group",
             "group",
@@ -880,7 +882,6 @@ impl<C: Connection> SurrealRoleRepository<C> {
             claim.as_ref(),
         )
         .await
-        .map(|_| ())
     }
 
     /// Shared body of `get_role_user_assignments` / `get_role_group_assignments`.
@@ -975,6 +976,11 @@ impl<C: Connection> SurrealRoleRepository<C> {
     /// tenant guard, the `claim` on `grant_epoch` when the gate made one, for a
     /// group the rule-2 re-check, the `holder_epoch` move and the edge.
     ///
+    /// The edge's key is (subject, role, resource): the role a subject holds on
+    /// one resource can be assigned on another, and a second assignment on the
+    /// same resource, or a second tenant-wide one, is `AlreadyExists` whatever
+    /// its `inherit` or `tenant_scope` say (RS-1, schema v130).
+    ///
     /// `subject_label` only names the subject in the denial message.
     #[allow(clippy::too_many_arguments)]
     async fn relate_subject_to_role(
@@ -1062,8 +1068,8 @@ impl<C: Connection> SurrealRoleRepository<C> {
                 .await
                 .map_err(DbError::from)?;
             // QUAL-03/D-09: a duplicate has_role edge violates the
-            // idx_has_role_unique UNIQUE(in,out) index — classified (and only
-            // that) as 409.
+            // idx_has_role_scope_unique UNIQUE(in,out,scope_key) index —
+            // classified (and only that) as 409.
             role_tx_outcome(
                 result.take_errors(),
                 "role_assignment",
@@ -1404,8 +1410,8 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
         // `has_role` edge in the database — every role assignment of every user
         // of every tenant — on every authorization check. Evaluating the
         // membership set first and binding it to `$group_records` turns the same
-        // predicate into an `IndexScan` over the `(in, out)` composite index
-        // `idx_has_role_unique` (schema v19). Rows returned are identical; only
+        // predicate into an `IndexScan` over the `(in, out, scope_key)` composite
+        // index `idx_has_role_scope_unique` (schema v130). Rows returned are identical; only
         // the plan changes. Pinned by
         // `crates/axiam-db/tests/authz_query_plan_test.rs`.
         //
@@ -1575,6 +1581,7 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
     ) -> AxiamResult<()> {
         self.unassign_from_group_claimed(tenant_id, group_id, role_id, resource_id, None)
             .await
+            .map(|_| ())
     }
 
     async fn assign_to_service_account(
@@ -1603,6 +1610,7 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
             None,
         )
         .await
+        .map(|_| ())
     }
 
     async fn get_service_account_roles(

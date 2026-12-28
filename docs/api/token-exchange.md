@@ -39,6 +39,7 @@ grant_type=urn:ietf:params:oauth:grant-type:token-exchange
 &scope=read:orders write:orders       # optional — defaults to the subject's scopes
 &audience=https://orders.internal     # optional
 &resource=https://orders.internal/v1  # optional
+&axiam_client_ip=203.0.113.9          # optional — for the record only
 &client_id=oa_...&client_secret=...
 ```
 
@@ -53,6 +54,7 @@ grant_type=urn:ietf:params:oauth:grant-type:token-exchange
 | `audience` | no | Must be registered to the exchanging client |
 | `resource` | no | RFC 8707. Must agree with `audience` when both are given |
 | `requested_token_type` | no | Defaults to `access_token`; naming anything else is refused rather than silently substituted |
+| `axiam_client_ip` | no | The end user's address as your service saw it. See [The end user's address](#the-end-users-address) |
 
 **The exchanging client authenticates.** Unlike the device grant, this is a
 confidential service, not a television — and the exchange is exactly the
@@ -63,6 +65,28 @@ unknown client is indistinguishable from a wrong secret.
 The client must also be registered for the grant
 (`grant_types` includes `urn:ietf:params:oauth:grant-type:token-exchange`);
 otherwise `unauthorized_client`.
+
+### The end user's address
+
+An exchange is a call between servers, so the address AXIAM sees is your
+service's. If your service knows the end user's, it can state it in
+`axiam_client_ip`: one IPv4 or IPv6 address, with no port, brackets, zone or
+list. An IPv4-mapped IPv6 address is recorded as IPv4, and private addresses are
+accepted.
+
+**It is a statement, not evidence.** AXIAM records it as `client_ip_unverified`,
+beside your service's own address and never instead of it: in the audit events of
+the exchange, in the audit row of a refused account, and in the
+[reactor](../admin/reactors.md) events. No authorization, rate-limit, lockout or
+network-segment decision uses it, and it is in no token, session or
+introspection answer. An empty, malformed or repeated value is
+`invalid_request`, after your client has authenticated. Other grants ignore the
+parameter. It works the same for a
+[federated token exchange](federated-token-exchange.md).
+
+Take the address from a source your service trusts, not from a header its own
+callers can set. It is personal data of the end user; see
+[the GDPR record](../compliance/gdpr-compliance.md).
 
 ## Delegation vs impersonation
 
@@ -234,28 +258,24 @@ Revoking the subject's session does **not** retroactively revoke tokens
 exchanged from it — they are separate tokens. That is why the cap matters and
 why it is documented rather than left to be discovered.
 
-### Revocation is not consulted at exchange time (SEC-091)
+### What is checked at exchange time
 
-The subject token is validated for signature, issuer, audience and expiry. It
-is **not** checked against session revocation, which is the standing posture
-for access tokens across AXIAM (see
-[Session-revocation posture](../security-profiles.md#session-revocation-posture-rest-vs-grpc-a4j10)).
-A logged-out-but-unexpired access token can therefore still be exchanged.
+Beyond signature, issuer, audience and expiry, a **user's** subject or actor token
+must name a session that is still live, and the account must be allowed to act: a
+locked, inactive or deleted account is refused, and so is one under a running
+failed-login lockout (`locked_until`). A service account or client is admitted as
+the other machine routes admit it. Every refusal is `invalid_grant`.
 
-Two properties bound what that costs, and both are enforced in code rather than
-by convention:
+An exchange refused for its account's status is recorded in the audit trail as a
+refused sign-in is: one `login.refused_account_status` row that names the account,
+the status (`locked` for a lockout) and the path (`token_exchange_subject`,
+`token_exchange_actor`, or `token_exchange_external` for an external issuer's
+token). The client is not told.
 
-- **Lifetime cannot be laundered** — the cap above means the exchanged token
-  dies no later than its subject would have.
-- **Privilege cannot be widened** — the scope intersection refuses anything the
-  subject or the client does not already hold.
-
-So the window is *at most the subject's remaining lifetime, at no more than the
-subject's privilege* — the same window a revoked access token already has
-everywhere else in the product. This is not a new exposure introduced by token
-exchange; it is the existing one, unchanged. If you need sign-out to be
-immediate, shorten `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` — that is the knob
-that bounds this posture, here as elsewhere.
+A token already issued by an exchange is not revoked by any of this; the lifetime
+cap above bounds it. The exchanged token dies no later than its subject would
+have, and the scope intersection refuses anything the subject or the client does
+not already hold.
 
 ## Response
 
@@ -315,6 +335,7 @@ All errors use the standard OAuth2 error response shape.
 | `actor_token_type` missing or not `access_token` | `invalid_request` |
 | `actor_token` unparseable, invalid signature, expired, or for another tenant | `invalid_grant` |
 | `actor_token` not issued to the exchanging client | `invalid_request` |
+| `axiam_client_ip` empty, repeated or not one IP address | `invalid_request` |
 
 An exchange mints an access token, so the tenant's `token.pre_issue`
 [reactor](../admin/reactors.md) runs before it is signed (SB-18; CONTRACT §22.5):
@@ -339,7 +360,9 @@ widening path.
 
 Every exchange, successful or not, records the exchanging client, the subject,
 the actor (if any), whether it was delegation or impersonation, the requested
-and granted scopes, the audience, and the outcome.
+and granted scopes, the audience, and the outcome. If the client sent
+[`axiam_client_ip`](#the-end-users-address), it is there as
+`client_ip_unverified`.
 
 This is not optional telemetry. For impersonation it is the *only* record that
 the acting party was not the subject, because the token deliberately does not

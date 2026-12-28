@@ -53,7 +53,7 @@
 //! 7. **Subject**: the browser login's resolution, unchanged —
 //!    `map_identity(provider_kind, attribute_map, claims)` and then
 //!    `provision_or_link_identity`, provisioning on first sign-in, adopting no
-//!    email as verified; then `account_may_act`. A first sign-in whose mapped
+//!    email as verified; then `account_may_be_issued_a_token`. A first sign-in whose mapped
 //!    username or email another account holds is the generic refusal
 //!    (`provisioning_conflict`), not a server error (F4-W2-10).
 //!
@@ -98,6 +98,7 @@
 //! log); [`NativeLoginError`] keeps the distinctions for logs, audit and tests.
 //! The raw token is never logged, never stored, never returned.
 
+use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::{FederationConfig, FederationProtocol, ProviderKind};
 use axiam_core::models::federation_claims::map_identity;
@@ -117,6 +118,7 @@ use crate::oidc::{
 use crate::provider_resolution::effective_providers;
 use crate::token_exchange::flatten_audience;
 use crate::token_shape;
+use crate::token_shape::numeric_date;
 
 /// The one description a client is given for any refusal (OAuth2
 /// `invalid_grant`). Deliberately says nothing about which check failed.
@@ -205,6 +207,8 @@ pub struct NativeLinkIdentity {
     pub audience: String,
     /// When the provider says the user authenticated, if it did.
     pub upstream_auth_time: Option<chrono::DateTime<chrono::Utc>>,
+    /// The ID token's `iat`: when the provider issued it.
+    pub issued_at: chrono::DateTime<chrono::Utc>,
     /// The ID token's `exp`.
     pub id_token_exp: i64,
 }
@@ -285,8 +289,11 @@ pub enum NativeLoginError {
     /// may remove by changing provisioning.
     ProvisioningConflict,
     /// Step 7: the account may not act (locked, inactive, anonymized,
-    /// deleted); the text is `account_may_act`'s.
+    /// deleted), or is locked out; the text is the refusal's.
     AccountRefused(String),
+    /// Step 7: a reactor refused the account this first sign-in would create
+    /// (PC-1). Nothing was written.
+    ReactorDenied,
     /// A datastore failure outside the replay store.
     Server(String),
 }
@@ -338,6 +345,7 @@ impl std::fmt::Display for NativeLoginError {
                 "a first sign-in collided with an existing account's username or email"
             ),
             Self::AccountRefused(m) => write!(f, "the account may not sign in: {m}"),
+            Self::ReactorDenied => write!(f, "a reactor refused the account"),
             Self::Server(m) => write!(f, "{m}"),
         }
     }
@@ -379,6 +387,7 @@ impl NativeLoginError {
             Self::SubjectUnmapped => "subject_unmapped",
             Self::ProvisioningConflict => "provisioning_conflict",
             Self::AccountRefused(_) => "account_refused",
+            Self::ReactorDenied => "reactor_denied",
             Self::Server(_) => "server_error",
         }
     }
@@ -410,7 +419,7 @@ impl NativeLoginError {
 
 /// Lowercase hex SHA-256 — the nonce form the token carries (D-N16), and
 /// the replay key over a token's signing input ([`replay_key`]).
-fn sha256_hex(input: &str) -> String {
+pub(crate) fn sha256_hex(input: &str) -> String {
     hex::encode(Sha256::digest(input.as_bytes()))
 }
 
@@ -422,7 +431,7 @@ fn sha256_hex(input: &str) -> String {
 /// valid encoding (`s` → `n − s`): hashing it too would key one token under
 /// two strings. `None` for a string with fewer than two dots, which cannot
 /// have passed verification.
-fn replay_key(token: &str) -> Option<String> {
+pub(crate) fn replay_key(token: &str) -> Option<String> {
     let mut dots = token.match_indices('.').map(|(i, _)| i);
     dots.next()?;
     let second = dots.next()?;
@@ -517,7 +526,11 @@ fn issued_to(
 
 /// Step 4's age rule: `iat` neither in the future beyond the leeway nor older
 /// than the provider allows. The bound is inclusive.
-fn check_iat(iat: Option<u64>, now: i64, max_age_secs: i64) -> Result<(), NativeLoginError> {
+fn check_iat(
+    iat: Option<u64>,
+    now: i64,
+    max_age_secs: i64,
+) -> Result<chrono::DateTime<chrono::Utc>, NativeLoginError> {
     let iat = iat
         .and_then(|v| i64::try_from(v).ok())
         .ok_or_else(|| NativeLoginError::ClaimRejected("no usable 'iat'".into()))?;
@@ -527,7 +540,8 @@ fn check_iat(iat: Option<u64>, now: i64, max_age_secs: i64) -> Result<(), Native
     if now - iat > max_age_secs {
         return Err(NativeLoginError::TooOld);
     }
-    Ok(())
+    chrono::DateTime::from_timestamp(iat, 0)
+        .ok_or_else(|| NativeLoginError::ClaimRejected("no usable 'iat'".into()))
 }
 
 /// Step 5: the token is an ID token bound to this request's nonce.
@@ -598,6 +612,10 @@ where
     /// # Errors
     ///
     /// [`NativeLoginError`], one variant per refused check.
+    ///
+    /// `new_account` is asked before a first sign-in's account is created
+    /// (PC-1); its verdict covers `login.post_auth`, so the caller asks that
+    /// event only for an account that existed.
     pub async fn verify_native_id_token<TR, RR>(
         &self,
         tenants: &TR,
@@ -605,13 +623,14 @@ where
         tenant_id: Uuid,
         request: &NativeIdTokenRequest<'_>,
         now: i64,
+        new_account: &NewAccountGate,
     ) -> Result<NativeSubject, NativeLoginError>
     where
         TR: TenantRepository,
         RR: ProviderIdTokenReplayRepository,
     {
         let result = self
-            .verify_native_id_token_inner(tenants, replay, tenant_id, request, now)
+            .verify_native_id_token_inner(tenants, replay, tenant_id, request, now, new_account)
             .await;
         if let Err(ref e) = result {
             // The reason, never the token. Configuration problems at warn so an
@@ -679,6 +698,7 @@ where
         tenant_id: Uuid,
         request: &NativeIdTokenRequest<'_>,
         now: i64,
+        new_account: &NewAccountGate,
     ) -> Result<NativeSubject, NativeLoginError>
     where
         TR: TenantRepository,
@@ -691,18 +711,22 @@ where
             issuer,
             audience,
             upstream_auth_time,
+            issued_at: _,
             id_token_exp,
         } = self
             .verify_native_identity(tenants, replay, tenant_id, request, now)
             .await?;
         let resolved = self
-            .provision_or_link_identity(tenant_id, config.id, &identity)
+            .provision_or_link_identity(tenant_id, config.id, &identity, new_account)
             .await
             .map_err(|e| match e {
-                FederationError::ProvisioningConflict(_) => NativeLoginError::ProvisioningConflict,
+                FederationError::ProvisioningConflict { .. } => {
+                    NativeLoginError::ProvisioningConflict
+                }
+                FederationError::SignInRefused(_) => NativeLoginError::ReactorDenied,
                 other => NativeLoginError::Server(other.to_string()),
             })?;
-        axiam_auth::service::account_may_act(&resolved.user)
+        axiam_auth::service::account_may_be_issued_a_token(&resolved.user)
             .map_err(|e| NativeLoginError::AccountRefused(e.to_string()))?;
 
         if resolved.newly_provisioned {
@@ -790,10 +814,11 @@ where
             claims.aud.as_ref(),
             raw.get("azp"),
         )?;
-        check_iat(claims.iat, now, trust.max_token_age_secs)?;
-        let id_token_exp = claims
-            .exp
-            .and_then(|v| i64::try_from(v).ok())
+        let issued_at = check_iat(claims.iat, now, trust.max_token_age_secs)?;
+        // H-089: `exp` is bounded; `nbf` is honoured by the core above.
+        let id_token_exp = numeric_date(raw.get("exp"), f64::floor)
+            .ok()
+            .flatten()
             .ok_or_else(|| NativeLoginError::ClaimRejected("no usable 'exp'".into()))?;
         if claims.sub.trim().is_empty() {
             return Err(NativeLoginError::ClaimRejected("empty 'sub'".into()));
@@ -853,8 +878,23 @@ where
             issuer,
             audience,
             upstream_auth_time,
+            issued_at,
             id_token_exp,
         })
+    }
+
+    /// The provider a native link names, by its id or slug, before any ID token
+    /// exists (H-136): the same resolution [`Self::verify_native_id_token_for_link`]
+    /// starts with, so one that accepts no native token is refused here too.
+    pub async fn native_provider_for_link<TR: TenantRepository>(
+        &self,
+        tenants: &TR,
+        tenant_id: Uuid,
+        provider: &str,
+    ) -> Result<FederationConfig, NativeLoginError> {
+        self.resolve_native_provider(tenants, tenant_id, provider)
+            .await
+            .map(|(config, _)| config)
     }
 
     /// Step 2: the effective provider the request names, re-read in full from

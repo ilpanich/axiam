@@ -80,6 +80,8 @@ struct ReportRow {
     current_email: Option<String>,
     lock_incomplete: Option<bool>,
     outcome: Option<String>,
+    #[surreal(default)]
+    previous_status: Option<String>,
 }
 
 impl std::fmt::Debug for ReportRow {
@@ -128,6 +130,11 @@ impl ReportRow {
                 .map(str::parse::<UnlockOutcome>)
                 .transpose()
                 .map_err(DbError::Serialization)?,
+            previous_status: self
+                .previous_status
+                .as_deref()
+                .map(super::user::parse_status)
+                .transpose()?,
         })
     }
 }
@@ -142,7 +149,8 @@ const NOTICE_COLUMNS: &str = "meta::id(id) AS record_id, tenant_id, user_id, old
      new_email, token_hash, created_at, expires_at, used_at";
 const REPORT_COLUMNS: &str = "meta::id(id) AS record_id, tenant_id, user_id, change_id, \
      old_email, new_email, changed_at, reported_at, status, resolved_at, resolved_by, \
-     resolution_note, previous_address_restored, current_email, lock_incomplete, outcome";
+     resolution_note, previous_address_restored, current_email, lock_incomplete, outcome, \
+     previous_status";
 
 /// SurrealDB-backed [`AccountLockReportRepository`].
 pub struct SurrealAccountLockReportRepository<C: Connection> {
@@ -296,6 +304,9 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
         // * A pending erasure request records `Locked` as its prior status, as
         //   every status write does (SR3-1), so cancelling it cannot reopen
         //   the account.
+        // * The status before the lock is recorded for the unlock (F2). An account
+        //   with a pending erasure request is parked `Inactive`; its status is
+        //   then the one the request recorded.
         // * The report is filed with `lock_incomplete = true`: the credential
         //   wipe and the session revocation run after this transaction, and the
         //   caller clears the flag only when they all succeeded (fail closed).
@@ -314,6 +325,9 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
              LET $notice = $spent[0]; \
              IF $notice != NONE { \
                  LET $uid = $notice.user_id; \
+                 LET $parked = (SELECT VALUE prior_status FROM account_deletion \
+                     WHERE tenant_id = $tenant_id AND user_id = $uid \
+                       AND status = 'pending')[0]; \
                  LET $account = (SELECT email, status FROM type::record('user', $uid) \
                      WHERE tenant_id = $tenant_id)[0]; \
                  LET $lockable = $account != NONE \
@@ -350,7 +364,8 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
                      reported_at = time::now(), status = 'open', resolved_at = NONE, \
                      resolved_by = NONE, resolution_note = NONE, \
                      previous_address_restored = $restore, current_email = $current, \
-                     lock_incomplete = true, outcome = NONE; \
+                     lock_incomplete = true, outcome = NONE, \
+                     previous_status = $parked ?? $account.status; \
              }; \
              RETURN { found: $notice != NONE, user_id: $notice.user_id }; \
              COMMIT TRANSACTION";

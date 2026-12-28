@@ -135,6 +135,8 @@ test.describe("MFA-setup no-dead-end (CORR-05b / D-16)", () => {
   );
 });
 
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 test.describe("Tenant context restore after hard reload (CORR-05a/b, D-14/D-15)", () => {
   test("Topbar restores the org/tenant slug after a hard reload — no persisted Select tenant flash", async ({
     page,
@@ -147,10 +149,14 @@ test.describe("Tenant context restore after hard reload (CORR-05a/b, D-14/D-15)"
 
     // Fresh login already shows the restored tenant label (ambient
     // login-form slugs) — confirm the baseline before reloading.
+    // A tenant-level session has one tenant, so this is a label, not a button,
+    // showing the tenant's name (the slug from a server that sends no name).
+    const tenantName = process.env["E2E_TENANT_NAME"] ?? "E2E Default Tenant";
     const restoredPattern = new RegExp(
-      `${orgSlug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*/\\s*${tenantSlug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`
+      `${escape(orgSlug)}\\s*/\\s*(${escape(tenantName)}|${escape(tenantSlug)})`
     );
-    await expect(page.getByRole("button", { name: restoredPattern })).toBeVisible();
+    const label = page.getByRole("banner").getByText(restoredPattern);
+    await expect(label).toBeVisible();
 
     // Hard reload — the auth store is rebuilt from scratch via useAuthInit's
     // /auth/me call. Tenant context must be restored from the 26-05
@@ -159,10 +165,10 @@ test.describe("Tenant context restore after hard reload (CORR-05a/b, D-14/D-15)"
     await page.reload();
     await page.waitForURL(/\/dashboard|\/$/, { timeout: 15_000 });
 
-    await expect(page.getByRole("button", { name: restoredPattern })).toBeVisible();
+    await expect(label).toBeVisible();
 
     // Non-negotiable (UI-SPEC): the degraded fallback must not appear as a
     // stable post-restore state once /auth/me has resolved.
-    await expect(page.getByRole("button", { name: "Select tenant" })).toHaveCount(0);
+    await expect(page.getByText("Select tenant")).toHaveCount(0);
   });
 });

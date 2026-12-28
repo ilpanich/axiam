@@ -126,7 +126,10 @@ pub trait AuthzChecker: Send + Sync {
     /// revocation did not reach the other replicas, so the caller is told the
     /// mutation did not fully take effect (503) rather than being told it
     /// succeeded. Every such mutation is idempotent in the narrowing
-    /// direction, so a retry is safe. With the channel disabled (the default)
+    /// direction, so a retry is safe, and one that finds the row already gone
+    /// flushes again before it answers `404`
+    /// ([`CacheFlush::after`](crate::network_gate::CacheFlush::after)). With
+    /// the channel disabled (the default)
     /// this is infallible.
     fn invalidate_tenant<'a>(
         &'a self,

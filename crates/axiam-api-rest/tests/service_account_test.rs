@@ -272,6 +272,61 @@ async fn update_service_account_returns_200() {
     assert_eq!(body["name"], "New Bot");
 }
 
+/// S2-R5 — both statuses say that the account was erased, which an update does
+/// not do: `400`, not the `500` of a store that takes neither, and nothing else
+/// of the request is applied.
+#[actix_rt::test]
+async fn an_update_does_not_set_an_erased_status() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+
+    let req = test::TestRequest::post()
+        .uri("/api/v1/service-accounts")
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({ "name": "Bot" }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    let created: serde_json::Value = test::read_body_json(resp).await;
+    let sa_id = created["id"].as_str().unwrap();
+
+    for (status, code) in [
+        ("Deleted", 400),
+        ("Anonymized", 400),
+        ("Inactive", 200),
+        ("Active", 200),
+    ] {
+        let req = test::TestRequest::put()
+            .uri(&format!("/api/v1/service-accounts/{sa_id}"))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .set_json(serde_json::json!({ "name": status, "status": status }))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), code, "{status}");
+
+        let req = test::TestRequest::get()
+            .uri(&format!("/api/v1/service-accounts/{sa_id}"))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request();
+        let body: serde_json::Value =
+            test::read_body_json(test::call_service(&app, req).await).await;
+        if code == 400 {
+            assert_eq!(
+                (&body["name"], &body["status"]),
+                (&created["name"], &created["status"])
+            );
+        } else {
+            assert_eq!(body["status"], status);
+        }
+    }
+}
+
 #[actix_rt::test]
 async fn delete_service_account_returns_204() {
     let (db, org_id, tenant_id) = setup_db().await;

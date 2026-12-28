@@ -86,8 +86,10 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
+use x509_parser::asn1_rs::Tag;
 use x509_parser::extensions::GeneralName;
-use x509_parser::prelude::{X509Name, parse_x509_certificate};
+use x509_parser::objects::{oid_registry, oid2abbrev};
+use x509_parser::prelude::{RelativeDistinguishedName, X509Name, parse_x509_certificate};
 
 use crate::error::OAuth2Error;
 
@@ -182,6 +184,9 @@ pub struct CertificateIdentity {
     /// It cost the FAPI 2.0 conformance lane 89 module failures, all at PAR,
     /// because every FAPI flow begins there.
     pub subject_dn_rfc2253: String,
+    /// Every spelling of the subject a registered DN may equal; see
+    /// [`accepted_subject_dns`].
+    accepted_subject_dns: Vec<String>,
     /// `dNSName` SAN entries, in certificate order.
     pub san_dns: Vec<String>,
     /// `uniformResourceIdentifier` SAN entries, in certificate order.
@@ -254,11 +259,10 @@ impl PresentedCertificate {
         // component may legitimately contain an escaped comma and splitting a
         // formatted DN on `,` would cut one in half.
         //
-        // Each RDN is rendered by wrapping it in an `X509Name` of its own, so
-        // the LIBRARY does the RFC 4514 escaping and this code only decides the
-        // order and the separator. A single-RDN name renders with no separator
-        // in it at all, which is what makes joining on `,` exact: an escaped
-        // comma inside a value never reaches the join.
+        // Each RDN is rendered by wrapping it in an `X509Name` of its own.
+        // The library escapes NOTHING, so this string, like `subject_dn`,
+        // does not identify the name when a value holds a separator: matching
+        // goes through `accepted_subject_dns`.
         let subject_dn_rfc2253 = {
             let mut parts: Vec<String> = cert
                 .subject()
@@ -272,10 +276,136 @@ impl PresentedCertificate {
         Ok(CertificateIdentity {
             subject_dn: cert.subject().to_string(),
             subject_dn_rfc2253,
+            accepted_subject_dns: accepted_subject_dns(cert.subject()),
             san_dns,
             san_uri,
         })
     }
+}
+
+/// The spellings of `subject` that a registered `tls_client_auth_subject_dn`
+/// may equal: the encoded order joined with `", "`, and RFC 2253's reversed
+/// order joined with `","`, each with its values escaped per RFC 4514 §2.4.
+///
+/// The same two with the values as they are, which is what registrations hold
+/// today, are added only when no value could be read as something else
+/// ([`reads_as_more_than_a_value`]). A certificate for `CN="gw,O=Partner"` is
+/// not the one registered as `CN=gw,O=Partner`, whoever issued it.
+///
+/// Within that rule no two different subjects share a spelling, so an exact
+/// string match on one of these is a match of the parsed names.
+///
+/// Empty, matching nothing, when a value is not text.
+fn accepted_subject_dns(subject: &X509Name<'_>) -> Vec<String> {
+    let mut plain: Vec<String> = Vec::new();
+    let mut escaped: Vec<String> = Vec::new();
+    let mut unambiguous = true;
+    for rdn in subject.iter_rdn() {
+        let mut plain_rdn: Vec<String> = Vec::new();
+        let mut escaped_rdn: Vec<String> = Vec::new();
+        for attribute in rdn.iter() {
+            if !is_text(attribute.attr_value().tag()) {
+                return Vec::new();
+            }
+            let single = X509Name::new(
+                vec![RelativeDistinguishedName::new(vec![attribute.clone()])],
+                &[],
+            );
+            let Ok(rendered) = single.to_string_with_registry(oid_registry()) else {
+                return Vec::new();
+            };
+            // No attribute type renders with a `=` in it.
+            let Some((kind, value)) = rendered.split_once('=') else {
+                return Vec::new();
+            };
+            unambiguous &= !reads_as_more_than_a_value(value);
+            escaped_rdn.push(format!("{kind}={}", escape_rfc4514(value)));
+            plain_rdn.push(rendered);
+        }
+        plain.push(plain_rdn.join(" + "));
+        escaped.push(escaped_rdn.join(" + "));
+    }
+
+    let mut accepted = Vec::with_capacity(4);
+    for mut rdns in [Some(escaped), unambiguous.then_some(plain)]
+        .into_iter()
+        .flatten()
+    {
+        accepted.push(rdns.join(", "));
+        rdns.reverse();
+        accepted.push(rdns.join(","));
+    }
+    accepted
+}
+
+/// Whether an attribute value is of a type `x509_parser` renders as its text.
+/// It renders any other as bare hexadecimal digits, which a text value could
+/// spell too.
+fn is_text(tag: Tag) -> bool {
+    matches!(
+        tag,
+        Tag::NumericString
+            | Tag::VisibleString
+            | Tag::PrintableString
+            | Tag::GeneralString
+            | Tag::ObjectDescriptor
+            | Tag::GraphicString
+            | Tag::T61String
+            | Tag::VideotexString
+            | Tag::Utf8String
+            | Tag::Ia5String
+            | Tag::BmpString
+    )
+}
+
+/// Whether `value`, written unescaped into a DN, reads as something other than
+/// one value: it holds a separator followed by an attribute type and `=`, or a
+/// backslash where an escaped rendering would have one.
+fn reads_as_more_than_a_value(value: &str) -> bool {
+    let starts_an_attribute = |rest: &str| {
+        rest.trim_start_matches(' ')
+            .split_once('=')
+            .is_some_and(|(kind, _)| is_attribute_type(kind))
+    };
+    value.char_indices().any(|(at, c)| match c {
+        ',' | '+' => starts_an_attribute(&value[at + 1..]),
+        '\\' => {
+            let rest = &value[at + 1..];
+            rest.is_empty() || rest.starts_with("00") || rest.starts_with(is_escaped)
+        }
+        _ => false,
+    })
+}
+
+/// Whether `kind` is how `x509_parser` renders some attribute type: a name it
+/// knows, or `OID(…)`.
+fn is_attribute_type(kind: &str) -> bool {
+    kind.starts_with("OID(")
+        || oid_registry()
+            .iter()
+            .any(|(oid, _)| oid2abbrev(oid, oid_registry()).is_ok_and(|name| name == kind))
+}
+
+/// The characters [`escape_rfc4514`] writes a backslash before.
+fn is_escaped(c: char) -> bool {
+    matches!(c, '"' | '+' | ',' | ';' | '<' | '>' | '\\' | '#' | ' ')
+}
+
+/// RFC 4514 §2.4, as `openssl x509 -nameopt rfc2253` prints it for ASCII.
+fn escape_rfc4514(value: &str) -> String {
+    let last = value.chars().count().saturating_sub(1);
+    let mut escaped = String::with_capacity(value.len());
+    for (at, c) in value.chars().enumerate() {
+        match c {
+            // The hexadecimal form RFC 4514 gives a null.
+            '\0' => escaped.push_str("\\00"),
+            '"' | '+' | ',' | ';' | '<' | '>' | '\\' => escaped.extend(['\\', c]),
+            '#' if at == 0 => escaped.extend(['\\', c]),
+            ' ' if at == 0 || at == last => escaped.extend(['\\', c]),
+            _ => escaped.push(c),
+        }
+    }
+    escaped
 }
 
 /// RFC 8705 §3.1 `x5t#S256`: base64url-encoded, unpadded SHA-256 of the DER
@@ -451,26 +581,17 @@ pub fn authenticate_mtls_client(
             };
 
             if let Some(expected) = non_empty(client.tls_client_auth_subject_dn.as_deref()) {
-                // The DN comparison is exact on the RFC 4514 string form. RFC
-                // 8705 §2.1.2 describes this as a comparison of the DN, and a
-                // structural comparison would be more faithful — but a
-                // normalising comparison is exactly where DN-matching CVEs
-                // live, and an exact match can only ever be *too strict*,
-                // which fails an onboarding rather than authenticating a
-                // stranger. The operator guide tells operators to copy the DN
-                // out of `openssl x509 -noout -subject -nameopt rfc2253`.
-                // Compared against BOTH renderings, and this is still an
-                // exact string match — no case folding, no whitespace
-                // stripping, no structural normalisation. The comment above
-                // argues against a normalising comparison and that argument
-                // stands; what changed is that the server now derives every
-                // form it is willing to accept FROM THE CERTIFICATE, and the
-                // registered value must equal one of them exactly.
-                //
-                // Two forms because both are correct renderings of one name and
-                // the operator guide documents the RFC 2253 one. Accepting only
-                // the other meant a DN copied as documented could never match.
-                expected == identity.subject_dn || expected == identity.subject_dn_rfc2253
+                // An exact string match — no case folding, no whitespace
+                // stripping, no normalisation, which is where DN-matching CVEs
+                // live — against the spellings the server derives FROM THE
+                // CERTIFICATE. Too strict fails an onboarding; it never
+                // authenticates a stranger. The operator guide tells operators
+                // to copy the DN out of
+                // `openssl x509 -noout -subject -nameopt rfc2253`.
+                identity
+                    .accepted_subject_dns
+                    .iter()
+                    .any(|spelling| spelling == expected)
             } else if let Some(expected) = non_empty(client.tls_client_auth_san_dns.as_deref()) {
                 // DNS names are case-insensitive (RFC 4343). No wildcard
                 // handling: a wildcard registered here would authenticate
@@ -1023,6 +1144,124 @@ mod tests {
                 "a client registered with {dn:?} must authenticate"
             );
         }
+    }
+
+    // -- A DN that reads as another one (S1 gate B F1) --------------------
+
+    /// A certificate whose subject is `attributes`, in that order.
+    fn cert_with_subject(attributes: &[(rcgen::DnType, &str)]) -> PresentedCertificate {
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        let mut dn = rcgen::DistinguishedName::new();
+        for (kind, value) in attributes {
+            dn.push(kind.clone(), *value);
+        }
+        params.distinguished_name = dn;
+        let key = rcgen::KeyPair::generate().unwrap();
+        let der = params.self_signed(&key).unwrap().der().to_vec();
+        PresentedCertificate::from_der(&der, CertTrust::ChainedToAnchor)
+    }
+
+    fn authenticates(registered: &str, cert: &PresentedCertificate) -> bool {
+        let mut c = client(ClientAuthMethod::TlsClientAuth);
+        c.tls_client_auth_subject_dn = Some(registered.into());
+        authenticate_mtls_client(&c, Some(cert)).is_ok()
+    }
+
+    /// A value holding what separates attributes renders, unescaped, like the
+    /// subject of somebody else. Whoever issued the certificate, it is not the
+    /// registered one.
+    #[test]
+    fn a_value_that_reads_as_further_attributes_does_not_match() {
+        use rcgen::DnType::{CommonName, CountryName, OrganizationName};
+        for (registered, forged) in [
+            (
+                "C=IT, O=Partner, CN=gw",
+                vec![(CountryName, "IT, O=Partner"), (CommonName, "gw")],
+            ),
+            (
+                "CN=gw,O=Partner,C=IT",
+                vec![(CommonName, "gw,O=Partner,C=IT")],
+            ),
+            (
+                "CN=gw,O=Partner,C=IT",
+                vec![(CountryName, "IT"), (CommonName, "gw,O=Partner")],
+            ),
+            (
+                "O=Partner + CN=gw",
+                vec![(OrganizationName, "Partner + CN=gw")],
+            ),
+            // An unknown type renders as its OID.
+            (
+                "CN=gw, OID(1.2.3)=x",
+                vec![(CommonName, "gw, OID(1.2.3)=x")],
+            ),
+            // The unescaped rendering of a value holding backslashes is the
+            // escaped rendering of another value.
+            (r"CN=Acme\, Inc", vec![(CommonName, r"Acme\, Inc")]),
+            (
+                r"CN=gw\,O=Partner",
+                vec![(OrganizationName, "Partner"), (CommonName, r"gw\")],
+            ),
+        ] {
+            assert!(
+                !authenticates(registered, &cert_with_subject(&forged)),
+                "{forged:?} must not match {registered:?}"
+            );
+        }
+    }
+
+    /// Every registration that could be told from another one keeps matching:
+    /// both orders, a comma in a value (written as it is, which is all that
+    /// ever matched, or escaped per RFC 4514, as `openssl` prints it).
+    #[test]
+    fn unambiguous_registrations_keep_matching() {
+        use rcgen::DnType::{CommonName, CountryName, OrganizationName};
+        let plain = cert_with_subject(&[
+            (CountryName, "IT"),
+            (OrganizationName, "Partner"),
+            (CommonName, "gw"),
+        ]);
+        assert!(authenticates("C=IT, O=Partner, CN=gw", &plain));
+        assert!(authenticates("CN=gw,O=Partner,C=IT", &plain));
+        assert!(!authenticates("CN=gw, O=Partner, C=IT", &plain));
+
+        let comma = cert_with_subject(&[(OrganizationName, "Acme, Inc"), (CommonName, "gw")]);
+        for registered in [
+            "O=Acme, Inc, CN=gw",
+            "CN=gw,O=Acme, Inc",
+            r"O=Acme\, Inc, CN=gw",
+            r"CN=gw,O=Acme\, Inc",
+        ] {
+            assert!(authenticates(registered, &comma), "{registered}");
+        }
+
+        // `=` without an attribute type before it, and a backslash that
+        // escapes nothing.
+        let odd = cert_with_subject(&[(CommonName, r"DOM\gw, id=7")]);
+        assert!(authenticates(r"CN=DOM\gw, id=7", &odd));
+        assert!(authenticates(r"CN=DOM\\gw\, id=7", &odd));
+
+        let ambiguous = cert_with_subject(&[(CommonName, "gw,O=Partner")]);
+        assert!(!authenticates("CN=gw,O=Partner", &ambiguous));
+        assert!(authenticates(r"CN=gw\,O=Partner", &ambiguous));
+
+        let accents = cert_with_subject(&[(OrganizationName, "Müller"), (CommonName, "gw")]);
+        assert!(authenticates("CN=gw,O=Müller", &accents));
+    }
+
+    /// Every character RFC 4514 §2.4 escapes, in the places it does. (Not at
+    /// the end of the DN: a registered value is trimmed.)
+    #[test]
+    fn the_escaped_form_is_rfc_4514s() {
+        use rcgen::DnType::{CommonName, OrganizationName};
+        let cert = cert_with_subject(&[
+            (OrganizationName, r##"# a+"b"<c>;d\ "##),
+            (CommonName, "gw"),
+        ]);
+        assert!(authenticates(
+            r##"O=\# a\+\"b\"\<c\>\;d\\\ , CN=gw"##,
+            &cert
+        ));
     }
 
     // -- RFC 8705's two trust models (§2.1 vs §2.2) ----------------------

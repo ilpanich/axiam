@@ -31,7 +31,8 @@
 //! [`axiam_auth::opaque`]. Anything else here would make this endpoint a
 //! faster account-enumeration oracle than the rest of the API, which is
 //! exactly the kind of regression that "we added a security feature" is
-//! supposed to preclude.
+//! supposed to preclude. The answers have the same members and the same size,
+//! and take the same database calls (OPAQUE-LEN, L3).
 //!
 //! An account serving a lockout is answered the same way, with a fake record
 //! (N5, SB-10): a real `KE2` lets the client test a password with no further
@@ -156,15 +157,13 @@ pub async fn opaque_login_start<C: Connection + Clone>(
     // user's by the time `login/finish` compares them, so the exchange is
     // refused; reading in the other order would pair the old record with the
     // new version.
-    let credential = match lookup_user(&state, tenant_id, &b.username_or_email).await {
-        Some(user) if !user.is_directory_account() => state
-            .opaque_credential_repo
-            .get_by_user(tenant_id, user.id)
-            .await
-            .ok()
-            .map(|cred| (cred, user)),
-        _ => None,
-    };
+    let credential = find_credential(
+        &state.user_repo,
+        &state.opaque_credential_repo,
+        tenant_id,
+        &b.username_or_email,
+    )
+    .await;
 
     let mut started = match credential {
         // N5 (SB-10): this is where a guess is decided — the client opens its
@@ -351,15 +350,20 @@ pub async fn opaque_login_finish<C: Connection + Clone>(
     // would lock the account against its own right password, and every
     // sign-in after a lockout expired would re-lock it the same way.
     //
-    // The refund applies only while the counter still reads what this
-    // exchange's charge left (see `UserRepository::refund_failed_login`):
-    // a failure recorded since is somebody else's guess, and its lock stands.
+    // The refund applies only while that charge is still the last failure
+    // recorded (see `UserRepository::refund_failed_login`): one recorded since
+    // is another guess, and its lock stands. So an exchange sent again takes
+    // nothing back a second time (H-148).
     // The account's MFA (SA-43) is untouched: the counter returns to what it
     // was before the exchange, it is not cleared.
-    if let Some(charged) = verified.charged_failures {
+    if let Some(axiam_auth::opaque::LoginStartCharge {
+        failures: charged,
+        at: Some(charged_at),
+    }) = verified.charge
+    {
         match state
             .user_repo
-            .refund_failed_login(verified.tenant_id, user.id, charged)
+            .refund_failed_login(verified.tenant_id, user.id, charged, charged_at)
             .await
         {
             Ok(true) => {
@@ -601,34 +605,46 @@ async fn resolve_workspace<C: Connection + Clone>(
     Ok((tenant.organization_id, tenant.id))
 }
 
-/// Resolve a username-or-email to a user, or `None`.
+/// Find the account `username_or_email` names and its OPAQUE record. `None` for
+/// everything `login/start` answers with a decoy: no such account, no record, a
+/// directory account.
 ///
-/// Deliberately swallows every error into `None`: the caller's next step is the
-/// enumeration-safe decoy exchange, and surfacing "no such user" as an error
-/// here would defeat it.
-async fn lookup_user<C: Connection + Clone>(
-    state: &AppState<C>,
+/// Deliberately swallows every error into `None`: surfacing "no such user" here
+/// would defeat the decoy.
+///
+/// Every name costs the same three reads (OPAQUE-LEN), whichever of them finds
+/// something. Were each made only when the one before asks for it, their number
+/// would tell a user name, an e-mail address and an unknown name apart.
+async fn find_credential<U: UserRepository, O: OpaqueCredentialRepository>(
+    user_repo: &U,
+    credential_repo: &O,
     tenant_id: Uuid,
     username_or_email: &str,
-) -> Option<axiam_core::models::user::User> {
-    if let Ok(user) = state
-        .user_repo
+) -> Option<(
+    axiam_core::models::opaque::OpaqueCredential,
+    axiam_core::models::user::User,
+)> {
+    let by_username = user_repo
         .get_by_username(tenant_id, username_or_email)
-        .await
-    {
-        return Some(user);
-    }
-    state
-        .user_repo
-        .get_by_email(tenant_id, username_or_email)
-        .await
+        .await;
+    let by_email = user_repo.get_by_email(tenant_id, username_or_email).await;
+    let user = by_username
+        .or(by_email)
         .ok()
+        .filter(|user| !user.is_directory_account());
+    let credential = credential_repo
+        .get_by_user(
+            tenant_id,
+            user.as_ref().map_or_else(Uuid::new_v4, |user| user.id),
+        )
+        .await;
+    credential.ok().zip(user)
 }
 
 /// Charge one OPAQUE `login/start` against a real record as a failed login
 /// attempt, and decide whether the real record may be served (N5, SB-10).
 ///
-/// Returns the account's failed-attempt count after the charge — sealed into
+/// Returns the account's failed-attempt state after the charge — sealed into
 /// the exchange so `login/finish` can refund it — or `None` when the record
 /// must be withheld and a fake one served instead
 /// ([`axiam_auth::OpaqueServer::login_start_withheld`]).
@@ -655,7 +671,9 @@ async fn lookup_user<C: Connection + Clone>(
 /// because it cannot tell a decoy from a wrong password) is charged once for
 /// the exchange and once for the password attempt, so a typo costs that user
 /// two attempts. Any cheaper accounting would let one charge cover two
-/// independent guesses.
+/// independent guesses: `KE1` is blinded, so the server cannot see whether the
+/// password that follows is the one the exchange was made for (H-148). Only a
+/// client that reveals its blind with the password could show it.
 ///
 /// # The decision
 ///
@@ -698,7 +716,7 @@ async fn charge_login_start<U: UserRepository>(
     tenant_id: Uuid,
     user: Option<&axiam_core::models::user::User>,
     policy: &axiam_core::models::settings::LockoutPolicy,
-) -> Option<u32> {
+) -> Option<axiam_auth::opaque::LoginStartCharge> {
     let Some(user) = user.filter(|u| !axiam_auth::lockout::is_locked_out(u)) else {
         // Unknown or locked: the same two calls, against no row.
         let nobody = Uuid::new_v4();
@@ -746,7 +764,10 @@ async fn charge_login_start<U: UserRepository>(
     if axiam_auth::lockout::is_locked_out(&after) && !only_this_charge {
         return None;
     }
-    Some(after.failed_login_attempts)
+    Some(axiam_auth::opaque::LoginStartCharge {
+        failures: after.failed_login_attempts,
+        at: after.last_failed_login_at,
+    })
 }
 
 #[cfg(test)]
@@ -758,19 +779,26 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axiam_core::error::AxiamResult;
+    use axiam_core::models::opaque::{
+        CreateOpaqueCredential, OpaqueCredential, OpaqueKsf, OpaqueKsfParams, OpaqueSuite,
+    };
     use axiam_core::models::settings::LockoutPolicy;
     use axiam_core::models::user::{CreateUser, UpdateUser, User, UserStatus};
-    use axiam_core::repository::{PaginatedResult, Pagination, UserRepository};
-    use axiam_db::repository::SurrealUserRepository;
+    use axiam_core::repository::{
+        OpaqueCredentialRepository, PaginatedResult, Pagination, UserRepository,
+    };
+    use axiam_db::repository::{SurrealOpaqueCredentialRepository, SurrealUserRepository};
     use surrealdb::Surreal;
     use surrealdb::engine::local::{Db, Mem};
     use uuid::Uuid;
 
-    use super::charge_login_start;
+    use super::{charge_login_start, find_credential};
 
-    /// The in-memory repository, counting the two calls the charge makes.
+    /// The in-memory repository, counting the lookups by name and the two
+    /// calls the charge makes.
     struct Counting {
         inner: SurrealUserRepository<Db>,
+        lookups: AtomicUsize,
         increments: AtomicUsize,
         reads: AtomicUsize,
     }
@@ -793,9 +821,11 @@ mod tests {
             self.inner.get_by_id(tenant_id, id).await
         }
         async fn get_by_username(&self, tenant_id: Uuid, username: &str) -> AxiamResult<User> {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
             self.inner.get_by_username(tenant_id, username).await
         }
         async fn get_by_email(&self, tenant_id: Uuid, email: &str) -> AxiamResult<User> {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
             self.inner.get_by_email(tenant_id, email).await
         }
         async fn update(&self, tenant_id: Uuid, id: Uuid, input: UpdateUser) -> AxiamResult<User> {
@@ -860,6 +890,7 @@ mod tests {
         axiam_db::run_migrations(&db).await.unwrap();
         let repo = Counting {
             inner: SurrealUserRepository::new(db.clone()),
+            lookups: AtomicUsize::new(0),
             increments: AtomicUsize::new(0),
             reads: AtomicUsize::new(0),
         };
@@ -952,5 +983,102 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(all.items.len(), 2, "no junk row was written");
+    }
+
+    /// The credential repository, counting the lookups.
+    struct CountingCredentials {
+        inner: SurrealOpaqueCredentialRepository<Db>,
+        reads: AtomicUsize,
+    }
+
+    impl OpaqueCredentialRepository for CountingCredentials {
+        async fn upsert(&self, input: CreateOpaqueCredential) -> AxiamResult<OpaqueCredential> {
+            self.inner.upsert(input).await
+        }
+        async fn get_by_user(
+            &self,
+            tenant_id: Uuid,
+            user_id: Uuid,
+        ) -> AxiamResult<OpaqueCredential> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.inner.get_by_user(tenant_id, user_id).await
+        }
+        async fn delete_for_user(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<bool> {
+            self.inner.delete_for_user(tenant_id, user_id).await
+        }
+        async fn count_for_tenant(&self, tenant_id: Uuid) -> AxiamResult<u64> {
+            self.inner.count_for_tenant(tenant_id).await
+        }
+    }
+
+    /// OPAQUE-LEN: finding the record costs the same reads for every name.
+    #[tokio::test]
+    async fn every_name_costs_the_same_lookups() {
+        let db = Surreal::new::<Mem>(()).await.unwrap();
+        db.use_ns("test").use_db("test").await.unwrap();
+        axiam_db::run_migrations(&db).await.unwrap();
+        let users = Counting {
+            inner: SurrealUserRepository::new(db.clone()),
+            lookups: AtomicUsize::new(0),
+            increments: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+        };
+        let credentials = CountingCredentials {
+            inner: SurrealOpaqueCredentialRepository::new(db.clone()),
+            reads: AtomicUsize::new(0),
+        };
+        let tenant_id = Uuid::new_v4();
+        for name in ["enrolled", "plain", "directory"] {
+            let user = users
+                .create(CreateUser {
+                    tenant_id,
+                    username: name.into(),
+                    email: format!("{name}@example.test"),
+                    password: axiam_test_support::test_password(),
+                    metadata: None,
+                })
+                .await
+                .unwrap();
+            match name {
+                "enrolled" => {
+                    let suite = OpaqueSuite::Ristretto255Sha512;
+                    credentials
+                        .upsert(CreateOpaqueCredential {
+                            tenant_id,
+                            user_id: user.id,
+                            suite,
+                            ksf_params: OpaqueKsfParams::defaults_for(OpaqueKsf::Argon2id),
+                            credential_identifier: "00".repeat(32),
+                            record: "00".repeat(suite.record_len()),
+                        })
+                        .await
+                        .unwrap();
+                }
+                "directory" => {
+                    users
+                        .inner
+                        .mark_directory_account(tenant_id, user.id, "entry-1")
+                        .await
+                        .unwrap();
+                }
+                _ => {}
+            }
+        }
+        for (name, found) in [
+            ("enrolled", true),
+            ("enrolled@example.test", true),
+            ("plain", false),
+            ("plain@example.test", false),
+            ("directory", false),
+            ("nobody", false),
+        ] {
+            let credential = find_credential(&users, &credentials, tenant_id, name).await;
+            assert_eq!(credential.is_some(), found, "{name}");
+            let cost = (
+                users.lookups.swap(0, Ordering::SeqCst),
+                credentials.reads.swap(0, Ordering::SeqCst),
+            );
+            assert_eq!(cost, (2, 1), "{name}");
+        }
     }
 }

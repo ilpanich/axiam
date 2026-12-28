@@ -3,7 +3,8 @@
 //! Everything an unauthenticated browser touches during a federated login that
 //! is not already in [`super::federation`]: which providers to render, the
 //! OAuth2 variant's two halves, the two cross-site form-POST returns, and the
-//! handoff exchange those returns need.
+//! handoff exchange those returns need. What a callback answers when the address
+//! already has an account is in [`super::federation_link_offer`].
 //!
 //! It is a separate module from `federation.rs` because the two have different
 //! audiences. `federation.rs` is the tenant-admin CRUD surface, gated on
@@ -18,8 +19,8 @@ use axiam_core::error::AxiamError;
 use axiam_core::models::federation::{FederationConfig, FederationProtocol};
 use axiam_core::repository::{
     FederationConfigRepository, FederationLoginState, FederationLoginStateRepository,
-    OrganizationRepository, SSO_HANDOFF_TTL_SECS, SsoHandoffCode, SsoHandoffCodeRepository,
-    TenantRepository, UserRepository,
+    LOGIN_STATE_LINK_STEP_UP, OrganizationRepository, SSO_HANDOFF_TTL_SECS, SsoHandoffCode,
+    SsoHandoffCodeRepository, TenantRepository, UserRepository,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,9 +32,10 @@ use crate::error::AxiamApiError;
 use crate::state::AppState;
 
 use super::federation::{
-    SsoLoginSuccessResponse, random_base64url, sso_login_post_auth, validate_redirect_uri,
-    validation_err,
+    SsoLoginSuccessResponse, random_base64url, sso_login_post_auth, sso_new_account_gate,
+    validate_redirect_uri, validation_err,
 };
+use super::federation_link_offer::{Door, LinkOfferConflictResponse, refuse_with_offer};
 
 /// How long a federation login state row lives.
 ///
@@ -53,6 +55,10 @@ const SPA_SSO_CALLBACK_PATH: &str = "/auth/sso/callback";
 
 /// Query parameter carrying a handoff code back into the SPA.
 const HANDOFF_QUERY_PARAM: &str = "axiam_handoff";
+
+/// Query parameter carrying a link offer into the SPA on a cross-site return
+/// (LINK-AT-SIGN-IN), beside `error=account_exists`.
+const LINK_OFFER_QUERY_PARAM: &str = "axiam_link_offer";
 
 /// Query parameter carrying the sign-in's own `state` back into the SPA on a
 /// cross-site return (#835, D-N29).
@@ -152,7 +158,18 @@ pub(crate) async fn resolve_workspace<C: Connection + Clone>(
         tenant_id,
         tenant_slug.map(str::trim).filter(|s| !s.is_empty()),
     ) {
-        (Some(id), _) => id,
+        // H-065: the tenant must be the named organization's own. Another
+        // organization's is answered as an unknown one.
+        (Some(id), _) => {
+            state
+                .tenant_repo
+                .get_by_id(id)
+                .await
+                .ok()
+                .filter(|tenant| tenant.organization_id == organization_id)
+                .ok_or(WorkspaceError::Unresolved)?
+                .id
+        }
         (None, Some(slug)) => {
             state
                 .tenant_repo
@@ -486,8 +503,8 @@ fn require_spa_origin(
     // last hop with nothing to go on.
     Err(validation_err(
         "redirect_uri must be on an origin this deployment owns; add the SPA's \
-         origin to AXIAM__AUTH__SSO_SPA_ORIGINS if it is served from a different \
-         host than the API",
+         origin to AXIAM__AUTH__SSO_SPA_ORIGINS (comma-separated) if it is served \
+         from a different host than the API",
     ))
 }
 
@@ -665,11 +682,14 @@ pub(crate) fn require_browser_binding(
 /// the provider's instant as the callback bounded it
 /// ([`super::federation::verified_upstream_auth_time`]). The rule, and why an
 /// absent instant passes, is [`axiam_federation::reauth::check_fresh`].
+///
+/// Answers the instant to date the session with, which is not the provider's
+/// when its clock is behind ([`axiam_federation::reauth::dated`]).
 pub(crate) fn require_fresh_upstream(
     config: &FederationConfig,
     reauthenticate_after: Option<chrono::DateTime<chrono::Utc>>,
     upstream_auth_time: Option<chrono::DateTime<chrono::Utc>>,
-) -> Result<(), AxiamApiError> {
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, AxiamApiError> {
     if reauthenticate_after.is_some() && upstream_auth_time.is_none() {
         // The documented residual: nothing to compare. Logged so an operator
         // can see which providers re-authenticate on request alone.
@@ -696,7 +716,11 @@ pub(crate) fn require_fresh_upstream(
                     .into(),
             })
         },
-    )
+    )?;
+    Ok(axiam_federation::reauth::dated(
+        reauthenticate_after,
+        upstream_auth_time,
+    ))
 }
 
 /// Mint a handoff code and `303` the browser back into the SPA with it.
@@ -715,6 +739,7 @@ pub(crate) fn require_fresh_upstream(
 /// arrival, and why the redirect target is confined to an origin this
 /// deployment owns — see [`require_deployment_spa_origin`], which is the check
 /// that makes the target trustworthy at all.
+#[allow(clippy::too_many_arguments)] // one row, and what its two callers know
 pub(crate) async fn mint_handoff_and_redirect<C: Connection + Clone>(
     state: &web::Data<AppState<C>>,
     http_req: &actix_web::HttpRequest,
@@ -724,6 +749,7 @@ pub(crate) async fn mint_handoff_and_redirect<C: Connection + Clone>(
     start_state: &str,
     upstream_auth_time: Option<chrono::DateTime<chrono::Utc>>,
     browser_binding_hash: Option<String>,
+    newly_provisioned: bool,
 ) -> Result<HttpResponse, AxiamApiError> {
     // Checked again here, not only at login start: this is the single point
     // every handoff passes through, and a state row written before the check
@@ -733,8 +759,9 @@ pub(crate) async fn mint_handoff_and_redirect<C: Connection + Clone>(
     // The reactor gate fires here, where the IdP has just verified the
     // credentials and no session exists — the contract `login.post_auth`
     // states. A veto therefore prevents the code from being minted at all,
-    // rather than being asked about a session that already exists.
-    sso_login_post_auth(state, http_req, tenant_id, user).await?;
+    // rather than being asked about a session that already exists. A new
+    // account's sign-in was judged before the account was created (PC-1).
+    sso_login_post_auth(state, http_req, tenant_id, user, newly_provisioned).await?;
 
     let code = random_base64url();
     let row = SsoHandoffCode {
@@ -803,7 +830,10 @@ pub struct SsoHandoffRequest {
     responses(
         (status = 200, description = "Session issued; cookies set",
          body = SsoLoginSuccessResponse),
-        (status = 401, description = "Code not found, expired, or already used"),
+        (status = 400, description = "`code` is empty"),
+        (status = 401, description = "Code not found, expired or already used, sent by \
+                                      another browser than the one that signed in, or \
+                                      the account may no longer sign in"),
     )
 )]
 pub async fn sso_handoff_public<C: Connection + Clone>(
@@ -1036,6 +1066,9 @@ pub async fn oauth2_start_public<C: Connection + Clone>(
             // instant, so `check_fresh` has nothing to compare on this path.
             reauthenticate_after: b.reauthenticate.then(chrono::Utc::now),
             link_user_id: None,
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await?;
 
@@ -1062,6 +1095,9 @@ pub async fn oauth2_start_public<C: Connection + Clone>(
          body = SsoLoginSuccessResponse),
         (status = 401, description = "State not found or expired, or the provider \
             returned no verified email"),
+        (status = 409, description = "The address already has an account that is not linked to \
+         this provider; `link_offer`, when present, offers to link it",
+         body = LinkOfferConflictResponse),
     )
 )]
 pub async fn oauth2_callback_public<C: Connection + Clone>(
@@ -1089,23 +1125,36 @@ pub async fn oauth2_callback_public<C: Connection + Clone>(
         resolve_config_for_login(&state, workspace, login_state.federation_config_id).await?;
 
     let service = oidc_service(&state)?;
-    let result = service
+    let result = match service
         .handle_oauth2_callback(
             &resolved.config,
             login_state.tenant_id,
             &b.code,
             login_state.token_exchange_redirect_uri(),
             login_state.code_verifier.as_deref().unwrap_or_default(),
+            &sso_new_account_gate(&state, &http_req),
         )
         .await
-        .map_err(AxiamError::from)?;
-    require_fresh_upstream(
+    {
+        Ok(result) => result,
+        Err(e) => {
+            return refuse_with_offer(&state, &http_req, &login_state, e, Door::Json).await;
+        }
+    };
+    let upstream_auth_time = require_fresh_upstream(
         &resolved.config,
         login_state.reauthenticate_after,
         result.upstream_auth_time,
     )?;
 
-    sso_login_post_auth(&state, &http_req, login_state.tenant_id, &result.user).await?;
+    sso_login_post_auth(
+        &state,
+        &http_req,
+        login_state.tenant_id,
+        &result.user,
+        result.newly_provisioned,
+    )
+    .await?;
     super::federation::issue_sso_session(
         &state,
         login_state.tenant_id,
@@ -1114,7 +1163,7 @@ pub async fn oauth2_callback_public<C: Connection + Clone>(
         // A plain OAuth2 provider issues no ID token and therefore asserts no
         // authentication instant; the fallback is this moment, which is when
         // AXIAM verified the provider's answer.
-        result.upstream_auth_time,
+        upstream_auth_time,
     )
     .await
 }
@@ -1159,7 +1208,10 @@ pub struct OidcFormCallbackForm {
         with `state`, `code`, and optionally Apple's `user`",
         content_type = "application/x-www-form-urlencoded"),
     responses(
-        (status = 303, description = "Redirect to the SPA with a single-use handoff code"),
+        (status = 303, description = "Redirect to the SPA with a single-use handoff code; with \
+         `error=account_exists`, `state` and, when the provider can be linked to the existing \
+         account, `axiam_link_offer`; for a step-up at a linked provider, to its redirect URI \
+         with `state` and `code`, or with `state` and `error`"),
         (status = 401, description = "State not found or expired"),
     )
 )]
@@ -1175,7 +1227,7 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
 
     // The state row is consumed whatever the outcome. A cancelled sign-in must
     // not leave a live state row behind for someone else to complete.
-    let login_state = consume_login_state(&state, &f.state).await?;
+    let login_state = consume_form_state(&state, &f.state).await?;
 
     if let Some(err) = f.error.as_deref().filter(|e| !e.is_empty()) {
         // The user cancelled, or the provider refused. Route them back to the
@@ -1191,6 +1243,13 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
         .filter(|c| !c.is_empty())
         .ok_or_else(|| validation_err("code must not be empty"))?;
 
+    // H-134 — not a sign-in: nothing below, which provisions and hands a
+    // session over, is for it.
+    if login_state.purpose.is_some() {
+        return super::federation_link_step_up::return_oidc(&state, &http_req, &login_state, code)
+            .await;
+    }
+
     let workspace = workspace_for_tenant(&state, login_state.tenant_id).await?;
     let resolved =
         resolve_config_for_login(&state, workspace, login_state.federation_config_id).await?;
@@ -1198,7 +1257,7 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
     let extra = f.user.as_deref().and_then(parse_apple_user_field);
 
     let service = oidc_service(&state)?;
-    let result = service
+    let result = match service
         .handle_callback_for(
             &resolved.config,
             login_state.tenant_id,
@@ -1207,14 +1266,23 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
             &login_state.nonce,
             login_state.code_verifier.as_deref(),
             extra.as_ref(),
+            &sso_new_account_gate(&state, &http_req),
         )
         .await
-        .map_err(AxiamError::from)?;
+    {
+        Ok(result) => result,
+        Err(e) => {
+            let door = Door::Form {
+                start_state: &f.state,
+            };
+            return refuse_with_offer(&state, &http_req, &login_state, e, door).await;
+        }
+    };
 
     let upstream_auth_time =
         super::federation::verified_upstream_auth_time(&resolved.config, result.upstream_auth_time);
     // #838 — refused before a handoff code exists.
-    require_fresh_upstream(
+    let upstream_auth_time = require_fresh_upstream(
         &resolved.config,
         login_state.reauthenticate_after,
         upstream_auth_time,
@@ -1236,17 +1304,19 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
         // #837 — no cookie arrives on this cross-site POST; the binding is
         // carried to the same-origin redemption and checked there.
         login_state.browser_binding_hash.clone(),
+        result.newly_provisioned,
     )
     .await
 }
 
-/// Flatten Apple's one-shot `user` form field into claim-shaped values.
+/// The name in Apple's one-shot `user` form field, as a `name` claim.
 ///
 /// Apple sends `{"name":{"firstName":"Ada","lastName":"Lovelace"},"email":"…"}`
 /// as a **JSON string** inside a form field. Returns `None` for anything that
 /// does not parse: this is unsigned, provider-supplied text on an unauthenticated
-/// endpoint, so it is best-effort by construction. Nothing it contains can
-/// override a signed ID-token claim — the merge only fills absent keys.
+/// endpoint, so it is best-effort by construction. Its `email` is not read
+/// (H-066): the browser that posts the form chooses it, and an address comes
+/// from the signed ID token or not at all.
 fn parse_apple_user_field(raw: &str) -> Option<serde_json::Value> {
     let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
     let mut out = serde_json::Map::new();
@@ -1263,18 +1333,6 @@ fn parse_apple_user_field(raw: &str) -> Option<serde_json::Value> {
             );
         }
     }
-    if let Some(email) = parsed.get("email").and_then(|v| v.as_str())
-        && !email.is_empty()
-    {
-        // Contributed only if the ID token carried none. Apple's ID token does
-        // carry `email` when the scope was granted, so in practice the signed
-        // value wins — which is the point of merging rather than overwriting.
-        out.insert(
-            "email".to_string(),
-            serde_json::Value::String(email.to_string()),
-        );
-    }
-
     (!out.is_empty()).then_some(serde_json::Value::Object(out))
 }
 
@@ -1310,7 +1368,10 @@ pub struct SamlAcsForm {
         with `SAMLResponse` and `RelayState`",
         content_type = "application/x-www-form-urlencoded"),
     responses(
-        (status = 303, description = "Redirect to the SPA with a single-use handoff code"),
+        (status = 303, description = "Redirect to the SPA with a single-use handoff code; with \
+         `error=account_exists`, `state` and, when the provider can be linked to the existing \
+         account, `axiam_link_offer`; for a step-up at a linked provider, to its redirect URI \
+         with `state` and `code`, or with `state` and `error`"),
         (status = 401, description = "RelayState not found or expired"),
     )
 )]
@@ -1329,7 +1390,17 @@ pub async fn saml_acs_form_public<C: Connection + Clone>(
         return Err(validation_err("SAMLResponse must not be empty"));
     }
 
-    let login_state = consume_login_state(&state, relay_state).await?;
+    let login_state = consume_form_state(&state, relay_state).await?;
+    // H-134 — as in the OIDC form callback.
+    if login_state.purpose.is_some() {
+        return super::federation_link_step_up::return_saml(
+            &state,
+            &http_req,
+            &login_state,
+            &f.saml_response,
+        )
+        .await;
+    }
 
     // The config may be inherited from the organization, in which case it is
     // not reachable by a `get_by_id` scoped to `login_state.tenant_id`. Resolve
@@ -1340,7 +1411,7 @@ pub async fn saml_acs_form_public<C: Connection + Clone>(
     let resolved =
         resolve_config_for_login(&state, workspace, login_state.federation_config_id).await?;
 
-    let callback_result = state
+    let callback_result = match state
         .federation
         .saml_federation_service
         .handle_saml_response_for(
@@ -1354,9 +1425,18 @@ pub async fn saml_acs_form_public<C: Connection + Clone>(
             // SubjectConfirmationData @Recipient are both compared to it.
             login_state.idp_redirect_uri.as_deref(),
             false,
+            &sso_new_account_gate(&state, &http_req),
         )
         .await
-        .map_err(AxiamError::from)?;
+    {
+        Ok(result) => result,
+        Err(e) => {
+            let door = Door::Form {
+                start_state: relay_state,
+            };
+            return refuse_with_offer(&state, &http_req, &login_state, e, door).await;
+        }
+    };
 
     // X7.2 — the assertion's `AuthnInstant`, carried for the same reason.
     let upstream_auth_time = super::federation::verified_upstream_auth_time(
@@ -1364,7 +1444,7 @@ pub async fn saml_acs_form_public<C: Connection + Clone>(
         callback_result.upstream_auth_time,
     );
     // #838 — `ForceAuthn` was asked for; refused before a handoff code exists.
-    require_fresh_upstream(
+    let upstream_auth_time = require_fresh_upstream(
         &resolved.config,
         login_state.reauthenticate_after,
         upstream_auth_time,
@@ -1380,6 +1460,7 @@ pub async fn saml_acs_form_public<C: Connection + Clone>(
         upstream_auth_time,
         // #837 — checked at the same-origin redemption.
         login_state.browser_binding_hash.clone(),
+        callback_result.newly_provisioned,
     )
     .await
 }
@@ -1410,27 +1491,52 @@ pub(crate) async fn consume_login_state<C: Connection + Clone>(
     state: &AppState<C>,
     value: &str,
 ) -> Result<FederationLoginState, AxiamApiError> {
-    let row = state
-        .federation
-        .federation_login_state_repo
-        .consume_by_state(value)
-        .await?
-        .ok_or_else(|| {
-            AxiamApiError(AxiamError::AuthenticationFailed {
-                reason: "state not found or expired".into(),
-            })
-        })?;
+    let row = take_login_state(state, value).await?;
     // U-2b — a row an account-linking start wrote is never a sign-in. It is
     // consumed (burned) and refused, as an unknown state is: whoever holds a
     // link's `state` and `code` must not be able to sign in with them, nor
     // spend another account's link here.
-    if row.link_user_id.is_some() {
+    if row.link_user_id.is_some() || row.purpose.is_some() {
         warn!("refused to complete a sign-in with an account-linking state row (U-2b)");
-        return Err(AxiamApiError(AxiamError::AuthenticationFailed {
-            reason: "state not found or expired".into(),
-        }));
+        return Err(unknown_state());
     }
     Ok(row)
+}
+
+/// [`consume_login_state`] for the two cross-site form returns, which also
+/// serve a step-up at a linked provider (H-134). The caller branches on
+/// `purpose`: `None` is a sign-in, anything else a step-up.
+async fn consume_form_state<C: Connection + Clone>(
+    state: &AppState<C>,
+    value: &str,
+) -> Result<FederationLoginState, AxiamApiError> {
+    let row = take_login_state(state, value).await?;
+    let sign_in = row.link_user_id.is_none() && row.purpose.is_none();
+    let step_up =
+        row.link_user_id.is_some() && row.purpose.as_deref() == Some(LOGIN_STATE_LINK_STEP_UP);
+    if !sign_in && !step_up {
+        warn!("refused to complete a sign-in with an account-linking state row (U-2b)");
+        return Err(unknown_state());
+    }
+    Ok(row)
+}
+
+async fn take_login_state<C: Connection + Clone>(
+    state: &AppState<C>,
+    value: &str,
+) -> Result<FederationLoginState, AxiamApiError> {
+    state
+        .federation
+        .federation_login_state_repo
+        .consume_by_state(value)
+        .await?
+        .ok_or_else(unknown_state)
+}
+
+fn unknown_state() -> AxiamApiError {
+    AxiamApiError(AxiamError::AuthenticationFailed {
+        reason: "state not found or expired".into(),
+    })
 }
 
 /// Recover the `(organization, tenant)` pair for a stored login state row.
@@ -1475,7 +1581,7 @@ pub(crate) fn workspace_error(e: WorkspaceError) -> AxiamApiError {
 /// AXIAM endpoint: rendering a JSON error there leaves the person staring at a
 /// payload on a URL they never chose. The SPA's callback route has real error
 /// UI for each case.
-fn redirect_with_error<C: Connection + Clone>(
+pub(crate) fn redirect_with_error<C: Connection + Clone>(
     state: &AppState<C>,
     redirect_uri: &str,
     error: &str,
@@ -1506,11 +1612,46 @@ fn redirect_with_error<C: Connection + Clone>(
     // endpoint. Nothing in this URL is live (a sanitised code and the spent
     // `state`), but one endpoint's two exits should not differ in what they
     // let travel onward as a referrer.
-    Ok(HttpResponse::SeeOther()
+    Ok(see_other(target))
+}
+
+/// Send the browser back to the page that started a step-up, with its `state`
+/// and the code [`super::federation_link_step_up::complete_step_up`] redeems
+/// (H-134): what every other provider's own redirect brings.
+pub(crate) fn redirect_with_code<C: Connection + Clone>(
+    state: &AppState<C>,
+    redirect_uri: &str,
+    code: &str,
+    start_state: &str,
+) -> Result<HttpResponse, AxiamApiError> {
+    require_deployment_spa_origin(state, redirect_uri)?;
+    let target = spa_return_target(redirect_uri, &[("code", code)], start_state)?;
+    Ok(see_other(target))
+}
+
+/// Send the browser back to the SPA because the address already has an account,
+/// with the offer to link the provider to it, if one was made
+/// ([`super::federation_link_offer`]). The exit of [`redirect_with_error`],
+/// under the same rules.
+pub(crate) fn redirect_with_link_offer<C: Connection + Clone>(
+    state: &AppState<C>,
+    redirect_uri: &str,
+    offer: Option<&str>,
+    start_state: &str,
+) -> Result<HttpResponse, AxiamApiError> {
+    require_deployment_spa_origin(state, redirect_uri)?;
+    let mut pairs = vec![("error", "account_exists")];
+    pairs.extend(offer.map(|offer| (LINK_OFFER_QUERY_PARAM, offer)));
+    let target = spa_return_target(redirect_uri, &pairs, start_state)?;
+    Ok(see_other(target))
+}
+
+fn see_other(target: String) -> HttpResponse {
+    HttpResponse::SeeOther()
         .insert_header((actix_web::http::header::LOCATION, target))
         .insert_header((actix_web::http::header::CACHE_CONTROL, "no-store"))
         .insert_header(("Referrer-Policy", "no-referrer"))
-        .finish())
+        .finish()
 }
 
 /// The absolute URL an IdP that uses `response_mode=form_post` must be pointed
@@ -1741,11 +1882,10 @@ mod tests {
     }
 
     #[test]
-    fn apples_one_shot_user_field_becomes_a_name_claim() {
+    fn apples_one_shot_user_field_becomes_a_name_claim_and_nothing_else() {
         let raw = r#"{"name":{"firstName":"Ada","lastName":"Lovelace"},"email":"ada@example.com"}"#;
         let got = parse_apple_user_field(raw).unwrap();
-        assert_eq!(got["name"], "Ada Lovelace");
-        assert_eq!(got["email"], "ada@example.com");
+        assert_eq!(got, serde_json::json!({ "name": "Ada Lovelace" }));
     }
 
     #[test]
@@ -1759,7 +1899,15 @@ mod tests {
     /// never be able to fail the request, only to contribute nothing.
     #[test]
     fn a_malformed_apple_user_field_contributes_nothing() {
-        for raw in ["", "not json", "[]", "{}", r#"{"name":{}}"#, "null"] {
+        for raw in [
+            "",
+            "not json",
+            "[]",
+            "{}",
+            r#"{"name":{}}"#,
+            r#"{"email":"ada@example.com"}"#,
+            "null",
+        ] {
             assert!(parse_apple_user_field(raw).is_none(), "{raw}");
         }
     }

@@ -2268,14 +2268,15 @@ macro_rules! real_authz_app {
                 .app_data(web::Data::new(real_authz(&$db)))
                 // The production tenant and reach resolvers, so
                 // `X-Axiam-Tenant` is decided as `main.rs` decides it.
-                .app_data(web::Data::new(Arc::new(SurrealTenantRepository::new(
-                    $db.clone(),
+                .app_data(web::Data::new(
+                    Arc::new(SurrealTenantRepository::new($db.clone()))
+                        as Arc<dyn axiam_api_rest::TenantScopeResolver>,
                 ))
-                    as Arc<dyn axiam_api_rest::TenantScopeResolver>))
-                .app_data(web::Data::new(Arc::new(
-                    axiam_db::repository::SurrealRoleRepository::new($db.clone()),
-                )
-                    as Arc<dyn axiam_api_rest::PrincipalReachResolver>))
+                .app_data(web::Data::new(
+                    Arc::new(axiam_db::repository::SurrealRoleRepository::new(
+                        $db.clone(),
+                    )) as Arc<dyn axiam_api_rest::PrincipalReachResolver>,
+                ))
                 .configure(|cfg| {
                     register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())
                 }),

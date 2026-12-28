@@ -76,9 +76,33 @@ struct MemberRow {
     last_failed_login_at: Option<DateTime<Utc>>,
     locked_until: Option<DateTime<Utc>>,
     email_verified_at: Option<DateTime<Utc>>,
+    // Read only for `lockout_state`; the member's own fields are not hydrated.
+    federation_provisioned_at: Option<DateTime<Utc>>,
+    credential_changed_at: Option<DateTime<Utc>>,
+    credential_version: Option<i64>,
+    no_password_version: Option<i64>,
+    directory_external_id: Option<String>,
     metadata: serde_json::Value,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+}
+
+/// Most memberships [`GroupRepository::remove_members`] deletes in one
+/// statement.
+const REMOVE_MEMBERS_STEP: usize = 500;
+
+#[derive(Debug, SurrealValue)]
+struct MemberId {
+    user_id: String,
+}
+
+fn member_ids(rows: Vec<MemberId>) -> AxiamResult<Vec<Uuid>> {
+    rows.into_iter()
+        .map(|row| {
+            Uuid::parse_str(&row.user_id)
+                .map_err(|e| DbError::Migration(format!("invalid UUID: {e}")).into())
+        })
+        .collect()
 }
 
 fn parse_status(s: &str) -> Result<UserStatus, DbError> {
@@ -99,6 +123,17 @@ impl MemberRow {
             .map_err(|e| DbError::Migration(format!("invalid UUID: {e}")))?;
         let tenant_id = Uuid::parse_str(&self.tenant_id)
             .map_err(|e| DbError::Migration(format!("invalid tenant UUID: {e}")))?;
+        let (failed_login_attempts, locked_until) = super::user::lockout_state(
+            super::user::has_no_own_password(
+                self.federation_provisioned_at,
+                self.directory_external_id.as_deref(),
+                self.credential_changed_at,
+                self.credential_version,
+                self.no_password_version,
+            ),
+            self.failed_login_attempts,
+            self.locked_until,
+        );
         Ok(User {
             id,
             tenant_id,
@@ -110,9 +145,9 @@ impl MemberRow {
             mfa_secret: self.mfa_secret,
             // Group queries do not fetch TOTP step — safe default.
             totp_last_used_step: None,
-            failed_login_attempts: self.failed_login_attempts,
+            failed_login_attempts,
             last_failed_login_at: self.last_failed_login_at,
-            locked_until: self.locked_until,
+            locked_until,
             email_verified_at: self.email_verified_at,
             // Group queries do not fetch GDPR deletion fields — safe defaults.
             deletion_pending: false,
@@ -203,10 +238,12 @@ impl<C: Connection> SurrealGroupRepository<C> {
         {
             return Ok(Vec::new());
         }
-        #[derive(Debug, SurrealValue)]
-        struct MemberId {
-            user_id: String,
-        }
+        self.user_member_ids(tenant_id, group_id).await
+    }
+
+    /// The ids of every user in the group. Ids only and no order, so that a
+    /// group of any size is one read of its edges.
+    async fn user_member_ids(&self, tenant_id: Uuid, group_id: Uuid) -> AxiamResult<Vec<Uuid>> {
         let mut result = self
             .db
             .current()
@@ -214,19 +251,16 @@ impl<C: Connection> SurrealGroupRepository<C> {
                 "SELECT meta::id(in) AS user_id FROM member_of \
                  WHERE out = type::record('group', $group_id) \
                  AND out.tenant_id = $tenant_id \
-                 AND record::tb(in) = 'user'",
+                 AND record::tb(in) = 'user' \
+                 AND in.tenant_id = $tenant_id",
             )
             .bind(("group_id", group_id.to_string()))
             .bind(("tenant_id", tenant_id.to_string()))
             .await
+            .map_err(DbError::from)?
+            .check()
             .map_err(DbError::from)?;
-        let rows: Vec<MemberId> = result.take(0).map_err(DbError::from)?;
-        rows.into_iter()
-            .map(|row| {
-                Uuid::parse_str(&row.user_id)
-                    .map_err(|e| DbError::Migration(format!("invalid UUID: {e}")).into())
-            })
-            .collect()
+        member_ids(result.take(0).map_err(DbError::from)?)
     }
 }
 
@@ -280,6 +314,68 @@ impl<C: Connection> SurrealGroupRepository<C> {
         }
 
         Ok(())
+    }
+}
+
+/// `externalId eq` over the column SCIM keeps it in (`SCIM_METADATA_KEY`),
+/// served by the v135 index on it.
+const EXTERNAL_ID_FILTER: &str = " AND metadata.scim.externalId = $external_id";
+
+impl<C: Connection> SurrealGroupRepository<C> {
+    /// One page of the tenant's rows that also match `filter`, a fragment that
+    /// may use `$search` and `$external_id`, with the count of all of them.
+    async fn list_matching(
+        &self,
+        tenant_id: Uuid,
+        filter: &str,
+        external_id: &str,
+        pagination: Pagination,
+    ) -> AxiamResult<PaginatedResult<Group>> {
+        let tenant_id_str = tenant_id.to_string();
+
+        // `filter` is applied to both queries below, so the total counts
+        // matches rather than rows.
+        let search_term = search_bind(&pagination);
+
+        let mut count_result = self
+            .db
+            .current()
+            .query(format!(
+                "SELECT count() AS total FROM group \
+                 WHERE tenant_id = $tenant_id{filter} GROUP ALL"
+            ))
+            .bind(("tenant_id", tenant_id_str.clone()))
+            .bind(("search", search_term.clone()))
+            .bind(("external_id", external_id.to_owned()))
+            .await
+            .map_err(DbError::from)?;
+        let count_rows: Vec<CountRow> = count_result.take(0).map_err(DbError::from)?;
+
+        let mut result = self
+            .db
+            .current()
+            .query(format!(
+                "SELECT meta::id(id) AS record_id, * FROM group \
+                 WHERE tenant_id = $tenant_id{filter} \
+                 ORDER BY created_at ASC \
+                 LIMIT $limit START $offset"
+            ))
+            .bind(("tenant_id", tenant_id_str))
+            .bind(("search", search_term))
+            .bind(("external_id", external_id.to_owned()))
+            .bind(("limit", pagination.limit))
+            .bind(("offset", pagination.offset))
+            .await
+            .map_err(DbError::from)?;
+
+        let rows: Vec<GroupRowWithId> = result.take(0).map_err(DbError::from)?;
+
+        let items = rows
+            .into_iter()
+            .map(|row| row.try_into_group())
+            .collect::<Result<Vec<_>, DbError>>()?;
+
+        Ok(paginate(items, count_rows, &pagination))
     }
 }
 
@@ -481,53 +577,20 @@ impl<C: Connection> GroupRepository for SurrealGroupRepository<C> {
         tenant_id: Uuid,
         pagination: Pagination,
     ) -> AxiamResult<PaginatedResult<Group>> {
-        let tenant_id_str = tenant_id.to_string();
-
-        // Free-text filter, applied to BOTH queries below so the
-        // total counts matches rather than rows — a pager whose page
-        // count belongs to a different result set than the page it
-        // shows is worse than no pager. Empty when unsearched, so an
-        // unfiltered list runs exactly the query it always ran.
+        // Free-text filter. Empty when unsearched, so an unfiltered list runs
+        // exactly the query it always ran.
         let search = search_filter(&pagination, &["name", "description"]);
-        let search_term = search_bind(&pagination);
+        self.list_matching(tenant_id, &search, "", pagination).await
+    }
 
-        let mut count_result = self
-            .db
-            .current()
-            .query(format!(
-                "SELECT count() AS total FROM group \
-                 WHERE tenant_id = $tenant_id{search} GROUP ALL"
-            ))
-            .bind(("tenant_id", tenant_id_str.clone()))
-            .bind(("search", search_term.clone()))
+    async fn list_by_external_id(
+        &self,
+        tenant_id: Uuid,
+        external_id: &str,
+        pagination: Pagination,
+    ) -> AxiamResult<PaginatedResult<Group>> {
+        self.list_matching(tenant_id, EXTERNAL_ID_FILTER, external_id, pagination)
             .await
-            .map_err(DbError::from)?;
-        let count_rows: Vec<CountRow> = count_result.take(0).map_err(DbError::from)?;
-
-        let mut result = self
-            .db
-            .current()
-            .query(format!(
-                "SELECT meta::id(id) AS record_id, * FROM group \
-                 WHERE tenant_id = $tenant_id{search} \
-                 ORDER BY created_at ASC \
-                 LIMIT $limit START $offset"
-            ))
-            .bind(("tenant_id", tenant_id_str))
-            .bind(("search", search_term))
-            .bind(("limit", pagination.limit))
-            .bind(("offset", pagination.offset))
-            .await
-            .map_err(DbError::from)?;
-
-        let rows: Vec<GroupRowWithId> = result.take(0).map_err(DbError::from)?;
-
-        let items = rows
-            .into_iter()
-            .map(|row| row.try_into_group())
-            .collect::<Result<Vec<_>, DbError>>()?;
-
-        Ok(paginate(items, count_rows, &pagination))
     }
 
     async fn add_member(&self, tenant_id: Uuid, user_id: Uuid, group_id: Uuid) -> AxiamResult<()> {
@@ -667,6 +730,53 @@ impl<C: Connection> GroupRepository for SurrealGroupRepository<C> {
             .collect::<Result<Vec<_>, DbError>>()?;
 
         Ok(paginate(items, count_rows, &pagination))
+    }
+
+    async fn get_member_ids(&self, tenant_id: Uuid, group_id: Uuid) -> AxiamResult<Vec<Uuid>> {
+        self.user_member_ids(tenant_id, group_id).await
+    }
+
+    async fn remove_members(
+        &self,
+        tenant_id: Uuid,
+        group_id: Uuid,
+        user_ids: &[Uuid],
+    ) -> AxiamResult<()> {
+        for step in user_ids.chunks(REMOVE_MEMBERS_STEP) {
+            // The tenant guards of `remove_member`. Retried on a write
+            // conflict: the statement commits nothing then, and finds what is
+            // left when it runs again.
+            let removed: Vec<MemberId> = crate::helpers::retry_on_write_conflict(|| async {
+                let mut result = self
+                    .db
+                    .current()
+                    .query(
+                        "LET $users = $user_ids.map(|$id| type::record('user', $id)); \
+                         SELECT meta::id(in) AS user_id FROM \
+                         (DELETE member_of WHERE in IN $users AND \
+                          out = type::record('group', $group_id) AND \
+                          in.tenant_id = $tenant_id AND out.tenant_id = $tenant_id \
+                          RETURN BEFORE)",
+                    )
+                    .bind((
+                        "user_ids",
+                        step.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+                    ))
+                    .bind(("group_id", group_id.to_string()))
+                    .bind(("tenant_id", tenant_id.to_string()))
+                    .await
+                    .map_err(DbError::from)?
+                    .check()
+                    .map_err(|e| classify_write_error(e.to_string(), "group_membership"))?;
+                result.take(1).map_err(DbError::from)
+            })
+            .await?;
+            for user_id in member_ids(removed)? {
+                self.notify_membership_changed(tenant_id, group_id, user_id)
+                    .await;
+            }
+        }
+        Ok(())
     }
 
     async fn get_user_groups(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<Vec<Group>> {

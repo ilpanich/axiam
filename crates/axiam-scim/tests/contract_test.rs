@@ -47,6 +47,9 @@ const TEST_PASSWORD: &str = "test-only-placeholder-not-a-real-password"; // gitl
 // Fixture loading
 // ---------------------------------------------------------------------------
 
+#[path = "../../axiam-api-rest/tests/support/event_gate.rs"]
+mod event_gate;
+
 fn fixture(path: &str) -> Value {
     let full = format!(
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/{}"),
@@ -2380,4 +2383,107 @@ async fn p23w2_07_a_scim_phone_change_clears_its_verification() {
         after.phone_number_verified_at.is_none(),
         "a PUT changing the number clears its verification"
     );
+}
+
+// ---------------------------------------------------------------------------
+// PC-1 — `user.pre_create` runs for an account SCIM creates
+// ---------------------------------------------------------------------------
+
+/// `POST /scim/v2/Users` with the Okta fixture and `gate` in place, and the
+/// accounts the tenant then holds besides the provisioner.
+async fn create_behind_gate(
+    gate: axiam_core::models::reactor::SharedReactorGate,
+) -> (u16, Value, Vec<axiam_core::models::user::User>) {
+    let (db, org_id, tenant_id) = setup_tenant().await;
+    let auth = test_auth_config();
+    let mut state = AppState::for_test(db.clone(), auth.clone());
+    state.events.reactor_gate = gate;
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new(make_authz(&db)))
+            .app_data(web::Data::new(state))
+            .configure(axiam_scim::scim_routes::<TestDb>),
+    )
+    .await;
+    let provisioner = scim_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, provisioner, tenant_id, org_id);
+    let req = test::TestRequest::post()
+        .peer_addr(bench_peer())
+        .uri("/scim/v2/Users")
+        .insert_header(bearer(&token))
+        .set_json(fixture("okta/create_user.json"))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    let status = resp.status().as_u16();
+    let body = test::read_body_json(resp).await;
+    let accounts = SurrealUserRepository::new(db)
+        .list(tenant_id, Pagination::default())
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|u| u.id != provisioner)
+        .collect();
+    (status, body, accounts)
+}
+
+/// A veto, and a step-up demand no creation can honour, are a SCIM `403` and
+/// leave no account. The reactor is asked once, with the payload of
+/// `POST /api/v1/users`: never the password.
+#[actix_rt::test]
+async fn pc1_a_refused_scim_creation_leaves_no_account() {
+    for (case, (gate, seen)) in [
+        ("veto", event_gate::denying(&["user.pre_create"])),
+        ("step-up", event_gate::requiring_mfa(&["user.pre_create"])),
+    ] {
+        let (status, body, accounts) = create_behind_gate(gate).await;
+        assert_eq!(status, 403, "{case}: {body}");
+        assert_eq!(
+            body["schemas"][0], "urn:ietf:params:scim:api:messages:2.0:Error",
+            "{case}"
+        );
+        assert_eq!(body["status"], "403", "{case}");
+        assert!(accounts.is_empty(), "{case}: no account is left");
+
+        assert_eq!(event_gate::events(&seen), ["user.pre_create"], "{case}");
+        let payload = &event_gate::calls(&seen, "user.pre_create")[0];
+        assert_eq!(payload["username"], "jsmith@example.com");
+        assert_eq!(payload["email"], "jsmith@example.com");
+        assert_eq!(
+            payload["metadata"]["scim"]["externalId"],
+            "00u1a2b3c4d5e6f7g8h9"
+        );
+        let mut fields: Vec<&str> = payload
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["email", "metadata", "tenant_id", "username"]);
+    }
+}
+
+/// A mutation is what gets stored, and what the SCIM answer reports; the
+/// attributes SCIM keeps in the metadata survive it.
+#[actix_rt::test]
+async fn pc1_a_mutation_shapes_the_account_scim_creates() {
+    let (gate, _) = event_gate::patching(
+        "user.pre_create",
+        &[
+            ("username", "jane"),
+            ("email", "jane@corp.example.com"),
+            ("metadata.source", "hr"),
+        ],
+    );
+    let (status, body, accounts) = create_behind_gate(gate).await;
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(body["userName"], "jane");
+    assert_eq!(body["emails"][0]["value"], "jane@corp.example.com");
+    assert_eq!(body["externalId"], "00u1a2b3c4d5e6f7g8h9");
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].username, "jane");
+    assert_eq!(accounts[0].email, "jane@corp.example.com");
+    assert_eq!(accounts[0].metadata["source"], "hr");
 }

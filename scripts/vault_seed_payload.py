@@ -11,6 +11,8 @@ talking to Vault — and this does the one decision that carries real risk.
 - Regenerating `opaque_setup_key` makes every OPAQUE registration record in
   every tenant unopenable, requiring a password reset for every user.
 - Regenerating `auth_pepper` invalidates every stored password hash.
+- Dropping `auth_pepper_previous` in the middle of a pepper rotation
+  invalidates every hash that has not been rewritten yet.
 - Regenerating `pki_encryption_key` makes every stored CA private key
   undecryptable.
 - Regenerating `gdpr_pseudonym_pepper` breaks the link between existing audit
@@ -59,8 +61,8 @@ KEY_NAMES = [
     "amqp_signing_key",
 ]
 
-#: Text secrets, which are not keys. The pepper is concatenated with a password
-#: before Argon2id; the JWT keys are PEM documents.
+#: Text secrets, which are not keys. The pepper is free text; the JWT keys are
+#: PEM documents.
 PEM_NAMES = ["jwt_private_key_pem", "jwt_public_key_pem"]
 
 #: Datastore and broker credentials (T-132's follow-up, R-5). Names match
@@ -148,10 +150,15 @@ def build(existing_fields, env, keygen=generate_ed25519_keypair):
     if existing_fields.get("auth_pepper"):
         out["auth_pepper"] = existing_fields["auth_pepper"]
     else:
-        # URL-safe rather than hex: it is text prepended to a password, so
-        # there is no reason to constrain it to an even number of hex nibbles.
+        # URL-safe rather than hex: it is free text, so there is no reason to
+        # constrain it to an even number of hex nibbles.
         out["auth_pepper"] = secrets.token_urlsafe(48)
         minted.append("auth_pepper")
+
+    # Only there during a pepper rotation, and never minted. The write replaces
+    # the whole secret, so what is not carried over is lost.
+    if existing_fields.get("auth_pepper_previous"):
+        out["auth_pepper_previous"] = existing_fields["auth_pepper_previous"]
 
     # The JWT keypair, in precedence order: an explicitly supplied pair wins,
     # then whatever Vault already holds, and only a genuinely empty slot is

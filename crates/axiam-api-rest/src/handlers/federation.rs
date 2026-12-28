@@ -6,13 +6,14 @@
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::federation::{
-    CreateFederationConfig, FederationConfig, FederationLink, FederationProtocol, NativeLoginTrust,
-    ProviderKind, SubjectMapping, TokenExchangeTrust, UpdateFederationConfig,
+    CreateFederationConfig, EncryptedClientSecret, FederationConfig, FederationLink,
+    FederationProtocol, NativeLoginTrust, ProviderKind, SubjectMapping, TokenExchangeTrust,
+    UpdateFederationConfig,
 };
 use axiam_core::models::session::{Amr, AuthenticationEvidence};
 use axiam_core::repository::{
-    AuditLogRepository, FederationConfigRepository, FederationLinkRepository, PaginatedResult,
-    Pagination, UserRepository,
+    AuditLogRepository, FederationConfigRepository, FederationLinkRepository,
+    OAuth2ClientRepository, PaginatedResult, Pagination, UserRepository,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,8 @@ use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::extractors::client_info::client_ip;
 use crate::state::AppState;
+
+use super::federation_link_offer::{Door, LinkOfferConflictResponse, refuse_with_offer};
 
 /// Audit action: a SAML federation config was set to accept SHA-1-signed IdP
 /// responses (#531, D-3) — at creation, or by an update that turned it on.
@@ -59,6 +62,15 @@ pub const AUDIT_IDP_SIGNING_CERT_CHANGED: &str = "federation.idp_signing_cert_ch
 /// Audit action: a refetch of a SAML IdP's metadata named an SSO URL on
 /// another host than the copy it replaced (#530, P23W3-07).
 pub const AUDIT_SAML_SSO_HOST_CHANGED: &str = "federation.saml_sso_host_changed";
+
+/// Audit action: which clients may exchange an OIDC provider's tokens, or
+/// whether each token is accepted once, was changed (H-092).
+pub const AUDIT_TOKEN_EXCHANGE_RESTRICTIONS_CHANGED: &str =
+    "federation.token_exchange_restrictions_changed";
+
+/// Audit action: a provider starts or stops managing its accounts
+/// (LINK-MANAGED).
+pub const AUDIT_MANAGES_ACCOUNTS_CHANGED: &str = "federation.manages_accounts_changed";
 
 // ---------------------------------------------------------------------------
 // Request / response DTOs
@@ -93,6 +105,17 @@ pub struct TokenExchangeTrustRequest {
     /// Per-provider ceiling on the issued AXIAM token's lifetime.
     #[serde(default)]
     pub max_lifetime_secs: Option<i64>,
+    /// The OAuth2 clients (`client_id`) that may exchange this provider's
+    /// tokens. Empty means any client registered for the exchange grant. At
+    /// most 64 entries, none blank, each a client of this tenant. **Omitted on
+    /// an update, the stored list is kept**, unlike the other members; send
+    /// `[]` to clear it.
+    #[serde(default)]
+    pub allowed_client_ids: Option<Vec<String>>,
+    /// Accept each token of this provider for one exchange only. `false` by
+    /// default. **Omitted on an update, the stored value is kept.**
+    #[serde(default)]
+    pub single_use: Option<bool>,
 }
 
 impl TokenExchangeTrustRequest {
@@ -102,7 +125,11 @@ impl TokenExchangeTrustRequest {
     /// repository: this is the only layer that can tell an operator *which*
     /// field they got wrong, and a trust block that reaches storage malformed
     /// is one an admin later enables without being told.
-    fn into_domain(self) -> Result<TokenExchangeTrust, AxiamApiError> {
+    ///
+    /// `stored` is the block the write replaces. Only the two restrictions of
+    /// H-092 are taken from it when omitted: a caller written before they
+    /// existed re-sends the block without them, and must not lift them so.
+    fn into_domain(self, stored: &TokenExchangeTrust) -> Result<TokenExchangeTrust, AxiamApiError> {
         let subject_mapping = match self.subject_mapping.as_deref() {
             None => SubjectMapping::default(),
             Some(raw) => SubjectMapping::from_wire(raw).ok_or_else(|| {
@@ -120,6 +147,10 @@ impl TokenExchangeTrustRequest {
                 .max_token_age_secs
                 .unwrap_or(axiam_core::models::federation::DEFAULT_MAX_TOKEN_AGE_SECS),
             max_lifetime_secs: self.max_lifetime_secs,
+            allowed_client_ids: self
+                .allowed_client_ids
+                .unwrap_or_else(|| stored.allowed_client_ids.clone()),
+            single_use: self.single_use.unwrap_or(stored.single_use),
         };
         trust
             .validate()
@@ -139,6 +170,9 @@ pub struct TokenExchangeTrustResponse {
     pub max_token_age_secs: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_lifetime_secs: Option<i64>,
+    /// Empty: any client registered for the exchange grant.
+    pub allowed_client_ids: Vec<String>,
+    pub single_use: bool,
 }
 
 impl From<TokenExchangeTrust> for TokenExchangeTrustResponse {
@@ -150,6 +184,8 @@ impl From<TokenExchangeTrust> for TokenExchangeTrustResponse {
             scope_map: t.scope_map,
             max_token_age_secs: t.max_token_age_secs,
             max_lifetime_secs: t.max_lifetime_secs,
+            allowed_client_ids: t.allowed_client_ids,
+            single_use: t.single_use,
         }
     }
 }
@@ -304,6 +340,13 @@ pub struct CreateFederationConfigRequest {
     /// a non-SAML config, and audited (`federation.sha1_signatures_allowed`)
     /// when set to `true`.
     pub allow_sha1_signatures: Option<bool>,
+    /// The provider manages its accounts: a person whose account is linked to
+    /// it adds and removes no provider link themselves (`403`, `reason_code`
+    /// `managed_by_provider`), and gets no first password by reset mail.
+    /// Default `false`. For an organization's own provider. Holds while the
+    /// provider is disabled; a change is audited
+    /// (`federation.manages_accounts_changed`).
+    pub manages_accounts: Option<bool>,
     /// SAML only: the PEM certificate the IdP signs its metadata document
     /// with (#530). When set, the metadata must carry one SHA-2 signature on
     /// its `EntityDescriptor` root that verifies against it, or no sign-in
@@ -385,6 +428,9 @@ pub struct UpdateFederationConfigRequest {
     /// non-SAML config; turning it on is audited
     /// (`federation.sha1_signatures_allowed`).
     pub allow_sha1_signatures: Option<bool>,
+    /// The provider manages its accounts; see the create request. Omitted
+    /// leaves it.
+    pub manages_accounts: Option<bool>,
     /// SAML only: the IdP metadata signing certificate (#530). Explicit
     /// `null` clears it; omitted leaves it. Clearing it is audited
     /// (`federation.metadata_signing_cert_cleared`), and so is replacing it
@@ -455,6 +501,9 @@ pub struct FederationConfigResponse {
     /// SAML only: whether IdP responses signed with SHA-1 are accepted
     /// (default `false`; #531).
     pub allow_sha1_signatures: bool,
+    /// Whether the provider manages its accounts: the people linked to it
+    /// change none of their provider links themselves (default `false`).
+    pub manages_accounts: bool,
     /// SAML only: the certificate the IdP's metadata must be signed with
     /// (#530); `null` when the metadata is not signature-checked.
     pub idp_metadata_signing_cert_pem: Option<String>,
@@ -495,6 +544,7 @@ impl From<FederationConfig> for FederationConfigResponse {
             has_bundled_mark: c.provider_kind.has_bundled_mark(),
             button_icon: c.button_icon.clone(),
             allow_sha1_signatures: c.allow_sha1_signatures,
+            manages_accounts: c.manages_accounts,
             idp_metadata_signing_cert_pem: c.idp_metadata_signing_cert_pem.clone(),
             token_exchange: c.token_exchange.into(),
             native_login: c.native_login.into(),
@@ -516,7 +566,9 @@ pub struct OidcAuthorizeRequest {
     /// server generates the `state`, writes it into the authorization URL and
     /// returns it in the response. A caller-chosen value would let whoever
     /// chose it plant a link attempt another session completes.
+    /// **Deprecated**: do not send it.
     #[serde(default)]
+    #[schema(deprecated)]
     pub state: String,
     /// Nonce for replay protection (generated by the caller). Ignored: the
     /// server generates and keeps its own.
@@ -863,6 +915,130 @@ async fn audit_sha1_allowed<C: Connection + Clone>(
     }
 }
 
+/// H-092: every client id a write adds to a provider's token-exchange list must
+/// name an OAuth2 client of the provider's own tenant. One already stored is
+/// not looked up again, so deleting a client does not block later saves.
+async fn validate_allowed_clients<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    trust: &TokenExchangeTrust,
+    stored: &TokenExchangeTrust,
+) -> Result<(), AxiamApiError> {
+    for client_id in &trust.allowed_client_ids {
+        if stored.allowed_client_ids.contains(client_id) {
+            continue;
+        }
+        match state
+            .oauth2_client_repo
+            .get_by_client_id(tenant_id, client_id)
+            .await
+        {
+            Ok(_) => {}
+            Err(AxiamError::NotFound { .. }) => {
+                return Err(validation_err(format!(
+                    "token_exchange.allowed_client_ids: '{client_id}' is not an OAuth2 client \
+                     of this tenant"
+                )));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+/// H-092: the audit row for a changed client list or single-use switch, with
+/// both values. Never fails the request: the write it describes has been done.
+async fn audit_exchange_restrictions<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    config: &FederationConfig,
+    previous: &TokenExchangeTrust,
+) {
+    let current = &config.token_exchange;
+    if previous.allowed_client_ids == current.allowed_client_ids
+        && previous.single_use == current.single_use
+    {
+        return;
+    }
+    if let Err(error) = state
+        .audit_repo
+        .append(CreateAuditLogEntry {
+            tenant_id: user.tenant_id,
+            actor_id: user.user_id,
+            actor_type: ActorType::User,
+            action: AUDIT_TOKEN_EXCHANGE_RESTRICTIONS_CHANGED.to_string(),
+            resource_id: Some(config.id),
+            outcome: AuditOutcome::Success,
+            ip_address: client_ip(http_req),
+            metadata: Some(serde_json::json!({
+                "federation_config_id": config.id,
+                "provider": config.provider,
+                "previous_allowed_client_ids": previous.allowed_client_ids,
+                "allowed_client_ids": current.allowed_client_ids,
+                "previous_single_use": previous.single_use,
+                "single_use": current.single_use,
+            })),
+            organization_id: None,
+        })
+        .await
+    {
+        tracing::error!(
+            tenant_id = %user.tenant_id,
+            config_id = %config.id,
+            %error,
+            "a token-exchange restriction audit row could not be written"
+        );
+    }
+}
+
+/// LINK-MANAGED: the audit row for a provider that starts or stops managing its
+/// accounts, for the given `reason` if it is not a change of the setting.
+/// Never fails the request: the write it describes has been done.
+async fn audit_manages_accounts<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    config: &FederationConfig,
+    previous: bool,
+    reason: Option<&str>,
+) {
+    if previous == config.manages_accounts {
+        return;
+    }
+    let mut metadata = serde_json::json!({
+        "federation_config_id": config.id,
+        "provider": config.provider,
+        "previous_manages_accounts": previous,
+        "manages_accounts": config.manages_accounts,
+    });
+    if let Some(reason) = reason {
+        metadata["reason"] = reason.into();
+    }
+    if let Err(error) = state
+        .audit_repo
+        .append(CreateAuditLogEntry {
+            tenant_id: user.tenant_id,
+            actor_id: user.user_id,
+            actor_type: ActorType::User,
+            action: AUDIT_MANAGES_ACCOUNTS_CHANGED.to_string(),
+            resource_id: Some(config.id),
+            outcome: AuditOutcome::Success,
+            ip_address: client_ip(http_req),
+            metadata: Some(metadata),
+            organization_id: None,
+        })
+        .await
+    {
+        tracing::error!(
+            tenant_id = %user.tenant_id,
+            config_id = %config.id,
+            %error,
+            "the audit row of a changed manages_accounts could not be written"
+        );
+    }
+}
+
 /// Which of a SAML config's two signing certificates an audit row is about.
 #[derive(Clone, Copy)]
 enum SigningCertKind {
@@ -945,7 +1121,7 @@ fn validate_metadata_signing_cert(
 /// made the change; the metadata host did), in the configuration's tenant.
 /// Never fails the sign-in: the redirect it describes is already built.
 #[cfg(feature = "saml")]
-async fn audit_sso_host_change<C: Connection + Clone>(
+pub(crate) async fn audit_sso_host_change<C: Connection + Clone>(
     state: &AppState<C>,
     http_req: &HttpRequest,
     tenant_id: Uuid,
@@ -1067,7 +1243,11 @@ pub async fn create<C: Connection + Clone>(
     // an enabled trust block on one is not a harmless no-op — it is a claim in
     // the admin UI that tokens are being accepted when nothing could accept
     // them.
-    let token_exchange = req.token_exchange.map(|t| t.into_domain()).transpose()?;
+    let unrestricted = TokenExchangeTrust::default();
+    let token_exchange = req
+        .token_exchange
+        .map(|t| t.into_domain(&unrestricted))
+        .transpose()?;
     if let Some(ref t) = token_exchange
         && t.enabled
         && protocol != FederationProtocol::OidcConnect
@@ -1075,6 +1255,9 @@ pub async fn create<C: Connection + Clone>(
         return Err(validation_err(
             "token_exchange is only supported for OidcConnect providers",
         ));
+    }
+    if let Some(ref t) = token_exchange {
+        validate_allowed_clients(&state, user.tenant_id, t, &unrestricted).await?;
     }
 
     // G-A: the native sign-in block is validated on its own and then against
@@ -1139,6 +1322,7 @@ pub async fn create<C: Connection + Clone>(
             require_pkce: req.require_pkce,
             button_icon: req.button_icon,
             allow_sha1_signatures: req.allow_sha1_signatures,
+            manages_accounts: req.manages_accounts,
             idp_metadata_signing_cert_pem: req.idp_metadata_signing_cert_pem,
         })
         .await?;
@@ -1166,6 +1350,8 @@ pub async fn create<C: Connection + Clone>(
     if config.allow_sha1_signatures {
         audit_sha1_allowed(&state, &http_req, &user, &config).await;
     }
+    audit_exchange_restrictions(&state, &http_req, &user, &config, &unrestricted).await;
+    audit_manages_accounts(&state, &http_req, &user, &config, false, None).await;
 
     Ok(HttpResponse::Created().json(FederationConfigResponse::from(config)))
 }
@@ -1241,7 +1427,7 @@ pub async fn get<C: Connection + Clone>(
     responses(
         (status = 200, description = "Federation config updated",
          body = FederationConfigResponse),
-        (status = 400, description = "`validation_error`: an invalid field, or a non-SAML config's `metadata_url`, `token_endpoint` or `userinfo_endpoint` moved to a new value without `client_secret` in the same request"),
+        (status = 400, description = "`validation_error`: an invalid field, or a non-SAML config's `metadata_url`, `token_endpoint` or `userinfo_endpoint` moved to a new value without `client_secret` in the same request, or `apple_team_id` and `apple_key_id` set or cleared without it (the stored secret is the `.p8` key with them and is sent as it is without them)"),
         (status = 404, description = "Federation config not found"),
     ),
     security(("bearer" = []))
@@ -1330,7 +1516,10 @@ pub async fn update<C: Connection + Clone>(
         }
     }
 
-    let token_exchange = req.token_exchange.map(|t| t.into_domain()).transpose()?;
+    let token_exchange = req
+        .token_exchange
+        .map(|t| t.into_domain(&existing.token_exchange))
+        .transpose()?;
     if let Some(ref t) = token_exchange
         && t.enabled
         && existing.protocol != FederationProtocol::OidcConnect
@@ -1338,6 +1527,9 @@ pub async fn update<C: Connection + Clone>(
         return Err(validation_err(
             "token_exchange is only supported for OidcConnect providers",
         ));
+    }
+    if let Some(ref t) = token_exchange {
+        validate_allowed_clients(&state, user.tenant_id, t, &existing.token_exchange).await?;
     }
 
     // G-A: checked against the block the row will hold after this write —
@@ -1385,6 +1577,18 @@ pub async fn update<C: Connection + Clone>(
         button_icon: patched(&req.button_icon, &existing.button_icon),
     };
     validate_login_provider_fields(existing.protocol, &login_fields)?;
+    // H-155 follow-up: with both identifiers the stored secret is Apple's
+    // `.p8` signing key and never leaves AXIAM; without them it is sent to the
+    // token endpoint as it is. Kept across the change, the key would be sent.
+    let will_mint = existing.provider_kind == ProviderKind::Apple
+        && login_fields.apple_team_id.is_some()
+        && login_fields.apple_key_id.is_some();
+    if will_mint != existing.mints_client_secret() && req.client_secret.is_none() {
+        return Err(validation_err(
+            "setting or clearing apple_team_id and apple_key_id changes what the stored \
+             secret is, and requires client_secret in the same request",
+        ));
+    }
     validate_allow_sha1(existing.protocol, req.allow_sha1_signatures)?;
     validate_metadata_signing_cert(
         existing.protocol,
@@ -1425,11 +1629,30 @@ pub async fn update<C: Connection + Clone>(
     };
 
     // If the caller is rotating the client_secret, encrypt it before storage
-    // (SEC-045). Plaintext never reaches the DB layer.
-    let new_secret_plaintext = req.client_secret.clone();
+    // (SEC-045): plaintext never reaches the DB layer. It is stored by the same
+    // write as the fields it belongs to, so no failure leaves the old secret
+    // beside a new endpoint.
+    let encrypted_client_secret = match &req.client_secret {
+        Some(plaintext) => {
+            let enc_key = state.auth_config.federation_encryption_key.ok_or_else(|| {
+                AxiamApiError(AxiamError::Validation {
+                    message: "federation encryption key not configured".into(),
+                })
+            })?;
+            let (nonce, ciphertext) = encrypt_client_secret(&enc_key, plaintext).map_err(|e| {
+                AxiamApiError(AxiamError::Internal(format!(
+                    "failed to encrypt federation secret: {e}"
+                )))
+            })?;
+            Some(EncryptedClientSecret {
+                nonce,
+                ciphertext,
+                key_version: current_key_version(),
+            })
+        }
+        None => None,
+    };
 
-    // Update non-secret fields via the standard update path (client_secret = None means
-    // "no change to secret columns").
     let config = state
         .federation
         .federation_config_repo
@@ -1440,7 +1663,8 @@ pub async fn update<C: Connection + Clone>(
                 provider: req.provider,
                 metadata_url: req.metadata_url,
                 client_id: req.client_id,
-                client_secret: None, // handled separately below
+                client_secret: None, // plaintext never stored
+                encrypted_client_secret,
                 attribute_map: req.attribute_map,
                 enabled: req.enabled,
                 idp_signing_cert_pem: req.idp_signing_cert_pem,
@@ -1459,36 +1683,11 @@ pub async fn update<C: Connection + Clone>(
                 require_pkce: req.require_pkce,
                 button_icon: req.button_icon,
                 allow_sha1_signatures: req.allow_sha1_signatures,
+                manages_accounts: req.manages_accounts,
                 idp_metadata_signing_cert_pem: req.idp_metadata_signing_cert_pem,
             },
         )
         .await?;
-
-    // If a new secret was provided, encrypt and store it now.
-    if let Some(ref plaintext) = new_secret_plaintext {
-        let enc_key = state.auth_config.federation_encryption_key.ok_or_else(|| {
-            AxiamApiError(AxiamError::Validation {
-                message: "federation encryption key not configured".into(),
-            })
-        })?;
-        let (nonce_b64, ciphertext_b64) =
-            encrypt_client_secret(&enc_key, plaintext).map_err(|e| {
-                AxiamApiError(AxiamError::Internal(format!(
-                    "failed to encrypt federation secret: {e}"
-                )))
-            })?;
-        state
-            .federation
-            .federation_config_repo
-            .set_encrypted_secret(
-                user.tenant_id,
-                config.id,
-                nonce_b64,
-                ciphertext_b64,
-                current_key_version(),
-            )
-            .await?;
-    }
 
     // Reload to return canonical state.
     let config = state
@@ -1499,6 +1698,16 @@ pub async fn update<C: Connection + Clone>(
     if sha1_turned_on {
         audit_sha1_allowed(&state, &http_req, &user, &config).await;
     }
+    audit_exchange_restrictions(&state, &http_req, &user, &config, &existing.token_exchange).await;
+    audit_manages_accounts(
+        &state,
+        &http_req,
+        &user,
+        &config,
+        existing.manages_accounts,
+        None,
+    )
+    .await;
     if let Some(action) = metadata_cert_change {
         audit_signing_cert_change(
             &state,
@@ -1541,16 +1750,21 @@ pub async fn delete<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
+    http_req: HttpRequest,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("federation:delete", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let id = path.into_inner();
-    state
+    // From the deleted row: an update a moment before the delete counts.
+    let mut config = state
         .federation
         .federation_config_repo
-        .delete(user.tenant_id, id)
+        .delete_returning(user.tenant_id, id)
         .await?;
+    // The accounts linked to it are managed no longer.
+    let managed = std::mem::take(&mut config.manages_accounts);
+    audit_manages_accounts(&state, &http_req, &user, &config, managed, Some("deleted")).await;
     Ok(HttpResponse::NoContent().finish())
 }
 
@@ -1589,7 +1803,8 @@ pub async fn delete<C: Connection + Clone>(
         (status = 400, description = "Missing step-up or invalid request"),
         (status = 401, description = "Wrong current password, or provider not available"),
         (status = 403, description = "Not a console sign-in, or the account has no password \
-         of its own"),
+         of its own (`step_up_required` or `step_up_unavailable`): this operation takes no \
+         step-up token, `/api/v1/users/me/federation-links/start` does"),
     ),
     security(("bearer" = []))
 )]
@@ -1597,6 +1812,7 @@ pub async fn delete<C: Connection + Clone>(
 pub async fn oidc_authorize<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
+    http_req: HttpRequest,
     body: web::Json<OidcAuthorizeRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let req = body.into_inner();
@@ -1609,12 +1825,14 @@ pub async fn oidc_authorize<C: Connection + Clone>(
     }
     validate_redirect_uri(&req.redirect_uri)?;
     super::federation_login::require_deployment_spa_origin(&state, &req.redirect_uri)?;
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
     // Linking adds a way into the account: the current password first, before
     // anything is stored or any provider is contacted (U-2b, H1).
-    super::federation_account_links::require_link_step_up(
+    super::federation_link_step_up::require_link_step_up(
         &state,
         &user,
         req.current_password.as_deref(),
+        None,
         "link a sign-in provider",
     )
     .await?;
@@ -1632,6 +1850,7 @@ pub async fn oidc_authorize<C: Connection + Clone>(
         &req.redirect_uri,
         random_base64url(),
         None,
+        false,
     )
     .await?;
 
@@ -1685,6 +1904,7 @@ pub async fn oidc_callback<C: Connection + Clone>(
     }
     // An unconfigured deployment says so before any state is spent.
     super::federation_login::oidc_service(&state)?;
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
 
     let row = super::federation_account_links::consume_link_state(
         &state,
@@ -1692,6 +1912,7 @@ pub async fn oidc_callback<C: Connection + Clone>(
         &user,
         &req.state,
         Some(req.config_id),
+        &[None],
     )
     .await?;
     let (link, _already, _config) = super::federation_account_links::complete_browser_link(
@@ -1916,7 +2137,10 @@ pub struct SamlMetadataQuery {
         (status = 400, description = "Missing step-up or invalid request"),
         (status = 401, description = "Wrong current password"),
         (status = 403, description = "Not a console sign-in, or the account has no password \
-         of its own"),
+         of its own (`step_up_required` or `step_up_unavailable`): this operation takes no \
+         step-up token, `/api/v1/users/me/federation-links/start` does"),
+        (status = 404, description = "No such provider is available to the caller's tenant, \
+         its own or inherited from the organization"),
     ),
     security(("bearer" = []))
 )]
@@ -1931,21 +2155,31 @@ pub async fn saml_authn_request<C: Connection + Clone>(
     if req.acs_url.is_empty() {
         return Err(validation_err("acs_url must not be empty"));
     }
-    super::federation_account_links::require_link_step_up(
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
+    super::federation_link_step_up::require_link_step_up(
         &state,
         &user,
         req.current_password.as_deref(),
+        None,
         "link a sign-in provider",
     )
     .await?;
     let tenant_id = user.principal_tenant_id;
+
+    // H-138: as at sign-in, a provider inherited from the organization is the
+    // tenant's too. Its configuration lives in the tenant that owns it; the
+    // request is recorded for the caller's.
+    let resolved =
+        super::federation_account_links::resolve_config_for_link(&state, tenant_id, req.config_id)
+            .await?;
+    let owner_tenant_id = resolved.config.tenant_id;
 
     // QUAL-07: SamlFederationService is now a hoisted AppState singleton.
     let result = state
         .federation
         .saml_federation_service
         .build_authn_request_with(
-            tenant_id,
+            owner_tenant_id,
             req.config_id,
             &req.acs_url,
             req.relay_state,
@@ -1954,7 +2188,7 @@ pub async fn saml_authn_request<C: Connection + Clone>(
         .await
         .map_err(axiam_core::error::AxiamError::from)?;
     if let Some(change) = &result.sso_host_change {
-        audit_sso_host_change(&state, &http_req, tenant_id, req.config_id, change).await;
+        audit_sso_host_change(&state, &http_req, owner_tenant_id, req.config_id, change).await;
     }
     state
         .federation
@@ -1972,6 +2206,9 @@ pub async fn saml_authn_request<C: Connection + Clone>(
             browser_binding_hash: None,
             reauthenticate_after: Some(Utc::now()),
             link_user_id: Some(user.user_id),
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await?;
 
@@ -2008,6 +2245,7 @@ pub async fn saml_authn_request<C: Connection + Clone>(
         (status = 401, description = "No request issued to the caller answered, or the \
          response did not verify"),
         (status = 403, description = "Not a console sign-in"),
+        (status = 404, description = "The provider is no longer available to the caller's tenant"),
         (status = 409, description = "The asserted identity is linked to another account"),
     ),
     security(("bearer" = []))
@@ -2026,6 +2264,7 @@ pub async fn saml_acs<C: Connection + Clone>(
     if req.acs_url.is_empty() {
         return Err(validation_err("acs_url must not be empty"));
     }
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
     let unanswered = || {
         AxiamApiError(AxiamError::AuthenticationFailed {
             reason: "this SAML response answers no request issued to the signed-in account; \
@@ -2045,17 +2284,22 @@ pub async fn saml_acs<C: Connection + Clone>(
         &user,
         &saml_link_state_key(&in_response_to),
         Some(req.config_id),
+        &[None],
     )
     .await?;
     let acs_url = row.idp_redirect_uri.clone().unwrap_or_default();
     if acs_url != req.acs_url {
         return Err(unanswered());
     }
-    let config = state
-        .federation
-        .federation_config_repo
-        .get_by_id(row.tenant_id, row.federation_config_id)
-        .await?;
+    // Resolved again (H-138): the provider may have been disabled, or no
+    // longer be inherited, since the request was built.
+    let config = super::federation_account_links::resolve_config_for_link(
+        &state,
+        row.tenant_id,
+        row.federation_config_id,
+    )
+    .await?
+    .config;
     let verified = state
         .federation
         .saml_federation_service
@@ -2097,6 +2341,7 @@ pub async fn saml_acs<C: Connection + Clone>(
         &config,
         &identity,
         "saml",
+        false,
     )
     .await?;
     Ok(HttpResponse::Ok().json(OidcCallbackResponse {
@@ -2366,11 +2611,15 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), AxiamApiError> {
 /// `require_mfa` is refused rather than dropped, because a federated sign-in
 /// has no step-up branch to route it into. See
 /// `AuthService::intercept_federated_login_post_auth`.
+///
+/// Not asked about an account this sign-in has just created
+/// (`newly_provisioned`): [`sso_new_account_gate`] asked before it existed.
 pub(crate) async fn sso_login_post_auth<C: Connection + Clone>(
     state: &web::Data<AppState<C>>,
     http_req: &actix_web::HttpRequest,
     tenant_id: Uuid,
     user: &axiam_core::models::user::User,
+    newly_provisioned: bool,
 ) -> Result<(), AxiamApiError> {
     use crate::extractors::client_info::{client_ip, user_agent};
     // F4 P23W1-04 — the account, before anything else. A federated callback
@@ -2379,12 +2628,12 @@ pub(crate) async fn sso_login_post_auth<C: Connection + Clone>(
     // the next "Sign in with …": the upstream account is not ours to suspend.
     // Every federated sign-in passes through here before a session or a
     // handoff code exists, so this is the one place to ask. The rule is
-    // `account_may_act` — the one `/oauth2/authorize` and the OAuth2 grants
-    // apply, and the one T-160 applies to token exchange: suspended statuses
-    // are refused, `PendingVerification` is not, because every federated
-    // account holds it for life. The refusal is the sign-in refusal a password
-    // login gets, and it is shown only to whoever the identity provider has
-    // just authenticated.
+    // `account_may_be_issued_a_token`, shared with the native ID-token grant
+    // and the token exchange: suspended statuses and a running failed-login
+    // lockout (#1037) are refused, `PendingVerification` is not, because every
+    // federated account holds it for life. The refusal is the sign-in refusal a
+    // password login gets, and it is shown only to whoever the identity provider
+    // has just authenticated.
     //
     // U-5: that refusal is `invalid credentials`, as a wrong password gets, and
     // the real status goes to the audit trail — never to the caller.
@@ -2393,6 +2642,9 @@ pub(crate) async fn sso_login_post_auth<C: Connection + Clone>(
         .admit_federated_account(user, "federation", client_ip(http_req).as_deref())
         .await
         .map_err(AxiamApiError)?;
+    if newly_provisioned {
+        return Ok(());
+    }
     state
         .auth_service
         .intercept_federated_login_post_auth(
@@ -2406,6 +2658,19 @@ pub(crate) async fn sso_login_post_auth<C: Connection + Clone>(
         )
         .await
         .map_err(AxiamApiError)
+}
+
+/// What the reactors are asked before a federated callback creates the account
+/// of a first sign-in (PC-1, H-153): `user.pre_create`, then `login.post_auth`
+/// with the payload [`sso_login_post_auth`] sends for an account that existed.
+pub(crate) fn sso_new_account_gate<C: Connection + Clone>(
+    state: &web::Data<AppState<C>>,
+    http_req: &actix_web::HttpRequest,
+) -> axiam_auth::new_account::NewAccountGate {
+    use crate::extractors::client_info::{client_ip, user_agent};
+    state
+        .auth_service
+        .new_account_gate(Uuid::nil(), client_ip(http_req), user_agent(http_req))
 }
 
 /// Bound an upstream identity provider's authentication instant by the moment
@@ -2514,7 +2779,8 @@ pub(crate) async fn issue_sso_session<C: Connection + Clone>(
             // — would otherwise lack.
             AuthenticationEvidence::upstream(upstream_auth_time, Utc::now(), vec![Amr::Fed]),
             // SR10-1: no AXIAM credential was verified here — the upstream
-            // provider's assertion was — so there is no version to carry.
+            // provider's assertion was — so there is no version to carry. The
+            // account's status is still re-read after the session commits.
             None,
         )
         .await?;
@@ -2762,6 +3028,9 @@ pub async fn oidc_start_public<C: Connection + Clone>(
             // recognisably an upstream session that was reused.
             reauthenticate_after: b.reauthenticate.then(chrono::Utc::now),
             link_user_id: None,
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await?;
 
@@ -2792,6 +3061,9 @@ pub async fn oidc_start_public<C: Connection + Clone>(
         (status = 200, description = "OIDC callback: cookies set",
          body = SsoLoginSuccessResponse),
         (status = 401, description = "State not found or expired"),
+        (status = 409, description = "The address already has an account that is not linked to \
+         this provider; `link_offer`, when present, offers to link it",
+         body = LinkOfferConflictResponse),
     )
 )]
 #[allow(clippy::too_many_arguments)]
@@ -2838,7 +3110,7 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
 
     let service = oidc_service(&state)?;
 
-    let callback_result = service
+    let callback_result = match service
         .handle_callback_for(
             &resolved.config,
             tenant_id,
@@ -2850,19 +3122,26 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
             &expected_nonce,
             login_state.code_verifier.as_deref(),
             None,
+            &sso_new_account_gate(&state, &http_req),
         )
         .await
-        .map_err(axiam_core::error::AxiamError::from)?;
+    {
+        Ok(result) => result,
+        Err(e) => {
+            return refuse_with_offer(&state, &http_req, &login_state, e, Door::Json).await;
+        }
+    };
 
     let callback_upstream_auth_time =
         verified_upstream_auth_time(&resolved.config, callback_result.upstream_auth_time);
     // #838 — a re-authentication hop must not be answered by an upstream
     // session older than the sign-in itself.
-    require_fresh_upstream(
+    let callback_upstream_auth_time = require_fresh_upstream(
         &resolved.config,
         login_state.reauthenticate_after,
         callback_upstream_auth_time,
     )?;
+    let newly_provisioned = callback_result.newly_provisioned;
     let user = callback_result.user;
 
     // SEC-095: `login.post_auth` fires here too, not only on the password
@@ -2871,7 +3150,7 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
     // "After credentials verify, before session issuance". Before this, a
     // reactor registered to veto logins (the feature's own worked example is
     // an embargoed-region veto) was bypassed by clicking "Sign in with Okta".
-    sso_login_post_auth(&state, &http_req, tenant_id, &user).await?;
+    sso_login_post_auth(&state, &http_req, tenant_id, &user, newly_provisioned).await?;
 
     issue_sso_session(
         &state,
@@ -2998,6 +3277,9 @@ pub async fn saml_login_public<C: Connection + Clone>(
             browser_binding_hash: Some(binding.hash),
             reauthenticate_after: b.reauthenticate.then(chrono::Utc::now),
             link_user_id: None,
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await?;
 
@@ -3030,6 +3312,9 @@ pub async fn saml_login_public<C: Connection + Clone>(
         (status = 200, description = "SAML ACS: cookies set",
          body = SsoLoginSuccessResponse),
         (status = 401, description = "State not found or expired"),
+        (status = 409, description = "The address already has an account that is not linked to \
+         this provider; `link_offer`, when present, offers to link it",
+         body = LinkOfferConflictResponse),
     )
 )]
 #[allow(clippy::too_many_arguments)]
@@ -3075,7 +3360,7 @@ pub async fn saml_acs_public<C: Connection + Clone>(
 
     // QUAL-07: SamlFederationService is now a hoisted AppState singleton.
     // Run the verified SAML flow (04-03): signature verify + replay check.
-    let callback_result = state
+    let callback_result = match state
         .federation
         .saml_federation_service
         .handle_saml_response_for(
@@ -3099,22 +3384,29 @@ pub async fn saml_acs_public<C: Connection + Clone>(
             // Some (this path already enforces presence-and-equality above) —
             // pass false for clarity.
             false,
+            &sso_new_account_gate(&state, &http_req),
         )
         .await
-        .map_err(axiam_core::error::AxiamError::from)?;
+    {
+        Ok(result) => result,
+        Err(e) => {
+            return refuse_with_offer(&state, &http_req, &login_state, e, Door::Json).await;
+        }
+    };
 
     let callback_upstream_auth_time =
         verified_upstream_auth_time(&resolved.config, callback_result.upstream_auth_time);
     // #838 — `ForceAuthn` was asked for; `AuthnInstant` must show it happened.
-    require_fresh_upstream(
+    let callback_upstream_auth_time = require_fresh_upstream(
         &resolved.config,
         login_state.reauthenticate_after,
         callback_upstream_auth_time,
     )?;
+    let newly_provisioned = callback_result.newly_provisioned;
     let user = callback_result.user;
 
     // SEC-095 — see the identical call in `oidc_callback_public`.
-    sso_login_post_auth(&state, &http_req, tenant_id, &user).await?;
+    sso_login_post_auth(&state, &http_req, tenant_id, &user, newly_provisioned).await?;
 
     issue_sso_session(
         &state,

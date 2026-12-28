@@ -104,17 +104,43 @@ path, an unrecognized op — returns `400` with `scimType: invalidPath` or
 
 ### Request limits
 
-Every `/scim/v2` route refuses a JSON body larger than **64 KiB** with `413`
+Every `/scim/v2` route refuses a JSON body larger than **256 KiB** with `413`
 in the SCIM error envelope (no `scimType`: RFC 7644 §3.12 defines none for
-`413`), the same bound the `/api/v1` scopes apply. A Group
-`PATCH` may carry at most **100 operations** and **1,000 member changes**
-(one per `members` value entry, plus one per value-less `remove` or
-`replace`); beyond either, the response is `400` with `scimType: tooMany` and
-nothing is applied. Repeated member ids are collapsed before any database
-work (the last action on an id wins, and a value-less `remove` or `replace`
-discards every earlier member action), so a client that re-sends the same id
-costs one repository call. IdPs that push large groups should batch their
-member changes across several requests.
+`413`). That is four times the bound of the `/api/v1` scopes: Okta pushes 1,000
+members in one request, which with their display names does not fit in 64 KiB.
+
+| One request may carry | At most | Beyond it |
+| --- | --- | --- |
+| `Operations` in a `PATCH` of a user or a group | 1,000 | `400`, `scimType: tooMany` |
+| members, over the whole request | 1,000 | `400`, `scimType: tooMany` |
+
+A refused request applies nothing. The members of a group `PATCH` are counted
+over **all** its operations together: one per `members` value entry, plus one
+per value-less `remove` or `replace`. The `members` of a `POST` or `PUT` are
+counted the same way. A group may have more members than that: send the others
+in further `PATCH` requests, because a `PUT` replaces the whole list and so
+cannot describe a larger group.
+
+What one request costs is bounded by the members, not by its size or its number
+of operations. Repeated member ids are collapsed before any database work (the
+last action on an id wins, and a value-less `remove` or `replace` discards every
+earlier member action). The dearest request is one that empties a group and
+adds 999 others: one read of the group's member ids, one `DELETE` statement per
+500 members it had, and per added member one check and one insert.
+
+`PUT` and "remove all members" remove **every** member that should go, whatever
+the size of the group. If that fails half way the answer is an error, and
+sending the same request again finishes it.
+
+### A group shows at most 1,000 members
+
+The `members` array of a group, in every answer that carries one, holds the
+first 1,000 members by creation date, without saying that there are more. It does
+not affect what a write does.
+
+`filter=externalId eq "…"` on `/Users` and `/Groups` searches the whole tenant, for
+exactly that value. AXIAM does not keep `externalId` unique: when two entries hold
+the same one, both are returned, and `totalResults` counts both.
 
 ## Authentication and tenant scoping
 
@@ -186,6 +212,39 @@ party holds for its user) gets `403` on `PUT`, `PATCH` or `DELETE` of the
 caller's own `/scim/v2/Users/{id}`, before anything is read or written; these
 are the person's own acts, as on `PUT /api/v1/users/{user_id}`. Provisioning
 tokens, and administrators acting on other users, are unaffected.
+
+**A user created without a `password` has none of its own.** It is there for an
+external sign-in. Wrong passwords for it are refused but not counted, so nobody
+can lock it by guessing. It is counted like any other account once it has a
+password, set through SCIM or by a password reset.
+
+**A reactor may refuse or change a new user.** `POST /scim/v2/Users` asks the
+tenant's [`user.pre_create` reactors](../admin/reactors.md) before anything is
+written. A refusal answers `403` in the SCIM error format and creates nothing. A
+reactor may change `userName` and the e-mail address, so read them from the
+response instead of assuming what was sent.
+
+**A changed e-mail address must be verified again.** A `PUT` or `PATCH` that
+changes a user's address writes it unverified and mails it a verification link,
+as `PUT /api/v1/users/{id}` does. The previous address, if it was verified, gets
+[a notice with a link that locks the account](../admin/account-lock-reports.md).
+Moving a company to a new mail domain therefore sends two mails per person.
+Until the link is followed, relying parties are told `email_verified: false` and
+no password reset is mailed to the address. Repeating the address the account has
+changes nothing. Addresses are compared as they are written, so another letter
+case is another address. The directory sync follows the same rule for the
+addresses it writes.
+
+**Only an administrator unlocks an account.** While an account is locked, by an
+administrator or by its owner's report, a `PUT` or `PATCH` answers `409` and
+writes nothing if it sends `active: true`, sets a password, or would change
+`userName` or the e-mail address. Everything else works as usual, and so does
+repeating the values the account has. `active: false` ends the account's
+sessions and refresh tokens, but the account stays locked, so a later
+`active: true` is refused too. A provider whose periodic sync sends
+`active: true` for a locked account gets this `409` until the account is
+unlocked in AXIAM. (An account that repeated wrong passwords locked for a time
+is not concerned: that lock ends by itself.)
 
 **Deprovisioning is immediate.** A SCIM `password` write, an `active: false`
 (via `PUT` or `PATCH`), and `DELETE /scim/v2/Users/{id}` each revoke every
@@ -262,23 +321,13 @@ integration may be using it.
 
 See `claude_dev/scim-provisioning-token-design.md` for the design reasoning.
 
-### A known limitation: the bearer principal is a user, not a service account
+### The bearer principal is a user, not a service account
 
-AXIAM has a `service_account` concept explicitly for machine-to-machine
-auth, and it would be the natural fit for a SCIM bearer principal. It
-doesn't work yet: AXIAM's RBAC role-assignment edge
-(`RoleRepository::assign_to_user` / `get_user_role_assignments`) is
-hard-scoped to the `user` table today, so a `service_account` subject
-cannot hold **any** RBAC permission, `scim:provision` included. That gap
-predates this crate and touches `axiam-db`/`axiam-authz`, both outside this
-task's scope — it's flagged here so a follow-on (the planned SCIM
-token-management UI, or a dedicated RBAC fix) has a precise pointer.
-
-Until then, the bearer principal is a **dedicated tenant user** — see the
-setup steps below. Its access token is a normal 15-minute AXIAM access
-token (Security Standards: short-lived access tokens), which is short for a
-"paste once into an IdP" workflow; the setup steps note the operational
-trade-off and a mitigation.
+A service account can hold roles, `scim:provision` included, but it cannot call
+`/scim/v2`: it signs in with a machine token (audience `axiam:m2m`), and SCIM
+accepts only a user's token or a provisioning token. So the principal is a
+**dedicated tenant user**, and the credential to give the identity provider is a
+provisioning token bound to it (above).
 
 ### Setup (either IdP)
 
@@ -299,9 +348,9 @@ trade-off and a mitigation.
 5. **Rotation**: because the token is short-lived, run a small scheduled
    job (cron / Kubernetes `CronJob`) that calls `POST /api/v1/auth/refresh`
    and pushes the new access token into the IdP via its own management API
-   before the old one expires. This is a real operational cost worth
-   stating plainly rather than glossing over — see the limitation above for
-   why a long-lived machine credential isn't available yet.
+   before the old one expires. A
+   [provisioning token](#provisioning-tokens--the-credential-to-actually-use)
+   spares you steps 4 and 5.
 
 ## Okta walkthrough
 

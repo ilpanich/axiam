@@ -20,6 +20,7 @@
 //! `/api/v1/groups/*` regardless.
 
 use actix_web::{HttpRequest, HttpResponse, web};
+use axiam_core::error::AxiamError;
 use axiam_core::models::group::{CreateGroup, Group, UpdateGroup};
 use axiam_core::repository::{GroupRepository, Pagination};
 use serde::{Deserialize, Serialize};
@@ -28,21 +29,24 @@ use surrealdb::Connection;
 use uuid::Uuid;
 
 use axiam_api_rest::authz::AuthzData;
+use axiam_api_rest::network_gate::CacheFlush;
 use axiam_api_rest::state::AppState;
 
 use crate::auth::{ScimPrincipal, require_scim_provision};
 use crate::error::ScimError;
-use crate::patch::{GroupPatchDelta, MemberAction, PatchRequest, parse_group_patch};
+use crate::patch::{
+    GroupPatchDelta, MAX_MEMBER_ACTIONS, MemberAction, PatchRequest, parse_group_patch,
+};
 use crate::schema::GROUP_SCHEMA;
 use crate::scim_metadata;
 use crate::users::{
     ScimListQuery, ScimListResponse, ScimMeta, clamp_count, location_url, start_index_to_offset,
 };
 
-/// Full-membership scan/embed cap — mirrors `users.rs::EXTERNAL_ID_SCAN_CAP`
-/// for the same "documented limitation, not silent truncation" reason. A
-/// group with more members than this shows only the first
-/// [`MEMBER_EMBED_CAP`] (by creation order) in the `members` array; SCIM's
+/// Cap on the members embedded in an answer, a documented limitation
+/// (`docs/api/scim-provisioning.md`). Only ever for answers: what a write removes is
+/// worked out from [`GroupRepository::get_member_ids`] (SCIM-1000). A group
+/// with more members than this shows only the first [`MEMBER_EMBED_CAP`] (by creation order) in the `members` array; SCIM's
 /// own answer to this (`excludedAttributes=members` + a separate
 /// `/Groups/{id}/members`-style fetch) is out of B4's scope.
 const MEMBER_EMBED_CAP: u64 = 1000;
@@ -153,6 +157,32 @@ async fn flush_member(authz: &AuthzData, tenant_id: Uuid, member: Uuid) -> Resul
     Ok(())
 }
 
+/// H-145: a create and a full replace make one repository call per member, as a
+/// PATCH does, and are held to the same cap, before anything is written.
+fn refuse_too_many_members(req: &ScimGroupWrite) -> Result<(), ScimError> {
+    if req.members.len() > MAX_MEMBER_ACTIONS {
+        return Err(ScimError::too_many(format!(
+            "a group may be written with at most {MAX_MEMBER_ACTIONS} members in one \
+             request; add the others with PATCH"
+        )));
+    }
+    Ok(())
+}
+
+/// Remove every user from the group. Set-based and in bounded steps; an error
+/// half way is an error, and the request again removes the rest.
+async fn remove_all_members<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    group_id: Uuid,
+) -> Result<(), AxiamError> {
+    let members = state.group_repo.get_member_ids(tenant_id, group_id).await?;
+    state
+        .group_repo
+        .remove_members(tenant_id, group_id, &members)
+        .await
+}
+
 fn build_scim_metadata(external_id: &Option<String>) -> Value {
     let mut metadata = json!({});
     if let Some(ext) = external_id {
@@ -179,66 +209,29 @@ pub async fn list<C: Connection + Clone>(
     let offset = start_index_to_offset(query.start_index);
     let limit = clamp_count(query.count);
 
-    let groups: Vec<Group> = match query.filter {
-        None => {
-            let result = state
-                .group_repo
-                .list(
-                    user.tenant_id(),
-                    Pagination {
-                        offset,
-                        limit,
-                        search: None,
-                    },
-                )
-                .await?;
-            let mut resources = Vec::with_capacity(result.items.len());
-            for g in &result.items {
-                let members = scim_members(&state, user.tenant_id(), g.id).await?;
-                resources.push(ScimGroup::build(g, members, &http_req));
-            }
-            return Ok(HttpResponse::Ok().json(ScimListResponse::new(
-                resources,
-                result.total,
-                start_index,
-            )));
-        }
+    let paging = Pagination {
+        offset,
+        limit,
+        search: None,
+    };
+    let result = match query.filter {
+        None => state.group_repo.list(user.tenant_id(), paging).await?,
         Some(raw) => {
             // Groups only support `externalId eq` (B4: `userName eq` is a
             // User-only attribute).
             let filter = crate::filter::parse_eq_filter(&raw, &["externalid"])?;
-            let all = state
+            state
                 .group_repo
-                .list(
-                    user.tenant_id(),
-                    Pagination {
-                        offset: 0,
-                        limit: MEMBER_EMBED_CAP,
-                        search: None,
-                    },
-                )
-                .await?;
-            all.items
-                .into_iter()
-                .filter(|g| {
-                    scim_metadata::get_str(&g.metadata, "externalId").as_deref()
-                        == Some(filter.value.as_str())
-                })
-                .collect()
+                .list_by_external_id(user.tenant_id(), &filter.value, paging)
+                .await?
         }
     };
-
-    let total = groups.len() as u64;
-    let mut resources = Vec::new();
-    for g in groups
-        .into_iter()
-        .skip(offset as usize)
-        .take(limit as usize)
-    {
+    let mut resources = Vec::with_capacity(result.items.len());
+    for g in &result.items {
         let members = scim_members(&state, user.tenant_id(), g.id).await?;
-        resources.push(ScimGroup::build(&g, members, &http_req));
+        resources.push(ScimGroup::build(g, members, &http_req));
     }
-    Ok(HttpResponse::Ok().json(ScimListResponse::new(resources, total, start_index)))
+    Ok(HttpResponse::Ok().json(ScimListResponse::new(resources, result.total, start_index)))
 }
 
 /// `GET /scim/v2/Groups/{id}`
@@ -266,6 +259,7 @@ pub async fn create<C: Connection + Clone>(
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let req = body.into_inner();
+    refuse_too_many_members(&req)?;
 
     let created = state
         .group_repo
@@ -314,8 +308,9 @@ pub async fn replace<C: Connection + Clone>(
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let id = path.into_inner();
-    let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
     let req = body.into_inner();
+    refuse_too_many_members(&req)?;
+    let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
 
     let mut metadata = current.metadata.clone();
     if let Some(obj) = metadata.as_object_mut() {
@@ -338,39 +333,44 @@ pub async fn replace<C: Connection + Clone>(
         )
         .await?;
 
+    // Every member, not a page of them (SCIM-1000): one that is not seen here
+    // keeps the rights of the group, or is added a second time.
     let current_member_ids: std::collections::HashSet<Uuid> = state
         .group_repo
-        .get_members(
-            user.tenant_id(),
-            id,
-            Pagination {
-                offset: 0,
-                limit: MEMBER_EMBED_CAP,
-                search: None,
-            },
-        )
+        .get_member_ids(user.tenant_id(), id)
         .await?
-        .items
         .into_iter()
-        .map(|u| u.id)
         .collect();
     let requested_ids: std::collections::HashSet<Uuid> =
         req.members.iter().map(|m| m.value).collect();
 
-    for to_add in requested_ids.difference(&current_member_ids) {
+    let written = async {
+        for to_add in requested_ids.difference(&current_member_ids) {
+            state
+                .group_repo
+                .add_member(user.tenant_id(), *to_add, id)
+                .await?;
+        }
+        let to_remove: Vec<Uuid> = current_member_ids
+            .difference(&requested_ids)
+            .copied()
+            .collect();
         state
             .group_repo
-            .add_member(user.tenant_id(), *to_add, id)
-            .await?;
-        flush_member(&authz, user.tenant_id(), *to_add).await?;
+            .remove_members(user.tenant_id(), id, &to_remove)
+            .await
     }
-    for to_remove in current_member_ids.difference(&requested_ids) {
-        state
-            .group_repo
-            .remove_member(user.tenant_id(), *to_remove, id)
-            .await?;
-        flush_member(&authz, user.tenant_id(), *to_remove).await?;
-    }
+    .await;
+    // D7 (REVOCATION): the tenant and not the members above, on every `PUT`.
+    // One whose broadcast was not confirmed is retried, and the retry finds
+    // them gone and cannot name them (S2 review N1). Before a failed write is
+    // answered, too: the ones ahead of it landed.
+    authz
+        .get_ref()
+        .as_ref()
+        .invalidate_tenant(user.tenant_id())
+        .await?;
+    written?;
 
     let members = scim_members(&state, user.tenant_id(), id).await?;
     Ok(HttpResponse::Ok().json(ScimGroup::build(&updated, members, &http_req)))
@@ -423,11 +423,13 @@ pub async fn patch<C: Connection + Clone>(
     for action in &delta.member_actions {
         match action {
             MemberAction::Add(member_id) => {
-                state
+                let written = state
                     .group_repo
                     .add_member(user.tenant_id(), *member_id, id)
+                    .await;
+                CacheFlush::Subject(*member_id)
+                    .after(authz.get_ref().as_ref(), user.tenant_id(), written)
                     .await?;
-                flush_member(&authz, user.tenant_id(), *member_id).await?;
             }
             MemberAction::Remove(member_id) => {
                 state
@@ -437,25 +439,14 @@ pub async fn patch<C: Connection + Clone>(
                 flush_member(&authz, user.tenant_id(), *member_id).await?;
             }
             MemberAction::RemoveAll => {
-                let existing = state
-                    .group_repo
-                    .get_members(
-                        user.tenant_id(),
-                        id,
-                        Pagination {
-                            offset: 0,
-                            limit: MEMBER_EMBED_CAP,
-                            search: None,
-                        },
-                    )
+                let written = remove_all_members(&state, user.tenant_id(), id).await;
+                // The tenant, for the reason `replace` gives.
+                authz
+                    .get_ref()
+                    .as_ref()
+                    .invalidate_tenant(user.tenant_id())
                     .await?;
-                for member in existing.items {
-                    state
-                        .group_repo
-                        .remove_member(user.tenant_id(), member.id, id)
-                        .await?;
-                    flush_member(&authz, user.tenant_id(), member.id).await?;
-                }
+                written?;
             }
         }
     }
@@ -480,14 +471,12 @@ pub async fn delete<C: Connection + Clone>(
     // SCIM-local copy of that check would have been the second of four: the
     // native `/api/v1/groups/{id}` handler needed the same fix, and the third
     // and fourth copies arrive with the next two resource types.
-    state.group_repo.delete(user.tenant_id(), id).await?;
+    let written = state.group_repo.delete(user.tenant_id(), id).await;
     // D7 (#798): deleting a group drops every member's inherited roles, and
     // the member set is gone with it, so the tenant is flushed, as the native
     // `DELETE /api/v1/groups/{id}` does.
-    authz
-        .get_ref()
-        .as_ref()
-        .invalidate_tenant(user.tenant_id())
+    CacheFlush::Tenant
+        .after(authz.get_ref().as_ref(), user.tenant_id(), written)
         .await?;
     Ok(HttpResponse::NoContent().finish())
 }

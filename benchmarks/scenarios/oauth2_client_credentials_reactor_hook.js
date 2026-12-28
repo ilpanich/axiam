@@ -52,6 +52,13 @@
 //    still needs what it always needed — R2.5's `reactor_serve`, or a
 //    hand-rolled no-op consumer — namely something that answers the queue.
 //
+//    Two things to know before a run since 1.8.0. The hook also fires on every
+//    console sign-in, session refresh and device sign-in of the tenant, so
+//    delete the registration afterwards or every later login-based cell pays
+//    for it. And a tenant has at most 64 dispatches in flight per server
+//    process: with more VUs than that the rest follow the failure policy at
+//    once, which reads as a cheap hook and is none.
+//
 // Once both are closed, the shape below needs no further changes: create
 // the reactor once in `setup()` (mode `intercept`, the registry's default
 // `fail_open` policy — deliberately NOT overridden, since a `token.pre_issue`

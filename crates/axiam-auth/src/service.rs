@@ -17,7 +17,6 @@ use axiam_core::repository::{
     UserRepository, WebauthnCredentialRepository,
 };
 use chrono::{DateTime, Duration, Utc};
-use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -27,6 +26,11 @@ use tokio::sync::Semaphore;
 use crate::config::AuthConfig;
 use crate::crypto_gate::acquire_hash_permit;
 use crate::error::AuthError;
+use crate::open_questions::{OpenQuestions, Place, Purpose, TokenPlace, Turn};
+use crate::password::PasswordVerdict;
+use crate::pre_issue::{
+    ExtClaims, FIRST_PARTY_CLIENT_ID, FirstPartyDoor, console_ext, pre_issue_verdict,
+};
 use crate::token::AUD_USER;
 use crate::webauthn::WebauthnService;
 use crate::{password, token, totp};
@@ -100,6 +104,11 @@ impl std::fmt::Debug for LoginOutput {
             .finish()
     }
 }
+
+/// How long a refresh waits for others with the same token (B1): as long as the
+/// reactors may take to answer one, and a second for its reads and writes.
+const MAX_WAIT_FOR_ANOTHER_REFRESH: std::time::Duration =
+    std::time::Duration::from_millis(axiam_core::models::reactor::MAX_TIMEOUT_MS as u64 + 1_000);
 
 /// Login result — full success, MFA challenge, or MFA setup required.
 #[derive(Debug)]
@@ -322,6 +331,8 @@ pub struct AuthService<
     /// [`axiam_core::models::reactor::NoopReactorGate`] here, so there is one
     /// login path in every build rather than two that can drift.
     reactor_gate: SharedReactorGate,
+    /// The questions the reactors are being asked about an account (B1).
+    open_questions: OpenQuestions,
     /// G-3 (T23.3.2) — how a directory account's password is checked.
     ///
     /// An `Option`, unlike the reactor gate, because absence has a meaning the
@@ -390,6 +401,7 @@ impl<
             config,
             crypto_semaphore,
             reactor_gate: noop_reactor_gate(),
+            open_questions: OpenQuestions::default(),
             directory_authenticator: None,
             directory_audit: None,
             directory_group_mapper: None,
@@ -431,24 +443,17 @@ impl<
         ip_address: Option<&str>,
         generic: AuthError,
     ) -> AxiamError {
+        let refusal = crate::sign_in_refusal::refusal_of(user, path, ip_address);
         tracing::warn!(
             target: "axiam::auth",
             tenant_id = %user.tenant_id,
             user_id = %user.id,
-            status = ?user.status,
+            status = ?refusal.status,
             path,
             "sign-in refused: the credential verified but the account's status refuses it              (answered as invalid credentials)"
         );
         if let Some(sink) = &self.sign_in_refusal {
-            sink.refused(axiam_core::models::sign_in_refusal::SignInRefusal {
-                tenant_id: user.tenant_id,
-                user_id: user.id,
-                email: user.email.clone(),
-                status: user.status.clone(),
-                path,
-                ip_address: ip_address.map(str::to_owned),
-            })
-            .await;
+            sink.refused(refusal).await;
         }
         generic.into()
     }
@@ -475,16 +480,18 @@ impl<
         }
     }
 
-    /// [`account_may_act`] for a federated sign-in (U-5): the identity provider
-    /// has authenticated the person, and a status that refuses the account is
-    /// answered `invalid credentials` and recorded, never named.
+    /// [`account_may_be_issued_a_token`] for a federated sign-in (U-5): the
+    /// identity provider has authenticated the person, and a status or a
+    /// failed-login lockout that refuses the account is answered `invalid
+    /// credentials` and recorded, never named. Nothing is written to the
+    /// account: the lock and the failure counter stay as they are.
     pub async fn admit_federated_account(
         &self,
         user: &User,
         path: &'static str,
         ip_address: Option<&str>,
     ) -> AxiamResult<()> {
-        match account_may_act(user) {
+        match account_may_be_issued_a_token(user) {
             Ok(()) => Ok(()),
             Err(_) => Err(self
                 .refuse_account_status(user, path, ip_address, AuthError::InvalidCredentials)
@@ -633,11 +640,15 @@ impl<
         //    attacker's own failures triggered must not answer faster than an
         //    unknown name — an enumeration oracle — nor `401` where every
         //    hashing branch answers `503` under saturation. A correct password
-        //    during the lockout neither succeeds nor shows.
+        //    during the lockout neither succeeds nor shows. And it costs the one
+        //    write a wrong password costs (S2-R1), so that an account that is
+        //    never locked, because it has no password of its own, is not the one
+        //    whose answer stays slow past the threshold.
         if let Some(locked_until) = user.locked_until
             && locked_until > Utc::now()
         {
             self.equalising_dummy_verify().await?;
+            crate::lockout::note_refused_login(&self.user_repo, input.tenant_id, &user).await?;
             return Err(AuthError::InvalidCredentials.into());
         }
 
@@ -650,40 +661,52 @@ impl<
 
         // 3. Verify password — CPU-bound Argon2id runs in spawn_blocking behind semaphore (CQ-B02).
         //    B1: bounded acquire — 503 backpressure on timeout instead of unbounded queueing.
-        let _permit = acquire_hash_permit(
+        let permit = acquire_hash_permit(
             &self.crypto_semaphore,
             std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
         )
         .await?;
         let pw_owned = input.password.clone();
         let hash_owned = user.password_hash.clone();
-        let pepper_owned = self.config.pepper.clone();
-        let valid = tokio::task::spawn_blocking(move || {
-            password::verify_password(
-                &pw_owned,
-                &hash_owned,
-                pepper_owned.as_ref().map(|p| p.expose_secret()),
-            )
-        })
-        .await
-        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
-        .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        let peppers = self.config.peppers();
+        let verdict = tokio::task::spawn_blocking(move || peppers.verify(&pw_owned, &hash_owned))
+            .await
+            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+            .map_err(|e| AxiamError::Crypto(e.to_string()))?;
 
-        if !valid {
+        if !verdict.is_match() {
             self.record_failed_login(input.tenant_id, &user, input.lockout_policy.as_ref())
                 .await?;
             return Err(AuthError::InvalidCredentials.into());
         }
 
-        self.complete_authenticated_login(
-            user,
-            input.tenant_id,
-            input.org_id,
-            input.ip_address,
-            input.user_agent,
-            input.mfa_policy,
-        )
-        .await
+        let (user_id, verified_hash) = (user.id, user.password_hash.clone());
+        let result = self
+            .complete_authenticated_login(
+                user,
+                input.tenant_id,
+                input.org_id,
+                input.ip_address,
+                input.user_agent,
+                input.mfa_policy,
+            )
+            .await?;
+        // CA-02: after everything that may refuse the sign-in, see
+        // `upgrade_after_sign_in`.
+        drop(permit);
+        if verdict == PasswordVerdict::MatchNeedsUpgrade {
+            password::upgrade_after_sign_in(
+                &self.user_repo,
+                &self.crypto_semaphore,
+                self.config.peppers(),
+                input.tenant_id,
+                user_id,
+                input.password,
+                &verified_hash,
+            )
+            .await;
+        }
+        Ok(result)
     }
 
     /// The answer to a login name that matches no local account.
@@ -747,11 +770,9 @@ impl<
     /// The dummy verify itself, under a permit the caller already holds; the
     /// permit is released when the verify finishes.
     async fn dummy_verify_holding(&self, permit: tokio::sync::SemaphorePermit<'_>) {
-        let pepper_owned = self.config.pepper.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            password::equalising_dummy_verify(pepper_owned.as_ref().map(|p| p.expose_secret()))
-        })
-        .await;
+        let peppers = self.config.peppers();
+        let _ =
+            tokio::task::spawn_blocking(move || password::equalising_dummy_verify(&peppers)).await;
         drop(permit);
     }
 
@@ -942,6 +963,28 @@ impl<
         user_agent: Option<String>,
         mfa_policy: Option<MfaPolicy>,
     ) -> AxiamResult<LoginResult> {
+        self.complete_judged_login_on(
+            path, user, tenant_id, org_id, ip_address, user_agent, mfa_policy, None,
+        )
+        .await
+    }
+
+    /// [`Self::complete_authenticated_login_on`] with the `login.post_auth`
+    /// answer already in hand: `judged` is `Some` for the account a directory
+    /// sign-in has just created, about which the reactors were asked before it
+    /// existed (PC-1) and are not asked twice.
+    #[allow(clippy::too_many_arguments)]
+    async fn complete_judged_login_on(
+        &self,
+        path: &'static str,
+        user: User,
+        tenant_id: Uuid,
+        org_id: Uuid,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+        mfa_policy: Option<MfaPolicy>,
+        judged: Option<bool>,
+    ) -> AxiamResult<LoginResult> {
         // 3b. QR3-1 (SA-13, N16, D-3): a tenant that does not admit its
         //     principals is refused here, once the credential has verified
         //     and before anything below writes or calls out — the lockout
@@ -1009,6 +1052,11 @@ impl<
         {
             return Err(AuthError::InvalidCredentials.into());
         }
+        // A changed credential already says the account has one; the read is
+        // spared.
+        if user.credential_changed_at.is_none() {
+            self.user_repo.note_own_password(tenant_id, user.id).await?;
+        }
 
         // 5c. X1 `login.post_auth` — after the credentials verify, before any
         //     session or challenge is issued.
@@ -1019,15 +1067,19 @@ impl<
         //     a credential-probing oracle for whoever wrote the extension.
         //     Later — after `create_session_and_tokens` — and a veto would be
         //     refusing a session that already exists.
-        let reactor_requires_mfa = self
-            .intercept_login_post_auth(
-                tenant_id,
-                org_id,
-                &user,
-                ip_address.as_deref(),
-                user_agent.as_deref(),
-            )
-            .await?;
+        let reactor_requires_mfa = match judged {
+            Some(requires_mfa) => requires_mfa,
+            None => {
+                self.intercept_login_post_auth(
+                    tenant_id,
+                    org_id,
+                    &user,
+                    ip_address.as_deref(),
+                    user_agent.as_deref(),
+                )
+                .await?
+            }
+        };
 
         // 5b. MFA enforcement — if policy requires MFA but user hasn't set it up,
         //     return a setup token.
@@ -1109,9 +1161,7 @@ impl<
     /// [`Self::login`]: which of the two a caller sees is otherwise a fact
     /// about the account disclosed to whoever asks.
     pub fn ensure_can_sign_in(&self, user: &User) -> Result<(), AuthError> {
-        if let Some(locked_until) = user.locked_until
-            && locked_until > Utc::now()
-        {
+        if crate::lockout::is_locked_out(user) {
             return Err(AuthError::InvalidCredentials);
         }
         Self::check_user_status(
@@ -1159,6 +1209,14 @@ impl<
         ip_address: Option<&str>,
         user_agent: Option<&str>,
     ) -> AxiamResult<bool> {
+        let _place = self
+            .place_for_question(
+                tenant_id,
+                user.id,
+                reactor_events::LOGIN_POST_AUTH,
+                Purpose::SignIn,
+            )
+            .await?;
         login_post_auth_verdict(
             &self.reactor_gate,
             tenant_id,
@@ -1168,6 +1226,7 @@ impl<
             user.mfa_enabled,
             ip_address,
             user_agent,
+            &LoginPostAuthExtra::default(),
         )
         .await
     }
@@ -1192,6 +1251,14 @@ impl<
         ip_address: Option<&str>,
         user_agent: Option<&str>,
     ) -> AxiamResult<()> {
+        let _place = self
+            .place_for_question(
+                tenant_id,
+                user.id,
+                reactor_events::LOGIN_POST_AUTH,
+                Purpose::SignIn,
+            )
+            .await?;
         federated_login_post_auth_verdict(
             &self.reactor_gate,
             tenant_id,
@@ -1201,8 +1268,145 @@ impl<
             user.mfa_enabled,
             ip_address,
             user_agent,
+            &LoginPostAuthExtra::default(),
         )
         .await
+    }
+
+    /// Ask both reactor events about a certificate sign-in
+    /// (`POST /auth/device`, H-152): `login.post_auth`, then
+    /// `token.pre_issue`. The caller has verified the certificate and admitted
+    /// the tenant and the account; it reads both again when
+    /// [`DeviceSignInVerdict::asked`] says that time was spent waiting.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of every reactor-refused sign-in
+    /// ([`AuthError::ReactorDenied`]). A step-up demand is one too: a device has
+    /// no second factor.
+    pub async fn intercept_device_sign_in(
+        &self,
+        tenant_id: Uuid,
+        org_id: Uuid,
+        service_account_id: Uuid,
+        name: &str,
+        ip_address: Option<&str>,
+        user_agent: Option<&str>,
+    ) -> AxiamResult<DeviceSignInVerdict> {
+        const SUB_KIND: &str = "service_account";
+        let asked = self.asks_a_sign_in_event(tenant_id).await;
+        federated_login_post_auth_verdict(
+            &self.reactor_gate,
+            tenant_id,
+            org_id,
+            service_account_id,
+            name,
+            false,
+            ip_address,
+            user_agent,
+            &LoginPostAuthExtra {
+                sub_kind: Some(SUB_KIND),
+                door: Some(FirstPartyDoor::DeviceCertificate),
+                client_ip_unverified: None,
+            },
+        )
+        .await?;
+        let ext = pre_issue_verdict(
+            &self.reactor_gate,
+            tenant_id,
+            &service_account_id.to_string(),
+            SUB_KIND,
+            FIRST_PARTY_CLIENT_ID,
+            &[],
+            FirstPartyDoor::DeviceCertificate.into(),
+        )
+        .await?;
+        Ok(DeviceSignInVerdict { ext, asked })
+    }
+
+    /// Whether a reactor of this tenant is asked during a sign-in, by either
+    /// event.
+    async fn asks_a_sign_in_event(&self, tenant_id: Uuid) -> bool {
+        self.reactor_gate
+            .has_interceptors(tenant_id, reactor_events::LOGIN_POST_AUTH)
+            .await
+            || self.asks_pre_issue(tenant_id).await
+    }
+
+    /// Whether a reactor of this tenant is asked before a token is minted.
+    async fn asks_pre_issue(&self, tenant_id: Uuid) -> bool {
+        self.reactor_gate
+            .has_interceptors(tenant_id, reactor_events::TOKEN_PRE_ISSUE)
+            .await
+    }
+
+    /// The place of a question about `event` for a console account, held until
+    /// the answer; `None` when nobody is asked (B1).
+    ///
+    /// # Errors
+    ///
+    /// [`AuthError::ReactorDenied`] when the account has as many questions open
+    /// as it may.
+    async fn place_for_question(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        event: &'static str,
+        purpose: Purpose,
+    ) -> Result<Option<Place>, AuthError> {
+        if !self.reactor_gate.has_interceptors(tenant_id, event).await {
+            return Ok(None);
+        }
+        match self.open_questions.for_account(tenant_id, user_id, purpose) {
+            Some(place) => Ok(Some(place)),
+            None => Err(AuthError::ReactorDenied {
+                reason: "too many open questions about this account".into(),
+            }),
+        }
+    }
+
+    /// `token.pre_issue` for a console access token of `user_id` (H-152).
+    async fn console_pre_issue(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        door: FirstPartyDoor,
+    ) -> Result<Option<ExtClaims>, AuthError> {
+        let purpose = match door {
+            FirstPartyDoor::Refresh => Purpose::Refresh,
+            _ => Purpose::SignIn,
+        };
+        let _place = self
+            .place_for_question(tenant_id, user_id, reactor_events::TOKEN_PRE_ISSUE, purpose)
+            .await?;
+        let ext = pre_issue_verdict(
+            &self.reactor_gate,
+            tenant_id,
+            &user_id.to_string(),
+            "user",
+            FIRST_PARTY_CLIENT_ID,
+            &[],
+            door.into(),
+        )
+        .await?;
+        Ok(console_ext(tenant_id, ext))
+    }
+
+    /// The questions the reactors are asked before a federated sign-in creates
+    /// its account (PC-1), over this service's gate.
+    #[must_use]
+    pub fn new_account_gate(
+        &self,
+        org_id: Uuid,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+    ) -> crate::new_account::NewAccountGate {
+        crate::new_account::NewAccountGate::new(
+            Arc::clone(&self.reactor_gate),
+            org_id,
+            ip_address,
+            user_agent,
+        )
     }
 
     /// Complete MFA verification after a login challenge.
@@ -1727,6 +1931,13 @@ impl<
     )]
     pub async fn refresh(&self, input: RefreshInput) -> AxiamResult<RefreshOutput> {
         let started = std::time::Instant::now();
+        let token_hash = token::hash_refresh_token(&input.raw_refresh_token);
+
+        // 0. H-152: `token.pre_issue`, before the token is used up. `_asked`
+        //    lets other requests with this token wait until the new session is
+        //    stored: one refused earlier would try again, and fail again, before
+        //    its browser has the new cookies.
+        let (ext, _asked) = self.refresh_pre_issue(input.tenant_id, &token_hash).await?;
 
         // 1. Atomically find AND consume the session named by this token
         //    (single-use guarantee, NEW-3). A `None` means no live session
@@ -1735,7 +1946,6 @@ impl<
         //    caller, and both abort BEFORE any new session is minted, so one
         //    refresh token can never yield two live session lineages.
         let t_consume = std::time::Instant::now();
-        let token_hash = token::hash_refresh_token(&input.raw_refresh_token);
         let session = self
             .session_repo
             .consume_by_token_hash(input.tenant_id, &token_hash)
@@ -1863,14 +2073,16 @@ impl<
         // sufficient under snapshot isolation. A reset commits its credential
         // BEFORE it revokes, so a rotation row committed before the revocation
         // is removed by it, and one committed after is caught by this re-read.
-        // Removed through the logout path, like the sign-in re-check, so the
-        // row's id reaches the revocation feed for a session no client held.
-        let stored_version = self
+        // A disable or a lock has the same order, so its status is asked here
+        // too (S1 gate A). Removed through the logout path, like the sign-in
+        // re-check, so the row's id reaches the revocation feed for a session
+        // no client held.
+        let stands = self
             .user_repo
             .get_by_id(input.tenant_id, session.user_id)
             .await
-            .map(|u| u.credential_version);
-        if stored_version.as_ref().ok() != Some(&rotation_version) {
+            .is_ok_and(|u| account_may_act(&u).is_ok() && u.credential_version == rotation_version);
+        if !stands {
             if let Err(e) = self
                 .session_repo
                 .invalidate(input.tenant_id, new_session.id)
@@ -1879,7 +2091,7 @@ impl<
                 tracing::error!(
                     session_id = %new_session.id,
                     error = %e,
-                    "could not delete a rotated session refused by the post-commit credential re-check"
+                    "could not delete a rotated session refused by the post-commit account re-check"
                 );
             }
             return Err(
@@ -1890,7 +2102,7 @@ impl<
 
         // 5. Issue new access token (jti = new session.id per D-15).
         let t_mint = std::time::Instant::now();
-        let access_token = token::issue_access_token(
+        let access_token = token::issue_access_token_enriched(
             user.id,
             input.tenant_id,
             input.org_id,
@@ -1898,6 +2110,8 @@ impl<
             &self.config,
             new_session.id.to_string(),
             AUD_USER,
+            None,
+            ext,
         )?;
         let token_mint_us = t_mint.elapsed().as_micros() as u64;
 
@@ -1925,6 +2139,80 @@ impl<
             session_id: new_session.id,
             expires_in: self.config.access_token_lifetime_secs,
         })
+    }
+
+    /// `token.pre_issue` for a refresh (H-152), and the `ext` claims it answers.
+    ///
+    /// Asked before the refresh token is consumed, as the OAuth2 refresh grant
+    /// asks: a veto, or a `fail_closed` reactor that is down, leaves the session
+    /// row and the refresh token as they were. It is answered with the uniform
+    /// refusal of an unknown token. `login.post_auth` is not asked, because a
+    /// refresh is not a sign-in.
+    ///
+    /// Without an interceptor nothing is read here. With one, the checks that
+    /// [`Self::refresh`] makes after consuming are made here first, so nobody is
+    /// asked about a refresh that is refused anyway; they are all made again
+    /// there, after the wait.
+    ///
+    /// One request at a time asks about a refresh token (B1). A few others with
+    /// the same token (two tabs of a browser) wait for it and hold no place of
+    /// the account or the tenant meanwhile; more are refused at once. When the
+    /// first one was refused, so are they. When it ended in any other way they
+    /// begin again: the token is normally used up then and the consuming
+    /// statement refuses them, and if the first one was given up they ask
+    /// themselves, one after another. The place is answered with the claims, so
+    /// that it is held until the refresh is over.
+    async fn refresh_pre_issue(
+        &self,
+        tenant_id: Uuid,
+        token_hash: &str,
+    ) -> AxiamResult<(Option<ExtClaims>, Option<TokenPlace>)> {
+        if !self.asks_pre_issue(tenant_id).await {
+            return Ok((None, None));
+        }
+        let refused =
+            || AuthError::TokenInvalid("refresh token not found or already used".to_owned());
+        // One bound for all the waiting, so that nobody waits for each of
+        // several requests that were given up.
+        let wait_until = tokio::time::Instant::now() + MAX_WAIT_FOR_ANOTHER_REFRESH;
+        let place = loop {
+            match self.open_questions.for_refresh_token(tenant_id, token_hash) {
+                Turn::Asks(place) => break place,
+                Turn::Waits(other) => {
+                    match tokio::time::timeout_at(wait_until, other.other_was_refused()).await {
+                        Ok(false) => {}
+                        Ok(true) | Err(_) => return Err(refused().into()),
+                    }
+                }
+                Turn::Full => return Err(refused().into()),
+            }
+        };
+        let session = match self
+            .session_repo
+            .get_by_token_hash(tenant_id, token_hash)
+            .await
+        {
+            Ok(session) if session.expires_at > Utc::now() => session,
+            // Neither becomes usable later, so the consuming read refuses it.
+            Ok(_) | Err(AxiamError::NotFound { .. }) => return Ok((None, None)),
+            Err(e) => return Err(e),
+        };
+        let user = self
+            .user_repo
+            .get_by_id_cached(tenant_id, session.user_id)
+            .await?;
+        account_may_act(&user)?;
+        self.admit_tenant(tenant_id).await?;
+        match self
+            .console_pre_issue(tenant_id, user.id, FirstPartyDoor::Refresh)
+            .await
+        {
+            Ok(ext) => Ok((ext, Some(place))),
+            Err(_) => {
+                place.refuse_waiting();
+                Err(refused().into())
+            }
+        }
     }
 
     /// End a single session (logout) **and the OAuth2 refresh tokens issued
@@ -2184,6 +2472,7 @@ impl<
                 history_repo,
                 http_client,
                 opaque,
+                None,
             )
             .await?
         {
@@ -2200,6 +2489,11 @@ impl<
     /// means it was, and the caller must still report the credential change
     /// before answering the error.
     ///
+    /// H-003: a wrong `current_password` counts as a failed sign-in under
+    /// `lockout_policy` (the deployment default when `None`), and while the
+    /// account is locked out the password is not checked and the answer is the
+    /// same refusal, both as in [`Self::verify_current_password`].
+    ///
     /// [`PasswordResetService::confirm_reset_reporting_revocation`]:
     ///     crate::password_reset::PasswordResetService::confirm_reset_reporting_revocation
     #[allow(clippy::too_many_arguments)]
@@ -2214,6 +2508,7 @@ impl<
         history_repo: &H,
         http_client: Option<&reqwest::Client>,
         opaque: Option<crate::opaque::OpaqueEnrolled>,
+        lockout_policy: Option<&LockoutPolicy>,
     ) -> AxiamResult<Option<AxiamError>> {
         let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
 
@@ -2223,6 +2518,11 @@ impl<
         //    discloses nothing — and never by verifying the unusable local hash.
         if user.is_directory_account() {
             return Err(AuthError::DirectoryAccountPassword.into());
+        }
+
+        if crate::lockout::is_locked_out(&user) {
+            self.equalising_dummy_verify().await?;
+            return Err(AuthError::InvalidCredentials.into());
         }
 
         // 1. Verify current password — CPU-bound, run in spawn_blocking behind semaphore (CQ-B02).
@@ -2235,45 +2535,48 @@ impl<
         .await?;
         let pw_owned = current_password.to_string();
         let hash_owned = user.password_hash.clone();
-        let pepper_owned = self.config.pepper.clone();
-        let valid = tokio::task::spawn_blocking(move || {
-            password::verify_password(
-                &pw_owned,
-                &hash_owned,
-                pepper_owned.as_ref().map(|p| p.expose_secret()),
-            )
-        })
-        .await
-        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
-        .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        let peppers = self.config.peppers();
+        let verdict = tokio::task::spawn_blocking(move || peppers.verify(&pw_owned, &hash_owned))
+            .await
+            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+            .map_err(|e| AxiamError::Crypto(e.to_string()))?;
 
-        if !valid {
+        if !verdict.is_match() {
+            self.record_failed_login(tenant_id, &user, lockout_policy)
+                .await?;
             return Err(AuthError::InvalidCredentials.into());
+        }
+        // Guesses sent together were all read before the first of them locked
+        // the account; the right one among them is refused like the rest.
+        if !self
+            .user_repo
+            .admit_unless_locked(tenant_id, user_id, false)
+            .await?
+        {
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        if user.credential_changed_at.is_none() {
+            self.user_repo.note_own_password(tenant_id, user_id).await?;
         }
 
         // 1b. SEC-028: Block reset to current password — reject if new password
         //     matches the stored hash. Runs in spawn_blocking (CPU-bound Argon2).
         let new_pw_owned = new_password.to_string();
         let current_hash_owned = user.password_hash.clone();
-        let pepper_owned2 = self.config.pepper.clone();
-        let is_same = tokio::task::spawn_blocking(move || {
-            password::verify_password(
-                &new_pw_owned,
-                &current_hash_owned,
-                pepper_owned2.as_ref().map(|p| p.expose_secret()),
-            )
-        })
-        .await
-        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
-        .map_err(|e| AxiamError::Crypto(e.to_string()))?;
-        if is_same {
+        let peppers = self.config.peppers();
+        let same =
+            tokio::task::spawn_blocking(move || peppers.verify(&new_pw_owned, &current_hash_owned))
+                .await
+                .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+                .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        if same.is_match() {
             return Err(AuthError::PasswordReusedCurrent.into());
         }
 
         // 2. Evaluate new password against policy.
         let check = crate::policy::evaluate_password(
             new_password,
-            self.config.pepper.as_ref().map(|p| p.expose_secret()),
+            &self.config.peppers(),
             policy,
             tenant_id,
             user_id,
@@ -2289,10 +2592,7 @@ impl<
         }
 
         // 3. Hash new password.
-        let new_hash = password::hash_password(
-            new_password,
-            self.config.pepper.as_ref().map(|p| p.expose_secret()),
-        )?;
+        let new_hash = self.config.peppers().hash(new_password)?;
 
         // 4. Store old password in history before overwriting.
         history_repo
@@ -2350,15 +2650,15 @@ impl<
     /// refused exactly as a password change refuses it, because its password
     /// belongs to its directory.
     ///
-    /// Two differences from the password change, both because these endpoints
-    /// do not sit behind its per-route rate limit:
+    /// As there (H-003):
     ///
     /// * a wrong password counts as a failed sign-in attempt under the
     ///   tenant's lockout policy (`lockout_policy`; the deployment default when
     ///   `None`), so a stolen session cannot guess the password without bound;
     /// * while the account is temporarily locked the password is not checked
     ///   at all, and the answer is the same refusal (after the same equalising
-    ///   verify), as a sign-in during the lockout is answered.
+    ///   verify), as a sign-in during the lockout is answered;
+    /// * a lock that lands while the password is being verified refuses it too.
     ///
     /// `Err(InvalidCredentials)` means "not re-verified": nothing may be
     /// changed.
@@ -2389,23 +2689,43 @@ impl<
         .await?;
         let pw_owned = current_password.to_string();
         let hash_owned = user.password_hash.clone();
-        let pepper_owned = self.config.pepper.clone();
-        let valid = tokio::task::spawn_blocking(move || {
-            password::verify_password(
-                &pw_owned,
-                &hash_owned,
-                pepper_owned.as_ref().map(|p| p.expose_secret()),
-            )
-        })
-        .await
-        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
-        .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        let peppers = self.config.peppers();
+        let verdict = tokio::task::spawn_blocking(move || peppers.verify(&pw_owned, &hash_owned))
+            .await
+            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+            .map_err(|e| AxiamError::Crypto(e.to_string()))?;
         drop(permit);
 
-        if !valid {
+        if !verdict.is_match() {
             self.record_failed_login(tenant_id, &user, lockout_policy)
                 .await?;
             return Err(AuthError::InvalidCredentials.into());
+        }
+        // Asked again after the verify, as there: guesses sent together were
+        // all read before the first of them locked the account.
+        if !self
+            .user_repo
+            .admit_unless_locked(tenant_id, user_id, false)
+            .await?
+        {
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        if user.credential_changed_at.is_none() {
+            self.user_repo.note_own_password(tenant_id, user_id).await?;
+        }
+        // Some accounts never verify a password elsewhere: they sign in with
+        // OPAQUE, a passkey or a provider.
+        if verdict == PasswordVerdict::MatchNeedsUpgrade {
+            password::upgrade_after_sign_in(
+                &self.user_repo,
+                &self.crypto_semaphore,
+                self.config.peppers(),
+                tenant_id,
+                user_id,
+                current_password.to_string(),
+                &user.password_hash,
+            )
+            .await;
         }
         Ok(())
     }
@@ -2473,7 +2793,18 @@ impl<
             .authenticate(tenant_id, &user.username, password)
             .await
         {
-            Ok(identity) if identity.external_id.eq_ignore_ascii_case(&marker) => Ok(()),
+            Ok(identity) if identity.external_id.eq_ignore_ascii_case(&marker) => {
+                // Asked again after the bind, as in `verify_current_password`.
+                if self
+                    .user_repo
+                    .admit_unless_locked(tenant_id, user_id, false)
+                    .await?
+                {
+                    Ok(())
+                } else {
+                    Err(AuthError::InvalidCredentials.into())
+                }
+            }
             Ok(_) | Err(DirectoryAuthError::InvalidCredentials) => {
                 self.record_failed_login(tenant_id, &user, lockout_policy)
                     .await?;
@@ -2523,6 +2854,10 @@ impl<
         // WebAuthn rows whose flag was never turned on, exactly as the WebAuthn
         // setup twins do.
         let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
+        // The token outlives the sign-in that issued it: the status is asked
+        // again, as when the token is spent (S1 gate N).
+        self.admit_account_to_sign_in(&user, "mfa_setup", None)
+            .await?;
         if user.mfa_enabled {
             return Err(AuthError::MfaAlreadyConfigured.into());
         }
@@ -2651,6 +2986,16 @@ impl<
         let jti = ids.jti.as_deref().ok_or(AuthError::MfaSetupTokenInvalid)?;
         let expires_at =
             DateTime::from_timestamp(ids.exp, 0).ok_or(AuthError::MfaSetupTokenInvalid)?;
+        // H-001: the account may have been disabled or locked out since the
+        // password step that issued the token. Asked here, the one door both
+        // setup completions pass, before anything is stored or issued.
+        let user = self
+            .user_repo
+            .get_by_id(ids.tenant_id, ids.user_id)
+            .await
+            .map_err(|_| AuthError::MfaSetupTokenInvalid)?;
+        self.admit_account_to_sign_in(&user, "mfa_setup", None)
+            .await?;
         self.user_repo
             .consume_mfa_setup_token(ids.tenant_id, jti, expires_at)
             .await
@@ -2765,6 +3110,12 @@ impl<
     /// is `None` only where AXIAM verified no credential of its own: a
     /// federated sign-in, whose upstream assertion has no AXIAM password
     /// behind it to be reset.
+    ///
+    /// In every case the user is read again after the session is committed,
+    /// and an account that may no longer act ([`account_may_act`]) is refused
+    /// the same way (S1 gate A). `None`, a sign-in through an external
+    /// provider, is also refused for a lockout that has started meanwhile, and
+    /// clears the failed attempts when there is none.
     pub async fn create_session_and_tokens(
         &self,
         user_id: Uuid,
@@ -2780,6 +3131,20 @@ impl<
         // credential (no oracle for an unauthenticated caller beyond what the
         // door itself answers), before anything is written.
         self.admit_tenant(tenant_id).await?;
+
+        // H-152: `token.pre_issue`, before the session exists, so a veto leaves
+        // none. The answer can take seconds, so the tenant is admitted again
+        // after it; the account is read again below, after the commit.
+        let waited = self.asks_a_sign_in_event(tenant_id).await;
+        let ext = if self.asks_pre_issue(tenant_id).await {
+            let ext = self
+                .console_pre_issue(tenant_id, user_id, FirstPartyDoor::Login)
+                .await?;
+            self.admit_tenant(tenant_id).await?;
+            ext
+        } else {
+            None
+        };
 
         let raw_refresh = token::generate_refresh_token();
         let token_hash = token::hash_refresh_token(&raw_refresh);
@@ -2835,37 +3200,58 @@ impl<
         // any token is built: a reset commits its credential before its
         // revocations, so a session committed before the revocation is removed
         // by it, and one committed after is caught here.
-        if let Some(version) = credential_version {
-            let stored = self
-                .user_repo
-                .get_by_id(tenant_id, user_id)
-                .await
-                .map(|u| u.credential_version);
-            if stored.as_ref().ok() != Some(&version) {
-                // The row is also the refresh token. Whatever the cause (moved
-                // version, or an unreadable user), never return tokens for it.
-                // The row is removed through the logout path
-                // (`session_repo.invalidate`), so its id is published on the
-                // revocation feed and, with an SSF sink, emitted as
-                // `session-revoked`, for a session no client ever held.
-                if let Err(e) = self.session_repo.invalidate(tenant_id, session.id).await {
-                    // Left behind: an unreturned session row whose secret was
-                    // never disclosed; it expires on its own and
-                    // `cleanup_expired` removes it. Nothing can present it.
-                    tracing::error!(
-                        session_id = %session.id,
-                        error = %e,
-                        "could not delete a session refused by the post-commit credential re-check"
-                    );
-                }
-                return Err(AxiamError::AuthenticationFailed {
-                    reason: "invalid credentials".into(),
-                });
+        //
+        // S1 gate A: the same holds for a disable or a lock, which writes the
+        // status and then revokes, so the status is asked on this read too, and
+        // a federated sign-in, which carries no version, is read as well.
+        // Uncached: the cached read may be a TTL old.
+        //
+        // A sign-in without a version is a provider's: AXIAM verified no
+        // credential of its own, so nothing on its way asked for a lockout in
+        // the write that clears the failures. It is asked here (S2 review A,
+        // Q2), and the failures are cleared, as by a password sign-in (S2-R1).
+        //
+        // H-152: a sign-in with a version asked for a lockout before it waited
+        // for a reactor. Where it may have waited, it is asked again.
+        let stands = match (
+            self.user_repo.get_by_id(tenant_id, user_id).await,
+            credential_version,
+        ) {
+            (Err(_), _) => false,
+            (Ok(u), Some(version)) => {
+                account_may_act(&u).is_ok()
+                    && u.credential_version == version
+                    && !(waited && crate::lockout::is_locked_out(&u))
             }
+            (Ok(u), None) => {
+                account_may_be_issued_a_token(&u).is_ok()
+                    && crate::lockout::clear_after_provider_sign_in(&self.user_repo, &u).await
+            }
+        };
+        if !stands {
+            // The row is also the refresh token. Whatever the cause (moved
+            // version, a status that shuts out, or an unreadable user), never
+            // return tokens for it. The row is removed through the logout path
+            // (`session_repo.invalidate`), so its id is published on the
+            // revocation feed and, with an SSF sink, emitted as
+            // `session-revoked`, for a session no client ever held.
+            if let Err(e) = self.session_repo.invalidate(tenant_id, session.id).await {
+                // Left behind: an unreturned session row whose secret was
+                // never disclosed; it expires on its own and
+                // `cleanup_expired` removes it. Nothing can present it.
+                tracing::error!(
+                    session_id = %session.id,
+                    error = %e,
+                    "could not delete a session refused by the post-commit account re-check"
+                );
+            }
+            return Err(AxiamError::AuthenticationFailed {
+                reason: "invalid credentials".into(),
+            });
         }
 
         // jti = session.id per D-15 (session-based revocation).
-        let access_token = token::issue_access_token(
+        let access_token = token::issue_access_token_enriched(
             user_id,
             tenant_id,
             org_id,
@@ -2873,6 +3259,8 @@ impl<
             &self.config,
             session.id.to_string(),
             AUD_USER,
+            None,
+            ext,
         )?;
 
         Ok(LoginOutput {
@@ -3125,6 +3513,24 @@ pub fn account_may_act(user: &User) -> Result<(), AuthError> {
     }
 }
 
+/// [`account_may_act`] for whoever AXIAM did not just check a credential of its
+/// own for — a browser sign-in through an external provider, the token exchange,
+/// the native ID-token grant and CIBA: also refused while a failed-login
+/// lockout runs, as [`AuthService::ensure_can_sign_in`] refuses it (H-091).
+///
+/// The email verification grace period is left to password sign-in, for the
+/// reason [`account_may_act`] gives.
+///
+/// # Errors
+///
+/// The [`AuthError`] the refusal is recorded as.
+pub fn account_may_be_issued_a_token(user: &User) -> Result<(), AuthError> {
+    if crate::lockout::is_locked_out(user) {
+        return Err(AuthError::AccountLocked);
+    }
+    account_may_act(user)
+}
+
 /// The status rule itself; see `AuthService::check_user_status`.
 fn account_status_permits(
     status: &UserStatus,
@@ -3268,6 +3674,30 @@ mod debug_redaction_tests {
     }
 }
 
+/// What the reactors answered about a certificate sign-in; see
+/// [`AuthService::intercept_device_sign_in`].
+#[derive(Debug)]
+pub struct DeviceSignInVerdict {
+    /// The `ext` claims to mint the token with. No size limit: it travels in no
+    /// cookie.
+    pub ext: Option<ExtClaims>,
+    /// Whether a reactor may have been waited for.
+    pub asked: bool,
+}
+
+/// The members only some doors add to the `login.post_auth` payload. An absent
+/// one is not sent.
+#[derive(Debug, Default)]
+pub struct LoginPostAuthExtra {
+    /// What `user_id` names when it is not a user.
+    pub sub_kind: Option<&'static str>,
+    /// The door, for a first-party one that is not the console.
+    pub door: Option<FirstPartyDoor>,
+    /// The end user's address as the calling backend of a token exchange named
+    /// it (H-149). Nobody checked it; `ip_address` stays the backend's own.
+    pub client_ip_unverified: Option<String>,
+}
+
 /// The `login.post_auth` verdict for a principal whose authentication has just
 /// succeeded, as a function of the gate rather than of an [`AuthService`]
 /// (X1 / R2.2, SEC-095, SB-18).
@@ -3280,7 +3710,7 @@ mod debug_redaction_tests {
 /// verdict `match`, however many doors.
 ///
 /// Returns `Ok(true)` when a reactor demanded step-up MFA, `Err(ReactorDenied)`
-/// when the login is vetoed.
+/// when the login is vetoed. `extra` holds what only some doors tell.
 #[allow(clippy::too_many_arguments)]
 pub async fn login_post_auth_verdict(
     gate: &SharedReactorGate,
@@ -3291,24 +3721,30 @@ pub async fn login_post_auth_verdict(
     mfa_enabled: bool,
     ip_address: Option<&str>,
     user_agent: Option<&str>,
+    extra: &LoginPostAuthExtra,
 ) -> AxiamResult<bool> {
+    // What is being decided, never the means to act on it elsewhere (§22.3): no
+    // password, no token, no session id — the session does not exist yet.
+    let mut payload = serde_json::json!({
+        "user_id": user_id,
+        "username": username,
+        "tenant_id": tenant_id,
+        "org_id": org_id,
+        "ip_address": ip_address,
+        "user_agent": user_agent,
+        "mfa_enabled": mfa_enabled,
+    });
+    if let Some(sub_kind) = extra.sub_kind {
+        payload["sub_kind"] = sub_kind.into();
+    }
+    if let Some(door) = extra.door {
+        payload["door"] = door.as_str().into();
+    }
+    if let Some(ip) = &extra.client_ip_unverified {
+        payload["client_ip_unverified"] = ip.as_str().into();
+    }
     match gate
-        .intercept(
-            tenant_id,
-            reactor_events::LOGIN_POST_AUTH,
-            serde_json::json!({
-                // What is being decided, never the means to act on it
-                // elsewhere (§22.3): no password, no token, no session id
-                // — the session does not exist yet.
-                "user_id": user_id,
-                "username": username,
-                "tenant_id": tenant_id,
-                "org_id": org_id,
-                "ip_address": ip_address,
-                "user_agent": user_agent,
-                "mfa_enabled": mfa_enabled,
-            }),
-        )
+        .intercept(tenant_id, reactor_events::LOGIN_POST_AUTH, payload)
         .await
     {
         ReactorOutcome::Allow => Ok(false),
@@ -3359,6 +3795,7 @@ pub async fn federated_login_post_auth_verdict(
     mfa_enabled: bool,
     ip_address: Option<&str>,
     user_agent: Option<&str>,
+    extra: &LoginPostAuthExtra,
 ) -> AxiamResult<()> {
     let requires_mfa = login_post_auth_verdict(
         gate,
@@ -3369,6 +3806,7 @@ pub async fn federated_login_post_auth_verdict(
         mfa_enabled,
         ip_address,
         user_agent,
+        extra,
     )
     .await?;
     if requires_mfa {

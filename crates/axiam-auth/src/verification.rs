@@ -176,9 +176,11 @@ where
     /// receive mail at all: a locked or administratively disabled account
     /// should not be handed a live token, and a deleted or anonymised
     /// tombstone has no addressee — its `email` column holds a value derived
-    /// from the row id, not a mailbox.
+    /// from the row id, not a mailbox. Nor is the placeholder a federated
+    /// sign-in makes up for a provider that reported no address.
     fn may_resend_verification(user: &User) -> bool {
         user.email_verified_at.is_none()
+            && !user.has_placeholder_email()
             && matches!(
                 user.status,
                 UserStatus::PendingVerification | UserStatus::Active
@@ -561,6 +563,34 @@ mod tests {
                 .email_verified_at
                 .is_some()
         );
+    }
+
+    /// The address made up for a provider that reported none is no mailbox.
+    #[tokio::test]
+    async fn resend_mails_nothing_to_a_made_up_address() {
+        let (user_repo, token_repo, fed_repo, tid, user) = full_setup().await;
+        let svc = EmailVerificationService::new(user_repo.clone(), token_repo, fed_repo);
+        for host in ["federated.local", "Federated.Local"] {
+            let email = format!("subject.{}@{host}", Uuid::new_v4());
+            user_repo
+                .update(
+                    tid,
+                    user.id,
+                    UpdateUser {
+                        email: Some(email.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(
+                svc.resend_verification(tid, &email)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{email}"
+            );
+        }
     }
 
     #[tokio::test]

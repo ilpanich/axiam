@@ -6,6 +6,7 @@ import { apiMock, res } from "@/test/apiMock";
 vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { WebhooksPage } from "./WebhooksPage";
+import { formatDateTime } from "@/lib/utils";
 import { renderWithProviders } from "@/test/renderWithProviders";
 
 const webhooks = [
@@ -202,6 +203,7 @@ describe("WebhooksPage", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
     expect(apiMock.put.mock.calls[0][1]).not.toHaveProperty("secret");
+    expect(apiMock.put.mock.calls[0][1]).not.toHaveProperty("secret_grace_secs");
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Edit webhook https://hooks.example.com/one" })
@@ -210,7 +212,77 @@ describe("WebhooksPage", () => {
     await userEvent.type(within(dialog2).getByLabelText("Rotate secret"), "rotated");
     await userEvent.click(within(dialog2).getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(2));
-    expect(apiMock.put.mock.calls[1][1]).toMatchObject({ secret: "rotated" });
+    expect(apiMock.put.mock.calls[1][1]).toMatchObject({
+      secret: "rotated",
+      secret_grace_secs: 86400,
+    });
+  });
+
+  async function openEditOne() {
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Edit webhook https://hooks.example.com/one" })
+    );
+    return screen.getByRole("dialog");
+  }
+
+  it.each([
+    ["None", 0],
+    ["1 hour", 3600],
+    ["24 hours", 86400],
+    ["7 days", 604800],
+  ])("sends the grace period %s with a new secret", async (label, seconds) => {
+    apiMock.get.mockResolvedValue(res(webhooks));
+    apiMock.put.mockResolvedValue(res(webhooks[0]));
+    renderWithProviders(<WebhooksPage />);
+    const dialog = await openEditOne();
+    const select = within(dialog).getByLabelText("Old secret keeps signing for");
+    expect(select).toHaveValue("86400");
+    expect(select).toHaveAccessibleDescription(/no longer trusted/);
+    await userEvent.selectOptions(select, label);
+    await userEvent.type(within(dialog).getByLabelText("Rotate secret"), "rotated");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
+    expect(apiMock.put.mock.calls[0][1]).toMatchObject({
+      secret: "rotated",
+      secret_grace_secs: seconds,
+    });
+  });
+
+  it("never sends the grace period without a new secret", async () => {
+    apiMock.get.mockResolvedValue(res(webhooks));
+    apiMock.put.mockResolvedValue(res(webhooks[0]));
+    renderWithProviders(<WebhooksPage />);
+    const dialog = await openEditOne();
+    await userEvent.selectOptions(
+      within(dialog).getByLabelText("Old secret keeps signing for"),
+      "None"
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
+    expect(apiMock.put.mock.calls[0][1]).not.toHaveProperty("secret_grace_secs");
+  });
+
+  it("shows until when the previous secret is valid", async () => {
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    apiMock.get.mockResolvedValue(
+      res([{ ...webhooks[0], previous_secret_expires_at: until }])
+    );
+    renderWithProviders(<WebhooksPage />);
+    const dialog = await openEditOne();
+    expect(
+      within(dialog).getByText(`Previous secret valid until ${formatDateTime(until)}`)
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["null", { previous_secret_expires_at: null }],
+    ["missing", {}],
+    ["past", { previous_secret_expires_at: "2020-01-01T00:00:00Z" }],
+  ])("shows no previous-secret line when the expiry is %s", async (_name, extra) => {
+    apiMock.get.mockResolvedValue(res([{ ...webhooks[0], ...extra }]));
+    renderWithProviders(<WebhooksPage />);
+    const dialog = await openEditOne();
+    expect(within(dialog).queryByText(/Previous secret valid until/)).not.toBeInTheDocument();
   });
 
   it("validates a blank URL when editing", async () => {
@@ -250,6 +322,34 @@ describe("WebhooksPage", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/webhooks/w2")
+    );
+  });
+
+  it("says how to end an old secret at once, and sends the current secret with None", async () => {
+    apiMock.get.mockResolvedValue(res(webhooks));
+    apiMock.put.mockResolvedValue(res(webhooks[0]));
+    renderWithProviders(<WebhooksPage />);
+    const dialog = await openEditOne();
+    const select = within(dialog).getByLabelText("Old secret keeps signing for");
+    expect(select).toHaveAccessibleDescription(
+      /entering the current secret again with None ends the old one's validity at once/,
+    );
+    await userEvent.selectOptions(select, "None");
+    await userEvent.type(within(dialog).getByLabelText("Rotate secret"), "current");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
+    expect(apiMock.put.mock.calls[0][1]).toMatchObject({
+      secret: "current",
+      secret_grace_secs: 0,
+    });
+  });
+
+  it("names both signature versions", async () => {
+    apiMock.get.mockResolvedValue(res([]));
+    renderWithProviders(<WebhooksPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /New Webhook/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      /v1 \(HMAC-SHA256\) and v2 \(HMAC-SHA-512\)/,
     );
   });
 });

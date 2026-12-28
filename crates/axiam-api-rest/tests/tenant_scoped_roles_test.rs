@@ -714,9 +714,9 @@ async fn a_valid_tenant_scope_is_stored_deduplicated_and_ordered() {
     let f = fixture().await;
     let auth = test_auth_config();
     let admin = user_with_role(&f.db, f.org_tenant, "org-admin", "super-admin", None).await;
-    // Holds `admin`, not `viewer`: `has_role` is UNIQUE on (subject, role), so
-    // seeding the target with the very role the request assigns would answer
-    // 409 and prove nothing about the scope.
+    // Holds `admin`, not `viewer`: a role is held tenant-wide once, so seeding
+    // the target with the very role the request assigns would answer 409 and
+    // prove nothing about the scope.
     let target = user_with_role(&f.db, f.org_tenant, "newcomer", "admin", None).await;
 
     let status = assign_with_scope(

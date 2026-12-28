@@ -1,9 +1,7 @@
 import { useState, useActionState } from "react";
-import { getApiErrorStatus } from "@/lib/apiError";
 import { Link } from "react-router";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { User, Lock, Shield, CheckCircle2, AlertCircle, Pencil, X, Loader2 } from "lucide-react";
-import { authService } from "@/services/auth";
 import { useAuthStore } from "@/stores/auth";
 import { PageHeader } from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -22,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { userService, type User as UserProfile } from "@/services/users";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { LinkedProvidersSection } from "./LinkedProvidersSection";
+import { useResendVerification } from "./useResendVerification";
 
 // ---------------------------------------------------------------------------
 // Avatar helper
@@ -59,7 +58,6 @@ interface EditFormState {
 export function ProfilePage() {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
-  const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
   // SB-08 (audit lead N1): the email is the address a password reset is mailed
   // to, so changing it needs the current password (as changing the password
   // does), and the new address stays unverified until its link is followed.
@@ -70,7 +68,7 @@ export function ProfilePage() {
   const userId = useAuthStore((s) => s.user?.id);
   // `currentUser` used to be read here for the resend call's `tenant_id` and
   // `email`. The self-service endpoint reads both off the caller's own record
-  // server-side, so the page no longer needs them — see `resendMutation`.
+  // server-side, so the page no longer needs them — see `useResendVerification`.
 
   const { data: profile, isLoading, error: loadError } = useQuery<UserProfile>({
     queryKey: ["currentUser", userId],
@@ -84,35 +82,7 @@ export function ProfilePage() {
     enabled: !!userId,
   });
 
-  // The authenticated self-service endpoint, not the public one.
-  //
-  // This used to call `resendVerification`, which is unauthenticated and
-  // answers a constant 200 by design — so the button said "Verification email
-  // sent" whether or not anything happened, and there was no way to tell from
-  // the UI that it had not. It also needed `tenant_id` from the auth store and
-  // failed silently when that was absent.
-  //
-  // `/users/me/resend-verification` reads the address off the caller's own
-  // record and reports the outcome, so the three cases that actually occur are
-  // now distinguishable to the person looking at the screen.
-  const resendMutation = useMutation({
-    mutationFn: () => authService.resendOwnVerification(),
-    onSuccess: () => {
-      setVerificationMessage(
-        "Verification email sent. Please check your inbox — it may take a minute to arrive.",
-      );
-    },
-    onError: (err: unknown) => {
-      const status = getApiErrorStatus(err);
-      setVerificationMessage(
-        status === 409
-          ? "This address is already verified, or this account cannot be sent a verification email."
-          : status === 429
-            ? "You have requested too many verification emails today. Try again tomorrow."
-            : "Could not send the verification email. Try again later.",
-      );
-    },
-  });
+  const verification = useResendVerification();
 
   // useActionState for profile edit form submission
   const [editState, editAction, editPending] = useActionState<EditFormState, FormData>(
@@ -140,7 +110,7 @@ export function ProfilePage() {
         await queryClient.invalidateQueries({ queryKey: ["currentUser"] });
         setEditing(false);
         if (changingEmail) {
-          setVerificationMessage(
+          verification.setMessage(
             `We sent a verification link to ${email}. Password recovery is not sent to this address until you follow it.`,
           );
         }
@@ -217,14 +187,11 @@ export function ProfilePage() {
                       Unverified
                     </span>
                     <button
-                      onClick={() => {
-                        setVerificationMessage(null);
-                        resendMutation.mutate();
-                      }}
-                      disabled={resendMutation.isPending}
+                      onClick={verification.resend}
+                      disabled={verification.isPending}
                       className="text-xs text-primary hover:underline disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {resendMutation.isPending ? "Sending..." : "Resend verification email"}
+                      {verification.isPending ? "Sending..." : "Resend verification email"}
                     </button>
                   </div>
                 )}
@@ -238,9 +205,9 @@ export function ProfilePage() {
               )}
             </div>
 
-            {verificationMessage && (
+            {verification.message && (
               <p className="text-xs text-muted-foreground bg-white/5 rounded px-3 py-2 border border-white/10">
-                {verificationMessage}
+                {verification.message}
               </p>
             )}
 
@@ -250,7 +217,7 @@ export function ProfilePage() {
               onClick={() => {
                 setEditing(true);
                 setEmailDraft(profile.email);
-                setVerificationMessage(null);
+                verification.setMessage(null);
               }}
               className="mt-1"
             >

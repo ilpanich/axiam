@@ -51,6 +51,11 @@ export interface Webhook {
   /** Always present on a response — the server resolves the default on read. */
   retry_policy: RetryPolicy;
   created_at: string;
+  /**
+   * Until when the previous secret also signs. Null when none is active;
+   * absent on a server that predates the grace window.
+   */
+  previous_secret_expires_at?: string | null;
 }
 
 // ─── Request payloads ─────────────────────────────────────────────────────────
@@ -73,6 +78,11 @@ export interface UpdateWebhookPayload {
    * string is rejected server-side rather than treated as "clear it".
    */
   secret?: string;
+  /**
+   * How long the old secret keeps signing, 0 to 604800 seconds. Only valid
+   * together with `secret`: alone the server answers 400.
+   */
+  secret_grace_secs?: number;
 }
 
 // ─── Response types ───────────────────────────────────────────────────────────

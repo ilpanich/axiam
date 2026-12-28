@@ -12,7 +12,7 @@ use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::oauth2_client::AuthnRequestParamsMode;
 use axiam_core::models::oauth2_client::{
     AuthorizationCode, CreateAuthorizationCode, CreateOAuth2Client, CreateRefreshToken,
-    OAuth2Client, RefreshToken, UpdateOAuth2Client,
+    OAuth2Client, RefreshToken, ReplayedCode, UpdateOAuth2Client,
 };
 use axiam_core::models::service_account::{
     CreateServiceAccount, ServiceAccount, UpdateServiceAccount,
@@ -165,13 +165,13 @@ impl ServiceAccountRepository for MockSaRepo {
         unimplemented!()
     }
     async fn get_by_id(&self, _t: Uuid, _i: Uuid) -> AxiamResult<ServiceAccount> {
-        unimplemented!()
-    }
-    async fn get_by_client_id(&self, _t: Uuid, _c: &str) -> AxiamResult<ServiceAccount> {
         match &self.0 {
             SaOutcome::Found(sa) => Ok((**sa).clone()),
             SaOutcome::NotFound => Err(not_found()),
         }
+    }
+    async fn get_by_client_id(&self, t: Uuid, _c: &str) -> AxiamResult<ServiceAccount> {
+        self.get_by_id(t, Uuid::nil()).await
     }
     async fn update(
         &self,
@@ -402,7 +402,8 @@ impl AuthorizationCodeRepository for MockCodeRepo {
         _c: &str,
         _r: &str,
     ) -> AxiamResult<AuthorizationCode> {
-        self.get.clone().ok_or_else(not_found)
+        // As the SurrealDB repository: a spent code is not found by this read.
+        self.get.clone().filter(|c| !c.used).ok_or_else(not_found)
     }
     async fn consume(
         &self,
@@ -425,11 +426,17 @@ impl AuthorizationCodeRepository for MockCodeRepo {
         _h: &str,
         _c: &str,
         _r: &str,
-    ) -> AxiamResult<Option<Uuid>> {
+    ) -> AxiamResult<Option<ReplayedCode>> {
         if self.consume_ok {
             Ok(None)
         } else {
-            Ok(self.get.as_ref().and_then(|c| c.session_id))
+            Ok(self.get.as_ref().and_then(|c| {
+                Some(ReplayedCode {
+                    session_id: c.session_id?,
+                    code_challenge: c.code_challenge.clone(),
+                    dpop_jkt: c.dpop_jkt.clone(),
+                })
+            }))
         }
     }
     async fn delete_expired(&self) -> AxiamResult<u64> {
@@ -1253,6 +1260,7 @@ fn build(
 /// token that is meant to be active needs a real session row behind it).
 fn build_with_live_session(
     session_id: Uuid,
+    user_id: Uuid,
     client: ClientOutcome,
     code: MockCodeRepo,
     tenant: TenantOutcome,
@@ -1267,7 +1275,10 @@ fn build_with_live_session(
         refresh,
         MockUserRepo::default(),
         MockSessionRepo(
-            Some(sa41_session(session_id, chrono::Duration::hours(1))),
+            Some(axiam_core::models::session::Session {
+                user_id,
+                ..sa41_session(session_id, chrono::Duration::hours(1))
+            }),
             Arc::new(Mutex::new(Vec::new())),
             Arc::new(Mutex::new(Vec::new())),
             false,
@@ -2894,7 +2905,7 @@ async fn introspect_valid_access_token_same_tenant_active() {
     // A sign-in token's `jti` is its session's id; the session is live.
     let session_id = Uuid::new_v4();
     let token = issue_access_token(
-        Uuid::new_v4(),
+        sa41_user(),
         tenant_id,
         Uuid::new_v4(),
         &["profile".to_string()],
@@ -2906,6 +2917,7 @@ async fn introspect_valid_access_token_same_tenant_active() {
 
     let svc = build_with_live_session(
         session_id,
+        sa41_user(),
         ClientOutcome::Found(make_client(&["refresh_token"], &[])),
         dummy_code_repo(),
         TenantOutcome::Found,
@@ -3023,6 +3035,7 @@ async fn p23w1_12_introspection_reports_a_suspended_accounts_tokens_inactive() {
         .unwrap();
         let svc = build_with_live_session(
             session_id,
+            user,
             ClientOutcome::Found(make_client(&["refresh_token"], &[])),
             dummy_code_repo(),
             TenantOutcome::Found,
@@ -4651,6 +4664,160 @@ async fn a_code_with_no_replayed_session_revokes_no_refresh_token() {
         assert_eq!(err.error_code(), "invalid_grant");
         assert!(revoked_sessions.lock().unwrap().is_empty());
     }
+}
+
+// ---------------------------------------------------------------------------
+// H-013 — a public client's replayed code: the binding is proven before the
+// §10.5 revocation
+// ---------------------------------------------------------------------------
+
+const H013_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1gpf3CRLp7ZNyMr8U";
+/// The S256 challenge of [`H013_VERIFIER`].
+const H013_CHALLENGE: &str = "mBfJ_DG86TwgG66p0HqviKPV1OGRzwVhTSNjvJvtRms";
+
+/// Replay a spent code carrying `jkt` and a PKCE challenge, and return what was
+/// revoked: `(sessions invalidated, sessions whose refresh tokens were revoked)`.
+async fn h013_replay(
+    client: Box<OAuth2Client>,
+    jkt: Option<&str>,
+    verifier: Option<&str>,
+    ctx: TokenRequestContext,
+    session_id: Uuid,
+) -> (usize, usize) {
+    replay_code_with_challenge(client, Some(H013_CHALLENGE), jkt, verifier, ctx, session_id).await
+}
+
+async fn replay_code_with_challenge(
+    client: Box<OAuth2Client>,
+    challenge: Option<&str>,
+    jkt: Option<&str>,
+    verifier: Option<&str>,
+    ctx: TokenRequestContext,
+    session_id: Uuid,
+) -> (usize, usize) {
+    let mut code = make_auth_code(&["openid"], challenge);
+    code.session_id = Some(session_id);
+    code.dpop_jkt = jkt.map(str::to_owned);
+    code.used = true;
+    let refresh = MockRefreshRepo::new();
+    let revoked_sessions = refresh.session_revocation_log();
+    let (svc, invalidations) = build_with_session_log(
+        ClientOutcome::Found(client),
+        MockCodeRepo {
+            get: Some(code),
+            consume_ok: false,
+        },
+        TenantOutcome::Found,
+        refresh,
+    );
+    let mut req = auth_code_req(verifier);
+    req.client_secret = None;
+    let err = svc
+        .exchange(client_tenant(), req, &ctx)
+        .await
+        .expect_err("a spent code is refused");
+    assert_eq!(err.error_code(), "invalid_grant");
+    let invalidated = invalidations.lock().unwrap().len();
+    let revoked = revoked_sessions.lock().unwrap().len();
+    (invalidated, revoked)
+}
+
+/// Somebody who holds only the code cannot end the victim's session.
+#[tokio::test]
+async fn h013_a_replay_without_the_clients_binding_revokes_nothing() {
+    let dpop = || public_dpop_client(&["authorization_code"]);
+    let pkce_only = || public_registered(&["authorization_code"]);
+    let wrong_verifier = "a".repeat(43);
+    for (label, client, jkt, verifier, ctx) in [
+        (
+            "dpop: no proof, no verifier",
+            dpop(),
+            Some(KEY_A),
+            None,
+            no_cert(),
+        ),
+        (
+            "dpop: no proof",
+            dpop(),
+            Some(KEY_A),
+            Some(H013_VERIFIER),
+            no_cert(),
+        ),
+        (
+            "dpop: another key",
+            dpop(),
+            Some(KEY_A),
+            Some(H013_VERIFIER),
+            proof_for(KEY_B),
+        ),
+        (
+            "dpop: no verifier",
+            dpop(),
+            Some(KEY_A),
+            None,
+            proof_for(KEY_A),
+        ),
+        ("pkce: no verifier", pkce_only(), None, None, no_cert()),
+        (
+            "pkce: wrong verifier",
+            pkce_only(),
+            None,
+            Some(wrong_verifier.as_str()),
+            no_cert(),
+        ),
+    ] {
+        assert_eq!(
+            h013_replay(client, jkt, verifier, ctx, Uuid::new_v4()).await,
+            (0, 0),
+            "{label}"
+        );
+    }
+}
+
+/// S1 gate B F6: a public client's code that carries no PKCE challenge has
+/// nothing its replay could prove, so the replay revokes nothing.
+#[tokio::test]
+async fn f6_a_public_clients_code_without_a_challenge_proves_nothing() {
+    for (client, jkt, ctx) in [
+        (public_registered(&["authorization_code"]), None, no_cert()),
+        (
+            public_dpop_client(&["authorization_code"]),
+            Some(KEY_A),
+            proof_for(KEY_A),
+        ),
+    ] {
+        assert_eq!(
+            replay_code_with_challenge(client, None, jkt, None, ctx, Uuid::new_v4()).await,
+            (0, 0)
+        );
+    }
+}
+
+/// A replay by the party that does hold the binding still revokes.
+#[tokio::test]
+async fn h013_a_replay_proving_the_binding_still_revokes() {
+    assert_eq!(
+        h013_replay(
+            public_dpop_client(&["authorization_code"]),
+            Some(KEY_A),
+            Some(H013_VERIFIER),
+            proof_for(KEY_A),
+            Uuid::new_v4(),
+        )
+        .await,
+        (1, 1)
+    );
+    assert_eq!(
+        h013_replay(
+            public_registered(&["authorization_code"]),
+            None,
+            Some(H013_VERIFIER),
+            no_cert(),
+            Uuid::new_v4(),
+        )
+        .await,
+        (1, 1)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -7266,7 +7433,7 @@ async fn introspection_decides_on_the_account_read_with_the_client() {
     // live, so only the account decides (SA-41).
     let sid = Uuid::new_v4();
     let token = issue_access_token(
-        Uuid::new_v4(),
+        sa41_user(),
         tenant_id,
         Uuid::new_v4(),
         &["profile".to_string()],
@@ -7378,11 +7545,16 @@ async fn sa41_a_verifier_for_a_code_with_no_stored_challenge_is_refused() {
     );
 }
 
+/// The user [`sa41_session`] belongs to.
+fn sa41_user() -> Uuid {
+    Uuid::from_u128(0x41)
+}
+
 fn sa41_session(id: Uuid, expires_in: chrono::Duration) -> axiam_core::models::session::Session {
     axiam_core::models::session::Session {
         id,
         tenant_id: client_tenant(),
-        user_id: Uuid::new_v4(),
+        user_id: sa41_user(),
         token_hash: "t".into(),
         ip_address: None,
         user_agent: None,
@@ -7407,7 +7579,7 @@ async fn sa41_introspection_reports_a_token_of_a_dead_session_inactive() {
     let cfg = test_config();
     let sid = Uuid::new_v4();
     let token = axiam_auth::token::AccessTokenSpec::user(
-        Uuid::new_v4(),
+        sa41_user(),
         tenant_id,
         Uuid::new_v4(),
         Uuid::new_v4().to_string(),
@@ -7424,6 +7596,15 @@ async fn sa41_introspection_reports_a_token_of_a_dead_session_inactive() {
             "live",
         ),
         (None, false, "logged out"),
+        // H-041: live, but not the token's subject's.
+        (
+            Some(axiam_core::models::session::Session {
+                user_id: Uuid::new_v4(),
+                ..sa41_session(sid, chrono::Duration::hours(1))
+            }),
+            false,
+            "another user's",
+        ),
         (
             Some(sa41_session(sid, chrono::Duration::seconds(-5))),
             false,
@@ -7480,7 +7661,7 @@ async fn qr1_1_introspection_reads_a_sign_in_tokens_session_from_jti() {
     // The shape `AuthService::create_session_and_tokens` mints: `jti` is the
     // session id, no `sid`, no `client_id`.
     let sign_in = axiam_auth::token::AccessTokenSpec::user(
-        Uuid::new_v4(),
+        sa41_user(),
         tenant_id,
         org_id,
         session_id.to_string(),
@@ -7537,7 +7718,15 @@ async fn qr1_1_introspection_reads_a_sign_in_tokens_session_from_jti() {
                 ClientOutcome::Found(make_client(&["refresh_token"], &[])),
                 upgrade.clone(),
             ),
-            MockSaRepo(SaOutcome::NotFound, upgrade.clone()),
+            // H-026: the account behind the token is live.
+            MockSaRepo(
+                SaOutcome::Found(Box::new(make_service_account(
+                    tenant_id,
+                    String::new(),
+                    UserStatus::Active,
+                ))),
+                upgrade.clone(),
+            ),
             dummy_code_repo(),
             MockTenantRepo::new(TenantOutcome::Found),
             MockRefreshRepo::new(),

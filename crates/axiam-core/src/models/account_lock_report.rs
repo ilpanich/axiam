@@ -14,6 +14,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::user::UserStatus;
+
 /// How long the "this wasn't me" link of an email-change notice stays valid.
 pub const EMAIL_CHANGE_NOTICE_VALIDITY_DAYS: i64 = 7;
 
@@ -186,6 +188,12 @@ pub struct AccountLockReport {
     pub lock_incomplete: bool,
     /// The reviewer's choice of where the reset mail went, once resolved.
     pub outcome: Option<UnlockOutcome>,
+    /// The status the account had when the report locked it, to which the
+    /// unlock returns it: `Inactive` and `Locked` stay, the others become
+    /// `Active`. `null` for a report filed by a release that did not record it
+    /// (schema v144), whose unlock makes the account `Active`.
+    #[serde(default)]
+    pub previous_status: Option<UserStatus>,
 }
 
 /// What redeeming a link did.

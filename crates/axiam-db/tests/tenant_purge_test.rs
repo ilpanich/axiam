@@ -353,16 +353,24 @@ async fn a_tenants_sessions_are_revoked_in_bulk_and_leave_the_validity_cache() {
         .await
         .unwrap()
         .remove(0);
-    assert!(sessions.is_session_active_checked(doomed, session.id).await);
-    assert_eq!(cache.get(doomed, session.id), Some(true));
+    assert!(
+        sessions
+            .is_session_active_checked(doomed, session.id, doomed_user.id)
+            .await
+    );
+    assert_eq!(cache.get(doomed, session.id, doomed_user.id), Some(true));
 
     assert_eq!(
         sessions.invalidate_tenant_sessions(doomed).await.unwrap(),
         1
     );
 
-    assert_eq!(cache.get(doomed, session.id), None);
-    assert!(!sessions.is_session_active_checked(doomed, session.id).await);
+    assert_eq!(cache.get(doomed, session.id, doomed_user.id), None);
+    assert!(
+        !sessions
+            .is_session_active_checked(doomed, session.id, doomed_user.id)
+            .await
+    );
     assert_eq!(rows(&db, "session", doomed).await, 0);
     assert_eq!(rows(&db, "session", kept).await, 1);
 }

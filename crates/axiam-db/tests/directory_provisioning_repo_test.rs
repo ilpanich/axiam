@@ -42,6 +42,7 @@ fn local_password() -> String {
 
 fn directory_account(tenant_id: Uuid, username: &str, external_id: &str) -> CreateDirectoryAccount {
     CreateDirectoryAccount {
+        id: axiam_core::id::new_id(),
         tenant_id,
         username: username.into(),
         email: format!("{username}@example.com"),

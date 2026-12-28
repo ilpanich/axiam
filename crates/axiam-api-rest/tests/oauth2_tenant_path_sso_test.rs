@@ -978,6 +978,7 @@ async fn push_handle(
                 ..Default::default()
             },
             expires_at: chrono::Utc::now() + chrono::Duration::seconds(60),
+            resumed: None,
         })
         .await
         .expect("the pushed request must store");
@@ -2114,4 +2115,226 @@ async fn d11_a_revoked_sessions_tenant_cookie_resolves_to_nothing() {
     )
     .await;
     assert!(is_code_for_rp(&location(&own)), "{}", location(&own));
+}
+
+// ---------------------------------------------------------------------------
+// H-010 — an organization-level principal that names an acted-on tenant
+// ---------------------------------------------------------------------------
+
+/// `X-Axiam-Tenant` changes what an organization-level principal administers,
+/// never who they are: an authorization code is issued in the tenant the
+/// principal lives in, where its record is, so it can be redeemed.
+#[actix_rt::test]
+async fn h010_the_active_tenant_header_does_not_move_an_authorization_code() {
+    let (db, org_id, tenant_a, _alice) = setup_db().await;
+    let org_tenant = SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: org_id,
+            kind: TenantKind::Organization,
+            name: "H-010 organization scope".into(),
+            slug: "h010-org".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let root_user = create_user(&db, org_tenant, "root").await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let token = admin_jwt(&auth, root_user, org_tenant, org_id);
+    let (client_id, secret) = create_client(&app, &token, plain_client(false)).await;
+    let secret = secret.unwrap();
+
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/oauth2/authorize?response_type=code&client_id={client_id}\
+             &redirect_uri={REDIRECT_URI}&scope=openid"
+        ))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("X-Axiam-Tenant", tenant_a.to_string()))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(
+        resp.status().as_u16(),
+        302,
+        "a code, in the principal's tenant"
+    );
+    let location = resp.headers().get("Location").unwrap().to_str().unwrap();
+    let code = url::Url::parse(location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+        .expect("code in the redirect");
+
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!("/oauth2/token?tenant_id={org_tenant}"))
+        .insert_header(("Content-Type", "application/x-www-form-urlencoded"))
+        .set_payload(format!(
+            "grant_type=authorization_code&code={code}&redirect_uri={REDIRECT_URI}\
+             &client_id={client_id}&client_secret={secret}"
+        ))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    let status = resp.status().as_u16();
+    let body: serde_json::Value = test::read_body_json(resp).await;
+    assert_eq!(status, 200, "redemption: {body}");
+    assert!(body["access_token"].is_string());
+}
+
+/// The other half: a client of the acted-on tenant gets no code for a principal
+/// that has no account there (it could never have been redeemed).
+#[actix_rt::test]
+async fn h010_no_code_is_minted_in_a_tenant_the_principal_does_not_live_in() {
+    let (db, org_id, tenant_a, alice) = setup_db().await;
+    let org_tenant = SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: org_id,
+            kind: TenantKind::Organization,
+            name: "H-010 organization scope".into(),
+            slug: "h010-org".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let root_user = create_user(&db, org_tenant, "root").await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let tenant_a_admin = admin_jwt(&auth, alice, tenant_a, org_id);
+    let (client_id, _) = create_client(&app, &tenant_a_admin, plain_client(false)).await;
+
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/oauth2/authorize?response_type=code&client_id={client_id}\
+             &redirect_uri={REDIRECT_URI}&scope=openid"
+        ))
+        .insert_header((
+            "Authorization",
+            format!("Bearer {}", admin_jwt(&auth, root_user, org_tenant, org_id)),
+        ))
+        .insert_header(("X-Axiam-Tenant", tenant_a.to_string()))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert!(
+        resp.headers().get("Location").is_none(),
+        "a code was minted that could never be redeemed"
+    );
+    assert_eq!(resp.status().as_u16(), 401);
+}
+
+/// **H-009, with the real sign-in, on the tenant path.** `prompt=login` from a
+/// browser with a live OP session: the first leg is recorded and bound by a
+/// cookie scoped to the tenant's endpoint; coming back without signing in is
+/// `login_required`; the sign-in the page performs is what gets the code, once.
+#[actix_rt::test]
+async fn h009_a_prompt_login_hop_on_the_tenant_path_needs_the_sign_in() {
+    let (db, org_id, tenant_id, user_id) = setup_db().await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let (client_id, _) = create_client(&app, &jwt, honour_client()).await;
+    let before = sign_in(&app, org_id, tenant_id).await;
+
+    let first = tenant_authorize(
+        &app,
+        tenant_id,
+        &format!("{}&prompt=login", tenant_query(&client_id)),
+        Some(&op(&before)),
+    )
+    .await;
+    let loc = location(&first);
+    assert!(is_login_hop(&loc) && loc.contains("&reauth=1"), "{loc}");
+    let binding = first
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name().starts_with("axiam_login_hop_"))
+        .expect("the binding cookie")
+        .into_owned();
+    assert_eq!(binding.path(), Some(tenant_path(tenant_id).as_str()));
+    let return_to = query_param(&format!("https://spa.example.test{loc}"), "return_to").unwrap();
+    let query = return_to.split_once('?').unwrap().1;
+    let cookies =
+        |session: &str| format!("{}; {}={}", op(session), binding.name(), binding.value());
+
+    let skipped = tenant_authorize(&app, tenant_id, query, Some(&cookies(&before))).await;
+    assert_eq!(
+        query_param(&location(&skipped), "error").as_deref(),
+        Some("login_required"),
+        "{}",
+        location(&skipped)
+    );
+
+    let after = sign_in(&app, org_id, tenant_id).await;
+    let back = tenant_authorize(&app, tenant_id, query, Some(&cookies(&after))).await;
+    assert!(is_code_for_rp(&location(&back)), "{}", location(&back));
+    let cleared = back
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name() == binding.name())
+        .expect("the spent cookie is removed")
+        .into_owned();
+    assert_eq!(cleared.value(), "");
+
+    let replayed = tenant_authorize(&app, tenant_id, query, Some(&cookies(&after))).await;
+    assert_eq!(
+        query_param(&location(&replayed), "error").as_deref(),
+        Some("login_required")
+    );
+}
+
+/// S2-R3 on the tenant path: a pushed `prompt=login` with a live OP session.
+/// The replacement `request_uri` and its cookie stay on the tenant's endpoint,
+/// and the sign-in the page performs gets the code.
+#[actix_rt::test]
+async fn s2r3_a_pushed_prompt_login_on_the_tenant_path_is_finished_by_the_sign_in() {
+    let (db, org_id, tenant_id, user_id) = setup_db().await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let (client_id, secret) = create_client(&app, &jwt, honour_client()).await;
+    let secret = secret.expect("a confidential client");
+    let before = sign_in(&app, org_id, tenant_id).await;
+
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!("/oauth2/par?tenant_id={tenant_id}"))
+        .insert_header(("Content-Type", "application/x-www-form-urlencoded"))
+        .set_payload(format!(
+            "{}&client_secret={secret}&prompt=login",
+            tenant_query(&client_id)
+        ))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 201);
+    let pushed: serde_json::Value = test::read_body_json(resp).await;
+    let uri = pushed["request_uri"].as_str().unwrap();
+
+    let first = tenant_authorize(
+        &app,
+        tenant_id,
+        &format!("client_id={client_id}&request_uri={uri}"),
+        Some(&op(&before)),
+    )
+    .await;
+    let loc = location(&first);
+    assert!(is_login_hop(&loc), "{loc}");
+    let binding = first
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name().starts_with("axiam_login_hop_"))
+        .expect("the binding cookie")
+        .into_owned();
+    assert_eq!(binding.path(), Some(tenant_path(tenant_id).as_str()));
+    let return_to = query_param(&format!("https://spa.example.test{loc}"), "return_to").unwrap();
+    let (path, query) = return_to.split_once('?').unwrap();
+    assert_eq!(path, tenant_path(tenant_id));
+
+    let after = sign_in(&app, org_id, tenant_id).await;
+    let cookies = format!("{}; {}={}", op(&after), binding.name(), binding.value());
+    let back = tenant_authorize(&app, tenant_id, query, Some(&cookies)).await;
+    assert!(is_code_for_rp(&location(&back)), "{}", location(&back));
 }

@@ -26,6 +26,7 @@ import {
 import {
   registrationTokenService,
   type CreateRegistrationTokenPayload,
+  type RegistrationToken,
 } from "@/services/registrationTokens";
 import { settingsService } from "@/services/settings";
 import { ssoLoginService } from "@/services/ssoLogin";
@@ -43,7 +44,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatDate } from "@/lib/utils";
+import { formatDate, isFutureDate } from "@/lib/utils";
+import { usePermissions } from "@/hooks/usePermissions";
 import { Textarea } from "@/components/ui/textarea";
 import { useModalA11y } from "@/hooks/useModalA11y";
 
@@ -949,6 +951,51 @@ function RegistrationTokensPanel() {
   const [revealOpen, setRevealOpen] = useState(false);
   const [revealedToken, setRevealedToken] = useState("");
 
+  const { can } = usePermissions();
+  const canRevoke = can("oauth2_clients:delete");
+  const [revokeTarget, setRevokeTarget] = useState<RegistrationToken | null>(null);
+  const [revokeError, setRevokeError] = useState("");
+  const [revokeNotice, setRevokeNotice] = useState("");
+
+  function refreshTokens() {
+    void queryClient.invalidateQueries({ queryKey: ["dcr-registration-tokens"] });
+  }
+
+  const revokeMutation = useMutation({
+    mutationFn: (token: RegistrationToken) =>
+      registrationTokenService.revoke(token.id),
+    onSuccess: (_data, token) => {
+      refreshTokens();
+      setRevokeTarget(null);
+      setRevokeNotice(`Registration token "${token.name}" revoked.`);
+    },
+    onError: (err: unknown, token) => {
+      const status = getApiErrorStatus(err);
+      if (status === 404) {
+        refreshTokens();
+        setRevokeTarget(null);
+        setRevokeNotice(`Registration token "${token.name}" no longer exists.`);
+        return;
+      }
+      if (status === 409) {
+        // The row is stale: it has been used in the meantime.
+        refreshTokens();
+        setRevokeError(
+          "This token has already been used. If a client was registered with it, delete that client instead."
+        );
+        return;
+      }
+      setRevokeError(getApiErrorMessage(err, "Failed to revoke registration token."));
+    },
+  });
+
+  function tokenState(t: RegistrationToken): string {
+    if (t.used_at) return `Used ${formatDate(t.used_at)}`;
+    // Ahead of expiry: revoking also moves `expires_at` to now.
+    if (t.revoked_at) return `Revoked ${formatDate(t.revoked_at)}`;
+    return `Expires ${formatDate(t.expires_at)}`;
+  }
+
   const issueMutation = useMutation({
     mutationFn: (payload: CreateRegistrationTokenPayload) =>
       registrationTokenService.create(payload),
@@ -1009,6 +1056,9 @@ function RegistrationTokensPanel() {
           mode (RFC 7591 §1.2's protected profile). Each token authorises exactly one
           registration and is shown once, like a client secret.
         </p>
+        <p role="status" className="text-sm text-muted-foreground mb-2 empty:mb-0">
+          {revokeNotice}
+        </p>
         {isLoading ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
         ) : !tokens || tokens.length === 0 ? (
@@ -1023,11 +1073,26 @@ function RegistrationTokensPanel() {
                 className="flex items-center justify-between gap-3 text-sm rounded-md border border-white/10 px-3 py-2"
               >
                 <span className="font-medium">{t.name}</span>
-                <span className="text-xs text-muted-foreground">
-                  {t.used_at
-                    ? `Used ${formatDate(t.used_at)}`
-                    : `Expires ${formatDate(t.expires_at)}`}
+                <span className="ml-auto text-xs text-muted-foreground">
+                  {tokenState(t)}
                 </span>
+                {canRevoke &&
+                  !t.used_at &&
+                  !t.revoked_at &&
+                  isFutureDate(t.expires_at) && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Revoke registration token ${t.name}`}
+                      onClick={() => {
+                        setRevokeError("");
+                        setRevokeNotice("");
+                        setRevokeTarget(t);
+                      }}
+                    >
+                      Revoke
+                    </Button>
+                  )}
               </li>
             ))}
           </ul>
@@ -1079,6 +1144,20 @@ function RegistrationTokensPanel() {
         title="Registration Token Issued"
         description="Hand this to the registering client as an Authorization: Bearer header. It is single-use and will not be shown again."
         secrets={[{ label: "Initial Access Token", value: revealedToken }]}
+      />
+
+      <ConfirmDialog
+        open={revokeTarget !== null}
+        onClose={() => setRevokeTarget(null)}
+        onConfirm={() => {
+          setRevokeError("");
+          if (revokeTarget) revokeMutation.mutate(revokeTarget);
+        }}
+        title="Revoke Registration Token"
+        description={`Revoke "${revokeTarget?.name}"? It can no longer be used to register a client. This cannot be undone.`}
+        confirmLabel="Revoke"
+        error={revokeError}
+        isLoading={revokeMutation.isPending}
       />
     </Card>
   );

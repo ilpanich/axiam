@@ -55,19 +55,15 @@
 //!
 //! # Principal — a note for operators (see `docs/api/scim-provisioning.md`)
 //!
-//! The bearer principal is deliberately whichever tenant-scoped AXIAM
-//! identity holds `scim:provision` — in practice a dedicated tenant user
-//! (e.g. `scim-provisioner`) created and role-granted through the existing
-//! `/api/v1/users` + `/api/v1/roles` APIs, **not** a `service_account` row:
-//! AXIAM's RBAC role-assignment edge (`has_role`) is hard-scoped to the
-//! `user` table today (`axiam-db`'s `RoleRepository::assign_to_user`/
-//! `get_user_role_assignments` both query `type::record('user', $id)`), so a
-//! `service_account` subject cannot currently hold ANY RBAC permission,
-//! `scim:provision` included. That gap predates this crate and is out of
-//! R3.1's file scope (`axiam-db`, `axiam-authz`) to close; it is flagged
-//! here, in the provisioning guide, and in this task's final report so a
-//! follow-on (the planned SCIM token-management UI, or a dedicated fix) has
-//! a precise pointer.
+//! The bearer principal is a **user** of the tenant that holds
+//! `scim:provision`: in practice a dedicated one (e.g. `scim-provisioner`),
+//! bound to a provisioning token ([`ScimTokenPrincipal`]) or signed in.
+//!
+//! Not a service account. Service accounts can hold roles, so the permission
+//! could be granted to one, but the token it signs in with is a machine token
+//! (audience `axiam:m2m`), and SCIM refuses those: [`AuthenticatedUser`]
+//! accepts the audience of a user's token only. The provisioning token is the
+//! long-lived machine credential for this endpoint.
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;

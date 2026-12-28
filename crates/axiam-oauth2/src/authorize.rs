@@ -154,6 +154,10 @@ pub struct AuthorizeRequest {
     /// survives one interaction is answered rather than retried. See
     /// [`crate::honour`].
     pub login_hop_return_leg: bool,
+    /// H-009 — the record of this request's first leg, when the marker names a
+    /// live one of this tenant, client and browser. The honour lane admits the
+    /// return leg of a demanded interaction on it, and on nothing else.
+    pub first_leg: Option<crate::honour::FirstLeg>,
     /// RFC 9449 §10 — the DPoP key this authorization is pinned to, if any.
     ///
     /// Resolved by the handler, which is the only layer holding both of
@@ -327,7 +331,8 @@ where
                 AxiamError::NotFound { .. } => {
                     OAuth2Error::InvalidClient("client not found".into())
                 }
-                other => OAuth2Error::ServerError(other.to_string()),
+                // H-008: nothing is validated yet, so never redirected.
+                other => OAuth2Error::UnvalidatedServerError(other.to_string()),
             })?;
 
         // 1b. B5 / RFC 9126 §5: a client registered as PAR-only may not send
@@ -496,6 +501,7 @@ where
                 client_id: &req.client_id,
                 id_token_hint: req.id_token_hint.as_ref(),
                 return_leg: req.login_hop_return_leg,
+                first_leg: req.first_leg,
                 now: Utc::now(),
             }) {
                 crate::honour::Outcome::Proceed { acr } => acr.map(str::to_owned),
@@ -1085,7 +1091,7 @@ mod tests {
             _hash: &str,
             _client_id: &str,
             _redirect_uri: &str,
-        ) -> AxiamResult<Option<Uuid>> {
+        ) -> AxiamResult<Option<axiam_core::models::oauth2_client::ReplayedCode>> {
             // These mocks exercise `authorize`, which never redeems a code and
             // so never reaches the replay path.
             unimplemented!()
@@ -1264,7 +1270,7 @@ mod tests {
             _hash: &str,
             _client_id: &str,
             _redirect_uri: &str,
-        ) -> AxiamResult<Option<Uuid>> {
+        ) -> AxiamResult<Option<axiam_core::models::oauth2_client::ReplayedCode>> {
             // These mocks exercise `authorize`, which never redeems a code and
             // so never reaches the replay path.
             unimplemented!()
@@ -1356,6 +1362,7 @@ mod tests {
             id_token_hint: None,
             inline_authn_params_beside_request_uri: false,
             login_hop_return_leg: false,
+            first_leg: None,
             dpop_jkt: None,
             requested_userinfo_claims: Vec::new(),
             resource: None,
@@ -1554,8 +1561,8 @@ mod tests {
         );
     }
 
-    // QUAL-03/D-11: a DB outage at client lookup must surface as a 5xx
-    // ServerError, never masquerade as invalid_client (error-oracle).
+    // QUAL-03/D-11 + H-008: a DB outage at client lookup must surface as a
+    // non-redirectable 5xx server error, never masquerade as invalid_client (error-oracle).
     #[tokio::test]
     async fn authorize_client_lookup_db_outage_returns_server_error_not_invalid_client() {
         let svc = AuthorizeService::new(MockClientRepoDbOutage, MockCodeRepo, 300);
@@ -1568,9 +1575,9 @@ mod tests {
 
         assert!(result.is_err(), "a DB outage must be a hard error");
         match result.unwrap_err() {
-            OAuth2Error::ServerError(_) => {}
+            OAuth2Error::UnvalidatedServerError(_) => {}
             other => panic!(
-                "expected OAuth2Error::ServerError on a DB outage, got: {other:?} \
+                "expected OAuth2Error::UnvalidatedServerError on a DB outage, got: {other:?} \
                  (a DB outage must never be reported as invalid_client)"
             ),
         }

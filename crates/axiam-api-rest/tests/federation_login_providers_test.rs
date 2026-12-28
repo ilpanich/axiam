@@ -46,7 +46,11 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
+
+#[path = "support/mock_idp.rs"]
+mod mock_idp;
+use mock_idp::MockServer;
 
 /// #837 — the browser-binding cookie a start response set, to be carried to
 /// the completion as a browser (or an SDK's cookie jar) would.
@@ -198,6 +202,9 @@ fn mint_token(auth: &AuthConfig, user_id: Uuid, tenant_id: Uuid, org_id: Uuid) -
 
 macro_rules! test_app {
     ($db:expr, $auth:expr) => {
+        test_app!($db, $auth, axiam_core::models::reactor::noop_reactor_gate())
+    };
+    ($db:expr, $auth:expr, $gate:expr) => {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($auth.clone()))
@@ -220,6 +227,7 @@ macro_rules! test_app {
                         Arc::clone(&state.jwks_cache),
                         TEST_FED_ENC_KEY,
                     ));
+                    state.auth_service = state.auth_service.clone().with_reactor_gate($gate);
                     state
                 }))
                 .app_data(web::Data::new(
@@ -359,6 +367,86 @@ async fn an_unknown_workspace_is_indistinguishable_from_an_unconfigured_one() {
     let known_empty = providers_for(&app, &f.org_slug, Some(&f.tenant_slug)).await;
     assert_eq!(unknown, known_empty);
     assert!(unknown["providers"].as_array().unwrap().is_empty());
+}
+
+/// H-065 — a tenant id of another organization than the one named answers as an
+/// unknown tenant does, on the listing and on a start.
+#[actix_rt::test]
+async fn a_tenant_of_another_organization_answers_as_an_unknown_tenant() {
+    let f = setup("providers-cross-org").await;
+    let auth = test_auth_config();
+    let app = test_app!(f.db, auth);
+
+    let other_org = SurrealOrganizationRepository::new(f.db.clone())
+        .create(CreateOrganization {
+            name: "Other Org".into(),
+            slug: "providers-cross-org-other".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let other_tenant = SurrealTenantRepository::new(f.db.clone())
+        .create(CreateTenant {
+            organization_id: other_org.id,
+            kind: TenantKind::Standard,
+            name: "Other Tenant".into(),
+            slug: "other-tenant".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let (status, created) = create_config!(
+        app,
+        auth,
+        f.db,
+        other_org.id,
+        other_tenant.id,
+        "other-admin",
+        json!({
+            "provider": "GitHub",
+            "provider_kind": "github",
+            "protocol": "OAuth2",
+            "client_id": "gh-client",
+            "client_secret": "gh-secret",
+            "authorization_endpoint": "https://idp.example.com/authorize",
+            "token_endpoint": "https://idp.example.com/token",
+            "userinfo_endpoint": "https://idp.example.com/user",
+        })
+    );
+    assert_eq!(status, 201, "{created}");
+
+    let listing = |tenant: Uuid| {
+        format!(
+            "/api/v1/auth/federation/providers?org_id={}&tenant_id={tenant}",
+            f.org_id
+        )
+    };
+    let mut answers = Vec::new();
+    for tenant in [other_tenant.id, Uuid::new_v4()] {
+        let req = test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&listing(tenant))
+            .to_request();
+        let listed: Value = test::call_and_read_body_json(&app, req).await;
+
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/auth/federation/oauth2/start")
+            .set_json(json!({
+                "org_id": f.org_id,
+                "tenant_id": tenant,
+                "federation_config_id": created["id"],
+                "redirect_uri": "https://spa.example.test/auth/sso/callback",
+            }))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        let status = resp.status().as_u16();
+        let body: Value = test::read_body_json(resp).await;
+        answers.push((listed, status, body));
+    }
+    assert_eq!(answers[0], answers[1], "another organization's tenant");
+    assert!(answers[0].0["providers"].as_array().unwrap().is_empty());
+    assert_eq!(answers[0].1, 401, "{}", answers[0].2);
 }
 
 #[actix_rt::test]
@@ -2458,7 +2546,12 @@ async fn an_explicit_null_clears_the_apple_identifiers_as_a_pair() {
         f.tenant_id,
         "t-editor-3",
         id,
-        json!({ "apple_team_id": null, "apple_key_id": null })
+        // H-155 follow-up: with the secret that will be sent, never the kept key.
+        json!({
+            "apple_team_id": null,
+            "apple_key_id": null,
+            "client_secret": "a-client-secret",
+        })
     );
     assert_eq!(status, 200, "{body}");
     assert!(body["apple_team_id"].is_null(), "{body}");
@@ -3281,6 +3374,73 @@ async fn a_handoff_redemption_for_a_suspended_tenant_is_refused() {
     assert_eq!(body["error"], "tenant_suspended", "{body}");
 }
 
+#[path = "support/event_gate.rs"]
+mod event_gate;
+
+/// H-152: the redemption is where the session of a cross-site sign-in is made,
+/// so `token.pre_issue` is asked there, once. A veto uses the code up and
+/// leaves no session and no cookie.
+#[actix_rt::test]
+async fn a_reactor_may_refuse_the_token_of_a_handoff_redemption() {
+    use axiam_core::repository::{SSO_HANDOFF_TTL_SECS, SsoHandoffCode, SsoHandoffCodeRepository};
+    use axiam_db::repository::SurrealSsoHandoffCodeRepository;
+    use sha2::{Digest, Sha256};
+
+    let f = setup("handoff-vetoed").await;
+    let auth = test_auth_config();
+    let (gate, seen) = event_gate::denying(&["token.pre_issue"]);
+    let app = test_app!(f.db, auth, gate);
+    let user_id = admin_in(&f.db, f.tenant_id, "federated-user").await;
+    let code = "a-256-bit-code-stands-in-for-the-real-thing";
+    let (binding_value, binding_hash) = fixed_binding();
+    SurrealSsoHandoffCodeRepository::new(f.db.clone())
+        .insert(&SsoHandoffCode {
+            code_hash: hex::encode(Sha256::digest(code.as_bytes())),
+            tenant_id: f.tenant_id,
+            user_id,
+            redirect_uri: "https://spa.example.test/dashboard".into(),
+            expires_at: chrono::Utc::now() + chrono::Duration::seconds(SSO_HANDOFF_TTL_SECS),
+            authenticated_at: None,
+            browser_binding_hash: Some(binding_hash),
+        })
+        .await
+        .unwrap();
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/auth/federation/handoff")
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                "axiam_fed_bind",
+                binding_value,
+            ))
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                "__Host-axiam_fed_bind",
+                binding_value,
+            ))
+            .set_json(json!({ "code": code }))
+            .to_request(),
+    )
+    .await;
+    let status = resp.status().as_u16();
+    let cookies: Vec<String> = resp
+        .response()
+        .headers()
+        .get_all(actix_web::http::header::SET_COOKIE)
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect();
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(status, 401, "{body}");
+    assert!(cookies.is_empty(), "{cookies:?}");
+    assert_eq!(event_gate::events(&seen), ["token.pre_issue"]);
+    let payload = &event_gate::calls(&seen, "token.pre_issue")[0];
+    assert_eq!(payload["sub"], user_id.to_string());
+    assert_eq!(payload["door"], "first_party_login");
+    let mut sessions = f.db.query("SELECT * OMIT id FROM session").await.unwrap();
+    assert!(sessions.take::<Vec<Value>>(0).unwrap().is_empty());
+}
+
 // ---------------------------------------------------------------------------
 // U-4 — editing a saved provider
 // ---------------------------------------------------------------------------
@@ -3363,4 +3523,21 @@ async fn u4_editing_a_saved_oidc_provider_with_an_empty_max_lifetime_succeeds() 
             assert_eq!(body["token_exchange"]["max_lifetime_secs"], lifetime);
         }
     }
+}
+
+/// A provider stand-in dropped by a task whose tokio budget is spent does not
+/// hang the test, and still reports an expectation that was not met.
+#[actix_rt::test]
+async fn a_mock_provider_is_dropped_safely_with_a_spent_budget() {
+    let idp = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&idp)
+        .await;
+    while tokio::task::coop::has_budget_remaining() {
+        tokio::task::coop::consume_budget().await;
+    }
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(idp)));
+    assert!(dropped.is_err(), "the unmet expectation is still reported");
 }

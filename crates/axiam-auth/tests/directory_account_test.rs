@@ -64,6 +64,9 @@ struct StubDirectory {
     outcome: Mutex<Result<DirectoryIdentity, DirectoryAuthError>>,
     calls: AtomicUsize,
     login_names: Mutex<Vec<String>>,
+    /// Locks this account before it answers: what wrong guesses sent at the
+    /// same moment do when they reach the threshold first.
+    locks: Mutex<Option<(SurrealUserRepository<Db>, Uuid)>>,
 }
 
 impl StubDirectory {
@@ -72,6 +75,7 @@ impl StubDirectory {
             outcome: Mutex::new(outcome),
             calls: AtomicUsize::new(0),
             login_names: Mutex::new(Vec::new()),
+            locks: Mutex::new(None),
         })
     }
 
@@ -97,7 +101,7 @@ fn identity(external_id: &str) -> DirectoryIdentity {
 impl DirectoryAuthenticator for StubDirectory {
     fn authenticate<'a>(
         &'a self,
-        _tenant_id: Uuid,
+        tenant_id: Uuid,
         login_name: &'a str,
         _password: &'a str,
     ) -> std::pin::Pin<
@@ -113,7 +117,16 @@ impl DirectoryAuthenticator for StubDirectory {
             .unwrap()
             .push(login_name.to_string());
         let outcome = self.outcome.lock().unwrap().clone();
-        Box::pin(async move { outcome })
+        let locks = self.locks.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some((users, account)) = locks {
+                users
+                    .increment_failed_logins(tenant_id, account, 1, 300, 2.0, 3600)
+                    .await
+                    .unwrap();
+            }
+            outcome
+        })
     }
 }
 
@@ -621,7 +634,12 @@ async fn a_reset_request_for_a_directory_account_is_answered_as_an_unknown_addre
     let h = harness().await;
     let reset = reset_service(&h);
     let directory = reset
-        .initiate_reset(h.tenant_id, "alice@example.com", 1, None)
+        .initiate_reset(
+            h.tenant_id,
+            "alice@example.com",
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap();
     assert!(
@@ -629,7 +647,12 @@ async fn a_reset_request_for_a_directory_account_is_answered_as_an_unknown_addre
         "no reset token for a directory account"
     );
     let unknown = reset
-        .initiate_reset(h.tenant_id, "nobody@example.com", 1, None)
+        .initiate_reset(
+            h.tenant_id,
+            "nobody@example.com",
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap();
     assert!(unknown.is_none());
@@ -644,7 +667,12 @@ async fn a_reset_request_for_a_directory_account_is_answered_as_an_unknown_addre
     );
 
     let local = reset
-        .initiate_reset(h.tenant_id, "bob@example.com", 1, None)
+        .initiate_reset(
+            h.tenant_id,
+            "bob@example.com",
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap();
     assert!(local.is_some(), "a local account still gets a reset token");
@@ -672,7 +700,12 @@ async fn a_reset_confirm_is_refused_for_a_directory_account() {
         .id;
     activate(&h.users, h.tenant_id, local).await;
     let (token, _, _) = reset
-        .initiate_reset(h.tenant_id, "carol@example.com", 1, None)
+        .initiate_reset(
+            h.tenant_id,
+            "carol@example.com",
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap()
         .expect("a local account gets a token");
@@ -684,7 +717,14 @@ async fn a_reset_confirm_is_refused_for_a_directory_account() {
 
     let policy = relaxed_policy();
     let outcome = reset
-        .confirm_reset(h.tenant_id, &token, &fresh_password(), &policy, None, None)
+        .confirm_reset(
+            h.tenant_id,
+            &token,
+            &fresh_password(),
+            &policy,
+            &axiam_auth::password::Peppers::default(),
+            None,
+        )
         .await;
     assert!(is_directory_refusal(&outcome), "the reset must be refused");
     assert_eq!(
@@ -694,8 +734,48 @@ async fn a_reset_confirm_is_refused_for_a_directory_account() {
     );
     // The token is spent: a retry is an invalid token, not a second chance.
     let retry = reset
-        .confirm_reset(h.tenant_id, &token, &fresh_password(), &policy, None, None)
+        .confirm_reset(
+            h.tenant_id,
+            &token,
+            &fresh_password(),
+            &policy,
+            &axiam_auth::password::Peppers::default(),
+            None,
+        )
         .await;
     assert!(matches!(retry, Err(AxiamError::Validation { .. })));
     assert!(!is_directory_refusal(&retry));
+}
+
+/// S3-L2: the step-up of a directory account refuses the right password too
+/// once other guesses have locked the account while the directory was asked.
+#[tokio::test]
+async fn a_lock_that_lands_during_the_bind_stops_a_directory_step_up() {
+    let h = harness().await;
+    let directory = StubDirectory::accepting(ENTRY);
+    let svc = service(&h, Some(directory.clone()));
+    let password = fresh_password();
+    svc.verify_directory_password(h.tenant_id, h.directory_user, &password, None)
+        .await
+        .expect("an unlocked account passes");
+
+    *directory.locks.lock().unwrap() = Some((h.users.clone(), h.directory_user));
+    let refused = svc
+        .verify_directory_password(h.tenant_id, h.directory_user, &password, None)
+        .await;
+    assert_eq!(directory.calls(), 2, "the directory accepted the password");
+    assert!(
+        matches!(
+            refused,
+            Err(AxiamError::AuthenticationFailed { ref reason })
+                if reason == &AuthError::InvalidCredentials.to_string()
+        ),
+        "a lock set during the bind must refuse"
+    );
+    let after = h
+        .users
+        .get_by_id(h.tenant_id, h.directory_user)
+        .await
+        .unwrap();
+    assert!(after.locked_until.is_some(), "the lock stays");
 }

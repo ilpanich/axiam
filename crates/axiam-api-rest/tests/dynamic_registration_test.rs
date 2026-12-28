@@ -2815,3 +2815,241 @@ async fn a_default_registered_client_authenticates_with_its_basic_header() {
         "the same secret in the body of a client_secret_basic client authenticates nothing"
     );
 }
+
+// ---------------------------------------------------------------------------
+// H-063 — ending an initial access token that has not been used
+// ---------------------------------------------------------------------------
+
+const REGISTRATION_TOKENS: &str = "/api/v1/oauth2-clients/registration-tokens";
+
+/// Mint an initial access token; its row id and its handle.
+macro_rules! mint_iat_with_id {
+    ($app:expr, $f:expr) => {{
+        let (status, minted) = admin!(
+            $app,
+            $f,
+            post,
+            REGISTRATION_TOKENS,
+            json!({ "name": "h063", "expires_in_hours": 168 })
+        );
+        assert_eq!(status, 201, "{minted}");
+        (
+            minted["token"]["id"].as_str().unwrap().to_owned(),
+            minted["initial_access_token"].as_str().unwrap().to_owned(),
+        )
+    }};
+}
+
+fn token_path(id: &str) -> String {
+    format!("{REGISTRATION_TOKENS}/{id}")
+}
+
+/// The audit rows of `action` in the fixture's tenant.
+async fn audit_rows(f: &Fixture, action: &str) -> Vec<axiam_core::models::audit::AuditLogEntry> {
+    use axiam_core::repository::{AuditLogFilter, AuditLogRepository, Pagination};
+    axiam_db::repository::SurrealAuditLogRepository::new(f.db.clone())
+        .list(
+            f.tenant_id,
+            AuditLogFilter {
+                action: Some(action.into()),
+                ..Default::default()
+            },
+            Pagination {
+                offset: 0,
+                limit: 100,
+                search: None,
+            },
+        )
+        .await
+        .unwrap()
+        .items
+}
+
+/// H-063: a revoked token registers nothing, and the refusal is the one every
+/// unusable token gets. Doing it again is not an error.
+#[actix_rt::test]
+async fn h063_a_revoked_initial_access_token_registers_nothing() {
+    let f = setup().await;
+    set_org_settings(&f, initial_access_token_policy())
+        .await
+        .unwrap();
+    let app = test_app!(f);
+    let (id, handle) = mint_iat_with_id!(app, f);
+
+    let (status, tokens) = admin!(app, f, get, REGISTRATION_TOKENS);
+    assert_eq!(status, 200);
+    assert!(
+        tokens[0].as_object().unwrap().contains_key("revoked_at"),
+        "{tokens}"
+    );
+    assert!(tokens[0]["revoked_at"].is_null(), "{tokens}");
+
+    for _ in 0..2 {
+        let (status, body) = admin!(app, f, delete, &token_path(&id));
+        assert_eq!(status, 204, "{body}");
+        assert_eq!(body, Value::Null, "no body");
+    }
+
+    let unusable = register!(
+        app,
+        f,
+        inspector_registration(),
+        Some("axiam_dcr_not-a-real-handle")
+    );
+    let revoked = register!(app, f, inspector_registration(), Some(&handle));
+    assert_eq!(revoked, unusable);
+    assert_eq!(revoked.0, 403);
+
+    let (_, tokens) = admin!(app, f, get, REGISTRATION_TOKENS);
+    assert!(tokens[0]["revoked_at"].is_string(), "{tokens}");
+    assert!(tokens[0]["used_at"].is_null(), "{tokens}");
+
+    let rows = audit_rows(&f, "oauth2.registration_token_revoked").await;
+    assert_eq!(rows.len(), 1, "one act, one row: {rows:?}");
+    assert_eq!(rows[0].resource_id.map(|r| r.to_string()), Some(id));
+    let metadata = rows[0].metadata.to_string();
+    assert!(metadata.contains("h063"), "{metadata}");
+    assert!(metadata.contains("created_by"), "{metadata}");
+    assert!(!metadata.contains("hash"), "{metadata}");
+    assert!(!metadata.contains(&handle), "{metadata}");
+}
+
+/// H-063: a used token answers `409`, one that expired unused `204`, and one
+/// that is not there `404`, another tenant's included.
+#[actix_rt::test]
+async fn h063_used_expired_and_foreign_tokens_answer_as_documented() {
+    let f = setup().await;
+    set_org_settings(&f, initial_access_token_policy())
+        .await
+        .unwrap();
+    let app = test_app!(f);
+
+    let (used, handle) = mint_iat_with_id!(app, f);
+    let (status, body) = register!(app, f, inspector_registration(), Some(&handle));
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = admin!(app, f, delete, &token_path(&used));
+    assert_eq!(status, 409, "{body}");
+    // B8: a used token need not have led to a client.
+    assert!(
+        body.to_string().contains(
+            "it has already been used; if a client was registered with it, delete that client"
+        ),
+        "the answer says what to do instead: {body}"
+    );
+
+    let (expired, _) = mint_iat_with_id!(app, f);
+    f.db.query(
+        "UPDATE type::record('oauth2_registration_token', $id) \
+         SET expires_at = time::now() - 1h",
+    )
+    .bind(("id", expired.clone()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let (status, body) = admin!(app, f, delete, &token_path(&expired));
+    assert_eq!(status, 204, "{body}");
+
+    let (foreign, _) = mint_iat_with_id!(app, f);
+    f.db.query("UPDATE type::record('oauth2_registration_token', $id) SET tenant_id = $tenant")
+        .bind(("id", foreign.clone()))
+        .bind(("tenant", Uuid::new_v4().to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let theirs = admin!(app, f, delete, &token_path(&foreign));
+    let absent_id = Uuid::new_v4().to_string();
+    let absent = admin!(app, f, delete, &token_path(&absent_id));
+    assert_eq!(
+        (theirs.0, absent.0),
+        (404, 404),
+        "{} {}",
+        theirs.1,
+        absent.1
+    );
+    assert_eq!(
+        theirs.1.to_string().replace(&foreign, ""),
+        absent.1.to_string().replace(&absent_id, ""),
+        "another tenant's token is not told apart"
+    );
+
+    assert!(
+        audit_rows(&f, "oauth2.registration_token_revoked")
+            .await
+            .is_empty(),
+        "nothing was revoked"
+    );
+}
+
+/// H-063: `oauth2_clients:delete` is what it takes, and a credential at all.
+#[actix_rt::test]
+async fn h063_revoking_needs_the_delete_permission() {
+    use axiam_api_rest::authz::DenyAllAuthzChecker;
+
+    let f = setup().await;
+    set_org_settings(&f, initial_access_token_policy())
+        .await
+        .unwrap();
+    let app = test_app!(f);
+    let (id, handle) = mint_iat_with_id!(app, f);
+
+    let denied = test::init_service(
+        App::new()
+            .app_data(web::Data::new(f.auth.clone()))
+            .app_data(web::Data::new(AppState::for_test(
+                f.db.clone(),
+                f.auth.clone(),
+            )))
+            .app_data(web::Data::new(
+                Arc::new(DenyAllAuthzChecker) as Arc<dyn AuthzChecker>
+            ))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &permissive_rate_limits())),
+    )
+    .await;
+    let (status, body) = admin!(denied, f, delete, &token_path(&id));
+    assert_eq!(status, 403, "{body}");
+    assert!(body.to_string().contains("oauth2_clients:delete"), "{body}");
+
+    let req = test::TestRequest::delete()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&token_path(&id))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .to_request();
+    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 401);
+
+    let (status, body) = register!(app, f, inspector_registration(), Some(&handle));
+    assert_eq!(status, 201, "the token is untouched: {body}");
+}
+
+/// H-063: a registration and a revocation at the same moment: one wins, and the
+/// revocation's answer says which.
+#[actix_rt::test]
+async fn h063_a_registration_and_a_revocation_never_both_succeed() {
+    let f = setup().await;
+    set_org_settings(&f, initial_access_token_policy())
+        .await
+        .unwrap();
+    let app = test_app!(f);
+
+    let (mut registered, mut revoked) = (0, 0);
+    for round in 0..20 {
+        let (id, handle) = mint_iat_with_id!(app, f);
+        let register = async { register!(app, f, inspector_registration(), Some(&handle)) };
+        let revoke = async { admin!(app, f, delete, &token_path(&id)) };
+        // Which request is polled first alternates, so both orders occur.
+        let (reg, rev) = if round % 2 == 0 {
+            futures::future::join(register, revoke).await
+        } else {
+            let (rev, reg) = futures::future::join(revoke, register).await;
+            (reg, rev)
+        };
+        match (reg.0, rev.0) {
+            (201, 409) => registered += 1,
+            (403, 204) => revoked += 1,
+            other => panic!("round {round}: {other:?}: {} {}", reg.1, rev.1),
+        }
+    }
+    eprintln!("registrations won {registered}, revocations won {revoked}");
+}

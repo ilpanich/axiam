@@ -815,13 +815,14 @@ pub struct CimdPolicy {
     pub enabled: bool,
     /// Permit an `http://` `client_id` and an `http://` fetch.
     ///
-    /// **Development only, and it does more than its name says.** AXIAM's
-    /// shared SSRF guard couples the scheme rule to the address rule — the
-    /// same seam that lets an integration test point a fetch at a loopback
-    /// mock server — so a tenant that allows `http` also allows the first hop
-    /// to resolve to a private address. Redirect hops are validated strictly
-    /// whatever this says, and a public deployment that sets it has removed
-    /// the control that makes `169.254.169.254` unreachable.
+    /// **Development only**, and without effect unless the server also sets
+    /// `AXIAM__OAUTH2__CIMD_ALLOW_HTTP=true` (off by default).
+    ///
+    /// Where both are on it does more than its name says. AXIAM's shared SSRF
+    /// guard couples the scheme rule to the address rule, so the first hop may
+    /// also resolve to a private or loopback address. Cloud metadata endpoints
+    /// (`169.254.169.254` among them) stay refused, and redirect hops are
+    /// validated strictly whatever this says.
     #[serde(default)]
     pub allow_http: bool,
     /// The hosts whose documents this tenant will fetch at all, as globs
@@ -1545,6 +1546,11 @@ pub fn validate_org_settings(input: &SetOrgSettings) -> AxiamResult<()> {
         ));
     }
 
+    // H-104: 0 is not "no lockout": it locked on the first failure.
+    if input.max_failed_login_attempts == 0 {
+        violations.push("max_failed_login_attempts must be > 0".into());
+    }
+
     if input.access_token_lifetime_secs == 0 {
         violations.push("access_token_lifetime_secs must be > 0".into());
     }
@@ -1859,9 +1865,10 @@ pub fn clamp_overrides_to_org(
             }
         };
     }
+    // A stored 0 is enforced as 1.
     clamp_max!(
         max_failed_login_attempts,
-        org.lockout.max_failed_login_attempts,
+        org.lockout.max_failed_login_attempts.max(1),
         "max_failed_login_attempts"
     );
     clamp_max!(
@@ -2103,6 +2110,12 @@ pub fn validate_tenant_override(
         };
     }
 
+    // H-104, as in `validate_org_settings`: 0 is below every baseline, so the
+    // tighten-only check alone would accept it.
+    if overrides.max_failed_login_attempts == Some(0) {
+        violations.push("max_failed_login_attempts must be > 0".into());
+    }
+
     check_min!(min_length, org.password.min_length, "min_length");
     check_min!(
         password_history_count,
@@ -2146,9 +2159,10 @@ pub fn validate_tenant_override(
         };
     }
 
+    // A stored 0 is enforced as 1.
     check_max!(
         max_failed_login_attempts,
-        org.lockout.max_failed_login_attempts,
+        org.lockout.max_failed_login_attempts.max(1),
         "max_failed_login_attempts"
     );
     check_max!(
@@ -3271,6 +3285,53 @@ mod tests {
             let mut s = system_defaults();
             mutate(&mut s);
             assert!(validate_org_settings(&s).is_err());
+        }
+    }
+
+    /// H-104: 0 is not "no lockout" — it locked an account on its first
+    /// failure — so it cannot be written.
+    #[test]
+    fn a_zero_lockout_threshold_is_refused() {
+        let mut s = system_defaults();
+        s.max_failed_login_attempts = 0;
+        let err = validate_org_settings(&s).unwrap_err();
+        assert!(
+            err.to_string().contains("max_failed_login_attempts"),
+            "{err}"
+        );
+
+        let zero = TenantSettingsOverride {
+            max_failed_login_attempts: Some(0),
+            ..Default::default()
+        };
+        let err = validate_tenant_override(&org_settings(), &zero).unwrap_err();
+        assert!(
+            err.to_string().contains("max_failed_login_attempts"),
+            "{err}"
+        );
+    }
+
+    /// S1 gate 1: an organization's stored 0 is enforced as 1, so a tenant's 1
+    /// is not weaker than it, and its 2 is.
+    #[test]
+    fn a_stored_org_threshold_of_zero_is_compared_as_one() {
+        let mut org = org_settings();
+        org.lockout.max_failed_login_attempts = 0;
+        for (value, allowed) in [(1, true), (2, false)] {
+            let mut overrides = TenantSettingsOverride {
+                max_failed_login_attempts: Some(value),
+                ..Default::default()
+            };
+            assert_eq!(
+                validate_tenant_override(&org, &overrides).is_ok(),
+                allowed,
+                "validate {value}"
+            );
+            assert_eq!(
+                clamp_overrides_to_org(&org, &mut overrides).is_empty(),
+                allowed,
+                "clamp {value}"
+            );
         }
     }
 

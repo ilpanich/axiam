@@ -41,6 +41,7 @@ use axiam_db::{SurrealAuditLogRepository, SurrealTenantRepository};
 use crate::extractors::auth::{AuthenticatedUser, MaybeAuthenticatedUser};
 use crate::extractors::cert_auth::VerifiedClientCert;
 use crate::extractors::client_info::{client_ip, peer_ip};
+use crate::login_hop_record::{NewHop, SentAway, browser_bindings, clear_binding, resume_pushed};
 use crate::state::AppState;
 
 /// Cap for the caller-supplied `client_id` recorded in a failed-client-auth
@@ -670,8 +671,13 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
             // the tenant a token was minted for is the tenant it acts in, and
             // letting a query parameter move that would be a tenant-crossing
             // primitive handed to whoever holds the browser.
+            //
+            // H-010: the tenant the principal LIVES in, not the one
+            // `X-Axiam-Tenant` acts on. The account, the session and the code's
+            // redemption are all there; a code stored elsewhere cannot be
+            // redeemed.
             return Ok(AuthorizePrincipal {
-                tenant_id: user.tenant_id,
+                tenant_id: user.principal_tenant_id,
                 user_id: user.user_id,
                 session_id: user.session_id,
             });
@@ -739,9 +745,10 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
             Some(uri) => state
                 .oauth2
                 .par_service
-                .consume(tenant_id, &q.client_id, uri)
+                .consume(tenant_id, &q.client_id, uri, &browser_bindings(http_req))
                 .await
-                .ok(),
+                .ok()
+                .map(|pushed| pushed.params),
             None => None,
         };
         let (redirect_uri, echo_state) = match pushed.as_ref() {
@@ -1047,12 +1054,18 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
     // conformance suite matches on.
     let mut pushed_idp_hint = None;
     let mut pushed_fresh_authentication = false;
+    let mut pushed_interaction = false;
     if classify_request_object(q.request.as_deref(), q.request_uri.as_deref()).is_none()
         && let Some(request_uri) = q.request_uri.as_deref()
         && let Err(refusal) = state
             .oauth2
             .par_service
-            .peek(tenant_id, &q.client_id, request_uri)
+            .peek(
+                tenant_id,
+                &q.client_id,
+                request_uri,
+                &browser_bindings(http_req),
+            )
             .await
             // G-B — what `peek` hands back: the pushed provider hint, and
             // (#835) whether the pushed request demands a fresh
@@ -1061,6 +1074,7 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
             .map(|peeked| {
                 pushed_idp_hint = peeked.axiam_idp_hint;
                 pushed_fresh_authentication = peeked.fresh_authentication;
+                pushed_interaction = peeked.interaction;
             })
     {
         // RFC 6749 §4.1.2.1, answered exactly as the `prompt=none` arm above
@@ -1093,9 +1107,24 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
     // makes the authorization response the return leg produces carry the tenant
     // issuer in its RFC 9207 `iss` — the issuer the client discovered.
     let authorize_path = authorize_path_of(http_req);
-    let Some(return_to) =
-        axiam_oauth2::login_hop::build_return_to_at(&authorize_path, &client_query_of(http_req))
-    else {
+    // H-009 — a request that asks for an interaction is recorded before the
+    // browser leaves, and its return leg names the record. Honour lane only,
+    // as the parameters themselves are; everything else keeps the plain marker.
+    let asks_for_interaction = honour
+        && if q.request_uri.is_some() {
+            pushed_interaction
+        } else {
+            authn_params
+                .as_ref()
+                .is_some_and(AuthnRequestParams::asks_for_interaction)
+        };
+    let hop = asks_for_interaction.then(NewHop::mint);
+    let client_query = client_query_of(http_req);
+    let Some(return_to) = axiam_oauth2::login_hop::build_bound_return_to_at(
+        &authorize_path,
+        &client_query,
+        hop.as_ref().map_or("1", NewHop::handle),
+    ) else {
         // Nothing safe to come back to. Answer as if the request had been
         // anonymous with no `browser_sso` at all rather than send a browser
         // somewhere on a value that did not validate.
@@ -1171,6 +1200,35 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
     let location =
         axiam_oauth2::login_hop::build_login_redirect_for(&return_to, stale, None, &cosmetic);
 
+    let binding = match hop {
+        None => Vec::new(),
+        Some(hop) => match hop
+            .store(
+                state,
+                http_req,
+                SentAway {
+                    tenant_id,
+                    client_id: &q.client_id,
+                    authorize_path: &authorize_path,
+                    query: &client_query,
+                    reauthenticate: stale || cosmetic.fresh_authentication,
+                },
+            )
+            .await
+        {
+            Ok(cookies) => cookies,
+            // Without the record the return leg would be refused after the
+            // person typed a password. Say so now.
+            Err(e) => {
+                tracing::error!(error = %e, %tenant_id, "could not record a login hop");
+                return Err(Box::new(authorize_error_response(
+                    http_req,
+                    &OAuth2Error::ServerError("could not record the authorization request".into()),
+                )));
+            }
+        },
+    };
+
     let mut builder = HttpResponse::Found();
     builder
         .append_header((actix_web::http::header::LOCATION, location))
@@ -1178,6 +1236,9 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
         // cached, and it must not travel onward as a referrer.
         .append_header((actix_web::http::header::CACHE_CONTROL, "no-store"))
         .append_header(("Referrer-Policy", "no-referrer"));
+    for cookie in binding {
+        builder.cookie_0_18(cookie);
+    }
     if stale {
         // T23.1.8: the copy this request could have carried — the tenant one on
         // a tenant path, the bare one otherwise — and only that copy. The
@@ -1572,12 +1633,16 @@ async fn resolve_sensitive_scopes<C: Connection + Clone>(
 ///
 /// # Both reads fail closed, in the recoverable direction
 ///
-/// A client read that fails reports `NotApplicable` — there is no client, so
-/// the authorization is about to fail anyway inside the service, with the
-/// error that names the real problem rather than a consent question about a
-/// client that does not exist. A consent read that fails reports the consent
-/// as **missing**, which asks again rather than proceeding: the same direction
-/// `resolve_sensitive_scopes` takes, for the same reason.
+/// A client that **does not exist** reports `NotApplicable`: the authorization
+/// is about to fail anyway inside the service, with the error that names the
+/// real problem rather than a consent question about nobody. Any other failure
+/// of either read says nothing about the client or the user's answer, and
+/// reports the consent as **missing**, which asks rather than proceeding: the
+/// same direction `resolve_sensitive_scopes` takes, for the same reason. The
+/// service's own read may succeed a moment later, so `NotApplicable` there
+/// would have skipped the question for a client that needs it. An
+/// administrator's client can thus be sent to the consent page while the
+/// database fails; its next request is answered as usual.
 async fn resolve_external_consent<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
@@ -1590,15 +1655,25 @@ async fn resolve_external_consent<C: Connection + Clone>(
     let managed_by = match state.client_managed_by_cache.get(tenant_id, client_id) {
         Some(managed_by) => managed_by,
         None => {
-            let Ok(client) = axiam_core::repository::OAuth2ClientRepository::get_by_client_id(
+            let client = match axiam_core::repository::OAuth2ClientRepository::get_by_client_id(
                 &state.oauth2_client_repo,
                 tenant_id,
                 client_id,
             )
             .await
-            else {
+            {
+                Ok(client) => client,
                 // Not cached: a missing client is never remembered.
-                return Requested::NotApplicable;
+                Err(AxiamError::NotFound { .. }) => return Requested::NotApplicable,
+                Err(e) => {
+                    tracing::error!(
+                        error = %e,
+                        %tenant_id,
+                        "could not read the OAuth2 client; treating the authorization as \
+                         unconsented, which asks rather than proceeding"
+                    );
+                    return Requested::ConsentMissing;
+                }
             };
             state
                 .client_managed_by_cache
@@ -1711,6 +1786,13 @@ pub async fn authorize<C: Connection + Clone>(
     // tenant that has enabled the mechanism. It returns nothing and cannot
     // refuse the request — see `crate::cimd`.
     crate::cimd::materialise_if_cimd(&state, &http_req, user.tenant_id, &q.client_id).await;
+    // S1 gate B F13. The answer an unknown client gets.
+    if crate::cimd::plain_http_not_permitted(&state, user.tenant_id, &q.client_id).await {
+        return authorize_error_response(
+            &http_req,
+            &OAuth2Error::InvalidClient("client not found".into()),
+        );
+    }
 
     // X7 G12 (plan §4.10). Classify request objects FIRST, before the PAR
     // branch below: a `request_uri` that is not a PAR handle would otherwise
@@ -1742,6 +1824,18 @@ pub async fn authorize<C: Connection + Clone>(
     // `redirect_uri` and the rest (F4 W4 P23W4-02, T-404) — never on the marker
     // alone, which any page can put on a link.
     let return_leg = axiam_oauth2::login_hop::is_return_leg(q.login_hop.as_deref());
+    // H-009 — the first leg this server recorded, if the marker names it. Read
+    // here and spent below, once a code exists.
+    let hop = crate::login_hop_record::find(
+        &state,
+        &http_req,
+        user.tenant_id,
+        &q.client_id,
+        &client_query_of(&http_req),
+        q.login_hop.as_deref(),
+    )
+    .await;
+    let first_leg = hop.as_ref().map(|hop| hop.first_leg);
 
     // B5. The pushed copy wins; the query string's copies are IGNORED, not
     // merged and not refused.
@@ -1776,18 +1870,27 @@ pub async fn authorize<C: Connection + Clone>(
         Some(_) => None,
         None => q.request_uri,
     };
+    // S2-R3 — the pushed request this one spent, to be stored again if the
+    // browser has to be sent to the sign-in or consent page.
+    let mut spent_push = None;
     let req = match request_uri {
         Some(request_uri) => {
             let params = match state
                 .oauth2
                 .par_service
-                .consume(user.tenant_id, &q.client_id, &request_uri)
+                .consume(
+                    user.tenant_id,
+                    &q.client_id,
+                    &request_uri,
+                    &browser_bindings(&http_req),
+                )
                 .await
             {
-                Ok(params) => params,
-                // W3 (plan §4.0, F10). A pushed request lives 60 seconds. A
-                // user who took longer than that to type a password comes back
-                // here to a handle that no longer exists — and telling them
+                Ok(consumed) => spent_push.insert(consumed).params.clone(),
+                // W3 (plan §4.0, F10). A pushed request lives 60 seconds, and
+                // one stored again for the way back ten minutes. A user who
+                // took longer than that to type a password comes back here to a
+                // handle that no longer exists — and telling them
                 // `invalid_request: request_uri is unknown, expired, or used`
                 // describes a client bug that did not happen. On a return leg,
                 // and only there, the recoverable code is used instead: the
@@ -1795,18 +1898,20 @@ pub async fn authorize<C: Connection + Clone>(
                 // §2.2's own design rather than a workaround for it.
                 //
                 // Narrow on purpose. Only the "gone" refusal is remapped, only
-                // when the marker says this request came back from the login
-                // page, so an ordinary authorization request with a dead handle
+                // when a marker says this request came back from the login or
+                // consent page, so an ordinary authorization request with a dead handle
                 // gets exactly the answer it got before this wave.
                 Err(e)
-                    if axiam_oauth2::login_hop::is_return_leg(q.login_hop.as_deref())
+                    if (axiam_oauth2::login_hop::is_return_leg(q.login_hop.as_deref())
+                        || q.consent_hop.is_some())
                         && axiam_oauth2::par::is_request_uri_gone(&e) =>
                 {
                     return authorize_error_response(
                         &http_req,
                         &OAuth2Error::InvalidRequestUri(
                             "the pushed authorization request expired while signing in \
-                         (a request_uri lives 60 seconds); push it again and restart \
+                         or giving consent (a request_uri lives 60 seconds, and ten minutes \
+                         for a user who was signed in already); push it again and restart \
                          the authorization request"
                                 .into(),
                         ),
@@ -1908,9 +2013,8 @@ pub async fn authorize<C: Connection + Clone>(
                 via_par: true,
                 id_token_hint: decode_authorize_id_token_hint(&state, &authn_params),
                 inline_authn_params_beside_request_uri,
-                login_hop_return_leg: axiam_oauth2::login_hop::is_return_leg(
-                    q.login_hop.as_deref(),
-                ),
+                login_hop_return_leg: return_leg,
+                first_leg,
                 authn_params,
                 request_object,
                 session_evidence,
@@ -2042,9 +2146,8 @@ pub async fn authorize<C: Connection + Clone>(
                 // Not a pushed request: there is no second copy to conflict
                 // with.
                 inline_authn_params_beside_request_uri: false,
-                login_hop_return_leg: axiam_oauth2::login_hop::is_return_leg(
-                    q.login_hop.as_deref(),
-                ),
+                login_hop_return_leg: return_leg,
+                first_leg,
                 authn_params,
                 request_object,
                 session_evidence,
@@ -2172,12 +2275,43 @@ pub async fn authorize<C: Connection + Clone>(
     // only if one is built: with a live session and no interaction there is
     // no sign-in page, and the hint is moot.
     let idp_hint = req.authn_params.idp_hint.clone();
+    // H-009 — captured before `req` moves: whether a sign-in hop below needs a
+    // record, and whether the one this request came back with is to be spent.
+    let asks_for_interaction = req.authn_params.asks_for_interaction();
 
     // T21.6 — see `resolve_authorize_principal`'s use of the same value: an
     // interaction hop comes back to the endpoint the request arrived at.
     let authorize_path = authorize_path_of(&http_req);
 
-    let authorized = state.oauth2.authorize_service.authorize(req).await;
+    let mut authorized = state.oauth2.authorize_service.authorize(req).await;
+    // H-009 — one record, one code. Spent when a code exists and before it is
+    // disclosed: of two return legs with one record the loser's code never
+    // leaves the server. A consent hop in between issues no code, so the record
+    // is still there for the leg that follows it.
+    let spent_hop = hop.as_ref().filter(|_| {
+        asks_for_interaction
+            && matches!(
+                authorized,
+                Ok(axiam_oauth2::authorize::AuthorizeOutcome::Code(_))
+            )
+    });
+    if let Some(hop) = spent_hop {
+        match hop.consume(&state, user.tenant_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                authorized = Err(OAuth2Error::LoginRequired(
+                    "the sign-in this authorization request came back from has already been used"
+                        .into(),
+                ));
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "could not spend a login hop's record");
+                authorized = Err(OAuth2Error::ServerError(
+                    "could not complete the authorization request".into(),
+                ));
+            }
+        }
+    }
     // G-5 (D-53 (1)), after the request is known to be a valid one: the return
     // leg of a step-up tells SSF receivers the level changed. A request the
     // service refused consumes nothing (F4 W4 P23W4-02).
@@ -2230,8 +2364,52 @@ pub async fn authorize<C: Connection + Clone>(
             // would answer the consent question with the login hop's evidence.
             // T23.1.8: the query as the client sent it — see `client_query_of`.
             let client_query = client_query_of(&http_req);
+            // H-009 — recorded exactly as on the anonymous first leg.
+            let new_hop = (asks_for_interaction && interaction.reason.requires_reauthentication())
+                .then(NewHop::mint);
+            // S2-R3 — a pushed request is spent by now. The browser leaves with
+            // a new `request_uri` for the same request, which only it can use.
+            let (client_query, binding) = match spent_push {
+                None => (client_query, Vec::new()),
+                Some(spent) => {
+                    let scope = (!interaction.reason.requires_reauthentication())
+                        .then(|| spent.params.scope.clone())
+                        .flatten();
+                    match resume_pushed(
+                        &state,
+                        &http_req,
+                        &SentAway {
+                            tenant_id: user.tenant_id,
+                            client_id: &authorized_client_id,
+                            authorize_path: &authorize_path,
+                            query: &client_query,
+                            reauthenticate: true,
+                        },
+                        spent,
+                        scope.as_deref(),
+                        new_hop.as_ref(),
+                        hop.as_ref(),
+                    )
+                    .await
+                    {
+                        Ok(resumed) => (resumed.query, resumed.cookies),
+                        Err(e) => {
+                            return build_error_redirect(
+                                &resolved_redirect_uri,
+                                &e,
+                                resolved_state.as_deref(),
+                                &issuer_config(&http_req, &state),
+                            );
+                        }
+                    }
+                }
+            };
             let built = if interaction.reason.requires_reauthentication() {
-                axiam_oauth2::login_hop::build_return_to_at(&authorize_path, &client_query)
+                axiam_oauth2::login_hop::build_bound_return_to_at(
+                    &authorize_path,
+                    &client_query,
+                    new_hop.as_ref().map_or("1", NewHop::handle),
+                )
             } else {
                 axiam_oauth2::login_hop::build_consent_return_to_at(&authorize_path, &client_query)
             };
@@ -2294,11 +2472,50 @@ pub async fn authorize<C: Connection + Clone>(
                 interaction.required_acr,
                 &cosmetic,
             );
-            return HttpResponse::Found()
+            let mut builder = HttpResponse::Found();
+            builder
                 .append_header((actix_web::http::header::LOCATION, location))
                 .append_header((actix_web::http::header::CACHE_CONTROL, "no-store"))
-                .append_header(("Referrer-Policy", "no-referrer"))
-                .finish();
+                .append_header(("Referrer-Policy", "no-referrer"));
+            for cookie in binding {
+                builder.cookie_0_18(cookie);
+            }
+            if let Some(hop) = new_hop {
+                // This session is not trusted for the request, so only a later
+                // authentication will do.
+                match hop
+                    .store(
+                        &state,
+                        &http_req,
+                        SentAway {
+                            tenant_id: user.tenant_id,
+                            client_id: &authorized_client_id,
+                            authorize_path: &authorize_path,
+                            query: &client_query,
+                            reauthenticate: true,
+                        },
+                    )
+                    .await
+                {
+                    Ok(cookies) => {
+                        for cookie in cookies {
+                            builder.cookie_0_18(cookie);
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "could not record a login hop");
+                        return build_error_redirect(
+                            &resolved_redirect_uri,
+                            &OAuth2Error::ServerError(
+                                "could not record the authorization request".into(),
+                            ),
+                            resolved_state.as_deref(),
+                            &issuer_config(&http_req, &state),
+                        );
+                    }
+                }
+            }
+            return builder.finish();
         }
         other => other.map(|o| match o {
             axiam_oauth2::authorize::AuthorizeOutcome::Code(resp) => resp,
@@ -2352,9 +2569,20 @@ pub async fn authorize<C: Connection + Clone>(
                         url.query_pairs_mut().append_pair("state", state);
                     }
                     append_issuer(&mut url, &issuer_config(&http_req, &state));
-                    HttpResponse::Found()
-                        .append_header(("Location", url.to_string()))
-                        .finish()
+                    let mut builder = HttpResponse::Found();
+                    builder.append_header(("Location", url.to_string()));
+                    if let Some(bound) = spent_push
+                        .as_ref()
+                        .and_then(|pushed| pushed.browser_binding_hash.as_deref())
+                    {
+                        for cookie in clear_binding(&http_req, bound, &authorize_path) {
+                            builder.cookie_0_18(cookie);
+                        }
+                    }
+                    if let Some(hop) = spent_hop {
+                        builder.cookie_0_18(hop.clear_cookie(&authorize_path));
+                    }
+                    builder.finish()
                 }
                 Err(_) => {
                     // Never leak the authorization code to an
@@ -2373,13 +2601,15 @@ pub async fn authorize<C: Connection + Clone>(
             // been validated. For InvalidClient / redirect_uri
             // errors, return a direct HTTP error instead.
             match &e {
-                // B5: `ParRequired` joins these two because it is raised
+                // B5: `ParRequired` joins these two (as does H-008's
+                // `UnvalidatedServerError`) because it is raised
                 // BEFORE redirect_uri validation — redirecting would bounce
                 // the user agent to an unvalidated URI that arrived by the
                 // very channel the setting forbids.
                 OAuth2Error::InvalidClient(_)
                 | OAuth2Error::InvalidRedirectUri(_)
-                | OAuth2Error::ParRequired(_) => authorize_error_response(&http_req, &e),
+                | OAuth2Error::ParRequired(_)
+                | OAuth2Error::UnvalidatedServerError(_) => authorize_error_response(&http_req, &e),
                 _ => {
                     // These errors occur after client+redirect_uri
                     // were validated — safe to redirect.
@@ -2392,6 +2622,64 @@ pub async fn authorize<C: Connection + Clone>(
                 }
             }
         }
+    }
+}
+
+/// The body of `POST /oauth2/token`: the declared parameters, and
+/// `axiam_client_ip` apart from them (H-149).
+///
+/// Apart, because a repeated declared parameter refuses the body before the
+/// grant is known. Here the token-exchange grant alone reads it, after client
+/// authentication, and every other grant ignores it however often it is sent.
+#[derive(Debug, Deserialize)]
+pub struct TokenForm {
+    #[serde(flatten)]
+    request: TokenRequest,
+    #[serde(flatten)]
+    client_ip: StatedClientIp,
+}
+
+/// The values of `axiam_client_ip` in a token request, oldest first.
+#[derive(Debug, Default)]
+struct StatedClientIp(Vec<String>);
+
+impl StatedClientIp {
+    fn read(
+        &self,
+    ) -> Result<Option<axiam_oauth2::token_exchange::UnverifiedClientIp>, OAuth2Error> {
+        use axiam_oauth2::token_exchange::UnverifiedClientIp;
+        match self.0.as_slice() {
+            [] => Ok(None),
+            [stated] => UnverifiedClientIp::parse(stated).map(Some),
+            _ => Err(UnverifiedClientIp::invalid()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StatedClientIp {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Parameters;
+        impl<'de> serde::de::Visitor<'de> for Parameters {
+            type Value = StatedClientIp;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("form parameters")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut stated = StatedClientIp::default();
+                while let Some(name) = map.next_key::<String>()? {
+                    if name == axiam_oauth2::token_exchange::CLIENT_IP_PARAMETER {
+                        stated.0.push(map.next_value()?);
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(stated)
+            }
+        }
+        deserializer.deserialize_map(Parameters)
     }
 }
 
@@ -2412,6 +2700,12 @@ pub async fn authorize<C: Connection + Clone>(
 /// `invalid_grant` ("the provider ID token is not acceptable"); the grant is
 /// rate limited per tenant and client address (`rate_limit_exceeded`). This
 /// is not token exchange (RFC 8693).
+///
+/// The token-exchange grant (RFC 8693) also takes `axiam_client_ip`: the end
+/// user's IPv4 or IPv6 address as the calling backend saw it. It is recorded as
+/// `client_ip_unverified` in audit and reactor events, and no decision uses it.
+/// A malformed or repeated value is `invalid_request`; other grants ignore the
+/// parameter.
 #[utoipa::path(
     post,
     path = "/oauth2/token",
@@ -2437,7 +2731,7 @@ pub async fn authorize<C: Connection + Clone>(
 pub async fn token<C: Connection + Clone>(
     req: HttpRequest,
     tenant_query: web::Query<TenantQuery>,
-    form: web::Form<TokenRequest>,
+    form: web::Form<TokenForm>,
     state: web::Data<AppState<C>>,
 ) -> HttpResponse {
     // W8 / RFC 6749 §5.2 — the challenge is decided from the request,
@@ -2451,12 +2745,15 @@ pub async fn token<C: Connection + Clone>(
 async fn token_inner<C: Connection + Clone>(
     req: HttpRequest,
     tenant_query: web::Query<TenantQuery>,
-    form: web::Form<TokenRequest>,
+    form: web::Form<TokenForm>,
     state: web::Data<AppState<C>>,
 ) -> HttpResponse {
     let tenant_id = tenant_query.into_inner().tenant_id;
 
-    let form = form.into_inner();
+    let TokenForm {
+        request: form,
+        client_ip: stated_client_ip,
+    } = form.into_inner();
     // I5: keep the grant type for the stage-timing event below. The token
     // service moves `form`, so copy the (short) discriminator first.
     let grant_type = form.grant_type.clone();
@@ -2492,6 +2789,15 @@ async fn token_inner<C: Connection + Clone>(
         Ok(ctx) => ctx.with_assertion_from(&form),
         Err(response) => return *response,
     };
+    // S1 gate B F13. Before every grant, refresh included, so a refusal spends
+    // nothing; on the id the request resolves to, which the body need not name.
+    if let Ok(client_id) = axiam_oauth2::token::resolve_client_id(form.client_id.as_deref(), &ctx)
+        && crate::cimd::plain_http_not_permitted(&state, tenant_id, client_id).await
+    {
+        return build_oauth2_error_response(&OAuth2Error::InvalidClient(
+            axiam_oauth2::token::CLIENT_AUTH_FAILED.into(),
+        ));
+    }
     let ctx = match dpop_from_request(&req, &state, tenant_id, ctx).await {
         Ok(ctx) => ctx,
         Err(response) => return *response,
@@ -2517,7 +2823,7 @@ async fn token_inner<C: Connection + Clone>(
         // registered for `tls_client_auth` / `private_key_jwt` is
         // authenticated by the credential its registration names rather than
         // by the secret it was also, unavoidably, issued.
-        return handle_token_exchange(&req, tenant_id, form, &state, &ctx).await;
+        return handle_token_exchange(&req, tenant_id, form, &stated_client_ip, &state, &ctx).await;
     }
 
     // G-A (W2.3) — native sign-in with a provider ID token. Its own arm for
@@ -3843,10 +4149,7 @@ pub async fn jwks<C: Connection + Clone>(
             .insert_header(("Cache-Control", cache_control))
             .insert_header(("ETag", etag))
             .finish(),
-        Err(e) => HttpResponse::InternalServerError().json(OAuth2ErrorResponse {
-            error: "server_error".into(),
-            error_description: e,
-        }),
+        Err(e) => build_oauth2_error_response(&OAuth2Error::ServerError(e)),
     }
 }
 
@@ -4567,6 +4870,7 @@ fn build_error_redirect(
     state: Option<&str>,
     auth_config: &AuthConfig,
 ) -> HttpResponse {
+    log_server_error(error);
     let mut url = match url::Url::parse(redirect_uri) {
         Ok(u) => u,
         Err(_) => {
@@ -4729,8 +5033,8 @@ async fn device_authorization_inner<C: Connection + Clone>(
 }
 
 /// The one `error_description` every `claim_token` refusal answers (wave-5
-/// review F5): not a user token, no live session, or an account that may not
-/// act are indistinguishable to the client; the audit record has the reason.
+/// review F5): not a user token, an RPT, no live session, or an account that may
+/// not act are indistinguishable to the client; the audit record has the reason.
 const UMA_CLAIM_TOKEN_REFUSED: &str = "the claim_token is not a live user access token";
 
 /// The `urn:ietf:params:oauth:grant-type:token-exchange` arm of the token
@@ -4891,6 +5195,12 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         );
         build_oauth2_error_response(&OAuth2Error::InvalidGrant(UMA_CLAIM_TOKEN_REFUSED.into()))
     };
+    // An RPT names a user and a live session, but it is the outcome of this
+    // grant, not a sign-in: accepting it would let a client that holds one RPT
+    // obtain further permissions of that user.
+    if claims.is_rpt() {
+        return refuse("an RPT is not a user access token");
+    }
     if claims.sub_kind != axiam_auth::token::SubjectKind::User {
         return refuse("not a user access token");
     }
@@ -4904,7 +5214,7 @@ async fn handle_uma_ticket<C: Connection + Clone>(
     };
     if !state
         .session_validator
-        .is_session_active(tenant_id, session_id)
+        .is_session_active(tenant_id, session_id, subject_id)
         .await
     {
         return refuse("session revoked or expired");
@@ -4988,6 +5298,7 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         "user",
         &client.client_id,
         &granted_scopes,
+        None,
     )
     .await
     {
@@ -5175,6 +5486,7 @@ async fn handle_token_exchange<C: Connection + Clone>(
     req: &HttpRequest,
     tenant_id: Uuid,
     form: TokenRequest,
+    stated_client_ip: &StatedClientIp,
     state: &web::Data<AppState<C>>,
     ctx: &TokenRequestContext,
 ) -> HttpResponse {
@@ -5239,6 +5551,16 @@ async fn handle_token_exchange<C: Connection + Clone>(
         Err(e) => return build_oauth2_error_response(&e),
     };
 
+    // H-149: what the backend says about its caller. For the record only.
+    let client_ip_unverified = match stated_client_ip.read() {
+        Ok(stated) => stated,
+        Err(e) => return build_oauth2_error_response(&e),
+    };
+    let client_ip_logged = state
+        .oauth2
+        .token_exchange_service
+        .client_ip_logged(client_ip_unverified.as_ref());
+
     let Some(exchange_req) = form.exchange_request() else {
         return build_oauth2_error_response(&OAuth2Error::InvalidRequest(
             "subject_token and subject_token_type are required for the \
@@ -5276,6 +5598,7 @@ async fn handle_token_exchange<C: Connection + Clone>(
             &axiam_oauth2::token_exchange::ExchangeOrigin {
                 ip_address: client_ip(req),
                 user_agent: crate::extractors::client_info::user_agent(req),
+                client_ip_unverified,
             },
         )
         .await
@@ -5309,6 +5632,7 @@ async fn handle_token_exchange<C: Connection + Clone>(
                     .map(|e| e.provider_id.to_string())
                     .unwrap_or_else(|| "-".into()),
                 jit_provisioned = ext.is_some_and(|e| e.newly_provisioned),
+                client_ip_unverified = client_ip_logged,
                 "token exchange"
             );
             HttpResponse::Ok()
@@ -5324,6 +5648,7 @@ async fn handle_token_exchange<C: Connection + Clone>(
                 client_id = %client.client_id,
                 outcome = "refused",
                 error = e.error_code(),
+                client_ip_unverified = client_ip_logged,
                 "token exchange refused"
             );
             build_oauth2_error_response(&e)
@@ -5490,6 +5815,11 @@ async fn handle_provider_id_token<C: Connection + Clone>(
             tenant_id,
             &native,
             chrono::Utc::now().timestamp(),
+            &state.auth_service.new_account_gate(
+                grant.organization_id(),
+                client_ip(req),
+                crate::extractors::client_info::user_agent(req),
+            ),
         )
         .await
     {
@@ -5507,9 +5837,11 @@ async fn handle_provider_id_token<C: Connection + Clone>(
     // passkey paths share (SEC-095), which refuses a `require_mfa` because a
     // one-round-trip grant has no step-up to route it into. The provider
     // token is already spent at this point; that is the D-N14 rule for every
-    // user-dependent refusal, and the app obtains a fresh one.
-    if let Err(reason_code) =
-        native_login_post_auth(state, req, tenant_id, grant.organization_id(), &subject).await
+    // user-dependent refusal, and the app obtains a fresh one. An account this
+    // sign-in created was judged before it existed (PC-1).
+    if !subject.newly_provisioned
+        && let Err(reason_code) =
+            native_login_post_auth(state, req, tenant_id, grant.organization_id(), &subject).await
     {
         audit.refused(state, Some(&subject), reason_code).await;
         let refusal = if reason_code == NATIVE_POST_AUTH_DENIED {
@@ -5907,9 +6239,12 @@ fn authorize_error_response(req: &HttpRequest, e: &OAuth2Error) -> HttpResponse 
     if !prefers_html(req) {
         return build_oauth2_error_response(e);
     }
+    log_server_error(e);
     let status = match e {
         OAuth2Error::InvalidClient(_) => actix_web::http::StatusCode::UNAUTHORIZED,
-        OAuth2Error::ServerError(_) => actix_web::http::StatusCode::INTERNAL_SERVER_ERROR,
+        OAuth2Error::ServerError(_) | OAuth2Error::UnvalidatedServerError(_) => {
+            actix_web::http::StatusCode::INTERNAL_SERVER_ERROR
+        }
         _ => actix_web::http::StatusCode::BAD_REQUEST,
     };
     let code = escape_html(e.error_code());
@@ -5929,10 +6264,24 @@ fn authorize_error_response(req: &HttpRequest, e: &OAuth2Error) -> HttpResponse 
         ))
 }
 
+/// H-008 — the detail of a `server_error` goes to the log, since the response
+/// carries only the generic description.
+fn log_server_error(e: &OAuth2Error) {
+    if matches!(
+        e,
+        OAuth2Error::ServerError(_) | OAuth2Error::UnvalidatedServerError(_)
+    ) {
+        tracing::error!(error = %e, "OAuth2 request failed with a server error");
+    }
+}
+
 pub(crate) fn build_oauth2_error_response(e: &OAuth2Error) -> HttpResponse {
+    log_server_error(e);
     let status = match e {
         OAuth2Error::InvalidClient(_) => actix_web::http::StatusCode::UNAUTHORIZED,
-        OAuth2Error::ServerError(_) => actix_web::http::StatusCode::INTERNAL_SERVER_ERROR,
+        OAuth2Error::ServerError(_) | OAuth2Error::UnvalidatedServerError(_) => {
+            actix_web::http::StatusCode::INTERNAL_SERVER_ERROR
+        }
         _ => actix_web::http::StatusCode::BAD_REQUEST,
     };
     let mut builder = HttpResponse::build(status);
@@ -6422,6 +6771,11 @@ async fn pushed_authorization_request_inner<C: Connection + Clone>(
 
     // T21.5 — before client authentication, as at the token endpoint.
     crate::cimd::materialise_if_cimd(&state, &http_req, tenant_id, &req.client_id).await;
+    if crate::cimd::plain_http_not_permitted(&state, tenant_id, &req.client_id).await {
+        return build_oauth2_error_response(&OAuth2Error::InvalidClient(
+            axiam_oauth2::token::CLIENT_AUTH_FAILED.into(),
+        ));
+    }
 
     // One client-authentication path in the codebase, shared with the token
     // endpoint, rather than a second one to keep correct — and since SEC-093
@@ -7425,6 +7779,42 @@ mod request_object_tests {
         for e in [by_value, by_reference] {
             assert_ne!(e.error_code(), "invalid_request");
         }
+    }
+}
+
+#[cfg(test)]
+mod external_consent_tests {
+    use axiam_oauth2::external_consent::Requested;
+    use surrealdb::Surreal;
+    use surrealdb::engine::local::Mem;
+
+    use super::*;
+
+    /// S2 review N6: only the answer "there is no such client" ends the
+    /// question. A read that failed says nothing about the client, so it must
+    /// not let one that registered itself past the consent it needs.
+    #[actix_web::test]
+    async fn a_client_read_that_fails_asks_for_consent() {
+        let ask = async |db: Surreal<surrealdb::engine::local::Db>| {
+            let state = AppState::for_test(db, AuthConfig::default());
+            resolve_external_consent(
+                &state,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                "oa_client",
+                Some("openid"),
+            )
+            .await
+        };
+
+        // No namespace is selected: every query fails.
+        let broken = Surreal::new::<Mem>(()).await.unwrap();
+        assert_eq!(ask(broken).await, Requested::ConsentMissing);
+
+        let db = Surreal::new::<Mem>(()).await.unwrap();
+        db.use_ns("test").use_db("test").await.unwrap();
+        axiam_db::run_migrations(&db).await.unwrap();
+        assert_eq!(ask(db).await, Requested::NotApplicable);
     }
 }
 

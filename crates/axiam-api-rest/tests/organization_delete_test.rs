@@ -641,15 +641,11 @@ impl axiam_api_rest::TrustAnchorReloader for CountingReloader {
     fn reload<'a>(
         &'a self,
     ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = axiam_core::error::AxiamResult<Option<usize>>>
-                + Send
-                + 'a,
-        >,
+        Box<dyn std::future::Future<Output = axiam_api_rest::TrustAnchorsReloaded> + Send + 'a>,
     > {
         Box::pin(async move {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(Some(0))
+            axiam_api_rest::TrustAnchorsReloaded::default()
         })
     }
 }

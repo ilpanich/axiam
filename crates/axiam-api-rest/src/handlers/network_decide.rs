@@ -171,16 +171,6 @@ pub struct NetworkDecisionResponse {
     pub reply: Option<RenderedReply>,
 }
 
-/// The JSON extractor of the route: a body limit and a `400` that names the
-/// offending key.
-pub fn json_config() -> web::JsonConfig {
-    super::common::json_config(
-        BODY_LIMIT,
-        "decision request",
-        super::common::SerdeDetail::Raw,
-    )
-}
-
 /// How the request named the certificate.
 enum Presented {
     Certificate(Vec<u8>),
@@ -202,12 +192,28 @@ fn invalid(message: &str) -> AxiamApiError {
     })
 }
 
-/// The body's site key, the presented certificate, and its fingerprint.
-fn parse_body(body: NetworkDecisionRequest) -> Result<(String, Presented, String), AxiamApiError> {
-    if !is_valid_identifier(&body.site) {
-        return Err(invalid("site is not a valid site key"));
-    }
-    match (body.certificate, body.fingerprint) {
+/// Read the body: a limit, `application/json`, and a `400` that names the
+/// offending key. The handler calls this once the caller is judged; a
+/// `web::Json` in its signature would be polled beside the caller's extractor,
+/// and could answer a `400` before the caller's `401`.
+async fn read_body(
+    http_req: &HttpRequest,
+    body: web::Payload,
+) -> Result<NetworkDecisionRequest, AxiamApiError> {
+    web::JsonBody::new(http_req, &mut body.into_inner(), None, true)
+        .limit(BODY_LIMIT)
+        .await
+        .map_err(|e| {
+            super::common::json_body_error(&e, "decision request", super::common::SerdeDetail::Raw)
+        })
+}
+
+/// The presented certificate, and its fingerprint.
+fn presented_certificate(
+    certificate: Option<String>,
+    fingerprint: Option<String>,
+) -> Result<(Presented, String), AxiamApiError> {
+    match (certificate, fingerprint) {
         (Some(b64), None) => {
             let der = base64::engine::general_purpose::STANDARD
                 .decode(b64.trim())
@@ -216,7 +222,7 @@ fn parse_body(body: NetworkDecisionRequest) -> Result<(String, Presented, String
                 return Err(invalid("certificate is empty"));
             }
             let fingerprint = hex::encode(Sha256::digest(&der));
-            Ok((body.site, Presented::Certificate(der), fingerprint))
+            Ok((Presented::Certificate(der), fingerprint))
         }
         (None, Some(fp)) => {
             let fp = fp.trim().to_ascii_lowercase();
@@ -225,7 +231,7 @@ fn parse_body(body: NetworkDecisionRequest) -> Result<(String, Presented, String
                     "fingerprint must be the SHA-256 of the certificate's DER, 64 hex digits",
                 ));
             }
-            Ok((body.site, Presented::Fingerprint, fp))
+            Ok((Presented::Fingerprint, fp))
         }
         _ => Err(invalid(
             "exactly one of certificate and fingerprint is required",
@@ -244,8 +250,8 @@ fn unauthenticated(reason: &str) -> AxiamApiError {
 }
 
 /// A service-account caller whose token is bound to a certificate this
-/// connection presented — the synchronous half of T-468's caller binding, run as
-/// an extractor so that it answers before the body is read: a plain bearer
+/// connection presented — the synchronous half of T-468's caller binding. The
+/// handler reads the body only after it (see [`read_body`]): a plain bearer
 /// token is `401` whatever it posts.
 ///
 /// The asynchronous half — that the certificate is still the caller's own and
@@ -617,7 +623,7 @@ pub async fn decide<C: Connection + Clone>(
     caller: CertificateBoundServiceAccount,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<NetworkDecisionRequest>,
+    body: web::Payload,
 ) -> Result<HttpResponse, AxiamApiError> {
     // The bucket is the caller's own (D-6), spent as soon as the token is known
     // to be its — signed by AXIAM, and bound to the certificate whose key this
@@ -627,7 +633,14 @@ pub async fn decide<C: Connection + Clone>(
         return Ok(too_many_requests());
     }
     let caller_id = certificate_bound_caller(&caller, &state).await?;
-    let (site, presented, fingerprint) = parse_body(body.into_inner())?;
+    let NetworkDecisionRequest {
+        site,
+        certificate,
+        fingerprint,
+    } = read_body(&http_req, body).await?;
+    if !is_valid_identifier(&site) {
+        return Err(invalid("site is not a valid site key"));
+    }
     let authz = authz.get_ref().as_ref();
 
     // The site: every segment of it, both branches, one query.
@@ -694,6 +707,10 @@ pub async fn decide<C: Connection + Clone>(
             resource_id: Some(node.to_string()),
         }));
     }
+
+    // What is wrong with the certificate is told only to a caller that may ask
+    // about the site.
+    let (presented, fingerprint) = presented_certificate(certificate, fingerprint)?;
 
     // 1. The certificate, then 2. the subject's account. When no certificate
     // of this tenant resolved, the caller's own account stands in as the

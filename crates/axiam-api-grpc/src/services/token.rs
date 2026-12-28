@@ -2,6 +2,7 @@
 
 use axiam_auth::config::AuthConfig;
 use axiam_auth::error::AuthError;
+use axiam_auth::machine::MachineAdmission;
 use axiam_auth::token::validate_access_token;
 use axiam_core::error::AxiamError;
 use axiam_core::repository::UserRepository;
@@ -51,14 +52,26 @@ pub struct TokenServiceImpl<U: UserRepository> {
     /// Read by `IntrospectToken` only (SA-41): a token whose `sid` session is
     /// no longer live reports `active: false`. `None` skips the check.
     session_check: Option<Arc<dyn SessionRevocationCheck>>,
+    /// Read by `IntrospectToken` only (H-026): the token of a disabled or
+    /// deleted service account, or of a deleted client, reports
+    /// `active: false`.
+    machine_admission: Arc<dyn MachineAdmission>,
 }
 
 impl<U: UserRepository> TokenServiceImpl<U> {
-    pub fn new(config: AuthConfig, user_repo: U) -> Self {
+    /// `machine_admission` has `IntrospectToken` report a machine token
+    /// inactive once its principal may no longer act (H-026). Required, so the
+    /// check cannot be forgotten.
+    pub fn new(
+        config: AuthConfig,
+        user_repo: U,
+        machine_admission: Arc<dyn MachineAdmission>,
+    ) -> Self {
         Self {
             config,
             user_repo,
             session_check: None,
+            machine_admission,
         }
     }
 
@@ -79,7 +92,8 @@ impl<U: UserRepository> TokenServiceImpl<U> {
     /// session id in `jti` and no `sid`. Only a user token can name a session;
     /// a client-credentials or service-account token, and a token of a grant
     /// that names none (exchanged, RPT, device), is unaffected. A user token
-    /// whose reference is not a session id cannot be live.
+    /// whose reference is not a session id cannot be live, nor can one that
+    /// names somebody else's session (H-041).
     async fn session_is_live(&self, claims: &axiam_auth::token::AccessTokenClaims) -> bool {
         let Some(check) = &self.session_check else {
             return true;
@@ -90,27 +104,41 @@ impl<U: UserRepository> TokenServiceImpl<U> {
         let Some(reference) = claims.session_reference() else {
             return true;
         };
-        let (Ok(sid), Ok(tenant_id)) =
-            (Uuid::parse_str(reference), claims.tenant_id.parse::<Uuid>())
-        else {
+        let (Ok(sid), Ok(tenant_id), Ok(user_id)) = (
+            Uuid::parse_str(reference),
+            claims.tenant_id.parse::<Uuid>(),
+            claims.sub.parse::<Uuid>(),
+        ) else {
             return false;
         };
-        check.is_session_active(tenant_id, sid).await
+        check.is_session_active(tenant_id, sid, user_id).await
     }
 
     /// Whether the account a user token names may still act (#520,
     /// P23W1-12) — `axiam_auth::service::account_may_act`, the rule REST
     /// introspection, UserInfo, every OAuth2 grant and `/oauth2/authorize`
-    /// apply. `Ok(true)` for a token that names no account (a service account
-    /// or an OAuth2 client, whose `sub` is not a user id). A subject that no
-    /// longer exists may not act; any other read failure is INTERNAL rather
-    /// than a guess in either direction.
+    /// apply. A machine token names a service account or an OAuth2 client
+    /// instead, which is asked by the rule every door that admits such a token
+    /// applies (H-026, `axiam_auth::machine`). A subject that no longer exists
+    /// may not act; any other read failure is INTERNAL rather than a guess in
+    /// either direction.
     async fn subject_may_act(
         &self,
         claims: &axiam_auth::token::AccessTokenClaims,
     ) -> Result<bool, Status> {
         if claims.sub_kind != axiam_auth::token::SubjectKind::User {
-            return Ok(true);
+            let Ok(tenant_id) = claims.tenant_id.parse::<Uuid>() else {
+                return Ok(false);
+            };
+            return match self
+                .machine_admission
+                .admit(tenant_id, claims.sub_kind, &claims.sub)
+                .await
+            {
+                Ok(()) => Ok(true),
+                Err(AxiamError::AuthenticationFailed { .. }) => Ok(false),
+                Err(_) => Err(Status::internal("failed to read the token's subject")),
+            };
         }
         let (Ok(tenant_id), Ok(user_id)) =
             (claims.tenant_id.parse::<Uuid>(), claims.sub.parse::<Uuid>())
@@ -128,6 +156,12 @@ impl<U: UserRepository> TokenServiceImpl<U> {
 
 #[tonic::async_trait]
 impl<U: UserRepository + 'static> TokenService for TokenServiceImpl<U> {
+    /// A local check: signature, expiry, issuer, audience and tenant, and
+    /// nothing else. `valid: true` does **not** say that the token is still
+    /// honoured: it asks neither whether the session it names was revoked, nor
+    /// whether the user, service account or OAuth2 client behind it was
+    /// disabled or deleted. A caller that must know asks `IntrospectToken`,
+    /// which checks all of them.
     async fn validate_token(
         &self,
         request: Request<ValidateTokenRequest>,

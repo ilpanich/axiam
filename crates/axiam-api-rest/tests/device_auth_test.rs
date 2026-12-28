@@ -39,6 +39,9 @@ fn test_ca_custodians() -> std::sync::Arc<axiam_pki::CaKeyCustodians> {
 
 type TestDb = surrealdb::engine::local::Db;
 
+#[path = "support/event_gate.rs"]
+mod event_gate;
+
 /// Test-only placeholder password — not a real credential.
 const TEST_PASSWORD: &str = "test-only-placeholder-not-a-real-password"; // gitleaks:allow
 
@@ -203,7 +206,10 @@ fn mint_token(auth: &AuthConfig, user_id: Uuid, tenant_id: Uuid, org_id: Uuid) -
 }
 
 macro_rules! test_app {
-    ($db:expr, $auth:expr) => {{
+    ($db:expr, $auth:expr) => {
+        test_app!($db, $auth, axiam_core::models::reactor::noop_reactor_gate())
+    };
+    ($db:expr, $auth:expr, $gate:expr) => {{
         let pki_config = test_pki_config();
         let ca_repo = SurrealCaCertificateRepository::new($db.clone());
         let cert_repo = SurrealCertificateRepository::new($db.clone());
@@ -229,6 +235,7 @@ macro_rules! test_app {
                         test_ca_custodians(),
                     );
                     state.pki.cert_repo = cert_repo;
+                    state.auth_service = state.auth_service.clone().with_reactor_gate($gate);
                     state
                 }))
                 .app_data(web::Data::new(authz))
@@ -1336,4 +1343,258 @@ async fn device_auth_refuses_a_suspended_tenant() {
         200,
         "un-suspending restores device sign-in"
     );
+}
+
+/// H-152: a certificate sign-in is a sign-in and mints a token, so it asks
+/// `login.post_auth`, then `token.pre_issue`, once each, as every other door
+/// does. A refusal at either is `401`, mints nothing and is audited; so is a
+/// step-up demand, because a device has no second factor.
+#[actix_rt::test]
+async fn device_auth_asks_the_reactors() {
+    use axiam_core::models::service_account::UpdateServiceAccount;
+    use axiam_core::models::tenant::{TenantStatus, UpdateTenant};
+    use axiam_core::models::user::UserStatus;
+    use axiam_core::repository::{
+        AuditLogFilter, AuditLogRepository, Pagination, ServiceAccountRepository,
+    };
+    const LOGIN: &str = "login.post_auth";
+    const PRE_ISSUE: &str = "token.pre_issue";
+
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let ca_token = organization_ca_token(&db, &auth, org_id).await;
+    let app = test_app!(db, auth.clone());
+    let anchor_id = generate_ca!(app, org_id, ca_token);
+    flag_trust_anchor(&db, org_id, &anchor_id).await;
+    let ca_id = tenant_signing_ca!(app, org_id, tenant_id, ca_token, anchor_id);
+    let (cert_id, public_cert_pem) = generate_device_cert!(app, ca_id, token);
+    let sa_id = create_service_account!(app, token);
+    let req = test::TestRequest::post()
+        .uri(&format!(
+            "/api/v1/service-accounts/{sa_id}/bind-certificate"
+        ))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({ "certificate_id": cert_id }))
+        .to_request();
+    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 200);
+
+    let encoded_pem = urlencode(&public_cert_pem);
+    let peer = device_peer();
+    let sign_in = async |gate| {
+        let app = test_app!(db, auth.clone(), gate);
+        let req = test::TestRequest::post()
+            .uri("/api/v1/auth/device")
+            .peer_addr(peer)
+            .insert_header(("User-Agent", "gateway/1.0"))
+            .insert_header(("X-Client-Certificate", encoded_pem.as_str()))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        let status = resp.status().as_u16();
+        let body: serde_json::Value = test::read_body_json(resp).await;
+        (status, body)
+    };
+
+    // Longer than a console token's claim may be: this one is in no cookie.
+    let site = "x".repeat(3000);
+    let (gate, seen) = event_gate::enriching(&[("ext.site", &site)]);
+    let (status, body) = sign_in(gate).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(event_gate::events(&seen), [LOGIN, PRE_ISSUE]);
+    assert_eq!(
+        event_gate::calls(&seen, LOGIN)[0],
+        serde_json::json!({
+            "user_id": sa_id,
+            "username": "iot-gateway",
+            "tenant_id": tenant_id,
+            "org_id": org_id,
+            "ip_address": peer.ip().to_string(),
+            "user_agent": "gateway/1.0",
+            "mfa_enabled": false,
+            "sub_kind": "service_account",
+            "door": "device_certificate",
+        })
+    );
+    assert_eq!(
+        event_gate::calls(&seen, PRE_ISSUE)[0],
+        serde_json::json!({
+            "sub": sa_id,
+            "sub_kind": "service_account",
+            "client_id": "axiam:first-party",
+            "tenant_id": tenant_id,
+            "scopes": [],
+            "door": "device_certificate",
+        })
+    );
+    let claims = decode_access_token(body["access_token"].as_str().unwrap(), &auth).unwrap();
+    assert_eq!(claims.ext.unwrap()["site"], site);
+
+    let refusals = [
+        (event_gate::denying(&[LOGIN]), &[LOGIN][..]),
+        (event_gate::requiring_mfa(&[LOGIN]), &[LOGIN]),
+        (event_gate::denying(&[PRE_ISSUE]), &[LOGIN, PRE_ISSUE]),
+        (event_gate::requiring_mfa(&[PRE_ISSUE]), &[LOGIN, PRE_ISSUE]),
+    ];
+    let refused = refusals.len();
+    for ((gate, seen), asked) in refusals {
+        let (status, body) = sign_in(gate).await;
+        assert_eq!(status, 401, "{body}");
+        assert!(body.get("access_token").is_none(), "{body}");
+        assert!(!body.to_string().contains("SB-18"), "{body}");
+        assert_eq!(event_gate::events(&seen), asked);
+    }
+    let rows: Vec<_> = axiam_db::SurrealAuditLogRepository::new(db.clone())
+        .list(tenant_id, AuditLogFilter::default(), Pagination::default())
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|e| e.action == "auth.device.refused")
+        .collect();
+    assert_eq!(rows.len(), refused);
+    for row in rows {
+        assert_eq!(row.actor_id.to_string(), sa_id);
+        assert_eq!(row.metadata["reason"], "reactor_denied");
+    }
+
+    // The tenant and the account are read again once a reactor was waited for.
+    let accounts = axiam_db::SurrealServiceAccountRepository::new(db.clone());
+    let sa_uuid = Uuid::parse_str(&sa_id).unwrap();
+    let set_account = move |status| {
+        let accounts = accounts.clone();
+        async move {
+            let update = UpdateServiceAccount {
+                status: Some(status),
+                ..Default::default()
+            };
+            accounts.update(tenant_id, sa_uuid, update).await.unwrap();
+        }
+    };
+    let tenants = SurrealTenantRepository::new(db.clone());
+    let suspend = move || {
+        let tenants = tenants.clone();
+        async move {
+            let update = UpdateTenant {
+                status: Some(TenantStatus::Suspended),
+                ..Default::default()
+            };
+            tenants.update(tenant_id, update).await.unwrap();
+        }
+    };
+    let disable = {
+        let set_account = set_account.clone();
+        move || set_account(UserStatus::Inactive)
+    };
+    for event in [LOGIN, PRE_ISSUE] {
+        let (status, body) = sign_in(event_gate::meanwhile(event, disable.clone()).0).await;
+        assert_eq!(status, 401, "disabled during {event}: {body}");
+        set_account(UserStatus::Active).await;
+    }
+    // B2: so is the certificate: revoked, expired, or bound to nobody any more.
+    // The refusal is recorded, as the others are.
+    let changed_certificates = async || {
+        axiam_db::SurrealAuditLogRepository::new(db.clone())
+            .list(tenant_id, AuditLogFilter::default(), Pagination::default())
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|e| {
+                e.action == "auth.device.refused"
+                    && e.metadata["reason"] == "certificate_changed_while_waiting"
+                    && e.actor_id == sa_uuid
+            })
+            .count()
+    };
+    // S5g2-R2: a second read that fails says nothing about the certificate.
+    let unreadable = {
+        let db = db.clone();
+        move || {
+            let db = db.clone();
+            async move {
+                db.query(
+                    "DEFINE FIELD OVERWRITE status ON TABLE certificate TYPE string; \
+                     UPDATE certificate SET status = 'Unreadable'",
+                )
+                .await
+                .unwrap()
+                .check()
+                .unwrap();
+            }
+        }
+    };
+    let (status, body) = sign_in(event_gate::meanwhile(PRE_ISSUE, unreadable).0).await;
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(changed_certificates().await, 0, "not a changed certificate");
+    db.query(
+        "UPDATE certificate SET status = 'Active'; \
+         DEFINE FIELD OVERWRITE status ON TABLE certificate TYPE string \
+             ASSERT $value IN ['Active', 'Revoked', 'Expired']",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    for (change, refusal, undo) in [
+        (
+            "UPDATE type::record('certificate', $id) SET status = 'Revoked'",
+            "certificate is not active",
+            "UPDATE type::record('certificate', $id) SET status = 'Active'",
+        ),
+        (
+            "UPDATE type::record('certificate', $id) SET not_after = time::now() - 1s",
+            "expired",
+            "UPDATE type::record('certificate', $id) SET not_after = time::now() + 1d",
+        ),
+        (
+            "DELETE cert_bound_to WHERE in = type::record('certificate', $id)",
+            "not bound",
+            "",
+        ),
+    ] {
+        let (db, id) = (db.clone(), cert_id.clone());
+        let run = move |statement: &'static str| {
+            let (db, id) = (db.clone(), id.clone());
+            async move {
+                db.query(statement)
+                    .bind(("id", id))
+                    .await
+                    .unwrap()
+                    .check()
+                    .unwrap();
+            }
+        };
+        let during = {
+            let run = run.clone();
+            move || run(change)
+        };
+        let refused_before = changed_certificates().await;
+        let (status, body) = sign_in(event_gate::meanwhile(PRE_ISSUE, during).0).await;
+        assert_eq!(status, 401, "{change}: {body}");
+        assert_eq!(changed_certificates().await, refused_before + 1, "{change}");
+        assert!(body.to_string().contains(refusal), "{change}: {body}");
+        if !undo.is_empty() {
+            run(undo).await;
+            let (status, body) = sign_in(event_gate::allowing().0).await;
+            assert_eq!(status, 200, "{undo}: {body}");
+        }
+    }
+    let req = test::TestRequest::post()
+        .uri(&format!(
+            "/api/v1/service-accounts/{sa_id}/bind-certificate"
+        ))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({ "certificate_id": cert_id }))
+        .to_request();
+    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 200);
+
+    let (status, body) = sign_in(event_gate::meanwhile(PRE_ISSUE, suspend).0).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"], "tenant_suspended", "{body}");
 }

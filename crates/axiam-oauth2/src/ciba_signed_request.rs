@@ -213,11 +213,15 @@ pub struct VerifiedSignedRequest {
 
 impl VerifiedSignedRequest {
     /// When the replay row stops being useful: past `exp` plus the skew, the
-    /// request is refused on `exp` without the table being read.
+    /// request is refused on `exp` without the table being read. The grace
+    /// keeps the row past that instant whatever the cleanup's clock says.
     #[must_use]
     pub fn replay_expiry(&self) -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::from_timestamp(self.exp + CLOCK_SKEW_SECS, 0)
-            .unwrap_or_else(chrono::Utc::now)
+        let expiry = self
+            .exp
+            .saturating_add(CLOCK_SKEW_SECS)
+            .saturating_add(crate::dpop::REPLAY_ROW_GRACE_SECS);
+        chrono::DateTime::from_timestamp(expiry, 0).unwrap_or_else(chrono::Utc::now)
     }
 }
 
@@ -497,12 +501,19 @@ where
                 )
                 .into());
             };
+            // Without an issuer URL the root issuer is a bare name, the same on
+            // every deployment: it is no audience.
+            let audiences: Vec<String> = acceptable_audiences
+                .iter()
+                .filter(|issuer| crate::private_key_jwt::is_usable_issuer(issuer))
+                .cloned()
+                .collect();
             let now = chrono::Utc::now().timestamp();
             let verified = verify_signed_request(
                 request,
                 &client.client_id,
                 registered,
-                acceptable_audiences,
+                &audiences,
                 &keys,
                 now,
             )
@@ -652,7 +663,67 @@ mod tests {
         assert_eq!(v.params.binding_message.as_deref(), Some("W4SCT"));
         assert_eq!(v.params.requested_expiry.as_deref(), Some("120"));
         assert!(v.params.client_id.is_none() && v.params.request.is_none());
-        assert_eq!(v.replay_expiry().timestamp(), NOW + 300 + CLOCK_SKEW_SECS);
+    }
+
+    /// S1 gate B F9 — the row outlives the whole acceptance window, the skew
+    /// allowance included, for whatever `exp` the client chose.
+    #[test]
+    fn the_replay_row_outlives_the_request_and_the_skew_allowance() {
+        let key = ed25519(None);
+        let mut v = verify(&sign(&key, &claims()), &set(&[&key])).unwrap();
+        assert_eq!(
+            v.replay_expiry().timestamp(),
+            NOW + 300 + CLOCK_SKEW_SECS + crate::dpop::REPLAY_ROW_GRACE_SECS
+        );
+        v.exp = i64::MAX;
+        let _ = v.replay_expiry();
+    }
+
+    struct NoReplay;
+
+    impl axiam_core::repository::ProofReplayRepository for NoReplay {
+        async fn insert_proof_jti(
+            &self,
+            _: uuid::Uuid,
+            _: axiam_core::repository::ProofKind,
+            _: &str,
+            _: &str,
+            _: chrono::DateTime<chrono::Utc>,
+        ) -> axiam_core::error::AxiamResult<()> {
+            Ok(())
+        }
+        async fn cleanup_expired_proofs(&self) -> axiam_core::error::AxiamResult<u64> {
+            Ok(0)
+        }
+    }
+
+    /// S1 gate B F10 — without an issuer URL the root issuer is the JWT
+    /// issuer's name, the same on every deployment: it names no server.
+    #[tokio::test]
+    async fn an_audience_that_is_no_url_names_no_server() {
+        let key = ed25519(None);
+        let mut client = crate::fapi::tests::base_client();
+        client.client_id = CLIENT.into();
+        client.jwks = Some(serde_json::to_string(&set(&[&key])).unwrap());
+        client.ciba.backchannel_authentication_request_signing_alg =
+            Some(CibaRequestSigningAlg::EdDsa);
+        let verifier = JwksSignedRequestVerifier::new(
+            axiam_federation::jwks_cache::JwksCache::new(),
+            reqwest::Client::new(),
+            NoReplay,
+        );
+        let now = chrono::Utc::now().timestamp();
+        for (issuer, accepted) in [("axiam", false), ("", false), (ISSUER, true)] {
+            let mut c = claims();
+            c["aud"] = json!(issuer);
+            c["exp"] = json!(now + 300);
+            c["nbf"] = json!(now);
+            c["iat"] = json!(now);
+            let verdict = verifier
+                .verify(&client, &sign(&key, &c), &[issuer.to_owned()])
+                .await;
+            assert_eq!(verdict.is_ok(), accepted, "{issuer:?}: {verdict:?}");
+        }
     }
 
     #[test]

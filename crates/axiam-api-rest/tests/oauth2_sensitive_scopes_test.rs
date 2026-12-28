@@ -1496,12 +1496,31 @@ async fn a_login_hop_marker_is_not_mistaken_for_a_consent_one() {
     let login = location(&first);
     assert!(login.starts_with("/login?"), "{login}");
     let leg2 = query_param(&login, "return_to").expect("a return_to");
-    assert!(leg2.contains("axiam_login_hop=1"), "{leg2}");
+    assert!(leg2.contains("axiam_login_hop="), "{leg2}");
     assert!(!leg2.contains("axiam_consent_hop"), "{leg2}");
+
+    // H-009: the hop is recorded, and its return leg is the browser that left,
+    // signed in after it did.
+    let binding = first
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name().starts_with("axiam_login_hop_"))
+        .map(|c| format!("{}={}", c.name(), c.value()))
+        .expect("the binding cookie");
+    let signed_in = session_token(&fx, &auth).await;
+    let come_back = async |return_to: &str| {
+        let req = test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(return_to)
+            .insert_header(("Authorization", format!("Bearer {signed_in}")))
+            .insert_header(("Cookie", binding.clone()))
+            .to_request();
+        test::call_service(&app, req).await
+    };
 
     // Leg 2: back from the sign-in page. The consent question has still not
     // been asked, so it is asked now — not answered `access_denied`.
-    let second = authorize(&app, &token, leg2.split('?').nth(1).unwrap()).await;
+    let second = come_back(&leg2).await;
     let consent = location(&second);
     assert!(
         consent.starts_with("/consent?"),
@@ -1512,7 +1531,7 @@ async fn a_login_hop_marker_is_not_mistaken_for_a_consent_one() {
 
     // Leg 3: back from the consent page with nothing recorded — now it is a
     // decline, and the chain stops.
-    let third = authorize(&app, &token, leg3.split('?').nth(1).unwrap()).await;
+    let third = come_back(&leg3).await;
     let final_location = location(&third);
     assert!(final_location.starts_with(REDIRECT_URI), "{final_location}");
     assert_eq!(
@@ -2200,4 +2219,117 @@ async fn t23_1_5_the_user_update_endpoint_is_not_a_writer_of_the_sensitive_colum
             == Some(STREET),
         "the address is unchanged"
     );
+}
+
+// ---------------------------------------------------------------------------
+// S2-R3 — the consent question put to a pushed request
+// ---------------------------------------------------------------------------
+
+async fn run(fx: &Fixture, statement: &str) {
+    fx.db.query(statement).await.unwrap().check().unwrap();
+}
+
+/// A pushed request that needs consent goes to the consent page and is
+/// finished there: with a live session, and after an anonymous first leg whose
+/// `prompt=login` was answered by a sign-in. The consent page reads the scopes
+/// it asks about from `return_to`, so they are the pushed ones. When the record
+/// of that sign-in cannot be moved to the new `request_uri`, the browser is not
+/// sent on.
+#[actix_web::test]
+async fn s2r3_a_pushed_request_survives_the_consent_page() {
+    let fx = setup().await;
+    let auth = test_auth_config();
+    let app = test_app!(fx.db, auth);
+    let admin = admin_jwt(&auth, &fx);
+    enable_sensitive_scopes(&fx).await;
+
+    for (anonymous, unwritable) in [(false, false), (true, false), (true, true)] {
+        let (client_id, secret) = create_client_with_secret(&app, &admin, sensitive_client()).await;
+        let prompt = if anonymous { "&prompt=login" } else { "" };
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/oauth2/par?tenant_id={}", fx.tenant_id))
+            .insert_header(("Content-Type", "application/x-www-form-urlencoded"))
+            .set_payload(format!(
+                "{}&client_secret={secret}{prompt}",
+                base_query(&client_id, "openid+address")
+            ))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 201);
+        let pushed: serde_json::Value = test::read_body_json(resp).await;
+        let mut query = format!(
+            "client_id={client_id}&request_uri={}&tenant_id={}",
+            pushed["request_uri"].as_str().unwrap(),
+            fx.tenant_id
+        );
+
+        let mut jar = String::new();
+        let mut keep = |resp: &actix_web::dev::ServiceResponse| {
+            for cookie in resp.response().cookies_0_18() {
+                jar.push_str(&format!("{}={}; ", cookie.name(), cookie.value()));
+            }
+            jar.trim_end_matches("; ").to_owned()
+        };
+        let mut cookies = String::new();
+        if anonymous {
+            let req = test::TestRequest::get()
+                .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+                .uri(&format!("/oauth2/authorize?{query}"))
+                .to_request();
+            let resp = test::call_service(&app, req).await;
+            let loc = location(&resp);
+            assert!(loc.starts_with("/login?"), "{loc}");
+            cookies = keep(&resp);
+            let return_to = query_param(&loc, "return_to").unwrap();
+            query = return_to.split_once('?').unwrap().1.to_owned();
+        }
+        let token = session_token(&fx, &auth).await;
+        let arrive = async |query: &str, cookies: &str| {
+            let req = test::TestRequest::get()
+                .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+                .uri(&format!("/oauth2/authorize?{query}"))
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .insert_header(("Cookie", cookies.to_owned()))
+                .to_request();
+            test::call_service(&app, req).await
+        };
+        if unwritable {
+            run(
+                &fx,
+                "DEFINE EVENT refuse ON TABLE oauth2_login_hop \
+                 WHEN $event = 'UPDATE' THEN { THROW 'full' }",
+            )
+            .await;
+            let loc = location(&arrive(&query, &cookies).await);
+            assert!(loc.starts_with(REDIRECT_URI), "{loc}");
+            assert_eq!(query_param(&loc, "error").as_deref(), Some("server_error"));
+            run(&fx, "REMOVE EVENT refuse ON TABLE oauth2_login_hop").await;
+            continue;
+        }
+        let asked = arrive(&query, &cookies).await;
+        let loc = location(&asked);
+        assert!(
+            loc.starts_with("/consent?"),
+            "anonymous: {anonymous}: {loc}"
+        );
+        let cookies = keep(&asked);
+        let return_to = query_param(&loc, "return_to").unwrap();
+        assert_eq!(
+            query_param(&return_to, "scope").as_deref(),
+            Some("openid address"),
+            "what the page asks about: {return_to}"
+        );
+
+        assert_eq!(
+            grant_consent(&app, &token, &client_id, &["address"]).await,
+            200
+        );
+        let answered = arrive(return_to.split_once('?').unwrap().1, &cookies).await;
+        let loc = location(&answered);
+        assert!(
+            loc.starts_with(REDIRECT_URI) && query_param(&loc, "code").is_some(),
+            "anonymous: {anonymous}: {loc}"
+        );
+    }
 }

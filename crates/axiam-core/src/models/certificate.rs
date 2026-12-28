@@ -419,6 +419,22 @@ pub struct CreateCaCertificate {
     pub issue_from_root: bool,
 }
 
+/// Where a CA's signing key went, for
+/// [`crate::repository::CaCertificateRepository::update_key_custody`].
+#[derive(Debug, Clone)]
+pub struct CaKeyMove {
+    /// The custodian the row must still name.
+    pub from: CaKeyCustody,
+    /// The custodian that holds the key now.
+    pub to: CaKeyCustody,
+    /// The holder of the CA's custody lease.
+    pub lease: Uuid,
+    /// Where the key is, for a referencing custodian.
+    pub key_locator: Option<String>,
+    /// The sealed key, for a custodian that keeps it in the row.
+    pub encrypted_private_key: Option<Vec<u8>>,
+}
+
 /// All fields required to store a CA certificate in the database.
 ///
 /// Produced by the PKI service after generating the keypair and cert.

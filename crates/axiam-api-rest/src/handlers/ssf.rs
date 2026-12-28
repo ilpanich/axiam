@@ -281,8 +281,14 @@ impl actix_web::FromRequest for SsfReceiverToken {
                 // SA-13 / SR1-7: an OAuth2 client's token has no session for a
                 // suspension to revoke, so its tenant is asked here, on every
                 // request: a suspended tenant's token is refused
-                // `403 tenant_suspended` for the rest of its lifetime.
-                crate::extractors::auth::admit_token_tenant(&req, receiver.tenant_id).await?;
+                // `403 tenant_suspended` for the rest of its lifetime. H-026:
+                // so is a deleted client's, `401`.
+                crate::extractors::auth::admit_client_token(
+                    &req,
+                    receiver.tenant_id,
+                    &receiver.client_id,
+                )
+                .await?;
                 Ok(receiver)
             }
             .await;

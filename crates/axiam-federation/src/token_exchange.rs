@@ -22,11 +22,16 @@
 //! provisioning path. Re-implementing any of them next to the token endpoint
 //! would create a second place where "which user is this" can be answered, and
 //! the two would drift. The exchange path resolves subjects through the *same*
-//! [`OidcFederationService::provision_or_link_user`] a browser login uses.
+//! `provision_or_link_identity` a browser login uses.
 
+use axiam_auth::new_account::NewAccountGate;
+use axiam_auth::service::account_may_be_issued_a_token;
+use axiam_auth::sign_in_refusal::refusal_of;
 use axiam_core::error::AxiamError;
-use axiam_core::models::federation::{FederationConfig, SubjectMapping};
-use axiam_core::models::user::UserStatus;
+use axiam_core::models::federation::{FederationConfig, SubjectMapping, SubjectTokenUse};
+use axiam_core::models::federation_claims::MappedIdentity;
+use axiam_core::models::sign_in_refusal::SignInRefusal;
+use axiam_core::models::user::User;
 use axiam_core::repository::{
     FederationConfigRepository, FederationLinkRepository, UserRepository,
 };
@@ -36,10 +41,12 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::error::FederationError;
+use crate::native_login::{replay_key, sha256_hex};
 use crate::oidc::{
     OidcFederationService, find_jwk, map_algorithm_strings, reject_alg_none_raw,
     unverified_issuer_of,
 };
+use crate::token_shape::numeric_date;
 
 /// Clock-skew tolerance, matching the OIDC login path (D-05 / REQ-5).
 const LEEWAY_SECS: u64 = crate::oidc::CLOCK_SKEW_LEEWAY_SECS;
@@ -53,10 +60,16 @@ const LEEWAY_SECS: u64 = crate::oidc::CLOCK_SKEW_LEEWAY_SECS;
 #[derive(Debug, Clone, Deserialize)]
 struct ExternalClaims {
     sub: String,
-    iss: Option<String>,
     aud: Option<serde_json::Value>,
-    exp: Option<i64>,
-    iat: Option<i64>,
+    /// The time claims, untyped so [`numeric_date`] judges what was written.
+    #[serde(default, deserialize_with = "present")]
+    exp: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    iat: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    nbf: Option<serde_json::Value>,
+    /// Untyped: a `jti` that is not a string is ignored, not a parse failure.
+    jti: Option<serde_json::Value>,
     // ---- scope-bearing claims (see `asserted_values`) -------------------
     scope: Option<String>,
     scp: Option<serde_json::Value>,
@@ -77,6 +90,32 @@ struct ExternalClaims {
     typ: Option<String>,
 }
 
+/// Keeps a `null` apart from an absent claim.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(d).map(Some)
+}
+
+/// [`numeric_date`] for the claim `name`, as this path refuses it.
+fn time_claim(
+    name: &str,
+    claim: Option<&serde_json::Value>,
+    round: fn(f64) -> f64,
+) -> Result<Option<i64>, ExternalSubjectError> {
+    numeric_date(claim, round)
+        .map_err(|()| ExternalSubjectError::rejected(format!("unusable '{name}' claim")))
+}
+
+/// RFC 7519 §4.1.5: a token is not accepted before its `nbf`, with the same
+/// leeway as its other times. Absent is valid.
+fn check_nbf(nbf: Option<i64>, now: i64) -> Result<(), ExternalSubjectError> {
+    if nbf.is_some_and(|nbf| nbf > now.saturating_add(LEEWAY_SECS as i64)) {
+        return Err(ExternalSubjectError::rejected(
+            "token is not valid yet ('nbf')",
+        ));
+    }
+    Ok(())
+}
+
 /// What a successful external verification established.
 #[derive(Debug, Clone)]
 pub struct ExternalSubject {
@@ -94,9 +133,11 @@ pub struct ExternalSubject {
     pub username: String,
     /// Whether the resolved user has MFA enrolled, for the same payload.
     pub mfa_enabled: bool,
-    /// True when this call created the AXIAM user. The only record that a
-    /// partner's IdP provisioned a local identity.
-    pub newly_provisioned: bool,
+    /// False when the provider provisions on first sight and this subject has
+    /// no account yet. `user_id` and `username` are then the ones
+    /// [`OidcFederationService::provision_external_subject`] would create it
+    /// under; nothing has been written.
+    pub account_exists: bool,
     /// AXIAM scope names the provider's `scope_map` produced. A **candidate**
     /// set: the client registration and the RBAC engine still have to agree.
     pub candidate_scopes: Vec<String>,
@@ -104,6 +145,21 @@ pub struct ExternalSubject {
     pub subject_exp: i64,
     /// Per-provider ceiling on the issued token's lifetime, if configured.
     pub max_lifetime_secs: Option<i64>,
+    /// Set when the provider accepts each token once: what the exchange must
+    /// record, as its last step before a token exists (H-092).
+    pub single_use: Option<SubjectTokenUse>,
+}
+
+/// The account an external subject resolved to when it had none before.
+#[derive(Debug, Clone)]
+pub struct ProvisionedSubject {
+    pub user_id: Uuid,
+    pub username: String,
+    pub mfa_enabled: bool,
+    /// True when this call created the AXIAM user, false when another request
+    /// had done so meanwhile. The only record that a partner's IdP provisioned
+    /// a local identity.
+    pub newly_provisioned: bool,
 }
 
 /// Why an external subject token was refused.
@@ -117,14 +173,22 @@ pub enum ExternalSubjectError {
     /// No enabled, exchange-enabled provider in this tenant claims this
     /// issuer — or the token has no readable `iss` at all.
     IssuerNotTrusted,
+    /// Every provider that claims this issuer restricts which clients may
+    /// exchange its tokens, and this one is not listed (H-092). On the wire it
+    /// is [`Self::IssuerNotTrusted`], so a client cannot tell which providers
+    /// it is kept from.
+    ClientNotAllowed,
     /// Signature, claim, age, audience or shape check failed. The string is
     /// for the audit record and the server log, **not** for the wire.
     Rejected(String),
     /// The `(provider, sub)` pair has no AXIAM user and the provider is
     /// configured `linked_only`.
     SubjectNotLinked,
-    /// A user exists but is not in a state that may hold a token.
-    UserNotActive,
+    /// A user exists but is not in a state that may hold a token. Carries what
+    /// the audit trail is told about it.
+    UserNotActive(Box<SignInRefusal>),
+    /// A reactor refused the account this exchange would create (PC-1).
+    ReactorDenied,
     Server(String),
 }
 
@@ -134,9 +198,13 @@ impl std::fmt::Display for ExternalSubjectError {
             Self::IssuerNotTrusted => {
                 write!(f, "issuer is not configured for token exchange")
             }
+            Self::ClientNotAllowed => {
+                write!(f, "the client may not exchange this provider's tokens")
+            }
             Self::Rejected(why) => write!(f, "external subject token rejected: {why}"),
             Self::SubjectNotLinked => write!(f, "external subject is not linked to an AXIAM user"),
-            Self::UserNotActive => write!(f, "the linked AXIAM user is not active"),
+            Self::UserNotActive(_) => write!(f, "the linked AXIAM user is not active"),
+            Self::ReactorDenied => write!(f, "a reactor refused the account"),
             Self::Server(m) => write!(f, "{m}"),
         }
     }
@@ -151,9 +219,11 @@ impl ExternalSubjectError {
     pub const fn reason_code(&self) -> &'static str {
         match self {
             Self::IssuerNotTrusted => "issuer_not_trusted",
+            Self::ClientNotAllowed => "client_not_allowed",
             Self::Rejected(_) => "token_rejected",
             Self::SubjectNotLinked => "subject_not_linked",
-            Self::UserNotActive => "user_not_active",
+            Self::UserNotActive(_) => "user_not_active",
+            Self::ReactorDenied => "reactor_denied",
             Self::Server(_) => "server_error",
         }
     }
@@ -299,12 +369,17 @@ fn check_age(iat: Option<i64>, now: i64, max_age_secs: i64) -> Result<(), Extern
         // not silently mean "unbounded".
         return Err(ExternalSubjectError::rejected("token has no 'iat' claim"));
     };
-    if iat > now + LEEWAY_SECS as i64 {
+    if iat < 0 {
+        return Err(ExternalSubjectError::rejected(
+            "token's 'iat' claim is negative",
+        ));
+    }
+    if iat > now.saturating_add(LEEWAY_SECS as i64) {
         return Err(ExternalSubjectError::rejected(
             "token is issued in the future beyond the permitted skew",
         ));
     }
-    let age = now - iat;
+    let age = now.saturating_sub(iat);
     if age > max_age_secs {
         return Err(ExternalSubjectError::rejected(format!(
             "token is {age}s old; this provider accepts at most {max_age_secs}s"
@@ -313,8 +388,51 @@ fn check_age(iat: Option<i64>, now: i64, max_age_secs: i64) -> Result<(), Extern
     Ok(())
 }
 
+/// What spends `token` on a single-use provider (H-092).
+///
+/// Keyed on the `jti`, which RFC 7519 §4.1.7 makes unique per issuer, or on the
+/// token's signing input when it has none. The record is kept to `exp` plus
+/// *twice* the leeway, like native sign-in's: `exp` is checked against this
+/// node's clock and swept by the database's.
+fn single_use_record(
+    token: &str,
+    jti: Option<&serde_json::Value>,
+    exp: i64,
+) -> Result<SubjectTokenUse, ExternalSubjectError> {
+    let token_key = match jti.and_then(serde_json::Value::as_str) {
+        Some(jti) if !jti.trim().is_empty() => format!("jti:{}", sha256_hex(jti)),
+        _ => format!(
+            "token:{}",
+            replay_key(token).ok_or_else(|| ExternalSubjectError::rejected("not a compact JWS"))?
+        ),
+    };
+    let expires_at =
+        chrono::DateTime::from_timestamp(exp.saturating_add(2 * LEEWAY_SECS as i64), 0)
+            .ok_or_else(|| ExternalSubjectError::rejected("'exp' is not a date"))?;
+    Ok(SubjectTokenUse {
+        token_key,
+        expires_at,
+    })
+}
+
+/// A suspended, locked-out or anonymized user is not resurrected by a
+/// partner's token.
+///
+/// The shared rule of every grant that issues to a user who did not just sign
+/// in here ([`account_may_be_issued_a_token`]). It allows
+/// `PendingVerification`, which every federated account holds for life.
+fn account_usable(user: &User) -> Result<(), ExternalSubjectError> {
+    account_may_be_issued_a_token(user).map_err(|_| {
+        ExternalSubjectError::UserNotActive(Box::new(refusal_of(
+            user,
+            "token_exchange_external",
+            None,
+        )))
+    })
+}
+
 // ---------------------------------------------------------------------------
-// The service method
+// The service methods
 // ---------------------------------------------------------------------------
 
 impl<FC, FL, UR> OidcFederationService<FC, FL, UR>
@@ -324,6 +442,7 @@ where
     UR: UserRepository,
 {
     /// Verify an external IdP's token and resolve it to an AXIAM subject.
+    /// Writes nothing.
     ///
     /// The pipeline order is normative and is reproduced in the design doc's
     /// §"Validation pipeline". Two orderings in particular are load-bearing:
@@ -339,6 +458,7 @@ where
     pub async fn verify_external_subject_token(
         &self,
         tenant_id: Uuid,
+        client_id: &str,
         token: &str,
         now: i64,
     ) -> Result<ExternalSubject, ExternalSubjectError> {
@@ -349,7 +469,7 @@ where
             unverified_issuer_of(token).ok_or(ExternalSubjectError::IssuerNotTrusted)?;
 
         let (config, discovery) = self
-            .resolve_trusted_provider(tenant_id, &claimed_issuer)
+            .resolve_trusted_provider(tenant_id, client_id, &claimed_issuer)
             .await?;
         let trust = &config.token_exchange;
 
@@ -442,7 +562,13 @@ where
             ));
         }
         reject_wrong_token_kind(&claims, header.typ.as_deref())?;
-        check_age(claims.iat, now, trust.max_token_age_secs)?;
+        let exp = time_claim("exp", claims.exp.as_ref(), f64::floor)?;
+        check_nbf(time_claim("nbf", claims.nbf.as_ref(), f64::ceil)?, now)?;
+        check_age(
+            time_claim("iat", claims.iat.as_ref(), f64::ceil)?,
+            now,
+            trust.max_token_age_secs,
+        )?;
 
         let audiences = flatten_audience(claims.aud.as_ref());
         if !trust.audience_accepted(&audiences) {
@@ -451,9 +577,8 @@ where
             ));
         }
 
-        let subject_exp = claims
-            .exp
-            .ok_or_else(|| ExternalSubjectError::rejected("token has no 'exp' claim"))?;
+        let subject_exp =
+            exp.ok_or_else(|| ExternalSubjectError::rejected("token has no 'exp' claim"))?;
         if subject_exp <= now {
             return Err(ExternalSubjectError::rejected("token has expired"));
         }
@@ -461,96 +586,47 @@ where
             return Err(ExternalSubjectError::rejected("token has an empty 'sub'"));
         }
 
+        let single_use = trust
+            .single_use
+            .then(|| single_use_record(token, claims.jti.as_ref(), subject_exp))
+            .transpose()?;
+
         // --- 4. Which AXIAM user? -------------------------------------------
-        let user_id;
-        let newly_provisioned;
-        match trust.subject_mapping {
-            SubjectMapping::LinkedOnly => {
-                let link = self
-                    .federation_link_repo_ref()
-                    .get_by_external_subject(tenant_id, config.id, &claims.sub)
+        //
+        // Reading only. An identity with no account yet is answered with the
+        // account it *would* get, and [`Self::provision_external_subject`]
+        // creates it once the caller's `login.post_auth` gate has let that
+        // sign-in pass (H-153): a veto must leave nothing behind.
+        let link = match self
+            .federation_link_repo_ref()
+            .get_by_external_subject(tenant_id, config.id, &claims.sub)
+            .await
+        {
+            Ok(link) => Some(link),
+            Err(AxiamError::NotFound { .. }) => None,
+            Err(other) => return Err(ExternalSubjectError::Server(other.to_string())),
+        };
+        let (user_id, username, mfa_enabled, account_exists) = match link {
+            Some(link) => {
+                let user = self
+                    .user_repo_ref()
+                    .get_by_id(tenant_id, link.user_id)
                     .await
                     .map_err(|e| match e {
                         AxiamError::NotFound { .. } => ExternalSubjectError::SubjectNotLinked,
                         other => ExternalSubjectError::Server(other.to_string()),
                     })?;
-                user_id = link.user_id;
-                newly_provisioned = false;
+                account_usable(&user)?;
+                (user.id, user.username, user.mfa_enabled, true)
             }
-            SubjectMapping::JitProvision => {
-                // Deliberately the *same* function a browser login uses, so a
-                // partner token and an interactive login can never disagree
-                // about which AXIAM user an `(issuer, sub)` pair means.
-                let resolved = self
-                    .provision_or_link_user(
-                        tenant_id,
-                        config.id,
-                        &crate::oidc::IdTokenClaims {
-                            sub: claims.sub.clone(),
-                            iss: claims.iss.clone(),
-                            aud: claims.aud.clone(),
-                            exp: claims.exp.map(|v| v as u64),
-                            iat: claims.iat.map(|v| v as u64),
-                            email: None,
-                            email_verified: None,
-                            name: None,
-                            nonce: None,
-                            // X7.2: token exchange (RFC 8693) is not an
-                            // interactive authentication and issues no
-                            // session, so there is no authentication instant
-                            // to carry.
-                            auth_time: None,
-                        },
-                    )
-                    .await
-                    .map_err(|e| ExternalSubjectError::Server(e.to_string()))?;
-                user_id = resolved.user.id;
-                newly_provisioned = resolved.newly_provisioned;
-                if newly_provisioned {
-                    info!(
-                        target: "axiam::audit",
-                        event = "federation.jit_provision",
-                        tenant_id = %tenant_id,
-                        provider = %config.provider,
-                        user_id = %user_id,
-                        source = "token_exchange",
-                        "JIT-provisioned an AXIAM user from an external subject token"
-                    );
-                }
-            }
-        }
-
-        // A suspended, locked or anonymized user is not resurrected by a
-        // partner's token. Checked after resolution rather than folded into it
-        // so a JIT-provisioned user goes through the identical gate.
-        //
-        // **`PendingVerification` is allowed here, and that is not laxity.**
-        // `UserRepository::create` writes that status for every new row, and
-        // the federation provisioning path (`provision_new_user`) never moves
-        // a federated user off it — there is nothing for AXIAM to verify,
-        // since a federated user has no usable password and a synthetic email
-        // address. Every user who logged in through this provider's browser
-        // flow is therefore `PendingVerification` for life. Requiring `Active`
-        // would refuse exactly the population X4 exists to serve, while
-        // stopping nobody: the states that mean "this account must not be
-        // used" are the three refused below.
-        let user = self
-            .user_repo_ref()
-            .get_by_id(tenant_id, user_id)
-            .await
-            .map_err(|e| match e {
-                AxiamError::NotFound { .. } => ExternalSubjectError::SubjectNotLinked,
-                other => ExternalSubjectError::Server(other.to_string()),
-            })?;
-        match user.status {
-            UserStatus::Active | UserStatus::PendingVerification => {}
-            UserStatus::Locked
-            | UserStatus::Inactive
-            | UserStatus::Anonymized
-            | UserStatus::Deleted => {
-                return Err(ExternalSubjectError::UserNotActive);
-            }
-        }
+            None if trust.subject_mapping == SubjectMapping::JitProvision => (
+                axiam_core::id::new_id(),
+                crate::oidc::unmapped_username(config.id, &claims.sub),
+                false,
+                false,
+            ),
+            None => return Err(ExternalSubjectError::SubjectNotLinked),
+        };
 
         // --- 5. What may the provider's assertions map onto? ----------------
         let candidate_scopes = trust.map_scopes(&asserted_values(&claims));
@@ -561,12 +637,74 @@ where
             provider_name: config.provider.clone(),
             external_subject: claims.sub,
             user_id,
-            username: user.username.clone(),
-            mfa_enabled: user.mfa_enabled,
-            newly_provisioned,
+            username,
+            mfa_enabled,
+            account_exists,
             candidate_scopes,
             subject_exp,
             max_lifetime_secs: trust.max_lifetime_secs,
+            single_use,
+        })
+    }
+
+    /// Create the account of a subject [`Self::verify_external_subject_token`]
+    /// answered with `account_exists: false`, under the `user_id` it named,
+    /// once `new_account` has allowed it (PC-1, H-153).
+    ///
+    /// Another exchange, or a browser login, may have provisioned the same
+    /// identity since the token was verified. Its account is then the answer,
+    /// with `newly_provisioned: false` and another `user_id`: the caller must
+    /// judge that account itself, not reuse a verdict on the one it asked for.
+    pub async fn provision_external_subject(
+        &self,
+        tenant_id: Uuid,
+        provider_id: Uuid,
+        external_subject: &str,
+        user_id: Uuid,
+        new_account: &NewAccountGate,
+    ) -> Result<ProvisionedSubject, ExternalSubjectError> {
+        // The standard mapping of a token that carries nothing but `sub`.
+        let identity = MappedIdentity {
+            external_subject: external_subject.to_owned(),
+            username: None,
+            email: None,
+            email_verified: false,
+            display_name: None,
+        };
+        let provision = || {
+            self.provision_or_link_identity_as(
+                tenant_id,
+                provider_id,
+                &identity,
+                user_id,
+                new_account,
+            )
+        };
+        let resolved = match provision().await {
+            // The synthetic address is this identity's own, so a conflict on it
+            // is another request that has just created the account; its link is
+            // written next. Look once more.
+            Err(FederationError::ProvisioningConflict { .. }) => provision().await,
+            other => other,
+        }?;
+        let user = resolved.user;
+        account_usable(&user)?;
+        if resolved.newly_provisioned {
+            info!(
+                target: "axiam::audit",
+                event = "federation.jit_provision",
+                tenant_id = %tenant_id,
+                federation_config_id = %provider_id,
+                user_id = %user.id,
+                source = "token_exchange",
+                "JIT-provisioned an AXIAM user from an external subject token"
+            );
+        }
+        Ok(ProvisionedSubject {
+            user_id: user.id,
+            username: user.username,
+            mfa_enabled: user.mfa_enabled,
+            newly_provisioned: resolved.newly_provisioned,
         })
     }
 
@@ -577,9 +715,13 @@ where
     /// from an admin-typed field, so trust follows the same source of truth
     /// the login path verifies against. Matching is exact — no trailing-slash
     /// forgiveness, no case folding, no normalisation.
+    ///
+    /// A provider whose client list leaves `client_id` out is passed over
+    /// before its keys are fetched or the token is verified (H-092).
     async fn resolve_trusted_provider(
         &self,
         tenant_id: Uuid,
+        client_id: &str,
         claimed_issuer: &str,
     ) -> Result<(FederationConfig, crate::oidc::OidcDiscoveryDocument), ExternalSubjectError> {
         let candidates = self
@@ -588,6 +730,7 @@ where
             .await
             .map_err(|e| ExternalSubjectError::Server(e.to_string()))?;
 
+        let mut client_refused = false;
         for config in candidates {
             // A row can be enabled and still be unusable; a misconfigured
             // provider must not take the whole exchange path down with it, so
@@ -616,8 +759,22 @@ where
                 }
             };
             if discovery.issuer == claimed_issuer {
-                return Ok((config, discovery));
+                if config.token_exchange.allows_client(client_id) {
+                    return Ok((config, discovery));
+                }
+                client_refused = true;
+                info!(
+                    target: "axiam::audit",
+                    event = "oauth2.token_exchange.client_not_allowed",
+                    tenant_id = %tenant_id,
+                    federation_config_id = %config.id,
+                    client_id,
+                    "the client is not on the provider's token-exchange client list"
+                );
             }
+        }
+        if client_refused {
+            return Err(ExternalSubjectError::ClientNotAllowed);
         }
         Err(ExternalSubjectError::IssuerNotTrusted)
     }
@@ -625,7 +782,10 @@ where
 
 impl From<FederationError> for ExternalSubjectError {
     fn from(e: FederationError) -> Self {
-        Self::Server(e.to_string())
+        match e {
+            FederationError::SignInRefused(_) => Self::ReactorDenied,
+            other => Self::Server(other.to_string()),
+        }
     }
 }
 
@@ -634,13 +794,26 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn user_not_active() -> ExternalSubjectError {
+        ExternalSubjectError::UserNotActive(Box::new(SignInRefusal {
+            tenant_id: Uuid::nil(),
+            user_id: Uuid::nil(),
+            email: "ada@example.com".into(),
+            status: axiam_core::models::user::UserStatus::Inactive,
+            path: "token_exchange_external",
+            ip_address: None,
+            client_ip_unverified: None,
+        }))
+    }
+
     fn claims() -> ExternalClaims {
         ExternalClaims {
             sub: "partner-user-1".into(),
-            iss: Some("https://partner.example".into()),
             aud: Some(json!("https://api.axiam.example")),
-            exp: Some(0),
-            iat: Some(0),
+            exp: Some(json!(0)),
+            iat: Some(json!(0)),
+            nbf: None,
+            jti: None,
             scope: None,
             scp: None,
             roles: None,
@@ -652,6 +825,29 @@ mod tests {
             ext_exchange: None,
             typ: None,
         }
+    }
+
+    /// H-092: the `jti` is the key when there is one, whatever else the token
+    /// says; without a usable one the token's signing input is, so a second
+    /// encoding of its signature is the same token. The two never collide.
+    #[test]
+    fn a_single_use_token_is_keyed_on_its_jti_or_else_on_itself() {
+        let key = |token: &str, jti: Option<serde_json::Value>| {
+            single_use_record(token, jti.as_ref(), 1_000).unwrap()
+        };
+        let by_jti = key("a.b.c", Some(json!("id-1")));
+        assert_eq!(by_jti, key("x.y.z", Some(json!("id-1"))));
+        assert_ne!(by_jti, key("a.b.c", Some(json!("id-2"))));
+        assert_eq!(by_jti.expires_at.timestamp(), 1_000 + 120);
+
+        let by_token = key("a.b.c", None);
+        assert_eq!(by_token, key("a.b.other-signature", None));
+        assert_ne!(by_token, key("a.x.c", None));
+        for unusable in [json!(""), json!("  "), json!(7), json!(null)] {
+            assert_eq!(by_token, key("a.b.c", Some(unusable)));
+        }
+        assert_ne!(by_token.token_key, by_jti.token_key);
+        assert!(single_use_record("a.b.c", None, i64::MAX).is_err());
     }
 
     // -----------------------------------------------------------------
@@ -667,12 +863,13 @@ mod tests {
     fn reason_codes_are_stable_and_carry_no_token_detail() {
         let cases = [
             (ExternalSubjectError::IssuerNotTrusted, "issuer_not_trusted"),
+            (ExternalSubjectError::ClientNotAllowed, "client_not_allowed"),
             (
                 ExternalSubjectError::Rejected("aud mismatch".into()),
                 "token_rejected",
             ),
             (ExternalSubjectError::SubjectNotLinked, "subject_not_linked"),
-            (ExternalSubjectError::UserNotActive, "user_not_active"),
+            (user_not_active(), "user_not_active"),
             (
                 ExternalSubjectError::Server("db down".into()),
                 "server_error",
@@ -706,7 +903,7 @@ mod tests {
         for err in [
             ExternalSubjectError::IssuerNotTrusted,
             ExternalSubjectError::SubjectNotLinked,
-            ExternalSubjectError::UserNotActive,
+            user_not_active(),
         ] {
             let text = err.to_string();
             assert!(text.len() > 10, "{text} is not a diagnosable message");
@@ -722,7 +919,7 @@ mod tests {
         for other in [
             ExternalSubjectError::rejected("expired"),
             ExternalSubjectError::SubjectNotLinked,
-            ExternalSubjectError::UserNotActive,
+            user_not_active(),
             ExternalSubjectError::Server("x".into()),
         ] {
             assert_ne!(config_problem, other);
@@ -894,6 +1091,16 @@ mod tests {
         assert!(check_age(Some(1_200), 1_000, 300).is_err(), "200s of skew");
     }
 
+    /// `iat` is the provider's number: no value of it may wrap into an age
+    /// that passes (S1 gate B F8).
+    #[test]
+    fn an_iat_at_the_edge_of_the_range_is_refused() {
+        for iat in [i64::MIN, i64::MIN + 1_000, -1, i64::MAX] {
+            assert!(check_age(Some(iat), 1_000, 300).is_err(), "{iat}");
+            assert!(check_age(Some(iat), 1_000, i64::MAX).is_err(), "{iat}");
+        }
+    }
+
     #[test]
     fn a_missing_iat_is_refused_rather_than_treated_as_unbounded() {
         assert!(check_age(None, 1_000, 300).is_err());
@@ -919,10 +1126,7 @@ mod tests {
             ExternalSubjectError::SubjectNotLinked.reason_code(),
             "subject_not_linked"
         );
-        assert_eq!(
-            ExternalSubjectError::UserNotActive.reason_code(),
-            "user_not_active"
-        );
+        assert_eq!(user_not_active().reason_code(), "user_not_active");
     }
 
     /// The rejection *reason* is for the log, never for the wire — but it

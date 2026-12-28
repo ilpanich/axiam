@@ -47,6 +47,8 @@ beforeEach(() => {
   document.cookie = "axiam_csrf=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
   useAuthStore.setState({ isAuthenticated: false, user: null });
   vi.restoreAllMocks();
+  // The renewal asks first whether the session is already current: here, no.
+  vi.spyOn(api, "get").mockRejectedValue({ response: { status: 401 } });
 });
 
 const TENANT_ID = "01a02475-00a5-7f01-ad53-4051a56222ae";
@@ -198,9 +200,11 @@ describe("response interceptor — silent refresh path", () => {
     const result = (await resHandler.rejected(err)) as AxiosResponse;
     // tenant_id is mandatory server-side; org_id is deliberately NOT sent,
     // because `refresh` derives the org from the tenant and ignores the claim.
-    expect(postSpy).toHaveBeenCalledWith("/api/v1/auth/refresh", {
-      tenant_id: TENANT_ID,
-    });
+    expect(postSpy).toHaveBeenCalledWith(
+      "/api/v1/auth/refresh",
+      { tenant_id: TENANT_ID },
+      expect.anything(),
+    );
     expect(result.data).toBe("replayed");
   });
 
@@ -235,9 +239,11 @@ describe("response interceptor — silent refresh path", () => {
     const err = { config: originalRequest, response: { status: 401 } };
     const result = (await resHandler.rejected(err)) as AxiosResponse;
 
-    expect(postSpy).toHaveBeenCalledWith("/api/v1/auth/refresh", {
-      tenant_id: ORG_TENANT_ID,
-    });
+    expect(postSpy).toHaveBeenCalledWith(
+      "/api/v1/auth/refresh",
+      { tenant_id: ORG_TENANT_ID },
+      expect.anything(),
+    );
     expect(result.data).toBe("replayed");
   });
 
@@ -413,5 +419,58 @@ describe("response interceptor — silent refresh path", () => {
       })
     ).rejects.toBe(refreshErr);
     expect(clearAuthSpy).toHaveBeenCalled();
+  });
+});
+
+describe("completing a link offer", () => {
+  const COMPLETE = "/api/v1/users/me/federation-links/offer/complete";
+
+  function failure(body: object, data: object = {}) {
+    const adapter = vi.fn().mockResolvedValue({ data: "repeated" });
+    const config = cfg({ url: COMPLETE, data: JSON.stringify(body), adapter });
+    return { adapter, error: { config, response: { status: 401, data } } };
+  }
+
+  it("refreshes once and repeats when nothing but the offer was sent", async () => {
+    signedIn();
+    const refresh = vi.spyOn(api, "post").mockResolvedValue({ data: {} });
+    const { adapter, error } = failure({ offer: "o" });
+    await expect(resHandler.rejected(error)).resolves.toMatchObject({ data: "repeated" });
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(
+      "/api/v1/auth/refresh",
+      { tenant_id: TENANT_ID },
+      expect.anything(),
+    );
+    expect(adapter).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["the offer is gone", { offer: "o" }, { reason_code: "link_offer_invalid" }],
+    ["a password was sent", { offer: "o", current_password: "p" }, {}],
+    ["a step-up token was sent", { offer: "o", step_up_token: "t" }, {}],
+  ])("neither refreshes nor repeats when %s", async (_n, body, data) => {
+    signedIn();
+    const refresh = vi.spyOn(api, "post");
+    const { adapter, error } = failure(body, data);
+    await expect(resHandler.rejected(error)).rejects.toBe(error);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(adapter).not.toHaveBeenCalled();
+  });
+});
+
+describe("single-use requests", () => {
+  // The body carries a state and a code the server consumes: a 401 is its
+  // answer, and sending the same request again can only lose that answer.
+  it.each([
+    "/api/v1/users/me/federation-links/step-up/complete",
+    "/api/v1/users/me/federation-links/complete",
+  ])("neither refreshes nor replays %s", async (url: string) => {
+    signedIn();
+    const post = vi.spyOn(api, "post").mockResolvedValue({ data: {} });
+    const adapter = vi.fn().mockResolvedValue({ data: "repeated" });
+    const error = { config: cfg({ url, adapter }), response: { status: 401 } };
+    await expect(resHandler.rejected(error)).rejects.toBe(error);
+    expect(post).not.toHaveBeenCalled();
+    expect(adapter).not.toHaveBeenCalled();
   });
 });

@@ -260,3 +260,67 @@ async fn a_ca_on_an_unsupported_curve_is_refused_by_algorithm_oid() {
         "and what it would have accepted: {msg}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Exactly one certificate, stored as AXIAM reads it (S4-AB1)
+// ---------------------------------------------------------------------------
+
+/// A second block of any kind is refused: AXIAM would show, and check, only the
+/// first.
+#[tokio::test]
+async fn anything_but_one_certificate_is_refused() {
+    let (ca, key) = self_signed("One", true);
+    let (second, _) = self_signed("Two", true);
+    let broken = "-----BEGIN CERTIFICATE-----\n%%%%\n-----END CERTIFICATE-----\n";
+    for (what, text) in [
+        ("a second certificate", format!("{ca}{second}")),
+        ("a block that does not parse", format!("{ca}{broken}")),
+        (
+            "a block without an end",
+            format!("{ca}-----BEGIN CERTIFICATE-----\n"),
+        ),
+        ("a private key", format!("{ca}{key}")),
+        (
+            "another label",
+            ca.replace(" CERTIFICATE-----", " TRUSTED CERTIFICATE-----"),
+        ),
+    ] {
+        let err = import_err(import(text, None)).await;
+        assert!(
+            matches!(err, AxiamError::Validation { .. }),
+            "{what}: {err:?}"
+        );
+    }
+}
+
+/// Bytes after the certificate inside its block: the TLS stack refuses such a
+/// trust anchor, so it is refused here.
+#[tokio::test]
+async fn a_certificate_the_tls_stack_would_not_trust_is_refused() {
+    let (ca, _) = self_signed("Trailing", true);
+    let mut der = pem::parse(&ca).unwrap().into_contents();
+    der.extend_from_slice(b"\x05\x00");
+    let text = pem::encode(&pem::Pem::new("CERTIFICATE", der));
+    let err = import_err(import(text, None)).await;
+    assert!(matches!(err, AxiamError::Validation { .. }), "{err:?}");
+}
+
+/// Text around the one certificate is what `openssl x509 -text` prints. It is
+/// accepted and not stored.
+#[tokio::test]
+async fn text_around_the_certificate_is_not_stored() {
+    let (ca, _) = self_signed("Commented", true);
+    let ca = ca.replace("\r\n", "\n");
+    let imported = service()
+        .await
+        .import(import(
+            format!(
+                "Certificate:\n    Data:\n{}trailing",
+                ca.replace('\n', "\r\n")
+            ),
+            None,
+        ))
+        .await
+        .expect("one certificate");
+    assert_eq!(imported.public_cert_pem, ca);
+}

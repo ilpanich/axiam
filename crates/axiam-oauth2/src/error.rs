@@ -70,8 +70,15 @@ pub enum OAuth2Error {
     /// rotate a secret that works. HTTP 400, like the other grant refusals.
     #[error("tenant_suspended: this tenant is suspended")]
     TenantSuspended,
+    /// An internal failure. The message is for the log: the wire description is
+    /// always [`SERVER_ERROR_DESCRIPTION`] (H-008).
     #[error("server_error: {0}")]
     ServerError(String),
+    /// H-008 — a [`Self::ServerError`] raised before the client and its
+    /// `redirect_uri` were validated, so it must never be answered by
+    /// redirecting.
+    #[error("server_error: {0}")]
+    UnvalidatedServerError(String),
 
     // --- RFC 8628 device-flow polling errors (B2) --------------------------
     //
@@ -186,14 +193,15 @@ pub enum OAuth2Error {
     /// (W3, plan §4.0 and F10).
     ///
     /// A PAR `request_uri` lives 60 seconds (RFC 9126 §2.2, and `par.rs`'s own
-    /// constant). A user who takes longer than that to type a password comes
+    /// constant), and one stored again for the way back ten minutes. A user who takes longer than that to type a password comes
     /// back to an authorization endpoint that has nothing to consume — and
     /// telling them `invalid_request: request_uri is unknown, expired, or used`
     /// describes a client bug that did not happen. This code says the recoverable
     /// thing instead, which is what OIDC Core defines it for: the relying party
     /// pushes again and restarts.
     ///
-    /// Raised **only** on a request carrying `axiam_login_hop`; an ordinary
+    /// Raised **only** on a request carrying `axiam_login_hop` or
+    /// `axiam_consent_hop`; an ordinary
     /// authorization request with a dead `request_uri` gets the same
     /// `invalid_request` it has always got, because changing that would change
     /// behaviour for a client registered today.
@@ -219,6 +227,9 @@ pub enum OAuth2Error {
     InvalidBindingMessage(String),
 }
 
+/// The wire `error_description` of every `server_error`.
+pub const SERVER_ERROR_DESCRIPTION: &str = "the server could not complete the request";
+
 impl OAuth2Error {
     /// RFC 6749 error code string.
     pub fn error_code(&self) -> &'static str {
@@ -235,7 +246,7 @@ impl OAuth2Error {
             Self::ParRequired(_) => "invalid_request",
             Self::UnsupportedGrantType => "unsupported_grant_type",
             Self::TenantSuspended => "tenant_suspended",
-            Self::ServerError(_) => "server_error",
+            Self::ServerError(_) | Self::UnvalidatedServerError(_) => "server_error",
             Self::AuthorizationPending => "authorization_pending",
             Self::SlowDown => "slow_down",
             Self::ExpiredToken => "expired_token",
@@ -258,6 +269,11 @@ impl OAuth2Error {
     /// `error_description` contains only the message (the code goes in
     /// the separate `error` field per RFC 6749 §5.2).
     pub fn error_description(&self) -> String {
+        // H-008: what failed inside the server (database text, key or
+        // configuration detail) never goes on the wire.
+        if matches!(self, Self::ServerError(_) | Self::UnvalidatedServerError(_)) {
+            return SERVER_ERROR_DESCRIPTION.to_owned();
+        }
         let full = self.to_string();
         // Display format is "error_code: message"; extract the message part.
         let msg = match full.split_once(": ") {
@@ -393,6 +409,18 @@ mod tests {
                     .all(|c| matches!(c, '\x20'..='\x21' | '\x23'..='\x5b' | '\x5d'..='\x7e')),
                 "{d:?} escaped the NQSCHAR rule"
             );
+        }
+    }
+
+    /// H-008 — a server error's message is for the log, never for the wire.
+    #[test]
+    fn a_server_error_description_is_generic() {
+        for e in [
+            OAuth2Error::ServerError("Database error: table x".into()),
+            OAuth2Error::UnvalidatedServerError("Database error: table x".into()),
+        ] {
+            assert_eq!(e.error_code(), "server_error");
+            assert_eq!(e.error_description(), SERVER_ERROR_DESCRIPTION);
         }
     }
 

@@ -478,6 +478,7 @@ async fn seed() -> Result<()> {
                 browser_sso: false,
                 allowed_resources: Vec::new(),
                 managed_by: ManagedBy::Admin,
+                registered_with_initial_access_token: false,
                 ciba: Default::default(),
                 default_idp: None,
             })
@@ -1138,7 +1139,7 @@ fn scenarios<C: Connection>() -> Vec<(&'static str, Op<C>)> {
         op!(|c, i| {
             if !c
                 .sessions
-                .is_session_active_checked(c.fx.tenant_id, c.session(i))
+                .is_session_active_checked(c.fx.tenant_id, c.session(i), c.fx.user_id)
                 .await
             {
                 return Err(anyhow!("session inactive"));
@@ -1192,7 +1193,7 @@ fn scenarios<C: Connection>() -> Vec<(&'static str, Op<C>)> {
         op!(|c, i| {
             if !c
                 .sessions
-                .is_session_active_checked(c.fx.tenant_id, c.session(i))
+                .is_session_active_checked(c.fx.tenant_id, c.session(i), c.fx.user_id)
                 .await
             {
                 return Err(anyhow!("session inactive"));
@@ -1308,7 +1309,7 @@ fn scenarios<C: Connection>() -> Vec<(&'static str, Op<C>)> {
         op!(|c, i| {
             if !c
                 .sessions
-                .is_session_active_checked(c.fx.tenant_id, c.session(i))
+                .is_session_active_checked(c.fx.tenant_id, c.session(i), c.fx.user_id)
                 .await
             {
                 return Err(anyhow!("session inactive"));

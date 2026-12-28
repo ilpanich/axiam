@@ -134,7 +134,8 @@ pub async fn generate<C: Connection + Clone>(
 /// would enforce the claim while every relying party read the certificate.
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct ImportCaCertificateRequest {
-    /// PEM-encoded CA certificate.
+    /// PEM-encoded CA certificate: exactly one. A second PEM block is refused,
+    /// and AXIAM stores the certificate alone, without any text around it.
     pub public_cert_pem: String,
     /// PEM-encoded private key, if AXIAM is to take custody of it.
     ///
@@ -194,7 +195,8 @@ impl std::fmt::Debug for ImportCaCertificateRequest {
     responses(
         (status = 409, description = "`already_exists`: a certificate with this issuer and serial number is already stored"),
         (status = 201, description = "CA certificate imported", body = CaCertificate),
-        (status = 400, description = "Not a CA certificate, already expired, or the \
+        (status = 400, description = "Not exactly one PEM certificate, not a CA certificate, \
+                                      not usable as a trust anchor, already expired, or the \
                                       supplied key does not match it"),
     ),
     security(("bearer" = []))
@@ -606,13 +608,12 @@ pub(crate) async fn reload_anchors_if_changed<C: Connection + Clone>(
     if matches!((&before, &after), (Some(b), Some(a)) if b == a) {
         return;
     }
-    if let Err(error) = reloader.reload().await {
+    if !reloader.reload().await.complete() {
         tracing::error!(
             organization_id = %org_id,
-            %error,
             context,
-            "the mTLS trust store could not be reloaded; a revoked or deleted anchor leaves \
-             the listener at the next start"
+            "the mTLS trust store could not be reloaded on every listener; one keeps a revoked \
+             or deleted anchor until the reload, which is tried again, succeeds"
         );
     }
 }
@@ -664,6 +665,9 @@ pub struct MigrateCustodyResponse {
                                       that will not hand its key over"),
         (status = 403, description = "Different organization"),
         (status = 404, description = "CA certificate not found"),
+        (status = 409, description = "`conflict`: the CA is revoked, expired or not yet \
+                                      valid, or another migration of its key is under way; \
+                                      nothing was moved"),
     ),
     security(("bearer" = []))
 )]
@@ -723,13 +727,15 @@ pub struct MtlsTrustAnchorResponse {
     pub mtls_trust_anchor: bool,
     /// Whether the change still needs a restart to take effect.
     ///
-    /// `false` when the live listener accepted the new anchor set — the
-    /// ordinary case on a TLS deployment. `true` only when there was no
-    /// listener to reload into (plaintext, or `client_auth = off`), where the
-    /// flag is stored and applies at the next start.
+    /// `false` when the live listeners were reloaded — the ordinary case on a
+    /// TLS deployment. `true` when there was no listener to reload into
+    /// (plaintext), where the flag is stored and applies at the next start, or
+    /// when the reload of a listener, HTTPS or gRPC, failed, which the server
+    /// tries again by itself.
     pub restart_required: bool,
-    /// How many CAs the listener now trusts for client authentication, when it
-    /// was reloaded. `None` when nothing was reloaded.
+    /// How many CAs the HTTPS listener (without one, the gRPC listener) now
+    /// trusts for client authentication, when it was reloaded: those of the
+    /// operator's own bundle where it reads one. `None` when it was not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trusted_anchors: Option<usize>,
     /// A sentence an operator can act on, rather than a bare boolean.
@@ -746,15 +752,29 @@ pub struct MtlsTrustAnchorResponse {
 /// `AXIAM__SERVER__TLS__CLIENT_AUTH` / `CLIENT_CA_PATH` themselves, which is
 /// never overridden. The signing key is not copied and stays with its custodian.
 ///
-/// The change applies to the **running listener**. rustls consults its client
+/// Where the operator configured `CLIENT_CA_PATH`, the flag is stored and the
+/// listener reads that bundle again: a CA is trusted there if the bundle holds
+/// it, flagged or not. A CA that is revoked or has expired can be flagged, and
+/// is trusted by no listener. `message` says so, and names each listener, HTTPS
+/// and gRPC, that a change did not reach.
+///
+/// With `CLIENT_AUTH=required`, un-flagging the last CA leaves the listener
+/// refusing every client; otherwise it asks for no certificate. While no CA is
+/// flagged, the server does not start again if `CLIENT_AUTH` of the HTTPS
+/// listener is set to anything but `off` and `CLIENT_CA_PATH` is not set; the gRPC
+/// listener does not prevent it.
+///
+/// The change applies to the **running listeners**. rustls consults its client
 /// certificate verifier per handshake rather than only at construction, so a
 /// verifier that delegates to a swappable anchor set can be updated in place;
 /// see `axiam_server::tls::ReloadableClientCertVerifier`. Connections already
 /// established keep the verifier they handshook with, which is correct — a
 /// certificate accepted a moment ago does not become invalid mid-connection.
+/// Every other replica follows: it is told over AMQP to read the flagged CAs
+/// again, and does so by itself every minute (`AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS`).
 ///
 /// `restart_required` is therefore `false` on a TLS deployment, and `true` only
-/// when there is no listener to reload into.
+/// when there is no listener to reload into or the reload of one failed.
 #[utoipa::path(
     put,
     path = "/api/v1/organizations/{org_id}/ca-certificates/{id}/mtls-trust-anchor",
@@ -765,7 +785,9 @@ pub struct MtlsTrustAnchorResponse {
         ("id" = Uuid, Path, description = "CA certificate ID"),
     ),
     responses(
-        (status = 200, description = "Flag updated; takes effect at the next server start",
+        (status = 200, description = "Flag updated. `message` says what that changed on the \
+            HTTPS and the gRPC listener: nothing on one whose trust bundle the operator \
+            configured, nor for a CA that is revoked or has expired",
          body = MtlsTrustAnchorResponse),
         (status = 403, description = "Different organization"),
         (status = 404, description = "CA certificate not found"),
@@ -814,57 +836,17 @@ pub async fn set_mtls_trust_anchor<C: Connection + Clone>(
     // so a reload failure must not roll it back. What it must do is *say so*,
     // rather than reporting success for a change that did not take effect —
     // that is the difference between "restart to apply" and "applied".
-    let reload = match state.pki.trust_anchor_reloader.as_ref() {
+    let reloaded = match state.pki.trust_anchor_reloader.as_ref() {
         Some(reloader) => reloader.reload().await,
-        None => Ok(None),
+        None => crate::TrustAnchorsReloaded::default(),
     };
-
-    let (restart_required, trusted_anchors, applied) = match reload {
-        Ok(Some(count)) => (false, Some(count), true),
-        Ok(None) => (true, None, false),
-        Err(e) => {
-            // The anchor set on the listener is unchanged — the replacement is
-            // built completely before anything is swapped — so the deployment
-            // is still verifying clients exactly as it was a moment ago.
-            tracing::error!(
-                ca_certificate_id = %updated.id,
-                error = %e,
-                "trust anchor flag saved but the live reload failed; the listener \
-                 is unchanged and the flag applies at the next start"
-            );
-            (true, None, false)
-        }
-    };
-
-    let message = match (updated.mtls_trust_anchor, applied) {
-        (true, true) => format!(
-            "This CA is now in the mTLS client trust store. Clients presenting a \
-             certificate it issued are verified by TLS itself, on connections \
-             opened from now on. {} CA(s) are trusted.",
-            trusted_anchors.unwrap_or_default()
-        ),
-        (true, false) => "This CA will be added to the mTLS client trust store when the \
-             server next starts. Clients presenting a certificate it issued will \
-             then be verified by TLS itself."
-            .to_string(),
-        (false, true) => format!(
-            "This CA is no longer in the mTLS client trust store. Certificates it \
-             issued no longer authenticate a client on connections opened from \
-             now on; established connections keep the verifier they handshook \
-             with. {} CA(s) remain trusted.",
-            trusted_anchors.unwrap_or_default()
-        ),
-        (false, false) => "This CA will be removed from the mTLS client trust store when \
-             the server next starts. Certificates it issued will no longer \
-             authenticate a client."
-            .to_string(),
-    };
+    let message = reloaded.message(&updated, chrono::Utc::now());
 
     Ok(HttpResponse::Ok().json(MtlsTrustAnchorResponse {
         ca_certificate_id: updated.id,
         mtls_trust_anchor: updated.mtls_trust_anchor,
-        restart_required,
-        trusted_anchors,
+        restart_required: reloaded.restart_required(),
+        trusted_anchors: reloaded.trusted_anchors(),
         message,
     }))
 }
@@ -960,6 +942,7 @@ impl std::fmt::Debug for SignIntermediateCsrRequest {
          body = GeneratedCaCertificate),
         (status = 400, description = "The parent CA is revoked, expired, holds no key, \
                                       or is itself a tenant signing CA"),
+        (status = 404, description = "The organization has no such tenant, or no such parent CA"),
     ),
     security(("bearer" = []))
 )]
@@ -1030,7 +1013,15 @@ pub async fn generate_intermediate<C: Connection + Clone>(
         (status = 503, description = "`service_unavailable`: no crypto permit was free within the bounded wait; nothing was written. Retry later; the answer carries no `reason_code`"),
         (status = 201, description = "CSR signed as a tenant signing CA", body = CaCertificate),
         (status = 400, description = "The request is not a valid PKCS#10 CSR, its signature \
-                                      does not verify, or the parent CA cannot sign"),
+                                      does not verify, its key is outside AXIAM's policy \
+                                      (Ed25519, ECDSA P-384 or P-521, or RSA with a modulus of \
+                                      at least 4096 bits), its common name contains `=`, under \
+                                      a `vault_pki` parent it states a `C` that is not one \
+                                      two-letter code in capitals, an `O` other than the \
+                                      organization's name, an `OU` other than the tenant's \
+                                      name, or either of them starting with `system:` (under \
+                                      other parents those are dropped), or the parent CA cannot sign"),
+        (status = 404, description = "The organization has no such tenant, or no such parent CA"),
     ),
     security(("bearer" = []))
 )]
@@ -1066,16 +1057,21 @@ pub async fn sign_intermediate_csr<C: Connection + Clone>(
     .await?;
 
     let req = body.into_inner();
+    let names =
+        crate::handlers::certificates::subject_names(state.get_ref(), org_id, tenant_id).await?;
     let certificate = state
         .pki
         .ca_service
-        .sign_intermediate_csr(SignIntermediateCsr {
-            organization_id: org_id,
-            tenant_id,
-            parent_ca_id: req.parent_ca_id,
-            csr_pem: req.csr_pem,
-            validity_days: req.validity_days,
-        })
+        .sign_intermediate_csr(
+            SignIntermediateCsr {
+                organization_id: org_id,
+                tenant_id,
+                parent_ca_id: req.parent_ca_id,
+                csr_pem: req.csr_pem,
+                validity_days: req.validity_days,
+            },
+            &names,
+        )
         .await?;
     Ok(HttpResponse::Created().json(certificate))
 }
@@ -1096,6 +1092,7 @@ pub async fn sign_intermediate_csr<C: Connection + Clone>(
         (status = 403, description = "The path names another organization, or a tenant other \
                                       than the caller's own that the caller, an \
                                       organization-level principal, does not reach"),
+        (status = 404, description = "The organization has no such tenant"),
     ),
     security(("bearer" = []))
 )]

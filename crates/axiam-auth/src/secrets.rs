@@ -36,7 +36,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axiam_core::error::{AxiamError, AxiamResult};
-use axiam_core::secrets::SecretProvider;
+use axiam_core::secrets::{AUTH_PEPPER_PREVIOUS, SecretProvider};
+use secrecy::SecretString;
 use zeroize::Zeroizing;
 
 /// Parse a key that arrived as text.
@@ -555,10 +556,29 @@ impl SecretProviderKind {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// The other pepper of a rotation (CA-02): the provider's
+/// [`AUTH_PEPPER_PREVIOUS`], or what the configuration layer read from
+/// `AXIAM__AUTH__PEPPER_PREVIOUS`.
+///
+/// Unlike the pepper itself, an empty value in the provider is none: outside a
+/// rotation a Secret's template has nothing to put there, and it must not hide
+/// the variable an operator has set.
+pub fn previous_pepper(
+    provider: &dyn SecretProvider,
+    configured: Option<SecretString>,
+) -> AxiamResult<Option<SecretString>> {
+    let provided = provider
+        .get_secret(AUTH_PEPPER_PREVIOUS)?
+        .filter(|value| !value.is_empty())
+        .map(|value| SecretString::from(value.as_str()));
+    Ok(provided.or(configured))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use axiam_core::secrets::{OPAQUE_SESSION_KEY, OPAQUE_SETUP_KEY};
+    use secrecy::ExposeSecret;
 
     /// A key minted per call rather than written as a literal.
     ///
@@ -842,5 +862,28 @@ mod tests {
             EnvSecretProvider::var_name(keys::FEDERATION_ENCRYPTION_KEY),
             "AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY"
         );
+    }
+
+    /// CA-02: the previous pepper comes from the secret provider like the
+    /// pepper itself, and from the configuration when the provider has none.
+    #[test]
+    fn the_previous_pepper_comes_from_the_provider_or_the_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = FileSecretProvider::new(dir.path());
+        let read = |configured: Option<&str>| {
+            previous_pepper(&provider, configured.map(SecretString::from))
+                .unwrap()
+                .map(|p| p.expose_secret().to_owned())
+        };
+        assert_eq!(read(None), None);
+        assert_eq!(read(Some("configured")).as_deref(), Some("configured"));
+
+        let file = dir.path().join("auth_pepper_previous");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(read(Some("configured")).as_deref(), Some("configured"));
+
+        std::fs::write(&file, "provided\n").unwrap();
+        assert_eq!(read(Some("configured")).as_deref(), Some("provided"));
+        assert_eq!(read(None).as_deref(), Some("provided"));
     }
 }

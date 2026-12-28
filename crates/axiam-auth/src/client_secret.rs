@@ -284,9 +284,10 @@ impl ClientSecretHasher {
         match config.pepper_previous.as_ref().map(|p| p.expose_secret()) {
             Some(previous) if !previous.is_empty() => {
                 tracing::info!(
-                    "AXIAM__AUTH__PEPPER_PREVIOUS is set — client-secret verification will \
-                     dual-read during the rotation, rewriting each secret under the current \
-                     pepper as its owner authenticates. Unset it once the fleet has drained."
+                    "a previous pepper is set (AXIAM__AUTH__PEPPER_PREVIOUS): client secrets and \
+                     passwords verify under it too, at twice the cost for passwords, and are \
+                     rewritten under the current pepper as their owners authenticate. Unset it \
+                     once the rotation is complete."
                 );
                 hasher.with_previous_pepper(previous.as_bytes())
             }

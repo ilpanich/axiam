@@ -1004,6 +1004,17 @@ impl DcrRegistrationReplacement {
     }
 }
 
+/// What a spent authorization code says about a replay of it: the session to
+/// revoke, and the bindings its redeemer had to prove (H-013).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayedCode {
+    pub session_id: Uuid,
+    /// The PKCE `code_challenge` (S256) the code carried, if any.
+    pub code_challenge: Option<String>,
+    /// The RFC 9449 section 10 DPoP key thumbprint the code was bound to, if any.
+    pub dpop_jkt: Option<String>,
+}
+
 /// Represents a stored OAuth2 authorization code (short-lived, single-use).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthorizationCode {
@@ -1401,7 +1412,12 @@ pub struct PushedAuthRequest {
     /// trail, even though both answer `invalid_request` on the wire.
     pub consumed: bool,
     pub expires_at: DateTime<Utc>,
+    /// When the client pushed the request: for a [`ResumedPush`], the original.
     pub created_at: DateTime<Utc>,
+    /// See [`ResumedPush::browser_binding_hash`]. `None` for a request as the
+    /// client pushed it.
+    #[serde(default)]
+    pub browser_binding_hash: Option<String>,
 }
 
 /// The authorization parameters carried by a pushed request.
@@ -1503,6 +1519,19 @@ pub struct CreatePushedAuthRequest {
     pub request_uri_hash: String,
     pub params: PushedAuthParams,
     pub expires_at: DateTime<Utc>,
+    /// Set when AXIAM stores a request again that it sent the browser away for.
+    pub resumed: Option<ResumedPush>,
+}
+
+/// A pushed request stored again under a new `request_uri`, because the browser
+/// was sent to the sign-in or consent page after the client's own was spent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumedPush {
+    /// When the client pushed it.
+    pub pushed_at: DateTime<Utc>,
+    /// SHA-256 (hex) of the binding cookie of the browser it was sent to; no
+    /// other browser can use it.
+    pub browser_binding_hash: String,
 }
 
 // ---------------------------------------------------------------------------

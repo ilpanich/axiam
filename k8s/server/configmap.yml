@@ -69,6 +69,20 @@ data:
   # not refreshed by the kubelet, so the poll would re-read a file that never
   # changes and the certificate would expire under a running process.
   AXIAM__SERVER__TLS__RELOAD_INTERVAL_SECS: "3600"
+  # How often each replica re-reads from the database which CAs are flagged as
+  # mTLS trust anchors. A change made on another pod normally arrives at once
+  # over AMQP; this bounds how long an un-flagged or revoked CA stays trusted
+  # when that message is lost. 60 is the default, 5 to 3600 the range. Only a
+  # pod that verifies client certificates itself reads anything.
+  AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS: "60"
+  # Where the bundle of the CAs flagged as mTLS trust anchors is written. By
+  # default that is beside CERT_PATH, which is a read-only Secret mount here, so
+  # it goes to the `client-ca` volume of k8s/server/deployment.yml: change the
+  # two together. The listeners take the flagged CAs from the database, not from
+  # this file; point AXIAM__GRPC_TLS_CLIENT_CA_PATH at it to have the gRPC
+  # listener follow them as well. If you move the bundle, move that setting along:
+  # left on the old place, the gRPC listener no longer follows the flagged CAs.
+  AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH: "/var/lib/axiam/tls/client-ca-bundle.pem"
   # ---------------------------------------------------------------------
   # Rate-limit keying
   # ---------------------------------------------------------------------
@@ -127,6 +141,19 @@ data:
   # §11. Turn this on only if the ingress performs the mTLS handshake AND
   # overwrites the header on every request it forwards.
   AXIAM__AUTH__TRUST_FORWARDED_CLIENT_CERT: "false"
+  # Upgrading from 1.7: 1.7 cannot read the password hashes 1.8 writes. To keep
+  # the way back open, set this BEFORE the first 1.8 pod starts and remove it
+  # once going back is ruled out ("Going back to 1.7" in
+  # docs/deployment/README.md). Not together with auth_pepper_previous.
+  # AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT: "true"
+  # Who may create an organization, besides the account created at bootstrap:
+  # user IDs, separated by commas. A deployment that was set up before 1.8 has
+  # to name one ("Deployment operators" in docs/deployment/README.md).
+  # AXIAM__DEPLOYMENT_OPERATORS: "<user-id>"
+  # Offer SecP384r1MLKEM1024 first on the server's OUTGOING TLS connections. Off
+  # by default; the listeners do not change with it ("Outgoing connections" in
+  # docs/deployment/README.md).
+  # AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX: "true"
   # ---------------------------------------------------------------------
   # Audit dead-letter file (P23W5-A7)
   # ---------------------------------------------------------------------
@@ -228,6 +255,6 @@ data:
   # The sixth of that set — TLS on the backend — is NOT commented out. It is
   # AXIAM__SERVER__TLS__ENABLED above, and it is `true` on every cluster.
   #
-  # AXIAM__SERVER__CORS_ALLOWED_ORIGINS stays EMPTY on the topology `k8s/`
-  # describes: the SPA and the API are the same scheme, host and port, so no
-  # browser ever issues a preflight. Origin is not about processes.
+  # AXIAM__SERVER__CORS_ALLOWED_ORIGINS (comma-separated) stays EMPTY on the
+  # topology `k8s/` describes: the SPA and the API are the same scheme, host
+  # and port, so no browser ever issues a preflight. Origin is not about processes.

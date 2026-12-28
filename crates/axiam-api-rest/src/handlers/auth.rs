@@ -3,9 +3,11 @@
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use axiam_auth::config::AuthConfig;
 use axiam_auth::service::{LoginInput, LoginOutput, RefreshInput, VerifyMfaInput};
-use axiam_auth::token::{CnfClaim, issue_service_account_token, validate_access_token};
+use axiam_auth::token::{AccessTokenSpec, CnfClaim, validate_access_token};
 use axiam_core::error::AxiamError;
 use axiam_core::models::certificate::DeviceAuthResponse;
+use axiam_core::models::service_account::ServiceAccount;
+use axiam_core::models::tenant::Tenant;
 use axiam_core::models::user::UserStatus;
 use axiam_core::repository::{
     OrganizationRepository, PermissionRepository, RoleRepository, ServiceAccountRepository,
@@ -22,6 +24,7 @@ use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::extractors::cert_auth::CertificateAuthenticated;
 use crate::extractors::client_info::{client_ip, user_agent};
+use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use crate::middleware::csrf::{
     HEADER_CSRF, access_cookie, clear_access_cookie, clear_csrf_cookie, clear_op_session_cookies,
     clear_refresh_cookie, csrf_cookie, generate_csrf_token, refresh_cookie,
@@ -84,6 +87,10 @@ pub struct LoginUserInfo {
     /// and omitted (not an error) when the lookup fails (D-15).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tenant_slug: Option<String>,
+    /// UI-1: display name of the tenant `tenant_id` designates. Read from the
+    /// same record as `tenant_slug`, and omitted when that lookup fails.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant_name: Option<String>,
     /// 26-05 (D-14): same contract as `tenant_slug`, resolved via the
     /// tenant's `organization_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -580,6 +587,7 @@ pub async fn cookie_response_from_output<C: Connection + Clone>(
                 email: user.email,
                 tenant_id,
                 tenant_slug: tenant_slug.clone(),
+                tenant_name: tenant.map(|t| t.name),
                 org_slug,
                 organization_level,
                 // A login carries no `X-Axiam-Tenant`: the credentials were
@@ -923,7 +931,13 @@ pub async fn logout<C: Connection + Clone>(
     request_body = RefreshRequest,
     responses(
         (status = 200, description = "Tokens refreshed", body = RefreshSuccessResponse),
-        (status = 401, description = "Invalid refresh token"),
+        (status = 401, description = "Invalid or used refresh token, or a reactor refused \
+                                      the new access token on `token.pre_issue`, or the \
+                                      account has too many such questions open; the answer \
+                                      does not tell them apart, and neither of the last \
+                                      two uses up the refresh token. While a reactor is \
+                                      asked, a second request with the same token waits \
+                                      for the first one before it is answered"),
     )
 )]
 pub async fn refresh<C: Connection + Clone>(
@@ -1182,32 +1196,13 @@ async fn append_device_refusal_audit<C: Connection + Clone>(
     }
 }
 
-/// `POST /api/v1/auth/device`
-///
-/// Authenticate a device via its client certificate (mTLS).
-/// The certificate must be bound to a service account.
-#[utoipa::path(
-    post,
-    path = "/api/v1/auth/device",
-    tag = "auth",
-    responses(
-        (status = 200, description = "Device authenticated. The access token is bound to \
-                                     the presented certificate (RFC 8705 `cnf.x5t#S256`) \
-                                     whenever AXIAM itself terminated the TLS handshake",
-         body = DeviceAuthResponse),
-        (status = 401, description = "The certificate is missing, unknown, untrusted, \
-                                      expired, revoked, or bound to no service account. \
-                                      A certificate bound to no principal identifies \
-                                      nobody, so it is unauthenticated rather than \
-                                      forbidden; the body says which case it was"),
-    )
-)]
-pub async fn device_auth<C: Connection + Clone>(
-    req: HttpRequest,
-    state: web::Data<AppState<C>>,
-) -> Result<HttpResponse, AxiamApiError> {
-    let cert_auth = CertificateAuthenticated::extract::<C>(&req).await?;
-
+/// The tenant and the service account a certificate sign-in is for, when both
+/// may still sign in. A refusal for the account is audited here.
+async fn admit_device<C: Connection + Clone>(
+    req: &HttpRequest,
+    state: &AppState<C>,
+    cert_auth: &CertificateAuthenticated,
+) -> Result<(Tenant, ServiceAccount), AxiamApiError> {
     // Resolve org_id from the tenant
     let tenant = state.tenant_repo.get_by_id(cert_auth.tenant_id).await?;
 
@@ -1247,8 +1242,8 @@ pub async fn device_auth<C: Connection + Clone>(
                 "device auth: the bound service account could not be loaded; refusing"
             );
             append_device_refusal_audit(
-                &state,
-                &req,
+                state,
+                req,
                 cert_auth.tenant_id,
                 cert_auth.service_account_id,
                 "service_account_lookup_failed",
@@ -1262,8 +1257,8 @@ pub async fn device_auth<C: Connection + Clone>(
     };
     if account.status != UserStatus::Active {
         append_device_refusal_audit(
-            &state,
-            &req,
+            state,
+            req,
             cert_auth.tenant_id,
             cert_auth.service_account_id,
             "service_account_not_active",
@@ -1273,6 +1268,99 @@ pub async fn device_auth<C: Connection + Clone>(
         return Err(AxiamApiError(AxiamError::AuthenticationFailed {
             reason: NOT_ACTIVE.into(),
         }));
+    }
+    Ok((tenant, account))
+}
+
+/// `POST /api/v1/auth/device`
+///
+/// Authenticate a device via its client certificate (mTLS).
+/// The certificate must be bound to a service account.
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/device",
+    tag = "auth",
+    responses(
+        (status = 200, description = "Device authenticated. The access token is bound to \
+                                     the presented certificate (RFC 8705 `cnf.x5t#S256`) \
+                                     whenever AXIAM itself terminated the TLS handshake",
+         body = DeviceAuthResponse),
+        (status = 401, description = "The certificate is missing, unknown, untrusted, \
+                                      expired, revoked, or bound to no service account. \
+                                      A certificate bound to no principal identifies \
+                                      nobody, so it is unauthenticated rather than \
+                                      forbidden; the body says which case it was. Also \
+                                      when a reactor refuses the sign-in, on \
+                                      `login.post_auth` or `token.pre_issue`"),
+    )
+)]
+pub async fn device_auth<C: Connection + Clone>(
+    req: HttpRequest,
+    state: web::Data<AppState<C>>,
+) -> Result<HttpResponse, AxiamApiError> {
+    let cert_auth = CertificateAuthenticated::extract::<C>(&req).await?;
+
+    let (tenant, account) = admit_device(&req, &state, &cert_auth).await?;
+
+    // H-152: the certificate is the credential, so this is a sign-in and it
+    // mints a token: both events are asked, before the token exists.
+    let verdict = match state
+        .auth_service
+        .intercept_device_sign_in(
+            cert_auth.tenant_id,
+            tenant.organization_id,
+            account.id,
+            &account.name,
+            client_ip(&req).as_deref(),
+            user_agent(&req).as_deref(),
+        )
+        .await
+    {
+        Ok(verdict) => verdict,
+        Err(error) => {
+            append_device_refusal_audit(
+                &state,
+                &req,
+                cert_auth.tenant_id,
+                cert_auth.service_account_id,
+                "reactor_denied",
+                "active",
+            )
+            .await;
+            return Err(error.into());
+        }
+    };
+    // The answers can take seconds: a suspension, a disable, or a certificate
+    // revoked, expired or bound elsewhere in the meantime counts (B2).
+    if verdict.asked {
+        let still = match CertificateAuthenticated::extract::<C>(&req).await {
+            Ok(now)
+                if (now.certificate_id, now.service_account_id)
+                    == (cert_auth.certificate_id, cert_auth.service_account_id) =>
+            {
+                Ok(())
+            }
+            Ok(_) => Err(AxiamApiError(AxiamError::AuthenticationFailed {
+                reason: "the certificate was bound to another service account".into(),
+            })),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = still {
+            // A datastore failure says nothing about the certificate.
+            if matches!(error.0, AxiamError::AuthenticationFailed { .. }) {
+                append_device_refusal_audit(
+                    &state,
+                    &req,
+                    cert_auth.tenant_id,
+                    cert_auth.service_account_id,
+                    "certificate_changed_while_waiting",
+                    "active",
+                )
+                .await;
+            }
+            return Err(error);
+        }
+        admit_device(&req, &state, &cert_auth).await?;
     }
 
     // S-3 / DF-014: bind the token to the certificate that obtained it
@@ -1297,14 +1385,15 @@ pub async fn device_auth<C: Connection + Clone>(
     // distinguish SA tokens from user tokens. `sub` contains the
     // service_account_id. Service-account/device auth has no session
     // row — use random jti.
-    let access_token = issue_service_account_token(
+    let access_token = AccessTokenSpec::service_account(
         cert_auth.service_account_id,
         cert_auth.tenant_id,
         tenant.organization_id,
         uuid::Uuid::new_v4().to_string(),
-        cnf,
-        &state.auth_config,
     )
+    .cnf(cnf)
+    .ext(verdict.ext)
+    .issue(&state.auth_config)
     .map_err(axiam_core::error::AxiamError::from)?;
 
     Ok(HttpResponse::Ok().json(DeviceAuthResponse {
@@ -1600,6 +1689,7 @@ pub async fn me<C: Connection + Clone>(
             email: u.email,
             tenant_id: user.tenant_id,
             tenant_slug,
+            tenant_name: tenant.as_ref().map(|t| t.name.clone()),
             org_slug,
             organization_level: principal_tenant
                 .as_ref()
@@ -1798,7 +1888,9 @@ pub async fn reset_mfa<C: Connection + Clone>(
 /// current session is preserved (D-14, D-15).
 ///
 /// Returns 204 on success, 401 on wrong current password, 422 on policy
-/// violation, 503 when the password-hash gate is saturated.
+/// violation, 503 when the password-hash gate is saturated. A wrong current
+/// password counts toward the account's lockout like a failed sign-in, and
+/// while the account is locked out the right one is answered 401 too (H-003).
 #[utoipa::path(
     post,
     path = "/api/v1/auth/password/change",
@@ -1806,7 +1898,7 @@ pub async fn reset_mfa<C: Connection + Clone>(
     request_body = ChangePasswordRequest,
     responses(
         (status = 204, description = "Password changed; other sessions revoked"),
-        (status = 401, description = "Wrong current password or unauthenticated"),
+        (status = 401, description = "Wrong current password, which counts toward the account's lockout like a failed sign-in; any current password while that lockout runs; or unauthenticated"),
         (status = 403, description = "`authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"),
         (status = 422, description = "New password violates policy"),
         (status = 429, description = "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"),
@@ -1885,6 +1977,7 @@ pub async fn change_password<C: Connection + Clone>(
                 &state.password_history_repo,
                 Some(&state.http_client),
                 enrolled,
+                Some(&settings.lockout),
             )
             .await?;
 
@@ -1900,6 +1993,7 @@ pub async fn change_password<C: Connection + Clone>(
                 CredentialDetail::default(),
             )
             .await;
+        mail_password_changed(&state, tenant_id, user.user_id, PasswordChangedBy::Owner).await;
         match revocation {
             Some(error) => {
                 crate::handlers::password_reset::record_credential_written_revocation_failed(
@@ -1927,6 +2021,7 @@ mod tests {
             email: "alice@example.com".into(),
             tenant_id: Uuid::nil(),
             tenant_slug: tenant_slug.clone(),
+            tenant_name: tenant_slug.clone(),
             org_slug,
             organization_level: false,
             principal_tenant_id: Uuid::nil(),
@@ -1962,6 +2057,10 @@ mod tests {
         assert!(
             !obj.contains_key("tenant_slug"),
             "tenant_slug should be omitted, not null"
+        );
+        assert!(
+            !obj.contains_key("tenant_name"),
+            "tenant_name should be omitted, not null"
         );
         assert!(
             !obj.contains_key("org_slug"),

@@ -170,7 +170,7 @@ export function rememberPendingSso(pending: PendingSso): void {
  * `sanitizeReturnTo` discards the whole hop — there is nothing to resume — and
  * any other field that fails its sanitiser is dropped on its own.
  */
-function revalidateHop(raw: unknown): SsoLoginHop | undefined {
+export function revalidateHop(raw: unknown): SsoLoginHop | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const r = raw as Record<string, unknown>;
   const str = (v: unknown) => (typeof v === "string" ? v : null);

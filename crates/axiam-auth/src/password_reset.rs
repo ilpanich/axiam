@@ -2,10 +2,11 @@
 //! update with policy enforcement and fail2ban counter reset.
 
 use axiam_core::error::{AxiamError, AxiamResult};
+use axiam_core::models::federation::LinkProtocols;
 use axiam_core::models::password_history::CreatePasswordHistoryEntry;
 use axiam_core::models::password_reset::CreatePasswordResetToken;
 use axiam_core::models::settings::PasswordPolicy;
-use axiam_core::models::user::UpdateUser;
+use axiam_core::models::user::{UpdateUser, User};
 use axiam_core::repository::{
     FederationLinkRepository, PasswordHistoryRepository, PasswordResetTokenRepository,
     RefreshTokenRepository, SessionRepository, UserRepository,
@@ -17,12 +18,34 @@ use uuid::Uuid;
 
 use crate::crypto_gate::acquire_hash_permit;
 use crate::error::AuthError;
-use crate::password::{self, hash_password, verify_password};
+use crate::password::{self, Peppers};
 use crate::policy::{PolicyCheckResult, evaluate_password};
 use crate::token;
 
 /// Maximum password reset requests per user per day.
 const MAX_RESETS_PER_DAY: u64 = 3;
+
+/// Whether a password may be set by reset mail (H-134, decided 2026-12-25).
+///
+/// - A status that shuts the account out refuses: a link minted now would wait
+///   for the account to be reactivated. A failed-login lockout is
+///   `locked_until` on an `Active` account, so the reset stays its way back in.
+/// - A directory account's password belongs to its directory (G-3).
+/// - Every provider link must be to a plain OAuth2 provider. An OpenID Connect
+///   or SAML provider is typically an organization's own, and a person removed
+///   there must not keep access with a password. Whether the account already
+///   has a password makes no difference.
+/// - The address must have been verified by AXIAM's own mail (SB-08): neither a
+///   mailbox a stolen session typed in, nor what a provider reports, is the
+///   account's recovery address.
+#[must_use]
+pub fn may_reset(user: &User, links: LinkProtocols) -> bool {
+    !user.status.shuts_out()
+        && !user.is_directory_account()
+        && links != LinkProtocols::Other
+        && !user.has_placeholder_email()
+        && user.email_verified_at.is_some()
+}
 
 /// What a reset that reached the credential write reports (QR12-2).
 ///
@@ -80,7 +103,7 @@ where
     /// 503 backpressure error. Threaded from `AuthConfig::hash_acquire_timeout_secs`.
     hash_acquire_timeout_secs: u64,
     /// Test-only: how many times `dummy_hash_wait` ran, so a test can assert
-    /// every `initiate_reset` outcome pays the same Argon2id cost (N24).
+    /// every `find_resettable` outcome pays the same Argon2id cost (N24).
     #[cfg(test)]
     dummy_verify_count: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -124,10 +147,10 @@ where
     /// exactly: acquire the shared `crypto_semaphore`, run a dummy
     /// Argon2id verify against the process-wide dummy hash (`password::equalising_dummy_verify`) inside
     /// `spawn_blocking`, and discard the result. Called once, up front, on EVERY
-    /// `initiate_reset` outcome (N24) — including the one that mints a token —
+    /// `find_resettable` outcome (N24) — including the one that finds an account —
     /// so no outcome is distinguishable by the presence of the Argon2id cost.
     /// No hand-tuned fixed-duration sleep.
-    async fn dummy_hash_wait(&self, pepper: Option<&str>) {
+    async fn dummy_hash_wait(&self, peppers: &Peppers) {
         #[cfg(test)]
         self.dummy_verify_count
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -149,91 +172,61 @@ where
         )
         .await;
         if let Ok(Ok(_permit)) = acquired {
-            let pepper_owned = pepper.map(str::to_string);
-            let _ = tokio::task::spawn_blocking(move || {
-                password::equalising_dummy_verify(pepper_owned.as_deref())
-            })
-            .await;
+            let peppers = peppers.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || password::equalising_dummy_verify(&peppers))
+                    .await;
         }
     }
 
-    /// Initiate a password reset for the given email.
+    /// The account a reset mail may go to for `email` ([`may_reset`]), or
+    /// `None`: unknown address, and every account the rule excludes, alike.
     ///
-    /// Returns `Ok(Some((raw_token, user_id, expires_at)))` on success,
-    /// `Ok(None)` if the email doesn't exist, the user is federated or a
-    /// directory account, or the address is not verified (SB-08) — all
-    /// answered alike to prevent user enumeration.
+    /// Every request does the same work before it is decided, so that neither
+    /// the answer nor its cost tells an account from an unknown address or one
+    /// kind of account from another: one Argon2id verify (N24 / T-24-91), one
+    /// user lookup, one read of the provider links (H-134).
     ///
-    /// Returns `Err(RateLimited)` if the daily limit is exceeded.
-    ///
-    /// `pepper` is threaded through so the T-24-91 dummy Argon2 verify, which
-    /// every outcome pays (N24), uses the same pepper as the real
-    /// hashing/verification call sites.
-    pub async fn initiate_reset(
+    /// `peppers` gives the dummy verify the cost of a real one.
+    pub async fn find_resettable(
         &self,
         tenant_id: Uuid,
         email: &str,
-        expiry_hours: u32,
-        pepper: Option<&str>,
-    ) -> AxiamResult<Option<(String, Uuid, chrono::DateTime<chrono::Utc>)>> {
-        // N24 / T-24-91: every outcome pays exactly one Argon2id verify, taken
-        // here before the branches diverge. The dummy used to run only on the
-        // refusal branches while the branch that mints a token did no
-        // Argon2 work, so an unknown address answered one verify slower than a
-        // registered one: the equaliser was the oracle. Running it on all of
-        // them (unknown, federated, directory, unverified, and the one that
-        // mints) makes the dominant cost identical; what remains is DB work
-        // that is small beside an Argon2id verify.
-        self.dummy_hash_wait(pepper).await;
+        peppers: &Peppers,
+    ) -> AxiamResult<Option<Uuid>> {
+        self.dummy_hash_wait(peppers).await;
 
-        // Look up user — silently return None if not found.
         let user = match self.user_repo.get_by_email(tenant_id, email).await {
-            Ok(u) => u,
-            Err(AxiamError::NotFound { .. }) => {
-                return Ok(None);
-            }
+            Ok(user) => Some(user),
+            Err(AxiamError::NotFound { .. }) => None,
             Err(e) => return Err(e),
         };
-
-        // Federated users cannot reset passwords — return None to
-        // prevent enumeration.
+        let user_id = user.as_ref().map_or(Uuid::nil(), |u| u.id);
         let links = self
             .federation_repo
-            .get_by_user_id(tenant_id, user.id)
+            .link_protocols(tenant_id, user_id)
             .await?;
-        if !links.is_empty() {
-            return Ok(None);
-        }
 
-        // G-3 (T23.3.2): neither can a directory account — its password belongs
-        // to the tenant's directory, and a reset link would mint a local
-        // credential beside it. Answered exactly as the unknown address above,
-        // dummy verify included, so the request reveals no more about a
-        // directory account than about whether an address exists.
-        if user.is_directory_account() {
-            return Ok(None);
-        }
+        Ok(user.filter(|u| may_reset(u, links)).map(|u| u.id))
+    }
 
-        // SB-08 (audit lead N1; maintainer decision D-1): a reset link is
-        // mailed only to an address the account has verified. A self-service
-        // email change clears `email_verified_at` (SEC-050) and sends the new
-        // address the first-verification mail; until that link is followed the
-        // address is not the account's recovery address, so a session that
-        // pointed the account at a mailbox it controls cannot turn that into a
-        // new password. An account that never verified its address (created
-        // `Active` by an administrator, say) verifies it first —
-        // `POST /auth/resend-verification` mails the link to the same address —
-        // or is reset by an administrator. Answered exactly as an unknown
-        // address is, dummy verify included.
-        if user.email_verified_at.is_none() {
-            return Ok(None);
-        }
-
+    /// Mint the reset link of an account [`Self::find_resettable`] found.
+    ///
+    /// Returns the raw token, the user id and the expiry; `Ok(None)` if the
+    /// account went since; `Err(RateLimited)` past the daily cap. This does
+    /// work only an account that qualifies causes, so a public caller does not
+    /// let its own answer wait for it.
+    pub async fn mint_reset(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        expiry_hours: u32,
+    ) -> AxiamResult<Option<(String, Uuid, chrono::DateTime<chrono::Utc>)>> {
         // Rate limit: max resets per day. This count is the early refusal; the
         // cap itself is counted again inside the mint below (item 7 of the
         // 1.1.0 atomicity audit), because requests sent together each read a
         // count under the cap here.
-        let count = self.token_repo.count_today(tenant_id, user.id).await?;
+        let count = self.token_repo.count_today(tenant_id, user_id).await?;
         if count >= MAX_RESETS_PER_DAY {
             return Err(AxiamError::RateLimited);
         }
@@ -252,7 +245,7 @@ where
             .replace_within_daily_cap(
                 CreatePasswordResetToken {
                     tenant_id,
-                    user_id: user.id,
+                    user_id,
                     token_hash,
                     expires_at,
                 },
@@ -260,12 +253,26 @@ where
             )
             .await
         {
-            Ok(Some(_)) => Ok(Some((raw_token, user.id, expires_at))),
+            Ok(Some(_)) => Ok(Some((raw_token, user_id, expires_at))),
             Ok(None) => Err(AxiamError::RateLimited),
-            // The account went between the lookup and the mint: answered as an
-            // unknown address is, so the race reveals nothing either.
+            // The account went between the lookup and the mint.
             Err(AxiamError::NotFound { .. }) => Ok(None),
             Err(e) => Err(e),
+        }
+    }
+
+    /// [`Self::find_resettable`] and [`Self::mint_reset`] in one, for a caller
+    /// whose answer may depend on the account (a reviewer's unlock).
+    pub async fn initiate_reset(
+        &self,
+        tenant_id: Uuid,
+        email: &str,
+        expiry_hours: u32,
+        peppers: &Peppers,
+    ) -> AxiamResult<Option<(String, Uuid, chrono::DateTime<chrono::Utc>)>> {
+        match self.find_resettable(tenant_id, email, peppers).await? {
+            Some(user_id) => self.mint_reset(tenant_id, user_id, expiry_hours).await,
+            None => Ok(None),
         }
     }
 
@@ -280,7 +287,7 @@ where
         raw_token: &str,
         new_password: &str,
         policy: &PasswordPolicy,
-        pepper: Option<&str>,
+        peppers: &Peppers,
         http_client: Option<&reqwest::Client>,
     ) -> AxiamResult<Uuid> {
         self.confirm_reset_with_opaque(
@@ -288,7 +295,7 @@ where
             raw_token,
             new_password,
             policy,
-            pepper,
+            peppers,
             http_client,
             None,
         )
@@ -308,7 +315,7 @@ where
         raw_token: &str,
         new_password: &str,
         policy: &PasswordPolicy,
-        pepper: Option<&str>,
+        peppers: &Peppers,
         http_client: Option<&reqwest::Client>,
         opaque: Option<crate::opaque::OpaqueEnrolled>,
     ) -> AxiamResult<Uuid> {
@@ -318,7 +325,7 @@ where
                 raw_token,
                 new_password,
                 policy,
-                pepper,
+                peppers,
                 http_client,
                 opaque,
             )
@@ -340,7 +347,7 @@ where
         raw_token: &str,
         new_password: &str,
         policy: &PasswordPolicy,
-        pepper: Option<&str>,
+        peppers: &Peppers,
         http_client: Option<&reqwest::Client>,
         opaque: Option<crate::opaque::OpaqueEnrolled>,
     ) -> AxiamResult<ConfirmedReset> {
@@ -365,24 +372,13 @@ where
         // Wave-4 review of SB-14 (M2 d): a link mailed before the account was
         // deleted or anonymized writes nothing onto the tombstone (no hash, no
         // OPAQUE record, no history row), and is answered as an invalid link,
-        // before anything is written. Only the tombstones: a locked or
-        // inactive account keeps the reset as its way back in (a reset does
-        // not change the status).
-        if matches!(
-            user.status,
-            axiam_core::models::user::UserStatus::Deleted
-                | axiam_core::models::user::UserStatus::Anonymized
-        ) {
+        // before anything is written.
+        //
+        // H-147: nor on an account a status shuts out. A failed-login lockout
+        // is `locked_until` on an `Active` account, so the reset stays its way
+        // back in.
+        if user.status.shuts_out() {
             return Err(AuthError::ResetTokenInvalid.into());
-        }
-
-        // Federated users cannot reset passwords.
-        let links = self
-            .federation_repo
-            .get_by_user_id(tenant_id, user.id)
-            .await?;
-        if !links.is_empty() {
-            return Err(AuthError::FederatedUserPasswordReset.into());
         }
 
         // G-3 (T23.3.2): a token for a directory account can only predate the
@@ -390,6 +386,18 @@ where
         // and nothing is written: no hash, no history row, no OPAQUE record.
         if user.is_directory_account() {
             return Err(AuthError::DirectoryAccountPassword.into());
+        }
+
+        // H-134: the rule of the request, judged again: a provider linked, or a
+        // verification lost, since the mail was sent counts. An account without
+        // a link is not asked for its verification here. The link is spent, and
+        // whoever holds the mail does not learn why it is refused.
+        let links = self
+            .federation_repo
+            .link_protocols(tenant_id, user.id)
+            .await?;
+        if links != LinkProtocols::None && !may_reset(&user, links) {
+            return Err(AuthError::ResetTokenInvalid.into());
         }
 
         // T-24-92 / RESEARCH Pitfall 4: explicit current-password-reuse
@@ -412,14 +420,14 @@ where
             .await?;
             let new_pw_owned = new_password.to_string();
             let current_hash_owned = user.password_hash.clone();
-            let pepper_owned = pepper.map(str::to_string);
-            let is_current_password = tokio::task::spawn_blocking(move || {
-                verify_password(&new_pw_owned, &current_hash_owned, pepper_owned.as_deref())
+            let peppers = peppers.clone();
+            let same = tokio::task::spawn_blocking(move || {
+                peppers.verify(&new_pw_owned, &current_hash_owned)
             })
             .await
             .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
             .map_err(|e| AxiamError::Crypto(e.to_string()))?;
-            if is_current_password {
+            if same.is_match() {
                 return Err(AuthError::PasswordReusedCurrent.into());
             }
         }
@@ -443,7 +451,7 @@ where
             .await?;
             evaluate_password(
                 new_password,
-                pepper,
+                peppers,
                 policy,
                 tenant_id,
                 user.id,
@@ -460,7 +468,7 @@ where
         }
 
         // Hash the new password.
-        let new_hash = hash_password(new_password, pepper)?;
+        let new_hash = peppers.hash(new_password)?;
 
         // Store the old password in history.
         self.history_repo
@@ -482,10 +490,17 @@ where
                     failed_login_attempts: Some(0),
                     locked_until: Some(None),
                     last_failed_login_at: Some(None),
+                    // The status was read before the Argon2 work above: asked
+                    // again by the write itself, in its transaction.
+                    refuse_if_shut_out: true,
                     ..Default::default()
                 },
             )
-            .await?;
+            .await
+            .map_err(|e| match e {
+                AxiamError::AuthenticationFailed { .. } => AuthError::ResetTokenInvalid.into(),
+                other => other,
+            })?;
 
         // Invalidate all active sessions for the user (D-16: password reset
         // caller is unauthenticated, so there is no current session to preserve —
@@ -543,6 +558,12 @@ mod tests {
     };
     use surrealdb::engine::local::Db;
 
+    /// The password `create_test_user` sets: the same value on every call.
+    fn old_password() -> &'static str {
+        static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        VALUE.get_or_init(axiam_test_support::test_password)
+    }
+
     fn relaxed_policy() -> PasswordPolicy {
         PasswordPolicy {
             min_length: 8,
@@ -566,7 +587,7 @@ mod tests {
                 tenant_id,
                 username: "testuser".into(),
                 email: "test@example.com".into(),
-                password: "OldPassw0rd!Strong".into(),
+                password: old_password().into(),
                 metadata: None,
             })
             .await
@@ -687,7 +708,10 @@ mod tests {
             5,
         );
 
-        let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
+        let result = svc
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
+            .await
+            .unwrap();
 
         assert!(result.is_some());
         let (raw_token, user_id, expires_at) = result.unwrap();
@@ -720,7 +744,7 @@ mod tests {
         );
 
         let result = svc
-            .initiate_reset(tid, "nonexistent@example.com", 1, None)
+            .initiate_reset(tid, "nonexistent@example.com", 1, &Peppers::default())
             .await
             .unwrap();
 
@@ -764,7 +788,10 @@ mod tests {
             5,
         );
 
-        let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
+        let result = svc
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
+            .await
+            .unwrap();
         assert!(result.is_none(), "no token for an unverified address");
         assert_eq!(
             token_repo.count_today(tid, user.id).await.unwrap(),
@@ -774,7 +801,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initiate_reset_returns_none_for_federated_user() {
+    async fn initiate_reset_returns_none_for_an_oidc_linked_user() {
         let db = surrealdb::Surreal::new::<surrealdb::engine::local::Mem>(())
             .await
             .unwrap();
@@ -820,6 +847,7 @@ mod tests {
                 require_pkce: None,
                 button_icon: None,
                 allow_sha1_signatures: None,
+                manages_accounts: None,
                 idp_metadata_signing_cert_pem: None,
             })
             .await
@@ -847,7 +875,10 @@ mod tests {
             5,
         );
 
-        let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
+        let result = svc
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
+            .await
+            .unwrap();
 
         assert!(result.is_none());
     }
@@ -877,12 +908,17 @@ mod tests {
 
         // First 3 requests should succeed.
         for _ in 0..3 {
-            let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
+            let result = svc
+                .initiate_reset(tid, &user.email, 1, &Peppers::default())
+                .await
+                .unwrap();
             assert!(result.is_some());
         }
 
         // 4th request should be rate limited.
-        let result = svc.initiate_reset(tid, &user.email, 1, None).await;
+        let result = svc
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
+            .await;
         assert!(
             matches!(result, Err(AxiamError::RateLimited)),
             "expected RateLimited, got: {result:?}"
@@ -914,14 +950,14 @@ mod tests {
 
         // Generate first token.
         let first = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
 
         // Generate second token — should invalidate the first.
         let second = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
@@ -1043,7 +1079,7 @@ mod tests {
         );
 
         let result = svc
-            .initiate_reset(tid, "whoever@example.com", 1, None)
+            .initiate_reset(tid, "whoever@example.com", 1, &Peppers::default())
             .await;
         assert!(
             matches!(result, Err(AxiamError::Database(_))),
@@ -1090,21 +1126,299 @@ mod tests {
         );
 
         let (raw_token, _uid, _exp) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
 
         let policy = relaxed_policy();
-        svc.confirm_reset(tid, &raw_token, "NewStr0ngPassword", &policy, None, None)
-            .await
-            .unwrap();
+        svc.confirm_reset(
+            tid,
+            &raw_token,
+            &axiam_test_support::other_password(),
+            &policy,
+            &Peppers::default(),
+            None,
+        )
+        .await
+        .unwrap();
 
         // Verify lockout was fully cleared.
         let updated = user_repo.get_by_id(tid, user.id).await.unwrap();
         assert_eq!(updated.failed_login_attempts, 0);
         assert!(updated.locked_until.is_none());
         assert!(updated.last_failed_login_at.is_none());
+    }
+
+    /// A live reset link written past [`PasswordResetService::initiate_reset`],
+    /// which mints none for an account a status shuts out.
+    async fn plant_link(
+        tokens: &SurrealPasswordResetTokenRepository<Db>,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> String {
+        let raw = token::generate_refresh_token();
+        tokens
+            .create(CreatePasswordResetToken {
+                tenant_id,
+                user_id,
+                token_hash: token::hash_refresh_token(&raw),
+                expires_at: Utc::now() + Duration::hours(1),
+            })
+            .await
+            .unwrap();
+        raw
+    }
+
+    /// S1 gate E: a status that shuts the account out is answered as an unknown
+    /// address is — the same dummy verify, no token, nothing off the daily
+    /// allowance — so no link waits for the account to be reactivated.
+    #[tokio::test]
+    async fn initiate_reset_answers_a_shut_out_account_as_an_unknown_address() {
+        use axiam_core::models::user::UserStatus;
+        use std::sync::atomic::Ordering;
+
+        for status in [
+            UserStatus::Locked,
+            UserStatus::Inactive,
+            UserStatus::Deleted,
+            UserStatus::Anonymized,
+        ] {
+            let (users, tokens, fed, hist, sessions, refresh, tid, user) = full_setup().await;
+            users
+                .update(
+                    tid,
+                    user.id,
+                    UpdateUser {
+                        status: Some(status.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let svc = PasswordResetService::new(
+                users,
+                tokens.clone(),
+                fed,
+                hist,
+                sessions,
+                refresh,
+                Arc::new(Semaphore::new(4)),
+                5,
+            );
+            for _ in 0..=MAX_RESETS_PER_DAY {
+                let answer = svc
+                    .initiate_reset(tid, &user.email, 1, &Peppers::default())
+                    .await;
+                assert!(matches!(answer, Ok(None)), "{status:?}: {answer:?}");
+            }
+            assert_eq!(
+                svc.dummy_verify_count.load(Ordering::SeqCst) as u64,
+                MAX_RESETS_PER_DAY + 1,
+                "{status:?}: the same timing work as for an unknown address"
+            );
+            assert_eq!(
+                tokens.count_today(tid, user.id).await.unwrap(),
+                0,
+                "{status:?}: the request used up the daily allowance"
+            );
+        }
+    }
+
+    /// Control: a failed-login lockout is `locked_until` on an `Active`
+    /// account, and the reset is its way back in.
+    #[tokio::test]
+    async fn an_account_locked_out_by_failed_attempts_still_resets() {
+        let (users, tokens, fed, hist, sessions, refresh, tid, user) = full_setup().await;
+        users
+            .update(
+                tid,
+                user.id,
+                UpdateUser {
+                    status: Some(axiam_core::models::user::UserStatus::Active),
+                    failed_login_attempts: Some(9),
+                    locked_until: Some(Some(Utc::now() + Duration::hours(1))),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let svc = PasswordResetService::new(
+            users.clone(),
+            tokens,
+            fed,
+            hist,
+            sessions,
+            refresh,
+            Arc::new(Semaphore::new(4)),
+            5,
+        );
+        let (raw, _, _) = svc
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
+            .await
+            .unwrap()
+            .expect("a link");
+        svc.confirm_reset(
+            tid,
+            &raw,
+            &axiam_test_support::other_password(),
+            &relaxed_policy(),
+            &Peppers::default(),
+            None,
+        )
+        .await
+        .expect("the link works");
+        let after = users.get_by_id(tid, user.id).await.unwrap();
+        assert!(after.locked_until.is_none());
+    }
+
+    /// A password history whose write lets an administrator's status change
+    /// land first: `confirm_reset` stores the old hash right before the new.
+    #[derive(Clone)]
+    struct SuspendingHistory {
+        inner: SurrealPasswordHistoryRepository<Db>,
+        users: SurrealUserRepository<Db>,
+        status: axiam_core::models::user::UserStatus,
+    }
+
+    impl PasswordHistoryRepository for SuspendingHistory {
+        async fn create(
+            &self,
+            input: CreatePasswordHistoryEntry,
+        ) -> AxiamResult<axiam_core::models::password_history::PasswordHistoryEntry> {
+            self.users
+                .update(
+                    input.tenant_id,
+                    input.user_id,
+                    UpdateUser {
+                        status: Some(self.status.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            self.inner.create(input).await
+        }
+        async fn get_recent(
+            &self,
+            tenant_id: Uuid,
+            user_id: Uuid,
+            count: u32,
+        ) -> AxiamResult<Vec<axiam_core::models::password_history::PasswordHistoryEntry>> {
+            self.inner.get_recent(tenant_id, user_id, count).await
+        }
+        async fn prune(&self, tenant_id: Uuid, user_id: Uuid, keep: u32) -> AxiamResult<u64> {
+            self.inner.prune(tenant_id, user_id, keep).await
+        }
+    }
+
+    /// S1 gate D: a status written between the reset's check and its hash write
+    /// refuses the write.
+    #[tokio::test]
+    async fn confirm_reset_refuses_a_status_written_after_its_check() {
+        use axiam_core::models::user::UserStatus;
+
+        for status in [
+            UserStatus::Locked,
+            UserStatus::Inactive,
+            UserStatus::Deleted,
+            UserStatus::Anonymized,
+        ] {
+            let (users, tokens, fed, hist, sessions, refresh, tid, user) = full_setup().await;
+            let svc = PasswordResetService::new(
+                users.clone(),
+                tokens,
+                fed,
+                SuspendingHistory {
+                    inner: hist,
+                    users: users.clone(),
+                    status: status.clone(),
+                },
+                sessions,
+                refresh,
+                Arc::new(Semaphore::new(4)),
+                5,
+            );
+            let (raw, _, _) = svc
+                .initiate_reset(tid, &user.email, 1, &Peppers::default())
+                .await
+                .unwrap()
+                .unwrap();
+            let result = svc
+                .confirm_reset(
+                    tid,
+                    &raw,
+                    &axiam_test_support::other_password(),
+                    &relaxed_policy(),
+                    &Peppers::default(),
+                    None,
+                )
+                .await;
+            assert_eq!(
+                result.map_err(|e| e.to_string()),
+                Err(AxiamError::from(AuthError::ResetTokenInvalid).to_string()),
+                "{status:?}: answered as an invalid link"
+            );
+            let after = users.get_by_id(tid, user.id).await.unwrap();
+            assert_eq!(after.password_hash, user.password_hash, "{status:?}");
+        }
+    }
+
+    /// H-147: a link does not set a password on an account that is disabled or
+    /// locked by status, even one stored after the status was written.
+    #[tokio::test]
+    async fn confirm_reset_refuses_a_locked_or_inactive_account() {
+        for status in [
+            axiam_core::models::user::UserStatus::Locked,
+            axiam_core::models::user::UserStatus::Inactive,
+        ] {
+            let (
+                user_repo,
+                token_repo,
+                fed_repo,
+                hist_repo,
+                session_repo,
+                refresh_token_repo,
+                tid,
+                user,
+            ) = full_setup().await;
+            user_repo
+                .update(
+                    tid,
+                    user.id,
+                    UpdateUser {
+                        status: Some(status.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let before = user_repo.get_by_id(tid, user.id).await.unwrap();
+            let raw_token = plant_link(&token_repo, tid, user.id).await;
+            let svc = PasswordResetService::new(
+                user_repo.clone(),
+                token_repo,
+                fed_repo,
+                hist_repo,
+                session_repo,
+                refresh_token_repo,
+                Arc::new(Semaphore::new(4)),
+                5,
+            );
+
+            let result = svc
+                .confirm_reset(
+                    tid,
+                    &raw_token,
+                    &axiam_test_support::other_password(),
+                    &relaxed_policy(),
+                    &Peppers::default(),
+                    None,
+                )
+                .await;
+            assert!(result.is_err(), "{status:?} account accepted a reset");
+            let after = user_repo.get_by_id(tid, user.id).await.unwrap();
+            assert_eq!(after.password_hash, before.password_hash);
+        }
     }
 
     #[tokio::test]
@@ -1132,7 +1446,14 @@ mod tests {
         let policy = relaxed_policy();
 
         let result = svc
-            .confirm_reset(tid, "bogus-token", "NewStr0ngPassword", &policy, None, None)
+            .confirm_reset(
+                tid,
+                &Uuid::new_v4().to_string(),
+                &axiam_test_support::other_password(),
+                &policy,
+                &Peppers::default(),
+                None,
+            )
             .await;
 
         assert!(result.is_err());
@@ -1216,9 +1537,9 @@ mod tests {
             .confirm_reset(
                 tid,
                 "whatever-raw-token",
-                "Nn1!SomeNewPass",
+                &axiam_test_support::other_password(),
                 &policy,
-                None,
+                &Peppers::default(),
                 None,
             )
             .await;
@@ -1269,7 +1590,14 @@ mod tests {
         let policy = relaxed_policy();
 
         let result = svc
-            .confirm_reset(tid, &raw_token, "NewStr0ngPassword", &policy, None, None)
+            .confirm_reset(
+                tid,
+                &raw_token,
+                &axiam_test_support::other_password(),
+                &policy,
+                &Peppers::default(),
+                None,
+            )
             .await;
 
         assert!(result.is_err());
@@ -1299,14 +1627,26 @@ mod tests {
         );
 
         let (raw_token, _uid, _exp) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
 
         let policy = relaxed_policy();
+        // Four lowercase letters: too short for any policy.
+        let too_weak: String = Uuid::new_v4().as_bytes()[..4]
+            .iter()
+            .map(|b| char::from(b'a' + b % 26))
+            .collect();
         let result = svc
-            .confirm_reset(tid, &raw_token, "weak", &policy, None, None)
+            .confirm_reset(
+                tid,
+                &raw_token,
+                &too_weak,
+                &policy,
+                &Peppers::default(),
+                None,
+            )
             .await;
 
         assert!(
@@ -1329,7 +1669,8 @@ mod tests {
         ) = full_setup().await;
 
         // Store the old password in history.
-        let old_hash = crate::password::hash_password("ReusedPassw0rd", None).unwrap();
+        let reused = axiam_test_support::other_password();
+        let old_hash = crate::password::hash_password(&reused, None).unwrap();
         hist_repo
             .create(CreatePasswordHistoryEntry {
                 tenant_id: tid,
@@ -1351,14 +1692,14 @@ mod tests {
         );
 
         let (raw_token, _uid, _exp) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
 
         let policy = relaxed_policy();
         let result = svc
-            .confirm_reset(tid, &raw_token, "ReusedPassw0rd", &policy, None, None)
+            .confirm_reset(tid, &raw_token, &reused, &policy, &Peppers::default(), None)
             .await;
 
         assert!(
@@ -1406,15 +1747,22 @@ mod tests {
         );
 
         let (raw_token, _uid, _exp) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
 
         let policy = relaxed_policy();
-        // `create_test_user` sets the current password to "OldPassw0rd!Strong".
+        // `create_test_user` sets the current password to `old_password()`.
         let result = svc
-            .confirm_reset(tid, &raw_token, "OldPassw0rd!Strong", &policy, None, None)
+            .confirm_reset(
+                tid,
+                &raw_token,
+                old_password(),
+                &policy,
+                &Peppers::default(),
+                None,
+            )
             .await;
 
         assert!(
@@ -1428,7 +1776,7 @@ mod tests {
         // the rejection above wasn't a false-positive that also blocks
         // legitimate resets.
         let (raw_token2, _uid, _exp) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
@@ -1436,9 +1784,9 @@ mod tests {
             .confirm_reset(
                 tid,
                 &raw_token2,
-                "BrandNewStr0ngPassword",
+                &axiam_test_support::other_password(),
                 &policy,
-                None,
+                &Peppers::default(),
                 None,
             )
             .await;
@@ -1448,13 +1796,12 @@ mod tests {
         );
     }
 
-    /// A token belonging to a now-federated user must be rejected by
-    /// `confirm_reset` even though the token itself is valid and
-    /// unexpired: federated users cannot reset a local password (line
-    /// ~249, `AuthError::FederatedUserPasswordReset`). This exercises the
-    /// `confirm_reset`-side federation check, distinct from the
-    /// `initiate_reset`-side check covered by
-    /// `initiate_reset_returns_none_for_federated_user` above.
+    /// A token of a user who has since been linked to an OpenID Connect
+    /// provider is refused by `confirm_reset`, although the token itself is
+    /// valid and unexpired, and as an invalid link: the holder of the mail does
+    /// not learn why. The `confirm_reset` side of
+    /// `initiate_reset_returns_none_for_an_oidc_linked_user` above; the full
+    /// table of links is in `link_tests`.
     #[tokio::test]
     async fn confirm_reset_rejects_federated_user() {
         let db = surrealdb::Surreal::new::<surrealdb::engine::local::Mem>(())
@@ -1487,7 +1834,7 @@ mod tests {
             5,
         );
         let (raw_token, _uid, _exp) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
@@ -1520,6 +1867,7 @@ mod tests {
                 require_pkce: None,
                 button_icon: None,
                 allow_sha1_signatures: None,
+                manages_accounts: None,
                 idp_metadata_signing_cert_pem: None,
             })
             .await
@@ -1541,13 +1889,23 @@ mod tests {
         // and deriving it avoids a hard-coded credential in the password argument.
         let new_password = format!("Nn1!{}", uuid::Uuid::new_v4().simple());
         let result = svc
-            .confirm_reset(tid, &raw_token, &new_password, &policy, None, None)
+            .confirm_reset(
+                tid,
+                &raw_token,
+                &new_password,
+                &policy,
+                &Peppers::default(),
+                None,
+            )
             .await;
 
-        assert!(result.is_err());
         assert!(
-            matches!(result, Err(AxiamError::Validation { .. })),
-            "expected AuthError::FederatedUserPasswordReset (-> Validation), got: {result:?}"
+            matches!(
+                &result,
+                Err(AxiamError::Validation { message })
+                    if *message == AuthError::ResetTokenInvalid.to_string()
+            ),
+            "answered as an invalid link: {result:?}"
         );
     }
 
@@ -1575,7 +1933,7 @@ mod tests {
                 tenant_id: tid,
                 username: "unverified-n24".into(),
                 email: "unverified-n24@example.com".into(),
-                password: "OldPassw0rd!Strong".into(),
+                password: old_password().into(),
                 metadata: None,
             })
             .await
@@ -1609,7 +1967,10 @@ mod tests {
             ("verified", verified.email.as_str(), true),
         ] {
             let before = svc.dummy_verify_count.load(Ordering::SeqCst);
-            let out = svc.initiate_reset(tid, email, 1, None).await.unwrap();
+            let out = svc
+                .initiate_reset(tid, email, 1, &Peppers::default())
+                .await
+                .unwrap();
             assert_eq!(out.is_some(), expect_token, "{label}: outcome");
             per_branch.push((
                 label,
@@ -1676,7 +2037,10 @@ mod tests {
         for i in 0..N {
             let email = format!("nonexistent-{i}@example.com");
             let start = Instant::now();
-            let result = svc.initiate_reset(tid, &email, 1, None).await.unwrap();
+            let result = svc
+                .initiate_reset(tid, &email, 1, &Peppers::default())
+                .await
+                .unwrap();
             unknown_samples.push(start.elapsed());
             assert!(result.is_none());
         }
@@ -1690,14 +2054,17 @@ mod tests {
                     tenant_id: tid,
                     username: format!("timing-user-{i}"),
                     email: format!("timing-user-{i}@example.com"),
-                    password: "OldPassw0rd!Strong".into(),
+                    password: old_password().into(),
                     metadata: None,
                 })
                 .await
                 .unwrap();
             let user = mark_email_verified(&user_repo, tid, user.id).await;
             let start = Instant::now();
-            let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
+            let result = svc
+                .initiate_reset(tid, &user.email, 1, &Peppers::default())
+                .await
+                .unwrap();
             valid_samples.push(start.elapsed());
             assert!(result.is_some());
         }
@@ -1740,7 +2107,7 @@ mod tests {
                 tenant_id: tid,
                 username: "fed-timing-user".into(),
                 email: "fed-timing-user@example.com".into(),
-                password: "OldPassw0rd!Strong".into(),
+                password: old_password().into(),
                 metadata: None,
             })
             .await
@@ -1772,6 +2139,7 @@ mod tests {
                 require_pkce: None,
                 button_icon: None,
                 allow_sha1_signatures: None,
+                manages_accounts: None,
                 idp_metadata_signing_cert_pem: None,
             })
             .await
@@ -1792,7 +2160,7 @@ mod tests {
         for _ in 0..N {
             let start = Instant::now();
             let result = svc
-                .initiate_reset(tid, &fed_user.email, 1, None)
+                .initiate_reset(tid, &fed_user.email, 1, &Peppers::default())
                 .await
                 .unwrap();
             fed_samples.push(start.elapsed());
@@ -1863,9 +2231,9 @@ mod tests {
             .confirm_reset(
                 tid,
                 raw,
-                "Nn1!AfterTheDelete",
+                &axiam_test_support::other_password(),
                 &relaxed_policy(),
-                None,
+                &Peppers::default(),
                 None,
             )
             .await;
@@ -1890,3 +2258,7 @@ mod tests {
         assert_eq!(after.status, axiam_core::models::user::UserStatus::Deleted);
     }
 }
+
+#[cfg(test)]
+#[path = "password_reset/link_rule/tests.rs"]
+mod link_tests;

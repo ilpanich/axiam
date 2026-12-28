@@ -276,6 +276,11 @@ pub async fn start_grpc_server<R, P, Res, S, G, U, C, Rr, A>(
     // invalidation broadcaster). `ValidateCredentials` audits through a clone
     // of `reactor_audit_repo`.
     user_engine: AuthorizationEngine<R, P, Res, S, G>,
+    // H-026 — refuses the token of a disabled or deleted service account, or of
+    // a deleted OAuth2 client, on every call. MUST be the instance the REST
+    // surface asks (or share its record caches), or a disable through the admin
+    // API would reach this listener only when a cached record expires.
+    machine_admission: Arc<dyn axiam_auth::machine::MachineAdmission>,
     // R-1 / T-234 — how this listener terminates TLS, decided and built by the
     // composition root. See [`GrpcTls`] for why it is a value and not an env
     // read, and the module docs for what changed.
@@ -332,6 +337,7 @@ where
     // holds no cache (see `middleware::tenant_admission`).
     let tenant_admission_layer = GrpcTenantAdmissionLayer::new(
         Arc::new(axiam_db::SurrealTenantRepository::new(db.clone())),
+        Arc::clone(&machine_admission),
         auth_config.clone(),
     );
     let shared_rate_limit_layer =
@@ -388,9 +394,10 @@ where
     // validation cache, so a revoked session is never answered from memory.
     let token_svc = InterceptedService::new(
         TokenServiceServer::new(
-            TokenServiceImpl::new(auth_config.clone(), user_repo).with_session_check(Arc::new(
-                axiam_db::SurrealSessionRepository::new(introspection_db),
-            )),
+            TokenServiceImpl::new(auth_config.clone(), user_repo, machine_admission)
+                .with_session_check(Arc::new(axiam_db::SurrealSessionRepository::new(
+                    introspection_db,
+                ))),
         )
         .max_decoding_message_size(MAX_DECODING_MESSAGE_BYTES),
         AuthInterceptor::new(auth_config.clone()),

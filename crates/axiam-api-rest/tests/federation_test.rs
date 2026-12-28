@@ -1017,6 +1017,7 @@ async fn seed_config_row(db: &Surreal<TestDb>, tenant_id: Uuid) -> Uuid {
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         })
         .await
@@ -2377,6 +2378,9 @@ async fn oidc_callback_public_fails_when_service_not_configured_but_state_exists
             browser_binding_hash: Some(fixed_binding().1),
             reauthenticate_after: None,
             link_user_id: None,
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await
         .unwrap();
@@ -3403,6 +3407,9 @@ async fn r101_02_the_saml_acs_gives_up_on_a_held_crypto_gate_and_reads_like_an_i
                     browser_binding_hash: Some(fixed_binding().1),
                     reauthenticate_after: None,
                     link_user_id: None,
+                    purpose: None,
+                    step_up_link_id: None,
+                    lineage_id: None,
                 })
                 .await
                 .expect("seed federation_login_state");
@@ -3735,4 +3742,265 @@ async fn n18_moving_an_oauth2_userinfo_endpoint_without_the_secret_is_refused() 
     )
     .await;
     assert_eq!(status, 200, "{body}");
+}
+
+/// H-155 follow-up: with a team and a key id the stored secret of an Apple
+/// provider is its `.p8` key and never leaves AXIAM; without them it is sent
+/// to the token endpoint as it is. A change from the one to the other keeps
+/// no stored secret, in either direction.
+#[actix_rt::test]
+async fn h155_a_change_of_what_the_stored_secret_is_needs_a_new_one() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db.clone(), auth);
+
+    let req = test::TestRequest::post()
+        .uri("/api/v1/federation-configs")
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({
+            "provider": "Apple",
+            "provider_kind": "apple",
+            "protocol": "OidcConnect",
+            "metadata_url": "https://appleid.apple.com/.well-known/openid-configuration",
+            "client_id": "com.example.web",
+            "client_secret": "p8-key-stand-in",
+            "apple_team_id": "TEAM123456",
+            "apple_key_id": "KEY1234567",
+        }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 201);
+    let created: serde_json::Value = test::read_body_json(resp).await;
+    let id = created["id"].as_str().unwrap();
+    let configs = SurrealFederationConfigRepository::new(db.clone());
+    let clear = serde_json::json!({ "apple_team_id": null, "apple_key_id": null });
+    let set = serde_json::json!({ "apple_team_id": "TEAM123456", "apple_key_id": "KEY1234567" });
+    let with_secret = |body: &serde_json::Value, secret: &str| {
+        let mut body = body.clone();
+        body["client_secret"] = secret.into();
+        body
+    };
+
+    let client_secret = uuid::Uuid::new_v4().to_string();
+    let signing_key = uuid::Uuid::new_v4().to_string();
+
+    // What the unfixed code left: the `.p8` key, now sent as a client secret.
+    let (status, body) = put_config(&app, &token, id, clear.clone()).await;
+    let row = configs
+        .get_by_id(tenant_id, id.parse().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        row.mints_client_secret(),
+        "the kept secret is not sent verbatim"
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.to_string().contains("client_secret"), "{body}");
+
+    // Another key id is still a key id, and an unchanged pair no change.
+    for body in [
+        serde_json::json!({ "apple_key_id": "KEY7654321" }),
+        serde_json::json!({ "apple_key_id": "KEY1234567" }),
+        set.clone(),
+    ] {
+        let (status, body) = put_config(&app, &token, id, body).await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    let (status, body) = put_config(&app, &token, id, with_secret(&clear, &client_secret)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["mints_client_secret"], false, "{body}");
+    assert_eq!(stored_secret(&db, tenant_id, id).await, client_secret);
+
+    // And back: a client secret is no signing key.
+    let (status, body) = put_config(&app, &token, id, set.clone()).await;
+    assert_eq!(status, 400, "{body}");
+    let (status, body) = put_config(&app, &token, id, with_secret(&set, &signing_key)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["mints_client_secret"], true, "{body}");
+}
+
+/// H-155 follow-up: a moved endpoint and the secret that goes with it are one
+/// write. When the secret cannot be stored, the endpoint has not moved, so the
+/// old secret never belongs to the new host.
+#[actix_rt::test]
+async fn h155_the_endpoint_does_not_move_when_the_new_secret_is_not_stored() {
+    // The store refuses the secret, as a process that dies before that write
+    // leaves it; and the key to encrypt it with is missing.
+    for (case, encryption_key) in [
+        ("the write fails", Some(TEST_FED_ENC_KEY)),
+        ("no encryption key", None),
+    ] {
+        let (db, org_id, tenant_id) = setup_db().await;
+        let auth = test_auth_config();
+        let user_id = create_admin_user(&db, tenant_id).await;
+        let token = mint_token(&auth, user_id, tenant_id, org_id);
+        let id = {
+            let app = test_app!(db.clone(), auth.clone());
+            let created = create_test_config(&app, &token).await;
+            created["id"].as_str().unwrap().to_owned()
+        };
+        if encryption_key.is_some() {
+            db.query(
+                "DEFINE EVENT refuse_secret ON TABLE federation_config \
+                 WHEN $event = 'UPDATE' AND \
+                 $before.client_secret_ciphertext != $after.client_secret_ciphertext \
+                 THEN { THROW 'the process died' }",
+            )
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        }
+        let auth = AuthConfig {
+            federation_encryption_key: encryption_key,
+            ..auth
+        };
+        let app = test_app!(db.clone(), auth);
+        let (status, body) = put_config(
+            &app,
+            &token,
+            &id,
+            serde_json::json!({
+                "metadata_url": "https://idp.example.org/.well-known/openid-configuration",
+                "client_secret": "secret-for-the-new-idp",
+            }),
+        )
+        .await;
+        assert!(status >= 400, "{case}: {body}");
+        let row = SurrealFederationConfigRepository::new(db.clone())
+            .get_by_id(tenant_id, id.parse().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            row.metadata_url.as_deref(),
+            Some("https://accounts.google.com/.well-known/openid-configuration"),
+            "{case}: the endpoint has not moved"
+        );
+        assert_eq!(stored_secret(&db, tenant_id, &id).await, "google-secret");
+    }
+}
+
+/// H-092: the client list and the single-use switch of a provider's
+/// `token_exchange` block. A listed client must be the tenant's own; a caller
+/// that omits the fields keeps them, `[]` and `false` clear them; every change
+/// writes one audit row with both values.
+#[actix_web::test]
+async fn h092_exchange_restrictions_are_validated_kept_when_omitted_and_audited() {
+    use axiam_core::models::oauth2_client::CreateOAuth2Client;
+    use axiam_core::repository::OAuth2ClientRepository;
+
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+
+    let clients = axiam_db::SurrealOAuth2ClientRepository::new(db.clone());
+    let register = |tenant_id: Uuid| {
+        let clients = clients.clone();
+        async move {
+            let input: CreateOAuth2Client = serde_json::from_value(serde_json::json!({
+                "tenant_id": tenant_id,
+                "name": "gateway",
+                "redirect_uris": [],
+                "grant_types": ["urn:ietf:params:oauth:grant-type:token-exchange"],
+                "scopes": []
+            }))
+            .expect("a client");
+            clients.create(input).await.expect("created").0
+        }
+    };
+    let ours = register(tenant_id).await;
+    let foreign = register(Uuid::new_v4()).await;
+
+    let id = create_test_config(&app, &token).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    macro_rules! put {
+        ($extra:expr) => {{
+            let mut block = serde_json::json!({
+                "enabled": true, "accepted_audiences": ["https://api.example.com"]
+            });
+            block
+                .as_object_mut()
+                .unwrap()
+                .extend($extra.as_object().unwrap().clone());
+            let req = test::TestRequest::put()
+                .uri(&format!("/api/v1/federation-configs/{id}"))
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+                .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+                .set_json(serde_json::json!({ "token_exchange": block }))
+                .to_request();
+            let resp = test::call_service(&app, req).await;
+            let status = resp.status().as_u16();
+            let body: serde_json::Value = test::read_body_json(resp).await;
+            (status, body["token_exchange"].clone())
+        }};
+    }
+    let audit_rows = || {
+        let db = db.clone();
+        async move {
+            db.query(
+                "SELECT * FROM audit_log \
+                 WHERE action = 'federation.token_exchange_restrictions_changed' \
+                 ORDER BY timestamp ASC",
+            )
+            .await
+            .expect("query")
+            .take::<Vec<serde_json::Value>>(0)
+            .expect("rows")
+        }
+    };
+
+    // Absent: any client, not single-use, as before the fields existed.
+    let (status, block) = put!(serde_json::json!({}));
+    assert_eq!(status, 200);
+    assert_eq!(block["allowed_client_ids"], serde_json::json!([]));
+    assert_eq!(block["single_use"], false);
+    assert!(audit_rows().await.is_empty());
+
+    // A client the tenant does not have, another tenant's, and a blank one.
+    for bad in ["oa_nobody", foreign.client_id.as_str(), " "] {
+        let (status, _) = put!(serde_json::json!({ "allowed_client_ids": [bad] }));
+        assert_eq!(status, 400, "{bad:?}");
+    }
+
+    let listed = serde_json::json!([ours.client_id]);
+    let (status, block) =
+        put!(serde_json::json!({ "allowed_client_ids": listed, "single_use": true }));
+    assert_eq!(status, 200);
+    assert_eq!(block["allowed_client_ids"], listed);
+    assert_eq!(block["single_use"], true);
+    let rows = audit_rows().await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["actor_id"], user_id.to_string());
+    assert_eq!(rows[0]["resource_id"], id);
+    let meta = &rows[0]["metadata"];
+    assert_eq!(meta["previous_allowed_client_ids"], serde_json::json!([]));
+    assert_eq!(meta["allowed_client_ids"], listed);
+    assert_eq!(meta["previous_single_use"], false);
+    assert_eq!(meta["single_use"], true);
+
+    // Omitted: kept, also when the listed client is gone, and not a change.
+    clients.delete(tenant_id, ours.id).await.unwrap();
+    let (status, block) = put!(serde_json::json!({}));
+    assert_eq!(status, 200);
+    assert_eq!(block["allowed_client_ids"], listed);
+    assert_eq!(block["single_use"], true);
+    assert_eq!(audit_rows().await.len(), 1);
+
+    // Cleared explicitly.
+    let (status, block) =
+        put!(serde_json::json!({ "allowed_client_ids": [], "single_use": false }));
+    assert_eq!(status, 200);
+    assert_eq!(block["allowed_client_ids"], serde_json::json!([]));
+    assert_eq!(block["single_use"], false);
+    assert_eq!(audit_rows().await.len(), 2);
 }

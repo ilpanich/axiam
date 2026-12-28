@@ -93,6 +93,10 @@ impl Address {
     }
 }
 
+/// The domain of the address a federated sign-in makes up for an account whose
+/// provider reported none (`<subject>.<provider id>@federated.local`).
+pub const PLACEHOLDER_EMAIL_DOMAIN: &str = "federated.local";
+
 #[derive(Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct User {
     pub id: Uuid,
@@ -291,6 +295,16 @@ impl User {
         version.is_some_and(|v| v != self.credential_version)
     }
 
+    /// Whether the address is the placeholder a federated sign-in makes up for
+    /// a provider that reported none ([`PLACEHOLDER_EMAIL_DOMAIN`]). No mail
+    /// can arrive there.
+    #[must_use]
+    pub fn has_placeholder_email(&self) -> bool {
+        self.email
+            .rsplit_once('@')
+            .is_some_and(|(_, domain)| domain.eq_ignore_ascii_case(PLACEHOLDER_EMAIL_DOMAIN))
+    }
+
     /// Whether the tenant's directory, not AXIAM, holds this account's
     /// password (see [`Self::directory_external_id`]).
     #[must_use]
@@ -320,6 +334,9 @@ pub struct CreateUser {
 /// from the admin API and SCIM.
 #[derive(Clone)]
 pub struct CreateDirectoryAccount {
+    /// The account's id, chosen by the caller: the `login.post_auth` reactor is
+    /// told it before the account exists (PC-1).
+    pub id: Uuid,
     pub tenant_id: Uuid,
     pub username: String,
     pub email: String,
@@ -333,6 +350,7 @@ pub struct CreateDirectoryAccount {
 impl std::fmt::Debug for CreateDirectoryAccount {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CreateDirectoryAccount")
+            .field("id", &self.id)
             .field("tenant_id", &self.tenant_id)
             .field("username", &"<redacted>")
             .field("email", &"<redacted>")
@@ -365,6 +383,21 @@ impl CollisionAttribute {
         match self {
             Self::Username => "username",
             Self::Email => "email",
+        }
+    }
+}
+
+impl UserStatus {
+    /// Whether this status shuts the account out: nothing it is signed in with
+    /// is kept, and no password-reset link is issued for it or honoured.
+    ///
+    /// `PendingVerification` does not (`axiam_auth::service::account_may_act`),
+    /// and a failed-login lockout is `locked_until`, not a status.
+    #[must_use]
+    pub const fn shuts_out(&self) -> bool {
+        match self {
+            Self::Locked | Self::Inactive | Self::Deleted | Self::Anonymized => true,
+            Self::Active | Self::PendingVerification => false,
         }
     }
 }
@@ -408,12 +441,77 @@ pub struct UpdateUser {
     pub address: Option<Option<Address>>,
     /// O-7c (wave-4 review, L4): set only by the reviewed unlock of an
     /// account-lock report (`POST /api/v1/account-lock-reports/{id}/unlock`),
-    /// the one write that may set `status: Active` while the account has an
-    /// open report. Every other writer leaves it `false`, and the repository
+    /// the one write that may set a `status` an account can act under (`Active`,
+    /// `PendingVerification`) while the account has an open report. Every other writer leaves it `false`, and the repository
     /// refuses that write `409` inside its own transaction. Internal-only.
     #[serde(skip)]
     #[schema(ignore = true)]
     pub resolves_lock_report: bool,
+    /// Set by a write whose `password_hash` is of a random value nobody holds
+    /// (the lock and the unlock of an account-lock report). An account that had
+    /// no password of its own still has none after it; one that had one is
+    /// treated as before. Read only alongside `password_hash`. Internal-only.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub password_unusable: bool,
+    /// Set only by the password reset's hash write: the repository refuses the
+    /// write (`AuthenticationFailed`), inside its own transaction, when the
+    /// stored status shuts the account out ([`UserStatus::shuts_out`]). Read
+    /// only alongside `password_hash`. Internal-only.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub refuse_if_shut_out: bool,
+    /// Set by the directory sync on a write of `username` or `email` (H-144):
+    /// the repository refuses the whole write (`AuthenticationFailed`), inside
+    /// its own transaction, when the stored status shuts the account out
+    /// ([`UserStatus::shuts_out`]) or the account has an open account-lock
+    /// report. Internal-only.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub refuse_identity_if_locked: bool,
+    /// Set by SCIM, which never unlocks (S2-R2, H-144 follow-up): the
+    /// repository refuses the whole write (`409`), inside its own transaction,
+    /// when it would reactivate an account that is `Locked` or has an open
+    /// account-lock report, set its password, or change its stored `username`
+    /// or `email` (a `PUT` repeats those). A status of `Inactive` leaves a
+    /// `Locked` account `Locked`. A deactivated account is no lock.
+    /// Internal-only.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub hold_while_locked: bool,
+    /// Set by SCIM (H-085), the directory sync and `PUT /api/v1/users/{id}` on
+    /// a write of `email`: when it differs from the
+    /// address the repository's own transaction reads, that write clears
+    /// `email_verified_at`. Decided there and not on what the caller read
+    /// earlier, so a change in between cannot leave the wrong address
+    /// verified. An `email_verified_at` in the same write wins. Internal-only.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub unverify_changed_email: bool,
+}
+
+/// The address an account had until a write replaced it, as the write's own
+/// transaction read it (`UserRepository::update_with_replaced_address`).
+///
+/// No `Debug`: a log line must not carry the address.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReplacedAddress {
+    pub email: String,
+    /// Whether the address was verified.
+    pub verified: bool,
+}
+
+/// Told by a job of the platform that it changed an account's address
+/// (SCIM-NOTICE): the directory sync, which cannot mail anybody itself.
+///
+/// The implementation tells the previous address, if it was verified, and mails
+/// the new one its verification link. Best effort: it returns nothing and logs
+/// what it cannot do.
+pub trait AddressChangeSink: Send + Sync {
+    /// `after` is the account as the write left it, `replaced` the address that
+    /// write replaced. Called after the write, once per change. It must return
+    /// at once: a run may change thousands of addresses.
+    fn address_changed(&self, replaced: ReplacedAddress, after: &User);
 }
 
 // ---------------------------------------------------------------------------
@@ -468,6 +566,194 @@ impl std::fmt::Debug for User {
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
             .finish()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The names a provisioning client stores, read where a token is answered
+// ---------------------------------------------------------------------------
+
+/// The single `metadata` key everything SCIM writes lives under.
+///
+/// SCIM stores `externalId` and `name.*` inside the generic `metadata` column
+/// rather than in new schema, all under one top-level key so it can never
+/// collide with what another feature writes there.
+///
+/// The constant lives in `axiam-core` (layer 0) rather than in `axiam-scim`
+/// because it has two readers on opposite sides of the crate graph: the SCIM
+/// surface writes it (layer 7) and the OIDC UserInfo endpoint reads it (layer
+/// 6). A layer-6 crate cannot depend on a layer-7 one —
+/// `scripts/check-crate-layering.py` fails CI on it — so a second copy of the
+/// string was the only alternative, and a second copy of a storage key is the
+/// kind of duplicate that stops being equal quietly.
+pub const SCIM_METADATA_KEY: &str = "scim";
+
+/// Read `metadata.scim.<field>` as a string.
+///
+/// `None` when the key is absent, when `metadata` is not an object, or when
+/// the value is not a string — a provisioning client that wrote a number where
+/// a name belongs has written no name.
+#[must_use]
+pub fn scim_metadata_str(metadata: &serde_json::Value, field: &str) -> Option<String> {
+    metadata
+        .get(SCIM_METADATA_KEY)?
+        .get(field)?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The key `metadata` sub-object holding OIDC standard claims SCIM has no
+/// field for.
+///
+/// SCIM 2.0's core `User` schema covers most of OIDC Core §5.1 — `nickName`,
+/// `profileUrl`, `photos`, `locale`, `timezone`, `name.middleName` all have
+/// homes — but defines nothing for `website`, `gender` or `birthdate`.
+/// Rather than bend SCIM attributes into meaning something they do not, those
+/// live here, under a bucket named for the specification that defines them.
+pub const OIDC_METADATA_KEY: &str = "oidc";
+
+/// Read `metadata.oidc.<field>` as a string.
+#[must_use]
+pub fn oidc_metadata_str(metadata: &serde_json::Value, field: &str) -> Option<String> {
+    metadata
+        .get(OIDC_METADATA_KEY)?
+        .get(field)?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// SCIM `photos` — multi-valued, so the first entry's `value` — falling back
+/// to a plain string for a provisioning client that wrote one.
+fn scim_photo(metadata: &serde_json::Value) -> Option<String> {
+    let photos = metadata.get(SCIM_METADATA_KEY)?.get("photos")?;
+    if let Some(s) = photos.as_str() {
+        return Some(s.to_owned());
+    }
+    photos
+        .as_array()?
+        .first()?
+        .get("value")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The OIDC Core §5.1 claims the `profile` scope promises, as AXIAM holds them.
+///
+/// # Where each one comes from
+///
+/// SCIM is the system of record wherever SCIM defines a field, because SCIM is
+/// how users are provisioned and a second source would be a second answer:
+///
+/// | claim         | source                        |
+/// |---------------|-------------------------------|
+/// | `name`        | SCIM `name.formatted`         |
+/// | `given_name`  | SCIM `name.givenName`         |
+/// | `family_name` | SCIM `name.familyName`        |
+/// | `middle_name` | SCIM `name.middleName`        |
+/// | `nickname`    | SCIM `nickName`               |
+/// | `profile`     | SCIM `profileUrl`             |
+/// | `picture`     | SCIM `photos[0].value`        |
+/// | `zoneinfo`    | SCIM `timezone`               |
+/// | `locale`      | SCIM `locale`                 |
+/// | `website`     | `metadata.oidc.website`       |
+/// | `gender`      | `metadata.oidc.gender`        |
+/// | `birthdate`   | `metadata.oidc.birthdate`     |
+///
+/// The last three have no SCIM equivalent — see [`OIDC_METADATA_KEY`].
+/// `updated_at` is deliberately absent: it is `User::updated_at`, a column,
+/// and reading it from metadata would let a provisioning client assert when
+/// AXIAM last changed its own row.
+///
+/// # SCIM wins, `metadata.oidc` fills in
+///
+/// Every claim above also reads from `metadata.oidc.<claim>` when SCIM has
+/// nothing, so a deployment that does not run SCIM at all can still hold a
+/// complete profile through the admin API. The precedence is one way round and
+/// stays that way: where SCIM defines the attribute SCIM is the system of
+/// record, because SCIM is what a directory synchronises and a value it
+/// overwrote must not be shadowed by an older one somebody wrote by hand.
+///
+/// # Absent, never invented
+///
+/// Every field is `Option` and an absent one is omitted from UserInfo rather
+/// than emitted as `null`. OIDC Core §5.3.2 is explicit that a claim the OP
+/// cannot assert is simply not there, and a `null` would be AXIAM asserting it
+/// knows the subject has no name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileClaims {
+    /// OIDC `name` — SCIM `name.formatted`.
+    pub name: Option<String>,
+    /// OIDC `given_name` — SCIM `name.givenName`.
+    pub given_name: Option<String>,
+    /// OIDC `family_name` — SCIM `name.familyName`.
+    pub family_name: Option<String>,
+    /// OIDC `middle_name` — SCIM `name.middleName`.
+    pub middle_name: Option<String>,
+    /// OIDC `nickname` — SCIM `nickName`.
+    pub nickname: Option<String>,
+    /// OIDC `profile` — SCIM `profileUrl`.
+    pub profile: Option<String>,
+    /// OIDC `picture` — SCIM `photos`.
+    pub picture: Option<String>,
+    /// OIDC `website` — `metadata.oidc.website`.
+    pub website: Option<String>,
+    /// OIDC `gender` — `metadata.oidc.gender`.
+    pub gender: Option<String>,
+    /// OIDC `birthdate` — `metadata.oidc.birthdate`, an ISO 8601 `YYYY-MM-DD`.
+    pub birthdate: Option<String>,
+    /// OIDC `zoneinfo` — SCIM `timezone`, an IANA zone such as `Europe/Rome`.
+    pub zoneinfo: Option<String>,
+    /// OIDC `locale` — SCIM `locale`, a BCP 47 tag such as `en-GB`.
+    pub locale: Option<String>,
+}
+
+impl ProfileClaims {
+    /// Read them out of a user's `metadata`.
+    ///
+    /// `name` falls back to "given family" when SCIM stored the parts without
+    /// a formatted whole. A provisioning client is not obliged to send
+    /// `name.formatted`, and a relying party asking for `name` should not be
+    /// told AXIAM knows nothing about a subject whose first and last names it
+    /// is holding. Composed only when at least one part exists, so a user with
+    /// no name at all still yields `None` rather than an empty string.
+    #[must_use]
+    pub fn from_metadata(metadata: &serde_json::Value) -> Self {
+        let given_name = scim_metadata_str(metadata, "givenName");
+        let family_name = scim_metadata_str(metadata, "familyName");
+        let name = scim_metadata_str(metadata, "formatted").or_else(|| {
+            let joined = [given_name.as_deref(), family_name.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            (!joined.is_empty()).then_some(joined)
+        });
+        Self {
+            name: name.or_else(|| oidc_metadata_str(metadata, "name")),
+            given_name: given_name.or_else(|| oidc_metadata_str(metadata, "given_name")),
+            family_name: family_name.or_else(|| oidc_metadata_str(metadata, "family_name")),
+            middle_name: scim_metadata_str(metadata, "middleName")
+                .or_else(|| oidc_metadata_str(metadata, "middle_name")),
+            nickname: scim_metadata_str(metadata, "nickName")
+                .or_else(|| oidc_metadata_str(metadata, "nickname")),
+            profile: scim_metadata_str(metadata, "profileUrl")
+                .or_else(|| oidc_metadata_str(metadata, "profile")),
+            picture: scim_photo(metadata).or_else(|| oidc_metadata_str(metadata, "picture")),
+            // No SCIM equivalent at all — see `OIDC_METADATA_KEY`.
+            website: oidc_metadata_str(metadata, "website"),
+            gender: oidc_metadata_str(metadata, "gender"),
+            birthdate: oidc_metadata_str(metadata, "birthdate"),
+            zoneinfo: scim_metadata_str(metadata, "timezone")
+                .or_else(|| oidc_metadata_str(metadata, "zoneinfo")),
+            locale: scim_metadata_str(metadata, "locale")
+                .or_else(|| oidc_metadata_str(metadata, "locale")),
+        }
+    }
+
+    /// Whether nothing at all was stored.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -750,193 +1036,5 @@ mod tests {
         // No stored epoch: nothing refused.
         let never = user_with_epoch(None, 0);
         assert!(!never.credential_superseded(0, None, None));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The names a provisioning client stores, read where a token is answered
-// ---------------------------------------------------------------------------
-
-/// The single `metadata` key everything SCIM writes lives under.
-///
-/// SCIM stores `externalId` and `name.*` inside the generic `metadata` column
-/// rather than in new schema, all under one top-level key so it can never
-/// collide with what another feature writes there.
-///
-/// The constant lives in `axiam-core` (layer 0) rather than in `axiam-scim`
-/// because it has two readers on opposite sides of the crate graph: the SCIM
-/// surface writes it (layer 7) and the OIDC UserInfo endpoint reads it (layer
-/// 6). A layer-6 crate cannot depend on a layer-7 one —
-/// `scripts/check-crate-layering.py` fails CI on it — so a second copy of the
-/// string was the only alternative, and a second copy of a storage key is the
-/// kind of duplicate that stops being equal quietly.
-pub const SCIM_METADATA_KEY: &str = "scim";
-
-/// Read `metadata.scim.<field>` as a string.
-///
-/// `None` when the key is absent, when `metadata` is not an object, or when
-/// the value is not a string — a provisioning client that wrote a number where
-/// a name belongs has written no name.
-#[must_use]
-pub fn scim_metadata_str(metadata: &serde_json::Value, field: &str) -> Option<String> {
-    metadata
-        .get(SCIM_METADATA_KEY)?
-        .get(field)?
-        .as_str()
-        .map(str::to_owned)
-}
-
-/// The key `metadata` sub-object holding OIDC standard claims SCIM has no
-/// field for.
-///
-/// SCIM 2.0's core `User` schema covers most of OIDC Core §5.1 — `nickName`,
-/// `profileUrl`, `photos`, `locale`, `timezone`, `name.middleName` all have
-/// homes — but defines nothing for `website`, `gender` or `birthdate`.
-/// Rather than bend SCIM attributes into meaning something they do not, those
-/// live here, under a bucket named for the specification that defines them.
-pub const OIDC_METADATA_KEY: &str = "oidc";
-
-/// Read `metadata.oidc.<field>` as a string.
-#[must_use]
-pub fn oidc_metadata_str(metadata: &serde_json::Value, field: &str) -> Option<String> {
-    metadata
-        .get(OIDC_METADATA_KEY)?
-        .get(field)?
-        .as_str()
-        .map(str::to_owned)
-}
-
-/// SCIM `photos` — multi-valued, so the first entry's `value` — falling back
-/// to a plain string for a provisioning client that wrote one.
-fn scim_photo(metadata: &serde_json::Value) -> Option<String> {
-    let photos = metadata.get(SCIM_METADATA_KEY)?.get("photos")?;
-    if let Some(s) = photos.as_str() {
-        return Some(s.to_owned());
-    }
-    photos
-        .as_array()?
-        .first()?
-        .get("value")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-/// The OIDC Core §5.1 claims the `profile` scope promises, as AXIAM holds them.
-///
-/// # Where each one comes from
-///
-/// SCIM is the system of record wherever SCIM defines a field, because SCIM is
-/// how users are provisioned and a second source would be a second answer:
-///
-/// | claim         | source                        |
-/// |---------------|-------------------------------|
-/// | `name`        | SCIM `name.formatted`         |
-/// | `given_name`  | SCIM `name.givenName`         |
-/// | `family_name` | SCIM `name.familyName`        |
-/// | `middle_name` | SCIM `name.middleName`        |
-/// | `nickname`    | SCIM `nickName`               |
-/// | `profile`     | SCIM `profileUrl`             |
-/// | `picture`     | SCIM `photos[0].value`        |
-/// | `zoneinfo`    | SCIM `timezone`               |
-/// | `locale`      | SCIM `locale`                 |
-/// | `website`     | `metadata.oidc.website`       |
-/// | `gender`      | `metadata.oidc.gender`        |
-/// | `birthdate`   | `metadata.oidc.birthdate`     |
-///
-/// The last three have no SCIM equivalent — see [`OIDC_METADATA_KEY`].
-/// `updated_at` is deliberately absent: it is `User::updated_at`, a column,
-/// and reading it from metadata would let a provisioning client assert when
-/// AXIAM last changed its own row.
-///
-/// # SCIM wins, `metadata.oidc` fills in
-///
-/// Every claim above also reads from `metadata.oidc.<claim>` when SCIM has
-/// nothing, so a deployment that does not run SCIM at all can still hold a
-/// complete profile through the admin API. The precedence is one way round and
-/// stays that way: where SCIM defines the attribute SCIM is the system of
-/// record, because SCIM is what a directory synchronises and a value it
-/// overwrote must not be shadowed by an older one somebody wrote by hand.
-///
-/// # Absent, never invented
-///
-/// Every field is `Option` and an absent one is omitted from UserInfo rather
-/// than emitted as `null`. OIDC Core §5.3.2 is explicit that a claim the OP
-/// cannot assert is simply not there, and a `null` would be AXIAM asserting it
-/// knows the subject has no name.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ProfileClaims {
-    /// OIDC `name` — SCIM `name.formatted`.
-    pub name: Option<String>,
-    /// OIDC `given_name` — SCIM `name.givenName`.
-    pub given_name: Option<String>,
-    /// OIDC `family_name` — SCIM `name.familyName`.
-    pub family_name: Option<String>,
-    /// OIDC `middle_name` — SCIM `name.middleName`.
-    pub middle_name: Option<String>,
-    /// OIDC `nickname` — SCIM `nickName`.
-    pub nickname: Option<String>,
-    /// OIDC `profile` — SCIM `profileUrl`.
-    pub profile: Option<String>,
-    /// OIDC `picture` — SCIM `photos`.
-    pub picture: Option<String>,
-    /// OIDC `website` — `metadata.oidc.website`.
-    pub website: Option<String>,
-    /// OIDC `gender` — `metadata.oidc.gender`.
-    pub gender: Option<String>,
-    /// OIDC `birthdate` — `metadata.oidc.birthdate`, an ISO 8601 `YYYY-MM-DD`.
-    pub birthdate: Option<String>,
-    /// OIDC `zoneinfo` — SCIM `timezone`, an IANA zone such as `Europe/Rome`.
-    pub zoneinfo: Option<String>,
-    /// OIDC `locale` — SCIM `locale`, a BCP 47 tag such as `en-GB`.
-    pub locale: Option<String>,
-}
-
-impl ProfileClaims {
-    /// Read them out of a user's `metadata`.
-    ///
-    /// `name` falls back to "given family" when SCIM stored the parts without
-    /// a formatted whole. A provisioning client is not obliged to send
-    /// `name.formatted`, and a relying party asking for `name` should not be
-    /// told AXIAM knows nothing about a subject whose first and last names it
-    /// is holding. Composed only when at least one part exists, so a user with
-    /// no name at all still yields `None` rather than an empty string.
-    #[must_use]
-    pub fn from_metadata(metadata: &serde_json::Value) -> Self {
-        let given_name = scim_metadata_str(metadata, "givenName");
-        let family_name = scim_metadata_str(metadata, "familyName");
-        let name = scim_metadata_str(metadata, "formatted").or_else(|| {
-            let joined = [given_name.as_deref(), family_name.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" ");
-            (!joined.is_empty()).then_some(joined)
-        });
-        Self {
-            name: name.or_else(|| oidc_metadata_str(metadata, "name")),
-            given_name: given_name.or_else(|| oidc_metadata_str(metadata, "given_name")),
-            family_name: family_name.or_else(|| oidc_metadata_str(metadata, "family_name")),
-            middle_name: scim_metadata_str(metadata, "middleName")
-                .or_else(|| oidc_metadata_str(metadata, "middle_name")),
-            nickname: scim_metadata_str(metadata, "nickName")
-                .or_else(|| oidc_metadata_str(metadata, "nickname")),
-            profile: scim_metadata_str(metadata, "profileUrl")
-                .or_else(|| oidc_metadata_str(metadata, "profile")),
-            picture: scim_photo(metadata).or_else(|| oidc_metadata_str(metadata, "picture")),
-            // No SCIM equivalent at all — see `OIDC_METADATA_KEY`.
-            website: oidc_metadata_str(metadata, "website"),
-            gender: oidc_metadata_str(metadata, "gender"),
-            birthdate: oidc_metadata_str(metadata, "birthdate"),
-            zoneinfo: scim_metadata_str(metadata, "timezone")
-                .or_else(|| oidc_metadata_str(metadata, "zoneinfo")),
-            locale: scim_metadata_str(metadata, "locale")
-                .or_else(|| oidc_metadata_str(metadata, "locale")),
-        }
-    }
-
-    /// Whether nothing at all was stored.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
     }
 }

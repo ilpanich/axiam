@@ -276,11 +276,11 @@ export const AUTHORIZATION_PAGES: DocPage[] = [
           { method: "POST", path: "/api/v1/roles/{role_id}/permissions", summary: "Grant a permission to the role." },
           { method: "DELETE", path: "/api/v1/roles/{role_id}/permissions/{permission_id}", summary: "Revoke it." },
           { method: "POST", path: "/api/v1/roles/{role_id}/users", summary: "Assign the role to a user." },
-          { method: "DELETE", path: "/api/v1/roles/{role_id}/users/{user_id}", summary: "Unassign it." },
+          { method: "DELETE", path: "/api/v1/roles/{role_id}/users/{user_id}", summary: "Unassign it. `404` if it is not held on the resource named." },
           { method: "POST", path: "/api/v1/roles/{role_id}/groups", summary: "Assign the role to a group." },
-          { method: "DELETE", path: "/api/v1/roles/{role_id}/groups/{group_id}", summary: "Unassign it." },
+          { method: "DELETE", path: "/api/v1/roles/{role_id}/groups/{group_id}", summary: "Unassign it. `404` if it is not held on the resource named." },
           { method: "POST", path: "/api/v1/roles/{role_id}/service-accounts", summary: "Assign the role to a service account." },
-          { method: "DELETE", path: "/api/v1/roles/{role_id}/service-accounts/{service_account_id}", summary: "Unassign it." },
+          { method: "DELETE", path: "/api/v1/roles/{role_id}/service-accounts/{service_account_id}", summary: "Unassign it. `404` if it is not held on the resource named." },
         ],
       },
       {
@@ -354,7 +354,7 @@ export const AUTHORIZATION_PAGES: DocPage[] = [
       { type: "h", id: "org-actions", text: "Actions a role cannot carry into a tenant" },
       {
         type: "p",
-        text: "A handful of actions operate on the organization rather than on a tenant, and for those, holding the permission is not enough: the caller's own record must live in the organization scope. Creating, updating or deleting organizations and tenants, every CA operation — including the mTLS trust-anchor flag — and the FIDO metadata refresh are all refused to a principal that lives in an ordinary tenant, however its roles are written. The guard keys on where the principal lives, which is a row it cannot edit, and fails closed when that cannot be resolved.",
+        text: "A handful of actions operate on the organization rather than on a tenant, and for those, holding the permission is not enough: the caller's own record must live in the organization scope. Creating, updating or deleting organizations and tenants, every CA operation — including the mTLS trust-anchor flag — and the FIDO metadata refresh are all refused to a principal that lives in an ordinary tenant, however its roles are written. The guard keys on where the principal lives, which is a row it cannot edit, and fails closed when that cannot be resolved. Creating an organization takes one thing more since 1.8.0: the caller must be a **deployment operator**, that is the account created at bootstrap or one listed in `AXIAM__DEPLOYMENT_OPERATORS`, with their own sign-in to AXIAM.",
       },
       {
         type: "p",
@@ -451,7 +451,7 @@ export const AUTHORIZATION_PAGES: DocPage[] = [
       {
         type: "list",
         items: [
-          "`organizations:create`, `organizations:update`, `organizations:delete`",
+          "`organizations:create`, `organizations:update`, `organizations:delete` — creating one also takes a deployment operator: the account created at bootstrap, or one listed in `AXIAM__DEPLOYMENT_OPERATORS`, signed in to AXIAM itself",
           "`tenants:create`, `tenants:update`, `tenants:delete`",
           "`ca_certificates:generate`, `ca_certificates:revoke`, `ca_certificates:manage` — the last one covers the mTLS trust-anchor flag",
           "The FIDO metadata (MDS) refresh, whose trust store is deployment-global",

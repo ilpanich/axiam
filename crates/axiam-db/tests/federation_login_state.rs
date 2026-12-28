@@ -33,6 +33,9 @@ fn fresh_row() -> FederationLoginState {
         browser_binding_hash: None,
         reauthenticate_after: None,
         link_user_id: None,
+        purpose: None,
+        step_up_link_id: None,
+        lineage_id: None,
     }
 }
 
@@ -168,4 +171,89 @@ async fn duplicate_state_returns_already_exists() {
         matches!(err, AxiamError::AlreadyExists { .. }),
         "expected AlreadyExists, got: {err:?}"
     );
+}
+
+/// H-134 — a row's purpose, the link it steps up at and the session that
+/// started it come back as they were written.
+#[tokio::test]
+async fn a_step_up_row_keeps_its_purpose_link_and_session() {
+    let repo = SurrealFederationLoginStateRepository::new(setup().await);
+    let row = FederationLoginState {
+        link_user_id: Some(Uuid::new_v4()),
+        purpose: Some(axiam_core::repository::LOGIN_STATE_LINK_STEP_UP.into()),
+        step_up_link_id: Some(Uuid::new_v4()),
+        lineage_id: Some(Uuid::new_v4()),
+        ..fresh_row()
+    };
+    repo.insert(&row).await.unwrap();
+    let read = repo.consume_by_state(&row.state).await.unwrap().unwrap();
+    assert_eq!(read.purpose, row.purpose);
+    assert_eq!(read.step_up_link_id, row.step_up_link_id);
+    assert_eq!(read.lineage_id, row.lineage_id);
+}
+
+/// F1 — a row with a purpose does not name its account where 1.7.1 looks: the
+/// column holds the nil UUID, so that release takes the row neither for a
+/// link of the account nor for a sign-in. The account comes back all the same.
+#[tokio::test]
+async fn a_row_with_a_purpose_names_its_account_in_a_column_of_its_own() {
+    use axiam_core::repository::{LOGIN_STATE_LINK_STEP_UP, LOGIN_STATE_NATIVE_LINK};
+
+    let db = setup().await;
+    let repo = SurrealFederationLoginStateRepository::new(db.clone());
+    let account = Uuid::new_v4();
+    for (purpose, stored) in [
+        (Some(LOGIN_STATE_LINK_STEP_UP), Uuid::nil()),
+        (Some(LOGIN_STATE_NATIVE_LINK), Uuid::nil()),
+        (None, account),
+    ] {
+        let row = FederationLoginState {
+            link_user_id: Some(account),
+            purpose: purpose.map(Into::into),
+            ..fresh_row()
+        };
+        repo.insert(&row).await.unwrap();
+        let mut res = db
+            .query("SELECT VALUE link_user_id FROM federation_login_state")
+            .await
+            .unwrap();
+        let named: Vec<String> = res.take(0).unwrap();
+        assert_eq!(named, [stored.to_string()], "{purpose:?}");
+        let read = repo.consume_by_state(&row.state).await.unwrap().unwrap();
+        assert_eq!(read.link_user_id, Some(account), "{purpose:?}");
+    }
+}
+
+/// F1 — a row whose account is missing or nil belongs to nobody.
+#[tokio::test]
+async fn a_row_without_its_account_belongs_to_nobody() {
+    let db = setup().await;
+    let repo = SurrealFederationLoginStateRepository::new(db.clone());
+    for (purpose, stored) in [
+        (
+            Some(axiam_core::repository::LOGIN_STATE_LINK_STEP_UP),
+            "NONE",
+        ),
+        (
+            Some(axiam_core::repository::LOGIN_STATE_LINK_STEP_UP),
+            "'00000000-0000-0000-0000-000000000000'",
+        ),
+    ] {
+        let row = FederationLoginState {
+            link_user_id: Some(Uuid::new_v4()),
+            purpose: purpose.map(Into::into),
+            ..fresh_row()
+        };
+        repo.insert(&row).await.unwrap();
+        db.query(format!(
+            "UPDATE federation_login_state SET purpose_user_id = {stored}"
+        ))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        let read = repo.consume_by_state(&row.state).await.unwrap().unwrap();
+        assert_eq!(read.link_user_id, None, "{stored}");
+        assert_eq!(read.purpose, row.purpose, "{stored}");
+    }
 }

@@ -291,6 +291,7 @@ describe("FederationPage", () => {
         provider_kind: "generic_oidc",
         provider_slug: null,
         allow_tenant_inheritance: false,
+        manages_accounts: false,
         scopes: [],
         authorization_endpoint: null,
         token_endpoint: null,
@@ -345,6 +346,7 @@ describe("FederationPage", () => {
         provider_kind: "generic_saml",
         provider_slug: null,
         allow_tenant_inheritance: false,
+        manages_accounts: false,
         scopes: [],
         authorization_endpoint: null,
         token_endpoint: null,
@@ -529,6 +531,7 @@ describe("FederationPage", () => {
         // create payload is.
         provider_slug: null,
         allow_tenant_inheritance: false,
+        manages_accounts: false,
         scopes: [],
         authorization_endpoint: null,
         token_endpoint: null,
@@ -601,6 +604,35 @@ describe("FederationPage", () => {
             enabled: true,
             client_ids: ["com.example.app"],
             max_token_age_secs: 120,
+          },
+        }),
+      ),
+    );
+  });
+
+  it("sends the token-exchange client list trimmed, and the single-use switch, as stored (H-092)", async () => {
+    const stored = {
+      ...DEFAULT_TOKEN_EXCHANGE_TRUST,
+      allowed_client_ids: ["oa_gateway"],
+      single_use: true,
+    };
+    apiMock.get.mockResolvedValue(res([{ ...configs[0], token_exchange: stored }]));
+    apiMock.put.mockResolvedValue(res(configs[0]));
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Okta" }));
+    const dialog = screen.getByRole("dialog");
+    const clients = within(dialog).getByLabelText(/Allowed OAuth2 clients/);
+    expect(clients).toHaveValue("oa_gateway");
+    await userEvent.type(clients, "{Enter} oa_edge {Enter}");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() =>
+      expect(apiMock.put).toHaveBeenCalledWith(
+        "/api/v1/federation-configs/f1",
+        expect.objectContaining({
+          token_exchange: {
+            ...stored,
+            allowed_client_ids: ["oa_gateway", "oa_edge"],
           },
         }),
       ),
@@ -1300,5 +1332,52 @@ describe("FederationPage — edit refusals and dialog dismissal", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
     expect(apiMock.delete).not.toHaveBeenCalled();
+  });
+
+  const MANAGES = "This provider manages its accounts";
+
+  it("creates a provider that manages its accounts, off unless ticked", async () => {
+    apiMock.get.mockResolvedValue(res(configs));
+    apiMock.post.mockResolvedValue(res({ ...configs[0], id: "f9" }));
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /New Config/ }));
+    const dialog = screen.getByRole("dialog");
+    const box = within(dialog).getByLabelText(MANAGES);
+    expect(box).not.toBeChecked();
+    expect(box).toHaveAccessibleDescription(
+      /neither add nor remove sign-in providers themselves, unless an administrator invites them.*does not replace disabling an account/,
+    );
+    await userEvent.type(within(dialog).getByLabelText("Display name *"), "Corp");
+    await userEvent.type(within(dialog).getByLabelText("Client ID *"), "corp");
+    await userEvent.type(within(dialog).getByLabelText(/Client Secret/), "shh");
+    await userEvent.click(box);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith(
+        "/api/v1/federation-configs",
+        expect.objectContaining({ manages_accounts: true }),
+      ),
+    );
+  });
+
+  it.each([
+    [true, false],
+    [undefined, true],
+  ])("reads manages_accounts=%s on edit and saves %s after a click", async (stored, saved) => {
+    apiMock.get.mockResolvedValue(res([{ ...configs[0], manages_accounts: stored }]));
+    apiMock.put.mockResolvedValue(res(configs[0]));
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Okta" }));
+    const dialog = screen.getByRole("dialog");
+    const box = within(dialog).getByLabelText(MANAGES) as HTMLInputElement;
+    expect(box.checked).toBe(stored ?? false);
+    await userEvent.click(box);
+    await userEvent.click(within(dialog).getByRole("button", { name: /Save/ }));
+    await waitFor(() =>
+      expect(apiMock.put).toHaveBeenCalledWith(
+        "/api/v1/federation-configs/f1",
+        expect.objectContaining({ manages_accounts: saved }),
+      ),
+    );
   });
 });

@@ -311,6 +311,10 @@ pub struct AppState<C: Connection + Clone> {
     /// (`profile`, `unavailable`) and by the reactor-administration routes,
     /// which answer `409` rather than `503` in the minimal profile.
     pub deployment_profile: axiam_core::models::deployment::DeploymentProfile,
+    /// H-105: the user IDs the server configuration names as deployment
+    /// operators (`AXIAM__DEPLOYMENT_OPERATORS`), beside the account created at
+    /// bootstrap. Read by `POST /api/v1/organizations`.
+    pub deployment_operators: axiam_core::models::deployment::DeploymentOperators,
     pub audit_repo: SurrealAuditLogRepository<C>,
     /// R112W4-02 (T-444): where a cleared network write's task runs, and the
     /// tracker an orderly stop waits on so the write keeps its row.
@@ -498,6 +502,7 @@ impl<C: Connection + Clone> AppState<C> {
         };
         let (resolver, authority) = crate::token_exchange::external_collaborators(
             federation,
+            self.federation.external_token_replay_repo.clone(),
             self.role_repo.clone(),
             self.permission_repo.clone(),
         );
@@ -878,6 +883,15 @@ impl<C: Connection + Clone> AppState<C> {
             crate::token_exchange::SessionAndAccountLiveness::new(
                 Arc::new(SurrealSessionRepository::new(db.clone())),
                 user_repo.clone(),
+                Arc::new(axiam_auth::machine::MachinePrincipals::new(
+                    service_account_repo.clone(),
+                    oauth2_client_repo.clone(),
+                )),
+            ),
+        ))
+        .with_sign_in_refusal_sink(Arc::new(
+            axiam_auth::sign_in_refusal::RepositorySignInRefusalSink::new(
+                SurrealAuditLogRepository::new(db.clone()),
             ),
         ));
         let password_reset_service = PasswordResetService::new(
@@ -903,6 +917,7 @@ impl<C: Connection + Clone> AppState<C> {
             health_checker: Arc::new(crate::health::AlwaysHealthy),
             job_health: Arc::new(crate::health::NoJobs),
             deployment_profile: axiam_core::models::deployment::DeploymentProfile::Full,
+            deployment_operators: Default::default(),
             audit_repo: SurrealAuditLogRepository::new(db.clone()),
             // Worker-local and still tracked: a test that stops a server sets
             // `NetworkWriteTasks::on` itself.
@@ -1024,6 +1039,7 @@ impl<C: Connection + Clone> AppState<C> {
                 // T21.5 — empty; it fills only for a tenant that enables
                 // client ID metadata documents.
                 cimd_cache: axiam_oauth2::cimd::ClientMetadataCache::new(),
+                login_hop_repo: axiam_db::SurrealLoginHopRepository::new(db.clone()),
             },
             federation: bundles::FederationState {
                 federation_config_repo: federation_config_repo.clone(),
@@ -1031,11 +1047,20 @@ impl<C: Connection + Clone> AppState<C> {
                 federation_login_state_repo: SurrealFederationLoginStateRepository::new(db.clone()),
                 sso_handoff_code_repo: SurrealSsoHandoffCodeRepository::new(db.clone()),
                 assertion_replay_repo: assertion_replay_repo.clone(),
+                external_token_replay_repo: axiam_db::SurrealExternalTokenReplayRepository::new(
+                    db.clone(),
+                ),
                 provider_id_token_replay_repo: axiam_db::SurrealProviderIdTokenReplayRepository::new(
                     db.clone(),
                 ),
                 federation_link_invitation_repo:
                     axiam_db::SurrealFederationLinkInvitationRepository::new(db.clone()),
+                federation_link_offer_repo: axiam_db::SurrealFederationLinkOfferRepository::new(
+                    db.clone(),
+                ),
+                federation_link_step_up_repo: axiam_db::SurrealFederationLinkStepUpRepository::new(
+                    db.clone(),
+                ),
                 oidc_federation_service: None,
                 #[cfg(feature = "saml")]
                 // R101W2-01: signature verification under the same gate as

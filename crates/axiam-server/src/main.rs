@@ -106,6 +106,8 @@ async fn main() -> std::io::Result<()> {
         "Global allocator: platform default (glibc malloc)"
     );
 
+    let mut config = load_config();
+
     // REQ-15 AC-1: install the process-level rustls CryptoProvider.
     // rustls 0.23 links BOTH `ring` and `aws-lc-rs` in this build (transitively —
     // e.g. via rustls-platform-verifier), so it cannot auto-select a default
@@ -115,21 +117,25 @@ async fn main() -> std::io::Result<()> {
     // outbound clients do not: lapin's connector and `ClientConfig::builder()`
     // resolve the process default, and reqwest 0.12 and lettre take it when
     // one is installed. Install AXIAM's one provider —
-    // `axiam_core::tls::crypto_provider()`, aws-lc-rs with X25519MLKEM768
-    // offered first (PQ-KEX) — once, before any listener or client is built,
-    // so every TLS connection this process makes or accepts uses it.
+    // `axiam_core::tls::outbound_crypto_provider()`, aws-lc-rs with
+    // X25519MLKEM768 offered first (PQ-KEX) or, on request, SecP384r1MLKEM1024
+    // (PQ-1) — once, before any listener or client is built, so every TLS
+    // connection this process makes uses it. A default cannot be replaced, so
+    // the configuration is loaded first; loading it opens no connection.
     // Idempotent: `false` means a provider was already installed.
-    if !axiam_core::tls::install_process_default() {
+    let prefer_strongest_kex = config.outbound_tls.prefer_strongest_kex;
+    if !axiam_core::tls::install_outbound_default(prefer_strongest_kex) {
         tracing::debug!("rustls default CryptoProvider was already installed");
     }
     if !axiam_core::tls::process_default_prefers_post_quantum() {
         tracing::warn!(
-            "the process-default rustls CryptoProvider does not offer X25519MLKEM768 \
-             first; outbound TLS (HTTP, SMTP, AMQP) will use classical key exchange"
+            "the process-default rustls CryptoProvider does not offer a post-quantum \
+             group first; outbound TLS (HTTP, SMTP, AMQP) will use classical key exchange"
         );
     }
-
-    let mut config = load_config();
+    if prefer_strongest_kex {
+        tracing::info!("outbound TLS offers the key-exchange group SecP384r1MLKEM1024 first");
+    }
 
     // ---------------------------------------------------------------------
     // Secrets
@@ -415,8 +421,7 @@ async fn main() -> std::io::Result<()> {
     // Clamp cleanup interval to 60..=3600 seconds (T-04-35).
     config.cleanup_interval_secs = config.cleanup_interval_secs.clamp(60, 3600);
 
-    // Load auth pepper (REQ-14 AC-1). Text, not a key: it is concatenated with
-    // the password before Argon2id rather than used as one.
+    // Load auth pepper (REQ-14 AC-1). Free text, not a 256-bit key.
     // SECURITY: do NOT log the pepper value. Wrapped in `SecretString`
     // (SECHRD-12) so the value can never be accidentally `Debug`-printed.
     //
@@ -443,6 +448,24 @@ async fn main() -> std::io::Result<()> {
         PepperSource::Unset => {
             tracing::info!("{}", pepper_unset_message());
         }
+    }
+
+    // CA-02: the pepper a rotation leaves behind (or, on a rolling rotation,
+    // the one it is about to introduce).
+    config.auth.pepper_previous = axiam_auth::secrets::previous_pepper(
+        secret_provider.as_ref(),
+        config.auth.pepper_previous.take(),
+    )
+    .unwrap_or_else(|e| panic!("reading the previous pepper failed: {e}"));
+    if let Err(refused) = config.auth.check_password_hash_form() {
+        panic!("{refused}");
+    }
+    if config.auth.password_hash_1_7_compat {
+        tracing::warn!(
+            "AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT=true: password hashes are stored in the form \
+             that 1.7 and earlier read. Unset it once every replica runs 1.8 or later and going \
+             back is ruled out; a pepper rotation is refused until then"
+        );
     }
 
     // OBS-1: install the process-wide client-secret hasher. Client secrets are
@@ -541,7 +564,7 @@ async fn main() -> std::io::Result<()> {
 
     // Q-11 / S-12: build the timing-equalisation dummy hash now, so the first
     // unknown-user refusal after a restart costs what every later one does.
-    axiam_auth::password::warm_up_equalisation();
+    axiam_auth::password::warm_up_equalisation(&config.auth.peppers());
 
     // Boot: mint a one-time bootstrap setup token if this database has never
     // been bootstrapped (SECHRD-04 / D-03b). No-op on every subsequent boot.
@@ -567,6 +590,24 @@ async fn main() -> std::io::Result<()> {
         Err(e) => {
             tracing::warn!(error = %e, "Failed to mint bootstrap setup token");
         }
+    }
+
+    // H-105: say which configured operators cannot act, and whether anybody can.
+    match axiam_server::boot::report_deployment_operators(
+        &config.deployment_operators,
+        &pool.handle_for_repo().current(),
+    )
+    .await
+    {
+        Ok(report) => {
+            for warning in report.warnings {
+                tracing::warn!("{warning}");
+            }
+            if let Some(nobody) = report.nobody {
+                tracing::info!("{nobody}");
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "Failed to look up the deployment operators"),
     }
 
     // Boot backfill: encrypt any legacy plaintext federation client_secret rows (D-12).
@@ -729,6 +770,7 @@ async fn main() -> std::io::Result<()> {
 /// [`axiam_db::SetupTokenRemint`].
 async fn remint_setup_token() -> i32 {
     let config = load_config();
+    axiam_core::tls::install_outbound_default(config.outbound_tls.prefer_strongest_kex);
 
     let pool = match axiam_db::DbPool::connect(&config.db).await {
         Ok(pool) => pool,

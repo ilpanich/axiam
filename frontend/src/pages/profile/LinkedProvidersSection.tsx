@@ -1,22 +1,29 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Link2, Loader2, Unlink } from "lucide-react";
 
+import { useStepUpConfirm } from "@/components/federation/useStepUpConfirm";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
+import { getApiErrorCode, getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
 import { invalidateEntity } from "@/lib/queryInvalidation";
 import {
   clearInvitation,
+  clearPendingStepUp,
   federationLinksService,
+  isManagedRefusal,
+  MANAGED_ACCOUNT_MESSAGE,
+  parseStepUpAction,
   peekInvitation,
   rememberPendingLink,
+  type FirstPassword,
   type LinkableProvider,
   type LinkedProvider,
 } from "@/services/federationLinks";
 import { ssoCallbackUrl } from "@/services/ssoLogin";
+import { useResendVerification } from "./useResendVerification";
 
 /** What `SsoCallbackPage` hands back after completing a link. */
 export interface LinkOutcomeState {
@@ -24,30 +31,54 @@ export interface LinkOutcomeState {
   /** The provider account that was linked (its email, or a masked subject). */
   linkedAccount?: string;
   alreadyLinked?: boolean;
+  /** A link removed after a step-up (H-134). */
+  unlinkedProvider?: string;
+  /** A failed step-up the person chose to try again. */
+  retryStepUp?: unknown;
 }
 
 /**
  * Profile → "Linked sign-in providers" (U-2b).
  *
  * Lists the providers linked to the signed-in account, starts a browser link
- * (the current password is asked for first — linking adds a way into the
- * account), and removes a link. The server refuses to remove the last way in.
+ * and removes a link. Either change is confirmed first, as the server says
+ * (`step_up`, H-134): with the current password, or by signing in again at a
+ * provider that is already linked. Where neither is possible the section says
+ * how to get a password. The server refuses to remove the last way in.
  *
  * An administrator's invitation, carried here from the mail by `/link-provider`,
  * preselects its provider and is sent with the start request, which spends it.
+ *
+ * An account managed by a provider (LINK-MANAGED) changes nothing here, except
+ * that an invitation still links the invited provider, and only that one.
  */
 export function LinkedProvidersSection() {
   const queryClient = useQueryClient();
   const location = useLocation();
   const outcome = (location.state ?? null) as LinkOutcomeState | null;
 
-  const [invitation] = useState(peekInvitation);
-  const [linking, setLinking] = useState<LinkableProvider | null>(null);
+  const [invitation, setInvitation] = useState(peekInvitation);
+  const [retryAction] = useState(() => parseStepUpAction(outcome?.retryStepUp));
+  const [linkingId, setLinkingId] = useState<string | null>(
+    retryAction?.kind === "link" ? retryAction.federationConfigId : null,
+  );
   const [password, setPassword] = useState("");
   const [startError, setStartError] = useState<string | null>(null);
-  const [unlinkTarget, setUnlinkTarget] = useState<LinkedProvider | null>(null);
+  const [unlinkId, setUnlinkId] = useState<string | null>(
+    retryAction?.kind === "unlink" ? retryAction.linkId : null,
+  );
   const [unlinkPassword, setUnlinkPassword] = useState("");
   const [unlinkError, setUnlinkError] = useState<string | null>(null);
+  const [stepUpError, setStepUpError] = useState<string | null>(null);
+  const verification = useResendVerification();
+  // A change was refused as managed, whatever the listing said before.
+  const [refusedAsManaged, setRefusedAsManaged] = useState(false);
+
+  // Being here means no step-up is under way: drop one that was abandoned.
+  useEffect(() => clearPendingStepUp(), []);
+  // Coming back from a provider, focus lands on what happened.
+  const outcomeRef = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => outcomeRef.current?.focus(), []);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["my-federation-links"],
@@ -55,13 +86,50 @@ export function LinkedProvidersSection() {
   });
 
   const links = data?.links ?? [];
+  // A provider manages this account: nothing here can change its links.
+  const managed = refusedAsManaged || data?.managed === true;
+  // A server without the step-up sends nothing, which is the password form.
+  const stepUp = data?.step_up ?? "password";
   const linkedConfigIds = new Set(links.map((l) => l.federation_config_id));
   const linkable = (data?.providers ?? []).filter(
-    (p) => p.linkable_in_browser && !linkedConfigIds.has(p.id),
+    (p) =>
+      p.linkable_in_browser &&
+      !linkedConfigIds.has(p.id) &&
+      (!managed || p.id === invitation?.federationConfigId),
   );
-  const invitedProvider = invitation
-    ? linkable.find((p) => p.id === invitation.federationConfigId)
-    : undefined;
+  const invitedProvider =
+    invitation && stepUp !== "unavailable"
+      ? linkable.find((p) => p.id === invitation.federationConfigId)
+      : undefined;
+  const linking = linkable.find((p) => p.id === linkingId) ?? null;
+  // A managed account hears why it cannot confirm only when it was invited.
+  const cannotConfirm = stepUp === "unavailable" && (!managed || linkable.length > 0);
+
+  /** The invitation is of no further use, here or after a reload. */
+  const dropInvitation = () => {
+    clearInvitation();
+    setInvitation(null);
+  };
+
+  /** A refusal that means the listing is out of date. */
+  const refreshOnRefusal = (err: unknown) => {
+    if (isManagedRefusal(err)) setRefusedAsManaged(true);
+    if (isManagedRefusal(err) || getApiErrorCode(err)?.startsWith("step_up_")) {
+      invalidateEntity(queryClient, "my-federation-links");
+    }
+  };
+
+  const confirmation = useStepUpConfirm({
+    links,
+    onStart: () => setStepUpError(null),
+    onError: (message, err) => {
+      // The step-up is open to a managed account while an invitation is.
+      if (isManagedRefusal(err)) dropInvitation();
+      refreshOnRefusal(err);
+      setStepUpError(message);
+    },
+  });
+  const confirmButtons = confirmation.buttons;
 
   const startMutation = useMutation({
     mutationFn: (provider: LinkableProvider) => {
@@ -83,12 +151,19 @@ export function LinkedProvidersSection() {
       window.location.assign(started.authorize_url);
     },
     onError: (err: unknown, provider) => {
+      refreshOnRefusal(err);
       const status = getApiErrorStatus(err);
-      if (status === 400 && invitation?.federationConfigId === provider.id) {
+      const refusedOutright = isManagedRefusal(err);
+      if (
+        (status === 400 || refusedOutright) &&
+        invitation?.federationConfigId === provider.id
+      ) {
         // Expired, used, or not for this account: drop it so the next attempt
         // is an ordinary self-service link.
-        clearInvitation();
+        dropInvitation();
       }
+      // The managed notice says it.
+      if (refusedOutright) return;
       setStartError(
         status === 401
           ? "Your current password was not accepted."
@@ -99,18 +174,21 @@ export function LinkedProvidersSection() {
 
   const unlinkMutation = useMutation({
     mutationFn: (link: LinkedProvider) =>
-      federationLinksService.unlink(link.id, unlinkPassword),
+      federationLinksService.unlink(link.id, { current_password: unlinkPassword }),
     onSuccess: () => {
-      setUnlinkTarget(null);
+      setUnlinkId(null);
       setUnlinkPassword("");
       setUnlinkError(null);
       invalidateEntity(queryClient, "my-federation-links");
     },
     onError: (err: unknown) => {
+      refreshOnRefusal(err);
       const status = getApiErrorStatus(err);
       setUnlinkError(
+        // For the last way in (409) the server says what to do, which depends
+        // on the account: an account without a password cannot just set one.
         status === 409
-          ? "This is your only way to sign in. Set a password or add a passkey first, then remove it."
+          ? getApiErrorMessage(err, "This is your only way to sign in.")
           : status === 401
             ? "Your current password was not accepted."
             : getApiErrorMessage(err, "Could not remove this link."),
@@ -119,9 +197,26 @@ export function LinkedProvidersSection() {
   });
 
   const beginLink = (provider: LinkableProvider) => {
-    setLinking(provider);
+    setLinkingId(provider.id);
+    setUnlinkId(null);
     setPassword("");
     setStartError(null);
+    setStepUpError(null);
+  };
+
+  const beginUnlink = (link: LinkedProvider) => {
+    setUnlinkId(link.id);
+    if (stepUp === "provider") setLinkingId(null);
+    setUnlinkPassword("");
+    setUnlinkError(null);
+    setStepUpError(null);
+  };
+
+  const cancelUnlink = () => {
+    setUnlinkId(null);
+    setUnlinkPassword("");
+    setUnlinkError(null);
+    setStepUpError(null);
   };
 
   return (
@@ -131,14 +226,55 @@ export function LinkedProvidersSection() {
         <h2 className="text-base font-semibold text-foreground">Linked sign-in providers</h2>
       </div>
 
-      {outcome?.linkedProvider && (
+      {(outcome?.linkedProvider || outcome?.unlinkedProvider) && (
         <p
+          ref={outcomeRef}
+          tabIndex={-1}
           role="status"
           className="mb-4 flex items-center gap-2 text-sm text-emerald-400"
         >
           <CheckCircle2 size={14} aria-hidden="true" />
-          {linkOutcomeMessage(outcome.linkedProvider, outcome.linkedAccount, outcome.alreadyLinked)}
+          {outcome.linkedProvider
+            ? linkOutcomeMessage(
+                outcome.linkedProvider,
+                outcome.linkedAccount,
+                outcome.alreadyLinked,
+              )
+            : `${outcome.unlinkedProvider} was unlinked from your account.`}
         </p>
+      )}
+
+      {managed && (
+        <p
+          role="status"
+          className="mb-4 rounded-md border border-primary/30 bg-primary/10 p-3 text-sm text-foreground"
+        >
+          {MANAGED_ACCOUNT_MESSAGE}
+        </p>
+      )}
+
+      {cannotConfirm && !error && (
+        <div className="mb-4 rounded-md border border-amber-400/30 bg-amber-400/10 p-3 text-sm">
+          <p role="status" className="text-foreground">
+            {unavailableText(data?.first_password)}
+          </p>
+          {data?.first_password === "verify_email_first" && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="mt-2"
+              disabled={verification.isPending}
+              onClick={verification.resend}
+            >
+              {verification.isPending ? "Sending..." : "Resend verification email"}
+            </Button>
+          )}
+          {verification.message && (
+            <p role="status" className="mt-2 text-muted-foreground">
+              {verification.message}
+            </p>
+          )}
+        </div>
       )}
 
       {invitedProvider && !linking && (
@@ -180,7 +316,36 @@ export function LinkedProvidersSection() {
                       {new Date(link.created_at).toLocaleDateString()}
                     </p>
                   </div>
-                  {unlinkTarget?.id === link.id ? (
+                  {managed || stepUp === "unavailable" ? null : unlinkId !== link.id ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Unlink ${link.provider_name}`}
+                      onClick={() => beginUnlink(link)}
+                    >
+                      <Unlink size={14} aria-hidden="true" />
+                      Unlink
+                    </Button>
+                  ) : stepUp === "provider" ? (
+                    <div
+                      role="group"
+                      aria-label={`Confirm unlinking ${link.provider_name}`}
+                      className="flex flex-wrap items-center justify-end gap-2"
+                    >
+                      <p className="w-full text-right text-xs text-muted-foreground">
+                        Sign in again to confirm removing {link.provider_name}.
+                      </p>
+                      {confirmButtons({ kind: "unlink", linkId: link.id })}
+                      <Button type="button" size="sm" variant="outline" onClick={cancelUnlink}>
+                        Cancel
+                      </Button>
+                      {stepUpError && (
+                        <p role="alert" className="w-full text-right text-sm text-destructive">
+                          {stepUpError}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
                     <form
                       className="flex items-end gap-2"
                       onSubmit={(e) => {
@@ -209,47 +374,60 @@ export function LinkedProvidersSection() {
                       >
                         Remove
                       </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setUnlinkTarget(null);
-                          setUnlinkPassword("");
-                          setUnlinkError(null);
-                        }}
-                      >
+                      <Button type="button" size="sm" variant="outline" onClick={cancelUnlink}>
                         Cancel
                       </Button>
                     </form>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={`Unlink ${link.provider_name}`}
-                      onClick={() => {
-                        setUnlinkTarget(link);
-                        setUnlinkPassword("");
-                        setUnlinkError(null);
-                      }}
-                    >
-                      <Unlink size={14} aria-hidden="true" />
-                      Unlink
-                    </Button>
                   )}
                 </li>
               ))}
             </ul>
           )}
 
-          {unlinkError && (
+          {/* The form that would show it went with the invitation. */}
+          {managed && !linking && startError && (
+            <p role="alert" className="text-sm text-destructive">
+              {startError}
+            </p>
+          )}
+
+          {unlinkError && !managed && (
             <p role="alert" className="flex items-start gap-2 text-sm text-destructive">
               <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
               {unlinkError}
             </p>
           )}
 
-          {linking ? (
+          {stepUp === "unavailable" ? null : linking && stepUp === "provider" ? (
+            <div
+              role="group"
+              aria-label={`Confirm linking ${linking.provider_name}`}
+              className="space-y-3 rounded-md border border-white/10 p-4"
+            >
+              <p className="text-sm text-foreground">
+                Linking {linking.provider_name} lets it sign you in to this account. Confirm by
+                signing in again at a provider that is already linked; you will then be sent to{" "}
+                {linking.provider_name}.
+              </p>
+              {stepUpError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {stepUpError}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {confirmButtons({ kind: "link", federationConfigId: linking.id })}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setLinkingId(null)}
+                  disabled={confirmation.isPending}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : linking ? (
             <form
               className="space-y-3 rounded-md border border-white/10 p-4"
               onSubmit={(e) => {
@@ -286,7 +464,7 @@ export function LinkedProvidersSection() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => setLinking(null)}
+                  onClick={() => setLinkingId(null)}
                   disabled={startMutation.isPending}
                 >
                   Cancel
@@ -294,6 +472,8 @@ export function LinkedProvidersSection() {
               </div>
             </form>
           ) : (
+            // A managed account has the invitation's own button, and no other.
+            !managed &&
             linkable.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {linkable.map((p) => (
@@ -308,6 +488,24 @@ export function LinkedProvidersSection() {
       )}
     </section>
   );
+}
+
+/**
+ * Why this account cannot change its links, and the way to a password (the
+ * server design's texts, H-134). An unknown hint gets the one that promises
+ * nothing.
+ */
+function unavailableText(firstPassword: FirstPassword | undefined): string {
+  const common =
+    "None of the providers linked to this account can confirm that you signed in just now, so this change needs a password, and this account has none.";
+  switch (firstPassword) {
+    case "reset_mail":
+      return `${common} To set one, sign out and use 'Forgot password' on the sign-in page. We will send a mail to your address.`;
+    case "verify_email_first":
+      return `${common} First verify your email address in your profile. Then sign out and use 'Forgot password' on the sign-in page.`;
+    default:
+      return `${common} You cannot set one yourself while these providers are linked. Please ask your administrator.`;
+  }
 }
 
 /**

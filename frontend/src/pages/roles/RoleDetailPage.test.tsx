@@ -10,7 +10,9 @@ vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { RoleDetailPage } from "./RoleDetailPage";
 import { makeClient } from "@/test/renderWithProviders";
+import { ASSIGNMENT_GONE } from "@/lib/assignmentText";
 import { setToastDispatch } from "@/hooks/useToast";
+import { useAuthStore } from "@/stores/auth";
 
 const role = {
   id: "r1",
@@ -114,6 +116,13 @@ function defaultData(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** For the tests that assign: a held scope is not offered a second time. */
+const nothingAssigned = {
+  [URLS.users]: [],
+  [URLS.groups]: [],
+  [URLS.serviceAccounts]: [],
+};
+
 function renderPage() {
   const client = makeClient();
   const router = createMemoryRouter(
@@ -201,7 +210,7 @@ describe("RoleDetailPage", () => {
   });
 
   it("surfaces an assign-group error from the service", async () => {
-    routeGet(defaultData());
+    routeGet(defaultData(nothingAssigned));
     apiMock.post.mockRejectedValue(new Error("Assign failed"));
     renderPage();
     await screen.findByText("Editor");
@@ -516,7 +525,7 @@ describe("RoleDetailPage", () => {
   });
 
   it("validates group selection then assigns a group", async () => {
-    routeGet(defaultData());
+    routeGet(defaultData(nothingAssigned));
     apiMock.post.mockResolvedValue(res(undefined));
     renderPage();
     await screen.findByText("Editor");
@@ -534,7 +543,7 @@ describe("RoleDetailPage", () => {
   });
 
   it("assigns a user via the user search dialog", async () => {
-    routeGet(defaultData());
+    routeGet(defaultData(nothingAssigned));
     apiMock.post.mockResolvedValue(res(undefined));
     renderPage();
     await userEvent.click(await screen.findByRole("button", { name: /Assign User/ }));
@@ -643,7 +652,7 @@ describe("RoleDetailPage", () => {
   });
 
   it("assigns a group scoped to the resource picked in the dialog", async () => {
-    routeGet(defaultData());
+    routeGet(defaultData(nothingAssigned));
     apiMock.post.mockResolvedValue(res(undefined));
     renderPage();
     await screen.findByText("Editor");
@@ -665,7 +674,7 @@ describe("RoleDetailPage", () => {
   });
 
   it("leaves the scope picker on global by default", async () => {
-    routeGet(defaultData());
+    routeGet(defaultData(nothingAssigned));
     apiMock.post.mockResolvedValue(res(undefined));
     renderPage();
     await userEvent.click(await screen.findByRole("button", { name: /Assign User/ }));
@@ -711,7 +720,7 @@ describe("RoleDetailPage", () => {
   });
 
   it("assigns the role to a service account", async () => {
-    routeGet(defaultData());
+    routeGet(defaultData(nothingAssigned));
     apiMock.post.mockResolvedValue(res(undefined));
     renderPage();
 
@@ -755,10 +764,8 @@ describe("RoleDetailPage", () => {
   });
 
   it("surfaces the server's refusal verbatim when the grant already exists", async () => {
-    // The server holds `has_role` unique on (subject, role), so a second
-    // assignment is a 409 whatever scope is asked for. A generic "failed to
-    // assign" would hide which of the two failures it was.
-    routeGet(defaultData());
+    // A refusal that is not the duplicate `409` is the server's own sentence.
+    routeGet(defaultData(nothingAssigned));
     apiMock.post.mockRejectedValue(new Error("already holds this role"));
     renderPage();
 
@@ -1026,10 +1033,39 @@ describe("RoleDetailPage — dismissal and refused writes", () => {
     );
   });
 
-  it("toasts the 409 an already-assigned user produces, which the dialog swallows", async () => {
+  // S2-R6: 404 — somebody else removed the assignment first.
+  it.each([
+    ["users", "Unassign alice", URLS.users],
+    ["groups", "Unassign group Admins", URLS.groups],
+    ["service accounts", "Unassign service account ingest-worker", URLS.serviceAccounts],
+  ])("re-reads the %s when the assignment is already gone", async (tab, button, url) => {
     routeGet(defaultData());
+    apiMock.delete.mockRejectedValue({
+      response: { status: 404, data: { error: "not_found", message: "Entity not found" } },
+    });
+    const toastSpy = vi.fn();
+    setToastDispatch(toastSpy);
+    renderPage();
+    await screen.findByText("Editor");
+    await userEvent.click(screen.getByRole("button", { name: tab }));
+    await userEvent.click(await screen.findByRole("button", { name: button }));
+    const reads = () => apiMock.get.mock.calls.filter(([u]) => u === url).length;
+    const before = reads();
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" })
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    expect(toastSpy).toHaveBeenCalledWith({ description: ASSIGNMENT_GONE });
+  });
+
+  it("toasts the 409 an already-assigned user produces, which the dialog swallows", async () => {
+    routeGet(defaultData(nothingAssigned));
     apiMock.post.mockRejectedValue({
-      response: { status: 409, data: { message: "User already holds this role" } },
+      response: {
+        status: 409,
+        data: { error: "already_exists", message: "Entity already exists: role_assignment" },
+      },
     });
     const toastSpy = vi.fn();
     setToastDispatch(toastSpy);
@@ -1042,7 +1078,7 @@ describe("RoleDetailPage — dismissal and refused writes", () => {
 
     await waitFor(() =>
       expect(toastSpy).toHaveBeenCalledWith({
-        description: "User already holds this role",
+        description: "This user already has this role on the selected scope.",
         variant: "destructive",
       })
     );
@@ -1090,7 +1126,7 @@ describe("RoleDetailPage — inherit (S-10b)", () => {
   });
 
   it("offers it in the group and service-account dialogs, and sends it", async () => {
-    routeGet(defaultData());
+    routeGet(defaultData(nothingAssigned));
     apiMock.post.mockResolvedValue(res(undefined));
     renderPage();
     await screen.findByText("Editor");
@@ -1190,6 +1226,7 @@ describe("RoleDetailPage — inherit (S-10b)", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent(/between the two calls the user does not hold it/);
     expect(dialog).toHaveTextContent(/on a deny it re-opens the descendants/);
+    expect(dialog).toHaveTextContent(/If the role denies, the deny is lifted between the two calls/);
     await userEvent.click(within(dialog).getByRole("button", { name: "Apply here only" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(apiMock.delete).toHaveBeenCalledWith(`${URLS.users}/u1`, {
@@ -1215,6 +1252,9 @@ describe("RoleDetailPage — inherit (S-10b)", () => {
     await userEvent.click(screen.getByRole("button", { name: "groups" }));
     await userEvent.click(
       screen.getByRole("button", { name: "Extend Admins's Editor assignment to the descendants of Reports" })
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      /If the role denies, the deny is lifted between the two calls/
     );
     await userEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Include descendants" })
@@ -1369,16 +1409,148 @@ describe("RoleDetailPage — making a role global (S-10b)", () => {
     await toggleGlobalAndSave();
     expect(
       await screen.findByRole("dialog", { name: "Make this role global?" })
-    ).toHaveTextContent(/Could not check whether "Editor" has assignments made to stop/);
+    ).toHaveTextContent(/Could not check the assignments of "Editor", so the number of scoped assignments is unknown\..*Make it global anyway\?/);
     expect(apiMock.put).not.toHaveBeenCalled();
   });
 
-  it("I4 twin: with only cascading assignments, saves at once with no question", async () => {
+  async function question(overrides: Record<string, unknown>) {
+    routeGet(defaultData(overrides));
+    renderPage();
+    await toggleGlobalAndSave();
+    return screen.findByRole("dialog", { name: "Make this role global?" });
+  }
+
+  const nothing = { [URLS.users]: [], [URLS.groups]: [], [URLS.serviceAccounts]: [] };
+
+  afterEach(() => useAuthStore.setState({ user: null, isAuthenticated: false }));
+
+  it("counts cascading scoped assignments of one kind, with no split", async () => {
+    const dialog = await question({
+      ...nothing,
+      [URLS.users]: [
+        { user: users[0], resource_id: "res1" },
+        { user: users[0], resource_id: "res2" },
+        { user: users[0], resource_id: null },
+      ],
+    });
+    expect(dialog).toHaveAccessibleDescription(
+      'Making "Editor" global widens 2 scoped assignments to the whole tenant. ' +
+        "Each then applies to every resource, not only the one it names, because a global role ignores where it is assigned. " +
+        "A deny among its grants would then deny there too. Make it global anyway?"
+    );
+    expect(within(dialog).getByRole("button", { name: "Keep it scoped" })).toHaveFocus();
+  });
+
+  it("splits the count when more than one kind is involved", async () => {
+    const dialog = await question({
+      [URLS.users]: [
+        { user: users[0], resource_id: "res1" },
+        { user: users[0], resource_id: "res2" },
+      ],
+      [URLS.groups]: [{ group: groups[0], resource_id: "res1" }],
+      [URLS.serviceAccounts]: [{ service_account: serviceAccounts[0], resource_id: "res2" }],
+    });
+    expect(dialog).toHaveTextContent(
+      "widens 4 scoped assignments to the whole tenant: 2 to users, 1 to a group and 1 to a service account."
+    );
+  });
+
+  it("cancelling leaves the role unchanged", async () => {
+    const dialog = await question({ [URLS.users]: [{ user: users[0], resource_id: "res1" }] });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Keep it scoped" }));
+    expect(await screen.findByRole("dialog", { name: "Edit Role" })).toBeInTheDocument();
+    expect(apiMock.put).not.toHaveBeenCalled();
+  });
+
+  function atOrganizationScope() {
+    useAuthStore.setState({
+      user: {
+        id: "admin",
+        username: "org-admin",
+        email: "o@x.io",
+        permissions: ["*"],
+        tenant_id: "org-tenant",
+        principal_tenant_id: "org-tenant",
+        org_id: "o1",
+        organization_level: true,
+      },
+      activeTenantId: null,
+      isAuthenticated: true,
+      isInitializing: false,
+    });
+  }
+
+  const limited = { tenant_scope: ["t2"] };
+
+  it("stays truthful for an organization-scope role with both kinds of row", async () => {
+    atOrganizationScope();
+    const dialog = await question({
+      [URLS.users]: [
+        // Scoped and tenant-limited: gains nothing, so it is not counted or named.
+        { user: users[0], resource_id: "res1", inherit: false, ...limited },
+        { user: users[0], resource_id: null },
+      ],
+      [URLS.groups]: [{ group: groups[0], resource_id: "res2", inherit: false }],
+      [URLS.serviceAccounts]: [],
+    });
+    expect(dialog).toHaveTextContent(
+      "widens 1 scoped assignment to every resource of the organization scope. An assignment that names a resource is not carried into the tenants."
+    );
+    expect(dialog).toHaveTextContent('1 assignment made to stop at its resource (inherit: false): group "Admins" at "Reports".');
+    expect(dialog).toHaveTextContent("applies it at every resource of the organization scope, including");
+    expect(dialog).toHaveTextContent("It also carries 1 assignment that names no resource into every tenant of the organization.");
+    expect(dialog).not.toHaveTextContent(/Alice A|whole tenant/);
+  });
+
+  it.each([
+    [
+      "unlimited rows",
+      {
+        [URLS.users]: [{ user: users[0], resource_id: null }],
+        [URLS.groups]: [{ group: groups[0], resource_id: null }],
+      },
+      'Making "Editor" global carries 2 assignments that name no resource into every tenant of the organization: 1 to a user and 1 to a group.',
+    ],
+    [
+      "a tenant-limited row",
+      { [URLS.users]: [{ user: users[0], resource_id: null, ...limited }] },
+      'Making "Editor" global carries 1 assignment that names no resource into the tenants it selects.',
+    ],
+    [
+      "both",
+      {
+        [URLS.users]: [
+          { user: users[0], resource_id: null },
+          { user: { ...users[0], id: "u2" }, resource_id: null, ...limited },
+        ],
+      },
+      "carries 2 assignments that name no resource into the tenants. Of those, 1 reaches every tenant of the organization and 1 only the tenants selected for it.",
+    ],
+  ])("asks at organization scope about %s naming no resource", async (_, rows, text) => {
+    atOrganizationScope();
+    const dialog = await question({ ...nothing, ...rows });
+    expect(dialog).toHaveTextContent(text);
+    expect(dialog).not.toHaveTextContent(/scoped assignment/);
+    expect(apiMock.put).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing at organization scope when the assignments gain nothing", async () => {
+    atOrganizationScope();
     routeGet(
       defaultData({
-        [URLS.users]: [{ user: users[0], resource_id: "res1" }],
+        ...nothing,
+        [URLS.users]: [{ user: users[0], resource_id: "res1", inherit: false, ...limited }],
       })
     );
+    apiMock.put.mockResolvedValue(res({ ...role, is_global: true }));
+    renderPage();
+    await toggleGlobalAndSave();
+    await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog", { name: "Make this role global?" })).not.toBeInTheDocument();
+  });
+
+  it("with no scoped assignment, saves at once with no question", async () => {
+    routeGet(defaultData());
     apiMock.put.mockResolvedValue(res({ ...role, is_global: true }));
     renderPage();
     await toggleGlobalAndSave();
@@ -1413,5 +1585,171 @@ describe("RoleDetailPage — making a role global (S-10b)", () => {
     await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
     expect(readsAtPut).toBe(readsBefore);
     expect(screen.queryByRole("dialog", { name: "Make this role global?" })).not.toBeInTheDocument();
+  });
+});
+
+// ─── RS-1 — one role on several scopes ────────────────────────────────────────
+
+describe("RoleDetailPage — one subject on several scopes (RS-1)", () => {
+  const twice = <K extends string, T>(key: K, subject: T) => [
+    { ...({ [key]: subject } as Record<K, T>), resource_id: "res1" },
+    { ...({ [key]: subject } as Record<K, T>), resource_id: "res2" },
+  ];
+  const duplicate = {
+    response: {
+      status: 409,
+      data: { error: "already_exists", message: "Entity already exists: role_assignment" },
+    },
+  };
+  const TABS = {
+    users: {
+      list: URLS.users,
+      rows: twice("user", users[0]),
+      unassign: "Unassign alice",
+      path: `${URLS.users}/u1`,
+    },
+    groups: {
+      list: URLS.groups,
+      rows: twice("group", groups[0]),
+      unassign: "Unassign group Admins",
+      path: `${URLS.groups}/g1`,
+    },
+    "service accounts": {
+      list: URLS.serviceAccounts,
+      rows: twice("service_account", serviceAccounts[0]),
+      unassign: "Unassign service account ingest-worker",
+      path: `${URLS.serviceAccounts}/sa1`,
+    },
+  };
+
+  afterEach(() => setToastDispatch(null));
+
+  it.each(Object.entries(TABS))(
+    "lists a subject twice on the %s tab and removes the row that was chosen",
+    async (tab, { list, rows, unassign, path }) => {
+      routeGet(defaultData({ [list]: rows }));
+      apiMock.delete.mockResolvedValue(res(undefined));
+      renderPage();
+      await screen.findByText("Editor");
+      await userEvent.click(screen.getByRole("button", { name: tab }));
+      expect(
+        await screen.findByRole("button", { name: `${unassign} under Billing` })
+      ).toBeInTheDocument();
+      await userEvent.click(
+        screen.getByRole("button", { name: `${unassign} under Reports` })
+      );
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveTextContent(/under "Reports"/);
+      expect(dialog).toHaveTextContent(
+        /Only this assignment is removed; the other assignments of this role are left alone/
+      );
+      await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+      await waitFor(() =>
+        expect(apiMock.delete).toHaveBeenCalledWith(path, {
+          params: { resource_id: "res2" },
+        })
+      );
+      expect(apiMock.delete).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it("says which row goes when the unscoped one is removed, and what a global role keeps", async () => {
+    routeGet(
+      defaultData({
+        [URLS.role]: { ...role, is_global: true },
+        [URLS.users]: [
+          { user: users[0], resource_id: null },
+          { user: users[0], resource_id: "res1", inherit: false },
+        ],
+      })
+    );
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Unassign alice (not resource-scoped)" })
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(/Only the tenant-wide assignment is removed/);
+    expect(dialog).toHaveTextContent(/keeps applying to every resource/);
+    // A global role stops nowhere, whatever the row was written with.
+    expect(screen.queryByText("This resource only")).not.toBeInTheDocument();
+    expect(screen.getByText("Billing")).toHaveAttribute(
+      "title",
+      expect.stringContaining("the role is global")
+    );
+  });
+
+  it("offers a user who holds the role on every scope but the one selected", async () => {
+    routeGet(defaultData());
+    apiMock.post.mockResolvedValue(res(undefined));
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: /Assign User/ }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Search users"), "al");
+    expect(await within(dialog).findByText("Already assigned")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Assign" })).not.toBeInTheDocument();
+
+    await userEvent.selectOptions(within(dialog).getByLabelText("Scope"), "res1");
+    expect(within(dialog).getByRole("note")).toHaveTextContent(/already holds this role tenant-wide/);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Assign" }));
+    await waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith(URLS.users, {
+        user_id: "u1",
+        resource_id: "res1",
+      })
+    );
+  });
+
+  it.each([
+    ["groups", /Assign Group/, "Group", "g1", "group"],
+    ["service accounts", /Assign Service Account/, "Service account", "sa1", "service account"],
+  ] as const)(
+    "disables a held subject in the %s dialog, and words the 409",
+    async (tab, open, label, id, kind) => {
+      routeGet(defaultData());
+      apiMock.post.mockRejectedValue(duplicate);
+      renderPage();
+      await screen.findByText("Editor");
+      await userEvent.click(screen.getByRole("button", { name: tab }));
+      await userEvent.click(screen.getByRole("button", { name: open }));
+      const dialog = screen.getByRole("dialog");
+      const held = await within(dialog).findByRole("option", { name: /already assigned/ });
+      expect(held).toBeDisabled();
+
+      await userEvent.selectOptions(within(dialog).getByLabelText("Scope"), "res1");
+      expect(held).toBeEnabled();
+      await userEvent.selectOptions(within(dialog).getByLabelText(label), id);
+      expect(within(dialog).getByRole("note")).toHaveTextContent(/tenant-wide/);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Assign" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        `This ${kind} already has this role on the selected scope.`
+      );
+      expect(apiMock.post).toHaveBeenCalledTimes(1);
+
+      // Picked while free, then the scope moved to the held one.
+      await userEvent.selectOptions(within(dialog).getByLabelText("Scope"), "");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Assign" }));
+      expect(apiMock.post).toHaveBeenCalledTimes(1);
+    }
+  );
+});
+
+describe("RoleDetailPage — scope caption of a global role", () => {
+  it.each([
+    ["users", /Assign User/, "user"],
+    ["groups", /Assign Group/, "group"],
+    ["service accounts", /Assign Service Account/, "service account"],
+  ] as const)("is truthful in the %s dialog", async (tab, open, kind) => {
+    routeGet(defaultData({ [URLS.role]: { ...role, is_global: true } }));
+    renderPage();
+    await screen.findByText("Editor");
+    await userEvent.click(screen.getByRole("button", { name: tab }));
+    await userEvent.click(screen.getByRole("button", { name: open }));
+    const dialog = screen.getByRole("dialog");
+    await within(dialog).findByRole("option", { name: /Billing/ });
+    await userEvent.selectOptions(within(dialog).getByLabelText("Scope"), "res1");
+    expect(dialog).toHaveTextContent(
+      `This role is global: the ${kind} gets it on every resource of the tenant, not only the selected one.`
+    );
+    expect(dialog).not.toHaveTextContent(/only under the selected resource/);
   });
 });

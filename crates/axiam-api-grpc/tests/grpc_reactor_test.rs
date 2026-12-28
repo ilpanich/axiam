@@ -551,3 +551,41 @@ async fn a_full_profile_without_a_transport_keeps_unavailable() {
         .expect_err("refused");
     assert_eq!(status.code(), tonic::Code::Unavailable);
 }
+
+/// F1 on gRPC: an RPT of a user who holds `reactors:*` is not that user's
+/// sign-in, so it cannot administer reactors. The control is the user's own
+/// token on the same call.
+#[tokio::test]
+async fn create_reactor_refuses_an_rpt_of_a_permitted_user() {
+    let (db, tenant_id, user_id) = setup().await;
+    grant_all_reactor_permissions(&db, tenant_id, user_id).await;
+    let auth_config = test_auth_config();
+    let own = mint_token(tenant_id, user_id, &auth_config);
+    let rpt = axiam_auth::token::issue_rpt(
+        user_id,
+        tenant_id,
+        Uuid::nil(),
+        vec![axiam_core::models::uma::RptPermission {
+            resource_id: Uuid::new_v4(),
+            resource_scopes: vec!["view".into()],
+            exp: chrono::Utc::now().timestamp() + 300,
+        }],
+        300,
+        Some(Uuid::new_v4()),
+        &auth_config,
+        None,
+    )
+    .unwrap();
+    let (endpoint, _shutdown) = start_test_server(&db, make_engine(&db), auth_config).await;
+
+    let refused = authed_client!(endpoint.clone(), rpt)
+        .create_reactor(create_request("by-rpt", false))
+        .await
+        .expect_err("an RPT administered reactors as its user");
+    assert_eq!(refused.code(), tonic::Code::Unauthenticated, "{refused:?}");
+
+    authed_client!(endpoint, own)
+        .create_reactor(create_request("by-user", false))
+        .await
+        .expect("the user's own token may create a reactor");
+}

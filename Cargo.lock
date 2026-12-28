@@ -418,9 +418,9 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "ammonia"
-version = "4.2.6"
+version = "4.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89ff51a816ac1c26ca15222a619c97b5a88a6b5ffc6884d3c4fdd72bb210b7be"
+checksum = "46e8e86c5554732f3adf61fa85d9e5acd628c3399fce7211147b32a724532156"
 dependencies = [
  "cssparser",
  "html5ever",
@@ -1207,6 +1207,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rsa 0.10.0",
  "rustls",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1243,7 +1244,6 @@ dependencies = [
  "hex",
  "rcgen",
  "reqwest 0.12.28",
- "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1282,8 +1282,10 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "config",
+ "futures-util",
  "hex",
  "jsonwebtoken 12.0.0",
+ "ldap3_proto",
  "pkcs1 0.8.0",
  "rand 0.10.5",
  "rcgen",
@@ -1302,6 +1304,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-test",
+ "tokio-util",
  "tonic",
  "tracing",
  "tracing-actix-web",

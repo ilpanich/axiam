@@ -157,3 +157,111 @@ async fn rate_limit_bucket_sweep_selection_is_index_satisfied() {
         "rate_limit_bucket sweep selection",
     );
 }
+
+// ---------------------------------------------------------------------------
+// SCIM-SEARCH: `externalId eq` on users and groups
+// ---------------------------------------------------------------------------
+
+/// The filters of `list_by_external_id` in the user and the group repository.
+#[tokio::test]
+async fn external_id_searches_are_index_satisfied() {
+    let db = fresh_db().await;
+    for (table, status, index) in [
+        (
+            "user",
+            " status != 'Deleted' AND",
+            "idx_user_tenant_scim_external_id",
+        ),
+        ("group", "", "idx_group_tenant_scim_external_id"),
+    ] {
+        for (select, rest) in [
+            ("count() AS total", "GROUP ALL"),
+            ("*", "ORDER BY created_at ASC LIMIT 100 START 0"),
+        ] {
+            let mut res = db
+                .query(format!(
+                    "SELECT {select} FROM {table} WHERE tenant_id = $tenant_id AND{status} \
+                     metadata.scim.externalId = $external_id {rest} EXPLAIN"
+                ))
+                .bind(("tenant_id", uuid::Uuid::new_v4().to_string()))
+                .bind(("external_id", "ext".to_string()))
+                .await
+                .unwrap();
+            let plan: Vec<Json> = res.take(0).unwrap();
+            let what = format!("{table} externalId search");
+            assert_no_table_scan(&plan, &what);
+            // A count one index answers whole is shown without its name; without
+            // that index the plan is an `IndexScan` and a `Filter`.
+            if operators(&plan).iter().any(|o| o == "IndexCountScan") {
+                continue;
+            }
+            assert_uses_index(&plan, index, &what);
+        }
+    }
+}
+
+/// CONSENT-IP: a page of `clear_removed_accounts_client_data` reads a range of
+/// record keys and stops at its limit; it neither filters nor sorts the table.
+#[tokio::test]
+async fn a_consent_sweep_page_reads_only_its_key_range() {
+    let db = fresh_db().await;
+    let mut res = db
+        .query(format!(
+            "SELECT id FROM consent:⟨{}⟩>.. LIMIT 500 EXPLAIN",
+            uuid::Uuid::nil()
+        ))
+        .await
+        .unwrap();
+    let plan: Vec<Json> = res.take(0).unwrap();
+    assert_eq!(operators(&plan), ["SelectProject", "Limit", "RecordIdScan"]);
+}
+
+/// SESSION-SWEEP: a page of either sweep reads a range of record keys and stops
+/// at its limit, whatever the table holds. The selections are the sweep's own.
+#[tokio::test]
+async fn a_session_sweep_page_reads_only_its_key_range() {
+    let db = fresh_db().await;
+    for table in ["session", "session_client"] {
+        let page = axiam_db::repository::session_sweep_page(table, uuid::Uuid::nil());
+        let mut res = db
+            .query(format!("{page} EXPLAIN"))
+            .bind(("limit", 500_i64))
+            .bind(("before", chrono::Utc::now()))
+            .await
+            .unwrap();
+        let plan: Vec<Json> = res.take(0).unwrap();
+        assert_eq!(
+            operators(&plan),
+            ["SelectProject", "Limit", "RecordIdScan"],
+            "{table}: {plan:#?}"
+        );
+    }
+}
+
+/// SESSION-SWEEP: what the sweep looks up for a row is an index read on both
+/// columns, so it does not grow with the tenant's tokens or sessions. That holds
+/// for bound parameters only, hence no variable of a closure or loop in them.
+#[tokio::test]
+async fn the_lookups_of_the_session_sweep_use_both_index_columns() {
+    use axiam_db::repository::{session_sweep_lineage_read, session_sweep_token_reads};
+    let db = fresh_db().await;
+    let mut lookups = session_sweep_token_reads(7).to_vec();
+    lookups.push(session_sweep_lineage_read(7));
+    for lookup in lookups {
+        let mut res = db
+            .query(format!("{lookup} EXPLAIN"))
+            .bind(("before", chrono::Utc::now()))
+            .bind(("tenant_7", "the-tenant"))
+            .bind(("session_7", "the-session"))
+            .bind(("lineage_7", "the-session"))
+            .await
+            .unwrap();
+        let plan: Vec<Json> = res.take(0).unwrap();
+        assert!(
+            serde_json::to_string(&plan)
+                .unwrap()
+                .contains("['the-tenant', 'the-session']"),
+            "{lookup}: {plan:#?}"
+        );
+    }
+}

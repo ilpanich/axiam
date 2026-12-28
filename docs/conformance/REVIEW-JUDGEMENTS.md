@@ -142,9 +142,11 @@ notice is absent otherwise).
   (mirrors the suite's own module; it builds the second session with a helper
   rather than driving the real sign-in page, so the sign-in-page half is
   evidenced by the live run and the image, not by that test).
-- A forged marker cannot make an old session look reauthenticated: the code is
-  issued, but `auth_time` is still the old authentication
-  (`oauth2_honour_lane_test.rs::a_forged_return_leg_marker_cannot_make_an_old_session_look_reauthenticated`).
+- A forged marker cannot stand in for the reauthentication: without the
+  server's own record of the first leg, and a sign-in later than it, the answer
+  is `login_required` (H-009;
+  `oauth2_honour_lane_test.rs::a_forged_return_leg_marker_cannot_make_an_old_session_look_reauthenticated`,
+  `::h009_the_return_to_the_server_hands_out_is_not_a_sign_in`).
 
 **Why that is conformant.** OpenID Connect Core 1.0 §3.1.2.1, `prompt=login`:
 *"The Authorization Server SHOULD prompt the End-User for reauthentication. If

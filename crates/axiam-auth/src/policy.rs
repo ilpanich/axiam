@@ -15,7 +15,7 @@ use axiam_core::repository::PasswordHistoryRepository;
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
-use crate::password::verify_password;
+use crate::password::{PasswordVerdict, Peppers};
 
 // -----------------------------------------------------------------------
 // Violation types
@@ -250,7 +250,7 @@ pub async fn check_hibp(
 /// If `history_count` is 0, no check is performed.
 pub async fn check_history<R: PasswordHistoryRepository>(
     password: &str,
-    pepper: Option<&str>,
+    peppers: &Peppers,
     tenant_id: Uuid,
     user_id: Uuid,
     history_count: u32,
@@ -267,10 +267,12 @@ pub async fn check_history<R: PasswordHistoryRepository>(
         // CPU-bound Argon2 verify runs in spawn_blocking (CQ-B02).
         let pw_owned = password.to_string();
         let hash_owned = entry.password_hash.clone();
-        let pepper_owned = pepper.map(str::to_string);
+        let peppers = peppers.clone();
         let entry_id = entry.id;
         let result = tokio::task::spawn_blocking(move || {
-            verify_password(&pw_owned, &hash_owned, pepper_owned.as_deref())
+            peppers
+                .verify(&pw_owned, &hash_owned)
+                .map(PasswordVerdict::is_match)
         })
         .await
         .map_err(|e| {
@@ -308,7 +310,7 @@ pub async fn check_history<R: PasswordHistoryRepository>(
 /// (e.g., in unit tests or when the feature is disabled).
 pub async fn evaluate_password<R: PasswordHistoryRepository>(
     password: &str,
-    pepper: Option<&str>,
+    peppers: &Peppers,
     policy: &PasswordPolicy,
     tenant_id: Uuid,
     user_id: Uuid,
@@ -328,7 +330,7 @@ pub async fn evaluate_password<R: PasswordHistoryRepository>(
     if policy.password_history_count > 0 {
         let history_violations = check_history(
             password,
-            pepper,
+            peppers,
             tenant_id,
             user_id,
             policy.password_history_count,
@@ -645,15 +647,22 @@ mod tests {
             repo.create(CreatePasswordHistoryEntry {
                 tenant_id,
                 user_id,
-                password_hash: hash_pw("OldPassword123"),
+                password_hash: hash_pw(&axiam_test_support::test_password()),
             })
             .await
             .unwrap();
 
             // Check reuse
-            let violations = check_history("OldPassword123", None, tenant_id, user_id, 5, &repo)
-                .await
-                .unwrap();
+            let violations = check_history(
+                &axiam_test_support::test_password(),
+                &Peppers::default(),
+                tenant_id,
+                user_id,
+                5,
+                &repo,
+            )
+            .await
+            .unwrap();
 
             assert_eq!(violations.len(), 1);
             assert!(matches!(
@@ -671,15 +680,21 @@ mod tests {
             repo.create(CreatePasswordHistoryEntry {
                 tenant_id,
                 user_id,
-                password_hash: hash_pw("OldPassword123"),
+                password_hash: hash_pw(&axiam_test_support::test_password()),
             })
             .await
             .unwrap();
 
-            let violations =
-                check_history("BrandNewPassword456", None, tenant_id, user_id, 5, &repo)
-                    .await
-                    .unwrap();
+            let violations = check_history(
+                &axiam_test_support::other_password(),
+                &Peppers::default(),
+                tenant_id,
+                user_id,
+                5,
+                &repo,
+            )
+            .await
+            .unwrap();
 
             assert!(violations.is_empty());
         }
@@ -701,10 +716,16 @@ mod tests {
             .await
             .unwrap();
 
-            let violations =
-                check_history("SomeCandidatePassword1", None, tenant_id, user_id, 5, &repo)
-                    .await
-                    .unwrap();
+            let violations = check_history(
+                &axiam_test_support::other_password(),
+                &Peppers::default(),
+                tenant_id,
+                user_id,
+                5,
+                &repo,
+            )
+            .await
+            .unwrap();
 
             assert!(
                 violations.is_empty(),
@@ -722,15 +743,22 @@ mod tests {
             repo.create(CreatePasswordHistoryEntry {
                 tenant_id,
                 user_id,
-                password_hash: hash_pw("OldPassword123"),
+                password_hash: hash_pw(&axiam_test_support::test_password()),
             })
             .await
             .unwrap();
 
             // history_count = 0 means skip
-            let violations = check_history("OldPassword123", None, tenant_id, user_id, 0, &repo)
-                .await
-                .unwrap();
+            let violations = check_history(
+                &axiam_test_support::test_password(),
+                &Peppers::default(),
+                tenant_id,
+                user_id,
+                0,
+                &repo,
+            )
+            .await
+            .unwrap();
 
             assert!(violations.is_empty());
         }
@@ -751,10 +779,22 @@ mod tests {
                 hibp_check_enabled: false,
             };
 
-            // "short" fails min_length, missing uppercase, digit
-            let result = evaluate_password("short", None, &policy, tenant_id, user_id, &repo, None)
-                .await
-                .unwrap();
+            // Five lowercase letters: under min_length, no uppercase, no digit.
+            let short: String = Uuid::new_v4().as_bytes()[..5]
+                .iter()
+                .map(|b| char::from(b'a' + b % 26))
+                .collect();
+            let result = evaluate_password(
+                &short,
+                &Peppers::default(),
+                &policy,
+                tenant_id,
+                user_id,
+                &repo,
+                None,
+            )
+            .await
+            .unwrap();
 
             assert!(!result.is_ok());
             assert!(
@@ -788,8 +828,8 @@ mod tests {
             };
 
             let result = evaluate_password(
-                "MyG00dPassword",
-                None,
+                &axiam_test_support::test_password(),
+                &Peppers::default(),
                 &policy,
                 tenant_id,
                 user_id,
@@ -829,8 +869,8 @@ mod tests {
 
             let client = reqwest::Client::new();
             let result = evaluate_password(
-                "MyG00dPassword",
-                None,
+                &axiam_test_support::test_password(),
+                &Peppers::default(),
                 &policy,
                 tenant_id,
                 user_id,

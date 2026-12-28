@@ -171,6 +171,7 @@ use crate::messages::{
     CURRENT_KEY_VERSION, CacheInvalidationMessage, MIN_ACCEPTED_KEY_VERSION, derive_tenant_key,
     is_fresh, sign_payload, verify_tenant_signature,
 };
+use crate::reconnect::ReconnectBackoff;
 
 /// Upper bound on nonces retained by a replica's [`NonceGuard`].
 ///
@@ -1021,6 +1022,66 @@ impl Drop for TrustGuard {
     }
 }
 
+/// Keep [`run_cache_invalidation_consumer`] running: whenever it ends, open a
+/// channel and start it again, after a wait that grows until it subscribes.
+/// Never returns.
+///
+/// The consumer marks the cache TRUSTED once it is subscribed and UNTRUSTED on
+/// every exit path, so a replica that cannot hear invalidations falls back to
+/// full DB evaluation (correct, slower) instead of serving allows it can no
+/// longer invalidate. It must NOT take the process down: that would turn a
+/// broker blip into an availability outage, which is precisely the trade §4.2
+/// refuses to make.
+pub async fn keep_cache_invalidation_consumer(
+    channels: Arc<dyn PublisherChannelFactory>,
+    cache: Arc<DecisionCache>,
+    master_key: Vec<u8>,
+    replica_id: Uuid,
+    skew: chrono::Duration,
+    liveness: Option<Arc<InvalidationLiveness>>,
+) {
+    let mut backoff = ReconnectBackoff::new();
+    loop {
+        match channels.open().await {
+            Ok(channel) => {
+                if let Err(e) = run_cache_invalidation_consumer(
+                    channel,
+                    Arc::clone(&cache),
+                    master_key.clone(),
+                    replica_id,
+                    skew,
+                    liveness.clone(),
+                    || backoff.subscribed(),
+                )
+                .await
+                {
+                    error!(
+                        error = %e,
+                        "AuthZ cache-invalidation consumer failed — the decision cache is now \
+                         UNTRUSTED on this replica; reconnecting"
+                    );
+                } else {
+                    error!(
+                        "AuthZ cache-invalidation consumer exited — the decision cache is now \
+                         UNTRUSTED on this replica; reconnecting"
+                    );
+                }
+            }
+            Err(e) => {
+                error!(
+                    error = %e,
+                    "Failed to (re)create the AuthZ cache-invalidation channel — the decision \
+                     cache stays UNTRUSTED on this replica; retrying"
+                );
+            }
+        }
+        // Belt and braces: the consumer's own Drop guard already did this, but a
+        // failure to even open a channel never reached it.
+        cache.set_trusted(false);
+        tokio::time::sleep(backoff.wait()).await;
+    }
+}
+
 /// Run this replica's invalidation consumer until the stream ends.
 ///
 /// Declares the topology, subscribes, marks the cache **trusted**, then applies
@@ -1029,8 +1090,9 @@ impl Drop for TrustGuard {
 /// back to uncached (correct, slower) evaluation instead of serving allows it
 /// can no longer invalidate.
 ///
-/// Callers should supervise this in a reconnect loop with backoff; each call is
-/// one connection's worth of consuming.
+/// [`keep_cache_invalidation_consumer`] supervises this; each call is one
+/// connection's worth of consuming. `on_subscribed` is called when the cache is
+/// marked trusted.
 pub async fn run_cache_invalidation_consumer(
     channel: Channel,
     cache: Arc<DecisionCache>,
@@ -1038,6 +1100,7 @@ pub async fn run_cache_invalidation_consumer(
     replica_id: Uuid,
     skew: chrono::Duration,
     liveness: Option<Arc<InvalidationLiveness>>,
+    on_subscribed: impl FnOnce() + Send,
 ) -> Result<(), AmqpError> {
     // Armed before anything can fail: from here on, every exit path leaves the
     // cache untrusted.
@@ -1061,6 +1124,7 @@ pub async fn run_cache_invalidation_consumer(
     // This is the ONLY place trust is granted; the liveness watchdog can revoke
     // it but never restore it, so a dead consumer can never be papered over.
     cache.set_trusted(true);
+    on_subscribed();
     if let Some(liveness) = &liveness {
         // Start the clock here rather than at the first heartbeat: otherwise a
         // freshly-subscribed replica looks infinitely stale and the watchdog

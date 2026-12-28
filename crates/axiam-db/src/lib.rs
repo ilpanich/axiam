@@ -15,6 +15,7 @@
 
 pub mod attestation_metadata_source;
 mod connection;
+pub mod deployment_operator;
 pub mod engine_attestation;
 mod error;
 mod handle;
@@ -48,17 +49,20 @@ pub use record_cache::{
     DEFAULT_RECORD_CACHE_MAX_ENTRIES, DEFAULT_RECORD_CACHE_TTL_SECS, RecordCaches,
 };
 pub use repository::{
-    LeaseClaim, LeaseRecord, SurrealAccountDeletionRepository, SurrealAccountLockReportRepository,
+    CaWithSeveralCertificates, LeaseClaim, LeaseRecord, MtlsTrustAnchorRows,
+    SurrealAccountDeletionRepository, SurrealAccountLockReportRepository,
     SurrealAmqpNonceRepository, SurrealAssertionReplayRepository, SurrealAuditLogRepository,
     SurrealAuthorizationCodeRepository, SurrealCaCertificateRepository,
     SurrealCertificateRepository, SurrealCibaRequestRepository, SurrealConsentRepository,
     SurrealDeviceGrantRepository, SurrealDirectoryConfigRepository,
     SurrealDirectorySyncStateRepository, SurrealEmailConfigRepository,
     SurrealEmailTemplateRepository, SurrealEmailVerificationTokenRepository,
-    SurrealErasureProofRepository, SurrealExportJobRepository, SurrealFederationConfigRepository,
-    SurrealFederationLinkInvitationRepository, SurrealFederationLinkRepository,
-    SurrealFederationLoginStateRepository, SurrealGroupRepository, SurrealMdsRepository,
-    SurrealMinimalProfileLeaseRepository, SurrealNetworkPolicyRepository,
+    SurrealErasureProofRepository, SurrealExportJobRepository,
+    SurrealExternalTokenReplayRepository, SurrealFederationConfigRepository,
+    SurrealFederationLinkInvitationRepository, SurrealFederationLinkOfferRepository,
+    SurrealFederationLinkRepository, SurrealFederationLinkStepUpRepository,
+    SurrealFederationLoginStateRepository, SurrealGroupRepository, SurrealLoginHopRepository,
+    SurrealMdsRepository, SurrealMinimalProfileLeaseRepository, SurrealNetworkPolicyRepository,
     SurrealNetworkSegmentRepository, SurrealNotificationRuleRepository,
     SurrealNotificationWindowRepository, SurrealOAuth2ClientRepository,
     SurrealOAuth2RegistrationTokenRepository, SurrealOpaqueCredentialRepository,

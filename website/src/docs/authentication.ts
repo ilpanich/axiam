@@ -22,7 +22,7 @@ export const AUTHENTICATION_PAGES: DocPage[] = [
       { type: "h", id: "passwords", text: "Password storage" },
       {
         type: "p",
-        text: "Passwords are hashed with **Argon2id** using OWASP-recommended parameters, with a server-side pepper mixed in before hashing. AXIAM never stores or logs a plaintext credential, and every SDK wraps secrets in a redacting type so they cannot leak into a log line, a debug print or an error message.",
+        text: "Passwords are hashed with **Argon2id** using OWASP-recommended parameters, with a server-side pepper as Argon2's secret input. A hash made with another pepper or other parameters is brought up to date the next time its owner signs in. AXIAM never stores or logs a plaintext credential, and every SDK wraps secrets in a redacting type so they cannot leak into a log line, a debug print or an error message.",
       },
       {
         type: "p",
@@ -44,7 +44,15 @@ export const AUTHENTICATION_PAGES: DocPage[] = [
       },
       {
         type: "p",
-        text: "Those numbers come from the **organization's effective settings** — the organization baseline as tightened by the tenant — and not from the deployment's process-wide defaults. Every credential-checking path resolves the same policy before accruing a failure: the REST login handler, OPAQUE's login-finish, and the gRPC `ValidateCredentials` service. An account therefore cannot lock after a different number of failures depending on which transport an attacker chose. If the settings cannot be resolved at all, the deployment default applies as a fail-safe floor — a settings outage must not become an open brute-force window.",
+        text: "Those numbers come from the **organization's effective settings** — the organization baseline as tightened by the tenant — and not from the deployment's process-wide defaults. Every credential-checking path resolves the same policy before accruing a failure: the REST login handler, OPAQUE's login-start, and the gRPC `ValidateCredentials` service. An account therefore cannot lock after a different number of failures depending on which transport an attacker chose. If the settings cannot be resolved at all, the deployment default applies as a fail-safe floor — a settings outage must not become an open brute-force window.",
+      },
+      {
+        type: "p",
+        text: "A running lockout stops every way in, not only the password: passkeys, a sign-in through an external provider, the token exchange and the native ID-token grant refuse the account too, without saying why. A provider sign-in does not clear a running lock; one that succeeds resets the failure counter.",
+      },
+      {
+        type: "p",
+        text: "Failures are counted only for an account that has a password. An account a provider sign-in created has none until one is set for it, so wrong guesses are refused with the same answer but lock nobody out. A directory account's password is its directory's, and is counted.",
       },
       {
         type: "note",
@@ -322,6 +330,10 @@ await client.confirmPasswordReset({
       {
         type: "warn",
         text: "**Under** `optional`**, a failed OPAQUE exchange means \"try the password path\", not \"wrong password\".** An account with no registration record is the *ordinary* case during a migration, and the server deliberately makes that indistinguishable from a wrong password — it must, or the exchange becomes an enrolment oracle. So `login/start` returns a `mode` field carrying the tenant's `opaque_mode`, and a client that sees a failed `KE2` under `optional` is required to retry over `POST /api/v1/auth/login` rather than treating the exchange as final. Without that retry, enabling `optional` is indistinguishable from enabling `required` with nobody enrolled — which is to say it locks out every user of the tenant.",
+      },
+      {
+        type: "p",
+        text: "**The retry has a price: under** `optional`**, one mistyped password counts as two failed attempts** for a user who has a record — once for the exchange, once for the password sign-in. The server cannot see that both carried the same password, so counting one would hand an attacker a free guess. If users lock themselves out too often, raise `max_failed_login_attempts`; see [Lockout while OPAQUE is optional](https://github.com/ilpanich/axiam/blob/main/docs/admin/README.md#lockout-while-opaque-is-optional).",
       },
       {
         type: "note",
@@ -1014,7 +1026,11 @@ const responseJson = assertion.toJSON();   // → back to the SDK, unchanged`,
           { method: "PUT", path: "/api/v1/federation-configs/{id}", summary: "Update it." },
           { method: "DELETE", path: "/api/v1/federation-configs/{id}", summary: "Remove it." },
           { method: "GET", path: "/api/v1/federation-links/user/{user_id}", summary: "Which upstream identities are linked to a user." },
-          { method: "DELETE", path: "/api/v1/federation-links/{id}", summary: "Unlink one." },
+          { method: "DELETE", path: "/api/v1/federation-links/{id}", summary: "Unlink one, as an administrator." },
+          { method: "GET", path: "/api/v1/users/me/federation-links", summary: "The caller's own links." },
+          { method: "POST", path: "/api/v1/users/me/federation-links/start", summary: "Link another provider to the caller's account." },
+          { method: "POST", path: "/api/v1/users/me/federation-links/step-up/start", summary: "Confirm a change by signing in again at a linked provider." },
+          { method: "POST", path: "/api/v1/users/me/federation-links/offer/complete", summary: "Accept the offer to link that a sign-in made." },
         ],
       },
       { type: "h", id: "setup", text: "Registering a provider" },
@@ -1106,7 +1122,7 @@ const responseJson = assertion.toJSON();   // → back to the SDK, unchanged`,
       },
       {
         type: "warn",
-        text: "**Where the code may be delivered is not the caller's choice.** On the two cross-site flows the provider never sees the SPA URL, so nothing else would have checked it, and an unchecked `redirect_uri` there is an authentication bypass rather than an open redirect. The target is confined to the deployment's own issuer origin plus anything an operator names in `AXIAM__AUTH__SSO_SPA_ORIGINS`. Comparison is by origin, not by prefix — a different port, a different scheme, a path suffix and a `https://host@attacker.example/` userinfo trick are all different origins — and the check runs at login start, again at the mint, and on the error redirect.",
+        text: "**Where the code may be delivered is not the caller's choice.** On the two cross-site flows the provider never sees the SPA URL, so nothing else would have checked it, and an unchecked `redirect_uri` there is an authentication bypass rather than an open redirect. The target is confined to the deployment's own issuer origin plus anything an operator names in `AXIAM__AUTH__SSO_SPA_ORIGINS` (comma-separated). Comparison is by origin, not by prefix — a different port, a different scheme, a path suffix and a `https://host@attacker.example/` userinfo trick are all different origins — and the check runs at login start, again at the mint, and on the error redirect.",
       },
       {
         type: "note",
@@ -1144,6 +1160,10 @@ const responseJson = assertion.toJSON();   // → back to the SDK, unchanged`,
       {
         type: "p",
         text: "A **federation link** records that a given upstream subject corresponds to a given local user. Links are visible and removable per user, which is what makes offboarding an IdP tractable: unlink, and the local account remains with whatever other credential it holds — rather than becoming an orphan nobody can sign in to.",
+      },
+      {
+        type: "p",
+        text: "People link and unlink their own providers from their profile. Each change needs the account's password or, for an account without one, a new sign-in at a provider that is already linked. If somebody signs in with a provider and its address already belongs to an account, AXIAM offers to link the two after a sign-in to that account; it never joins accounts by address alone. A company that wants to decide this for its people sets `manages_accounts` on its own provider (off by default): whoever is linked to it can then neither add nor remove a provider. See [the administrator guide](https://github.com/ilpanich/axiam/blob/main/docs/admin/federation-account-linking.md).",
       },
       { type: "h", id: "provisioning", text: "Federation is not provisioning" },
       {

@@ -4,15 +4,14 @@
 
 use axiam_auth::client_secret::{self, ClientSecretVerdict};
 use axiam_auth::config::AuthConfig;
+use axiam_auth::pre_issue::{ExtClaims, PreIssueExtra, pre_issue_verdict};
 use axiam_auth::token::{
     AccessTokenSpec, IdTokenEvidence, generate_refresh_token, hash_refresh_token, issue_id_token,
 };
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::oauth2_client::{ClientAuthMethod, CreateRefreshToken, OAuth2Client};
-use axiam_core::models::reactor::{
-    ReactorGate, ReactorOutcome, SharedReactorGate, events as reactor_events,
-};
+use axiam_core::models::reactor::SharedReactorGate;
 use axiam_core::models::service_account::{SERVICE_ACCOUNT_CLIENT_ID_PREFIX, ServiceAccount};
 use axiam_core::models::tenant::Tenant;
 use axiam_core::models::uma::RptPermission;
@@ -999,15 +998,20 @@ where
     }
 
     /// SA-41 — whether the session a token's `sid` names is still live: a
-    /// missing or expired row is not. A read that fails otherwise is a server
-    /// error, not a guess.
+    /// missing or expired row is not, nor is one that is not the token's
+    /// subject's (H-041). A read that fails otherwise is a server error, not a
+    /// guess.
     async fn introspected_session_is_live(
         &self,
         tenant_id: Uuid,
         session_id: Uuid,
+        subject: &str,
     ) -> Result<bool, OAuth2Error> {
         match self.session_repo.get_by_id(tenant_id, session_id).await {
-            Ok(session) => Ok(session.expires_at > chrono::Utc::now()),
+            Ok(session) => {
+                Ok(session.expires_at > chrono::Utc::now()
+                    && session.user_id.to_string() == subject)
+            }
             Err(AxiamError::NotFound { .. }) => Ok(false),
             Err(e) => Err(OAuth2Error::ServerError(e.to_string())),
         }
@@ -1496,7 +1500,7 @@ where
         subject_kind: &'static str,
         client_id: &str,
         scopes: &[String],
-    ) -> Result<Option<std::collections::BTreeMap<String, String>>, OAuth2Error> {
+    ) -> Result<Option<ExtClaims>, OAuth2Error> {
         run_pre_issue_gate(
             &self.reactor_gate,
             tenant_id,
@@ -1504,6 +1508,7 @@ where
             subject_kind,
             client_id,
             scopes,
+            None,
         )
         .await
     }
@@ -2279,6 +2284,14 @@ where
     /// does — the server cannot tell them apart, which is precisely why
     /// §10.5's answer is to revoke rather than to guess.
     ///
+    /// # Who may trigger it (H-013)
+    ///
+    /// A confidential client has authenticated by now. A public client has not,
+    /// and its code alone must not end anybody's session, so its replay revokes
+    /// only when it proves every binding the code carries: the PKCE verifier and
+    /// the DPoP key. Anything less is refused and logged, a code that carries no
+    /// PKCE challenge included: its replay has nothing to prove.
+    ///
     /// # Not an oracle
     ///
     /// Both branches return the same `invalid_grant` from the caller, and a
@@ -2290,15 +2303,18 @@ where
         &self,
         tenant_id: Uuid,
         code_hash: &str,
-        client_id: &str,
+        client: &OAuth2Client,
         redirect_uri: &str,
+        code_verifier: Option<&str>,
+        presented_jkt: Option<&str>,
     ) {
-        let session_id = match self
+        let client_id = client.client_id.as_str();
+        let replayed = match self
             .code_repo
             .replayed_session(tenant_id, code_hash, client_id, redirect_uri)
             .await
         {
-            Ok(Some(id)) => id,
+            Ok(Some(replayed)) => replayed,
             // Nothing to revoke: an unknown code, or one issued with no
             // session behind it. Not a replay worth reporting.
             Ok(None) => return,
@@ -2311,6 +2327,25 @@ where
                 return;
             }
         };
+
+        let proven = !client.token_endpoint_auth_method.is_public()
+            || (replayed
+                .dpop_jkt
+                .as_deref()
+                .is_none_or(|jkt| presented_jkt == Some(jkt))
+                && replayed.code_challenge.as_deref().is_some_and(|challenge| {
+                    code_verifier.is_some_and(|v| pkce::verify_pkce(v, challenge))
+                }));
+        let session_id = replayed.session_id;
+        if !proven {
+            tracing::warn!(
+                client_id = %client_id,
+                session_id = %session_id,
+                "authorization code replayed without the public client's PKCE verifier or \
+                 DPoP key; refused, nothing revoked"
+            );
+            return;
+        }
 
         // D-N41 (#842): the session's refresh tokens go with it, as a refused
         // refresh-token replay (G-C) and a logout (D-N39) already do. The two
@@ -2517,8 +2552,15 @@ where
                 // unknown or merely expired code selects nothing and revokes
                 // nothing; the cost is one read on a request that has already
                 // failed.
-                self.revoke_after_code_replay(tenant_id, &code_hash, client_id, redirect_uri)
-                    .await;
+                self.revoke_after_code_replay(
+                    tenant_id,
+                    &code_hash,
+                    &client,
+                    redirect_uri,
+                    req.code_verifier.as_deref(),
+                    ctx.dpop_thumbprint(),
+                )
+                .await;
                 return Err(OAuth2Error::InvalidGrant(
                     "authorization code is invalid, expired, or already used".into(),
                 ));
@@ -2650,8 +2692,15 @@ where
             // Best-effort and never fatal: the denial is the guarantee, the
             // revocation is the clean-up, and a caller must not learn from a
             // 500 that its replay found something.
-            self.revoke_after_code_replay(tenant_id, &code_hash, client_id, redirect_uri)
-                .await;
+            self.revoke_after_code_replay(
+                tenant_id,
+                &code_hash,
+                &client,
+                redirect_uri,
+                req.code_verifier.as_deref(),
+                ctx.dpop_thumbprint(),
+            )
+            .await;
             return Err(OAuth2Error::InvalidGrant(
                 "authorization code is invalid, expired, or already used".into(),
             ));
@@ -3890,7 +3939,10 @@ where
             if claims.sub_kind == axiam_auth::token::SubjectKind::User
                 && let Some(reference) = claims.session_reference()
                 && !match Uuid::parse_str(reference) {
-                    Ok(sid) => self.introspected_session_is_live(tenant_id, sid).await?,
+                    Ok(sid) => {
+                        self.introspected_session_is_live(tenant_id, sid, &claims.sub)
+                            .await?
+                    }
                     Err(_) => false,
                 }
             {
@@ -3925,6 +3977,28 @@ where
                     active: false,
                     ..Default::default()
                 });
+            }
+
+            // H-026 — the same for a machine token, which names no session: one
+            // whose service account is disabled or gone, or whose client is
+            // deleted, is inactive at once. `Ok` for a user token.
+            match axiam_auth::machine::machine_may_act(
+                &self.service_account_repo,
+                &self.client_repo,
+                tenant_id,
+                claims.sub_kind,
+                &claims.sub,
+            )
+            .await
+            {
+                Ok(()) => {}
+                Err(AxiamError::AuthenticationFailed { .. }) => {
+                    return Ok(IntrospectionResponse {
+                        active: false,
+                        ..Default::default()
+                    });
+                }
+                Err(e) => return Err(OAuth2Error::ServerError(e.to_string())),
             }
 
             return Ok(IntrospectionResponse {
@@ -4205,18 +4279,15 @@ fn admitted_tenant_outcome(read: AxiamResult<Tenant>) -> Result<Tenant, OAuth2Er
     Ok(tenant)
 }
 
-/// The `token.pre_issue` hook as a function of the gate (X1, SB-18).
+/// The `token.pre_issue` hook of an OAuth2 grant (X1, SB-18):
+/// [`axiam_auth::pre_issue::pre_issue_verdict`], a refusal answered
+/// `invalid_grant`.
 ///
 /// [`TokenService`]'s own grants reach it through their `pre_issue_ext_claims`
 /// method; the grants that live in other services — token exchange, the device
 /// grant, and the UMA ticket grant at the REST layer — call it directly with
-/// the gate they hold. One function, so the payload and the verdict `match`
-/// cannot drift between grants (N17: the three grants that did not call it
-/// minted tokens no reactor was asked about).
-///
-/// Returns the `ext` claims to mint with, or `invalid_grant` on a veto. The
-/// reactor's reason is **not** echoed to the client; the gate has already
-/// written it to the audit trail with the reactor's id.
+/// the gate they hold. Only a token exchange has a `client_ip_unverified`
+/// (H-149).
 pub async fn run_pre_issue_gate(
     gate: &SharedReactorGate,
     tenant_id: Uuid,
@@ -4224,55 +4295,22 @@ pub async fn run_pre_issue_gate(
     subject_kind: &'static str,
     client_id: &str,
     scopes: &[String],
-) -> Result<Option<std::collections::BTreeMap<String, String>>, OAuth2Error> {
-    match gate
-        .intercept(
-            tenant_id,
-            reactor_events::TOKEN_PRE_ISSUE,
-            serde_json::json!({
-                // No token, no credential, no signing key (§22.3) — the
-                // reactor is told what is about to be minted, not handed
-                // the means to mint it.
-                "sub": subject,
-                "sub_kind": subject_kind,
-                "client_id": client_id,
-                "tenant_id": tenant_id,
-                "scopes": scopes,
-            }),
-        )
-        .await
-    {
-        ReactorOutcome::Allow => Ok(None),
-        ReactorOutcome::Mutate { patch } => Ok(axiam_auth::token::ext_claims_from_patch(&patch)),
-        ReactorOutcome::Deny { reason } => {
-            tracing::info!(
-                target: "axiam::reactor",
-                tenant_id = %tenant_id,
-                client_id,
-                "token issuance vetoed by a reactor on token.pre_issue"
-            );
-            debug_assert!(!reason.is_empty());
-            Err(OAuth2Error::InvalidGrant(
-                "token issuance was refused by policy".into(),
-            ))
-        }
-        // `require_mfa` is a `login.post_auth` answer. The reply validator
-        // refuses it on any other event, so this arm is unreachable through
-        // the wire path — and if it were reachable, the token endpoint has
-        // no step-up to perform, so proceeding "as if allowed" would be
-        // silently discarding a security demand.
-        ReactorOutcome::RequireMfa => {
-            tracing::error!(
-                target: "axiam::reactor",
-                tenant_id = %tenant_id,
-                "a reactor demanded step-up on token.pre_issue, which has no \
-                 step-up to perform — refusing the grant"
-            );
-            Err(OAuth2Error::InvalidGrant(
-                "token issuance was refused by policy".into(),
-            ))
-        }
-    }
+    client_ip_unverified: Option<&str>,
+) -> Result<Option<ExtClaims>, OAuth2Error> {
+    pre_issue_verdict(
+        gate,
+        tenant_id,
+        subject,
+        subject_kind,
+        client_id,
+        scopes,
+        PreIssueExtra {
+            door: None,
+            client_ip_unverified,
+        },
+    )
+    .await
+    .map_err(|_| OAuth2Error::InvalidGrant("token issuance was refused by policy".into()))
 }
 
 #[cfg(test)]

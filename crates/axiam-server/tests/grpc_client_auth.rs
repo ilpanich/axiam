@@ -22,6 +22,8 @@
 //! harmless — a reload re-reads each listener's own bundle file, and no test
 //! but the reload test changes its file after building.
 
+mod mtls_fingerprint;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,19 +40,25 @@ use axiam_authz::AuthorizationEngine;
 use axiam_core::ca_keys::CaKeyCustody;
 use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::service_account::{CreateServiceAccount, UpdateServiceAccount};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
+use axiam_core::models::user::UserStatus;
 use axiam_core::repository::CaCertificateRepository as _;
-use axiam_core::repository::{OrganizationRepository as _, TenantRepository as _};
+use axiam_core::repository::{
+    OrganizationRepository as _, ServiceAccountRepository as _, TenantRepository as _,
+};
 use axiam_db::SurrealCaCertificateRepository;
 use axiam_db::repository::{
     SurrealAuditLogRepository, SurrealGroupRepository, SurrealOrganizationRepository,
     SurrealPermissionRepository, SurrealReactorRepository, SurrealResourceRepository,
-    SurrealRoleRepository, SurrealScopeRepository, SurrealTenantRepository, SurrealUserRepository,
+    SurrealRoleRepository, SurrealScopeRepository, SurrealServiceAccountRepository,
+    SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_server::mtls_anchors::TrustAnchorReload;
 use axiam_server::tls::{
     GrpcClientAuth, build_grpc_rustls_server_config_with_client_auth, resolve_grpc_tls,
 };
+use mtls_fingerprint::fingerprint;
 use rcgen::{
     BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose, PKCS_ED25519,
 };
@@ -338,6 +346,8 @@ fn engine(db: &Surreal<Db>) -> TestEngine {
 struct Tenancy {
     org: Uuid,
     tenant: Uuid,
+    /// The service account the device tokens name (H-026: it must exist).
+    account: Uuid,
 }
 
 /// A migrated in-memory datastore holding one organization and one tenant.
@@ -369,7 +379,24 @@ async fn database() -> (Surreal<Db>, Tenancy) {
         .await
         .unwrap()
         .id;
-    (db, Tenancy { org, tenant })
+    let account = SurrealServiceAccountRepository::new(db.clone())
+        .create(CreateServiceAccount {
+            tenant_id: tenant,
+            name: "device".into(),
+            description: None,
+        })
+        .await
+        .unwrap()
+        .0
+        .id;
+    (
+        db,
+        Tenancy {
+            org,
+            tenant,
+            account,
+        },
+    )
 }
 
 /// A throwaway Ed25519 signing pair — test material only.
@@ -417,6 +444,10 @@ async fn serve(db: &Surreal<Db>, auth: &AuthConfig, tls: ServerConfig) -> Socket
             Arc::new(tokio::sync::Semaphore::new(4)),
             Arc::new(lockout),
             engine(&db),
+            std::sync::Arc::new(axiam_auth::machine::MachinePrincipals::new(
+                SurrealServiceAccountRepository::new(db.clone()),
+                axiam_db::repository::SurrealOAuth2ClientRepository::new(db.clone()),
+            )),
             GrpcTls::Rustls(Arc::new(tls)),
             axiam_core::models::deployment::DeploymentProfile::Full,
             std::future::pending(),
@@ -445,7 +476,7 @@ fn thumbprint(der: &[u8]) -> String {
 /// bound to `presented`'s thumbprint when given.
 fn device_token(auth: &AuthConfig, at: Tenancy, bound_to: Option<&Leaf>) -> String {
     issue_service_account_token(
-        Uuid::new_v4(),
+        at.account,
         at.tenant,
         at.org,
         Uuid::new_v4().to_string(),
@@ -726,6 +757,25 @@ async fn optional_accepts_both_and_exposes_the_certificate_when_present() {
         Ok(String::new()),
         "an anonymous client with an unbound token is served as before"
     );
+
+    // H-026: the production listener asks the account on every call, so
+    // disabling it ends the token it holds.
+    let token = device_token(&auth, at, None);
+    SurrealServiceAccountRepository::new(db.clone())
+        .update(
+            at.tenant,
+            at.account,
+            UpdateServiceAccount {
+                status: Some(UserStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_unauthenticated(
+        introspect_self(&pki, addr, &token, None).await,
+        "a disabled account's token",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -842,7 +892,15 @@ async fn a_reloaded_anchor_is_honoured_on_the_grpc_listener() {
         SurrealCaCertificateRepository::new(db.clone()),
         Some(dir.0.join("client-ca-bundle.pem")),
     );
-    reloader.reload().await.expect("the boot bundle is written");
+    // The answer may be about another test's listener, so look at the file.
+    reloader.reload().await;
+    let written = std::fs::read_to_string(dir.0.join("client-ca-bundle.pem"));
+    assert!(
+        written
+            .expect("the boot bundle is written")
+            .contains("BEGIN"),
+        "with CA A in it"
+    );
 
     let config = server_config(&pki, &dir, |_| {
         GrpcClientAuth::required(dir.0.join("client-ca-bundle.pem"))
@@ -860,7 +918,7 @@ async fn a_reloaded_anchor_is_honoured_on_the_grpc_listener() {
 
     store_flagged_ca(&repo, organization, &pki.b.pem).await;
     assert_eq!(
-        reloader.reload().await.expect("the reload succeeds"),
+        reloader.reload().await.trusted_anchors(),
         Some(2),
         "the reload reports the gRPC listener's anchors as applied, not `restart`"
     );
@@ -895,7 +953,7 @@ async fn store_flagged_ca(repo: &SurrealCaCertificateRepository<Db>, org: Uuid, 
         subject: "Client CA".into(),
         public_cert_pem: pem.into(),
         chain_pem: None,
-        fingerprint: format!("fp-{id}"),
+        fingerprint: fingerprint(pem),
         key_algorithm: KeyAlgorithm::Ed25519,
         not_before: chrono::Utc::now() - chrono::Duration::days(1),
         not_after: chrono::Utc::now() + chrono::Duration::days(365),

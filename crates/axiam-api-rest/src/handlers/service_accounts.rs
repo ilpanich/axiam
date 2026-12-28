@@ -1,6 +1,7 @@
 //! Service account management endpoints (tenant-scoped via JWT).
 
 use actix_web::{HttpResponse, web};
+use axiam_core::error::AxiamError;
 use axiam_core::models::service_account::{
     CreateServiceAccount, ServiceAccount, UpdateServiceAccount,
 };
@@ -14,6 +15,7 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::network_gate::CacheFlush;
 use crate::state::AppState;
 
 // -----------------------------------------------------------------------
@@ -191,6 +193,7 @@ pub async fn get<C: Connection + Clone>(
     request_body = UpdateServiceAccount,
     responses(
         (status = 200, description = "Service account updated", body = ServiceAccountResponse),
+        (status = 400, description = "Invalid input, a `status` of `Deleted` or `Anonymized` among it"),
         (status = 404, description = "Service account not found"),
     ),
     security(("bearer" = []), ("service_account" = []))
@@ -205,9 +208,23 @@ pub async fn update<C: Connection + Clone>(
     RequirePermission::new("service_accounts:update", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
+    let req = body.into_inner();
+    // Both statuses say that the account was erased, which an update does not do
+    // (S2-R5). The store takes neither, and would answer with a `500`.
+    if matches!(
+        req.status,
+        Some(UserStatus::Deleted | UserStatus::Anonymized)
+    ) {
+        return Err(AxiamError::Validation {
+            message: "status: `Deleted` and `Anonymized` cannot be set by an update; delete the \
+                      service account instead"
+                .into(),
+        }
+        .into());
+    }
     let sa = state
         .service_account_repo
-        .update(principal.tenant_id, path.into_inner(), body.into_inner())
+        .update(principal.tenant_id, path.into_inner(), req)
         .await?;
     Ok(HttpResponse::Ok().json(ServiceAccountResponse::from(sa)))
 }
@@ -233,9 +250,14 @@ pub async fn delete<C: Connection + Clone>(
     RequirePermission::new("service_accounts:delete", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    state
+    let id = path.into_inner();
+    let written = state
         .service_account_repo
-        .delete(principal.tenant_id, path.into_inner())
+        .delete(principal.tenant_id, id)
+        .await;
+    // D7 (REVOCATION — security critical): its role assignments went with it.
+    CacheFlush::Subject(id)
+        .after(authz.get_ref().as_ref(), principal.tenant_id, written)
         .await?;
     Ok(HttpResponse::NoContent().finish())
 }

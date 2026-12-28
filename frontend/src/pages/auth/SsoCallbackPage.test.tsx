@@ -20,6 +20,7 @@ import { SsoCallbackPage } from "./SsoCallbackPage";
 import { renderWithProviders } from "@/test/renderWithProviders";
 import { rememberPendingSso } from "@/services/ssoLogin";
 import { rememberPendingLink } from "@/services/federationLinks";
+import { useAuthStore } from "@/stores/auth";
 
 const hydratedUser = {
   id: "u1",
@@ -32,6 +33,7 @@ const hydratedUser = {
 beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
+  useAuthStore.getState().clearAuth();
   fetchCurrentUserMock.mockResolvedValue(hydratedUser);
   apiMock.post.mockResolvedValue(
     res({
@@ -445,6 +447,20 @@ describe("SsoCallbackPage — the login hop", () => {
     expect(apiMock.post).not.toHaveBeenCalledWith(
       "/api/v1/users/me/federation-links/complete",
       expect.anything(),
+    );
+  });
+
+  it("explains a link completion refused for a managed account", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 403, data: { reason_code: "managed_by_provider", message: "x" } },
+    });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=link-state",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /organization manages your sign-in providers/,
     );
   });
 

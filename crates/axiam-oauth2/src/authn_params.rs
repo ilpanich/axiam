@@ -505,6 +505,21 @@ impl AuthnRequestParams {
         self.max_age == Some(0) || self.prompt.contains(&Prompt::Login)
     }
 
+    /// Whether this request asks for an interaction in so many words: a fresh
+    /// authentication ([`Self::demands_fresh_authentication`]) or a question
+    /// (`prompt=consent`, `prompt=select_account`).
+    ///
+    /// These are the requests whose return leg needs the record of its first
+    /// one (H-009): the session alone cannot show that the interaction
+    /// happened, where for a positive `max_age`, an `acr` or a hint it can.
+    pub fn asks_for_interaction(&self) -> bool {
+        self.demands_fresh_authentication()
+            || self
+                .prompt
+                .iter()
+                .any(|p| matches!(p, Prompt::Consent | Prompt::SelectAccount))
+    }
+
     /// The security-bearing parameters that arrived — the ones that change
     /// what a token means. See the module docs for why the four cosmetic ones
     /// are not on this list.

@@ -34,9 +34,9 @@
 //! questions rather than one: *can this session satisfy it?* and, if not,
 //! *have we already tried?* A requirement that survives one interaction is
 //! answered — with a token when what was asked was voluntary (an `acr_values`
-//! preference, a `prompt=login` whose ceremony has now happened), and with an
-//! error when it was not (`max_age`, an essential `acr`, an `id_token_hint`
-//! naming somebody else).
+//! preference) or has demonstrably happened (a `prompt=login` with the record
+//! of its first leg, below), and with an error when it was not (`max_age`, an
+//! essential `acr`, an `id_token_hint` naming somebody else).
 //!
 //! `prompt=none` reads the marker too, and reads it as a *refusal condition*:
 //! a request that has been through the login page has, by definition, had the
@@ -45,11 +45,14 @@
 //! otherwise leave — a pushed request whose `prompt=none` cannot be read until
 //! after the handle is consumed, i.e. after the hop has already happened.
 //!
-//! The marker travels in a URL and a relying party could send one itself. It
-//! never selects a principal and it never adds a claim: the strongest thing a
-//! forged marker does is make the server skip an interaction *the forger asked
-//! for*, and every claim the resulting token carries — `auth_time`, `acr`,
-//! `amr` — still describes the authentication that really happened.
+//! The marker travels in a URL, so anybody holding the browser can send one.
+//! It never selects a principal, it never adds a claim, and (H-009) it is never
+//! evidence that an interaction took place. For `prompt=login`, `consent`,
+//! `select_account` and `max_age=0` that evidence is the record the server
+//! wrote on the first leg ([`FirstLeg`]): the caller hands it over only when it
+//! is live, unspent and belongs to this tenant, client and browser, and the
+//! session must have authenticated after it. Without it the answer is
+//! `login_required`, not another hop, so a lost cookie cannot make a loop.
 //!
 //! # `max_age = 0`
 //!
@@ -65,9 +68,7 @@
 //! the outbound leg always interacts (`reauth=1`, [`Reason::PromptAsked`]), and
 //! the return leg — whose session the hop itself just created — proceeds to a
 //! code whose `auth_time` is that new authentication. A forged return-leg
-//! marker on an old session behaves exactly as it does for `prompt=login`: the
-//! interaction is skipped, which only the request's author could have asked
-//! for, and `auth_time` still reports the old authentication truthfully.
+//! marker is `login_required`, exactly as it is for `prompt=login`.
 //! `prompt=none` with `max_age=0` is `login_required` (it can never be
 //! satisfied without interaction; not `invalid_request`, because `max_age` is
 //! not a `prompt` value and the parse treats them as independent).
@@ -104,6 +105,16 @@ use crate::authn_params::{AuthnRequestParams, Prompt};
 use crate::error::OAuth2Error;
 use crate::logout::IdTokenHint;
 
+/// The first leg of this authorization request, as the server recorded it when
+/// it sent the browser to the sign-in page (H-009).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirstLeg {
+    /// When the browser was sent away.
+    pub created_at: DateTime<Utc>,
+    /// Whether the sign-in page was told to authenticate the user afresh.
+    pub reauthenticate: bool,
+}
+
 /// Everything [`evaluate`] is allowed to see.
 ///
 /// A struct rather than eight positional arguments because two of them are
@@ -135,6 +146,9 @@ pub struct Request<'a> {
     /// Whether this request carries [`crate::login_hop::LOGIN_HOP_MARKER`],
     /// i.e. has already been through the login page once.
     pub return_leg: bool,
+    /// The record behind that marker, when it names a live one of this tenant,
+    /// client and browser. `None` for a marker that proves nothing.
+    pub first_leg: Option<FirstLeg>,
     /// The clock. A parameter so that freshness is testable without sleeping.
     pub now: DateTime<Utc>,
 }
@@ -317,11 +331,7 @@ pub fn evaluate(req: Request<'_>) -> Outcome {
     // `demands_fresh_authentication` is `max_age_is_login || prompt ∋ login`:
     // the predicate the login hop's re-authentication marker reads too (#835,
     // D-N28), so the page and this decision cannot disagree about a spelling.
-    let asked_for_interaction = params.demands_fresh_authentication()
-        || params
-            .prompt
-            .iter()
-            .any(|p| matches!(p, Prompt::Consent | Prompt::SelectAccount));
+    let asked_for_interaction = params.asks_for_interaction();
     let select_account = params.prompt.contains(&Prompt::SelectAccount);
 
     // The value the code would carry, if a code is issued. Computed once so
@@ -441,6 +451,13 @@ pub fn evaluate(req: Request<'_>) -> Outcome {
             "the sign-in did not produce an authentication newer than the requested max_age".into(),
         ));
     }
+    if asked_for_interaction && !interaction_happened(&req) {
+        return Outcome::Refuse(OAuth2Error::LoginRequired(
+            "the interaction this authorization request asks for did not take place: no sign-in \
+             later than the request, in the browser that made it, was recorded"
+                .into(),
+        ));
+    }
     if !acr_satisfied && acr_essential {
         return Outcome::Refuse(OAuth2Error::UnmetAuthenticationRequirements(
             "the end user did not complete an authentication satisfying the essential \
@@ -453,6 +470,22 @@ pub fn evaluate(req: Request<'_>) -> Outcome {
     // `prompt` whose interaction has now happened. A token is issued, carrying
     // the class that was actually achieved.
     Outcome::Proceed { acr: reported }
+}
+
+/// Did the interaction a return leg claims take place? (H-009)
+///
+/// Only the record of the first leg can say so, and only for an authentication
+/// **later** than the record. The one exception is a question
+/// (`prompt=consent`, `prompt=select_account`) put to a browser that held no
+/// session ([`FirstLeg::reauthenticate`] is false): the session it comes back
+/// with was established by the hop, and a provider may truthfully report that
+/// the user authenticated earlier (D-N28).
+fn interaction_happened(req: &Request<'_>) -> bool {
+    let Some(leg) = req.first_leg else {
+        return false;
+    };
+    let needs_a_later_one = leg.reauthenticate || req.params.demands_fresh_authentication();
+    !needs_a_later_one || req.auth_time.is_some_and(|at| at > leg.created_at)
 }
 
 /// Whole seconds between an authentication and now, never negative.
@@ -505,8 +538,18 @@ mod tests {
                 client_id: CLIENT,
                 id_token_hint: None,
                 return_leg: false,
+                first_leg: None,
                 now: self.now,
             }
+        }
+
+        /// The record of a first leg `age_secs` ago that told the sign-in page
+        /// to authenticate afresh.
+        fn left(&self, age_secs: i64) -> Option<FirstLeg> {
+            Some(FirstLeg {
+                created_at: self.now - chrono::Duration::seconds(age_secs),
+                reauthenticate: true,
+            })
         }
     }
 
@@ -576,6 +619,7 @@ mod tests {
 
             let mut back = f.request(&p, 0, &[Amr::Pwd]);
             back.return_leg = true;
+            back.first_leg = f.left(30);
             assert!(
                 proceeds(&evaluate(back)).is_some(),
                 "the sign-in max_age=0 asked for has happened; a refusal would make \
@@ -618,11 +662,13 @@ mod tests {
         for (a, b) in [(&zero, &login), (&zero_mfa, &login_mfa)] {
             for age in [0, 1, 3600] {
                 for amr in [&[Amr::Pwd][..], &[Amr::Pwd, Amr::Otp, Amr::Mfa][..]] {
-                    for return_leg in [false, true] {
+                    for (return_leg, first_leg) in [(false, None), (true, None), (true, f.left(30))]
+                    {
                         for session in [true, false] {
                             let make = |p| {
                                 let mut r = f.request(p, age, amr);
                                 r.return_leg = return_leg;
+                                r.first_leg = first_leg;
                                 if !session {
                                     r.auth_time = None;
                                 }
@@ -631,7 +677,7 @@ mod tests {
                             assert_eq!(
                                 format!("{:?}", evaluate(make(a))),
                                 format!("{:?}", evaluate(make(b))),
-                                "age={age} return_leg={return_leg} session={session}"
+                                "age={age} return_leg={return_leg} first_leg={first_leg:?} session={session}"
                             );
                         }
                     }
@@ -819,6 +865,7 @@ mod tests {
         // …and the interaction it produced satisfies it.
         let mut back = f.request(&p, 0, &[Amr::Pwd]);
         back.return_leg = true;
+        back.first_leg = f.left(30);
         assert!(proceeds(&evaluate(back)).is_some());
     }
 
@@ -877,10 +924,88 @@ mod tests {
         );
         let mut back = f.request(&p, 0, &[Amr::Pwd]);
         back.return_leg = true;
+        back.first_leg = f.left(30);
         assert!(
             proceeds(&evaluate(back)).is_some(),
             "the ceremony has happened; a second one would be a loop"
         );
+    }
+
+    /// **H-009.** What a return leg of a demanded interaction needs, for every
+    /// value that demands one: the record of the first leg, and an
+    /// authentication later than it. Everything else is `login_required` and
+    /// never a second hop.
+    #[test]
+    fn h009_a_demanded_interaction_needs_the_record_and_a_later_authentication() {
+        let f = Fixture::new();
+        for raw in [
+            RawAuthnParams {
+                prompt: Some("login"),
+                ..Default::default()
+            },
+            RawAuthnParams {
+                prompt: Some("consent"),
+                ..Default::default()
+            },
+            RawAuthnParams {
+                prompt: Some("select_account"),
+                ..Default::default()
+            },
+            RawAuthnParams {
+                max_age: Some("0"),
+                ..Default::default()
+            },
+        ] {
+            let p = params(raw);
+            let back = |age_secs, first_leg| {
+                let mut req = f.request(&p, age_secs, &[Amr::Pwd]);
+                req.return_leg = true;
+                req.first_leg = first_leg;
+                evaluate(req)
+            };
+            assert_eq!(refusal_code(&back(0, None)), "login_required", "{p:?}");
+            assert_eq!(refusal_code(&back(60, f.left(30))), "login_required");
+            assert_eq!(
+                refusal_code(&back(30, f.left(30))),
+                "login_required",
+                "the same instant is not later"
+            );
+            assert!(proceeds(&back(29, f.left(30))).is_some(), "{p:?}");
+
+            // A session that cannot be read proves nothing.
+            let mut unread = f.request(&p, 0, &[]);
+            unread.auth_time = None;
+            unread.return_leg = true;
+            unread.first_leg = f.left(30);
+            assert_eq!(refusal_code(&evaluate(unread)), "login_required");
+        }
+    }
+
+    /// H-009 — a question put to a browser without a session is answered by
+    /// the sign-in the hop produced, whenever the user authenticated upstream;
+    /// a demand for a fresh authentication never is.
+    #[test]
+    fn h009_a_question_does_not_need_a_later_authentication() {
+        let f = Fixture::new();
+        let leg = Some(FirstLeg {
+            created_at: f.now - chrono::Duration::seconds(30),
+            reauthenticate: false,
+        });
+        for (prompt, admitted) in [
+            ("select_account", true),
+            ("consent", true),
+            ("login", false),
+            ("consent login", false),
+        ] {
+            let p = params(RawAuthnParams {
+                prompt: Some(prompt),
+                ..Default::default()
+            });
+            let mut req = f.request(&p, 3600, &[Amr::Pwd]);
+            req.return_leg = true;
+            req.first_leg = leg;
+            assert_eq!(proceeds(&evaluate(req)).is_some(), admitted, "{prompt}");
+        }
     }
 
     // ---- T1.* / M4 — id_token_hint ---------------------------------------
@@ -1293,6 +1418,7 @@ mod tests {
                         client_id: "oa_1",
                         id_token_hint: None,
                         return_leg,
+                        first_leg: None,
                         now: Utc::now(),
                     }
                 }

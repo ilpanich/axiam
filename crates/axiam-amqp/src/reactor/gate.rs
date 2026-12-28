@@ -592,6 +592,27 @@ impl Default for ReactorGateConfig {
     }
 }
 
+/// The account a question is about, for its audit rows (B7): the user or the
+/// service account who signs in or gets a token. `None` for an OAuth2 client,
+/// whose id is no account's, and for the events that are about no account. A
+/// client is told by its `sub_kind`: its id may have the form of an account's.
+fn account_of(event: &str, payload: &serde_json::Value) -> Option<Uuid> {
+    let member = match event {
+        "login.post_auth" => "user_id",
+        "token.pre_issue" if payload["sub_kind"] != "oauth2_client" => "sub",
+        _ => return None,
+    };
+    payload.get(member)?.as_str()?.parse().ok()
+}
+
+/// `metadata` with the `account_id` it is about.
+fn about(account: Option<Uuid>, mut metadata: serde_json::Value) -> serde_json::Value {
+    if let Some(account) = account {
+        metadata["account_id"] = account.to_string().into();
+    }
+    metadata
+}
+
 /// The production [`ReactorGate`]: routing table + concurrency bound + chain +
 /// audit + metrics.
 pub struct DispatchingReactorGate<S, T, A> {
@@ -664,12 +685,13 @@ where
         tenant_id: Uuid,
         event: &'static str,
         reactors: &[&Reactor],
+        account: Option<Uuid>,
         failure: DispatchFailure,
     ) -> ReactorOutcome {
         let mut outcome = ReactorOutcome::Allow;
         for reactor in reactors {
             metrics::record_failure(&failure);
-            self.audit_failure(tenant_id, event, reactor.id, &failure)
+            self.audit_failure(tenant_id, event, reactor.id, account, &failure)
                 .await;
             if let ReactorOutcome::Deny { reason } =
                 resolve_failure(reactor.failure_policy, &failure)
@@ -685,6 +707,7 @@ where
         tenant_id: Uuid,
         event: &'static str,
         reactor_id: Uuid,
+        account: Option<Uuid>,
         failure: &DispatchFailure,
     ) {
         let kind = metrics::failure_kind(failure);
@@ -708,12 +731,15 @@ where
                 resource_id: Some(reactor_id),
                 outcome: AuditOutcome::Failure,
                 ip_address: None,
-                metadata: Some(serde_json::json!({
-                    "event": event,
-                    "reactor_id": reactor_id,
-                    "failure_kind": kind,
-                    "detail": failure.to_string(),
-                })),
+                metadata: Some(about(
+                    account,
+                    serde_json::json!({
+                        "event": event,
+                        "reactor_id": reactor_id,
+                        "failure_kind": kind,
+                        "detail": failure.to_string(),
+                    }),
+                )),
                 organization_id: None,
             })
             .await;
@@ -732,10 +758,11 @@ where
         event: &'static str,
         result: &ChainResult,
         reactor_ids: &[Uuid],
+        account: Option<Uuid>,
     ) {
         for (reactor_id, failure) in &result.failures {
             metrics::record_failure(failure);
-            self.audit_failure(tenant_id, event, *reactor_id, failure)
+            self.audit_failure(tenant_id, event, *reactor_id, account, failure)
                 .await;
         }
 
@@ -762,12 +789,15 @@ where
                         resource_id: result.denied_by,
                         outcome: AuditOutcome::Denied,
                         ip_address: None,
-                        metadata: Some(serde_json::json!({
-                            "event": event,
-                            "reason": reason,
-                            "chain": reactor_ids,
-                            "denied_by": result.denied_by,
-                        })),
+                        metadata: Some(about(
+                            account,
+                            serde_json::json!({
+                                "event": event,
+                                "reason": reason,
+                                "chain": reactor_ids,
+                                "denied_by": result.denied_by,
+                            }),
+                        )),
                         organization_id: None,
                     })
                     .await;
@@ -783,14 +813,17 @@ where
                         resource_id: None,
                         outcome: AuditOutcome::Success,
                         ip_address: None,
-                        metadata: Some(serde_json::json!({
-                            "event": event,
-                            // Field names only. The values are tenant business
-                            // data and the audit trail is read by more people
-                            // than the token is.
-                            "fields": patch.keys().collect::<Vec<_>>(),
-                            "chain": reactor_ids,
-                        })),
+                        metadata: Some(about(
+                            account,
+                            serde_json::json!({
+                                "event": event,
+                                // Field names only. The values are tenant business
+                                // data and the audit trail is read by more people
+                                // than the token is.
+                                "fields": patch.keys().collect::<Vec<_>>(),
+                                "chain": reactor_ids,
+                            }),
+                        )),
                         organization_id: None,
                     })
                     .await;
@@ -859,6 +892,8 @@ where
             return ReactorOutcome::Allow;
         };
 
+        let account = account_of(event, &payload);
+
         // 2. Who is listening.
         let reactors = match self.routing.resolve(tenant_id, event).await {
             Ok(list) => list,
@@ -925,7 +960,7 @@ where
                 );
                 let failure = DispatchFailure::Transport(format!("registry unreadable: {e}"));
                 metrics::record_failure(&failure);
-                self.audit_failure(tenant_id, event, Uuid::nil(), &failure)
+                self.audit_failure(tenant_id, event, Uuid::nil(), account, &failure)
                     .await;
                 return match spec.default_failure_policy {
                     FailurePolicy::FailOpen => ReactorOutcome::Allow,
@@ -961,7 +996,7 @@ where
                 // SEC-099: `&interceptors`, never `&reactors` — a listener
                 // must not be able to deny.
                 return self
-                    .fail_whole_chain(tenant_id, event, &interceptors, failure)
+                    .fail_whole_chain(tenant_id, event, &interceptors, account, failure)
                     .await;
             }
         };
@@ -982,7 +1017,7 @@ where
         .await;
         metrics::record_dispatch(started.elapsed().as_millis() as u64);
 
-        self.audit_chain(tenant_id, event, &result, &reactor_ids)
+        self.audit_chain(tenant_id, event, &result, &reactor_ids, account)
             .await;
 
         Self::enforce_allow_list(event, result.outcome)
@@ -993,6 +1028,18 @@ where
     /// that would carry the message carry it".
     fn can_dispatch(&self) -> bool {
         self.transport.can_dispatch()
+    }
+
+    /// The routing table's answer, the one [`Self::intercept`] starts from: a
+    /// map lookup while the entry is fresh.
+    async fn has_interceptors(&self, tenant_id: Uuid, event: &'static str) -> bool {
+        if event_spec(event).is_none() {
+            return false;
+        }
+        match self.routing.resolve(tenant_id, event).await {
+            Ok(reactors) => reactors.iter().any(|r| r.mode == ReactorMode::Intercept),
+            Err(_) => true,
+        }
     }
 }
 
@@ -1321,6 +1368,83 @@ mod tests {
         // reply caused the veto, so the admin health surface can attribute a
         // "recent veto" to one reactor rather than only to the chain.
         assert_eq!(entry.resource_id, Some(denying_reactor_id));
+    }
+
+    /// B7: the row of a veto, of an unanswered question and of one refused by
+    /// the cap names the account it was about, by its id and nothing else.
+    #[tokio::test]
+    async fn a_row_names_the_account_by_its_id() {
+        let tenant = Uuid::new_v4();
+        let account = Uuid::new_v4();
+        let asked = |event| match event {
+            "login.post_auth" => serde_json::json!({
+                "user_id": account, "username": "alice", "ip_address": "203.0.113.7",
+            }),
+            _ => serde_json::json!({ "sub": account, "sub_kind": "user" }),
+        };
+        for event in ["login.post_auth", "token.pre_issue"] {
+            for (answer, hold, action) in [
+                (Answer::Deny("no"), None, AUDIT_ACTION_DENIED),
+                (Answer::Timeout, None, AUDIT_ACTION_FAILURE),
+                // Held, so that the cap refuses the second question.
+                (Answer::Allow, Some(300), AUDIT_ACTION_FAILURE),
+            ] {
+                let audit = CollectingAudit::default();
+                let g = gate(
+                    VecSource::with(vec![reactor(tenant, event, FailurePolicy::FailClosed)]),
+                    match hold {
+                        Some(ms) => Scripted::holding(answer, Duration::from_millis(ms)),
+                        None => Scripted::new(answer),
+                    },
+                    audit.clone(),
+                    ReactorGateConfig {
+                        max_in_flight_per_tenant: 1,
+                        ..Default::default()
+                    },
+                );
+                if hold.is_some() {
+                    let (held, refused) = tokio::join!(
+                        g.intercept(tenant, event, asked(event)),
+                        g.intercept(tenant, event, asked(event)),
+                    );
+                    assert!(held.permits() && !refused.permits());
+                } else {
+                    assert!(!g.intercept(tenant, event, asked(event)).await.permits());
+                }
+                let entry = audit
+                    .entries()
+                    .into_iter()
+                    .find(|e| e.action == action)
+                    .expect(action);
+                let metadata = entry.metadata.unwrap();
+                assert_eq!(metadata["account_id"], account.to_string(), "{metadata}");
+                let text = metadata.to_string();
+                assert!(!text.contains("alice") && !text.contains("203.0"), "{text}");
+            }
+        }
+
+        // An OAuth2 client is no account, and a payload names none by itself.
+        for payload in [
+            serde_json::json!({ "sub": "oa_abc", "sub_kind": "oauth2_client" }),
+            serde_json::json!({ "sub": Uuid::new_v4(), "sub_kind": "oauth2_client" }),
+            serde_json::json!({}),
+        ] {
+            let audit = CollectingAudit::default();
+            let g = gate(
+                VecSource::with(vec![reactor(
+                    tenant,
+                    "token.pre_issue",
+                    FailurePolicy::FailClosed,
+                )]),
+                Scripted::new(Answer::Deny("no")),
+                audit.clone(),
+                ReactorGateConfig::default(),
+            );
+            g.intercept(tenant, "token.pre_issue", payload).await;
+            for entry in audit.entries() {
+                assert!(entry.metadata.unwrap().get("account_id").is_none());
+            }
+        }
     }
 
     #[tokio::test]
@@ -2091,6 +2215,48 @@ mod tests {
             "a tenant with zero registrations has nothing to consult; denying its \
              logins because the registry is unreadable protects nobody"
         );
+    }
+
+    /// H-152: what a call site asks before it does work only a reactor needs.
+    #[tokio::test]
+    async fn has_interceptors_is_the_routing_tables_answer() {
+        let (tenant, event) = (Uuid::new_v4(), "token.pre_issue");
+        let source = VecSource::with(vec![listener(tenant, event, FailurePolicy::FailClosed)]);
+        let g = gate(
+            Arc::clone(&source),
+            Scripted::new(Answer::Allow),
+            CollectingAudit::default(),
+            ReactorGateConfig::default(),
+        );
+        assert!(
+            !g.has_interceptors(tenant, event).await,
+            "a listener answers nothing"
+        );
+        assert!(!g.has_interceptors(tenant, "authz.check").await);
+        for _ in 0..3 {
+            g.has_interceptors(tenant, event).await;
+            g.intercept(tenant, event, serde_json::json!({})).await;
+        }
+        assert_eq!(source.loads(), 1, "one read per tenant, event and TTL");
+
+        source.set(vec![reactor(tenant, event, FailurePolicy::FailOpen)]);
+        g.routing().invalidate_tenant(tenant);
+        assert!(g.has_interceptors(tenant, event).await);
+    }
+
+    /// An unreadable registry is not "nobody": the call site asks, and
+    /// `intercept` applies the rule of the tests around this one.
+    #[tokio::test]
+    async fn an_unreadable_registry_counts_as_having_interceptors() {
+        let source = VecSource::with(vec![]);
+        source.break_store("per-table timeout");
+        let g = gate(
+            source,
+            Scripted::new(Answer::Allow),
+            CollectingAudit::default(),
+            ReactorGateConfig::default(),
+        );
+        assert!(g.has_interceptors(Uuid::new_v4(), "token.pre_issue").await);
     }
 
     /// SEC-100, the other half: the rule itself must survive. A tenant that

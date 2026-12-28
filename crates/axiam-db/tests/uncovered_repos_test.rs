@@ -271,6 +271,7 @@ async fn federation_config_update_with_none_options_succeeds() {
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         })
         .await
@@ -327,6 +328,7 @@ async fn federation_config_crud_and_backfill() {
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         })
         .await
@@ -408,6 +410,7 @@ async fn a_provider_without_a_trust_block_reads_back_disabled() {
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         })
         .await
@@ -446,6 +449,8 @@ async fn a_trust_block_round_trips_through_the_datastore() {
         scope_map,
         max_token_age_secs: 120,
         max_lifetime_secs: Some(600),
+        allowed_client_ids: vec!["oa_gateway".into(), "oa_batch".into()],
+        single_use: true,
     };
 
     let cfg = repo
@@ -474,6 +479,7 @@ async fn a_trust_block_round_trips_through_the_datastore() {
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         })
         .await
@@ -560,6 +566,7 @@ async fn a_saml_provider_is_never_a_token_exchange_candidate() {
         require_pkce: None,
         button_icon: None,
         allow_sha1_signatures: None,
+        manages_accounts: None,
         idp_metadata_signing_cert_pem: None,
     })
     .await
@@ -611,6 +618,7 @@ async fn a_globally_disabled_provider_is_not_a_candidate() {
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         })
         .await
@@ -674,6 +682,7 @@ fn oidc_config_with_native_login(
         require_pkce: None,
         button_icon: None,
         allow_sha1_signatures: None,
+        manages_accounts: None,
         idp_metadata_signing_cert_pem: None,
     }
 }
@@ -956,6 +965,7 @@ async fn federation_config_list_excludes_secret_columns() {
         require_pkce: None,
         button_icon: None,
         allow_sha1_signatures: None,
+        manages_accounts: None,
         idp_metadata_signing_cert_pem: None,
     })
     .await
@@ -1001,6 +1011,7 @@ async fn federation_config_legacy_plaintext_excludes_encrypted_rows() {
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         })
         .await
@@ -1032,6 +1043,7 @@ async fn federation_config_legacy_plaintext_excludes_encrypted_rows() {
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         })
         .await
@@ -1557,5 +1569,82 @@ async fn legacy_service_account_hashes_are_countable_and_clear_on_rotation() {
         repo.count_legacy_secret_hashes(None).await.unwrap(),
         0,
         "rotating a legacy service account must clear it from the backlog"
+    );
+}
+
+/// LINK-MANAGED — the person's writes are conditional on the account not being
+/// managed at the moment of the write; provisioning's and the administrator's
+/// are not.
+#[tokio::test]
+async fn a_managed_accounts_links_are_not_written_by_the_person() {
+    let (db, _, tenant) = setup().await;
+    let repo = SurrealFederationLinkRepository::new(db.clone());
+    let user = Uuid::new_v4();
+    let (corp, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let link = |config: Uuid, subject: &str| CreateFederationLink {
+        tenant_id: tenant,
+        user_id: user,
+        federation_config_id: config,
+        external_subject: subject.into(),
+        external_email: None,
+    };
+    for (id, manages) in [(corp, "true"), (other, "NONE")] {
+        db.query(format!(
+            "CREATE type::record('federation_config', $id) SET tenant_id = 'elsewhere', \
+             provider = 'p', protocol = 'OidcConnect', client_id = 'c', client_secret = '', \
+             enabled = false, manages_accounts = {manages}"
+        ))
+        .bind(("id", id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    }
+
+    let first = repo.create_unless_managed(link(other, "1")).await.unwrap();
+    let first = first.expect("not managed yet");
+    assert!(!repo.is_managed(tenant, user).await.unwrap());
+    let taken = repo.create_unless_managed(link(other, "1")).await;
+    assert!(
+        matches!(
+            taken,
+            Err(axiam_core::error::AxiamError::AlreadyExists { .. })
+        ),
+        "{taken:?}"
+    );
+    // The link that makes the account managed is written like any other.
+    let work = repo.create_unless_managed(link(corp, "1")).await.unwrap();
+    let work = work.expect("not managed before this one");
+    assert!(repo.is_managed(tenant, user).await.unwrap());
+
+    assert!(
+        repo.create_unless_managed(link(other, "2"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !repo
+            .delete_unless_managed(tenant, user, first.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(repo.get_by_user_id(tenant, user).await.unwrap().len(), 2);
+
+    repo.create(link(other, "3")).await.unwrap();
+    repo.delete(tenant, work.id).await.unwrap();
+    assert!(!repo.is_managed(tenant, user).await.unwrap());
+    // Another account's link is not removed in the caller's name.
+    let stranger = repo
+        .delete_unless_managed(tenant, Uuid::new_v4(), first.id)
+        .await;
+    assert!(matches!(
+        stranger,
+        Err(axiam_core::error::AxiamError::NotFound { .. })
+    ));
+    assert!(
+        repo.delete_unless_managed(tenant, user, first.id)
+            .await
+            .unwrap()
     );
 }

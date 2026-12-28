@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useNavigate, Link } from "react-router";
+import { useNavigate, Link, useLocation } from "react-router";
+import { format, messagesFor, resolveLocale } from "@/i18n";
 import { useQueries } from "@tanstack/react-query";
 import {
   Users,
@@ -175,6 +176,25 @@ function QuickAction({ icon, label, to, iconColor }: QuickActionProps) {
 
 // ─── Dashboard page ───────────────────────────────────────────────────────────
 
+/** Said once after a provider was linked at sign-in (LINK-AT-SIGN-IN). */
+function LinkedNotice() {
+  const notice = (
+    useLocation().state as { linkedNotice?: { provider?: unknown; locale?: unknown } } | null
+  )?.linkedNotice;
+  if (typeof notice?.provider !== "string") return null;
+  const locale = resolveLocale(typeof notice.locale === "string" ? notice.locale : null);
+  return (
+    <p
+      role="status"
+      lang={locale}
+      className="flex items-center gap-2 rounded-md border border-emerald-400/30 bg-emerald-400/10 p-3 text-sm text-foreground"
+    >
+      <CheckCircle2 size={16} className="shrink-0" aria-hidden="true" />
+      {format(messagesFor(locale).linkOfferLinked, { provider: notice.provider })}
+    </p>
+  );
+}
+
 export function DashboardPage() {
   const user = useAuthStore((s) => s.user);
   const tenantSlug = useAuthStore((s) => s.tenantSlug);
@@ -239,6 +259,8 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-8 max-w-6xl">
+      <LinkedNotice />
+
       {/* Welcome heading */}
       <div>
         <h1 className="text-2xl sm:text-3xl font-bold text-foreground">

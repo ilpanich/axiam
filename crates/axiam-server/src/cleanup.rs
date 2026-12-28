@@ -27,9 +27,9 @@ use axiam_core::models::settings::{DCR_UNAUTHORIZED_CLIENT_TTL_SECS, DynamicRegi
 use axiam_core::models::ssf::SsfSystemAccountSink;
 use axiam_core::repository::{
     AmqpNonceRepository, AssertionReplayRepository, AuditLogFilter, AuditLogRepository,
-    ConsentRepository, ErasureProofRepository, ExportJobRepository, FederationLinkRepository,
-    FederationLoginStateRepository, GroupRepository, MailPublisher, Pagination,
-    PendingSamlRequestRepository, ProviderIdTokenReplayRepository, RoleRepository,
+    ConsentRepository, ErasureProofRepository, ExportJobRepository, ExternalTokenReplayRepository,
+    FederationLinkRepository, FederationLoginStateRepository, GroupRepository, MailPublisher,
+    Pagination, PendingSamlRequestRepository, ProviderIdTokenReplayRepository, RoleRepository,
     SamlLogoutRunRepository, SamlSpSessionRepository, SessionRepository, SsfEventBufferRepository,
     SsoHandoffCodeRepository, TenantRepository, UserRepository, WebauthnCredentialRepository,
 };
@@ -56,6 +56,12 @@ type AuthSvc<C> = AuthService<
     SurrealFederationLinkRepository<C>,
     SurrealRefreshTokenRepository<C>,
 >;
+
+/// The password-reset and e-mail verification token tables (H-143).
+type MailTokenRepos<C> = (
+    Arc<axiam_db::SurrealPasswordResetTokenRepository<C>>,
+    Arc<axiam_db::SurrealEmailVerificationTokenRepository<C>>,
+);
 
 /// The directory sync job over the production repositories (G-3, T23.3.5).
 pub type DirectorySyncJob<C> = axiam_directory::DirectorySync<
@@ -111,6 +117,8 @@ pub struct CleanupTask<C: Connection> {
     // G-A (#816, D-N10): the native sign-in replay store. Rows live until the
     // consumed ID token's `exp` plus skew; the sweep is what bounds the table.
     id_token_replay_repo: Arc<axiam_db::SurrealProviderIdTokenReplayRepository<C>>,
+    // H-092: the external exchange's single-use store, bounded the same way.
+    external_token_replay_repo: Arc<axiam_db::SurrealExternalTokenReplayRepository<C>>,
     // GDPR purge sweep (D-05/D-06/D-08).
     user_repo: Arc<SurrealUserRepository<C>>,
     auth_svc: Arc<AuthSvc<C>>,
@@ -180,6 +188,18 @@ pub struct CleanupTask<C: Connection> {
     /// G-5 (T23.5.3, D-53 (1)): the step-up records, whose ten-minute expiry the
     /// `ssf_step_up` sweep removes. `None` runs no sweep.
     ssf_step_up_repo: Option<Arc<axiam_db::SurrealSsfStepUpRepository<C>>>,
+    /// H-009: the login-hop records, whose ten-minute expiry the
+    /// `oauth2_login_hop` sweep removes. `None` runs no sweep.
+    login_hop_repo: Option<axiam_db::SurrealLoginHopRepository<C>>,
+    /// The webhooks (CA-08), whose replaced secrets the
+    /// `webhook_previous_secret` sweep deletes. `None` runs no sweep.
+    webhook_repo: Option<axiam_db::SurrealWebhookRepository<C>>,
+    /// H-134: the proven sign-ins at a linked provider, whose expiry the
+    /// `federation_link_step_up` sweep removes. `None` runs no sweep.
+    link_step_up_repo: Option<axiam_db::SurrealFederationLinkStepUpRepository<C>>,
+    /// LINK-AT-SIGN-IN: the offers to link a provider, whose expiry the
+    /// `federation_link_offer` sweep removes. `None` runs no sweep.
+    link_offer_repo: Option<axiam_db::SurrealFederationLinkOfferRepository<C>>,
     /// G-5 (D-52): tells SSF receivers an account was purged (the account as it
     /// was before the erasure). `None` — the default — tells nobody.
     ssf_sink: Option<Arc<dyn SsfSystemAccountSink>>,
@@ -204,6 +224,14 @@ pub struct CleanupTask<C: Connection> {
     /// [`axiam_core::models::account_lock_report::EMAIL_CHANGE_NOTICE_RETENTION_DAYS`].
     /// `None` runs no sweep.
     email_change_notice_repo: Option<Arc<axiam_db::SurrealAccountLockReportRepository<C>>>,
+    /// H-139: stale organization delete marks. `None` clears none.
+    organization_repo: Option<Arc<axiam_db::SurrealOrganizationRepository<C>>>,
+    /// CONSENT-IP: where the last run stopped.
+    consent_sweep_cursor: std::sync::Mutex<ConsentSweepCursor>,
+    /// SESSION-SWEEP: where the last run stopped.
+    session_sweep_cursor: std::sync::Mutex<SessionSweepCursor>,
+    /// H-143: the two mailed-token tables. `None` sweeps neither.
+    mail_token_repos: Option<MailTokenRepos<C>>,
     /// T-470: forwards to Vault the revocations of `vault_pki` leaves it does
     /// not have yet, as the `vault_revocation` job. `None` runs no sweep.
     vault_revocations: Option<Arc<VaultRevocationForwarder<C>>>,
@@ -595,6 +623,178 @@ pub const REFRESH_SWEEP_MAX_BATCHES: u32 = 10;
 /// [`axiam_oauth2::token::REFRESH_REPLAY_RETENTION_SECS`].
 pub const REFRESH_REPLAY_RETENTION: chrono::TimeDelta =
     chrono::TimeDelta::seconds(axiam_oauth2::token::REFRESH_REPLAY_RETENTION_SECS);
+
+/// SESSION-SWEEP: how long a session is kept past its expiry, and how old a
+/// participation must be before the sweep looks at it. Longer than an
+/// authorization code lives, and a margin for the replicas' clocks.
+pub const SESSION_SWEEP_GRACE: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
+/// Rows one page of the `session_sweep` job reads.
+pub const SESSION_SWEEP_BATCH: u32 = 500;
+
+/// Pages one run of the `session_sweep` job reads of each table: at most
+/// `BATCH * MAX_BATCHES` rows a tick, the next tick going on where this one
+/// stopped, so a backlog neither loads the database at once nor is held up by
+/// the rows that have to stay.
+pub const SESSION_SWEEP_MAX_BATCHES: u32 = 20;
+
+/// How long the `session_sweep` job leaves a table alone once it has read all
+/// of it, so that rows which are live for weeks are not read again every tick.
+pub const SESSION_SWEEP_PAUSE: chrono::TimeDelta = chrono::TimeDelta::hours(6);
+
+/// How long a participation must have had nothing behind it before it goes. A
+/// console refresh deletes the old session row and then writes the new one;
+/// until then the lineage has none, for as long as a slow datastore takes.
+pub const PARTICIPANT_SETTLE: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
+
+/// Pages of participations waiting for [`PARTICIPANT_SETTLE`] at which the job
+/// stops reading more. Three ticks' worth at the default interval, so it bounds
+/// the memory and not the pace.
+const SETTLING_MAX: usize = 3 * SESSION_SWEEP_MAX_BATCHES as usize;
+
+/// Where a sweep that reads a table once in a while stopped, and when it
+/// starts over.
+#[derive(Debug, Default, Clone)]
+struct TablePass {
+    after: Uuid,
+    resting_until: Option<chrono::DateTime<Utc>>,
+}
+
+impl TablePass {
+    fn rests(&self, now: chrono::DateTime<Utc>) -> bool {
+        self.resting_until.is_some_and(|until| now < until)
+    }
+
+    /// Go on after `next`, or rest when the table's end was reached.
+    fn advance(&mut self, next: Option<Uuid>, now: chrono::DateTime<Utc>) {
+        *self = TablePass {
+            after: next.unwrap_or_default(),
+            resting_until: next.is_none().then(|| now + SESSION_SWEEP_PAUSE),
+        };
+    }
+}
+
+/// Where the `session_sweep` job stopped in `session` and `session_client`, and
+/// the participations it found with nothing behind them, a page each, with the
+/// time it did.
+#[derive(Debug, Default, Clone)]
+pub struct SessionSweepCursor {
+    sessions: TablePass,
+    participants: TablePass,
+    settling: std::collections::VecDeque<(chrono::DateTime<Utc>, Vec<Uuid>)>,
+}
+
+/// SESSION-SWEEP: delete expired sessions and the participations nothing needs
+/// any more, reading up to [`SESSION_SWEEP_MAX_BATCHES`] pages of each table,
+/// and report the rows removed. A participation is deleted by a later run than
+/// the one that found it, [`PARTICIPANT_SETTLE`] apart, if it still has nothing
+/// behind it.
+///
+/// # Errors
+///
+/// The repository's error from the page that failed; pages already deleted stay
+/// deleted, and the next run starts again at the failed page.
+pub async fn sweep_sessions<C: Connection>(
+    repo: &SurrealSessionRepository<C>,
+    now: chrono::DateTime<Utc>,
+    cursor: &mut SessionSweepCursor,
+    shutdown: &watch::Receiver<bool>,
+) -> Result<u64, AxiamError> {
+    let before = now - SESSION_SWEEP_GRACE;
+    let mut removed = 0_u64;
+    for _ in 0..SESSION_SWEEP_MAX_BATCHES {
+        if *shutdown.borrow() || cursor.sessions.rests(now) {
+            break;
+        }
+        let page = repo
+            .sweep_expired(before, cursor.sessions.after, SESSION_SWEEP_BATCH)
+            .await?;
+        removed += page.removed;
+        cursor.sessions.advance(page.next, now);
+    }
+    while let Some((found, orphaned)) = cursor.settling.front() {
+        if *shutdown.borrow() || now < *found + PARTICIPANT_SETTLE {
+            break;
+        }
+        removed += repo.delete_orphaned_participants(before, orphaned).await?;
+        cursor.settling.pop_front();
+    }
+    for _ in 0..SESSION_SWEEP_MAX_BATCHES {
+        if *shutdown.borrow()
+            || cursor.participants.rests(now)
+            || cursor.settling.len() >= SETTLING_MAX
+        {
+            break;
+        }
+        let page = repo
+            .find_orphaned_participants(before, cursor.participants.after, SESSION_SWEEP_BATCH)
+            .await?;
+        if !page.orphaned.is_empty() {
+            cursor.settling.push_back((now, page.orphaned));
+        }
+        cursor.participants.advance(page.next, now);
+    }
+    Ok(removed)
+}
+
+/// Consent rows one page of the `erased_consent_client_data` job reads
+/// (CONSENT-IP).
+pub const ERASED_CONSENT_BATCH: u32 = 500;
+
+/// Pages one run of the `erased_consent_client_data` job may read; the next one
+/// goes on where it stopped.
+pub const ERASED_CONSENT_MAX_BATCHES: u32 = 50;
+
+/// How long the `erased_consent_client_data` job rests once it has read the
+/// whole table. Erasure and deletion clear their own rows, so after one pass
+/// there is nothing left but what a replica still on an older version removes
+/// during the upgrade.
+pub const ERASED_CONSENT_PAUSE: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
+/// Where the `erased_consent_client_data` job stopped, and when it starts over.
+#[derive(Debug, Default, Clone)]
+pub struct ConsentSweepCursor {
+    after: Uuid,
+    resting_until: Option<chrono::DateTime<Utc>>,
+}
+
+/// CONSENT-IP: clear the address and user agent from the consent rows of
+/// accounts that are tombstones or gone, up to [`ERASED_CONSENT_MAX_BATCHES`]
+/// pages, and report the rows cleared. While it rests it reads nothing.
+///
+/// # Errors
+///
+/// The repository's error from the page that failed; the next run starts again
+/// at that page.
+pub async fn clear_consent_client_data<C: Connection>(
+    repo: &SurrealConsentRepository<C>,
+    now: chrono::DateTime<Utc>,
+    cursor: &mut ConsentSweepCursor,
+    shutdown: &watch::Receiver<bool>,
+) -> Result<u64, AxiamError> {
+    if cursor.resting_until.is_some_and(|until| now < until) {
+        return Ok(0);
+    }
+    let mut cleared = 0_u64;
+    for _ in 0..ERASED_CONSENT_MAX_BATCHES {
+        if *shutdown.borrow() {
+            break;
+        }
+        let page = repo
+            .clear_removed_accounts_client_data(cursor.after, ERASED_CONSENT_BATCH)
+            .await?;
+        cleared += page.cleared;
+        let Some(next) = page.next else {
+            *cursor = ConsentSweepCursor {
+                after: Uuid::nil(),
+                resting_until: Some(now + ERASED_CONSENT_PAUSE),
+            };
+            break;
+        };
+        cursor.after = next;
+    }
+    Ok(cleared)
+}
 
 /// Rows one batch of the `certificate_retention` sweep deletes (R101W1-05).
 pub const CERTIFICATE_RETENTION_BATCH: u32 = 500;
@@ -3269,6 +3469,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         // G-A (#816): required, not a builder step — a forgotten setter would
         // leave the table growing with nothing to say so.
         id_token_replay_repo: Arc<axiam_db::SurrealProviderIdTokenReplayRepository<C>>,
+        external_token_replay_repo: Arc<axiam_db::SurrealExternalTokenReplayRepository<C>>,
         user_repo: Arc<SurrealUserRepository<C>>,
         auth_svc: Arc<AuthSvc<C>>,
         audit_repo: Arc<SurrealAuditLogRepository<C>>,
@@ -3329,6 +3530,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             saml_logout_run_repo,
             amqp_nonce_repo,
             id_token_replay_repo,
+            external_token_replay_repo,
             user_repo,
             auth_svc,
             audit_repo,
@@ -3363,18 +3565,56 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             public_base_url: String::new(),
             ssf_buffer_repo: None,
             ssf_step_up_repo: None,
+            login_hop_repo: None,
+            webhook_repo: None,
+            link_step_up_repo: None,
+            link_offer_repo: None,
             ssf_sink: None,
             subject_flush: None,
             scim_reconciliation: None,
             ciba_request_repo: None,
             rate_limit_bucket_repo: None,
             email_change_notice_repo: None,
+            mail_token_repos: None,
+            organization_repo: None,
             vault_revocations: None,
+            consent_sweep_cursor: Default::default(),
+            session_sweep_cursor: Default::default(),
             last_orphan_scan: None,
             step_for_tests: None,
             audited: AuditedWork::new(shutdown.clone()),
             shutdown,
         }
+    }
+
+    /// Delete used and expired password-reset and e-mail verification tokens
+    /// (H-143), as the `password_reset_token` and `email_verification_token`
+    /// jobs. A token minted today stays until tomorrow: the daily mail cap
+    /// counts it.
+    ///
+    /// A builder step for the reason [`Self::with_ssf`] is one.
+    #[must_use]
+    pub fn with_mail_tokens(
+        mut self,
+        reset: Arc<axiam_db::SurrealPasswordResetTokenRepository<C>>,
+        verification: Arc<axiam_db::SurrealEmailVerificationTokenRepository<C>>,
+    ) -> Self {
+        self.mail_token_repos = Some((reset, verification));
+        self
+    }
+
+    /// Clear the organization delete marks a crashed delete left behind
+    /// (H-139), as the `organization_delete_mark` job: see
+    /// [`axiam_db::repository::DELETE_MARK_STALE_AFTER`].
+    ///
+    /// A builder step for the reason [`Self::with_ssf`] is one.
+    #[must_use]
+    pub fn with_organization_marks(
+        mut self,
+        repo: Arc<axiam_db::SurrealOrganizationRepository<C>>,
+    ) -> Self {
+        self.organization_repo = Some(repo);
+        self
     }
 
     /// Sweep the CIBA pending-request store (G-7, T23.7.1), as the
@@ -3433,6 +3673,44 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         reconciliation: Arc<dyn axiam_scim::outbound::ScimReconciliation>,
     ) -> Self {
         self.scim_reconciliation = Some(reconciliation);
+        self
+    }
+
+    /// Run the login-hop sweep (H-009). A builder step, as [`Self::with_ssf`]
+    /// is one.
+    #[must_use]
+    pub fn with_login_hops(mut self, repo: axiam_db::SurrealLoginHopRepository<C>) -> Self {
+        self.login_hop_repo = Some(repo);
+        self
+    }
+
+    /// Run the sweep of replaced webhook secrets (CA-08). A builder step, as
+    /// [`Self::with_login_hops`] is one.
+    #[must_use]
+    pub fn with_webhooks(mut self, repo: axiam_db::SurrealWebhookRepository<C>) -> Self {
+        self.webhook_repo = Some(repo);
+        self
+    }
+
+    /// Run the link step-up sweep (H-134). A builder step, as
+    /// [`Self::with_login_hops`] is one.
+    #[must_use]
+    pub fn with_link_step_ups(
+        mut self,
+        repo: axiam_db::SurrealFederationLinkStepUpRepository<C>,
+    ) -> Self {
+        self.link_step_up_repo = Some(repo);
+        self
+    }
+
+    /// Run the link offer sweep (LINK-AT-SIGN-IN). A builder step, as
+    /// [`Self::with_login_hops`] is one.
+    #[must_use]
+    pub fn with_link_offers(
+        mut self,
+        repo: axiam_db::SurrealFederationLinkOfferRepository<C>,
+    ) -> Self {
+        self.link_offer_repo = Some(repo);
         self
     }
 
@@ -3644,6 +3922,13 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             self.id_token_replay_repo.cleanup_expired().await,
             tracing::Level::DEBUG,
         );
+        // H-092: spent subject tokens of the external exchange, likewise.
+        Self::record(
+            &self.job_health,
+            "external_token_exchange_replay",
+            self.external_token_replay_repo.cleanup_expired().await,
+            tracing::Level::DEBUG,
+        );
 
         if self.stop_requested() {
             return;
@@ -3665,6 +3950,80 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             "gdpr_export",
             self.sweep_pending_exports().await,
             tracing::Level::INFO,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
+        // H-139: organization delete marks nothing is stamping any more. INFO:
+        // clearing one says a delete was cut in the middle.
+        if let Some(organizations) = &self.organization_repo {
+            Self::record(
+                &self.job_health,
+                "organization_delete_mark",
+                organizations
+                    .clear_stale_delete_marks(axiam_db::repository::DELETE_MARK_STALE_AFTER)
+                    .await,
+                tracing::Level::INFO,
+            );
+        }
+
+        if self.stop_requested() {
+            return;
+        }
+        // H-143: password-reset and e-mail verification tokens that redeem
+        // nothing any more.
+        if let Some((reset, verification)) = &self.mail_token_repos {
+            use axiam_core::repository::{
+                EmailVerificationTokenRepository as _, PasswordResetTokenRepository as _,
+            };
+            Self::record(
+                &self.job_health,
+                "password_reset_token",
+                reset.delete_expired().await,
+                tracing::Level::DEBUG,
+            );
+            Self::record(
+                &self.job_health,
+                "email_verification_token",
+                verification.delete_expired().await,
+                tracing::Level::DEBUG,
+            );
+        }
+
+        if self.stop_requested() {
+            return;
+        }
+        // H-072: export jobs that are over, with the encrypted export a ready
+        // one still holds. Its own job: it needs no key, and runs where the
+        // export sweep above is skipped for want of one.
+        Self::record(
+            &self.job_health,
+            "gdpr_export_retention",
+            self.export_job_repo.delete_finished().await,
+            tracing::Level::DEBUG,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
+        // CONSENT-IP: accounts removed before their removal cleared these.
+        Self::record(
+            &self.job_health,
+            "erased_consent_client_data",
+            self.clear_erased_consent_client_data().await,
+            tracing::Level::INFO,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
+        // SESSION-SWEEP: expired sessions and finished participations.
+        Self::record(
+            &self.job_health,
+            "session_sweep",
+            self.sweep_sessions().await,
+            tracing::Level::DEBUG,
         );
 
         if self.stop_requested() {
@@ -3724,6 +4083,54 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             &self.job_health,
             "ssf_step_up",
             self.sweep_ssf_step_up().await,
+            tracing::Level::DEBUG,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
+        // H-009: login hops nobody came back from within ten minutes, and the
+        // spent ones. A size bound: a read never returns an expired one.
+        Self::record(
+            &self.job_health,
+            "oauth2_login_hop",
+            self.sweep_login_hops().await,
+            tracing::Level::DEBUG,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
+        // CA-08: replaced webhook secrets past their grace window. A delivery
+        // checks the end of the window itself; this deletes the ciphertext.
+        Self::record(
+            &self.job_health,
+            "webhook_previous_secret",
+            self.sweep_webhook_previous_secrets().await,
+            tracing::Level::DEBUG,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
+        // H-134: proven sign-ins past their five minutes, spent or not. A size
+        // bound: spending one checks the expiry itself.
+        Self::record(
+            &self.job_health,
+            "federation_link_step_up",
+            self.sweep_link_step_ups().await,
+            tracing::Level::DEBUG,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
+        // LINK-AT-SIGN-IN: offers past their fifteen minutes. They hold an
+        // address and a name; accepting one checks the expiry itself.
+        Self::record(
+            &self.job_health,
+            "federation_link_offer",
+            self.sweep_link_offers().await,
             tracing::Level::DEBUG,
         );
 
@@ -4051,6 +4458,75 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             return Ok(0);
         };
         repo.delete_expired(Utc::now()).await
+    }
+
+    /// Remove login-hop records past their expiry (H-009). `Ok(0)` without the
+    /// repository.
+    async fn sweep_login_hops(&self) -> Result<u64, AxiamError> {
+        use axiam_core::repository::LoginHopRepository as _;
+        let Some(repo) = &self.login_hop_repo else {
+            return Ok(0);
+        };
+        repo.cleanup_expired().await
+    }
+
+    /// Delete replaced webhook secrets whose grace window has ended (CA-08).
+    /// `Ok(0)` without the repository.
+    async fn sweep_webhook_previous_secrets(&self) -> Result<u64, AxiamError> {
+        use axiam_core::repository::WebhookRepository as _;
+        let Some(repo) = &self.webhook_repo else {
+            return Ok(0);
+        };
+        repo.clear_expired_previous_secrets(Utc::now()).await
+    }
+
+    /// Remove proven sign-ins at a linked provider past their expiry (H-134).
+    /// `Ok(0)` without the repository.
+    async fn sweep_link_step_ups(&self) -> Result<u64, AxiamError> {
+        use axiam_core::repository::FederationLinkStepUpRepository as _;
+        let Some(repo) = &self.link_step_up_repo else {
+            return Ok(0);
+        };
+        repo.cleanup_expired().await
+    }
+
+    /// Remove offers to link a provider past their expiry (LINK-AT-SIGN-IN).
+    /// `Ok(0)` without the repository.
+    async fn sweep_link_offers(&self) -> Result<u64, AxiamError> {
+        use axiam_core::repository::FederationLinkOfferRepository as _;
+        let Some(repo) = &self.link_offer_repo else {
+            return Ok(0);
+        };
+        repo.cleanup_expired().await
+    }
+
+    /// [`clear_consent_client_data`], from where the last run stopped.
+    async fn clear_erased_consent_client_data(&self) -> Result<u64, AxiamError> {
+        let held = |e: std::sync::PoisonError<_>| e.into_inner();
+        let mut cursor = self
+            .consent_sweep_cursor
+            .lock()
+            .unwrap_or_else(held)
+            .clone();
+        let cleared =
+            clear_consent_client_data(&self.consent_repo, Utc::now(), &mut cursor, &self.shutdown)
+                .await;
+        *self.consent_sweep_cursor.lock().unwrap_or_else(held) = cursor;
+        cleared
+    }
+
+    /// [`sweep_sessions`], from where the last run stopped.
+    async fn sweep_sessions(&self) -> Result<u64, AxiamError> {
+        let held = |e: std::sync::PoisonError<_>| e.into_inner();
+        let mut cursor = self
+            .session_sweep_cursor
+            .lock()
+            .unwrap_or_else(held)
+            .clone();
+        let swept =
+            sweep_sessions(&self.session_repo, Utc::now(), &mut cursor, &self.shutdown).await;
+        *self.session_sweep_cursor.lock().unwrap_or_else(held) = cursor;
+        swept
     }
 
     /// Delete refresh-token rows past their expiry plus the replay-detection
@@ -5301,6 +5777,9 @@ mod w1_failure_arm_tests {
             Arc::new(axiam_db::SurrealSamlLogoutRunRepository::new(db.clone())),
             Arc::new(axiam_db::SurrealAmqpNonceRepository::new(db.clone())),
             Arc::new(axiam_db::SurrealProviderIdTokenReplayRepository::new(
+                db.clone(),
+            )),
+            Arc::new(axiam_db::SurrealExternalTokenReplayRepository::new(
                 db.clone(),
             )),
             Arc::new(SurrealUserRepository::new(db.clone())),

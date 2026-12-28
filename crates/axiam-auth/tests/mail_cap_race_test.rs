@@ -27,7 +27,7 @@ use axiam_core::models::email_verification::{
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::password_reset::{CreatePasswordResetToken, PasswordResetToken};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::CreateUser;
+use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     EmailVerificationTokenRepository, OrganizationRepository, PasswordResetTokenRepository,
     TenantRepository, UserRepository,
@@ -233,7 +233,13 @@ async fn reset_requests_sent_together_never_exceed_the_cap_and_leave_one_live_li
         for _ in 0..N {
             let (svc, tenant_id, email) = (svc.clone(), w.tenant_id, email.clone());
             racers.push(tokio::spawn(async move {
-                svc.initiate_reset(tenant_id, &email, 1, None).await
+                svc.initiate_reset(
+                    tenant_id,
+                    &email,
+                    1,
+                    &axiam_auth::password::Peppers::default(),
+                )
+                .await
             }));
         }
         let (mut minted, mut refused) = (0, 0);
@@ -297,5 +303,46 @@ async fn verification_resends_sent_together_never_exceed_the_cap() {
             RESEND_CAP as usize,
             "round {round}: never above the cap"
         );
+    }
+}
+
+/// S1 gate E: a status written between the request's check and its mint leaves
+/// no live link, which would otherwise wait for the account's reactivation.
+#[tokio::test]
+async fn a_reset_mint_overtaken_by_a_lock_or_disable_leaves_no_link() {
+    let w = world().await;
+    let users = SurrealUserRepository::new(w.db.clone());
+    for (n, status) in [UserStatus::Locked, UserStatus::Inactive]
+        .into_iter()
+        .enumerate()
+    {
+        let user_id = account(&w, &format!("overtaken{n}@example.com")).await;
+        users
+            .update(
+                w.tenant_id,
+                user_id,
+                UpdateUser {
+                    status: Some(status.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let minted = SurrealPasswordResetTokenRepository::new(w.db.clone())
+            .replace_within_daily_cap(
+                CreatePasswordResetToken {
+                    tenant_id: w.tenant_id,
+                    user_id,
+                    token_hash: format!("{n:064}"),
+                    expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+                },
+                RESET_CAP,
+            )
+            .await;
+        assert!(
+            matches!(minted, Err(AxiamError::NotFound { .. })),
+            "{status:?}: {minted:?}"
+        );
+        assert_eq!(tokens(&w, "password_reset_token", user_id).await.0, 0);
     }
 }

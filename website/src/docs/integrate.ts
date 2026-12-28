@@ -147,6 +147,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
           { method: "POST", path: "/oauth2/register", summary: "In `1.0.0-beta16`: RFC 7591 dynamic client registration. Off by default on every tenant, in which case it answers `403` and discovery carries no `registration_endpoint`.", public: true },
           { method: "POST", path: "/api/v1/oauth2-clients/registration-tokens", summary: "Mint the single-use credential RFC 7591 §1.2's protected registration profile requires." },
           { method: "GET", path: "/api/v1/oauth2-clients/registration-tokens", summary: "List them. Metadata only — the handle is not stored, so it cannot be listed." },
+          { method: "DELETE", path: "/api/v1/oauth2-clients/registration-tokens/{token_id}", summary: "End one that has not been used." },
         ],
       },
       {
@@ -277,7 +278,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
             "`BatchCheckAccess`",
             "Several checks in one round trip; results preserve input order.",
           ],
-          ["TokenService", "`ValidateToken`", "Signature, expiry and tenant. Returns `cnf` and `token_type`."],
+          ["TokenService", "`ValidateToken`", "Signature, expiry and tenant. Returns `cnf` and `token_type`. It does not say whether the session was revoked or the account disabled; `IntrospectToken` does."],
           [
             "TokenService",
             "`IntrospectToken`",
@@ -405,13 +406,13 @@ export const INTEGRATE_PAGES: DocPage[] = [
           "`CLIENT_AUTH` is not one of the three words — including `optional_self_signed`, which exists for RFC 8705 self-signed OAuth2 clients, whose token endpoint is not served on this listener;",
           "`CLIENT_AUTH` is `optional` or `required` but `CLIENT_CA_PATH` is unset;",
           "`CLIENT_CA_PATH` is set but `CLIENT_AUTH` is `off`;",
-          "the bundle is unreadable, unparsable or empty;",
+          "a bundle of your own is unreadable, unparsable or empty (a listener on the bundle AXIAM writes starts without a flagged CA, and refuses every client under `required`);",
           "either client-auth variable is set while the listener is **plaintext** (neither certificate variable set, or only one of them). A listener with no handshake cannot ask for a certificate, and serving cleartext on a port its operator believes is mutually authenticated is the worst outcome available.",
         ],
       },
       {
         type: "p",
-        text: "**One anchor set, one reload.** Point `AXIAM__GRPC_TLS_CLIENT_CA_PATH` at the bundle the REST listener uses — `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH`, or `client-ca-bundle.pem` beside `AXIAM__SERVER__TLS__CERT_PATH` — and flagging or unflagging a CA as an mTLS trust anchor in the admin console reloads **both** listeners without a restart. The gRPC listener has its own verifier, because its policy can differ from REST's (REST `optional` for browsers, gRPC `required` for the mesh), and on each reload it re-reads its own bundle. A reload that finds that file unreadable or empty logs an error and **keeps the previous anchors**; it never falls back to asking for nothing.",
+        text: "**One anchor set, one reload.** Point `AXIAM__GRPC_TLS_CLIENT_CA_PATH` at the bundle the REST listener uses — `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH`, or `client-ca-bundle.pem` beside `AXIAM__SERVER__TLS__CERT_PATH` — and flagging or unflagging a CA as an mTLS trust anchor in the admin console reloads **both** listeners without a restart, on every replica. The gRPC listener has its own verifier, because its policy can differ from REST's (REST `optional` for browsers, gRPC `required` for the mesh), and it takes the flagged CAs from memory, so it does not depend on whether the file could be written. A bundle of your own is read again on each reload; one that is then unreadable or empty is logged as an error and **keeps the previous anchors**.",
       },
       {
         type: "note",
@@ -474,7 +475,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
         headers: ["Queue", "Purpose", "Dead-letters to"],
         rows: [
           ["axiam.authz.request", "Deferred authorization requests.", "`axiam.authz.request.dlq`"],
-          ["axiam.authz.response", "The decisions, correlated back to the requester.", "—"],
+          ["axiam.authz.response", "The decisions for requests that name no `reply_to` queue, or one that is not honoured. The latter are dropped after 60 seconds, once no older unread answer without an expiration waits before them. A requester lets the broker name an exclusive reply queue, or the operator lists its name in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`.", "—"],
           ["axiam.audit.events", "Audit ingestion, off the request hot path.", "`axiam.audit.events.dlq`"],
           ["axiam.notifications", "Notification-rule delivery.", "—"],
           ["axiam.mail.outbound", "Outbound mail — verification, reset, alerts.", "`axiam.mail.outbound.dlq`"],
@@ -503,6 +504,11 @@ export const INTEGRATE_PAGES: DocPage[] = [
             "axiam.authz.cache.invalidate",
             "fanout",
             "Cross-replica authorization decision-cache invalidations. Fanout rather than a work queue for a load-bearing reason: every replica binds its own exclusive auto-delete queue, so every replica sees every invalidation. A shared queue would hand each message to exactly one consumer and leave the rest serving stale allows.",
+          ],
+          [
+            "axiam.mtls.trust_anchors.reload",
+            "fanout",
+            "Tells every replica to re-read the CAs flagged as mTLS trust anchors from the database, after one was flagged, un-flagged or revoked. The message carries no anchors. Used by AXIAM only.",
           ],
           [
             "axiam.reactor.events",
@@ -1731,13 +1737,13 @@ export const INTEGRATE_PAGES: DocPage[] = [
           ],
           [
             "`account-disabled`",
-            "A user becomes inactive through the admin API or SCIM (`active: false`), or a directory sync deactivates the account.",
+            "A user becomes inactive through the admin API or SCIM (`active: false`), a directory sync deactivates the account, or its owner reports an email change as not theirs.",
             "A **lockout** is not a disable.",
           ],
           [
             "`account-enabled`",
-            "The reverse, through the admin API or SCIM (`active: true`).",
-            "A directory sync never re-enables an account, so it never produces this event.",
+            "The reverse, through the admin API or SCIM (`active: true`), or the unlock of a reported account. If an erasure of that account is pending, the event follows when the person cancels it.",
+            "A directory sync never re-enables an account, so it never produces this event. An erasure request and its cancellation alone produce neither event.",
           ],
           [
             "`account-purged`",
@@ -2103,7 +2109,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
       { type: "h", id: "delivery", text: "Signed delivery" },
       {
         type: "p",
-        text: "A webhook delivers an event notification to an endpoint you configure, as an outbound HTTPS POST. Delivery is **at-least-once**: the server queues each delivery on a durable AMQP topology, retries with exponential backoff, and dead-letters what never succeeds. Your receiver must be idempotent — nothing here promises exactly-once, and a retry replays a validly signed request.",
+        text: "A webhook delivers an event notification to an endpoint you configure, as an outbound HTTPS POST. Delivery is **at-least-once**: the server queues each delivery on a durable AMQP topology, retries with exponential backoff, and dead-letters what never succeeds. Your receiver must be idempotent — nothing here promises exactly-once. A retry carries the same delivery id under a new timestamp and new signatures.",
       },
       {
         type: "p",
@@ -2114,7 +2120,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
         type: "table",
         headers: ["Header", "Value"],
         rows: [
-          ["X-Axiam-Signature", "`t=<unix_seconds>,v1=<hex_lowercase>`"],
+          ["X-Axiam-Signature", "`t=<unix_seconds>,v1=<hex>[,v1=<hex>],v2=<hex>[,v2=<hex>]`, lowercase hex"],
           ["X-Axiam-Timestamp", "unix seconds, decimal — the same value as `t=`"],
           ["X-Axiam-Event", "the event type, e.g. `user.created`"],
           ["X-Axiam-Delivery", "delivery UUID — the at-least-once dedup key"],
@@ -2125,12 +2131,16 @@ export const INTEGRATE_PAGES: DocPage[] = [
         text: "`v1` is `HMAC-SHA256(secret, \"<timestamp>.<raw_body>\")`, hex-encoded lowercase, where `<timestamp>` is byte-identical to the `t=` field. Binding the timestamp into the signed string is what lets a receiver enforce a replay window: a captured delivery replayed an hour later carries a valid MAC over a timestamp that is now stale.",
       },
       {
+        type: "p",
+        text: "`v2` is `HMAC-SHA-512(secret, \"axiam-webhook-v2\\n<timestamp>\\n<delivery id>\\n<event type>\\n<raw_body>\")`, 128 hex characters, where `\\n` is one line feed and the delivery id and the event type are byte for byte what `X-Axiam-Delivery` and `X-Axiam-Event` carry. `v1` covers neither of the two, so with `v1` alone a receiver must not trust those headers. Split the header at commas, accept when any value of a version matches, and ignore keys you do not know. When you can check `v2`, let it decide: a `v2` that does not match is a failure even where a `v1` does.",
+      },
+      {
         type: "code",
         caption: "a delivery, on the wire",
         code: `POST /webhooks/axiam HTTP/1.1
 Content-Type: application/json
 X-Axiam-Timestamp: 1785700000
-X-Axiam-Signature: t=1785700000,v1=3f2b…c91d
+X-Axiam-Signature: t=1785700000,v1=3f2b…c91d,v2=99a2…6682
 X-Axiam-Event: user.created
 X-Axiam-Delivery: 018f3c2a-8f11-7b0e-9a54-2c1f7d3e5b90
 
@@ -2143,7 +2153,7 @@ X-Axiam-Delivery: 018f3c2a-8f11-7b0e-9a54-2c1f7d3e5b90
       { type: "h", id: "verify", text: "Verifying a delivery" },
       {
         type: "p",
-        text: "Every SDK ships the verifier, so this is not a thing to hand-roll: `verify_webhook` in Rust and Python, `verifyWebhook` in TypeScript, `AxiamWebhooks.verify` in Java, Kotlin and Swift, `AxiamWebhooks.Verify` in C#, `AxiamWebhooks::verify` in PHP, `webhook.Verify` in Go, `axiam_webhook_verify` in C and `axiam::webhook::verify` in C++. Each takes the secret, the raw `X-Axiam-Signature` value, the raw body bytes and an optional tolerance defaulting to **300 s**, compares in constant time, and fails closed and quiet — the error never carries the expected signature.",
+        text: "Every SDK ships the verifier, so this is not a thing to hand-roll: `verify_webhook` in Rust and Python, `verifyWebhook` in TypeScript, `AxiamWebhooks.verify` in Java, Kotlin and Swift, `AxiamWebhooks.Verify` in C#, `AxiamWebhooks::verify` in PHP, `webhook.Verify` in Go, `axiam_webhook_verify` in C and `axiam::webhook::verify` in C++. Each takes the secret, the raw `X-Axiam-Signature` value, the raw body bytes, the `X-Axiam-Delivery` and `X-Axiam-Event` values that `v2` needs, and an optional tolerance defaulting to **300 s**, compares in constant time, and fails closed and quiet — the error never carries the expected signature.",
       },
       {
         type: "codegroup",
@@ -2177,20 +2187,24 @@ async fn receive(req: HttpRequest, body: web::Bytes) -> HttpResponse {
           },
           {
             label: "TypeScript",
-            code: `import { verifyWebhook, WebhookVerifyError } from 'axiam-sdk';
+            code: `import { verifyWebhook, WebhookVerifyError } from 'axiam-sdk/node';
 
 app.post('/webhooks/axiam', (req, res) => {
   try {
     // req.rawBody is the exact bytes off the wire — express.json() alone
     // discards them; capture them with its verify callback.
-    verifyWebhook(secret, req.header('X-Axiam-Signature'), req.rawBody);
+    // \`secret\` is a Sensitive<string>.
+    const event = verifyWebhook(secret, req.header('X-Axiam-Signature') ?? '', req.rawBody, {
+      deliveryId: req.header('X-Axiam-Delivery'),
+      eventType: req.header('X-Axiam-Event'),
+      requireV2: true,                 // needs AXIAM 1.8.0 or later
+    });
+    handle(event);                     // event.event, event.body; dedup on event.deliveryId
   } catch (err) {
     if (err instanceof WebhookVerifyError) return res.status(400).end();
     throw err;
   }
 
-  const type = req.header('X-Axiam-Event');
-  const deliveryId = req.header('X-Axiam-Delivery');   // dedup on this
   res.status(200).end();
 });`,
           },
@@ -2222,23 +2236,35 @@ if err != nil {
     return
 }
 
-if _, err := webhook.Verify(
+event, err := webhook.Verify(
     axiam.Sensitive(webhookSecret),
     r.Header.Get("X-Axiam-Signature"),
     body,
-); err != nil {
+    webhook.WithDelivery(r.Header.Get("X-Axiam-Delivery"), r.Header.Get("X-Axiam-Event")),
+    webhook.WithRequireV2(),   // needs AXIAM 1.8.0 or later
+)
+if err != nil {
     http.Error(w, "invalid webhook signature", http.StatusUnauthorized)
     return
 }
 
-deliveryID := r.Header.Get("X-Axiam-Delivery")   // dedup on this
+handle(event)   // event.EventType, event.Body; dedup on event.DeliveryID
 w.WriteHeader(http.StatusOK)`,
           },
         ],
       },
       {
         type: "warn",
-        text: "**Verify the raw bytes.** Re-serialising the parsed JSON and hashing that will not match — key order and whitespace are part of what was signed, and most JSON body parsers discard the original bytes by default. Parse only after the comparison succeeds, take `t=` from the signature header rather than from `X-Axiam-Timestamp` (only the former is covered by the MAC), and treat a header with no `v1` as a failure rather than as nothing to check.",
+        text: "**Verify the raw bytes.** Re-serialising the parsed JSON and hashing that will not match — key order and whitespace are part of what was signed, and most JSON body parsers discard the original bytes by default. Parse only after the comparison succeeds, take `t=` from the signature header rather than from `X-Axiam-Timestamp` (only the former is covered by the MAC), and treat a header without a `v1` or a `v2` as a failure rather than as nothing to check. The published test vectors are in `sdks/webhook-signature-vectors.json`.",
+      },
+      { type: "h", id: "rotate-secret", text: "Changing the secret" },
+      {
+        type: "p",
+        text: "`PUT /api/v1/webhooks/{id}` with a new `secret` changes it at once, and the secret it replaces keeps signing beside it for `secret_grace_secs` (0 to 604800 seconds; 86400, a day, when left out). During that window the header holds two `v1` and two `v2` values, the current secret first, so a receiver verifies with either. `previous_secret_expires_at` in the answer says when the window ends; it is `null` when no replaced secret signs. One replaced secret is kept: a second change inside the window drops the oldest. Sending the current secret again changes nothing, so a request can be repeated. Sent again with a `secret_grace_secs` of 0, it ends an open window early and stays the secret.",
+      },
+      {
+        type: "note",
+        text: "Send `\"secret_grace_secs\": 0` when the receiver that holds the old secret is no longer trusted: the old secret then stops signing with that request. `secret_grace_secs` without a `secret`, or above seven days, is a `400`.",
       },
       { type: "h", id: "events", text: "The event catalog" },
       {
@@ -2515,7 +2541,7 @@ w.WriteHeader(http.StatusOK)`,
       },
       {
         type: "note",
-        text: "`login.post_auth` covers every interactive sign-in, not only password login: it fires on password authentication, on SAML ACS, on the OIDC callback and on usernameless passkey sign-in — in each case after the credentials verify and before any session or token is issued. It also fires on the external token exchange, where the partner's token is the credential. MFA completion and the username-bound WebAuthn ceremony are not separate firings; both continue a login already gated at its first step. `token.pre_issue` fires on every OAuth2 grant that mints an access token: authorization code, refresh token, client credentials, device code, CIBA, token exchange (same-domain and external), the UMA ticket grant and the native provider-ID-token grant. The federated and usernameless paths have no step-up branch, so a `require_mfa` answer there fails the sign-in rather than being silently dropped — see [CONTRACT §22.5](https://github.com/ilpanich/axiam/blob/main/sdks/CONTRACT.md).",
+        text: "`login.post_auth` covers every interactive sign-in, not only password login: it fires on password authentication, on SAML ACS, on the OIDC callback and on usernameless passkey sign-in — in each case after the credentials verify and before any session or token is issued. It also fires on the external token exchange, where the partner's token is the credential, and on the certificate sign-in of a device (`sub_kind: \"service_account\"`). MFA completion and the username-bound WebAuthn ceremony are not separate firings; both continue a login already gated at its first step. `token.pre_issue` fires on every OAuth2 grant that mints an access token: authorization code, refresh token, client credentials, device code, CIBA, token exchange (same-domain and external), the UMA ticket grant and the native provider-ID-token grant. Since 1.8.0 it also fires on AXIAM's own tokens: every console sign-in, `POST /api/v1/auth/refresh` and a device's sign-in, with `client_id` set to `axiam:first-party`, so a reactor that allows only known clients must allow that one. `user.pre_create` runs before every new account, those of a first sign-in through a provider and those SCIM creates included, and a veto leaves nothing behind. The federated and usernameless paths have no step-up branch, so a `require_mfa` answer there fails the sign-in rather than being silently dropped — see [CONTRACT §22.5](https://github.com/ilpanich/axiam/blob/main/sdks/CONTRACT.md).",
       },
       { type: "h", id: "modes", text: "Intercept and listen" },
       {

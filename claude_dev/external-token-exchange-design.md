@@ -49,6 +49,8 @@ token_exchange {
   scope_map: { external value -> [AXIAM scopes] }    // deny-by-default
   max_token_age_secs: int             // default 300, 1..=3600
   max_lifetime_secs: option<int>      // per-provider ceiling on the issued token
+  allowed_client_ids: [string]        // clients that may exchange; empty = any (H-092)
+  single_use: bool                    // each token exchanged once; default false (H-092)
 }
 ```
 
@@ -118,7 +120,8 @@ at resolution time, so the two branches can never overlap.
    here *and* on the internal path. See below.
 10. **Subject.** `(provider, sub)` → federation link → AXIAM user. Unlinked
     ⇒ refuse under `linked_only`, or provision via the existing federation
-    JIT path under `jit_provision`, audited as such. The resolved user must
+    JIT path under `jit_provision`, audited as such, once `login.post_auth`
+    has allowed that account (H-153). The resolved user must
     be **active**; a suspended user is not resurrected by a partner token.
 11. **Scopes** (below).
 12. **Audience of the issued token** — B3's rule, with one change: when the

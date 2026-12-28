@@ -8,12 +8,12 @@ use axiam_core::error::AxiamError;
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::repository::{OrganizationRepository, TenantRepository};
 use chrono::Utc;
-use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use surrealdb::Connection;
 use uuid::Uuid;
 
 use crate::error::AxiamApiError;
+use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use crate::ssf_emitter::{CredentialDetail, with_cause};
 use crate::state::AppState;
 use axiam_oauth2::ssf::{ChangeType, CredentialType, InitiatingEntity};
@@ -132,8 +132,9 @@ where
 ///
 /// Initiates a password reset by enqueuing an `OutboundMailMessage` to the
 /// async mail queue.  Always returns `{"sent": true}` to prevent email
-/// enumeration (D-15) — regardless of whether the email exists, the user is
-/// federated, delivery later succeeds, or the rate limit is exceeded.
+/// enumeration (D-15) — regardless of whether the email exists, the account may
+/// reset its password, delivery later succeeds, or the rate limit is exceeded.
+/// The link is minted and mailed after the answer.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/reset",
@@ -168,10 +169,7 @@ pub async fn request_reset<C: Connection + Clone>(
         // D-05: unresolvable/missing tenant context is enumeration-safe —
         // identical to the unknown-account branch below. Never disclose
         // whether an org/tenant slug exists.
-        tracing::debug!(
-            email = %req.email,
-            "password-reset: no action (tenant unresolved)"
-        );
+        tracing::debug!("password-reset: no action");
         return Ok(HttpResponse::Ok().json(serde_json::json!({ "sent": true })));
     };
 
@@ -200,37 +198,40 @@ pub async fn request_reset<C: Connection + Clone>(
     // QUAL-07: PasswordResetService is now a hoisted AppState singleton
     // (was constructed per-request here).
     let expiry_hours = state.auth_config.password_reset_token_expiry_hours;
-    let pepper = state.auth_config.pepper.as_ref().map(|p| p.expose_secret());
 
-    match state
+    let found = state
         .mail
         .password_reset_service
-        .initiate_reset(tenant_id, &req.email, expiry_hours, pepper)
-        .await
-    {
-        Ok(Some((raw_token, user_id, expires_at))) => {
-            // D-15: the outcome of the enqueue is logged, never returned.
-            send_reset_mail(
-                &state, tenant_id, user_id, &req.email, &raw_token, expires_at,
-            )
-            .await;
-        }
-        Ok(None) => {
-            // User not found or federated — silently ignore (D-15).
-            tracing::debug!(
-                email = %req.email,
-                "password-reset: no action (unknown or federated)"
-            );
-        }
-        Err(AxiamError::RateLimited) => {
-            // Swallow rate-limit to prevent user enumeration via
-            // differential 429 responses (D-15).
-            tracing::debug!(
-                email = %req.email,
-                "password-reset: rate-limited (suppressed)"
-            );
-        }
-        Err(e) => return Err(e.into()),
+        .find_resettable(tenant_id, &req.email, &state.auth_config.peppers())
+        .await?;
+
+    if let Some(user_id) = found {
+        // H-134: only an account that qualifies causes this work, so the
+        // answer does not wait for it. Its outcome is logged, never returned.
+        let state = state.clone();
+        actix_web::rt::spawn(async move {
+            match state
+                .mail
+                .password_reset_service
+                .mint_reset(tenant_id, user_id, expiry_hours)
+                .await
+            {
+                Ok(Some((raw_token, user_id, expires_at))) => {
+                    send_reset_mail(
+                        &state, tenant_id, user_id, &req.email, &raw_token, expires_at,
+                    )
+                    .await;
+                }
+                Ok(None) | Err(AxiamError::RateLimited) => {
+                    tracing::debug!("password-reset: no action");
+                }
+                Err(error) => {
+                    tracing::error!(%error, %tenant_id, "password-reset: no link was minted");
+                }
+            }
+        });
+    } else {
+        tracing::debug!("password-reset: no action");
     }
 
     // Always return identical 200 regardless of outcome (D-15).
@@ -238,13 +239,13 @@ pub async fn request_reset<C: Connection + Clone>(
 }
 
 /// Enqueue the password-reset mail for a token [`PasswordResetService::
-/// initiate_reset`] minted. Two callers: `POST /auth/reset` (the user's own
+/// mint_reset`] minted. Two callers: `POST /auth/reset` (the user's own
 /// "forgot password") and a reviewer's unlock of a reported account (O-7,
 /// `account_lock_reports::unlock`), which must send exactly the same mail.
 /// Returns whether the mail was enqueued; a failure is logged, never
 /// propagated (D-15).
 ///
-/// [`PasswordResetService::initiate_reset`]: axiam_auth::password_reset::PasswordResetService::initiate_reset
+/// [`PasswordResetService::mint_reset`]: axiam_auth::password_reset::PasswordResetService::mint_reset
 pub(crate) async fn send_reset_mail<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
@@ -400,7 +401,7 @@ pub async fn confirm_reset<C: Connection + Clone>(
                 &req.token,
                 &req.new_password,
                 &settings.password,
-                state.auth_config.pepper.as_ref().map(|p| p.expose_secret()),
+                &state.auth_config.peppers(),
                 Some(&state.http_client),
                 // SA-06 / N7 (SR4-2): written by the same transaction as the hash.
                 enrolled,
@@ -422,6 +423,13 @@ pub async fn confirm_reset<C: Connection + Clone>(
                 CredentialDetail::default(),
             )
             .await;
+        mail_password_changed(
+            &state,
+            req.tenant_id,
+            confirmed.user_id,
+            PasswordChangedBy::MailedLink,
+        )
+        .await;
         match confirmed.revocation {
             Some(error) => {
                 // QR13-1: the request row of this 500 is a `Failure`, which
@@ -619,7 +627,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_email_enqueues_and_returns_sent() {
         // Handler logic for the unknown-address branch:
-        // `svc.initiate_reset` returns `Ok(None)` → no enqueue, but response is
+        // `svc.find_resettable` returns `Ok(None)` → no enqueue, but response is
         // still `{"sent": true}`.
         //
         // We simulate the handler's conditional logic directly since we can't

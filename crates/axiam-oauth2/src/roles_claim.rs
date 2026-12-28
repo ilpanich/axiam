@@ -259,6 +259,9 @@ mod tests {
                 assignment("zeta", None, None),
                 assignment("alpha", None, None),
                 assignment("zeta", None, None),
+                // RS-1: the same role, held on two resources as well.
+                assignment("zeta", Some(Uuid::new_v4()), None),
+                assignment("zeta", Some(Uuid::new_v4()), None),
                 assignment("scoped", Some(Uuid::new_v4()), None),
                 assignment("elsewhere", None, Some(vec![Uuid::new_v4()])),
                 assignment("here", None, Some(vec![tenant])),

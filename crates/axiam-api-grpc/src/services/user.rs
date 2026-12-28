@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use axiam_auth::config::AuthConfig;
 use axiam_auth::crypto_gate::acquire_hash_permit;
-use axiam_auth::password;
+use axiam_auth::password::{self, PasswordVerdict};
 use axiam_auth::token::{AUD_M2M, SubjectKind, ValidatedClaims};
 use axiam_authz::AuthorizationEngine;
 use axiam_authz::types::{AccessRequest, SubjectScope};
@@ -44,7 +44,6 @@ use axiam_core::repository::{
     AuditLogRepository, GroupRepository, PermissionRepository, ResourceRepository, RoleRepository,
     ScopeRepository, UserRepository,
 };
-use secrecy::ExposeSecret;
 use tokio::sync::Semaphore;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -492,6 +491,16 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
         // the account is already locked. Never a fallback to the local hash,
         // exactly as `AuthService::login` refuses one.
         let matched_user = found.as_ref().map(|user| user.id);
+        // Only the account a wrong password would have been counted for: one
+        // that is locked for its status or a directory account makes no write.
+        let counted_but_locked = found
+            .as_ref()
+            .filter(|user| {
+                axiam_auth::lockout::is_locked_out(user)
+                    && user.status == UserStatus::Active
+                    && !user.is_directory_account()
+            })
+            .cloned();
         let user = found.filter(|user| {
             !axiam_auth::lockout::is_locked_out(user)
                 && user.status == UserStatus::Active
@@ -543,13 +552,21 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
             AxiamError::ServiceUnavailable(msg) => Status::unavailable(msg),
             other => Status::internal(other.to_string()),
         })?;
-        let pepper_owned = self.auth_config.pepper.clone();
+        let peppers = self.auth_config.peppers();
         let Some(user) = user else {
-            tokio::task::spawn_blocking(move || {
-                password::equalising_dummy_verify(pepper_owned.as_ref().map(|p| p.expose_secret()))
-            })
-            .await
-            .map_err(|e| Status::internal(format!("spawn_blocking join error: {e}")))?;
+            tokio::task::spawn_blocking(move || password::equalising_dummy_verify(&peppers))
+                .await
+                .map_err(|e| Status::internal(format!("spawn_blocking join error: {e}")))?;
+            // S2-R1: a locked account costs the write a wrong password costs
+            // an unlocked one, so that an account that is never locked, having
+            // no password of its own, does not stand out past the threshold.
+            // The policy is read for the same reason. It counts nothing.
+            if let Some(user) = &counted_but_locked {
+                let _ = self.lockout_policy.policy_for(claims_tenant_id).await;
+                axiam_auth::lockout::note_refused_login(&self.user_repo, claims_tenant_id, user)
+                    .await
+                    .map_err(|e| Status::internal(e.to_string()))?;
+            }
             self.audit_credential_check(
                 claims_tenant_id,
                 caller_id,
@@ -562,23 +579,17 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
         };
         let pw_owned = req.password.clone();
         let hash_owned = user.password_hash.clone();
-        let valid = tokio::task::spawn_blocking(move || {
-            password::verify_password(
-                &pw_owned,
-                &hash_owned,
-                pepper_owned.as_ref().map(|p| p.expose_secret()),
-            )
-        })
-        .await
-        .map_err(|e| Status::internal(format!("spawn_blocking join error: {e}")))?
-        .map_err(|e| Status::internal(e.to_string()))?;
+        let verdict = tokio::task::spawn_blocking(move || peppers.verify(&pw_owned, &hash_owned))
+            .await
+            .map_err(|e| Status::internal(format!("spawn_blocking join error: {e}")))?
+            .map_err(|e| Status::internal(e.to_string()))?;
         // Release the permit before the lockout write below: `record_failed_login`
         // is a datastore round-trip, not an Argon2id operation, and holding a
         // scarce hash permit across it would shrink effective verify concurrency
         // to the datastore's latency.
         drop(_permit);
 
-        if valid {
+        if verdict.is_match() {
             // Item 5 of the 1.1.0 atomicity audit: the lock was checked on the
             // read above, before the verify. Guesses sent together at
             // threshold − 1 all pass that check and a wrong one may lock the
@@ -601,6 +612,24 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
                 )
                 .await;
                 return Ok(invalid);
+            }
+            if user.credential_changed_at.is_none() {
+                self.user_repo
+                    .note_own_password(claims_tenant_id, user.id)
+                    .await
+                    .map_err(|e| Status::internal(e.to_string()))?;
+            }
+            if verdict == PasswordVerdict::MatchNeedsUpgrade {
+                password::upgrade_after_sign_in(
+                    &self.user_repo,
+                    &self.crypto_semaphore,
+                    self.auth_config.peppers(),
+                    claims_tenant_id,
+                    user.id,
+                    req.password,
+                    &user.password_hash,
+                )
+                .await;
             }
             self.audit_credential_check(
                 claims_tenant_id,

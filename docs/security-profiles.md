@@ -23,11 +23,16 @@ When `AXIAM__SERVER__TLS__ENABLED=true`, the server builds a rustls
 - **`aws-lc-rs` crypto provider** (since `1.5.0`), selected explicitly through
   `axiam_core::tls::crypto_provider()` rather than taken from the process
   default. Key exchange groups, in order: the hybrid post-quantum
-  `X25519MLKEM768` (ML-KEM-768 + X25519), then X25519, P-256, P-384. rustls
-  picks the first group *in the client's order* that it supports, so a client
-  that offers the hybrid group gets it and one that does not falls back to
-  X25519; nothing requires it. Signatures stay classical: the verification set
-  is aws-lc-rs' without ML-DSA, i.e. Ed25519, ECDSA P-256/P-384/P-521 and RSA.
+  `X25519MLKEM768` (ML-KEM-768 + X25519), `SecP256r1MLKEM768` and
+  `SecP384r1MLKEM1024` (for peers limited to the NIST curves), then X25519,
+  P-256, P-384. rustls picks any hybrid group the client lists before every
+  classical one, and among the hybrid groups it follows the *client's* order; a
+  client that lists none falls back to X25519, and nothing requires them.
+  AXIAM's outgoing connections list `SecP384r1MLKEM1024` behind X25519, or first
+  with `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`; neither changes the
+  listeners. Signatures stay classical:
+  the verification set is aws-lc-rs' without ML-DSA, i.e. Ed25519, ECDSA
+  P-256/P-384/P-521 and RSA.
 
 ### Native client-certificate auth (mTLS)
 
@@ -40,6 +45,7 @@ et al.) in the trusted path. Two new config keys control it:
 | `AXIAM__SERVER__TLS__CLIENT_AUTH` | `off` \| `optional` \| `required` | `off` | client-cert policy |
 | `AXIAM__SERVER__TLS__CLIENT_CA_PATH` | PEM bundle path | — | trust anchors for client certs |
 | `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH` | path | beside `CERT_PATH` | where the bundle built from CAs flagged `mtls_trust_anchor` is written |
+| `AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS` | 5 to 3600 | `60` | how often each replica re-reads the flagged CAs from the database, besides the AMQP broadcast |
 
 - **`off`** — server-auth only (unchanged behaviour; the config is built with
   `with_no_client_auth()`).
@@ -180,6 +186,12 @@ handshake on **every** connection — a per-request fixed cost that inflated p2
 token-endpoint latency in the 2026-07-19 benchmark. Resumption lets repeat
 connections from the same client resume instead.
 
+A resumed session skips the client-certificate check. When a CA leaves the
+client trust store, the listener therefore forgets every session opened before
+and gives out none for 30 seconds; clients then make one full handshake. The
+gRPC listener does the same with its in-process sessions when it verifies
+clients.
+
 ### 0-RTT / early data — **explicitly disabled** (decision)
 
 TLS 1.3 **0-RTT / early-data is deliberately NOT enabled.** rustls'
@@ -256,7 +268,12 @@ analysis.
 AXIAM__GRPC__STRICT_REVOCATION=true
 ```
 
-Every gRPC request then re-checks session validity, matching REST.
+Every gRPC request that carries a user's token then re-checks session validity,
+matching REST: the session the token's `sid` names, or its `jti` for a
+first-party sign-in. A user's token that names no session (the device grant's)
+is refused, as REST refuses it. A service account's or OAuth2 client's token has
+no session and is not asked for one; the account or client is checked on every
+call in either mode.
 
 **Keep the session-validation cache on alongside it** (the default since v1.4),
 or you are choosing one datastore read per gRPC request:
@@ -285,19 +302,13 @@ measurement.
 - **gRPC reachable by end-user sessions, or a compliance requirement that
   sign-out is immediate** → strict, with the session cache on.
 
-### Token exchange inherits this posture (SEC-091)
+### Token exchange does check the session (SEC-091)
 
-`POST /oauth2/token` with `grant_type=…:token-exchange` does not consult
-session revocation either — it validates the subject token's signature,
-issuer, audience and expiry only, the same as the default (non-strict) posture
-above. A logged-out-but-unexpired access token can therefore still be
-exchanged. Two bounds, both enforced in code, keep this within the existing
-posture rather than widening it: the exchanged token's lifetime can never
-exceed the subject token's own remaining lifetime, and its granted privilege
-is always a subset of the intersection of the subject's and the client's
-scopes. See
-[Revocation is not consulted at exchange time](api/token-exchange.md#revocation-is-not-consulted-at-exchange-time-sec-091)
-for the full write-up.
+`POST /oauth2/token` with `grant_type=…:token-exchange` is stricter than the
+default posture above: a user's subject or actor token must name a live session
+and an account that may act. A token an exchange has already issued is bounded by
+the subject token's remaining lifetime. See
+[What is checked at exchange time](api/token-exchange.md#what-is-checked-at-exchange-time).
 
 ## DPoP nonces are NOT implemented (SEC-097)
 
@@ -375,8 +386,11 @@ optional:
    follow no redirect at all: a `3xx` is a retried failure, so a webhook
    receiver behind a redirect must be registered with its final URL.
 5. **Cloud metadata endpoints stay unreachable**, even for an allowlisted host:
-   `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, `100.100.100.200`,
-   `192.0.0.192`, and the deprecated `::/96` encoding of any of them. An
+   `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::/32`, `fd20:ce::254`, `100.100.100.200`,
+   `192.0.0.192`, Azure WireServer `168.63.129.16`, and the deprecated `::/96`
+   encoding of any of them. The IPv4 ones are refused in their NAT64, 6to4 and
+   IPv4-translated IPv6 forms too (a NAT64 prefix of the network's own choosing
+   cannot be recognised). An
    operator asking for their `10.x` IdP is not asking for `169.254.169.254`,
    and an allowlisted name whose DNS has been poisoned onto a metadata endpoint
    is exactly the attack this would otherwise re-open. The IPv4-mapped IPv6

@@ -120,7 +120,8 @@ async fn dialling_amqps_installs_the_process_crypto_provider() {
          caller waits forever with nothing in the log to explain it."
     );
     assert!(
-        axiam_core::tls::process_default_prefers_post_quantum(),
+        rustls::crypto::CryptoProvider::get_default()
+            .is_some_and(|p| axiam_core::tls::offers_post_quantum_first(p)),
         "the provider the amqps:// dial installs must be AXIAM's, offering X25519MLKEM768 first"
     );
 

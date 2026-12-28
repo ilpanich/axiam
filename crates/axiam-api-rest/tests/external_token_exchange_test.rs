@@ -44,11 +44,13 @@ use axiam_core::models::oauth2_client::CreateOAuth2Client;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::permission::CreatePermission;
 use axiam_core::models::role::CreateRole;
+use axiam_core::models::sign_in_refusal::AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
-    FederationConfigRepository, FederationLinkRepository, OAuth2ClientRepository,
-    OrganizationRepository, PermissionRepository, RoleRepository, TenantRepository, UserRepository,
+    AuditLogRepository, FederationConfigRepository, FederationLinkRepository,
+    OAuth2ClientRepository, OrganizationRepository, PermissionRepository, RoleRepository,
+    TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
     SurrealFederationConfigRepository, SurrealOAuth2ClientRepository,
@@ -73,7 +75,11 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
+
+#[path = "support/mock_idp.rs"]
+mod mock_idp;
+use mock_idp::MockServer;
 
 type TestDb = surrealdb::engine::local::Db;
 
@@ -167,6 +173,8 @@ struct TrustSpec {
     link_subject: bool,
     /// AXIAM actions granted to the seeded user, as `(action, deny)`.
     grants: Vec<(&'static str, bool)>,
+    allowed_client_ids: Vec<String>,
+    single_use: bool,
 }
 
 impl Default for TrustSpec {
@@ -185,6 +193,8 @@ impl Default for TrustSpec {
             max_lifetime_secs: None,
             link_subject: true,
             grants: vec![("read:orders", false)],
+            allowed_client_ids: Vec::new(),
+            single_use: false,
         }
     }
 }
@@ -356,6 +366,8 @@ async fn setup(spec: TrustSpec) -> Fixture {
                 scope_map: spec.scope_map,
                 max_token_age_secs: spec.max_token_age_secs,
                 max_lifetime_secs: spec.max_lifetime_secs,
+                allowed_client_ids: spec.allowed_client_ids,
+                single_use: spec.single_use,
             }),
             provider_kind: None,
             provider_slug: None,
@@ -370,6 +382,7 @@ async fn setup(spec: TrustSpec) -> Fixture {
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         })
         .await
@@ -810,6 +823,110 @@ async fn a_suspended_user_is_not_resurrected_by_a_partner_token() {
     let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
     assert_eq!(status, 400, "{body:?}");
     assert_eq!(body["error"], "invalid_grant");
+}
+
+/// The status an exchange of a partner token with `mutate` applied answers.
+async fn exchange_status(mutate: impl FnOnce(&mut serde_json::Map<String, Value>)) -> (u16, Value) {
+    let f = setup(TrustSpec::default()).await;
+    let app = test_app!(f);
+    let token = partner_token(&f, mutate);
+    exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT))
+}
+
+/// H-089 — `nbf` is honoured when present, and every time claim is a finite
+/// number from 0 to the end of the year 9999.
+#[actix_web::test]
+async fn a_partner_tokens_time_claims_are_bounded_and_nbf_is_honoured() {
+    for (claim, value) in [
+        ("nbf", json!(now() + 3600)),
+        ("nbf", json!("soon")),
+        ("nbf", json!(null)),
+        ("nbf", json!(-1)),
+        ("nbf", json!(253_402_300_800_i64)),
+        ("nbf", json!(u64::MAX)),
+        ("exp", json!(253_402_300_800_i64)),
+        ("exp", json!(i64::MAX)),
+        ("exp", json!(u64::MAX)),
+        ("exp", json!(1e300)),
+        ("exp", json!(-1)),
+        ("exp", json!("later")),
+        ("iat", json!(i64::MAX)),
+        ("iat", json!(u64::MAX)),
+        ("iat", json!(i64::MIN)),
+        ("iat", json!(-1)),
+        ("iat", json!("now")),
+    ] {
+        let (status, body) = exchange_status(|c| {
+            c.insert(claim.into(), value.clone());
+        })
+        .await;
+        assert_eq!(status, 400, "{claim}={value}: {body:?}");
+        assert_eq!(body["error"], "invalid_grant", "{claim}={value}");
+    }
+
+    // Inside their windows: a past `nbf`, one within the clock tolerance, and
+    // fractions (RFC 7519 `NumericDate`).
+    for (claim, value) in [
+        ("nbf", json!(now() - 10)),
+        ("nbf", json!(now() + 30)),
+        ("nbf", json!((now() - 10) as f64 + 0.5)),
+        ("iat", json!((now() - 10) as f64 + 0.5)),
+        ("exp", json!((now() + 600) as f64 + 0.5)),
+    ] {
+        let (status, body) = exchange_status(|c| {
+            c.insert(claim.into(), value.clone());
+        })
+        .await;
+        assert_eq!(status, 200, "{claim}={value}: {body:?}");
+    }
+}
+
+/// H-091 — a running failed-login lockout stops the exchange; a served one and
+/// an unverified address (every federated account's) do not.
+#[actix_web::test]
+async fn a_locked_out_user_gets_nothing_from_a_partner_token() {
+    for (lock_secs, expected) in [(3600, 400), (-60, 200)] {
+        let f = setup(TrustSpec::default()).await;
+        SurrealUserRepository::new(f.db.clone())
+            .update(
+                f.tenant_id,
+                f.user_id,
+                UpdateUser {
+                    locked_until: Some(Some(
+                        chrono::Utc::now() + chrono::Duration::seconds(lock_secs),
+                    )),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let app = test_app!(f);
+        let token = partner_token(&f, |_| {});
+        let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+        assert_eq!(status, expected, "lock ends in {lock_secs}s: {body:?}");
+
+        // S2 review A, L2 — recorded once, as a refused sign-in is.
+        let rows: Vec<_> = axiam_db::SurrealAuditLogRepository::new(f.db.clone())
+            .list(
+                f.tenant_id,
+                axiam_core::repository::AuditLogFilter {
+                    action: Some(AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS.into()),
+                    ..Default::default()
+                },
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|row| (row.resource_id, row.metadata))
+            .collect();
+        let recorded = (
+            Some(f.user_id),
+            json!({ "status": "locked", "path": "token_exchange_external" }),
+        );
+        assert_eq!(rows, vec![recorded; usize::from(expected == 400)]);
+    }
 }
 
 // ===========================================================================
@@ -1279,4 +1396,495 @@ async fn an_allowing_gate_lets_the_external_exchange_through_and_enriches_it() {
     let claims = claims_of(body["access_token"].as_str().unwrap());
     assert_eq!(claims["ext"]["region"], "eu", "{claims:?}");
     assert_eq!(claims["sub"], f.user_id.to_string());
+}
+
+// ===========================================================================
+// H-153 — a login.post_auth veto leaves no account behind
+// ===========================================================================
+
+/// The provider provisions, and the partner's subject is unknown here.
+async fn jit_fixture() -> Fixture {
+    setup(TrustSpec {
+        link_subject: false,
+        subject_mapping: SubjectMapping::JitProvision,
+        ..Default::default()
+    })
+    .await
+}
+
+/// The accounts of the fixture's tenant other than the seeded one.
+async fn provisioned_users(f: &Fixture) -> Vec<axiam_core::models::user::User> {
+    SurrealUserRepository::new(f.db.clone())
+        .list(
+            f.tenant_id,
+            axiam_core::repository::Pagination {
+                offset: 0,
+                limit: 100,
+                search: None,
+            },
+        )
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|u| u.id != f.user_id)
+        .collect()
+}
+
+/// The id of the provider the fixture registered.
+async fn provider_id(f: &Fixture) -> Uuid {
+    SurrealFederationConfigRepository::new(f.db.clone())
+        .list_token_exchange_enabled(f.tenant_id)
+        .await
+        .unwrap()[0]
+        .id
+}
+
+/// The link of the partner's subject, if there is one.
+async fn partner_link(f: &Fixture) -> Option<axiam_core::models::federation::FederationLink> {
+    SurrealFederationLinkRepository::new(f.db.clone())
+        .get_by_external_subject(f.tenant_id, provider_id(f).await, EXTERNAL_SUBJECT)
+        .await
+        .ok()
+}
+
+/// Give `user_id` a role holding `read:orders`.
+async fn grant_read_orders(f: &Fixture, user_id: Uuid) {
+    let roles = SurrealRoleRepository::new(f.db.clone());
+    let role = roles.get_user_roles(f.tenant_id, f.user_id).await.unwrap()[0].id;
+    roles
+        .assign_to_user(f.tenant_id, user_id, role, AssignmentScope::global())
+        .await
+        .unwrap();
+}
+
+/// H-153: the reactor is asked before the account exists, so a veto (which is
+/// also what a `fail_closed` reactor that times out answers, and what a
+/// step-up demand this grant cannot honour becomes) leaves neither an account
+/// nor a link.
+#[actix_web::test]
+async fn a_vetoed_first_exchange_leaves_no_account_behind() {
+    // PC-1: `user.pre_create` first, `login.post_auth` second.
+    const BOTH: &[&str] = &["user.pre_create", "login.post_auth"];
+    for (gate, asked) in [
+        (event_gate::denying(&["user.pre_create"]), &BOTH[..1]),
+        (event_gate::requiring_mfa(&["user.pre_create"]), &BOTH[..1]),
+        (event_gate::denying(&["login.post_auth"]), BOTH),
+        (event_gate::requiring_mfa(&["login.post_auth"]), BOTH),
+    ] {
+        let f = jit_fixture().await;
+        let (gate, seen) = gate;
+        let app = test_app!(f, Some(gate));
+        let token = partner_token(&f, |_| {});
+        let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+
+        let left: Vec<String> = provisioned_users(&f)
+            .await
+            .into_iter()
+            .map(|u| u.username)
+            .collect();
+        assert!(left.is_empty(), "a vetoed exchange provisioned {left:?}");
+        assert!(partner_link(&f).await.is_none(), "it left a link behind");
+        assert_eq!(status, 400, "{body:?}");
+        assert_eq!(body["error"], "invalid_grant", "{body:?}");
+        assert_eq!(event_gate::events(&seen), asked);
+    }
+}
+
+/// PC-1: the mutation of `user.pre_create` shapes the account a first exchange
+/// provisions, and `login.post_auth` is asked about the result.
+#[actix_web::test]
+async fn pc1_a_mutation_shapes_the_account_a_first_exchange_creates() {
+    let f = jit_fixture().await;
+    let (gate, seen) = event_gate::patching(
+        "user.pre_create",
+        &[("username", "renamed"), ("metadata.department", "sales")],
+    );
+    let app = test_app!(f, Some(gate));
+    let token = partner_token(&f, |_| {});
+    let (_, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    assert_eq!(body["error"], "invalid_scope", "{body:?}");
+    let users = provisioned_users(&f).await;
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0].username, "renamed");
+    assert_eq!(users[0].metadata["department"], "sales");
+    assert_eq!(
+        event_gate::events(&seen),
+        ["user.pre_create", "login.post_auth"]
+    );
+    let calls = event_gate::calls(&seen, "login.post_auth");
+    assert_eq!(calls[0]["username"], "renamed");
+    assert_eq!(calls[0]["user_id"], users[0].id.to_string());
+}
+
+/// H-153: the payload of a first exchange has the shape every sign-in has, and
+/// names the account that is then created, under that very id. The exchange
+/// asks once, and the next one, for the account that now exists, asks again.
+#[actix_web::test]
+async fn an_allowed_first_exchange_creates_the_account_the_reactor_was_shown() {
+    let f = jit_fixture().await;
+    let (gate, seen) = event_gate::allowing();
+    let app = test_app!(f, Some(gate));
+    let token = partner_token(&f, |_| {});
+    let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    // A new account holds no role, hence no scope: the provisioning stands and
+    // this first exchange yields nothing, as before.
+    assert_eq!(status, 400, "{body:?}");
+    assert_eq!(body["error"], "invalid_scope", "{body:?}");
+
+    let users = provisioned_users(&f).await;
+    assert_eq!(users.len(), 1, "one account is provisioned");
+    let calls = event_gate::calls(&seen, "login.post_auth");
+    assert_eq!(calls.len(), 1, "the reactor is asked once per exchange");
+    assert_eq!(
+        calls[0]["user_id"],
+        users[0].id.to_string(),
+        "the reactor must be shown the id the account gets"
+    );
+    assert_eq!(calls[0]["username"], users[0].username);
+    assert_eq!(calls[0]["mfa_enabled"], false);
+    assert_eq!(calls[0]["tenant_id"], f.tenant_id.to_string());
+    assert_eq!(
+        partner_link(&f).await.expect("the link exists").user_id,
+        users[0].id
+    );
+
+    grant_read_orders(&f, users[0].id).await;
+    let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    assert_eq!(status, 200, "{body:?}");
+    assert_eq!(
+        claims_of(body["access_token"].as_str().unwrap())["sub"],
+        users[0].id.to_string()
+    );
+    let calls = event_gate::calls(&seen, "login.post_auth");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["user_id"], users[0].id.to_string());
+    assert_eq!(provisioned_users(&f).await.len(), 1);
+    assert_eq!(event_gate::calls(&seen, "user.pre_create").len(), 1);
+}
+
+/// A gate that lets the first sign-in pass, but only after another exchange
+/// for the same subject has provisioned it, and refuses every later one.
+struct RacingGate {
+    db: Surreal<TestDb>,
+    tenant_id: Uuid,
+    provider_id: Uuid,
+    role_id: Uuid,
+    seen: event_gate::GateLog,
+}
+
+impl axiam_core::models::reactor::DynReactorGate for RacingGate {
+    fn intercept_dyn<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        event: &'static str,
+        payload: Value,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = axiam_core::models::reactor::ReactorOutcome>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let first = {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push((event, payload));
+                seen.iter().filter(|(e, _)| *e == "login.post_auth").count() == 1
+            };
+            if event != "login.post_auth" {
+                return axiam_core::models::reactor::ReactorOutcome::Allow;
+            }
+            if !first {
+                return axiam_core::models::reactor::ReactorOutcome::Deny {
+                    reason: "the winner is refused".into(),
+                };
+            }
+            let winner = SurrealUserRepository::new(self.db.clone())
+                .create(CreateUser {
+                    tenant_id: self.tenant_id,
+                    username: "the-winner".into(),
+                    email: "winner@example.com".into(),
+                    password: TEST_PASSWORD.into(),
+                    metadata: None,
+                })
+                .await
+                .unwrap();
+            SurrealFederationLinkRepository::new(self.db.clone())
+                .create(axiam_core::models::federation::CreateFederationLink {
+                    tenant_id: self.tenant_id,
+                    user_id: winner.id,
+                    federation_config_id: self.provider_id,
+                    external_subject: EXTERNAL_SUBJECT.into(),
+                    external_email: None,
+                })
+                .await
+                .unwrap();
+            SurrealRoleRepository::new(self.db.clone())
+                .assign_to_user(
+                    self.tenant_id,
+                    winner.id,
+                    self.role_id,
+                    AssignmentScope::global(),
+                )
+                .await
+                .unwrap();
+            axiam_core::models::reactor::ReactorOutcome::Allow
+        })
+    }
+
+    fn can_dispatch_dyn(&self) -> bool {
+        true
+    }
+}
+
+/// H-153, two exchanges for one new subject: the loser finds the winner's
+/// account, creates none of its own, and that account is judged itself; the
+/// answer about the account that never came to exist does not carry over.
+#[actix_web::test]
+async fn an_account_another_exchange_provisioned_meanwhile_is_judged_itself() {
+    let f = jit_fixture().await;
+    let seen = event_gate::GateLog::default();
+    let gate = Arc::new(RacingGate {
+        db: f.db.clone(),
+        tenant_id: f.tenant_id,
+        provider_id: provider_id(&f).await,
+        role_id: SurrealRoleRepository::new(f.db.clone())
+            .get_user_roles(f.tenant_id, f.user_id)
+            .await
+            .unwrap()[0]
+            .id,
+        seen: Arc::clone(&seen),
+    });
+    let app = test_app!(f, Some(gate));
+    let token = partner_token(&f, |_| {});
+    let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+
+    assert_eq!(status, 400, "{body:?}");
+    assert_eq!(body["error"], "invalid_grant", "{body:?}");
+    let users = provisioned_users(&f).await;
+    assert_eq!(users.len(), 1, "the loser must not create a second account");
+    let calls = event_gate::calls(&seen, "login.post_auth");
+    assert_eq!(calls.len(), 2);
+    assert_ne!(calls[0]["user_id"], users[0].id.to_string());
+    assert_eq!(calls[1]["user_id"], users[0].id.to_string());
+    assert_eq!(calls[1]["username"], "the-winner");
+}
+
+// ===========================================================================
+// H-092 — which clients may exchange a provider's tokens, and how often
+// ===========================================================================
+
+/// Rewrite the provider's list of clients.
+async fn allow_only(f: &Fixture, clients: &[&str]) {
+    let configs = SurrealFederationConfigRepository::new(f.db.clone());
+    let config = configs
+        .get_by_id(f.tenant_id, provider_id(f).await)
+        .await
+        .unwrap();
+    configs
+        .update(
+            f.tenant_id,
+            config.id,
+            axiam_core::models::federation::UpdateFederationConfig {
+                token_exchange: Some(TokenExchangeTrust {
+                    allowed_client_ids: clients.iter().map(|c| (*c).to_string()).collect(),
+                    ..config.token_exchange
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// A provider that names its clients refuses every other one, with the very
+/// answer an issuer no provider claims gets, and before it provisions anyone.
+#[actix_web::test]
+async fn only_a_listed_client_exchanges_a_restricted_providers_token() {
+    let f = jit_fixture().await;
+    let app = test_app!(f);
+    let token = partner_token(&f, |_| {});
+
+    allow_only(&f, &["oa_another_client"]).await;
+    let refused = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    let unknown = partner_token(&f, |c| {
+        c.insert("iss".into(), json!("https://nobody.example"));
+    });
+    let unknown = exchange!(app, f, subject_param(&unknown, TOKEN_TYPE_JWT));
+    assert_eq!(refused.0, 400, "{refused:?}");
+    assert_eq!(refused.1["error"], "invalid_grant");
+    assert_eq!(refused.1["error_description"], ISSUER_NOT_TRUSTED);
+    assert_eq!(refused, unknown, "the refusal must not name a provider");
+    assert!(provisioned_users(&f).await.is_empty());
+
+    // Control: listed, the same client gets past the provider.
+    allow_only(&f, &["oa_another_client", &f.client_id]).await;
+    let (_, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    assert_eq!(body["error"], "invalid_scope", "{body:?}");
+    assert_eq!(provisioned_users(&f).await.len(), 1);
+}
+
+/// Without the switch a token is exchanged as often as it is valid.
+#[actix_web::test]
+async fn a_token_is_exchanged_again_unless_the_provider_is_single_use() {
+    let f = setup(TrustSpec::default()).await;
+    let app = test_app!(f);
+    let token = partner_token(&f, |c| {
+        c.insert("jti".into(), json!("a-token"));
+    });
+    for _ in 0..2 {
+        let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+        assert_eq!(status, 200, "{body:?}");
+    }
+}
+
+/// With it, the second presentation is the generic `invalid_grant`, whether the
+/// token carries a `jti` or not, and another token of the same subject is not
+/// affected.
+#[actix_web::test]
+async fn a_single_use_providers_token_is_exchanged_once() {
+    for jti in [Some("first"), None] {
+        let f = setup(TrustSpec {
+            single_use: true,
+            ..Default::default()
+        })
+        .await;
+        let app = test_app!(f);
+        let with = |jti: Option<&str>, exp_in: i64| {
+            partner_token(&f, |c| {
+                if let Some(jti) = jti {
+                    c.insert("jti".into(), json!(jti));
+                }
+                c.insert("exp".into(), json!(now() + exp_in));
+            })
+        };
+        let token = with(jti, 500);
+        let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+        assert_eq!(status, 200, "{body:?}");
+
+        let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+        assert_eq!(status, 400, "a replay was exchanged: {body:?}");
+        assert_eq!(body["error"], "invalid_grant");
+        assert_eq!(body["error_description"], "subject token is not valid");
+
+        let other = with(jti.map(|_| "second"), 400);
+        let (status, body) = exchange!(app, f, subject_param(&other, TOKEN_TYPE_JWT));
+        assert_eq!(status, 200, "{body:?}");
+    }
+}
+
+/// A refused exchange does not spend the token: not for a scope the user does
+/// not hold, not for a veto.
+#[actix_web::test]
+async fn a_refused_exchange_leaves_a_single_use_token_usable() {
+    let f = setup(TrustSpec {
+        single_use: true,
+        ..Default::default()
+    })
+    .await;
+    let token = partner_token(&f, |_| {});
+
+    for event in ["login.post_auth", "token.pre_issue"] {
+        let (gate, _) = event_gate::denying(&[event]);
+        let app = test_app!(f, Some(gate));
+        let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+        assert_eq!((status, &body["error"]), (400, &json!("invalid_grant")));
+    }
+    let app = test_app!(f);
+    let too_much = format!(
+        "{}&scope=write%3Aorders",
+        subject_param(&token, TOKEN_TYPE_JWT)
+    );
+    let (_, body) = exchange!(app, f, too_much);
+    assert_eq!(body["error"], "invalid_scope", "{body:?}");
+
+    let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    assert_eq!(status, 200, "{body:?}");
+}
+
+/// A token that cannot be recorded as spent is not exchanged.
+#[actix_web::test]
+async fn a_single_use_store_that_cannot_record_refuses_the_exchange() {
+    let f = setup(TrustSpec {
+        single_use: true,
+        ..Default::default()
+    })
+    .await;
+    f.db.query("DEFINE FIELD OVERWRITE token_key ON TABLE external_token_exchange_replay TYPE int")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let app = test_app!(f);
+    let token = partner_token(&f, |_| {});
+    let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    assert_eq!(status, 500, "{body:?}");
+    assert_eq!(body["error"], "server_error", "{body:?}");
+    assert!(body.get("access_token").is_none());
+}
+
+/// H-149: on the external path the reactors are told the address the backend
+/// states for the end user, beside the backend's own, for an account that
+/// exists and for one a first exchange creates; and a refused account's row
+/// carries it.
+#[actix_web::test]
+async fn a_stated_client_ip_reaches_the_reactors_and_the_record() {
+    const STATED: &str = "&axiam_client_ip=%3A%3Affff%3A203.0.113.9";
+    const RECORDED: &str = "203.0.113.9";
+    for (f, provisions) in [
+        (setup(TrustSpec::default()).await, false),
+        (jit_fixture().await, true),
+    ] {
+        let (gate, seen) = event_gate::allowing();
+        let app = test_app!(f, Some(gate));
+        let token = partner_token(&f, |_| {});
+        let params = subject_param(&token, TOKEN_TYPE_JWT);
+        let (status, body) = exchange!(app, f, format!("{params}{STATED}"));
+        // A new account holds no role, hence gets no scope.
+        assert_eq!(status, if provisions { 400 } else { 200 }, "{body}");
+        let sign_in = &event_gate::calls(&seen, "login.post_auth")[0];
+        assert_eq!(sign_in["client_ip_unverified"], RECORDED);
+        assert_eq!(sign_in["ip_address"], "127.0.0.1");
+        if provisions {
+            let create = &event_gate::calls(&seen, "user.pre_create")[0];
+            assert!(create.get("client_ip_unverified").is_none(), "{create}");
+            continue;
+        }
+        let pre_issue = &event_gate::calls(&seen, "token.pre_issue")[0];
+        assert_eq!(pre_issue["client_ip_unverified"], RECORDED);
+        let claims = claims_of(body["access_token"].as_str().unwrap()).to_string();
+        assert!(!claims.contains(RECORDED), "{claims}");
+
+        let (status, body) = exchange!(app, f, params.clone());
+        assert_eq!(status, 200, "{body}");
+        for event in ["login.post_auth", "token.pre_issue"] {
+            let payload = event_gate::calls(&seen, event).pop().unwrap();
+            assert!(payload.get("client_ip_unverified").is_none(), "{payload}");
+        }
+
+        SurrealUserRepository::new(f.db.clone())
+            .update(
+                f.tenant_id,
+                f.user_id,
+                UpdateUser {
+                    status: Some(UserStatus::Inactive),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (status, body) = exchange!(app, f, format!("{params}{STATED}"));
+        assert_eq!(status, 400, "{body}");
+        let row = axiam_db::SurrealAuditLogRepository::new(f.db.clone())
+            .list(f.tenant_id, Default::default(), Default::default())
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|row| row.action == AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS)
+            .expect("the refused-account row");
+        assert_eq!(row.ip_address.as_deref(), Some("127.0.0.1"));
+        assert_eq!(row.metadata["client_ip_unverified"], RECORDED);
+    }
 }

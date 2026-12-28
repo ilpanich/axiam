@@ -59,7 +59,8 @@ use axiam_core::repository::{
 };
 use axiam_directory::GuardError;
 use axiam_directory::config::{
-    GROUP_NESTING_DEPTH_DEFAULT, SYNC_INTERVAL_DEFAULT_SECS, validate as validate_config,
+    ExternalIdAttribute, GROUP_NESTING_DEPTH_DEFAULT, SYNC_INTERVAL_DEFAULT_SECS,
+    check_external_id_choice, validate as validate_config,
 };
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret, SecretString};
@@ -625,6 +626,20 @@ async fn write_config<C: Connection + Clone>(
     // 2. The same validation the bind path trusts. The message names the field
     //    and the rule and never a value.
     validate_config(&input).map_err(AxiamError::from)?;
+    //    H-083: a write may not *choose* an `external_id` that users write
+    //    themselves; a stored one stays editable, with a warning.
+    let external_id =
+        check_external_id_choice(&input, stored.as_ref()).map_err(AxiamError::from)?;
+    if external_id != ExternalIdAttribute::Immutable {
+        tracing::warn!(
+            target: "axiam::directory",
+            %tenant_id,
+            attribute = %input.user_attribute_map.external_id,
+            user_writable = external_id == ExternalIdAttribute::UserWritable,
+            "user_attribute_map.external_id is not a known immutable identifier: a user who can \
+             write it on their own entry can be taken for another account"
+        );
+    }
 
     // 3. The address guard, on the URL as written — for a write whose
     //    *resulting* configuration is enabled (D-33). A disabled directory opens
@@ -762,6 +777,7 @@ async fn write_config<C: Connection + Clone>(
         "connection_moved": moved,
         "secret_replaced": secret_replaced,
         "enabled": config.enabled,
+        "external_id_not_known_immutable": external_id != ExternalIdAttribute::Immutable,
     });
     if let (Some(count), Some(object)) = (live_accounts, metadata.as_object_mut()) {
         object.insert("live_directory_accounts".into(), count.into());
@@ -863,7 +879,10 @@ pub async fn get_directory<C: Connection + Clone>(
         (status = 201, description = "The configuration was created", body = DirectoryConfig),
         (status = 200, description = "The configuration was replaced", body = DirectoryConfig),
         (status = 400, description = "Validation or address-guard refusal, or the connection \
-                                      moved without the bind secret"),
+                                      moved without the bind secret, or \
+                                      `user_attribute_map.external_id` newly set to an \
+                                      attribute that directory users commonly write \
+                                      themselves (such as `mail`)"),
         (status = 403, description = "Another tenant's configuration"),
         (status = 409, description = "An enabled directory under opaque_mode `required`; or the tenant's opaque_mode or directory changed after this request read them, so nothing was written — reload and retry"),
         (status = 503, description = "The deployment has no directory encryption key"),
@@ -905,7 +924,10 @@ pub async fn set_directory<C: Connection + Clone>(
     responses(
         (status = 200, description = "The configuration after the change", body = DirectoryConfig),
         (status = 400, description = "Validation or address-guard refusal, or the connection \
-                                      moved without the bind secret"),
+                                      moved without the bind secret, or \
+                                      `user_attribute_map.external_id` newly set to an \
+                                      attribute that directory users commonly write \
+                                      themselves (such as `mail`)"),
         (status = 403, description = "Another tenant's configuration"),
         (status = 404, description = "The tenant has no directory configuration"),
         (status = 409, description = "An enabled directory under opaque_mode `required`; or the tenant's opaque_mode or directory changed after this request read them, so nothing was written — reload and retry"),

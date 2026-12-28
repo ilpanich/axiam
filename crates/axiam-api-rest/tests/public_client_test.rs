@@ -389,6 +389,55 @@ async fn a_public_client_may_not_hold_a_credential_bearing_grant() {
     }
 }
 
+/// H-121 — the rule create applies holds on update too, judged on the client
+/// the patch would produce: a refused patch writes nothing.
+#[actix_rt::test]
+async fn h121_a_public_client_may_not_be_patched_into_a_credential_bearing_grant() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let (status, public) = register(
+        &app,
+        &f.admin_token,
+        public_client_body("public-rp", VSCODE_REDIRECT),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let id = public["id"].as_str().unwrap().to_owned();
+    let url = format!("/api/v1/oauth2-clients/{id}");
+
+    for grant in [
+        "client_credentials",
+        "urn:ietf:params:oauth:grant-type:token-exchange",
+    ] {
+        for patch in [
+            json!({ "grant_types": ["authorization_code", grant] }),
+            json!({ "grant_types": [grant], "token_endpoint_auth_method": "none" }),
+        ] {
+            let req = test::TestRequest::put()
+                .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+                .uri(&url)
+                .insert_header(("Authorization", format!("Bearer {}", f.admin_token)))
+                .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+                .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+                .set_json(&patch)
+                .to_request();
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status().as_u16(), 400, "{patch}");
+        }
+    }
+
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&url)
+        .insert_header(("Authorization", format!("Bearer {}", f.admin_token)))
+        .to_request();
+    let body: Value = test::call_and_read_body_json(&app, req).await;
+    assert_eq!(
+        body["grant_types"],
+        json!(["authorization_code", "refresh_token"])
+    );
+}
+
 #[actix_rt::test]
 async fn i5_a_fapi2_client_may_not_be_public() {
     let f = setup().await;

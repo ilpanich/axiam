@@ -225,6 +225,30 @@ describe("AccountLockReportsPage", () => {
     );
   });
 
+  it("does not send an inactive account to the forgotten-password page", async () => {
+    apiMock.get.mockResolvedValue(page([openReport]));
+    apiMock.post.mockResolvedValue(
+      res({
+        report: { ...openReport, status: "resolved" },
+        account_status: "Inactive",
+        password_reset_sent: false,
+      }),
+    );
+    const toastSpy = vi.fn();
+    setToastDispatch(toastSpy);
+    renderWithProviders(<AccountLockReportsPage />);
+    const dialog = await openFirst();
+    await userEvent.click(within(dialog).getByLabelText(/The previous address/));
+    await userEvent.type(within(dialog).getByLabelText("Resolution note *"), "checked");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unlock and reset password" }));
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith({
+        description:
+          "Account unlocked. It is still inactive, so no reset mail was sent. Reactivate the account first; the user can then use the forgotten-password page.",
+      }),
+    );
+  });
+
   it("closes the report dialog on Cancel without sending anything", async () => {
     apiMock.get.mockResolvedValue(page([openReport]));
     renderWithProviders(<AccountLockReportsPage />);
@@ -232,5 +256,22 @@ describe("AccountLockReportsPage", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(apiMock.post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Inactive", "Inactive"],
+    ["PendingVerification", "Pending verification"],
+    [undefined, null],
+    [null, null],
+  ])("shows the status before the lock (%s)", async (previous_status, shown) => {
+    apiMock.get.mockResolvedValue(page([{ ...openReport, previous_status }]));
+    renderWithProviders(<AccountLockReportsPage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Review the report for owner@example.test/ }),
+    );
+    const dialog = screen.getByRole("dialog");
+    const label = within(dialog).queryByText("Account status before the lock");
+    if (shown === null) expect(label).toBeNull();
+    else expect(label!.nextElementSibling).toHaveTextContent(shown!);
   });
 });

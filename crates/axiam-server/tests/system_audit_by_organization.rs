@@ -74,6 +74,7 @@ impl SessionValidator for LiveSessions {
         &'a self,
         _tenant_id: Uuid,
         _session_id: Uuid,
+        _user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async { true })
     }
@@ -195,6 +196,10 @@ async fn an_organization_reads_only_its_own_rows_of_the_system_partition() {
         rest_authz: Arc::new(AllowAllAuthzChecker),
         auth_config: auth.clone(),
         session_validator: Arc::new(LiveSessions),
+        machine_admission: std::sync::Arc::new(axiam_auth::machine::MachinePrincipals::new(
+            axiam_db::repository::SurrealServiceAccountRepository::new(db.clone()),
+            axiam_db::repository::SurrealOAuth2ClientRepository::new(db.clone()),
+        )),
         dpop_replay_guard: Arc::new(SurrealProofReplayRepository::new(db.clone())),
         tenant_scope_resolver: Arc::new(SurrealTenantRepository::new(db.clone())),
         principal_reach_resolver: Arc::new(SurrealRoleRepository::new(db.clone())),

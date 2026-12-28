@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Detect stale copies of this repo's vendored artifacts in the SDK repositories.
 
-Why this exists (publishing-and-secrets.md §8): four artifacts are authored
+Why this exists (publishing-and-secrets.md §8): these artifacts are authored
 **here** and vendored **there** —
 
     sdks/CONTRACT.md              -> <sdk repo>/CONTRACT.md
     sdks/openapi.json             -> <sdk repo>/openapi.json
     sdks/management-registry.json -> <sdk repo>/management-registry.json
     proto/axiam/v1/*.proto        -> <sdk repo>/proto/axiam/v1/*.proto
+    sdks/webhook-signature-vectors.json
+                                  -> <sdk repo>/<its test tree> (see
+                                     ``PER_REPO_ARTIFACT_PATHS``)
 
 This repo's CI already guards the **sources**: ``sdk-openapi-drift.yml`` fails if
 ``sdks/openapi.json`` drifts from a fresh ``--dump-openapi`` export, and
@@ -143,6 +146,29 @@ FLAT_ARTIFACTS = [
     ("sdks/management-registry.json", "management-registry.json"),
 ]
 
+#: Artifacts every repo vendors, each at its own path: ``{path here: {repo: path
+#: there}}``. An SDK with no entry is an error, so a new repo cannot drop out
+#: of the check unnoticed.
+PER_REPO_ARTIFACT_PATHS = {
+    # CONTRACT §13: the webhook `v1`/`v2` vectors every SDK tests against.
+    "sdks/webhook-signature-vectors.json": {
+        "axiam-rust-sdk": "testdata/webhook-signature-vectors.json",
+        "axiam-typescript-sdk": "testdata/webhook-signature-vectors.json",
+        "axiam-python-sdk": "tests/fixtures/webhook-signature-vectors.json",
+        "axiam-java-sdk": "src/test/resources/webhook-signature-vectors.json",
+        "axiam-kotlin-sdk": "src/test/resources/webhook-signature-vectors.json",
+        "axiam-csharp-sdk": "tests/Axiam.Sdk.Tests/Fixtures/webhook-signature-vectors.json",
+        "axiam-go-sdk": "webhook/testdata/webhook-signature-vectors.json",
+        "axiam-php-sdk": "tests/Fixtures/webhook-signature-vectors.json",
+        "axiam-swift-sdk": "Tests/AxiamSDKTests/Support/webhook-signature-vectors.json",
+        "axiam-c-sdk": "tests/testdata/webhook-signature-vectors.json",
+        "axiam-cplusplus-sdk": "tests/testdata/webhook-signature-vectors.json",
+    },
+}
+for _source, _paths in PER_REPO_ARTIFACT_PATHS.items():
+    if set(_paths) != set(SDK_REPOS):
+        sys.exit(f"error: PER_REPO_ARTIFACT_PATHS[{_source!r}] does not list exactly SDK_REPOS")
+
 #: Source files vendored into ONE repo rather than all of them.
 #:
 #: ``crates/axiam-opaque`` is the single implementation of AXIAM's OPAQUE
@@ -238,7 +264,12 @@ def source_hashes() -> dict[str, str]:
                 rel = f.relative_to(root).as_posix()
                 tree_sources[f.relative_to(REPO_ROOT).as_posix()] = f"{dst_dir}/{rel}"
 
-    paths = [src for src, _ in FLAT_ARTIFACTS] + proto_sources + sorted(tree_sources)
+    paths = (
+        [src for src, _ in FLAT_ARTIFACTS]
+        + list(PER_REPO_ARTIFACT_PATHS)
+        + proto_sources
+        + sorted(tree_sources)
+    )
     for path in paths:
         if not (REPO_ROOT / path).is_file():
             sys.exit(f"error: source artifact {path} is missing from this repo")
@@ -252,7 +283,10 @@ def source_hashes() -> dict[str, str]:
 
     out: dict[str, str] = {}
     for path, blob in zip(paths, hashes):
-        # Map source path -> the path the SDK repo is expected to carry it at.
+        # Map source path -> the path(s) the SDK repos are expected to carry it at.
+        if path in PER_REPO_ARTIFACT_PATHS:
+            out.update(dict.fromkeys(PER_REPO_ARTIFACT_PATHS[path].values(), blob))
+            continue
         vendored = dict(FLAT_ARTIFACTS).get(path) or tree_sources.get(path) or path
         out[vendored] = blob
     return out
@@ -408,7 +442,11 @@ def vendored_tree_paths(repo: str, sources: dict[str, str]) -> list[str]:
 def check_repo(repo: str, reader: Reader, sources: dict[str, str]) -> RepoReport:
     report = RepoReport(repo=repo)
     try:
-        expected_paths = [v for _, v in FLAT_ARTIFACTS] + vendored_tree_paths(repo, sources)
+        expected_paths = (
+            [v for _, v in FLAT_ARTIFACTS]
+            + [paths[repo] for paths in PER_REPO_ARTIFACT_PATHS.values()]
+            + vendored_tree_paths(repo, sources)
+        )
         for vendored in expected_paths:
             expected = sources[vendored]
             actual = reader.blob(repo, vendored)

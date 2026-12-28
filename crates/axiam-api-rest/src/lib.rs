@@ -4,14 +4,17 @@
 pub mod audit_organization;
 pub mod authz;
 pub mod backchannel_logout;
+mod browser_handle;
 pub mod ciba_list_limiter;
 pub mod cimd;
 pub mod client_managed_by_cache;
 pub mod config;
+pub mod directory_address_notice;
 pub mod error;
 pub mod extractors;
 pub mod handlers;
 pub mod health;
+pub mod login_hop_record;
 pub mod middleware;
 pub mod network_decide_guard;
 pub mod network_gate;
@@ -25,6 +28,7 @@ pub mod state;
 pub mod subject_credentials;
 pub mod tenant_org_cache;
 pub mod token_exchange;
+mod trust_anchors;
 pub mod uma;
 pub mod webhook;
 pub mod webhook_consumer;
@@ -46,6 +50,7 @@ pub use server::{
     register_api_v1_routes, register_api_v1_routes_with,
 };
 pub use state::AppState;
+pub use trust_anchors::{ListenerAnchors, TrustAnchorsReloaded};
 
 #[cfg(test)]
 mod tests;
@@ -63,28 +68,16 @@ mod tests;
 /// repository methods are native `async fn` — the same reason
 /// [`crate::authz::AuthzChecker`] is shaped this way.
 pub trait TrustAnchorReloader: Send + Sync {
-    /// Rebuild the anchor set from the database, write the bundle, and install
-    /// it on the live listener.
+    /// Rebuild the anchor set from the database, install it on every live
+    /// listener that follows the flagged CAs, have the others read the
+    /// operator's bundle again, and write the bundle.
     ///
-    /// Returns how many anchors are now trusted, or `None` when this process
-    /// has no TLS listener doing client authentication — a plaintext
-    /// deployment, or one whose operator set `client_auth = off`. `None` is not
-    /// a failure: there is nothing to reload into, and the caller reports that
-    /// the change is stored and will apply when TLS is enabled.
-    ///
-    /// # Errors
-    ///
-    /// A bundle that cannot be parsed or an anchor webpki refuses. The live
-    /// anchor set is left unchanged in that case — the replacement is built
-    /// completely before anything is swapped, so a bad reload cannot leave the
-    /// listener trusting nothing.
+    /// Not fallible: the flag is stored, whatever happens here. A listener that
+    /// could not be reloaded, or none because the database could not be read,
+    /// keeps the set it had, which the answer says. The reason is logged and
+    /// the reload tried again. A process without a listener that verifies
+    /// clients, a plaintext deployment for one, has nothing to reload.
     fn reload<'a>(
         &'a self,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = axiam_core::error::AxiamResult<Option<usize>>>
-                + Send
-                + 'a,
-        >,
-    >;
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = TrustAnchorsReloaded> + Send + 'a>>;
 }

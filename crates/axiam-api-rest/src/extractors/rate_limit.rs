@@ -357,7 +357,7 @@ fn admissible_principal(req: &ServiceRequest) -> Option<(RateLimitPrincipal, Uui
 /// (`RateLimitShared::keyed_on_principal`) before either limiter charges
 /// (#786, R112W2-01).
 ///
-/// The same [`SessionValidator`], with the same `(tenant, session)`, that
+/// The same [`SessionValidator`], with the same `(tenant, session, user)`, that
 /// [`AuthenticatedUser`](crate::extractors::auth::AuthenticatedUser) asks after
 /// the limiters. With no validator registered the extractor checks no session,
 /// so neither does this: the session counts as live. A token
@@ -377,7 +377,7 @@ pub async fn confirm_principal_session(req: &ServiceRequest) {
     let live = match validator {
         Some(validator) => {
             validator
-                .is_session_active(principal.tenant_id, session)
+                .is_session_active(principal.tenant_id, session, principal.subject)
                 .await
         }
         None => true,

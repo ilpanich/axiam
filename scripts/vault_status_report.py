@@ -31,6 +31,10 @@ EXPECTED = [
     "amqp_url",
 ]
 
+# Read when present, and normally absent, so not reported as missing: the other
+# pepper of a rotation.
+OPTIONAL = frozenset({"auth_pepper_previous"})
+
 # What AXIAM's runtime token is supposed to be able to do on a path it is not
 # otherwise known to need. The server only ever GETs its startup secret: it
 # never writes one, never lists the mount, and never needs `sudo`. `deny` is not
@@ -106,7 +110,7 @@ def secret_presence(body: dict) -> dict[str, bool]:
 def unexpected_fields(body: dict) -> list[str]:
     """Field names present in Vault that AXIAM never reads."""
     fields = (body.get("data") or {}).get("data") or {}
-    return sorted(set(fields) - set(EXPECTED))
+    return sorted(set(fields) - set(EXPECTED) - OPTIONAL)
 
 
 def read_capabilities(body: dict) -> dict[str, list[str]]:

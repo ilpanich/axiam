@@ -1,0 +1,437 @@
+#!/usr/bin/env bash
+# axiam-tech-data: back up, check and restore the data of the axiam.tech VM.
+#
+#   axiam-tech-data backup [--leave-stopped] [--without-vault]
+#                                    write one archive to ~/axiam-tech-backups and prove it
+#   axiam-tech-data check <archive>  restore the database copy into a throwaway container
+#   axiam-tech-data restore <archive>  REPLACE the database with the copy; asks first
+#   axiam-tech-data rebuild <archive>  fill a NEW, empty VM from an archive (runbook §13.3)
+#   axiam-tech-data latest           path and SHA-256 of the newest archive
+#   axiam-tech-data accounts         user IDs of the organization-level accounts
+#   axiam-tech-data schema           number of the newest schema migration in the database
+#
+# From your PC: ./run.sh backup | upgrade | rollback | rebuild | accounts (UPGRADE.md).
+#
+# What `backup` does, in this order, so that a failure costs as little as possible:
+#   1. Vault, while everything runs. A snapshot needs a root token, and this VM
+#      has none (runbook §9.4): you type three of the five shares, Vault makes a
+#      temporary one, and it is revoked before the next step.
+#   2. Stops axiam-server, so nothing is written after the copy.
+#   3. Exports SurrealDB as text, then stops it and copies its volume and the
+#      volume of the audit dead-letter file (audit records the database refused).
+#   4. Copies docker/.secrets and ~/axiam-tech. NOT the TLS private key: certbot
+#      issues a new one.
+#   5. Starts what the copies say in throwaway containers without a network, and
+#      compares. An archive that fails is deleted, and the exit code is not 0.
+#   6. Starts axiam-server again, unless --leave-stopped.
+#
+# THE ARCHIVE IS A SECRET. It holds the token signing key, the database password
+# and every user record. Vault's part is encrypted with a key only your shares open.
+set -euo pipefail
+umask 077
+
+CONF_DIR="$HOME/axiam-tech"
+# shellcheck source=/dev/null
+source "$CONF_DIR/settings.env"          # written by install.sh
+BACKUP_DIR="$HOME/axiam-tech-backups"
+SECRETS_DIR="$AXIAM_DIR/docker/.secrets"
+VAULT_ADDR="https://127.0.0.1:8200"
+CHECK=axiam-tech-check                   # prefix of every throwaway container and volume
+KEEP=2                                   # archives kept on the VM
+
+say()  { printf '→ %s\n' "$*"; }
+ok()   { printf '✓ %s\n' "$*"; }
+warn() { printf '! %s\n' "$*" >&2; }
+die()  { printf '✗ %s\n' "$*" >&2; exit 1; }
+
+vcurl() { curl -sS --cacert "$SECRETS_DIR/vault-tls/ca.pem" "$@"; }
+jget()  { python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], ""))' "$1"; }
+key_json() { python3 -c 'import json,sys; print(json.dumps(dict(a.split("=", 1) for a in sys.argv[1:])))' "$@"; }
+
+running() { [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" == true ]]; }
+image_of() { docker inspect -f '{{.Config.Image}}' "$1"; }
+volume_at() { # volume_at <container> <path>: the named volume mounted there
+    docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$2\"}}{{.Name}}{{end}}{{end}}" "$1"
+}
+
+# ── the database ────────────────────────────────────────────────────────────
+# The credentials are already in the container's environment (SURREAL_USER/PASS).
+# `surreal sql` does not report a failed statement in its exit code, so the
+# result is checked: a failure is a string where a result should be.
+db_query() { # db_query <container> <SurrealQL>: JSON, one array element per statement
+    docker exec -i "$1" /surreal sql --namespace axiam --database axiam --hide-welcome --json 2>/dev/null <<<"$2" \
+        | python3 -c '
+import json, sys
+out = json.loads("".join(sys.stdin.read().split("\n")) or "[]")
+bad = [r for r in out if isinstance(r, str)]
+if not out or bad:
+    sys.exit("the database answered: %s" % (bad or "nothing"))
+print(json.dumps(out))'
+}
+db_schema() { # the newest migration, or nothing when the database is empty
+    db_query "$1" 'SELECT VALUE version FROM _migration ORDER BY version DESC LIMIT 1' \
+        | python3 -c 'import json,sys; r = json.load(sys.stdin)[0]; print(r[0] if r else "")'
+}
+db_counts() { # rows of every table, as sorted "table n" lines
+    local tables
+    tables="$(db_query "$1" 'INFO FOR DB' | python3 -c 'import json,sys; print("\n".join(sorted(json.load(sys.stdin)[0]["tables"])))')"
+    [[ -n "$tables" ]] || die "The database in $1 has no tables."
+    # One line: `surreal sql` reads one query per line.
+    # shellcheck disable=SC2016  # the backquotes are SurrealQL
+    db_query "$1" "$(while read -r t; do printf 'SELECT VALUE n FROM (SELECT count() AS n FROM `%s` GROUP ALL); ' "$t"; done <<<"$tables")" \
+        | python3 -c '
+import json, sys
+for table, rows in zip(sys.argv[1].split("\n"), json.load(sys.stdin), strict=True):
+    print(table, rows[0] if rows else 0)' "$tables"
+}
+db_wait() { # db_wait <container>
+    for _ in $(seq 1 60); do
+        docker exec "$1" /surreal isready >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    docker logs --tail 5 "$1" >&2 || true
+    die "The database in $1 does not start (its last log lines are above)."
+}
+
+pack_volume()   { docker run --rm --network none -v "$1:/v:ro" busybox tar -C /v -czf - . ; }
+unpack_volume() { docker run --rm -i --network none -v "$1:/v" busybox tar -C /v -xzpf - ; }
+
+# ── cleanup: whatever happens, no throwaway container, no root token, and the
+# stack as it was found ─────────────────────────────────────────────────────
+WORK=""; ROOT_TOKEN=""; RESTART=(); NEW_VOLUMES=()
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    if [[ -n "$ROOT_TOKEN" ]]; then revoke_root || warn "The temporary root token was NOT revoked. Restart Vault's container or revoke it by hand (runbook §13.3)."; fi
+    docker rm -fv "$CHECK-db" "$CHECK-vault" >/dev/null 2>&1 || true
+    docker volume rm "$CHECK-db" >/dev/null 2>&1 || true
+    [[ -z "$WORK" ]] || rm -rf "$WORK"
+    # A rebuild that did not finish leaves nothing half filled.
+    (( rc == 0 || ${#NEW_VOLUMES[@]} == 0 )) || docker volume rm "${NEW_VOLUMES[@]}" >/dev/null 2>&1 || true
+    local c
+    for c in "${RESTART[@]}"; do
+        running "$c" || { say "Starting $c again"; docker start "$c" >/dev/null || rc=1; }
+    done
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+# ── Vault ───────────────────────────────────────────────────────────────────
+SHARES=()
+generate_root() { # sets ROOT_TOKEN from shares typed by a human, and SHARES
+    [[ -t 0 ]] || die "Vault's snapshot needs three shares, typed in a terminal (./run.sh backup), or --without-vault."
+    [[ "$(vcurl -o /dev/null -w '%{http_code}' "$VAULT_ADDR/v1/sys/health")" == 200 ]] \
+        || die "Vault is sealed or not reachable: run axiam-tech-up first. Nothing was changed."
+    vcurl -X DELETE "$VAULT_ADDR/v1/sys/generate-root/attempt" >/dev/null
+    local start otp nonce share reply encoded=""
+    start="$(vcurl -X PUT "$VAULT_ADDR/v1/sys/generate-root/attempt")"
+    otp="$(jget otp <<<"$start")"; nonce="$(jget nonce <<<"$start")"
+    [[ -n "$otp" && -n "$nonce" ]] || die "Vault did not start generate-root: ${start:0:200}"
+    say "Vault's snapshot needs a temporary root token. Type three of the five shares (hidden)."
+    while [[ -z "$encoded" ]]; do
+        read -r -s -p "  share: " share; echo
+        [[ -n "$share" ]] || continue
+        # Through stdin (--data @-), so that no share appears in the process list.
+        reply="$(share="$share" nonce="$nonce" python3 -c 'import json,os; print(json.dumps({"key": os.environ["share"], "nonce": os.environ["nonce"]}))' \
+            | vcurl -X PUT --data @- "$VAULT_ADDR/v1/sys/generate-root/update")"
+        if [[ -n "$(jget errors <<<"$reply")" ]]; then
+            vcurl -X DELETE "$VAULT_ADDR/v1/sys/generate-root/attempt" >/dev/null
+            die "Vault refused the shares: $(jget errors <<<"$reply"). Nothing was changed."
+        fi
+        SHARES+=("$share")
+        encoded="$(jget encoded_token <<<"$reply")"
+        [[ -n "$encoded" ]] || printf '  progress: %s/%s\n' "$(jget progress <<<"$reply")" "$(jget required <<<"$reply")"
+    done
+    ROOT_TOKEN="$(encoded="$encoded" otp="$otp" python3 -c '
+import base64, os
+e = os.environ["encoded"]
+raw = base64.b64decode(e + "=" * (-len(e) % 4))
+print("".join(chr(a ^ b) for a, b in zip(raw, os.environ["otp"].encode(), strict=True)))')"
+}
+vault_as() { # vault_as <token> <curl args>: the token does not appear in the process list
+    vcurl -H @- "${@:2}" <<<"X-Vault-Token: $1"
+}
+revoke_root() {
+    [[ "$(vault_as "$ROOT_TOKEN" -o /dev/null -w '%{http_code}' -X POST "$VAULT_ADDR/v1/auth/token/revoke-self")" == 204 ]] || return 1
+    ROOT_TOKEN=""
+}
+
+snapshot_vault() { # snapshot_vault <file>
+    generate_root
+    say "Vault snapshot"
+    [[ "$(vault_as "$ROOT_TOKEN" -o "$1" -w '%{http_code}' "$VAULT_ADDR/v1/sys/storage/raft/snapshot")" == 200 && -s "$1" ]] \
+        || die "Vault refused the snapshot: $(head -c 300 "$1" 2>/dev/null). Nothing was changed."
+    revoke_root || die "The temporary root token could not be revoked."
+    ok "Vault snapshot, $(stat -c %s "$1") bytes; the temporary root token is revoked"
+}
+
+# Restores the snapshot, unseals it with SHARES and reads AXIAM's secrets. With a
+# volume, the data that passed this test is then copied into it.
+check_vault() { # check_vault <file> <image> [volume]
+    say "Restoring the Vault snapshot into a throwaway container"
+    local v=(docker exec -i -e VAULT_ADDR=http://127.0.0.1:8200) out names
+    docker run -d --name "$CHECK-vault" --network none --cap-add IPC_LOCK -e SKIP_CHOWN=true -e VAULT_LOCAL_CONFIG='
+        {"storage":{"raft":{"path":"/vault/file","node_id":"axiam-vault-0"}},"api_addr":"http://127.0.0.1:8200",
+         "cluster_addr":"http://127.0.0.1:8201","disable_mlock":true,
+         "listener":{"tcp":{"address":"127.0.0.1:8200","tls_disable":true}}}' \
+        "$2" server >/dev/null
+    for _ in $(seq 1 30); do
+        out="$("${v[@]}" "$CHECK-vault" vault operator init -key-shares=1 -key-threshold=1 -format=json 2>/dev/null)" && break
+        sleep 1
+    done
+    [[ -n "$out" ]] || die "The throwaway Vault does not start (docker logs $CHECK-vault)."
+    local key token s
+    # `vault status` exits 2 when sealed: do not let pipefail hide the answer.
+    sealed() { { "${v[@]}" "$CHECK-vault" vault status -format=json 2>/dev/null || true; } | grep -q '"sealed": true'; }
+    key="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["unseal_keys_b64"][0])' <<<"$out")"
+    token="$(jget root_token <<<"$out")"
+    printf '%s' "$key" | "${v[@]}" "$CHECK-vault" vault write sys/unseal key=- >/dev/null
+    for _ in $(seq 1 30); do "${v[@]}" "$CHECK-vault" vault status >/dev/null 2>&1 && break; sleep 1; done
+    docker cp -q "$1" "$CHECK-vault:/tmp/vault.snap"
+    docker exec -u root "$CHECK-vault" chmod 0644 /tmp/vault.snap
+    # Not fatal here: Vault may close the connection as it seals. The read below decides.
+    VAULT_TOKEN="$token" "${v[@]}" -e VAULT_TOKEN "$CHECK-vault" \
+        vault operator raft snapshot restore -force /tmp/vault.snap >/dev/null 2>&1 || true
+    # It seals itself some seconds after the restore. Only a restart makes it read the
+    # seal of the snapshot (three shares) in place of its own (one).
+    for _ in $(seq 1 30); do sealed && break; sleep 1; done
+    docker restart "$CHECK-vault" >/dev/null
+    # The server's own token reads: what it gets here is what it would get after a restore.
+    out=""
+    for _ in $(seq 1 60); do
+        if sealed; then
+            for s in "${SHARES[@]}"; do printf '%s' "$s" | "${v[@]}" "$CHECK-vault" vault write sys/unseal key=- >/dev/null 2>&1 || true; done
+        fi
+        out="$(VAULT_TOKEN="$(cat "$SECRETS_DIR/vault-server-token")" "${v[@]}" -e VAULT_TOKEN "$CHECK-vault" \
+            vault kv get -format=json secret/axiam 2>/dev/null)" && break
+        sleep 1
+    done
+    names="$(python3 -c '
+import json, sys
+have = {k for k, v in json.load(sys.stdin)["data"]["data"].items() if v}
+need = {"auth_pepper", "opaque_setup_key", "mfa_encryption_key", "pki_encryption_key", "jwt_private_key_pem"}
+sys.exit("missing: %s" % sorted(need - have)) if need - have else print(len(have))' <<<"$out" 2>/dev/null)" \
+        || die "The restored Vault does not give AXIAM's secrets back. A share is wrong, or this backup is NOT good."
+    if [[ -n "${3:-}" ]]; then
+        docker stop "$CHECK-vault" >/dev/null
+        docker run --rm --network none --volumes-from "$CHECK-vault:ro" -v "$3:/new" busybox cp -a /vault/file/. /new/
+    fi
+    docker rm -fv "$CHECK-vault" >/dev/null
+    SHARES=()
+    ok "The Vault snapshot restores: your shares unseal it, and the server's token reads $names secrets from it"
+}
+
+# ── check: the database copy, in a throwaway container ─────────────────────
+check_db() { # check_db <directory with database.tar.gz, counts.txt, schema.txt>
+    say "Restoring the database copy into a throwaway container"
+    docker rm -fv "$CHECK-db" >/dev/null 2>&1 || true
+    docker volume rm "$CHECK-db" >/dev/null 2>&1 || true
+    docker volume create "$CHECK-db" >/dev/null
+    unpack_volume "$CHECK-db" < "$1/database.tar.gz"
+    # The same command and password as the real one. The password is in the
+    # copy too, so a wrong one would show here.
+    # shellcheck source=/dev/null
+    ( source "$1/stack-credentials.env"
+      export SURREAL_USER="$AXIAM__DB__USERNAME" SURREAL_PASS="$AXIAM__DB__PASSWORD"
+      docker run -d --name "$CHECK-db" --network none -e SURREAL_USER -e SURREAL_PASS \
+          -v "$CHECK-db:/data" "$(cat "$1/database-image.txt")" start --log warn surrealkv:/data/axiam.db >/dev/null )
+    db_wait "$CHECK-db"
+    [[ "$(db_schema "$CHECK-db")" == "$(cat "$1/schema.txt")" ]] || die "The copy has another schema version than the original."
+    db_counts "$CHECK-db" | diff "$1/counts.txt" - >&2 || die "The copy does not hold the same rows as the original (differences above)."
+    docker rm -fv "$CHECK-db" >/dev/null; docker volume rm "$CHECK-db" >/dev/null
+    ok "The database copy restores: schema v$(cat "$1/schema.txt"), $(awk '{n+=$2} END {print n}' "$1/counts.txt") rows in $(wc -l < "$1/counts.txt") tables, the same as the original"
+}
+
+open_archive() { # open_archive <archive>: unpacked into WORK, checksums verified
+    [[ -s "$1" ]] || die "No such archive: $1"
+    WORK="$(mktemp -d "$BACKUP_DIR/.open-XXXXXX")"
+    tar -xf "$1" -C "$WORK" 2>/dev/null || true
+    [[ -s "$WORK/MANIFEST" ]] || die "$1 is not an archive of axiam-tech-data."
+    (cd "$WORK" && sha256sum --quiet -c SHA256SUMS) || die "$1 is damaged: a checksum does not match."
+    tar -xzOf "$WORK/secrets.tar.gz" ./stack-credentials.env > "$WORK/stack-credentials.env"
+}
+
+# ── backup ──────────────────────────────────────────────────────────────────
+backup() {
+    local leave="" vault=1
+    while (( $# )); do
+        case "$1" in
+            --leave-stopped) leave=1 ;;
+            --without-vault) vault="" ;;
+            *) die "unknown argument: $1" ;;
+        esac
+        shift
+    done
+    local c db_volume dlq_volume size free tag stamp archive
+    for c in axiam-vault axiam-surrealdb; do running "$c" || die "$c is not running: axiam-tech-up first. Nothing was changed."; done
+    docker inspect axiam-server >/dev/null 2>&1 || die "There is no container axiam-server. Nothing was changed."
+    db_volume="$(volume_at axiam-surrealdb /data)"; dlq_volume="$(volume_at axiam-server /var/lib/axiam/audit-dlq)"
+    [[ -n "$db_volume" ]] || die "axiam-surrealdb has no volume at /data."
+    # The copy, its archive and the throwaway restore, at worst uncompressed.
+    size="$(docker run --rm --network none -v "$db_volume:/v:ro" busybox du -sk /v | cut -f1)"
+    free="$(df -Pk "$HOME" | awk 'NR==2{print $4}')"
+    (( free > 4 * size + 512000 )) || die "Not enough disk: $((free/1024)) MB free, $(((4*size + 512000)/1024)) MB needed. Nothing was changed."
+
+    install -d -m 0700 "$BACKUP_DIR"
+    WORK="$(mktemp -d "$BACKUP_DIR/.new-XXXXXX")"
+    tag="$(image_of axiam-server)"; tag="${tag##*:}"
+    stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+
+    if [[ -n "$vault" ]]; then snapshot_vault "$WORK/vault.snap"; check_vault "$WORK/vault.snap" "$(image_of axiam-vault)"
+    else warn "No Vault snapshot, as you asked. If Vault's data is lost too, this archive does not bring it back."; fi
+
+    if running axiam-server; then RESTART=(axiam-server); fi
+    say "Stopping axiam-server: AXIAM is not available from here"
+    docker stop -t 60 axiam-server >/dev/null
+
+    say "Copying the database"
+    db_counts axiam-surrealdb > "$WORK/counts.txt"
+    db_schema axiam-surrealdb > "$WORK/schema.txt"
+    image_of axiam-surrealdb > "$WORK/database-image.txt"
+    grep -qE '^user [1-9]' "$WORK/counts.txt" || die "The database holds no user: refusing to call this a backup."
+    docker exec axiam-surrealdb /surreal export --namespace axiam --database axiam - 2>/dev/null | gzip > "$WORK/database.surql.gz"
+    [[ "$(gzip -dc "$WORK/database.surql.gz" | grep -c '^-- TABLE DATA: ')" == "$(wc -l < "$WORK/counts.txt")" ]] \
+        || die "The export of the database is not complete."
+    RESTART=(axiam-surrealdb "${RESTART[@]}")
+    docker stop -t 60 axiam-surrealdb >/dev/null
+    pack_volume "$db_volume" > "$WORK/database.tar.gz"
+    [[ -z "$dlq_volume" ]] || pack_volume "$dlq_volume" > "$WORK/audit-dlq.tar.gz"
+    docker start axiam-surrealdb >/dev/null; db_wait axiam-surrealdb
+
+    # As root in a container: server-tls belongs to the server's uid.
+    docker run --rm --network none -v "$SECRETS_DIR:/v:ro" busybox \
+        tar -C /v --exclude ./server-tls/privkey.pem -czf - . > "$WORK/secrets.tar.gz"
+    tar -C "$CONF_DIR" -czf "$WORK/config.tar.gz" .
+    tar -xzOf "$WORK/secrets.tar.gz" ./stack-credentials.env > "$WORK/stack-credentials.env"
+
+    check_db "$WORK"
+    rm "$WORK/stack-credentials.env"
+    {
+        printf 'created=%s\nversion=%s\nschema=%s\nissuer=%s\n' "$stamp" "$tag" "$(cat "$WORK/schema.txt")" "$ISSUER_HOST"
+        printf 'checkout=%s\n' "$(git -C "$AXIAM_DIR" describe --tags --always 2>/dev/null || echo unknown)"
+        printf 'vault=%s\n' "$([[ -n "$vault" ]] && echo yes || echo no)"
+    } > "$WORK/MANIFEST"
+    (cd "$WORK" && sha256sum -- * > SHA256SUMS)
+    archive="$BACKUP_DIR/axiam-$tag-$stamp.tar"
+    tar -C "$WORK" -cf "$archive.part" . && mv "$archive.part" "$archive"
+    # shellcheck disable=SC2012  # our own names, no surprises
+    ls -1t "$BACKUP_DIR"/axiam-*.tar | tail -n +$((KEEP + 1)) | xargs -r rm -f
+
+    if [[ -n "$leave" ]]; then
+        RESTART=()
+        warn "axiam-server stays stopped. If you stop here, ./run.sh up starts it again."
+    fi
+    ok "Backup of $tag written and checked: $archive ($(du -h "$archive" | cut -f1))"
+}
+
+# ── restore ─────────────────────────────────────────────────────────────────
+restore() { # restore <archive>
+    local reply db_volume dlq_volume before
+    open_archive "$1"
+    local then_version then_created
+    then_version="$(sed -n 's/^version=//p' "$WORK/MANIFEST")"; then_created="$(sed -n 's/^created=//p' "$WORK/MANIFEST")"
+    for c in axiam-server axiam-surrealdb; do docker inspect "$c" >/dev/null 2>&1 || die "There is no container $c."; done
+    cmp -s "$WORK/stack-credentials.env" "$SECRETS_DIR/stack-credentials.env" \
+        || die "The archive has other database credentials than this VM. That is a rebuild, not a way back: runbook §13.3."
+    check_db "$WORK"
+    cat <<WARN
+
+  This REPLACES the database with the copy of $then_created (AXIAM $then_version).
+  LOST: everything written since then. New accounts, changed passwords, new
+  second factors and passkeys, clients, webhooks, consents, audit records.
+  Changes that took a right away are undone as well: a disabled account, an
+  ended session or a removed role is back. Vault is not touched.
+  The present database is kept beside the backups first.
+WARN
+    [[ -t 0 ]] || die "restore needs a terminal."
+    read -r -p "  Type the issuer host ($ISSUER_HOST) to confirm: " reply
+    [[ "$reply" == "$ISSUER_HOST" ]] || die "Not confirmed. Nothing was changed."
+
+    db_volume="$(volume_at axiam-surrealdb /data)"; dlq_volume="$(volume_at axiam-server /var/lib/axiam/audit-dlq)"
+    docker stop -t 60 axiam-server >/dev/null
+    docker stop -t 60 axiam-surrealdb >/dev/null
+    before="$BACKUP_DIR/replaced-$(date -u +%Y%m%dT%H%M%SZ)"
+    say "Keeping the present database: $before-*.tar.gz"
+    pack_volume "$db_volume" > "$before-database.tar.gz"
+    [[ -z "$dlq_volume" ]] || pack_volume "$dlq_volume" > "$before-audit-dlq.tar.gz"
+    [[ -s "$before-database.tar.gz" ]] || die "The present database could not be kept. Nothing was replaced."
+
+    say "Replacing the database"
+    docker run --rm --network none -v "$db_volume:/v" busybox find /v -mindepth 1 -delete
+    unpack_volume "$db_volume" < "$WORK/database.tar.gz"
+    if [[ -n "$dlq_volume" && -s "$WORK/audit-dlq.tar.gz" ]]; then
+        docker run --rm --network none -v "$dlq_volume:/v" busybox find /v -mindepth 1 -delete
+        unpack_volume "$dlq_volume" < "$WORK/audit-dlq.tar.gz"
+    fi
+    docker start axiam-surrealdb >/dev/null; db_wait axiam-surrealdb
+    db_counts axiam-surrealdb | diff "$WORK/counts.txt" - >&2 || die "The database does not hold the rows of the backup (differences above)."
+    ok "The database is the one of $then_created again (schema v$(db_schema axiam-surrealdb))"
+    warn "axiam-server is stopped. Start it with AXIAM $then_version only: a newer one would migrate the database again."
+}
+
+# ── rebuild: a new VM, with the settings in place and nothing started yet ───
+rebuild() { # rebuild <archive>
+    local version v share tenant image
+    open_archive "$1"
+    version="$(sed -n 's/^version=//p' "$WORK/MANIFEST")"
+    [[ "$version" == "$AXIAM_IMAGE_TAG" ]] || die "The archive is of AXIAM $version, this VM is set up for $AXIAM_IMAGE_TAG."
+    [[ -s "$WORK/vault.snap" ]] || die "The archive has no Vault snapshot (--without-vault). AXIAM cannot be rebuilt from it."
+    for v in surrealdb-data vault-raft-data gdpr-audit-dlq; do
+        ! docker volume inspect "docker_$v" >/dev/null 2>&1 \
+            || die "This VM already holds data (volume docker_$v). rebuild is for a new VM only."
+    done
+    check_db "$WORK"
+    [[ -t 0 ]] || die "rebuild needs a terminal."
+    say "Vault's snapshot opens with three of the shares it was made with (hidden)."
+    while (( ${#SHARES[@]} < 3 )); do
+        read -r -s -p "  share: " share; echo
+        [[ -z "$share" ]] || SHARES+=("$share")
+    done
+
+    say "Putting the secrets back"
+    # The certificate of the archive has no key there; certbot issued a new pair.
+    docker run --rm -i --network none -v "$SECRETS_DIR:/v" busybox \
+        tar -C /v --exclude ./server-tls/fullchain.pem -xzpf - < "$WORK/secrets.tar.gz"
+    tenant="$(tar -xzOf "$WORK/config.tar.gz" ./settings.env | grep '^AXIAM_CERT_TENANT_ID=' || true)"
+    if [[ -n "$tenant" ]] && ! grep -q '^AXIAM_CERT_TENANT_ID=' "$CONF_DIR/settings.env"; then
+        printf '%s\n' "$tenant" >> "$CONF_DIR/settings.env"
+    fi
+
+    # Labelled as Compose labels its own, so that it adopts them.
+    for v in surrealdb-data vault-raft-data gdpr-audit-dlq; do
+        docker volume create --label com.docker.compose.project=docker --label "com.docker.compose.volume=$v" "docker_$v" >/dev/null
+        NEW_VOLUMES+=("docker_$v")
+    done
+    unpack_volume docker_surrealdb-data < "$WORK/database.tar.gz"
+    [[ ! -s "$WORK/audit-dlq.tar.gz" ]] || unpack_volume docker_gdpr-audit-dlq < "$WORK/audit-dlq.tar.gz"
+    image="$(grep -oE 'image: hashicorp/vault:\S+' "$AXIAM_DIR/docker/docker-compose.prod.yml" | head -1 | cut -d' ' -f2)"
+    check_vault "$WORK/vault.snap" "$image" docker_vault-raft-data
+    ok "Database, Vault and secrets are those of $(sed -n 's/^created=//p' "$WORK/MANIFEST"). Next: axiam-tech-up, and three shares again."
+}
+
+case "${1:-}" in
+    backup)  shift; backup "$@" ;;
+    check)   open_archive "${2:?usage: axiam-tech-data check <archive>}"; cat "$WORK/MANIFEST"; check_db "$WORK"
+             ok "Archive intact" ;;
+    restore) restore "${2:?usage: axiam-tech-data restore <archive>}" ;;
+    rebuild) rebuild "${2:?usage: axiam-tech-data rebuild <archive>}" ;;
+    latest)
+        # shellcheck disable=SC2012
+        newest="$(ls -1t "$BACKUP_DIR"/axiam-*.tar 2>/dev/null | head -1 || true)"
+        [[ -n "$newest" ]] || die "No backup in $BACKUP_DIR."
+        printf '%s %s\n' "$(sha256sum "$newest" | cut -d' ' -f1)" "$newest" ;;
+    schema)  db_schema axiam-surrealdb ;;
+    accounts)
+        # Accounts of the organization's own scope: where the bootstrap put its administrator.
+        db_query axiam-surrealdb "SELECT meta::id(id) AS id, username, email, status, created_at FROM user WHERE tenant_id IN (SELECT VALUE meta::id(id) FROM tenant WHERE kind = 'organization') ORDER BY created_at" \
+            | python3 -c '
+import json, sys
+print("%-36s  %-10s  %-8s  %s" % ("user ID", "created", "status", "username, e-mail"))
+for a in json.load(sys.stdin)[0]:
+    note = "   <- BOOTSTRAP_ADMIN_EMAIL" if a["email"].lower() == sys.argv[1].lower() else ""
+    print("%-36s  %-10s  %-8s  %s, %s%s" % (a["id"], a["created_at"][:10], a["status"], a["username"], a["email"], note))' \
+            "$BOOTSTRAP_ADMIN_EMAIL" ;;
+    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) die "usage: axiam-tech-data backup|check|restore|rebuild|latest|accounts|schema (--help)" ;;
+esac

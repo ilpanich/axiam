@@ -5,16 +5,19 @@ import {
   withReachableTenantSelected,
 } from "@/lib/fetchCurrentUser";
 import api from "@/lib/api";
+import { renewableSessionTenant } from "@/lib/sessionHint";
+import { renewSession } from "@/lib/sessionRenewal";
 
 /**
  * Auth initialization hook — calls GET /api/v1/auth/me on mount to
  * rehydrate auth state from cookies. If 200, populates store.
  *
  * If the first /auth/me returns null (access cookie expired) the hook
- * attempts exactly ONE silent refresh through the api instance (which
- * attaches X-CSRF-Token) and re-fetches, so a valid refresh cookie keeps
- * the user logged in across a page reload (CQ-F28). On any failure it
- * treats the user as unauthenticated.
+ * renews the session once through the api instance (which attaches
+ * X-CSRF-Token) and re-fetches, so a valid refresh cookie keeps the user
+ * logged in across a page reload or a new tab (CQ-F28). The tenant the refresh
+ * names comes from `lib/sessionHint`; with none, nothing is sent. On any
+ * failure it treats the user as unauthenticated.
  */
 export function useAuthInit() {
   const setUser = useAuthStore((s) => s.setUser);
@@ -45,10 +48,11 @@ export function useAuthInit() {
       let user = await fetchCurrentUser();
 
       // Access cookie expired but refresh cookie may still be valid:
-      // attempt exactly one boot refresh before declaring unauthenticated.
-      if (!user) {
+      // renew once before declaring unauthenticated.
+      const tenantId = user ? null : renewableSessionTenant();
+      if (tenantId) {
         try {
-          await api.post("/api/v1/auth/refresh", {});
+          await renewSession(api, tenantId);
           user = await fetchCurrentUser();
         } catch {
           // Genuinely unauthenticated — fall through to clearAuth.

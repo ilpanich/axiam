@@ -614,11 +614,11 @@ function CaCertificatesTab({ orgId }: { orgId: string }) {
 
   // Toggling the mTLS trust anchor.
   //
-  // The toast is the feature, not decoration: rustls builds its client trust
-  // store once, when the listener is constructed, so the flag changes what the
-  // NEXT boot trusts. A toggle that flipped silently would leave an operator
-  // testing a device against a server that has not been told about the CA yet,
-  // and concluding the certificate is wrong.
+  // The toast is the feature, not decoration: only the server knows what the
+  // flag changed. Usually the running listeners; nothing where the operator
+  // configured a client-CA bundle; the next start where there is no TLS
+  // listener. A toggle that flipped silently would leave an operator testing a
+  // device against the wrong assumption.
   const anchorMutation = useMutation({
     mutationFn: ({ certId, enabled }: { certId: string; enabled: boolean }) =>
       caCertService.setMtlsTrustAnchor(orgId, certId, enabled),
@@ -723,7 +723,7 @@ function CaCertificatesTab({ orgId }: { orgId: string }) {
         row.mtls_trust_anchor ? (
           <span
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium uppercase tracking-wide bg-primary/15 text-primary border border-primary/30"
-            title="Clients presenting a certificate this CA issued are verified by TLS itself. Applied at the next server start."
+            title="Clients presenting a certificate this CA issued are verified by TLS itself. Applies to connections opened from now on, unless the server is configured with a client-CA bundle of its own."
           >
             <ShieldCheck size={9} aria-hidden="true" />
             Trusted

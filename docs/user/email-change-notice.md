@@ -1,11 +1,13 @@
 # "Your email address was changed" notices
 
 Whenever the email address of your account changes, whether you changed it, an
-administrator did, or someone else did with your session, AXIAM sends a notice
+administrator did, a connected system such as your company's personnel system or
+directory did, or someone else did with your session, AXIAM sends a notice
 to the **previous** address. The new address receives its usual verification
 mail; the notice is only for the address the account is leaving.
 
-The notice names the new address and the time of the change, and carries a
+The notice names the new address and the time of the change, says so if the
+password was changed in the same step, and carries a
 **"this wasn't me"** link, valid for **7 days**.
 
 ## If you made the change
@@ -26,6 +28,9 @@ a mail scanner that fetches links cannot trigger it. When you confirm:
 - the account's address is put **back to this one**, the address that just
   received the notice, unless another account has taken this address since;
 - a **report** is filed for your administrators.
+
+A mail that your password was changed follows, now and again when an
+administrator unlocks the account. Both are part of this.
 
 An administrator then reviews the report. They confirm who you are **through a
 channel they already trust**, such as your manager, a phone number on record or

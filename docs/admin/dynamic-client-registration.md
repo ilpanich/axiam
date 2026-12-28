@@ -253,6 +253,29 @@ curl -X POST "https://id.example.com/oauth2/register?tenant_id=$TENANT_ID" \
 Outstanding and spent tokens are listed — metadata only, never a handle — at
 `GET /api/v1/oauth2-clients/registration-tokens`.
 
+A token that has not been used can be ended, for example when its handle reached
+the wrong hands:
+
+```bash
+curl -X DELETE "https://id.example.com/api/v1/oauth2-clients/registration-tokens/$TOKEN_ID" \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+It takes the `oauth2_clients:delete` permission and the token's `id` from the
+list, not the handle.
+
+| Answer | When |
+| --- | --- |
+| `204` | It is revoked now, was revoked before, or had expired unused. |
+| `409` | It has already been used. If a client was registered with it, delete that client: revoking the token would not remove it. |
+| `404` | The tenant has no such token. |
+
+A registration that presents a revoked token is refused as with any unusable
+one. The list shows `revoked_at` until the next cleanup run, which removes
+revoked tokens together with expired ones; after that the same request answers
+`404`. The act stays in the audit log as `oauth2.registration_token_revoked`,
+with the token's id, name and `created_by`.
+
 The mint endpoint refuses while the tenant is not in `initial_access_token`
 mode, rather than issuing a credential that would authorise nothing.
 
@@ -493,6 +516,12 @@ authorization per end user goes through the consent screen**, whatever scopes
 the client asked for. Nobody at your deployment decided this application should
 exist; the only person who can decide whether it may act as somebody is that
 somebody.
+
+The page shows the `client_id` as the application sent it, says that the
+application registered itself and that no administrator has verified it, and
+lists every scope the request asks for: `openid`, `profile`, `email` and `roles`
+in words, any other by its name. **Allow** records the whole set; **Not now**
+records nothing, and the application receives `access_denied`.
 
 The grant is recorded through the existing OIDC-scope consent records, so the
 end user withdraws it from the account page exactly as they withdraw any other:

@@ -55,6 +55,7 @@ use axiam_db::repository::{
     SurrealOAuth2ClientRepository, SurrealOrganizationRepository, SurrealSettingsRepository,
     SurrealTenantRepository, SurrealUserRepository,
 };
+use axiam_oauth2::cimd::ClientMetadataCache;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
@@ -221,6 +222,14 @@ fn permissive_rate_limits() -> RateLimitConfig {
     }
 }
 
+/// State for a server whose operator permits plaintext fetches, which the
+/// loopback publishers need (H-099).
+fn app_state(f: &Fixture) -> AppState<TestDb> {
+    let mut state = AppState::for_test(f.db.clone(), f.auth.clone());
+    state.oauth2.cimd_cache = ClientMetadataCache::new().with_operator_http(true);
+    state
+}
+
 /// The application under test, sharing **one** `AppState` with the caller.
 ///
 /// The state is passed in rather than built inside, because the CIMD document
@@ -229,7 +238,7 @@ fn permissive_rate_limits() -> RateLimitConfig {
 /// it a second, empty one.
 macro_rules! test_app {
     ($f:expr) => {
-        test_app!($f, AppState::for_test($f.db.clone(), $f.auth.clone()))
+        test_app!($f, app_state(&$f))
     };
     ($f:expr, $state:expr) => {
         test::init_service(
@@ -582,7 +591,7 @@ async fn a_changed_document_is_picked_up_after_the_ttl() {
     let f = setup().await;
     let (server, client_id) = publisher(Value::Null).await;
     set_org_settings(&f, cimd_policy(&host_of(&client_id))).await;
-    let state = AppState::for_test(f.db.clone(), f.auth.clone());
+    let state = app_state(&f);
     let cache = state.oauth2.cimd_cache.clone();
     let app = test_app!(f, state);
 
@@ -1010,4 +1019,156 @@ async fn cimd_cannot_be_enabled_without_a_trusted_publisher() {
     let body = test::read_body(resp).await;
     let text = String::from_utf8_lossy(&body);
     assert!(text.contains("trusted_client_id_domains"), "{text}");
+}
+
+// ---------------------------------------------------------------------------
+// H-099 — `cimd.allow_http` needs the operator's flag
+// ---------------------------------------------------------------------------
+
+macro_rules! put_org_settings {
+    ($app:expr, $f:expr, $input:expr) => {{
+        let req = test::TestRequest::put()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/api/v1/organizations/{}/settings", $f.org_id))
+            .insert_header(("Authorization", format!("Bearer {}", $f.org_token)))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .set_json(&$input)
+            .to_request();
+        let resp = test::call_service(&$app, req).await;
+        let status = resp.status().as_u16();
+        let body = String::from_utf8_lossy(&test::read_body(resp).await).into_owned();
+        (status, body)
+    }};
+}
+
+/// Turning it on is refused while the server does not permit plaintext.
+#[actix_rt::test]
+async fn h099_turning_allow_http_on_is_refused_without_the_operator_flag() {
+    let f = setup().await;
+    let app = test_app!(f, AppState::for_test(f.db.clone(), f.auth.clone()));
+
+    let (status, body) = put_org_settings!(app, f, cimd_policy("mcp.example.com"));
+
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("AXIAM__OAUTH2__CIMD_ALLOW_HTTP"), "{body}");
+}
+
+/// A value stored before the flag existed stays readable and does not block
+/// other changes.
+#[actix_rt::test]
+async fn h099_a_stored_allow_http_does_not_block_other_settings() {
+    let f = setup().await;
+    set_org_settings(&f, cimd_policy("mcp.example.com")).await;
+    let app = test_app!(f, AppState::for_test(f.db.clone(), f.auth.clone()));
+
+    let mut next = cimd_policy("mcp.example.com");
+    next.cimd.confidential_only = true;
+    let (status, body) = put_org_settings!(app, f, next);
+
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"allow_http\":true"), "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// S1 gate B F13 — a client registered over plain HTTP, once that is off
+// ---------------------------------------------------------------------------
+
+/// A client whose document was fetched over `http` works only while plain HTTP
+/// is permitted, by the operator's flag and by the tenant's policy. Nothing it
+/// holds is spent by a refusal, the row stays, and all of it works again when
+/// plain HTTP is permitted again.
+#[actix_rt::test]
+async fn f13_a_plain_http_client_works_only_while_http_is_permitted() {
+    let f = setup().await;
+    let (_server, client_id) = publisher(Value::Null).await;
+    let permitted = cimd_policy(&host_of(&client_id));
+    set_org_settings(&f, permitted.clone()).await;
+    let on = test_app!(f);
+    let flag_off = test_app!(f, AppState::for_test(f.db.clone(), f.auth.clone()));
+
+    let challenge = pkce_challenge(VERIFIER);
+    let query = format!(
+        "response_type=code&client_id={client_id}&redirect_uri={ACTUAL_CALLBACK}\
+         &scope=openid+profile&code_challenge={challenge}&code_challenge_method=S256\
+         &resource={MCP}"
+    );
+    let _ = get_authorize!(on, f, query.clone());
+    let (status, body) = admin!(
+        on,
+        f,
+        post,
+        "/api/v1/account/consents/oidc-scopes",
+        json!({ "client_id": client_id, "scopes": ["openid", "profile"] })
+    );
+    assert_eq!(status, 200, "{body}");
+    let code_of = |location: Option<String>| param(&location.unwrap(), "code").unwrap();
+    let redeem = |code: &str| {
+        format!(
+            "grant_type=authorization_code&code={code}&redirect_uri={ACTUAL_CALLBACK}\
+             &client_id={client_id}&code_verifier={VERIFIER}&resource={MCP}"
+        )
+    };
+    let (_, location, _) = get_authorize!(on, f, query.clone());
+    let (status, tokens) = post_form!(on, f, "/oauth2/token", redeem(&code_of(location)));
+    assert_eq!(status, 200, "{tokens}");
+    let refresh = format!(
+        "grant_type=refresh_token&client_id={client_id}&refresh_token={}",
+        tokens["refresh_token"].as_str().unwrap()
+    );
+    let (_, location, _) = get_authorize!(on, f, query.clone());
+    let unspent = redeem(&code_of(location));
+
+    macro_rules! assert_refused {
+        ($app:expr, $case:expr) => {{
+            let (status, location, body) = get_authorize!($app, f, query.clone());
+            assert_eq!(location, None, "{}: authorize must not redirect", $case);
+            assert_eq!(
+                body["error"], "invalid_client",
+                "{}: {status} {body}",
+                $case
+            );
+            for (path, form) in [
+                ("/oauth2/par", &query),
+                ("/oauth2/token", &unspent),
+                ("/oauth2/token", &refresh),
+            ] {
+                let (status, body) = post_form!($app, f, path, form);
+                assert_eq!(
+                    body["error"], "invalid_client",
+                    "{}: {path} {status} {body}",
+                    $case
+                );
+            }
+            assert!(
+                stored_client(&f, &client_id).await.is_some(),
+                "the row stays"
+            );
+        }};
+    }
+
+    assert_refused!(flag_off, "operator flag off");
+
+    let mut withdrawn = permitted.clone();
+    withdrawn.cimd.allow_http = false;
+    set_org_settings(&f, withdrawn).await;
+    assert_refused!(on, "tenant policy off");
+
+    set_org_settings(&f, permitted).await;
+    let (status, location, body) = get_authorize!(on, f, query.clone());
+    assert!(status == 302 && location.is_some(), "{status} {body}");
+    let (status, body) = post_form!(on, f, "/oauth2/par", query.clone());
+    assert_eq!(status, 201, "{body}");
+    for form in [&unspent, &refresh] {
+        let (status, body) = post_form!(on, f, "/oauth2/token", form);
+        assert_eq!(status, 200, "nothing was spent by the refusals: {body}");
+    }
+
+    // An administrator's client is not a metadata document's, whatever its
+    // `client_id` looks like.
+    f.db.query("UPDATE oauth2_client SET managed_by = 'admin'")
+        .await
+        .unwrap();
+    let (_, location, body) = get_authorize!(flag_off, f, query);
+    assert!(location.is_some(), "{body}");
 }

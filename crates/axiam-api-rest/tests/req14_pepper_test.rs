@@ -1,7 +1,7 @@
 //! REQ-14 AC-1 integration test: peppered user creation + login round-trip.
 //!
 //! Verifies that:
-//! 1. A user created via `SurrealUserRepository::with_pepper` can log in when
+//! 1. A user created via `SurrealUserRepository::with_peppers` can log in when
 //!    the `AuthConfig` is configured with the same pepper.
 //! 2. Authentication fails cleanly (401, not 500) when the pepper used at
 //!    login differs from the pepper used at creation.
@@ -99,7 +99,10 @@ async fn setup_db() -> (Surreal<TestDb>, Uuid, Uuid) {
 
 /// Create a user with the given pepper and activate it.
 async fn create_active_user(db: &Surreal<TestDb>, tenant_id: Uuid, username: &str, pepper: &str) {
-    let user_repo = SurrealUserRepository::with_pepper(db.clone(), pepper.to_owned());
+    let user_repo = SurrealUserRepository::with_peppers(
+        db.clone(),
+        axiam_auth::password::Peppers::new(Some(pepper.into()), None),
+    );
     let user = user_repo
         .create(CreateUser {
             tenant_id,

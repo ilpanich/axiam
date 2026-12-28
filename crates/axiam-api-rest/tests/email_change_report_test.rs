@@ -21,21 +21,35 @@ use axiam_core::models::account_lock_report::AccountLockReportStatus;
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::settings::system_defaults;
+use axiam_core::models::ssf::{
+    NewSsfStream, SsfDeliveryMethod, SsfEventType, SsfFuture, SsfOutbox, SsfOutboxError,
+    SsfPendingEvent, SsfStream, SsfStreamStatus, SsfSubjectFormat,
+};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     AccountLockReportRepository, AuditLogFilter, AuditLogRepository, MailPublisher,
-    OrganizationRepository, Pagination, SettingsRepository, TenantRepository, UserRepository,
+    OrganizationRepository, Pagination, SettingsRepository, SsfStreamRepository, TenantRepository,
+    UserRepository,
 };
 use axiam_db::SurrealAccountLockReportRepository;
 use axiam_db::repository::{
     SurrealAuditLogRepository, SurrealOrganizationRepository, SurrealSessionRepository,
-    SurrealSettingsRepository, SurrealTenantRepository, SurrealUserRepository,
+    SurrealSettingsRepository, SurrealSsfStreamRepository, SurrealTenantRepository,
+    SurrealUserRepository,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
+
+#[path = "support/event_gate.rs"]
+mod event_gate;
+
+#[path = "support/after_answer.rs"]
+mod after_answer;
+use after_answer::settle;
 
 type TestDb = surrealdb::engine::local::Db;
 
@@ -81,6 +95,59 @@ struct Fixture {
     org_id: Uuid,
     tenant_id: Uuid,
     user_id: Uuid,
+}
+
+/// The URIs of the events submitted to a receiver, in order.
+#[derive(Default)]
+struct RecordingOutbox {
+    submitted: Mutex<Vec<String>>,
+}
+
+impl SsfOutbox for RecordingOutbox {
+    fn submit<'a>(
+        &'a self,
+        _stream: &'a SsfStream,
+        event: &'a SsfPendingEvent,
+    ) -> SsfFuture<'a, Result<(), SsfOutboxError>> {
+        self.submitted.lock().unwrap().push(event.event_uri.clone());
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A receiver that hears of every account disabled and enabled.
+async fn account_event_receiver(f: &Fixture) {
+    let mut settings = system_defaults();
+    settings.ssf_enabled = true;
+    SurrealSettingsRepository::new(f.db.clone())
+        .set_org_settings(f.org_id, settings)
+        .await
+        .unwrap();
+    let events = vec![SsfEventType::AccountDisabled, SsfEventType::AccountEnabled];
+    SurrealSsfStreamRepository::new(f.db.clone(), None)
+        .create(NewSsfStream {
+            tenant_id: f.tenant_id,
+            receiver_client_id: "receiver".into(),
+            audience: "https://rp.example.test/ssf".into(),
+            description: None,
+            delivery_method: SsfDeliveryMethod::Poll,
+            endpoint_url: None,
+            authorization_header: None,
+            events_allowed: events.clone(),
+            events_requested: events,
+            subject_format: SsfSubjectFormat::IssSub,
+            status: SsfStreamStatus::Enabled,
+            status_reason: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// The person follows the link of the erasure mail that carries `token`.
+fn cancel_erasure(token: &str) -> actix_http::Request {
+    test::TestRequest::get()
+        .peer_addr(peer())
+        .uri(&format!("/api/v1/auth/account/delete/cancel?token={token}"))
+        .to_request()
 }
 
 /// One organization, one tenant, one `Active` user whose address is verified
@@ -150,8 +217,27 @@ async fn setup(verified: bool) -> Fixture {
 }
 
 macro_rules! test_app {
-    ($db:expr, $auth:expr, $recorder:expr) => {{
+    ($db:expr, $auth:expr, $recorder:expr) => {
+        test_app!(
+            $db,
+            $auth,
+            $recorder,
+            axiam_core::models::reactor::noop_reactor_gate()
+        )
+    };
+    ($db:expr, $auth:expr, $recorder:expr, $gate:expr) => {
+        test_app!(
+            $db,
+            $auth,
+            $recorder,
+            $gate,
+            Arc::new(RecordingOutbox::default())
+        )
+    };
+    ($db:expr, $auth:expr, $recorder:expr, $gate:expr, $outbox:expr) => {{
         let mut state = AppState::for_test($db.clone(), $auth.clone());
+        state.ssf.bind_outbox($outbox.clone() as Arc<dyn SsfOutbox>);
+        state.auth_service = state.auth_service.clone().with_reactor_gate($gate);
         state.mail.mail_outbound_publisher = Arc::new($recorder.clone());
         test::init_service(
             App::new()
@@ -230,6 +316,18 @@ where
 }
 
 type Sent = Arc<Mutex<Vec<OutboundMailMessage>>>;
+
+/// The recipient and the "how" of every password-changed notice sent so far.
+fn password_notices(sent: &Sent) -> Vec<(String, String)> {
+    let how =
+        |m: &OutboundMailMessage| m.template_context["changed_by"].as_str().map(str::to_owned);
+    sent.lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m.mail_type == MailType::PasswordChanged)
+        .map(|m| (m.to_address.clone(), how(m).unwrap()))
+        .collect()
+}
 
 /// The link of the one email-change notice sent so far: (tenant, change, token).
 fn notice_link(sent: &Sent) -> (String, String, String) {
@@ -509,6 +607,14 @@ async fn get_does_not_lock_and_post_locks_reverts_revokes_and_files_a_report() {
     assert_eq!(locked.status, UserStatus::Locked, "the account is locked");
     assert_eq!(locked.email, VICTIM_EMAIL, "the old address is back");
     assert!(locked.email_verified_at.is_some(), "and verified");
+    // PWD-NOTICE: the lock replaced the password; its owner is told once.
+    assert_eq!(
+        password_notices(&recorder.sent),
+        [(
+            VICTIM_EMAIL.to_owned(),
+            "through a link sent by email, such as a password reset link".to_owned()
+        )]
+    );
 
     assert_eq!(
         test::call_service(&app, me(&session))
@@ -667,8 +773,9 @@ async fn a_locked_user_cannot_sign_in_or_unlock_through_a_password_reset() {
         "a locked account cannot sign in"
     );
 
-    // Self-service reset: even when the mail arrives and the reset completes,
-    // the account stays locked.
+    // Self-service reset: no mail is sent (S1 gate E), and the answer is the one
+    // an unknown address gets. A link stored all the same is refused on a
+    // locked account (H-147), as an invalid one is.
     recorder.sent.lock().unwrap().clear();
     let resp = test::call_service(
         &app,
@@ -680,10 +787,12 @@ async fn a_locked_user_cannot_sign_in_or_unlock_through_a_password_reset() {
     )
     .await;
     assert_eq!(resp.status().as_u16(), 200);
-    let tokens = reset_tokens(&recorder.sent);
-    let reset = tokens
-        .first()
-        .expect("a locked account is still sent a reset mail");
+    settle().await;
+    assert!(
+        reset_tokens(&recorder.sent).is_empty(),
+        "a locked account is sent no reset mail"
+    );
+    let reset = generated_link(&f).await;
     let resp = test::call_service(
         &app,
         test::TestRequest::post()
@@ -697,18 +806,39 @@ async fn a_locked_user_cannot_sign_in_or_unlock_through_a_password_reset() {
             .to_request(),
     )
     .await;
-    assert_eq!(resp.status().as_u16(), 200, "the reset itself completes");
+    assert_eq!(resp.status().as_u16(), 400, "the reset is refused");
     let after = SurrealUserRepository::new(f.db.clone())
         .get_by_id(f.tenant_id, f.user_id)
         .await
         .unwrap();
     assert_eq!(after.status, UserStatus::Locked, "a reset does not unlock");
+    let resp = login(&app, &f, VICTIM_PASSWORD).await;
+    assert_ne!(resp.status().as_u16(), 200, "and the account stays locked");
     let resp = login(&app, &f, ATTACKER_PASSWORD).await;
     assert_ne!(
         resp.status().as_u16(),
         200,
         "nor does the new password sign in"
     );
+}
+
+/// A live reset link of the fixture's user, stored without the request path.
+async fn generated_link(f: &Fixture) -> String {
+    use axiam_core::repository::PasswordResetTokenRepository;
+
+    let raw = axiam_auth::token::generate_refresh_token();
+    axiam_db::SurrealPasswordResetTokenRepository::new(f.db.clone())
+        .create(
+            axiam_core::models::password_reset::CreatePasswordResetToken {
+                tenant_id: f.tenant_id,
+                user_id: f.user_id,
+                token_hash: axiam_auth::token::hash_refresh_token(&raw),
+                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            },
+        )
+        .await
+        .unwrap();
+    raw
 }
 
 fn reset_tokens(sent: &Sent) -> Vec<String> {
@@ -834,6 +964,14 @@ async fn unlock_resolves_the_report_and_the_user_gets_in_after_the_reset() {
     );
     assert_eq!(body["account_status"], "Active");
     assert_eq!(body["password_reset_sent"], true);
+    // PWD-NOTICE: the unlock replaced the password again.
+    assert_eq!(
+        password_notices(&recorder.sent),
+        [(
+            VICTIM_EMAIL.to_owned(),
+            "by an administrator or a connected system".to_owned()
+        )]
+    );
 
     let users = SurrealUserRepository::new(f.db.clone());
     assert_eq!(
@@ -887,6 +1025,382 @@ async fn unlock_resolves_the_report_and_the_user_gets_in_after_the_reset() {
     for action in ["account.lock_report_resolved", "account.unlocked"] {
         assert_eq!(audit_count(&f.db, f.tenant_id, action).await, 1, "{action}");
     }
+}
+
+/// S1 gate E: an account an administrator disabled meanwhile stays disabled
+/// through the unlock, and no reset link waits for its reactivation.
+#[actix_rt::test]
+async fn unlocking_a_disabled_account_sends_no_reset_mail() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    change_own_email(&app, &f).await;
+    let (tenant, change, token) = notice_link(&recorder.sent);
+    test::call_service(&app, report_request(&tenant, &change, &token)).await;
+    SurrealUserRepository::new(f.db.clone())
+        .update(
+            f.tenant_id,
+            f.user_id,
+            UpdateUser {
+                status: Some(UserStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let admin = admin_session(&app, &f).await;
+    let report = the_report(&app, &admin).await;
+    let report_id = report["id"].as_str().unwrap();
+
+    recorder.sent.lock().unwrap().clear();
+    let resp = test::call_service(
+        &app,
+        admin
+            .request(
+                test::TestRequest::post()
+                    .uri(&format!("/api/v1/account-lock-reports/{report_id}/unlock")),
+            )
+            .set_json(json!({
+                "resolution_note": "confirmed by phone with the owner",
+                "outcome": "restore_previous",
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["account_status"], "Inactive");
+    assert_eq!(body["password_reset_sent"], false);
+    assert!(reset_tokens(&recorder.sent).is_empty());
+}
+
+/// F2: the report records the status the account had, and the unlock returns to
+/// it: an account an administrator had deactivated or locked is not opened by
+/// it. A report without the status, filed by an earlier release, is resolved as
+/// before.
+#[actix_rt::test]
+async fn an_unlock_returns_to_the_status_before_the_report() {
+    use UserStatus::{Active, Inactive, Locked, PendingVerification};
+    for (before, recorded, erasing, after) in [
+        (Active, true, false, Active),
+        (Inactive, true, false, Inactive),
+        (Locked, true, false, Locked),
+        // Its address was verified by the reviewer.
+        (PendingVerification, true, false, Active),
+        (Inactive, false, false, Active),
+        // S5g-L2: a pending erasure request keeps the account `Inactive`, with
+        // the status its cancel restores.
+        (Active, true, true, Inactive),
+        (PendingVerification, true, true, Inactive),
+        (Active, false, true, Inactive),
+        (Inactive, true, true, Inactive),
+    ] {
+        let f = setup(true).await;
+        let auth = test_auth_config();
+        let recorder = RecordingPublisher::default();
+        let outbox = Arc::new(RecordingOutbox::default());
+        account_event_receiver(&f).await;
+        let gate = axiam_core::models::reactor::noop_reactor_gate();
+        let app = test_app!(f.db, auth, recorder, gate, outbox);
+        let announced = || std::mem::take(&mut *outbox.submitted.lock().unwrap());
+        change_own_email(&app, &f).await;
+        let (tenant, change, token) = notice_link(&recorder.sent);
+        let users = SurrealUserRepository::new(f.db.clone());
+        let status = UpdateUser {
+            status: Some(before.clone()),
+            ..Default::default()
+        };
+        users.update(f.tenant_id, f.user_id, status).await.unwrap();
+        let cancel_token = Uuid::new_v4().to_string();
+        if erasing {
+            axiam_db::SurrealAccountDeletionRepository::new(f.db.clone())
+                .create_with_pending_flag(
+                    f.tenant_id,
+                    f.user_id,
+                    chrono::Utc::now() + chrono::Duration::days(30),
+                    hex::encode(Sha256::digest(&cancel_token)),
+                )
+                .await
+                .unwrap();
+        }
+        test::call_service(&app, report_request(&tenant, &change, &token)).await;
+        let locked = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+        assert_eq!(locked.status, Locked);
+
+        assert_eq!(announced(), [SsfEventType::AccountDisabled.uri()]);
+
+        let admin = admin_session(&app, &f).await;
+        if !recorded {
+            f.db.query("UPDATE account_lock_report SET previous_status = NONE")
+                .await
+                .unwrap()
+                .check()
+                .unwrap();
+        }
+        let report = the_report(&app, &admin).await;
+        let shown = recorded.then(|| format!("{before:?}"));
+        assert_eq!(report["previous_status"].as_str(), shown.as_deref());
+
+        recorder.sent.lock().unwrap().clear();
+        let resp = unlock_with(
+            &app,
+            &admin,
+            report["id"].as_str().unwrap(),
+            json!({ "outcome": "restore_previous" }),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: Value = test::read_body_json(resp).await;
+        let name = format!("{before:?}, recorded: {recorded}, erasing: {erasing}");
+        assert_eq!(body["account_status"], format!("{after:?}"), "{name}");
+        assert_eq!(body["password_reset_sent"], after == Active, "{name}");
+        let stored = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+        assert_eq!(stored.status, after, "{name}");
+        let resp = login(&app, &f, VICTIM_PASSWORD).await;
+        assert_ne!(resp.status().as_u16(), 200, "{name}");
+        if erasing {
+            assert!(stored.deletion_pending, "{name}");
+            assert!(announced().is_empty(), "{name}: not enabled yet");
+            let resp = test::call_service(&app, cancel_erasure(&cancel_token)).await;
+            assert_eq!(resp.status().as_u16(), 200, "{name}");
+            let restored = users
+                .get_by_id(f.tenant_id, f.user_id)
+                .await
+                .unwrap()
+                .status;
+            let expected = if before == Inactive { Inactive } else { Active };
+            assert_eq!(restored, expected, "{name}");
+        }
+        // S5g2-R1: who heard that the account was disabled hears, once, that it
+        // is enabled: at the unlock, or at the cancel that opens it.
+        let open = users
+            .get_by_id(f.tenant_id, f.user_id)
+            .await
+            .unwrap()
+            .status
+            == Active;
+        let enabled = if open {
+            vec![SsfEventType::AccountEnabled.uri()]
+        } else {
+            vec![]
+        };
+        assert_eq!(announced(), enabled, "{name}");
+    }
+}
+
+/// S5g2-R1: an erasure request parks the account without an `account-disabled`,
+/// so its cancel announces no `account-enabled`, a lock report resolved before
+/// the request or not. Nor does it when an administrator had activated the
+/// account in between, which was announced then.
+#[actix_rt::test]
+async fn an_ordinary_erasure_request_and_its_cancel_announce_nothing() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let outbox = Arc::new(RecordingOutbox::default());
+    account_event_receiver(&f).await;
+    let gate = axiam_core::models::reactor::noop_reactor_gate();
+    let app = test_app!(f.db, auth, recorder, gate, outbox);
+    let announced = || std::mem::take(&mut *outbox.submitted.lock().unwrap());
+    let users = SurrealUserRepository::new(f.db.clone());
+    let erasures = axiam_db::SurrealAccountDeletionRepository::new(f.db.clone());
+    let request_erasure = async || {
+        let token = Uuid::new_v4().to_string();
+        let hash = hex::encode(Sha256::digest(&token));
+        let due = chrono::Utc::now() + chrono::Duration::days(30);
+        erasures
+            .create_with_pending_flag(f.tenant_id, f.user_id, due, hash)
+            .await
+            .unwrap();
+        token
+    };
+    let cancelled = async |token: &str| {
+        let resp = test::call_service(&app, cancel_erasure(token)).await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let account = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+        assert_eq!(account.status, UserStatus::Active);
+    };
+
+    let token = request_erasure().await;
+    cancelled(&token).await;
+    assert!(announced().is_empty(), "no report at all");
+
+    change_own_email(&app, &f).await;
+    let (tenant, change, link) = notice_link(&recorder.sent);
+    test::call_service(&app, report_request(&tenant, &change, &link)).await;
+    let admin = admin_session(&app, &f).await;
+    let report = the_report(&app, &admin).await;
+    let resp = unlock_with(
+        &app,
+        &admin,
+        report["id"].as_str().unwrap(),
+        json!({ "outcome": "restore_previous" }),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let pair = [
+        SsfEventType::AccountDisabled.uri(),
+        SsfEventType::AccountEnabled.uri(),
+    ];
+    assert_eq!(announced(), pair, "the report and its unlock");
+    let token = request_erasure().await;
+    cancelled(&token).await;
+    assert!(announced().is_empty(), "a report resolved before");
+
+    let token = request_erasure().await;
+    let resp = test::call_service(
+        &app,
+        admin
+            .request(test::TestRequest::put().uri(&format!("/api/v1/users/{}", f.user_id)))
+            .set_json(json!({ "status": "Active" }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(announced(), [SsfEventType::AccountEnabled.uri()]);
+    cancelled(&token).await;
+    assert!(announced().is_empty(), "activated before the cancel");
+}
+
+/// S5g-M2: the random hash the lock and the unlock write is nobody's password.
+/// An account that a sign-in through its organization's provider created, and
+/// that never had one, comes out of a lock and an unlock as it went in: the
+/// provider that manages it stays its only way in, and a stranger's wrong
+/// passwords do not lock it. One whose owner had set a password gets the reset
+/// mail, sets a new one, and is counted from then on.
+#[actix_rt::test]
+async fn a_lock_and_an_unlock_give_an_account_no_password_of_its_own() {
+    for own_password in [false, true] {
+        let f = setup(true).await;
+        let auth = test_auth_config();
+        let recorder = RecordingPublisher::default();
+        let app = test_app!(f.db, auth, recorder);
+        let users = SurrealUserRepository::new(f.db.clone());
+        // The marks of an account a federated sign-in created.
+        f.db.query(
+            "UPDATE user SET federation_provisioned_at = time::now(), \
+                 credential_changed_at = NONE; \
+             CREATE federation_config:corp SET tenant_id = $tenant, provider = 'Corp', \
+                 protocol = 'OAuth2', client_id = 'c', client_secret = '', \
+                 attribute_map = {}, enabled = true, manages_accounts = true, \
+                 created_at = time::now(), updated_at = time::now(); \
+             CREATE federation_link SET tenant_id = $tenant, user_id = $user, \
+                 federation_config_id = 'corp', external_subject = 's', \
+                 created_at = time::now(), updated_at = time::now()",
+        )
+        .bind(("tenant", f.tenant_id.to_string()))
+        .bind(("user", f.user_id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        if own_password {
+            let hash = auth
+                .peppers()
+                .hash(&axiam_test_support::other_password())
+                .unwrap();
+            let update = UpdateUser {
+                password_hash: Some(hash),
+                ..Default::default()
+            };
+            users.update(f.tenant_id, f.user_id, update).await.unwrap();
+        }
+        let admin = admin_session(&app, &f).await;
+        let changed = admin_put(&app, &admin, &f, json!({ "email": "new@example.test" })).await;
+        assert_eq!(changed, 200);
+        let (tenant, change, token) = notice_link(&recorder.sent);
+        test::call_service(&app, report_request(&tenant, &change, &token)).await;
+        let locked = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+        assert_eq!(locked.status, UserStatus::Locked);
+        assert!(locked.credential_changed_at.is_some(), "the epoch moves");
+
+        recorder.sent.lock().unwrap().clear();
+        let report = the_report(&app, &admin).await;
+        let resp = unlock_with(
+            &app,
+            &admin,
+            report["id"].as_str().unwrap(),
+            json!({ "outcome": "restore_previous" }),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: Value = test::read_body_json(resp).await;
+        assert_eq!(body["account_status"], "Active");
+        assert_eq!(body["password_reset_sent"], own_password);
+        let mails = reset_tokens(&recorder.sent);
+        assert_eq!(mails.len(), usize::from(own_password));
+
+        // More than the policy's five.
+        for _ in 0..6 {
+            let resp = login(&app, &f, &axiam_test_support::other_password()).await;
+            assert_eq!(resp.status().as_u16(), 401);
+        }
+        let guessed = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+        assert_eq!(guessed.locked_until.is_some(), own_password);
+        assert_eq!(guessed.failed_login_attempts > 0, own_password);
+
+        let Some(token) = mails.first() else {
+            continue;
+        };
+        let recovered = axiam_test_support::other_password();
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .peer_addr(peer())
+                .uri("/api/v1/auth/reset/confirm")
+                .set_json(json!({
+                    "tenant_id": f.tenant_id,
+                    "token": token,
+                    "new_password": recovered,
+                }))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let resp = login(&app, &f, &recovered).await;
+        assert_eq!(resp.status().as_u16(), 200);
+    }
+}
+
+/// S5g-M2: without a managing provider the reset mail of the unlock is such an
+/// account's first password; from it on the account counts wrong ones.
+#[actix_rt::test]
+async fn the_first_password_after_an_unlock_is_the_accounts_own() {
+    let f = setup(true).await;
+    let users = SurrealUserRepository::new(f.db.clone());
+    f.db.query(
+        "UPDATE user SET federation_provisioned_at = time::now(), credential_changed_at = NONE",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let write = async |unusable: bool| {
+        let update = UpdateUser {
+            password_hash: Some("a-hash".into()),
+            password_unusable: unusable,
+            ..Default::default()
+        };
+        users.update(f.tenant_id, f.user_id, update).await.unwrap();
+        for _ in 0..2 {
+            users
+                .increment_failed_logins(f.tenant_id, f.user_id, 5, 60, 2.0, 3600)
+                .await
+                .unwrap();
+        }
+        let none = users
+            .has_no_own_password(f.tenant_id, f.user_id)
+            .await
+            .unwrap();
+        let user = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+        (none, user.failed_login_attempts)
+    };
+    assert_eq!(write(true).await, (true, 0), "the lock");
+    assert_eq!(write(true).await, (true, 0), "the unlock");
+    assert_eq!(write(false).await, (false, 2), "the first password");
+    // Of an account that had one, the scramble leaves the mark of one.
+    assert_eq!(write(true).await, (false, 4), "locked again");
 }
 
 // ---------------------------------------------------------------------------
@@ -1219,6 +1733,36 @@ where
     resp.status().as_u16()
 }
 
+/// H-152: a usernameless passkey sign-in asks `login.post_auth`, then
+/// `token.pre_issue`, once each; a veto on the token refuses it. Here because
+/// this file has the software authenticator.
+#[actix_rt::test]
+async fn a_passkey_sign_in_asks_the_reactors_about_its_token() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    let session = Session::from_response(&login(&app, &f, VICTIM_PASSWORD).await);
+    let passkey = register_passkey(&app, &session).await;
+    let sessions = async || count_rows(&f.db, SESSIONS_OF, f.user_id).await;
+    let before = sessions().await;
+
+    for ((gate, seen), status, added) in [
+        (event_gate::denying(&["token.pre_issue"]), 401, 0),
+        (event_gate::allowing(), 200, 1),
+    ] {
+        let app = test_app!(f.db, auth, recorder, gate);
+        assert_eq!(discoverable_sign_in(&app, &f, &passkey).await, status);
+        assert_eq!(
+            event_gate::events(&seen),
+            ["login.post_auth", "token.pre_issue"]
+        );
+        assert_eq!(sessions().await, before + added);
+    }
+}
+
+const SESSIONS_OF: &str = "SELECT * OMIT id FROM session WHERE user_id = $u";
+
 /// H1 (and D-a, "wipe at lock"): a passkey and a TOTP the thief enrolled with
 /// the stolen session and password must not survive the lock and the unlock.
 #[actix_rt::test]
@@ -1414,6 +1958,13 @@ async fn d_a_the_lock_wipes_credentials_and_the_legacy_unlocks_refuse() {
         409,
         "PUT status=Active refuses while a report is open"
     );
+    // H-144 follow-up: `PendingVerification` lets the account act as `Active`
+    // does (a federated sign-in, a token exchange), so it reopens it too.
+    assert_eq!(
+        admin_put(&app, &admin, &f, json!({ "status": "PendingVerification" })).await,
+        409,
+        "PUT status=PendingVerification refuses while a report is open"
+    );
     assert_eq!(
         users
             .get_by_id(f.tenant_id, f.user_id)
@@ -1529,6 +2080,7 @@ async fn h2b_an_old_address_held_by_another_account_is_not_restored() {
     assert_eq!(resp.status().as_u16(), 200);
     let pending_resets = "SELECT * FROM password_reset_token WHERE user_id = $u \
                           AND consumed_at IS NONE";
+    settle().await;
     assert_eq!(count_rows(&f.db, pending_resets, f.user_id).await, 1);
 
     // Another account of the tenant takes the old address.
@@ -1689,6 +2241,83 @@ async fn d_c_an_administrators_email_change_clears_the_verification() {
             .any(|m| m.mail_type == MailType::EmailVerification && m.user_id == f.user_id),
         "the new address is sent the verification mail"
     );
+}
+
+/// S3 re-check N1: whether the address changed is decided inside the write. An
+/// administrator repeats the address the request read as current while another
+/// writer moves the account to a verified one: written over that one, the old
+/// address must not come back marked verified, and it is sent the link.
+#[actix_rt::test]
+async fn n1_an_address_changed_during_an_administrators_write_is_not_left_verified() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    let admin = admin_session(&app, &f).await;
+    recorder.sent.lock().unwrap().clear();
+    // Holds the administrator's write open, so that the other one commits
+    // after the request has read the account and before it has written it.
+    f.db.query(format!(
+        "DEFINE EVENT slow ON TABLE user \
+         WHEN $event = 'UPDATE' AND $after.email = '{VICTIM_EMAIL}' THEN {{ sleep(400ms) }}"
+    ))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let users = SurrealUserRepository::new(f.db.clone());
+    let (status, other) = futures::join!(
+        admin_put(&app, &admin, &f, json!({ "email": VICTIM_EMAIL })),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let elsewhere = UpdateUser {
+                email: Some("elsewhere@example.test".into()),
+                email_verified_at: Some(Some(chrono::Utc::now())),
+                ..Default::default()
+            };
+            users.update(f.tenant_id, f.user_id, elsewhere).await
+        }
+    );
+    assert_eq!(status, 200);
+    assert_eq!(other.unwrap().email, "elsewhere@example.test");
+    let account = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+    assert_eq!(account.email, VICTIM_EMAIL, "the administrator wrote last");
+    assert!(
+        account.email_verified_at.is_none(),
+        "the address was written over a different one"
+    );
+    assert!(
+        recorder
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.mail_type == MailType::EmailVerification && m.to_address == VICTIM_EMAIL),
+        "the unverified address is sent the link"
+    );
+}
+
+/// Repeating the current address changes nothing: it stays verified, and
+/// nobody is mailed.
+#[actix_rt::test]
+async fn n1_repeating_the_current_address_keeps_it_verified() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    let admin = admin_session(&app, &f).await;
+    recorder.sent.lock().unwrap().clear();
+    assert_eq!(
+        admin_put(&app, &admin, &f, json!({ "email": VICTIM_EMAIL })).await,
+        200
+    );
+    let account = SurrealUserRepository::new(f.db.clone())
+        .get_by_id(f.tenant_id, f.user_id)
+        .await
+        .unwrap();
+    assert!(account.email_verified_at.is_some());
+    assert!(recorder.sent.lock().unwrap().is_empty());
 }
 
 /// L3: an unlock that fails leaves the report open, so it can be retried.
@@ -1991,5 +2620,72 @@ mod permission {
             200,
             "the tenant's administrator unlocks"
         );
+    }
+}
+
+/// CA-02: the random password of a reported account, and the one of its unlock,
+/// follow the setting that keeps the form of 1.7: the reset of 1.7 fails on
+/// any other.
+#[actix_rt::test]
+async fn the_password_of_a_reported_account_is_scrambled_in_the_configured_form() {
+    for (compat, form) in [(true, "$argon2id$"), (false, "v2.")] {
+        let f = setup(true).await;
+        let auth = AuthConfig {
+            pepper: Some(Uuid::new_v4().to_string().into()),
+            password_hash_1_7_compat: compat,
+            ..test_auth_config()
+        };
+        let users = SurrealUserRepository::new(f.db.clone());
+        users
+            .update(
+                f.tenant_id,
+                f.user_id,
+                UpdateUser {
+                    password_hash: Some(auth.peppers().hash(VICTIM_PASSWORD).unwrap()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let recorder = RecordingPublisher::default();
+        let app = test_app!(f.db, auth, recorder);
+        change_own_email(&app, &f).await;
+        let hash = || async {
+            users
+                .get_by_id(f.tenant_id, f.user_id)
+                .await
+                .unwrap()
+                .password_hash
+        };
+        let before = hash().await;
+        let (tenant, change, token) = notice_link(&recorder.sent);
+        test::call_service(&app, report_request(&tenant, &change, &token)).await;
+        let scrambled = hash().await;
+        assert_ne!(scrambled, before);
+        assert!(
+            scrambled.starts_with(form),
+            "report: not in the form {form}"
+        );
+
+        // `admin_session` stores its own account without a pepper.
+        let reviewing = AuthConfig {
+            pepper: None,
+            pepper_previous: None,
+            ..auth.clone()
+        };
+        let signing_in = test_app!(f.db, reviewing, recorder);
+        let admin = admin_session(&signing_in, &f).await;
+        let report = the_report(&app, &admin).await;
+        let resp = unlock_with(
+            &app,
+            &admin,
+            report["id"].as_str().unwrap(),
+            json!({ "resolution_note": "confirmed", "outcome": "restore_previous" }),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let unlocked = hash().await;
+        assert_ne!(unlocked, scrambled);
+        assert!(unlocked.starts_with(form), "unlock: not in the form {form}");
     }
 }

@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-opaque"
-version = "1.2.5"
+version = "1.7.1"
 dependencies = [
  "argon2",
  "hex",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-opaque-wasm"
-version = "1.2.5"
+version = "1.7.1"
 dependencies = [
  "axiam-opaque",
  "console_error_panic_hook",

@@ -29,6 +29,15 @@ vi.mock("react-router", async (importOriginal) => {
 import { MfaSetupPage } from "./MfaSetupPage";
 import { renderWithProviders } from "@/test/renderWithProviders";
 import { useAuthStore } from "@/stores/auth";
+import { readLinkOffer, rememberLinkOffer } from "@/services/linkOffer";
+import {
+  COMPLETE_URL,
+  OFFER,
+  OFFER_URL,
+  linked,
+  me as signedIn,
+  offerInfo,
+} from "@/test/linkOfferFixtures";
 
 /** Toggle `window.PublicKeyCredential`, mirroring `webauthn.test.ts`'s helper. */
 function setPublicKeyCredential(value: unknown) {
@@ -460,5 +469,47 @@ describe("MfaSetupPage", () => {
       ).toBeInTheDocument();
       expect(screen.getByText("Set up your authenticator")).toBeInTheDocument();
     });
+  });
+});
+
+describe("MfaSetupPage with a stored link offer", () => {
+  function server(me: unknown) {
+    apiMock.post.mockImplementation((url: string) => {
+      if (url === OFFER_URL) return Promise.resolve(res(offerInfo));
+      if (url === COMPLETE_URL) return Promise.resolve(linked);
+      if (url.endsWith("/enroll")) return Promise.resolve(res(enrollData));
+      return Promise.resolve(res({}));
+    });
+    apiMock.get.mockResolvedValue(me);
+  }
+
+  async function confirm() {
+    renderWithProviders(<MfaSetupPage />);
+    await userEvent.type(await screen.findByLabelText(/code/i), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm & Continue" }));
+  }
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    rememberLinkOffer(OFFER, undefined);
+  });
+
+  it("links once the set-up has made a session", async () => {
+    server(signedIn);
+    await confirm();
+    await waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith("/dashboard", {
+        state: { linkedNotice: { provider: "GitHub", locale: "en" } },
+      }),
+    );
+    expect(readLinkOffer()).toBeNull();
+  });
+
+  it("does not try to link without a session", async () => {
+    server(res({}));
+    await confirm();
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/dashboard"));
+    expect(apiMock.post).not.toHaveBeenCalledWith(COMPLETE_URL, expect.anything());
+    expect(readLinkOffer()).not.toBeNull();
   });
 });

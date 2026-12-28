@@ -445,12 +445,63 @@ jobs:
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/${{ matrix.lib }}" \
              "dist/${{ matrix.target }}-${{ matrix.lib }}"
-          cp crates/axiam-opaque-ffi/include/axiam/opaque.h dist/
+          # LF on every leg: the Windows checkout converts to CRLF, and the
+          # merged download keeps whichever leg's copy it wrote last. The
+          # `attest` and `release` jobs must see the same bytes.
+          tr -d '\r' < crates/axiam-opaque-ffi/include/axiam/opaque.h > dist/opaque.h
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: cabi-${{ matrix.target }}
           path: dist/
+
+  # Build-provenance attestation over the C ABI assets the eight SDKs vendor:
+  # SHA256SUMS sits next to the files it describes, so it says nothing about
+  # where they came from. Same pattern as release.yml's `attest-artifacts`,
+  # including being a leaf job: nothing `needs:` it, so a provenance failure
+  # shows as a red job and does not hold back the release. It downloads the
+  # same `cabi-*` artifacts `release` uploads, so the digests match.
+  #
+  # Verify a downloaded file with:
+  #   gh attestation verify x86_64-unknown-linux-gnu-libaxiam_opaque_ffi.so \
+  #     --repo ilpanich/axiam \
+  #     --signer-workflow ilpanich/axiam/.github/workflows/release-opaque.yml \
+  #     --source-ref refs/tags/axiam-opaque-vX.Y.Z
+  attest:
+    name: Attest C ABI binaries
+    needs: [verify-tag-on-main, cabi]
+    if: startsWith(github.ref, 'refs/tags/axiam-opaque-v')
+    runs-on: ubuntu-latest
+    # SB-24 (N8): a job that mints an attestation runs under `production`, as
+    # in release.yml.
+    environment: production
+    permissions:
+      contents: read
+      id-token: write        # mint the Sigstore OIDC identity
+      attestations: write    # write the attestation to the repo's attestation store
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: cabi-*
+          merge-multiple: true
+          path: dist
+
+      # A silently empty glob would make this job green while attesting nothing.
+      - name: List what is about to be attested
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::No C ABI artifacts found to attest."
+            exit 1
+          fi
+          sha256sum "${files[@]}"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: dist/*
 
   release:
     name: Attach C ABI binaries to the release
@@ -502,4 +553,11 @@ jobs:
             - **JavaScript/TypeScript**: `@axiam/opaque-wasm` on npm
             - **C ABI**: the shared libraries attached below, plus `opaque.h`
 
-            Verify a downloaded library against `SHA256SUMS` before vendoring it.
+            Before vendoring a library, verify its build provenance and then
+            pin its hash (`SHA256SUMS`):
+
+            ```bash
+            gh attestation verify <file> --repo ilpanich/axiam \
+              --signer-workflow ilpanich/axiam/.github/workflows/release-opaque.yml \
+              --source-ref refs/tags/${{ github.ref_name }}
+            ```

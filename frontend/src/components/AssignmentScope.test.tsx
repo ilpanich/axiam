@@ -319,6 +319,40 @@ describe("ResourceScopePicker", () => {
     ).toBeInTheDocument();
   });
 
+  it.each([
+    [
+      "org",
+      "r1",
+      "This role is global: the user gets it on every resource of the organization scope, not only the selected one. Naming a resource keeps it from carrying into the tenants.",
+    ],
+    [
+      "org",
+      "",
+      "This role is global: the user gets it on every resource, in every tenant of the organization or only in those selected below.",
+    ],
+    [
+      "tenant",
+      "r1",
+      "This role is global: the user gets it on every resource of the tenant, not only the selected one.",
+    ],
+    ["tenant", "", "The user gets this role everywhere in the tenant."],
+  ])(
+    "does not promise confinement for a global role (%s scope, resource '%s')",
+    (scope, value, caption) => {
+      if (scope === "tenant") signInAsTenantAdmin();
+      renderWithProviders(
+        <ResourceScopePicker
+          id="scope"
+          value={value}
+          onChange={vi.fn()}
+          subject="user"
+          roleIsGlobal
+        />,
+      );
+      expect(screen.getByText(caption)).toBeInTheDocument();
+    },
+  );
+
   it("disables the select when the dialog is submitting", () => {
     renderWithProviders(
       <ResourceScopePicker

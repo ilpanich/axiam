@@ -185,8 +185,18 @@ describe("RolesPage — making a role global (S-10b)", () => {
     );
   });
 
-  it("I4 twin: a role with no non-inheritable assignment is made global at once", async () => {
+  it("asks about a cascading scoped assignment too", async () => {
     routes([{ user: { id: "u1", username: "resident-1" }, resource_id: "res1" }]);
+    renderWithProviders(<RolesPage />);
+    await makeViewerGlobal();
+    expect(
+      await screen.findByRole("dialog", { name: "Make this role global?" })
+    ).toHaveTextContent('"Viewer" global widens 1 scoped assignment to the whole tenant.');
+    expect(apiMock.put).not.toHaveBeenCalled();
+  });
+
+  it("with no scoped assignment, a role is made global at once", async () => {
+    routes([{ user: { id: "u1", username: "resident-1" }, resource_id: null }]);
     apiMock.put.mockResolvedValue(res({ ...roles[1], is_global: true }));
     renderWithProviders(<RolesPage />);
     await makeViewerGlobal();

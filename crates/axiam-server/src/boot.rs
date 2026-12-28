@@ -69,7 +69,6 @@ use axiam_oauth2::par::ParService;
 use axiam_oauth2::token::TokenService;
 use axiam_oauth2::token_exchange::TokenExchangeService;
 use axiam_pki::{CaService, CertService, DeviceAuthService, PgpService, PkiConfig};
-use secrecy::ExposeSecret;
 use serde::Deserialize;
 use surrealdb::Connection;
 use tracing_actix_web::TracingLogger;
@@ -77,6 +76,7 @@ use tracing_actix_web::TracingLogger;
 use crate::cleanup;
 use crate::fatal_stop::{FatalStop, spawn_fatal_stop};
 use crate::messaging::{MailTransportPublisher, OutboundTransport};
+use crate::mtls_anchors::BundleOwner;
 use crate::profile::{self, LeaseTiming, OnLeaseLost};
 
 /// Returns the default cleanup interval in seconds (5 minutes).
@@ -112,6 +112,19 @@ pub struct AuditCollectionConfig {
     pub minimise: bool,
 }
 
+/// How AXIAM's own outgoing TLS connections behave: HTTPS (Vault, identity
+/// providers, webhooks, SCIM targets, mail APIs), the broker, LDAP, SMTP and
+/// the datastore. The listeners do not read it.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct OutboundTlsConfig {
+    /// `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`, off by default (PQ-1): offer
+    /// the key-exchange group `SecP384r1MLKEM1024` before `X25519MLKEM768`. A
+    /// preference: a peer that lacks it still gets another group. A value that
+    /// is not a boolean stops the start.
+    pub prefer_strongest_kex: bool,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -131,6 +144,10 @@ pub struct AppConfig {
     pub oauth2: axiam_oauth2::jwks_cache::JwksCacheConfig,
     #[serde(default)]
     pub amqp: AmqpConfig,
+    /// The outgoing TLS connections. `main` reads it before it installs the
+    /// process-wide rustls provider, which cannot be replaced afterwards.
+    #[serde(default)]
+    pub outbound_tls: OutboundTlsConfig,
     #[serde(default)]
     pub rate_limit: RateLimitConfig,
     /// How often (in seconds) the background cleanup task sweeps expired rows.
@@ -160,6 +177,11 @@ pub struct AppConfig {
     /// Both states are logged at startup, exactly as retention is.
     #[serde(default)]
     pub audit: AuditCollectionConfig,
+    /// The user IDs that are deployment operators beside the account created at
+    /// bootstrap (H-105): `AXIAM__DEPLOYMENT_OPERATORS`, separated by commas.
+    /// An entry that is not a user ID stops the start.
+    #[serde(default)]
+    pub deployment_operators: axiam_core::models::deployment::DeploymentOperators,
     /// AES-256-GCM key (32 bytes) for encrypting email provider secrets at rest
     /// (D-17). Loaded from `AXIAM__AUTH__EMAIL_ENCRYPTION_KEY` (hex-encoded, 64 chars).
     /// Skipped by serde — populated manually from env at startup.
@@ -265,7 +287,8 @@ pub fn directory_client(config: &AppConfig) -> Arc<axiam_directory::DirectoryCli
     Arc::new(
         axiam_directory::DirectoryClient::new(axiam_directory::ClientLimits::default())
             .with_address_policy(Arc::new(policy))
-            .with_max_message_bytes(max_message_bytes),
+            .with_max_message_bytes(max_message_bytes)
+            .with_prefer_strongest_kex(config.outbound_tls.prefer_strongest_kex),
     )
 }
 
@@ -327,10 +350,12 @@ impl Default for AppConfig {
             authz: axiam_authz::AuthzConfig::default(),
             oauth2: axiam_oauth2::jwks_cache::JwksCacheConfig::default(),
             amqp: AmqpConfig::default(),
+            outbound_tls: OutboundTlsConfig::default(),
             rate_limit: RateLimitConfig::default(),
             cleanup_interval_secs: default_cleanup_interval_secs(),
             audit_retention_days: default_audit_retention_days(),
             audit: AuditCollectionConfig::default(),
+            deployment_operators: Default::default(),
             email_encryption_key: None,
             directory_encryption_key: None,
             saml_pairwise_key: None,
@@ -338,6 +363,57 @@ impl Default for AppConfig {
             pki_encryption_key: None,
         }
     }
+}
+
+/// What the log says at start about the deployment's operators (H-105).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct OperatorReport {
+    /// One line per configured ID that cannot act as an operator. Not a reason
+    /// to refuse the start: whoever may delete that account could stop the
+    /// server with it.
+    pub warnings: Vec<String>,
+    /// Said when no account can act as one, on a deployment that is set up.
+    pub nobody: Option<String>,
+}
+
+/// Compares the configured operators and the bootstrap record with the stored
+/// accounts.
+pub async fn report_deployment_operators<C: Connection>(
+    operators: &axiam_core::models::deployment::DeploymentOperators,
+    db: &surrealdb::Surreal<C>,
+) -> Result<OperatorReport, axiam_db::DbError> {
+    use axiam_core::models::deployment::DEPLOYMENT_OPERATORS_ENV as ENV;
+    use axiam_db::deployment_operator::{BootstrapAccount, bootstrap_account, operator_obstacle};
+
+    let mut report = OperatorReport::default();
+    let mut usable = false;
+    for id in operators.ids() {
+        match operator_obstacle(db, *id).await? {
+            None => usable = true,
+            Some(obstacle) => report.warnings.push(format!(
+                "{ENV} lists {id}, which cannot act as a deployment operator: {obstacle}"
+            )),
+        }
+    }
+    let reason = match bootstrap_account(db).await? {
+        // The bootstrap to come creates the first operator.
+        BootstrapAccount::None => return Ok(report),
+        BootstrapAccount::Unrecorded => {
+            "this deployment was set up before the server recorded the bootstrap account"
+        }
+        BootstrapAccount::Recorded(id) => match operator_obstacle(db, id).await? {
+            None => return Ok(report),
+            Some(_) => "the account created at bootstrap can no longer act as one",
+        },
+    };
+    if !usable {
+        report.nobody = Some(format!(
+            "No deployment operator, so nobody can create an organization: {reason}. To name \
+             one, set {ENV} to a user ID and restart (docs/deployment/README.md, \"Deployment \
+             operators\")"
+        ));
+    }
+    Ok(report)
 }
 
 /// Everything [`compose_app`] reads, owned once and cloned per worker.
@@ -357,6 +433,8 @@ pub struct AppDeps<C: Connection + Clone + 'static> {
     pub auth_config: AuthConfig,
     /// Whether a session is still live.
     pub session_validator: Arc<dyn axiam_api_rest::SessionValidator>,
+    /// Whether a machine token's service account or client may still act (H-026).
+    pub machine_admission: Arc<dyn axiam_auth::machine::MachineAdmission>,
     /// DPoP proof replay guard.
     pub dpop_replay_guard: Arc<dyn axiam_api_rest::DpopReplayGuard>,
     /// Resolves the tenants a principal may act in.
@@ -395,9 +473,11 @@ where
     App::new()
         // Innermost, so everything outside it — audit, CORS, tracing — sees a
         // request that outlived it as an ordinary 503.
-        .wrap(axiam_api_rest::middleware::request_deadline::RequestDeadline::new(
-            deps.request_deadline,
-        ))
+        .wrap(
+            axiam_api_rest::middleware::request_deadline::RequestDeadline::new(
+                deps.request_deadline,
+            ),
+        )
         .wrap(SecurityHeadersMiddleware)
         // F4 P23W3-03 (T-325): the default builder's field set, with query
         // values (a SAML handle, `RelayState`, `state`, a reset token) and
@@ -427,6 +507,7 @@ where
         .app_data(web::Data::new(deps.rest_authz))
         .app_data(web::Data::new(deps.auth_config))
         .app_data(web::Data::new(deps.session_validator))
+        .app_data(web::Data::new(deps.machine_admission))
         .app_data(web::Data::new(deps.dpop_replay_guard))
         .app_data(web::Data::new(deps.tenant_scope_resolver))
         .app_data(web::Data::new(deps.principal_reach_resolver))
@@ -443,9 +524,7 @@ where
         // R5.2: hand it the SAME resolved RateLimitConfig the /api/v1
         // wiring gets, so `AXIAM__RATE_LIMIT__SCIM_PER_MIN` (and the
         // posture log line) actually govern the provisioning surface.
-        .configure(|cfg| {
-            axiam_scim::scim_routes_with_rate_limits::<C>(cfg, &deps.rate_limit)
-        })
+        .configure(|cfg| axiam_scim::scim_routes_with_rate_limits::<C>(cfg, &deps.rate_limit))
         .configure(openapi_routes)
 }
 
@@ -516,6 +595,13 @@ pub async fn serve<C>(
 where
     C: Connection + Clone + 'static,
 {
+    // H-034: a list that cannot be read stops the start, before a lease is
+    // taken or the broker is contacted.
+    let authz_reply_queues = config
+        .amqp
+        .authz_reply_queues()
+        .map_err(std::io::Error::other)?;
+
     let audit_minimisation =
         axiam_core::audit_minimisation::AuditMinimisation::new(config.audit.minimise);
     // The messaging profile (G-8, D-59). `AXIAM__AMQP__ENABLED=false` composes
@@ -614,14 +700,14 @@ where
     let db_handle = pool.handle_for_repo();
     let org_repo = SurrealOrganizationRepository::new(pool.handle_for_repo());
     // Record caches (`axiam_db::record_cache`): one set per process, shared by
-    // the tenant, OAuth2 client and user repositories below so a write through
+    // the tenant, OAuth2 client, user and service-account repositories below so a write through
     // any of them drops what every reader would have served. 5 s by default,
     // the bound decided for the session-validation and decision caches;
     // `AXIAM__DB__RECORD_CACHE_TTL_SECS=0` turns them off.
     let record_caches = match config.db.record_cache_ttl_secs {
         0 => {
             tracing::info!(
-                "record caches disabled (tenant, client and user lookups read the \
+                "record caches disabled (tenant, client, user and service-account lookups read the \
                  datastore every time; AXIAM__DB__RECORD_CACHE_TTL_SECS=0)"
             );
             None
@@ -630,7 +716,7 @@ where
             tracing::info!(
                 ttl_secs,
                 max_entries = config.db.record_cache_max_entries,
-                "record caches enabled — a tenant, client or account changed on \
+                "record caches enabled — a tenant, client, user or service account changed on \
                  another replica is seen here within ttl_secs; set \
                  AXIAM__DB__RECORD_CACHE_TTL_SECS=0 to disable"
             );
@@ -656,16 +742,9 @@ where
     let provisioning_sink: Arc<
         axiam_core::models::ssf::Late<dyn axiam_core::provisioning::ProvisioningSink>,
     > = Arc::default();
-    let user_repo = SurrealUserRepository::with_pepper(
-        pool.handle_for_repo(),
-        config
-            .auth
-            .pepper
-            .as_ref()
-            .map(|p| p.expose_secret().to_string())
-            .unwrap_or_default(),
-    )
-    .with_provisioning_sink(provisioning_sink.clone());
+    let user_repo =
+        SurrealUserRepository::with_peppers(pool.handle_for_repo(), config.auth.peppers())
+            .with_provisioning_sink(provisioning_sink.clone());
     let user_repo = match &record_caches {
         Some(c) => user_repo.with_record_caches(Arc::clone(c)),
         None => user_repo,
@@ -677,7 +756,13 @@ where
     let resource_repo = SurrealResourceRepository::new(pool.handle_for_repo());
     let scope_repo = SurrealScopeRepository::new(pool.handle_for_repo());
     let scim_token_repo = SurrealScimTokenRepository::new(pool.handle_for_repo());
-    let service_account_repo = SurrealServiceAccountRepository::new(pool.handle_for_repo());
+    let service_account_repo = {
+        let repo = SurrealServiceAccountRepository::new(pool.handle_for_repo());
+        match &record_caches {
+            Some(c) => repo.with_record_caches(Arc::clone(c)),
+            None => repo,
+        }
+    };
 
     // §15.2 / §16.6 — legacy service-account secret hashes.
     //
@@ -829,7 +914,10 @@ where
     let scim_token_resolver: std::sync::Arc<dyn axiam_api_rest::ScimTokenResolver> =
         std::sync::Arc::new(axiam_api_rest::SurrealScimTokenResolver::new(
             scim_token_repo.clone(),
-            axiam_db::SurrealUserRepository::new(pool.handle_for_repo()),
+            axiam_db::SurrealUserRepository::with_peppers(
+                pool.handle_for_repo(),
+                config.auth.peppers(),
+            ),
             // SA-13 (N16): a tombstoned or suspended tenant's tokens resolve to
             // no principal.
             SurrealTenantRepository::new(pool.handle_for_repo()),
@@ -1040,6 +1128,10 @@ where
     // so this repository reports it (D-57).
     let account_deletion_repo = SurrealAccountDeletionRepository::new(pool.handle_for_repo())
         .with_provisioning_sink(provisioning_sink.clone());
+    let account_deletion_repo = match &record_caches {
+        Some(c) => account_deletion_repo.with_record_caches(Arc::clone(c)),
+        None => account_deletion_repo,
+    };
     let export_job_repo = SurrealExportJobRepository::new(pool.handle_for_repo());
     let erasure_proof_repo = SurrealErasureProofRepository::new(pool.handle_for_repo());
 
@@ -1079,6 +1171,9 @@ where
     // reproduces `PkiConfig::default()`'s documented behavior exactly.
     let pki_config = PkiConfig {
         encryption_key: config.pki_encryption_key,
+        // S2-R4: off unless the operator turns it on.
+        allow_system_common_names: std::env::var("AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES")
+            .is_ok_and(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes")),
         mds_enabled: std::env::var("AXIAM__PKI__MDS_ENABLED")
             .map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"))
             .unwrap_or(false),
@@ -1274,8 +1369,13 @@ where
         webhook_delivery
     };
     let settings_repo = SurrealSettingsRepository::new(pool.handle_for_repo());
-    let opaque_credential_repo =
-        axiam_db::SurrealOpaqueCredentialRepository::new(pool.handle_for_repo());
+    let opaque_credential_repo = {
+        let repo = axiam_db::SurrealOpaqueCredentialRepository::new(pool.handle_for_repo());
+        match &record_caches {
+            Some(c) => repo.with_record_caches(Arc::clone(c)),
+            None => repo,
+        }
+    };
     let opaque_setup_repo =
         axiam_db::SurrealOpaqueServerSetupRepository::new(pool.handle_for_repo());
     // Notification-rule repository — required by the notification_rules handlers'
@@ -1366,6 +1466,10 @@ where
     let federation_login_state_repo =
         SurrealFederationLoginStateRepository::new(pool.handle_for_repo());
     let sso_handoff_code_repo = SurrealSsoHandoffCodeRepository::new(pool.handle_for_repo());
+    let federation_link_step_up_repo =
+        axiam_db::SurrealFederationLinkStepUpRepository::new(pool.handle_for_repo());
+    let federation_link_offer_repo =
+        axiam_db::SurrealFederationLinkOfferRepository::new(pool.handle_for_repo());
     // T23.2.3 — pending SAML AuthnRequests (schema v73). Built in every build:
     // the table exists whether or not SAML is compiled in, and the sweep below
     // keeps it bounded either way.
@@ -1398,6 +1502,15 @@ where
             None => repo,
         }
     };
+    // H-026: what refuses the token of a disabled or deleted service account, and
+    // of a deleted OAuth2 client, on every request — REST, UMA, SSF, gRPC and the
+    // token exchange. Over clones of the two repositories the admin API writes
+    // through, so that a disable or delete here drops the cached record at once.
+    let machine_admission: Arc<dyn axiam_auth::machine::MachineAdmission> =
+        Arc::new(axiam_auth::machine::MachinePrincipals::new(
+            service_account_repo.clone(),
+            oauth2_client_repo.clone(),
+        ));
     // R110W3-02 (#675): once per process, beside boot, counts only — see the module.
     let _ = crate::device_grant_scan::spawn_boot_scan(oauth2_client_repo.clone());
     // T21.4 — RFC 7591 initial access tokens. Read by the unauthenticated
@@ -1500,14 +1613,9 @@ where
             (*jwks_cache).clone(),
             http_client.clone(),
             proof_replay_repo.clone(),
-            config.auth.oauth2_issuer_url.clone(),
-            // The token endpoint, for clients following OIDC Core §9 rather
-            // than RFC 7523. A FAPI 2.0 client is held to the issuer alone —
-            // `JwksAssertionVerifier` decides that from the client's profile.
-            vec![format!(
-                "{}/oauth2/token",
-                config.auth.oauth2_issuer_url.trim_end_matches('/')
-            )],
+            // Its issuers, which discovery publishes from the same
+            // configuration, per-tenant ones included.
+            config.auth.clone(),
         ),
     ));
 
@@ -1610,8 +1718,13 @@ where
         axiam_api_rest::token_exchange::SessionAndAccountLiveness::new(
             Arc::clone(&session_validator),
             user_repo.clone(),
+            Arc::clone(&machine_admission),
         ),
-    ));
+    ))
+    // And a refusal for the account's status is recorded as a refused sign-in is.
+    .with_sign_in_refusal_sink(Arc::clone(&sign_in_refusal_sink) as _)
+    // B10: its log lines name the stated client address as the rows do.
+    .with_audit_minimisation(audit_minimisation);
 
     // B5 / RFC 9126. Composed here at the root, not lazily: an AppState field
     // that only the test builder populates is exactly the gap that left B2's
@@ -1730,6 +1843,9 @@ where
     // D-53 (1): the step-up record the honour lane writes and the return leg
     // consumes; its ten-minute expiry is swept by the cleanup scheduler.
     let ssf_step_up_repo = axiam_db::SurrealSsfStepUpRepository::new(pool.handle_for_repo());
+    // H-009: the first legs of authorization requests that demand an
+    // interaction; the ten-minute expiry is swept by the cleanup scheduler.
+    let login_hop_repo = axiam_db::SurrealLoginHopRepository::new(pool.handle_for_repo());
     // D-55: SSF requires per-tenant issuers in a deployment of more than one
     // tenant. One gate for the process: the emitter, the poll endpoint,
     // discovery and the push deliverer ask it; a change is audited per tenant
@@ -1911,22 +2027,45 @@ where
     // operator's own file at that same path look alike.
     let client_ca_origin = crate::tls::ClientCaOrigin::of_configured(&tls_config);
     let operator_owns_bundle = crate::mtls_anchors::operator_owns_bundle_path(&tls_config);
-    let anchor_result = {
-        use axiam_core::repository::CaCertificateRepository as _;
-        // A fresh handle: `ca_cert_repo` was moved into the CA service above,
-        // and the repositories are cheap clones over one shared pool.
-        SurrealCaCertificateRepository::new(pool.handle_for_repo())
-            .list_mtls_trust_anchors()
-            .await
-    };
+    // A fresh handle: `ca_cert_repo` was moved into the CA service above, and
+    // the repositories are cheap clones over one shared pool.
+    let anchor_repo = SurrealCaCertificateRepository::new(pool.handle_for_repo());
+    let anchor_result = anchor_repo
+        .read_mtls_trust_anchors()
+        .await
+        .map(crate::mtls_anchors::AnchorSet::of);
+    // S4-AB1: an import took any text that began with a CA until now.
+    match anchor_repo.list_with_several_certificates().await {
+        Ok(cas) => {
+            for ca in cas {
+                tracing::warn!(
+                    ca_id = %ca.record_id,
+                    organization_id = %ca.organization_id,
+                    subject = %ca.subject,
+                    mtls_trust_anchor = ca.mtls_trust_anchor.unwrap_or(false),
+                    "the stored text of this CA holds more than one PEM block; AXIAM uses only \
+                     the certificate it is recorded and shown as. If another CA was meant to be \
+                     trusted too, import it on its own"
+                );
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "could not look for CAs with several certificates"),
+    }
+    // What the listeners below will hold of the flagged CAs, `None` when that
+    // could not be read; the periodic re-read compares with it (H-140).
+    let mut installed_anchors: Option<String> = None;
+    let mut bundle_written = true;
+    let mut boot_disk = crate::mtls_anchors::Disk::default();
+    let mut skipped_anchors = Vec::new();
     match anchor_result {
         Ok(anchors) => {
+            anchors.report_skipped();
             let plan = crate::mtls_anchors::plan(&tls_config, &anchors);
             match &plan {
                 crate::mtls_anchors::AnchorPlan::NoAnchors => {}
                 crate::mtls_anchors::AnchorPlan::NoBundlePath => {
                     tracing::warn!(
-                        anchors = anchors.len(),
+                        anchors = anchors.count,
                         "CA certificates are flagged as mTLS trust anchors but there is \
                          nowhere to write the bundle — set \
                          AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH (or \
@@ -1946,29 +2085,40 @@ where
                          CLIENT_CA_PATH, to use them."
                     );
                 }
-                crate::mtls_anchors::AnchorPlan::Write { anchor_count, .. } => {
-                    match crate::mtls_anchors::apply(&mut tls_config, &plan) {
-                        Ok(Some(path)) => tracing::info!(
+                crate::mtls_anchors::AnchorPlan::Write {
+                    pem, anchor_count, ..
+                } => {
+                    if let Some(path) = crate::mtls_anchors::apply(&mut tls_config, &plan) {
+                        let bundle = path.display().to_string();
+                        tracing::info!(
                             anchors = anchor_count,
-                            bundle = %path.display(),
+                            %bundle,
                             client_auth = ?tls_config.client_auth,
                             "mTLS client trust store built from flagged organization CAs"
-                        ),
-                        Ok(None) => {}
-                        // Warn rather than refuse to boot. The flag is set at
-                        // runtime through the API, so failing startup here would
-                        // let one admin request brick the next restart. The
-                        // failure is permissive (client auth stays off), not a
-                        // hole: `optional` rejects nobody it would otherwise
-                        // have admitted.
-                        Err(e) => tracing::error!(
-                            error = %e,
-                            "could not write the mTLS client-CA bundle — \
-                             client-certificate authentication is NOT enabled"
-                        ),
+                        );
+                        // S4-AB2: the listeners below are built from `pem`, not
+                        // from this file, so a volume that refuses it or does
+                        // not answer is reported and tried again, no more.
+                        let pem = pem.clone();
+                        let written = boot_disk
+                            .run("writing the bundle", move || {
+                                crate::mtls_anchors::write_bundle(&path, &pem)
+                            })
+                            .await;
+                        bundle_written = matches!(written, Ok(Ok(())));
+                        if !bundle_written {
+                            tracing::error!(
+                                %bundle,
+                                result = ?written,
+                                "could not write the mTLS client-CA bundle; the listeners do \
+                                 not depend on it"
+                            );
+                        }
                     }
                 }
             }
+            installed_anchors = Some(anchors.pem);
+            skipped_anchors = anchors.skipped;
         }
         Err(e) => tracing::error!(
             error = %e,
@@ -1985,16 +2135,93 @@ where
     // that the first CA an operator flags applies immediately, and a reloader
     // that only existed when anchors already existed would miss exactly that
     // case.
+    let managed_bundle = if operator_owns_bundle {
+        None
+    } else {
+        crate::mtls_anchors::bundle_path(&tls_config)
+    };
+    if let Some(old) = crate::tls::grpc_client_ca()
+        .and_then(|ca| crate::mtls_anchors::grpc_reads_old_default(&tls_config, &ca))
+    {
+        tracing::warn!(
+            grpc_client_ca = %old.display(),
+            bundle = ?tls_config.client_ca_bundle_path,
+            "AXIAM__GRPC_TLS_CLIENT_CA_PATH names the place where the bundle of the flagged CAs \
+             used to be written, and AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH now names \
+             another. The gRPC listener trusts what the old file lists, and un-flagging or \
+             revoking a CA does not change that. Point both at the same file to have the \
+             listener follow the flagged CAs"
+        );
+    }
+    // With nothing flagged, whose the file is decides what a gRPC listener on it
+    // starts with. Asked here, once, so that the reloader below knows what is
+    // left to do about it.
+    let mut bundle_owner = None;
+    if let Some(bundle) = managed_bundle.as_deref()
+        && installed_anchors.as_ref().is_some_and(String::is_empty)
+        && crate::tls::grpc_listener_reads(bundle)
+    {
+        let owner = BundleOwner::of(tokio::fs::read_to_string(bundle).await, &anchor_repo).await;
+        let bundle = bundle.display();
+        match &owner {
+            BundleOwner::Axiam { lists_cas: false } => {}
+            BundleOwner::Axiam { lists_cas: true } => tracing::warn!(
+                %bundle,
+                "no CA is flagged as an mTLS trust anchor, but the bundle AXIAM wrote still \
+                 lists some; they are NOT trusted, and the file is replaced"
+            ),
+            BundleOwner::Operator(_) => tracing::warn!(
+                %bundle,
+                "no CA is flagged as an mTLS trust anchor; the gRPC listener trusts the CAs in \
+                 this file, which AXIAM did not write as far as it can tell. Flagging a CA \
+                 replaces the file. To keep it, name another file in \
+                 AXIAM__GRPC_TLS_CLIENT_CA_PATH; to have the listener follow the flagged CAs, \
+                 delete it"
+            ),
+            BundleOwner::Unknown(error) => tracing::error!(
+                %bundle,
+                %error,
+                "no CA is flagged as an mTLS trust anchor, and whether AXIAM wrote this file \
+                 could not be told; the gRPC listener does not trust the CAs in it until it can"
+            ),
+        }
+        bundle_owner = Some(owner);
+    }
+    let mut trust_anchor_reload = crate::mtls_anchors::TrustAnchorReload::new(
+        SurrealCaCertificateRepository::new(pool.handle_for_repo()),
+        // F4(a): never the operator's own file.
+        managed_bundle.clone(),
+    )
+    .with_installed(installed_anchors.clone(), bundle_written)
+    .with_skipped(skipped_anchors)
+    .with_disk(boot_disk);
+    if let Some(owner) = &bundle_owner {
+        trust_anchor_reload = trust_anchor_reload.with_bundle_owner(owner);
+    }
+    // H-140: tell the other replicas after a change, and hear of theirs. The
+    // message only says "read again"; the task spawned beside the listeners
+    // below does the reading, and also does it on an interval, so a lost
+    // message or a deployment without a broker converges too.
+    if let (Some(amqp), Some(signing_key)) = (amqp.as_ref(), amqp_signing_key.as_ref()) {
+        let replica_id = uuid::Uuid::new_v4();
+        trust_anchor_reload = trust_anchor_reload.with_announcer(Arc::new(
+            axiam_amqp::TrustAnchorReloadPublisher::new(
+                Arc::clone(amqp) as Arc<dyn axiam_amqp::PublisherChannelFactory>,
+                axiam_amqp::InternalSigner::new(signing_key.clone()),
+                replica_id,
+            ),
+        ));
+        tokio::spawn(axiam_amqp::keep_trust_anchor_reload_consumer(
+            Arc::clone(amqp) as Arc<dyn axiam_amqp::PublisherChannelFactory>,
+            trust_anchor_reload.wake(),
+            signing_key.clone(),
+            replica_id,
+            config.amqp.replay_skew(),
+        ));
+    }
+    let trust_anchor_reload = Arc::new(trust_anchor_reload);
     let trust_anchor_reloader: Option<Arc<dyn axiam_api_rest::TrustAnchorReloader>> =
-        Some(Arc::new(crate::mtls_anchors::TrustAnchorReload::new(
-            SurrealCaCertificateRepository::new(pool.handle_for_repo()),
-            // F4(a): never the operator's own file.
-            if operator_owns_bundle {
-                None
-            } else {
-                crate::mtls_anchors::bundle_path(&tls_config)
-            },
-        )));
+        Some(trust_anchor_reload.clone());
 
     let rate_limit_cfg = config.rate_limit.clone();
     let auth_config = config.auth.clone();
@@ -2137,61 +2364,16 @@ where
             // whether our own broadcasts still come back to us.
             let liveness = Arc::new(axiam_amqp::InvalidationLiveness::new());
 
-            // Consumer supervisor. The consumer marks the cache TRUSTED once it
-            // is subscribed and UNTRUSTED on every exit path, so a replica that
-            // cannot hear invalidations falls back to full DB evaluation
-            // (correct, slower) instead of serving allows it can no longer
-            // invalidate. It must NOT take the process down: that would turn a
-            // broker blip into an availability outage, which is precisely the
-            // trade §4.2 refuses to make.
-            let consumer_amqp = Arc::clone(amqp);
-            let consumer_cache = Arc::clone(cache);
-            let consumer_key = amqp_signing_key.clone();
-            let consumer_liveness = Arc::clone(&liveness);
-            tokio::spawn(async move {
-                let mut backoff = Duration::from_secs(1);
-                let max_backoff = Duration::from_secs(30);
-                loop {
-                    match consumer_amqp.create_channel().await {
-                        Ok(channel) => {
-                            backoff = Duration::from_secs(1);
-                            if let Err(e) = axiam_amqp::run_cache_invalidation_consumer(
-                                channel,
-                                Arc::clone(&consumer_cache),
-                                consumer_key.clone(),
-                                replica_id,
-                                broadcast_skew,
-                                Some(Arc::clone(&consumer_liveness)),
-                            )
-                            .await
-                            {
-                                tracing::error!(
-                                    error = %e,
-                                    "AuthZ cache-invalidation consumer failed — the decision \
-                                     cache is now UNTRUSTED on this replica; reconnecting"
-                                );
-                            } else {
-                                tracing::error!(
-                                    "AuthZ cache-invalidation consumer exited — the decision \
-                                     cache is now UNTRUSTED on this replica; reconnecting"
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            tracing::error!(
-                                error = %e,
-                                "Failed to (re)create the AuthZ cache-invalidation channel — the \
-                                 decision cache stays UNTRUSTED on this replica; retrying"
-                            );
-                        }
-                    }
-                    // Belt and braces: the consumer's own Drop guard already did
-                    // this, but a failure to even open a channel never reached it.
-                    consumer_cache.set_trusted(false);
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(max_backoff);
-                }
-            });
+            // The consumer grants the cache its trust, and takes it back on every
+            // exit; this keeps it running.
+            tokio::spawn(axiam_amqp::keep_cache_invalidation_consumer(
+                Arc::clone(amqp) as Arc<dyn axiam_amqp::PublisherChannelFactory>,
+                Arc::clone(cache),
+                amqp_signing_key.clone(),
+                replica_id,
+                broadcast_skew,
+                Some(Arc::clone(&liveness)),
+            ));
 
             // §13.4 observation 1 — liveness watchdog. Publishes a
             // self-addressed heartbeat on an interval and revokes cache trust if
@@ -2357,6 +2539,7 @@ where
                 authz_nonce_repo,
                 authz_tenant_repo,
                 amqp_replay_skew,
+                authz_reply_queues,
             )
             .await;
             died.raise("AMQP authz consumer");
@@ -2379,6 +2562,8 @@ where
         let amqp_audit_repo = audit_repo.clone();
         let audit_nonce_repo = amqp_nonce_repo.clone();
         let audit_signing_key = amqp_signing_key.clone();
+        // A suspended or deleted tenant's audit events are refused.
+        let audit_tenant_repo = tenant_repo.clone();
         let died = fatal_stop.clone();
         tokio::spawn(async move {
             axiam_amqp::audit_consumer::start_audit_consumer(
@@ -2386,6 +2571,7 @@ where
                 amqp_audit_repo,
                 audit_signing_key,
                 audit_nonce_repo,
+                audit_tenant_repo,
                 amqp_replay_skew,
             )
             .await;
@@ -2943,7 +3129,25 @@ where
     // Panics on a set-but-unreadable path: T-233 rests on "a typo is a failed
     // boot", because the alternative is a port an operator believes is TLS
     // quietly serving plaintext.
-    let grpc_tls = match crate::tls::grpc_tls_from_env() {
+    let grpc_start = match managed_bundle.as_deref() {
+        Some(bundle) if crate::tls::grpc_listener_reads(bundle) => {
+            let start = match &installed_anchors {
+                // S4-AB2: the set boot read, not the file it may have failed to
+                // write.
+                Some(pem) if !pem.is_empty() => crate::tls::FlaggedStart::Set(pem.clone()),
+                // H-140, S4-AB4: nothing is flagged, so a bundle that lists a
+                // CA counts only if it is an operator's own.
+                Some(_) => match bundle_owner {
+                    Some(BundleOwner::Operator(text)) => crate::tls::FlaggedStart::File(text),
+                    _ => crate::tls::FlaggedStart::Set(String::new()),
+                },
+                None => crate::tls::FlaggedStart::FileOrEmpty,
+            };
+            Some((bundle, start))
+        }
+        _ => None,
+    };
+    let grpc_tls = match crate::tls::grpc_tls_from_env(grpc_start) {
         Some(config) => {
             // The seam that lets an ACME renewal take effect without a
             // restart. Called on BOTH listeners' paths since R-1 — either can
@@ -2991,6 +3195,7 @@ where
     // dropping the sender, on an early return, resolves it too.
     let (grpc_stop, grpc_stopped) = tokio::sync::oneshot::channel::<()>();
     let died = fatal_stop.clone();
+    let grpc_machine_admission = Arc::clone(&machine_admission);
     let grpc_task = tokio::spawn(async move {
         if let Err(e) = start_grpc_server(
             grpc_addr,
@@ -3009,6 +3214,7 @@ where
             grpc_crypto_semaphore,
             grpc_lockout_policy,
             grpc_user_engine,
+            grpc_machine_admission,
             grpc_tls,
             deployment_profile,
             async move {
@@ -3143,6 +3349,13 @@ where
     });
     let cleanup_federation_link_repo =
         axiam_db::SurrealFederationLinkRepository::new(db_handle.clone());
+    let cleanup_opaque_credential_repo = {
+        let repo = axiam_db::SurrealOpaqueCredentialRepository::new(db_handle.clone());
+        match &record_caches {
+            Some(c) => repo.with_record_caches(Arc::clone(c)),
+            None => repo,
+        }
+    };
     let cleanup = cleanup::CleanupTask::new(
         Arc::new(assertion_replay_repo.clone()),
         Arc::new(federation_login_state_repo.clone()),
@@ -3152,6 +3365,9 @@ where
         Arc::new(saml_logout_run_repo.clone()),
         Arc::new(amqp_nonce_repo.clone()),
         Arc::new(axiam_db::SurrealProviderIdTokenReplayRepository::new(
+            db_handle.clone(),
+        )),
+        Arc::new(axiam_db::SurrealExternalTokenReplayRepository::new(
             db_handle.clone(),
         )),
         Arc::new(user_repo.clone()),
@@ -3168,9 +3384,8 @@ where
         // #533: an erased account's certificates are revoked by the purge.
         Arc::new(cert_repo.clone()),
         // SB-14 (N13): and its OPAQUE record and SCIM provisioning tokens.
-        Arc::new(axiam_db::SurrealOpaqueCredentialRepository::new(
-            db_handle.clone(),
-        )),
+        // It shares the record caches, so its writes drop the cached user.
+        Arc::new(cleanup_opaque_credential_repo),
         Arc::new(axiam_db::SurrealScimTokenRepository::new(db_handle.clone())),
         Arc::new(export_job_repo.clone()),
         Arc::new(consent_repo.clone()),
@@ -3227,22 +3442,6 @@ where
     // The ExportReady mail's download link is absolute on the issuer origin,
     // as every other link AXIAM mails is.
     .with_public_base_url(config.auth.oauth2_issuer_url.clone())
-    // G-3 (T23.3.5, D-31): the directory sync job runs on this scheduler, last in
-    // each tick, one tenant at a time. There is no multi-replica guard (none of
-    // the sweeps has one): every replica runs it, and every write is idempotent
-    // or a compare-and-set.
-    .with_directory_sync(Arc::new(axiam_directory::DirectorySync::new(
-        directory_config_repo.clone(),
-        Arc::clone(&directory_authenticator),
-        user_repo.clone(),
-        session_repo.clone(),
-        directory_sync_refresh_repo,
-        directory_sync_state_repo.clone(),
-        Arc::clone(&directory_group_mapper) as _,
-        Arc::clone(&directory_audit_sink) as _,
-    )
-    // G-5 (D-52): a directory deactivation is an SSF `account-disabled`.
-    .with_ssf_sink(ssf_account_sink.clone())))
     // G-6 (T23.6.3, D-58): the nightly SCIM reconciliation, last in each tick.
     .with_scim_reconciliation(scim_reconciliation)
     // G-5 (T23.5.3): the buffer's seven-day sweep, and the `account-purged` of an
@@ -3252,6 +3451,14 @@ where
         Arc::new(ssf_step_up_repo.clone()),
         ssf_account_sink.clone(),
     )
+    // H-009: the login hops nobody came back from.
+    .with_login_hops(login_hop_repo.clone())
+    // H-134: the proven sign-ins no change was made with.
+    .with_link_step_ups(federation_link_step_up_repo.clone())
+    // LINK-AT-SIGN-IN: the offers nobody accepted or declined.
+    .with_link_offers(federation_link_offer_repo.clone())
+    // CA-08: replaced webhook secrets that no longer sign.
+    .with_webhooks(webhook_repo.clone())
     // G-7 (T23.7.1): the CIBA pending-request expiry.
     .with_ciba(Arc::new(ciba_request_repo.clone()))
     // #638: the shared rate-limit table's stale buckets.
@@ -3262,13 +3469,40 @@ where
     .with_email_change_notices(Arc::new(axiam_db::SurrealAccountLockReportRepository::new(
         db_handle.clone(),
     )))
+    // H-139: organization delete marks left by a crashed delete.
+    .with_organization_marks(Arc::new(axiam_db::SurrealOrganizationRepository::new(
+        db_handle.clone(),
+    )))
+    // H-143: used and expired password-reset and verification tokens.
+    .with_mail_tokens(
+        Arc::new(SurrealPasswordResetTokenRepository::new(db_handle.clone())),
+        Arc::new(SurrealEmailVerificationTokenRepository::new(
+            db_handle.clone(),
+        )),
+    )
     // T-470: `vault_pki` revocations a revoke request could not forward.
     .with_vault_revocations(Arc::new(cert_service.clone()))
     .with_step_for_tests(opts.cleanup_step_for_tests.take());
     // #655, #624: the tenant purges and erasures run as tasks of their own,
     // which the teardown joins after the cleanup task (`join_cleanup`).
     let cleanup_units = cleanup.audited_work();
-    let cleanup_handle = tokio::spawn(cleanup.run());
+    // G-3 (T23.3.5, D-31): the directory sync job runs on this scheduler, last in
+    // each tick, one tenant at a time. There is no multi-replica guard (none of
+    // the sweeps has one): every replica runs it, and every write is idempotent
+    // or a compare-and-set. It is handed to the scheduler, which starts then,
+    // once the `AppState` its address changes are mailed through exists.
+    let directory_sync = axiam_directory::DirectorySync::new(
+        directory_config_repo.clone(),
+        Arc::clone(&directory_authenticator),
+        user_repo.clone(),
+        session_repo.clone(),
+        directory_sync_refresh_repo,
+        directory_sync_state_repo.clone(),
+        Arc::clone(&directory_group_mapper) as _,
+        Arc::clone(&directory_audit_sink) as _,
+    )
+    // G-5 (D-52): a directory deactivation is an SSF `account-disabled`.
+    .with_ssf_sink(ssf_account_sink.clone());
 
     // SECHRD-03 / D-01a (H2 performance fix): ONE write-behind shared
     // rate-limit counter for the whole process.
@@ -3315,6 +3549,7 @@ where
         // T-129: the same tracker the cleanup loop writes to.
         job_health: std::sync::Arc::new(job_health.clone()),
         deployment_profile,
+        deployment_operators: config.deployment_operators.clone(),
         audit_repo: audit_repo.clone(),
         network_writes: network_writes.clone(),
         org_repo: org_repo.clone(),
@@ -3460,7 +3695,9 @@ where
             oauth2_jwks_cache_config: config.oauth2.clone(),
             // T21.5 — built once here, cloned into every worker with the
             // rest of `AppState`; see `OAuth2State::cimd_cache`.
-            cimd_cache: axiam_oauth2::cimd::ClientMetadataCache::new(),
+            cimd_cache: axiam_oauth2::cimd::ClientMetadataCache::new()
+                .with_operator_http(config.oauth2.cimd_allow_http),
+            login_hop_repo,
         },
         federation: bundles::FederationState {
             federation_config_repo: federation_config_repo.clone(),
@@ -3473,9 +3710,17 @@ where
             provider_id_token_replay_repo: axiam_db::SurrealProviderIdTokenReplayRepository::new(
                 db_handle.clone(),
             ),
+            // H-092 — the external exchange's single-use guard; swept above too.
+            external_token_replay_repo: axiam_db::SurrealExternalTokenReplayRepository::new(
+                db_handle.clone(),
+            ),
             // U-2b — administrators' invitations to link a provider.
             federation_link_invitation_repo:
                 axiam_db::SurrealFederationLinkInvitationRepository::new(db_handle.clone()),
+            // H-134 — proven sign-ins that confirm a change to the links.
+            federation_link_step_up_repo,
+            // LINK-AT-SIGN-IN — offers to link a provider during a sign-in.
+            federation_link_offer_repo,
             oidc_federation_service: oidc_federation_service.clone(),
             #[cfg(feature = "saml")]
             saml_federation_service: saml_federation_service.clone(),
@@ -3537,12 +3782,22 @@ where
     }
     let app_state = app_state;
 
+    // SCIM-NOTICE: the previous address is told of a change the directory made.
+    let cleanup =
+        cleanup.with_directory_sync(Arc::new(directory_sync.with_address_sink(Arc::new(
+            axiam_api_rest::directory_address_notice::DirectoryAddressNotices::new(
+                app_state.clone(),
+            ),
+        ))));
+    let cleanup_handle = tokio::spawn(cleanup.run());
+
     let deps = AppDeps {
         audit_middleware: audit_middleware.clone(),
         cors_allowed_origins: server_config.cors_allowed_origins.clone(),
         rest_authz,
         auth_config,
         session_validator,
+        machine_admission,
         dpop_replay_guard,
         tenant_scope_resolver,
         principal_reach_resolver,
@@ -3553,20 +3808,18 @@ where
         request_deadline: (config.db.engine == axiam_db::DbEngine::Ws)
             .then(|| std::time::Duration::from_secs(config.db.ws_request_deadline_secs)),
     };
-    let http_server = HttpServer::new(move || {
-        compose_app(deps.clone())
-    })
-    // D3 native mTLS: lift the rustls-VERIFIED client certificate off the TLS
-    // connection into the per-connection extensions so cert-auth handlers read
-    // the verified peer cert (via `HttpRequest::conn_data`) instead of a
-    // spoofable proxy header. Only fires on the rustls bind with client-auth
-    // enabled; on plaintext / server-auth-only connections there is no peer cert
-    // and nothing is inserted (backward compatible).
-    //
-    // The body lives in `crate::tls::lift_verified_client_certificate` so the
-    // route-level `tls_client_auth` tests (`tests/server_leaf_profile.rs`)
-    // install the very hook this listener does (#610).
-    .on_connect(crate::tls::lift_verified_client_certificate);
+    let http_server = HttpServer::new(move || compose_app(deps.clone()))
+        // D3 native mTLS: lift the rustls-VERIFIED client certificate off the TLS
+        // connection into the per-connection extensions so cert-auth handlers read
+        // the verified peer cert (via `HttpRequest::conn_data`) instead of a
+        // spoofable proxy header. Only fires on the rustls bind with client-auth
+        // enabled; on plaintext / server-auth-only connections there is no peer cert
+        // and nothing is inserted (backward compatible).
+        //
+        // The body lives in `crate::tls::lift_verified_client_certificate` so the
+        // route-level `tls_client_auth` tests (`tests/server_leaf_profile.rs`)
+        // install the very hook this listener does (#610).
+        .on_connect(crate::tls::lift_verified_client_certificate);
 
     // G8/B2: optional HTTP/2 window tuning for the TLS bind. Unset keys are
     // never forwarded to actix, so the default build is bit-identical to
@@ -3612,8 +3865,11 @@ where
     let http_server = if tls_config.enabled {
         // Also fails fast on `http2=false`, which the actix rustls bind cannot
         // honour (it re-prepends h2 to ALPN) — see `crate::tls`.
-        let rustls_config =
-            crate::tls::build_rustls_server_config_with_origin(&tls_config, client_ca_origin)?;
+        let rustls_config = crate::tls::build_rustls_server_config_with_flagged(
+            &tls_config,
+            client_ca_origin,
+            installed_anchors.as_deref(),
+        )?;
         // The seam that lets an ACME renewal take effect without a restart.
         // Spawned only on the TLS path: with no listener there is no leaf to
         // reload, and a SIGHUP handler that logs "nothing to reload" on a
@@ -3637,6 +3893,15 @@ where
     } else {
         http_server.bind(&bind_addr)?
     };
+    // H-140: only now, with both listeners built, is there something to keep in
+    // step with the flagged CAs. A process that verifies no client certificate
+    // reads nothing.
+    if crate::tls::has_reloadable_verifier() {
+        crate::mtls_anchors::spawn_trust_anchor_sync(
+            trust_anchor_reload,
+            tls_config.trust_anchor_reload_interval(),
+        );
+    }
     let mut http_server = http_server.run();
 
     // The minimal profile: a lost lease stops this instance through the same
@@ -4155,6 +4420,185 @@ mod tests {
             .expect("build")
             .try_deserialize()
             .expect("deserialize")
+    }
+
+    /// The list-valued settings load from their variables, as names separated
+    /// by commas, and from a TOML array.
+    #[test]
+    fn origin_lists_are_read_from_the_environment_and_from_a_file() {
+        const SPA: &str = "AXIAM__AUTH__SSO_SPA_ORIGINS";
+        const CORS: &str = "AXIAM__SERVER__CORS_ALLOWED_ORIGINS";
+        const A: &str = "https://app.example.com";
+        const B: &str = "http://localhost:5173";
+        for (value, expected) in [
+            (A.to_owned(), vec![A]),
+            (format!(" {A} ,, {B}, "), vec![A, B]),
+            (" ".to_owned(), vec![]),
+        ] {
+            let cfg = config_from(&[(SPA, &value), (CORS, &value)]);
+            assert_eq!(cfg.auth.sso_spa_origins, expected, "{value:?}");
+            assert_eq!(cfg.server.cors_allowed_origins, expected, "{value:?}");
+        }
+
+        let file = format!(
+            "[auth]\nsso_spa_origins = [\"{A}\", \"{B}\"]\n\
+             [server]\ncors_allowed_origins = [\"{A}\", \"{B}\"]\n"
+        );
+        let cfg: super::AppConfig = config::Config::builder()
+            .add_source(config::File::from_str(&file, config::FileFormat::Toml))
+            .build()
+            .and_then(|c| c.try_deserialize())
+            .expect("the TOML form");
+        assert_eq!(cfg.auth.sso_spa_origins, [A, B]);
+        assert_eq!(cfg.server.cors_allowed_origins, [A, B]);
+    }
+
+    /// PQ-1: the variable reaches the LDAP client, which does not take the
+    /// process default. (`tests/outbound_kex_preference.rs` has the others.)
+    #[test]
+    fn the_outbound_key_exchange_preference_reaches_the_directory_client() {
+        const ENV: &str = "AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX";
+        for (env, expected) in [
+            (vec![], false),
+            (vec![(ENV, "false")], false),
+            (vec![(ENV, "true")], true),
+        ] {
+            let client = super::directory_client(&config_from(&env));
+            assert_eq!(client.prefers_strongest_kex(), expected, "{env:?}");
+        }
+    }
+
+    /// H-105: the variable reaches the field, unset and blank name nobody, and
+    /// a wrong entry stops the load with a message that names the variable.
+    #[test]
+    fn the_deployment_operators_are_read_or_refused() {
+        const ENV: &str = axiam_core::models::deployment::DEPLOYMENT_OPERATORS_ENV;
+        let id = uuid::Uuid::new_v4();
+        for nobody in [config_from(&[]), config_from(&[(ENV, "")])] {
+            assert!(nobody.deployment_operators.ids().is_empty());
+        }
+        let set = config_from(&[(ENV, &format!("{id}, {}", uuid::Uuid::new_v4()))]);
+        assert!(set.deployment_operators.contains(id));
+        assert_eq!(set.deployment_operators.ids().len(), 2);
+
+        let source: HashMap<String, String> = [(ENV.to_owned(), format!("{id},not-an-id"))].into();
+        let refused = config::Config::builder()
+            .add_source(
+                config::Environment::with_prefix("AXIAM")
+                    .separator("__")
+                    .source(Some(source)),
+            )
+            .build()
+            .and_then(|c| c.try_deserialize::<super::AppConfig>())
+            .expect_err("the server must not start")
+            .to_string();
+        assert!(
+            refused.contains(ENV) && refused.contains("not-an-id"),
+            "{refused}"
+        );
+    }
+
+    /// H-105: what the log says at start, for each state a deployment can be in.
+    #[tokio::test]
+    async fn the_deployment_operator_report() {
+        use axiam_core::models::deployment::DeploymentOperators;
+        use surrealdb::engine::local::Mem;
+
+        let db = surrealdb::Surreal::new::<Mem>(()).await.unwrap();
+        db.use_ns("test").use_db("test").await.unwrap();
+        axiam_db::run_migrations(&db).await.unwrap();
+        let ids: [uuid::Uuid; 5] = std::array::from_fn(|_| uuid::Uuid::new_v4());
+        let [usable, disabled, local, unknown, root] = ids;
+        let listed = |ids: &[uuid::Uuid]| -> DeploymentOperators {
+            serde_json::from_value(serde_json::json!(ids)).unwrap()
+        };
+        let report = async |ids: &[uuid::Uuid]| {
+            super::report_deployment_operators(&listed(ids), &db)
+                .await
+                .unwrap()
+        };
+
+        // Not set up yet: silent, unless somebody is listed.
+        assert_eq!(report(&[]).await, super::OperatorReport::default());
+        assert_eq!(report(&[unknown]).await.warnings.len(), 1);
+
+        db.query(
+            "CREATE tenant:scope SET organization_id = 'o', name = 's', slug = 's', \
+             kind = 'organization', status = 'Active', metadata = {}; \
+             CREATE tenant:plain SET organization_id = 'o', name = 'p', slug = 'p', \
+             kind = 'standard', status = 'Active', metadata = {}; \
+             FOR $u IN $users { CREATE type::record('user', $u[0]) SET tenant_id = $u[1], \
+             username = $u[0], email = $u[0], password_hash = '', status = $u[2], \
+             mfa_enabled = false, failed_login_attempts = 0, metadata = {} };",
+        )
+        .bind((
+            "users",
+            [
+                (usable, "scope", "Active"),
+                (disabled, "scope", "Inactive"),
+                (local, "plain", "Active"),
+                (root, "scope", "Active"),
+            ]
+            .map(|(id, tenant, status)| vec![id.to_string(), tenant.to_owned(), status.to_owned()])
+            .to_vec(),
+        ))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+        // Set up before the account was recorded.
+        let old = report(&[]).await;
+        assert!(old.warnings.is_empty());
+        let nobody = old.nobody.expect("said");
+        assert!(nobody.contains("AXIAM__DEPLOYMENT_OPERATORS"), "{nobody}");
+        assert!(nobody.contains("before the server recorded"), "{nobody}");
+
+        let mixed = report(&[usable, disabled, local, unknown]).await;
+        assert_eq!(mixed.nobody, None);
+        assert_eq!(mixed.warnings.len(), 3, "{:#?}", mixed.warnings);
+        for (id, why) in [
+            (disabled, "disabled"),
+            (local, "belongs to a tenant"),
+            (unknown, "no user account"),
+        ] {
+            let id = id.to_string();
+            assert!(
+                mixed
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains(&id) && w.contains(why)),
+                "{:#?}",
+                mixed.warnings
+            );
+        }
+        assert!(report(&[disabled]).await.nobody.is_some());
+
+        // Recorded: enough on its own, until that account is shut out.
+        db.query("CREATE bootstrap_lock:global SET admin_user_id = $root")
+            .bind(("root", root.to_string()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        assert_eq!(report(&[]).await, super::OperatorReport::default());
+        db.query("UPDATE type::record('user', $root) SET status = 'Deleted'")
+            .bind(("root", root.to_string()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        assert!(report(&[]).await.nobody.unwrap().contains("no longer"));
+        assert_eq!(report(&[usable]).await.nobody, None);
+    }
+
+    /// H-099: plaintext client ID metadata documents are off unless the
+    /// operator says otherwise.
+    #[test]
+    fn the_cimd_http_flag_is_off_unless_set() {
+        assert!(!config_from(&[]).oauth2.cimd_allow_http);
+        let on = config_from(&[(axiam_oauth2::cimd::ALLOW_HTTP_ENV, "true")]);
+        assert!(on.oauth2.cimd_allow_http);
     }
 
     /// #639: `AXIAM__RATE_LIMIT__BC_AUTHORIZE_PER_HINT` is read into the hint

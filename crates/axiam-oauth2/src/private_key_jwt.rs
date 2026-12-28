@@ -55,6 +55,7 @@
 //! Freshness alone is not enough. `exp` bounds how long a captured assertion
 //! stays interesting; the `jti` guard is what makes that window unusable.
 
+use axiam_auth::config::AuthConfig;
 use jsonwebtoken::jwk::{Jwk, JwkSet};
 use jsonwebtoken::{Validation, decode, decode_header};
 use serde::{Deserialize, Serialize};
@@ -124,14 +125,17 @@ pub enum AudiencePolicy<'a> {
     /// contains the issuer*, which is the point: the profile removes the
     /// ambiguity about which audience a token was meant for rather than
     /// resolving it.
-    IssuerStringOnly(&'a str),
+    ///
+    /// The slice is the issuer identifiers of one server: the deployment's and
+    /// the client's tenant's own.
+    IssuerStringOnly(&'a [String]),
 }
 
 impl AudiencePolicy<'_> {
     fn accepts(&self, aud: &Audience) -> bool {
         match (self, aud) {
             (Self::AnyOf(acceptable), _) => aud.contains_any(acceptable),
-            (Self::IssuerStringOnly(issuer), Audience::One(a)) => a == issuer,
+            (Self::IssuerStringOnly(issuers), Audience::One(a)) => issuers.contains(a),
             (Self::IssuerStringOnly(_), Audience::Many(_)) => false,
         }
     }
@@ -264,8 +268,11 @@ pub struct VerifiedAssertion {
 impl VerifiedAssertion {
     /// When a replay row for this assertion stops being useful.
     pub fn replay_expiry(&self) -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::from_timestamp(self.exp + CLOCK_SKEW_SECS, 0)
-            .unwrap_or_else(chrono::Utc::now)
+        let expiry = self
+            .exp
+            .saturating_add(CLOCK_SKEW_SECS)
+            .saturating_add(crate::dpop::REPLAY_ROW_GRACE_SECS);
+        chrono::DateTime::from_timestamp(expiry, 0).unwrap_or_else(chrono::Utc::now)
     }
 }
 
@@ -381,7 +388,7 @@ pub fn verify_client_assertion(
         if iat > now + CLOCK_SKEW_SECS {
             return Err(AssertionError::NotCurrentlyValid("iat is in the future"));
         }
-        let life = claims.exp - iat;
+        let life = claims.exp.saturating_sub(iat);
         if life > MAX_ASSERTION_LIFETIME_SECS {
             return Err(AssertionError::LifetimeTooLong { seconds: life });
         }
@@ -557,36 +564,49 @@ pub struct JwksAssertionVerifier<R> {
     jwks: axiam_federation::jwks_cache::JwksCache,
     http: reqwest::Client,
     replay: R,
-    /// AXIAM's issuer identifier — the only `aud` a FAPI 2.0 client may name,
-    /// and the first choice for everyone else.
-    issuer: String,
-    /// The `aud` values a non-FAPI client's assertion may name: the issuer and
-    /// the token-endpoint URL. See [`AudiencePolicy`] for why both, and why a
-    /// FAPI 2.0 client gets neither this list nor an array.
-    acceptable_audiences: Vec<String>,
+    /// Where the issuer identifiers come from: the same two methods discovery
+    /// publishes them with, so what a client discovered is what is accepted.
+    auth: AuthConfig,
 }
 
 impl<R> JwksAssertionVerifier<R> {
-    /// `issuer` is AXIAM's issuer identifier; `also_acceptable` are the extra
-    /// audiences a non-FAPI client may use, conventionally the token-endpoint
-    /// URL. The issuer is always acceptable and need not be repeated.
+    /// `auth` is the deployment's configuration, for its issuer identifiers.
     pub fn new(
         jwks: axiam_federation::jwks_cache::JwksCache,
         http: reqwest::Client,
         replay: R,
-        issuer: String,
-        also_acceptable: Vec<String>,
+        auth: AuthConfig,
     ) -> Self {
-        let mut acceptable_audiences = vec![issuer.clone()];
-        acceptable_audiences.extend(also_acceptable);
+        if !is_usable_issuer(auth.root_issuer()) {
+            tracing::warn!(
+                "no absolute issuer URL is configured (AXIAM__AUTH__OAUTH2_ISSUER_URL), so \
+                 every private_key_jwt client assertion is refused"
+            );
+        }
         Self {
             jwks,
             http,
             replay,
-            issuer,
-            acceptable_audiences,
+            auth,
         }
     }
+
+    /// The issuer identifiers a client of `tenant_id` may name: the
+    /// deployment's and, with per-tenant issuers, that tenant's own. Never
+    /// another tenant's, whichever path the request arrived on.
+    fn issuers(&self, tenant_id: uuid::Uuid) -> Vec<String> {
+        std::iter::once(self.auth.root_issuer().to_owned())
+            .chain(self.auth.tenant_issuer(tenant_id))
+            .filter(|issuer| is_usable_issuer(issuer))
+            .collect()
+    }
+}
+
+/// H-014 — whether `issuer` can name this server in an assertion's `aud`: an
+/// absolute `http(s)` URL. An empty or relative value would make `""` or
+/// `/oauth2/token` an acceptable audience, the same on every deployment.
+pub(crate) fn is_usable_issuer(issuer: &str) -> bool {
+    url::Url::parse(issuer).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
 }
 
 impl<R> ClientAssertionVerifier for JwksAssertionVerifier<R>
@@ -605,6 +625,15 @@ where
 
             let failed = || OAuth2Error::InvalidClient(ASSERTION_AUTH_FAILED.into());
 
+            let issuers = self.issuers(tenant_id);
+            if issuers.is_empty() {
+                tracing::debug!(
+                    client_id = %client.client_id,
+                    "client assertion refused: no issuer URL is configured"
+                );
+                return Err(failed());
+            }
+
             let Some(keys) =
                 resolve_registered_keys(&self.jwks, &self.http, tenant_id, client).await
             else {
@@ -613,11 +642,17 @@ where
 
             // FAPI 2.0 §5.3.2.1 narrows RFC 7523's audience rule to the issuer
             // alone, sent as a string. Every other client keeps the interop
-            // list — a profile tightens what it covers and nothing else.
+            // list, the issuers and their token endpoints — a profile tightens
+            // what it covers and nothing else.
+            let with_endpoints: Vec<String>;
             let audience = if client.profile.is_fapi2() {
-                AudiencePolicy::IssuerStringOnly(&self.issuer)
+                AudiencePolicy::IssuerStringOnly(&issuers)
             } else {
-                AudiencePolicy::AnyOf(&self.acceptable_audiences)
+                with_endpoints = issuers
+                    .iter()
+                    .flat_map(|issuer| [issuer.clone(), format!("{issuer}/oauth2/token")])
+                    .collect();
+                AudiencePolicy::AnyOf(&with_endpoints)
             };
 
             let now = chrono::Utc::now().timestamp();
@@ -775,7 +810,7 @@ mod tests {
         verify_client_assertion(
             assertion,
             CLIENT,
-            AudiencePolicy::IssuerStringOnly(issuer),
+            AudiencePolicy::IssuerStringOnly(&[issuer.to_owned()]),
             keys,
             NOW,
         )
@@ -1087,14 +1122,167 @@ mod tests {
         ));
     }
 
+    /// H-019 — the row outlives the whole acceptance window, the skew
+    /// allowance included.
     #[test]
-    fn the_replay_row_outlives_the_assertion_by_the_skew_allowance() {
+    fn the_replay_row_outlives_the_assertion_and_the_skew_allowance() {
         let key = ed25519_key(None);
         let verified = verify(&sign(&key, &claims(NOW)), &jwks(&[&key])).unwrap();
-        assert_eq!(
-            verified.replay_expiry().timestamp(),
-            NOW + 120 + CLOCK_SKEW_SECS
+        assert!(verified.replay_expiry().timestamp() > NOW + 120 + CLOCK_SKEW_SECS);
+    }
+
+    /// H-016 — `exp - iat` over caller-chosen values must not overflow.
+    #[test]
+    fn an_extreme_iat_is_an_over_long_assertion() {
+        let key = ed25519_key(None);
+        let mut c = claims(NOW);
+        c["iat"] = json!(i64::MIN);
+        assert!(matches!(
+            verify(&sign(&key, &c), &jwks(&[&key])),
+            Err(AssertionError::LifetimeTooLong { .. })
+        ));
+    }
+
+    // -- the configured issuer (H-014) -------------------------------------
+
+    struct NoReplay;
+
+    impl axiam_core::repository::ProofReplayRepository for NoReplay {
+        async fn insert_proof_jti(
+            &self,
+            _: Uuid,
+            _: axiam_core::repository::ProofKind,
+            _: &str,
+            _: &str,
+            _: chrono::DateTime<Utc>,
+        ) -> axiam_core::error::AxiamResult<()> {
+            Ok(())
+        }
+        async fn cleanup_expired_proofs(&self) -> axiam_core::error::AxiamResult<u64> {
+            Ok(0)
+        }
+    }
+
+    /// Run the production verifier, built as the composition root builds it,
+    /// over an assertion naming `aud`.
+    async fn authenticate_with_issuer(issuer: &str, aud: &str) -> bool {
+        let auth = AuthConfig {
+            oauth2_issuer_url: issuer.to_owned(),
+            ..AuthConfig::default()
+        };
+        authenticate_under(&auth, Uuid::new_v4(), ClientProfile::Standard, json!(aud)).await
+    }
+
+    async fn authenticate_under(
+        auth: &AuthConfig,
+        tenant_id: Uuid,
+        profile: ClientProfile,
+        aud: serde_json::Value,
+    ) -> bool {
+        let key = ed25519_key(Some("k1"));
+        let doc = serde_json::to_string(&jwks(&[&key])).unwrap();
+        let mut client = client_with(Some(&doc), None);
+        client.profile = profile;
+        let verifier = JwksAssertionVerifier::new(
+            axiam_federation::jwks_cache::JwksCache::new(),
+            reqwest::Client::new(),
+            NoReplay,
+            auth.clone(),
         );
+        let mut c = claims(Utc::now().timestamp());
+        c["aud"] = aud;
+        verifier
+            .verify(tenant_id, &client, &sign(&key, &c))
+            .await
+            .is_ok()
+    }
+
+    /// S1 gate B F11 — with per-tenant issuers a client may name the one it
+    /// discovered, or that issuer's token endpoint, and never another tenant's.
+    #[tokio::test]
+    async fn a_tenants_own_issuer_is_an_audience_and_no_other_tenants() {
+        let (tenant, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut auth = AuthConfig {
+            oauth2_issuer_url: "https://as.example".into(),
+            tenant_issuer_paths: true,
+            ..AuthConfig::default()
+        };
+        let own = format!("https://as.example/t/{tenant}");
+        let theirs = format!("https://as.example/t/{other}");
+        let (standard, fapi) = (ClientProfile::Standard, ClientProfile::Fapi2);
+        for (profile, aud, accepted) in [
+            (standard, json!(own), true),
+            (standard, json!(format!("{own}/oauth2/token")), true),
+            (standard, json!(["https://elsewhere.example", own]), true),
+            (standard, json!("https://as.example"), true),
+            (standard, json!(theirs), false),
+            (standard, json!(format!("{theirs}/oauth2/token")), false),
+            (fapi, json!(own), true),
+            (fapi, json!("https://as.example"), true),
+            (fapi, json!([own]), false),
+            (fapi, json!(format!("{own}/oauth2/token")), false),
+            (fapi, json!(theirs), false),
+        ] {
+            assert_eq!(
+                authenticate_under(&auth, tenant, profile, aud.clone()).await,
+                accepted,
+                "{profile:?} {aud}"
+            );
+        }
+        auth.tenant_issuer_paths = false;
+        assert!(!authenticate_under(&auth, tenant, standard, json!(own)).await);
+    }
+
+    /// S1 gate B F11 — the issuer is the one discovery publishes: without a
+    /// trailing slash, and the JWT issuer when that is the URL configured.
+    #[tokio::test]
+    async fn the_issuer_is_the_one_discovery_publishes() {
+        let issuer = "https://as.example";
+        for auth in [
+            AuthConfig {
+                oauth2_issuer_url: format!("{issuer}/"),
+                ..AuthConfig::default()
+            },
+            AuthConfig {
+                jwt_issuer: issuer.into(),
+                ..AuthConfig::default()
+            },
+        ] {
+            assert_eq!(auth.effective_issuer(), issuer);
+            for profile in [ClientProfile::Standard, ClientProfile::Fapi2] {
+                assert!(
+                    authenticate_under(&auth, Uuid::new_v4(), profile, json!(issuer)).await,
+                    "{profile:?}"
+                );
+            }
+        }
+    }
+
+    /// Without an absolute issuer URL there is no audience that names this
+    /// server, so nothing is accepted: not `""`, not a relative path.
+    #[tokio::test]
+    async fn no_assertion_is_accepted_without_a_usable_issuer() {
+        for (issuer, aud) in [
+            ("", ""),
+            ("", "/oauth2/token"),
+            ("   ", "   "),
+            ("axiam", "axiam"),
+            ("/idp", "/idp/oauth2/token"),
+        ] {
+            assert!(
+                !authenticate_with_issuer(issuer, aud).await,
+                "issuer {issuer:?} accepted aud {aud:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_configured_issuer_still_authenticates() {
+        for issuer in ["https://as.example", "http://localhost:8080"] {
+            assert!(authenticate_with_issuer(issuer, issuer).await, "{issuer}");
+            let token_endpoint = format!("{issuer}/oauth2/token");
+            assert!(authenticate_with_issuer(issuer, &token_endpoint).await);
+        }
     }
 
     // -- assertion type ---------------------------------------------------

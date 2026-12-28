@@ -92,10 +92,16 @@ export function AccountLockReportsPage() {
     onSuccess: (result) => {
       invalidateEntity(queryClient, "account-lock-reports");
       setSelected(null);
+      // An account left `Inactive` gets no mail, and the forgotten-password
+      // page cannot help it until it is reactivated.
+      const noMail =
+        result.account_status === "Inactive"
+          ? "Account unlocked. It is still inactive, so no reset mail was sent. Reactivate the account first; the user can then use the forgotten-password page."
+          : "Account unlocked. No reset mail could be sent; the user must use the forgotten-password page.";
       toast({
         description: result.password_reset_sent
           ? "Account unlocked. A password-reset mail was sent to the address you chose."
-          : "Account unlocked. No reset mail could be sent; the user must use the forgotten-password page.",
+          : noMail,
       });
     },
     onError: (err: unknown) => {
@@ -240,6 +246,13 @@ export function AccountLockReportsPage() {
                 <ReportStatus status={selected.status} />
               </Field>
               <Field label="User ID">{selected.user_id}</Field>
+              {selected.previous_status && (
+                <Field label="Account status before the lock">
+                  {selected.previous_status === "PendingVerification"
+                    ? "Pending verification"
+                    : selected.previous_status}
+                </Field>
+              )}
               <Field label="Previous address">{selected.old_email}</Field>
               <Field label="Reported address">{selected.new_email}</Field>
               <Field label="Previous address restored">

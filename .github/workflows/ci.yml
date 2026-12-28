@@ -99,6 +99,12 @@ jobs:
       - name: §27 management registry is in sync with openapi.json
         run: python3 scripts/gen-management-registry.py --check
 
+      # CONTRACT 13.1 -- every SDK tests its webhook verifier against these
+      # vectors. The script computes them independently of the server, so an
+      # edit of the file alone, or of the script alone, must not pass.
+      - name: Webhook signature vectors are what their generator computes
+        run: python3 scripts/gen-webhook-vectors.py --check
+
       # W5 -- the sign-in page's language list is written down twice: the
       # server's allow-list decides what `ui_locales` can ever select, and the
       # SPA's catalogue decides what can actually be rendered. Drift is silent
@@ -1076,6 +1082,12 @@ jobs:
           # starts from an empty database, so no v2 hash outlives the run.
           AXIAM__AUTH__PEPPER="$(openssl rand -hex 32)"
           export AXIAM__AUTH__PEPPER
+          # E2E-1: throwaway 32-byte key (hex) so the stack can create CAs.
+          AXIAM__AUTH__PKI_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          export AXIAM__AUTH__PKI_ENCRYPTION_KEY
+          # E2E-2: the same for MFA secrets.
+          AXIAM__AUTH__MFA_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          export AXIAM__AUTH__MFA_ENCRYPTION_KEY
           # A6: AMQP is TLS-only, so the broker needs a certificate before it
           # can serve anyone — there is no plaintext listener and no flag that
           # brings one back. A throwaway CA per run is correct here for the same

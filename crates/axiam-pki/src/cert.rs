@@ -28,7 +28,7 @@ use crate::ca::{self, CaService, join_pem};
 use crate::ca_key_store::CaKeyCustodians;
 use crate::crl::CrlDistribution;
 use crate::crypto::{compute_fingerprint, generate_keypair, private_key_pem};
-use crate::subject::subject_common_name;
+use crate::subject::{SubjectNames, check_common_name_reserved, subject_common_name};
 use crate::vault_forward;
 
 /// Who is asking for a leaf, as far as the issuing CA is concerned.
@@ -434,6 +434,11 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         // path, the remote-custodian path and the stored row all carry the
         // same common name. See [`crate::subject_common_name`].
         input.subject = subject_common_name(&input.subject)?;
+        check_common_name_reserved(
+            &input.subject,
+            "subject",
+            self.config.allow_system_common_names,
+        )?;
 
         let material = self
             .issue_leaf_material(org_id, scope, &input, max_validity_days, server_names)
@@ -683,16 +688,6 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         })
     }
 
-    /// The minimum RSA modulus AXIAM will sign a certificate over, in bits.
-    ///
-    /// Stated here rather than inferred from [`KeyAlgorithm::Rsa4096`]'s name,
-    /// because that variant is a label and not a measurement:
-    /// `ca::parse_ca_certificate` maps *any* RSA OID onto it, deliberately, so
-    /// that an imported root of some other size is still a usable root. A path
-    /// that enforces a floor cannot reuse that mapping, and an RSA-2048 CSR
-    /// signed and then recorded as `Rsa4096` is the exact shape of T-96.
-    const MIN_CSR_RSA_MODULUS_BITS: usize = 4096;
-
     /// Sign a caller's certificate signing request, issuing an end-entity
     /// certificate for a key AXIAM never sees.
     ///
@@ -703,14 +698,16 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
     ///
     /// # What the caller decides, and what AXIAM decides
     ///
-    /// The caller decides the key and the subject. AXIAM decides everything
+    /// The caller decides the key and the common name and country; an `O` or
+    /// `OU` is certified only when it matches `names` (H-056), and under
+    /// `vault_pki` any other is refused. AXIAM decides everything
     /// else, and the difference is enforced rather than documented:
     ///
     /// - **Possession** is proved by the request's own self-signature, checked
     ///   by [`ca::inspect_csr`] before anything else happens. Without it a
     ///   caller could have a certificate minted over somebody else's public key.
-    /// - **The key** must be Ed25519, or RSA with a modulus of at least
-    ///   [`Self::MIN_CSR_RSA_MODULUS_BITS`] bits. The modulus is measured, not
+    /// - **The key** must be Ed25519, ECDSA P-384 or P-521, or RSA with a
+    ///   modulus of at least `MIN_CSR_RSA_MODULUS_BITS` bits. The modulus is measured, not
     ///   taken from a label.
     /// - **The extensions** are AXIAM's. A CSR requesting any extension other
     ///   than `basicConstraints` and a `subjectKeyIdentifier` naming its own
@@ -757,6 +754,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         input: SignCertificateCsr,
         max_validity_days: Option<u32>,
         server_names: &[String],
+        names: &SubjectNames,
     ) -> AxiamResult<Certificate> {
         // D-21: see `generate`. A caller's CSR is the opposite of what the SAML
         // credential is — a key AXIAM never sees — so it can never be one.
@@ -777,17 +775,12 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         // naming the CSR rather than a 500 out of a custodian.
         let facts = ca::inspect_csr(&input.csr_pem)?;
 
-        if let Some(bits) = facts.rsa_modulus_bits
-            && bits < Self::MIN_CSR_RSA_MODULUS_BITS
-        {
-            return Err(AxiamError::Validation {
-                message: format!(
-                    "the certificate signing request carries an RSA key with a {bits}-bit \
-                     modulus; AXIAM signs Ed25519 keys and RSA keys of at least {} bits",
-                    Self::MIN_CSR_RSA_MODULUS_BITS
-                ),
-            });
-        }
+        ca::check_csr_modulus(&facts)?;
+        check_common_name_reserved(
+            &facts.common_name,
+            ca::CSR_COMMON_NAME,
+            self.config.allow_system_common_names,
+        )?;
 
         if !facts.refused_extensions.is_empty() {
             return Err(AxiamError::Validation {
@@ -840,6 +833,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         }
 
         let (public_cert_pem, fingerprint, chain_pem, issued_window) = if store.signs_remotely() {
+            facts.subject.refuse_uncertifiable(names)?;
             let key_ref = CaService::<CA>::key_ref(&ca_cert);
             let signed = store
                 .sign_csr(
@@ -877,6 +871,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
             let ca_cert_pem = ca_cert.public_cert_pem.clone();
             let csr_pem = input.csr_pem.clone();
             let subject = facts.common_name.clone();
+            let distinguished_name = facts.subject.distinguished_name(names, &subject);
             let not_before_ts = not_before.timestamp();
             let not_after_ts = not_after.timestamp();
             let crl_point = self
@@ -905,7 +900,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                     // AXIAM has decided it is — the same leaf parameters
                     // `generate` builds, so the two paths issue the same shape
                     // of certificate for the same request.
-                    let params = leaf_params(
+                    let mut params = leaf_params(
                         &subject,
                         not_before_ts,
                         not_after_ts,
@@ -913,6 +908,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                         &profile,
                         crl_point,
                     )?;
+                    params.distinguished_name = distinguished_name;
                     // Deliberately **not** `use_authority_key_identifier_extension`,
                     // which the intermediate CSR path sets. Setting it here put
                     // an authorityKeyIdentifier on a CSR-signed leaf that a

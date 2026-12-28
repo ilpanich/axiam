@@ -66,12 +66,34 @@ fn claims_for(tenant_id: Uuid) -> ValidatedClaims {
 /// A `TokenServiceImpl` whose account read finds an active user, so the
 /// introspection tests below are about the token and not the account (#520).
 fn token_service() -> TokenServiceImpl<MockUserRepo> {
+    token_service_over(Arc::new(Answering(|| Ok(()))))
+}
+
+fn token_service_over(
+    machines: Arc<dyn axiam_auth::machine::MachineAdmission>,
+) -> TokenServiceImpl<MockUserRepo> {
     TokenServiceImpl::new(
         auth_config(),
         MockUserRepo {
             user: Some(active_user(Uuid::new_v4(), String::new())),
+            ..Default::default()
         },
+        machines,
     )
+}
+
+/// A machine-principal lookup that always gives the same answer.
+struct Answering(fn() -> AxiamResult<()>);
+
+impl axiam_auth::machine::MachineAdmission for Answering {
+    fn admit<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        _kind: axiam_auth::token::SubjectKind,
+        _subject: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AxiamResult<()>> + Send + 'a>> {
+        Box::pin(std::future::ready((self.0)()))
+    }
 }
 
 /// A **sender-constrained** token for `tenant_id` (X5.1).
@@ -547,7 +569,9 @@ async fn p23w1_12_introspection_reports_a_suspended_accounts_token_inactive() {
                     status,
                     ..active_user(tenant, String::new())
                 }),
+                ..Default::default()
             },
+            Arc::new(Answering(|| Ok(()))),
         )
     };
     for (status, active) in [
@@ -583,9 +607,11 @@ async fn p23w1_12_introspection_reports_a_suspended_accounts_token_inactive() {
 // UserServiceImpl
 // ---------------------------------------------------------------------------
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct MockUserRepo {
     user: Option<User>,
+    /// The verified and the upgraded hash of each upgrade (CA-02).
+    upgrades: Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
 fn active_user(tenant: Uuid, password_hash: String) -> User {
@@ -618,6 +644,19 @@ fn active_user(tenant: Uuid, password_hash: String) -> User {
 }
 
 impl UserRepository for MockUserRepo {
+    async fn upgrade_password_hash(
+        &self,
+        _t: Uuid,
+        _u: Uuid,
+        verified: &str,
+        upgraded: &str,
+    ) -> AxiamResult<bool> {
+        self.upgrades
+            .lock()
+            .unwrap()
+            .push((verified.into(), upgraded.into()));
+        Ok(true)
+    }
     async fn create(&self, _i: CreateUser) -> AxiamResult<User> {
         unimplemented!()
     }
@@ -669,11 +708,7 @@ impl UserRepository for MockUserRepo {
 
 #[tokio::test]
 async fn get_user_missing_claims_unauthenticated() {
-    let svc = user_service(
-        MockUserRepo { user: None },
-        auth_config(),
-        test_crypto_gate(),
-    );
+    let svc = user_service(MockUserRepo::default(), auth_config(), test_crypto_gate());
     let req = Request::new(GetUserRequest {
         tenant_id: Uuid::new_v4().to_string(),
         user_id: Uuid::new_v4().to_string(),
@@ -684,11 +719,7 @@ async fn get_user_missing_claims_unauthenticated() {
 
 #[tokio::test]
 async fn get_user_tenant_mismatch_permission_denied() {
-    let svc = user_service(
-        MockUserRepo { user: None },
-        auth_config(),
-        test_crypto_gate(),
-    );
+    let svc = user_service(MockUserRepo::default(), auth_config(), test_crypto_gate());
     let mut req = Request::new(GetUserRequest {
         tenant_id: Uuid::new_v4().to_string(),
         user_id: Uuid::new_v4().to_string(),
@@ -709,6 +740,7 @@ async fn get_user_of_another_user_without_users_get_is_denied() {
     let svc = UserServiceImpl::with_static_lockout_policy(
         MockUserRepo {
             user: Some(user.clone()),
+            ..Default::default()
         },
         auth_config(),
         test_crypto_gate(),
@@ -736,6 +768,7 @@ async fn get_user_success() {
     let svc = UserServiceImpl::with_static_lockout_policy(
         MockUserRepo {
             user: Some(user.clone()),
+            ..Default::default()
         },
         auth_config(),
         test_crypto_gate(),
@@ -763,6 +796,7 @@ async fn get_user_of_another_user_with_users_get_is_allowed() {
     let svc = UserServiceImpl::with_static_lockout_policy(
         MockUserRepo {
             user: Some(user.clone()),
+            ..Default::default()
         },
         auth_config(),
         test_crypto_gate(),
@@ -782,11 +816,7 @@ async fn get_user_of_another_user_with_users_get_is_allowed() {
 #[tokio::test]
 async fn get_user_not_found() {
     let tenant = Uuid::new_v4();
-    let svc = user_service(
-        MockUserRepo { user: None },
-        auth_config(),
-        test_crypto_gate(),
-    );
+    let svc = user_service(MockUserRepo::default(), auth_config(), test_crypto_gate());
     let mut req = Request::new(GetUserRequest {
         tenant_id: tenant.to_string(),
         user_id: Uuid::new_v4().to_string(),
@@ -799,11 +829,7 @@ async fn get_user_not_found() {
 #[tokio::test]
 async fn get_user_invalid_uuid_argument() {
     let tenant = Uuid::new_v4();
-    let svc = user_service(
-        MockUserRepo { user: None },
-        auth_config(),
-        test_crypto_gate(),
-    );
+    let svc = user_service(MockUserRepo::default(), auth_config(), test_crypto_gate());
     let mut req = Request::new(GetUserRequest {
         tenant_id: "not-a-uuid".into(),
         user_id: Uuid::new_v4().to_string(),
@@ -821,6 +847,7 @@ async fn validate_credentials_success() {
     let svc = user_service(
         MockUserRepo {
             user: Some(user.clone()),
+            ..Default::default()
         },
         auth_config(),
         test_crypto_gate(),
@@ -842,7 +869,10 @@ async fn validate_credentials_wrong_password_records_failure() {
     let hash = axiam_auth::password::hash_password(&test_password(), None).unwrap();
     let user = active_user(tenant, hash);
     let svc = user_service(
-        MockUserRepo { user: Some(user) },
+        MockUserRepo {
+            user: Some(user),
+            ..Default::default()
+        },
         auth_config(),
         test_crypto_gate(),
     );
@@ -866,7 +896,10 @@ async fn validate_credentials_refuses_a_directory_account() {
     let mut user = active_user(tenant, hash);
     user.directory_external_id = Some("6f9619ff-8b86-d011-b42d-00c04fc964ff".into());
     let svc = user_service(
-        MockUserRepo { user: Some(user) },
+        MockUserRepo {
+            user: Some(user),
+            ..Default::default()
+        },
         auth_config(),
         test_crypto_gate(),
     );
@@ -887,11 +920,7 @@ async fn validate_credentials_refuses_a_directory_account() {
 #[tokio::test]
 async fn validate_credentials_unknown_user_is_invalid() {
     let tenant = Uuid::new_v4();
-    let svc = user_service(
-        MockUserRepo { user: None },
-        auth_config(),
-        test_crypto_gate(),
-    );
+    let svc = user_service(MockUserRepo::default(), auth_config(), test_crypto_gate());
     let mut req = Request::new(ValidateCredentialsRequest {
         tenant_id: tenant.to_string(),
         username_or_email: "ghost".into(),
@@ -904,11 +933,7 @@ async fn validate_credentials_unknown_user_is_invalid() {
 
 #[tokio::test]
 async fn validate_credentials_tenant_mismatch_denied() {
-    let svc = user_service(
-        MockUserRepo { user: None },
-        auth_config(),
-        test_crypto_gate(),
-    );
+    let svc = user_service(MockUserRepo::default(), auth_config(), test_crypto_gate());
     let mut req = Request::new(ValidateCredentialsRequest {
         tenant_id: Uuid::new_v4().to_string(),
         username_or_email: "alice".into(),
@@ -926,7 +951,10 @@ async fn validate_credentials_inactive_user_is_invalid() {
     let mut user = active_user(tenant, hash);
     user.status = UserStatus::Inactive;
     let svc = user_service(
-        MockUserRepo { user: Some(user) },
+        MockUserRepo {
+            user: Some(user),
+            ..Default::default()
+        },
         auth_config(),
         test_crypto_gate(),
     );
@@ -1021,6 +1049,7 @@ async fn get_user_renders_all_status_variants() {
         let svc = user_service(
             MockUserRepo {
                 user: Some(user.clone()),
+                ..Default::default()
             },
             auth_config(),
             test_crypto_gate(),
@@ -1058,11 +1087,7 @@ async fn get_user_internal_error_maps_to_internal() {
 
 #[tokio::test]
 async fn validate_credentials_missing_claims_is_unauthenticated() {
-    let svc = user_service(
-        MockUserRepo { user: None },
-        auth_config(),
-        test_crypto_gate(),
-    );
+    let svc = user_service(MockUserRepo::default(), auth_config(), test_crypto_gate());
     let req = Request::new(ValidateCredentialsRequest {
         tenant_id: Uuid::new_v4().to_string(),
         username_or_email: "alice".into(),
@@ -1085,6 +1110,7 @@ async fn validate_credentials_with_pepper_succeeds() {
     let svc = user_service(
         MockUserRepo {
             user: Some(user.clone()),
+            ..Default::default()
         },
         cfg,
         test_crypto_gate(),
@@ -1097,6 +1123,53 @@ async fn validate_credentials_with_pepper_succeeds() {
     req.extensions_mut().insert(m2m_claims_for(tenant));
     let resp = svc.validate_credentials(req).await.unwrap().into_inner();
     assert!(resp.valid);
+}
+
+/// CA-02: during a pepper rotation this RPC accepts a password stored under
+/// the previous pepper, as sign-in does, and hands the row back for the
+/// current one. A wrong password upgrades nothing.
+#[tokio::test]
+async fn validate_credentials_knows_the_previous_pepper() {
+    let tenant = Uuid::new_v4();
+    let mut cfg = auth_config();
+    let pepper = Uuid::new_v4().to_string();
+    let previous = Uuid::new_v4().to_string();
+    cfg.pepper = Some(pepper.clone().into());
+    cfg.pepper_previous = Some(previous.clone().into());
+    let stored = axiam_auth::password::hash_password(&test_password(), Some(&previous)).unwrap();
+    let user = active_user(tenant, stored.clone());
+    let repo = MockUserRepo {
+        user: Some(user.clone()),
+        ..Default::default()
+    };
+    let svc = user_service(repo.clone(), cfg, test_crypto_gate());
+    let ask = |password: String| {
+        let mut req = Request::new(ValidateCredentialsRequest {
+            tenant_id: tenant.to_string(),
+            username_or_email: "alice".into(),
+            password,
+        });
+        req.extensions_mut().insert(m2m_claims_for(tenant));
+        svc.validate_credentials(req)
+    };
+
+    let answer = ask(axiam_test_support::other_password())
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!answer.valid);
+    assert!(repo.upgrades.lock().unwrap().is_empty());
+
+    let answer = ask(test_password()).await.unwrap().into_inner();
+    assert!(answer.valid);
+    let upgrades = repo.upgrades.lock().unwrap();
+    let [(verified, upgraded)] = upgrades.as_slice() else {
+        panic!("{upgrades:?}");
+    };
+    assert_eq!(*verified, stored);
+    assert!(
+        axiam_auth::password::verify_password(&test_password(), upgraded, Some(&pepper)).unwrap()
+    );
 }
 
 /// B1 — `ValidateCredentials` MUST acquire an Argon2id permit before verifying.
@@ -1124,7 +1197,10 @@ async fn validate_credentials_saturated_hash_gate_is_unavailable_not_internal() 
     let hash = axiam_auth::password::hash_password(&test_password(), None).unwrap();
     let user = active_user(tenant, hash);
     let svc = user_service(
-        MockUserRepo { user: Some(user) },
+        MockUserRepo {
+            user: Some(user),
+            ..Default::default()
+        },
         cfg,
         // Zero permits: the gate is saturated, nothing can be acquired.
         std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
@@ -1173,7 +1249,10 @@ async fn every_refusal_needs_the_hash_permit_a_wrong_password_needs() {
         let mut cfg = auth_config();
         cfg.hash_acquire_timeout_secs = 0;
         let svc = user_service(
-            MockUserRepo { user },
+            MockUserRepo {
+                user,
+                ..Default::default()
+            },
             cfg,
             // Zero permits: the gate is saturated, nothing can be acquired.
             std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
@@ -1203,7 +1282,10 @@ async fn validate_credentials_succeeds_when_hash_gate_has_capacity() {
     let hash = axiam_auth::password::hash_password(&test_password(), None).unwrap();
     let user = active_user(tenant, hash);
     let svc = user_service(
-        MockUserRepo { user: Some(user) },
+        MockUserRepo {
+            user: Some(user),
+            ..Default::default()
+        },
         cfg,
         std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
     );
@@ -1233,6 +1315,7 @@ async fn validate_credentials_releases_hash_permit_after_verify() {
     let svc = user_service(
         MockUserRepo {
             user: Some(user.clone()),
+            ..Default::default()
         },
         cfg,
         std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
@@ -1274,7 +1357,10 @@ async fn validate_credentials_bad_hash_maps_to_internal() {
     let tenant = Uuid::new_v4();
     let user = active_user(tenant, "not-a-valid-phc-hash".into());
     let svc = user_service(
-        MockUserRepo { user: Some(user) },
+        MockUserRepo {
+            user: Some(user),
+            ..Default::default()
+        },
         auth_config(),
         test_crypto_gate(),
     );
@@ -1321,7 +1407,10 @@ async fn validate_credentials_locked_user_is_invalid() {
     let mut user = active_user(tenant, hash);
     user.locked_until = Some(Utc::now() + chrono::Duration::hours(1));
     let svc = user_service(
-        MockUserRepo { user: Some(user) },
+        MockUserRepo {
+            user: Some(user),
+            ..Default::default()
+        },
         auth_config(),
         test_crypto_gate(),
     );
@@ -1479,6 +1568,7 @@ async fn validate_credentials_refuses_a_user_token() {
     let svc = UserServiceImpl::with_static_lockout_policy(
         MockUserRepo {
             user: Some(active_user(tenant, hash)),
+            ..Default::default()
         },
         auth_config(),
         test_crypto_gate(),
@@ -1515,6 +1605,7 @@ async fn validate_credentials_refuses_a_service_account_without_the_permission()
     let svc = UserServiceImpl::with_static_lockout_policy(
         MockUserRepo {
             user: Some(active_user(tenant, hash)),
+            ..Default::default()
         },
         auth_config(),
         test_crypto_gate(),
@@ -1551,6 +1642,7 @@ async fn validate_credentials_audits_a_tenant_mismatch() {
     let svc = UserServiceImpl::with_static_lockout_policy(
         MockUserRepo {
             user: Some(active_user(tenant, hash)),
+            ..Default::default()
         },
         auth_config(),
         test_crypto_gate(),
@@ -1586,6 +1678,7 @@ async fn validate_credentials_records_a_wrong_audience_service_account_as_one() 
     let svc = UserServiceImpl::with_static_lockout_policy(
         MockUserRepo {
             user: Some(active_user(tenant, hash)),
+            ..Default::default()
         },
         auth_config(),
         test_crypto_gate(),
@@ -1628,6 +1721,7 @@ async fn validate_credentials_audits_every_answer() {
     let known = UserServiceImpl::with_static_lockout_policy(
         MockUserRepo {
             user: Some(user.clone()),
+            ..Default::default()
         },
         auth_config(),
         test_crypto_gate(),
@@ -1635,7 +1729,7 @@ async fn validate_credentials_audits_every_answer() {
         audit.clone(),
     );
     let unknown = UserServiceImpl::with_static_lockout_policy(
-        MockUserRepo { user: None },
+        MockUserRepo::default(),
         auth_config(),
         test_crypto_gate(),
         Arc::new(ScriptedAuthorizer::allowing()),
@@ -1752,7 +1846,9 @@ async fn n10_validate_token_reports_a_webauthn_state_token_invalid() {
         n10_config(),
         MockUserRepo {
             user: Some(active_user(Uuid::new_v4(), String::new())),
+            ..Default::default()
         },
+        Arc::new(Answering(|| Ok(()))),
     );
     let mut req = Request::new(ValidateTokenRequest {
         access_token: token,
@@ -1777,6 +1873,7 @@ impl axiam_api_grpc::middleware::strict_revocation::SessionRevocationCheck for F
         &self,
         _tenant_id: Uuid,
         _session_id: Uuid,
+        _user_id: Uuid,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
         let live = self.0;
         Box::pin(async move { live })
@@ -1819,10 +1916,50 @@ impl axiam_api_grpc::middleware::strict_revocation::SessionRevocationCheck for O
         &self,
         _tenant_id: Uuid,
         session_id: Uuid,
+        _user_id: Uuid,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
         let live = session_id == self.0;
         Box::pin(async move { live })
     }
+}
+
+/// H-026: `IntrospectToken` reports a machine token inactive once its principal
+/// may no longer act, and answers INTERNAL, not a guess, when it cannot tell.
+#[tokio::test]
+async fn introspection_reports_a_refused_machine_principals_token_inactive() {
+    let tenant = Uuid::new_v4();
+    let token = axiam_auth::token::AccessTokenSpec::service_account(
+        Uuid::new_v4(),
+        tenant,
+        Uuid::new_v4(),
+        Uuid::new_v4().to_string(),
+    )
+    .issue(&auth_config())
+    .unwrap();
+    let ask = |answer: fn() -> AxiamResult<()>| {
+        let mut req = Request::new(IntrospectTokenRequest {
+            access_token: token.clone(),
+        });
+        req.extensions_mut().insert(claims_for(tenant));
+        async move {
+            token_service_over(Arc::new(Answering(answer)))
+                .introspect_token(req)
+                .await
+        }
+    };
+    let live = ask(|| Ok(())).await.unwrap().into_inner();
+    assert!(live.active);
+    let refused = ask(|| {
+        Err(AxiamError::AuthenticationFailed {
+            reason: "disabled".into(),
+        })
+    })
+    .await
+    .unwrap()
+    .into_inner();
+    assert!(!refused.active, "a refused principal's token is inactive");
+    let unknown = ask(|| Err(AxiamError::Database("down".into()))).await;
+    assert_eq!(unknown.unwrap_err().code(), tonic::Code::Internal);
 }
 
 /// QR1-1: gRPC introspection reads the session by the REST extractor's rule
@@ -1940,7 +2077,9 @@ async fn a_logout_token_is_not_a_bearer_access_token() {
             config.clone(),
             MockUserRepo {
                 user: Some(active_user(Uuid::new_v4(), String::new())),
+                ..Default::default()
             },
+            Arc::new(Answering(|| Ok(()))),
         );
         for aud in ["oa_0123456789abcdef0123456789abcdef", AUD_USER] {
             let token = logout_token(aud, &config);

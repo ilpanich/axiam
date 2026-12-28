@@ -85,7 +85,8 @@ environment, not as a repository secret), and optionally `DOCKERHUB_NAMESPACE` (
 secret). CI jobs use a separate read-only `DOCKERHUB_PULL_TOKEN` repository secret for
 rate-limit login on pulls; it is optional and never falls back to the write token.
 `release.yml`'s `publish-dockerhub` job copies the signed GHCR manifest list by
-digest with `oras copy -r` (the image together with its signature referrer) rather than rebuilding, so the Docker Hub tag has the
+digest with `oras copy -r` (the image together with its signature referrer) rather than rebuilding, and moves
+`major.minor` and `latest` only after `cosign verify` succeeds (GHCR does the same), so the Docker Hub tag has the
 same digest and the same cosign signature as the GHCR one — verify either with
 the same `cosign verify` command, with the exact identity
 `--certificate-identity https://github.com/ilpanich/axiam/.github/workflows/release.yml@refs/tags/v<version>`
@@ -209,14 +210,17 @@ ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;
 
 Two points, stated plainly:
 
-- **AXIAM's own TLS endpoints support X25519MLKEM768 too — but the client
-  decides.** The native REST listener and the gRPC listener (device mTLS
+- **AXIAM's own TLS endpoints support post-quantum groups too — if the client
+  offers one.** The native REST listener and the gRPC listener (device mTLS
   included) use rustls with the `aws-lc-rs` provider and accept X25519MLKEM768,
-  X25519, P-256 and P-384, TLS 1.3 only. rustls selects the first group *in the
-  client's preference order* that it supports, so a hop is post-quantum only
-  when its client offers the hybrid group first; a client that does not gets
-  X25519 (or P-256/P-384) exactly as before, and nothing can be made to require
-  it. In the high-security profile (`just prod-up-security`) the hop from the
+  SecP256r1MLKEM768, SecP384r1MLKEM1024, X25519, P-256 and P-384, TLS 1.3 only.
+  The two groups on NIST curves are for a client that is limited to those curves
+  and cannot take X25519MLKEM768. rustls prefers **any** post-quantum group the
+  client lists to every classical one, wherever the client lists it; among the
+  post-quantum groups the **client's** order decides. If the client sent no key
+  share for the chosen group, the listener asks for one, which costs one more
+  round trip. A client that lists none of them gets X25519 (or P-256/P-384)
+  exactly as before, and nothing can be made to require them. In the high-security profile (`just prod-up-security`) the hop from the
   frontend's nginx to the server **is post-quantum**: the shipped frontend
   image runs nginx on OpenSSL 3.5 (Alpine 3.24), and `docker/nginx.conf.template`
   pins `proxy_ssl_conf_command Groups X25519MLKEM768:X25519:prime256v1;` in each
@@ -225,16 +229,27 @@ Two points, stated plainly:
   an unknown group makes nginx refuse to start, in every profile, because the
   variable `proxy_pass` makes nginx build that TLS context even for an
   `http://` origin. Devices connecting directly with mTLS get
-  the hybrid group if their TLS stack offers it. The AXIAM SDKs are required to
+  a hybrid group if their TLS stack offers one. The AXIAM SDKs are required to
   offer it first where their runtime can (`sdks/CONTRACT.md` §6.2, contract
   1.70), from each SDK's first release that implements that section; older SDK
   releases negotiate X25519. The per-SDK floor (runtime or TLS-library version,
   per transport) is the §6.2 posture table, and each SDK's
   `post_quantum_kex_available()` reports it at run time. AXIAM's outbound clients — Vault and
   identity providers over HTTPS, the broker over AMQPS, LDAP directories, SMTP —
-  offer X25519MLKEM768 first and fall back to whatever the peer supports; an
-  LDAP directory that negotiates TLS 1.2 is classical, because the hybrid group
-  exists only in TLS 1.3.
+  offer the same six groups in the order X25519MLKEM768, SecP256r1MLKEM768,
+  X25519, SecP384r1MLKEM1024, P-256, P-384, and fall back to whatever the peer
+  supports; an LDAP directory that negotiates TLS 1.2 is classical, because the
+  hybrid groups exist only in TLS 1.3. The first `ClientHello` of these clients
+  carries key shares for X25519MLKEM768 and X25519 and is about 1.5 KB, so a
+  server with X25519MLKEM768, or with X25519 and no post-quantum group, answers
+  it without another round trip.
+  A server whose **only** post-quantum group is SecP384r1MLKEM1024 has no key
+  share to use. A rustls or Go server asks for one, which costs one more round
+  trip, and the connection is post-quantum. An OpenSSL 3.5 server that also has
+  X25519 takes X25519 instead, and the connection is **classical**; to avoid it,
+  put a `/` between the two in that server's group list
+  (`SecP384r1MLKEM1024/X25519`), or let AXIAM offer the larger group first
+  ([Outgoing connections](#outgoing-connections-prefer-the-strongest-key-exchange)).
 - **Post-quantum applies to key exchange only.** Certificates and their
   signatures (including the handshake's `CertificateVerify`), AXIAM's EdDSA
   (Ed25519) access tokens and its X.509 PKI remain classical: no post-quantum
@@ -532,12 +547,66 @@ never in git):
 | `AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY` | **Optional.** AES-256-GCM key (32 bytes, hex) encrypting each tenant's LDAP / Active Directory bind secret at rest. Without it the directory feature is unavailable: a directory write that carries a bind secret (every create, every move of the connection) is refused with `503`, the log line — not the response — names this key, reads, `DELETE` and the sync status still answer, and the server still starts. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__SAML_PAIRWISE_KEY` | **Optional, and must never change once set.** HMAC-SHA256 key (32 bytes, hex) deriving the persistent, pairwise SAML `NameID` the SAML identity provider gives each user at each service provider (D-22). Without it a sign-on to a service provider whose `NameID` policy is the persistent default is refused (`Responder`); an `emailAddress` service provider still works, and the server still starts. **Rotating or losing it gives every user a new, unknown account at every such service provider** — treat it like a database you cannot rebuild, and back it up with the secret store. Independent of the SAML signing credential, so rotating the credential changes no identifier. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__GDPR_PSEUDONYM_PEPPER` | HMAC-SHA256 pepper (32 bytes, hex) used to pseudonymize audit-log actor identities on GDPR erasure. Generate with `openssl rand -hex 32`. |
-| `AXIAM__AUTH__PEPPER` | Server pepper (plain string). Prepended before Argon2id password hashing, **and** keys client-secret hashing (OBS-1). **Mandatory in a release build** — the server refuses to start without it. Generate a long random string, e.g. `openssl rand -base64 32`. |
-| `AXIAM__AUTH__PEPPER_PREVIOUS` | Outgoing pepper, **verify-only**, set for the duration of a pepper rotation. Unset outside a rotation. See below. |
+| `AXIAM__AUTH__PEPPER` | Server pepper (plain string). The secret input of Argon2id password hashing, **and** the key of client-secret hashing (OBS-1). **Mandatory in a release build** — the server refuses to start without it. **Replacing it without `AXIAM__AUTH__PEPPER_PREVIOUS` invalidates every stored password hash and client secret** — read [Rotating `AXIAM__AUTH__PEPPER`](#-rotating-axiam__auth__pepper) first. Generate a long random string, e.g. `openssl rand -base64 32`. |
+| `AXIAM__AUTH__PEPPER_PREVIOUS` | Second pepper, **verify-only**, for passwords and for client and service-account secrets, set for the duration of a pepper rotation. Doubles the cost of every password check. Unset outside a rotation. See below. |
+| `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT` | `true` keeps storing password hashes in the form that 1.7 and earlier read. Default `false`. Set it **before** the first 1.8 replica starts if you may have to go back, and unset it afterwards: read [Going back to 1.7](#going-back-to-17-password-hashes). |
+
+One more setting decides who may do something, rather than how a secret is
+kept. It is no secret: set it in the ConfigMap or the Compose file.
+
+| Key | Purpose |
+|---|---|
+| `AXIAM__DEPLOYMENT_OPERATORS` | The **deployment operators**: the user IDs that may create an organization, separated by commas. They come on top of the account created at bootstrap, which the server remembers if the bootstrap ran on 1.8 or later. Unset by default. See [Deployment operators](#deployment-operators). |
 
 Set every value to a placeholder such as `<set-in-secret-manager>` in any
 example or template you author — never commit real key material, and never
 reuse the same value across environments.
+
+### Deployment operators
+
+Creating an organization (`POST /api/v1/organizations`) concerns the whole
+deployment, not one organization. Only a **deployment operator** can do it:
+
+- the account created at [bootstrap](../admin/README.md), or
+- an account whose user ID is listed in `AXIAM__DEPLOYMENT_OPERATORS`.
+
+No API, role or permission makes anyone an operator. Being one is not enough
+either: the account must also belong to an organization's own scope, hold
+`organizations:create` there (its `super-admin` role does) and not be disabled,
+locked by an administrator or deleted. An operator gets no other right, and
+sees no other organization.
+
+It also takes the operator's **own sign-in to AXIAM**: the admin console, or a
+script that signs in through `/api/v1/auth/login`. A token that an application
+received for the operator, through an OAuth2 or OIDC sign-in, native sign-in, a
+refresh, CIBA, the device flow or token exchange, is refused `403`, so an
+application the operator signs in to cannot create organizations in their name.
+
+```yaml
+AXIAM__DEPLOYMENT_OPERATORS: "0190b7a2-6f4e-7c1d-9a3b-5e8f2d4c6b7a,0190b7a2-7a10-7f00-8c2d-1b2c3d4e5f60"
+```
+
+- **Where the ID comes from.** `GET /api/v1/auth/me` returns the caller's as
+  `user.id`, and the refusal of `POST /api/v1/organizations` names it.
+- **Who reads the list.** The server, once at start. Change it on every replica
+  and restart them; until then replicas can answer differently.
+- **A wrong entry.** The server **refuses to start** on an entry that is not a
+  UUID, on an empty one (`a,,b`, or a comma at the end) and on the nil UUID. An
+  empty value counts as unset. An ID that no usable account has does not stop
+  the start, because deleting an account must not stop the server: it is logged
+  as a warning at each start and has no effect.
+- **A service account** cannot be an operator.
+
+**The bootstrap account.** The bootstrap writes the new account's ID into the
+record that allows it to run only once, in the same transaction. No API writes
+that record. **A deployment that was set up before 1.8 has no such ID**, and the
+server does not guess one: set `AXIAM__DEPLOYMENT_OPERATORS` if you need to
+create organizations. While there is no operator the server says so at start.
+
+**The only operator is lost** (left, deleted, or cannot sign in). List another
+account and restart. It needs `organizations:create` in the scope of its own
+organization. To take the right away from the bootstrap account, disable or
+delete it: leaving it out of the list changes nothing.
 
 ### What a tenant's directory needs (LDAP / Active Directory)
 
@@ -818,7 +887,7 @@ T-300). The host is resolved and **every** address it resolves to must pass:
 | globally routable | admitted |
 | loopback (`127.0.0.0/8`, `::1`), unspecified (`0.0.0.0/8`, `::`), link-local (`169.254.0.0/16` — the cloud metadata service — and `fe80::/10`), multicast, documentation / benchmarking / reserved and the other special-purpose blocks | **always refused** |
 | private — RFC 1918, CGNAT `100.64.0.0/10`, IPv6 unique-local `fc00::/7` | refused **unless** inside a network in `AXIAM__DIRECTORY__ALLOWED_PRIVATE_NETWORKS` |
-| a metadata endpoint inside a private range (`fd00:ec2::254`, `100.100.100.200`) | refused whatever the list says |
+| a metadata endpoint inside a private range (`fd00:ec2::/32`, `fd20:ce::254`, `100.100.100.200`) | refused whatever the list says |
 | an address of this host on AXIAM's REST or gRPC port | refused |
 
 IPv4-mapped IPv6 answers are judged as the IPv4 address they carry. An
@@ -879,6 +948,21 @@ read-only against the directory and **cannot grant anything**.
   re-enables them. The row, its directory marker and its
   audit trail stay: sync never hard-deletes and never marks an account
   `Deleted`. Erasure under GDPR remains an explicit administrator action.
+- **A lock stays a lock.** An account that is `Locked` loses its sessions,
+  tokens and directory memberships in the same way but keeps the status, which
+  only an administrator lifts (`"status": "Locked"` in the
+  `directory.account_deactivated` row). While its entry is disabled or gone, the
+  unlock leaves the account `Inactive` rather than `Active`. If the entry is
+  back and enabled by the next run, the unlock makes it `Active` as usual.
+- **What happens to linked identities.** An `Inactive` account cannot sign in
+  through a linked provider either, but a **disabled** account keeps its links,
+  so re-enabling it restores them. When a full run finds that the entry of an
+  account that was **already `Inactive`** is gone, it deletes the account's
+  links (`directory.account_links_deleted`), whoever deactivated the account.
+  They are kept when the run found no entry for any account (a wrong `base_dn`)
+  and when, together with the run's deactivations, they exceed the safety
+  valve's thresholds below; `link_deletions_withheld` in the
+  `directory.sync_run` row counts them.
 - **Nothing re-enables.** If the directory enables an account again, or an entry
   reappears, the account **stays `Inactive`**; the audit log gets one
   `directory.account_reappeared` row ("administrator action required") and an
@@ -887,7 +971,17 @@ read-only against the directory and **cannot grant anything**.
   carry a directory marker. It keeps a present, enabled account's username, email
   and display name in step with its entry (a change that would collide with
   another account is skipped and audited, never applied) and applies the group
-  mapping.
+  mapping. While the account is `Locked` or has an open account-lock report, its
+  username and email are left alone and the skip is audited
+  (`directory.sync_attribute_skipped`, `reason: "account_locked"`); they follow
+  the entry again at the next full run after the unlock.
+- **A changed address.** The new address is written unverified and gets a
+  verification mail; until its link is followed, relying parties are told
+  `email_verified: false`. Signing in is not affected. The previous address, if
+  it was verified, gets [the notice](../admin/account-lock-reports.md) with the
+  link that locks the account. A new mail domain in the directory therefore
+  sends two mails per person. The mails are sent beside the run, which neither
+  waits for them nor fails with them.
 - **Two kinds of run.** An *incremental* run every `sync_interval_secs` (5
   minutes to 24 hours; the scheduler ticks every `cleanup_interval_secs`, 5
   minutes by default) asks for entries changed since a stored watermark —
@@ -927,31 +1021,156 @@ read-only against the directory and **cannot grant anything**.
   audit rows. Run it on one replica (or accept the duplication) if the directory
   is small or slow.
 
+### Going back to 1.7: password hashes
+
+1.8 stores the hash of a password in a new form when a pepper is configured, as
+it is in every release build. It writes the new form when a password is set, and
+when its owner signs in or confirms it. **1.7 and earlier cannot read that
+form.** On 1.7 such an account gets an internal error at a password sign-in, and
+a password reset fails too and uses up its link. During a rolling upgrade the
+same happens on the replicas that still run 1.7.
+
+`AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT=true` keeps the old form, so that the
+passwords of all accounts work on both versions. The old form is no weaker than
+it was on 1.7. The setting covers password hashes and nothing else of the
+upgrade: still take a backup first.
+
+1. **Set it before the first 1.8 replica starts**, together with the new image.
+   1.7 ignores it. The server writes a warning at each start while it is on.
+2. **Upgrade every replica**, and run 1.8 until you no longer expect to go back.
+3. **Unset it** and roll the fleet. From here on there is no way back: each hash
+   takes the new form when its owner next enters the password.
+4. Only then [rotate the pepper](#-rotating-axiam__auth__pepper), if you mean
+   to. The server **refuses to start** with this setting and
+   `AXIAM__AUTH__PEPPER_PREVIOUS` together: the old form does not name its
+   pepper, so nothing would show how far a rotation has come, and 1.7 checks
+   passwords under the current pepper only.
+
+**Set too late?** Turn it on now. Hashes that already have the new form keep
+working on 1.8, and each goes back to the old form when its owner next enters
+the password. The query of the
+[rotation procedure](#-rotating-axiam__auth__pepper) counts those that are left:
+every version that is not empty.
+
+**Already back on 1.7 without it?** The accounts that are locked out get in
+again when you go forward to 1.8. If that is not possible, set the password of
+each with a SCIM `PATCH` (it does not read the old hash), or restore the backup.
+The `PATCH` needs a SCIM client, and 1.7 refuses it, as 1.8 does, where the
+tenant requires OPAQUE. 1.7 also skips the entries of the password history that
+have the new form, so those passwords can be used again there.
+
 ### ⚠ Rotating `AXIAM__AUTH__PEPPER`
 
-**Read this before rotating.** The pepper is not only a password pepper: it
-**keys the hash of every client secret** — every OAuth2 client and every service
-account. Rotating it changes the key those hashes were computed under, so
-without the procedure below, **every client secret in the deployment stops
-verifying at once** and every one of them has to be re-issued.
+**Never replace the pepper without setting `AXIAM__AUTH__PEPPER_PREVIOUS`.**
+Without it, every password and every client secret stops verifying at once.
+With it, both keep working, and each is rewritten under the new pepper when its
+owner next uses it. (Up to 1.7 this covered client secrets only: a rotation
+there locks out every password account. Upgrade the whole fleet first, and unset
+[`AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT`](#going-back-to-17-password-hashes).)
 
-`AXIAM__AUTH__PEPPER_PREVIOUS` makes the rotation drainable:
+| Credential | While `PEPPER_PREVIOUS` holds the old value | Rewritten |
+|---|---|---|
+| Passwords (Argon2id) | Verify, everywhere a password is asked for | At a password sign-in, at a successful gRPC `ValidateCredentials`, and when the user confirms the current password for another change |
+| Password history | Reuse of an earlier password is still refused | Never |
+| OAuth2 client and service-account secrets | Verify | When the client authenticates |
 
-1. **Set** `AXIAM__AUTH__PEPPER` to the new value and `AXIAM__AUTH__PEPPER_PREVIOUS`
-   to the outgoing one. Roll the fleet. Both are now accepted for verification;
-   only the new one is ever written.
-2. **Wait.** Each client secret is silently rewritten under the new pepper the
-   first time its owner authenticates. Nothing has to be re-issued, and no
-   downtime window is needed.
-3. **Unset** `AXIAM__AUTH__PEPPER_PREVIOUS` once every client has authenticated
-   at least once. Any client that has not will need its secret rotated normally.
+Directory (LDAP / Active Directory) passwords, federated sign-in and passkeys do
+not depend on the pepper. **OPAQUE** sign-in does not either, but the same
+account also has a peppered password hash, which is what a password change, an
+e-mail change and MFA or passkey changes check. Those follow the table.
 
-Do **not** skip step 1 by rotating the value in place: there is no way to
-recover a hash written under a pepper you no longer hold — only the digest was
-ever stored, never the secret.
+#### Procedure
 
-Password hashes are unaffected by this procedure: an Argon2id hash records its
-own parameters and is verified against the presented password directly.
+1. **Announce the new pepper.** Skip this step only if the old process has
+   stopped before the new one starts: a rolling update runs both for a moment
+   even with one replica. Leave
+   `AXIAM__AUTH__PEPPER` as it is, set `AXIAM__AUTH__PEPPER_PREVIOUS` to the
+   **new** value and roll the fleet. Every replica can now read what the next
+   step writes. Without this step, a replica that has not restarted yet refuses
+   the right password of a user another replica has already rewritten, and
+   counts it towards the account lockout.
+2. **Switch.** Set `AXIAM__AUTH__PEPPER` to the new value and
+   `AXIAM__AUTH__PEPPER_PREVIOUS` to the old one, **both in one write** (one
+   `vault kv patch` with both fields, one edit of the Secret). A replica that
+   starts between two writes does not know the old value: it refuses right
+   passwords and counts them towards the lockout. Roll the fleet.
+3. **Wait** until enough accounts have entered their password. Every stored
+   password hash begins with the version of its pepper, so SurrealDB can count
+   them:
+
+   ```sql
+   SELECT string::split(password_hash, '$')[0] AS version, count() AS accounts
+   FROM user WHERE password_hash != '' AND directory_external_id = NONE
+     AND (federation_provisioned_at = NONE OR credential_changed_at != NONE)
+   GROUP BY version;
+   ```
+
+   The version of an account that has just signed in with its password is the
+   new one. An empty version is a hash written by 1.7 or earlier, or without a
+   pepper. Accounts of a directory, and those an identity provider created and
+   that never set a password, are left out: their hash is of a random value and
+   needs no rewriting.
+
+   Go by the count, not by the time that has passed. A server that is busy
+   hashing leaves a rewrite for the next sign-in. And **signing in with OPAQUE,
+   a passkey or an identity provider rewrites nothing**, because the server does
+   not see the password: an account that also has a password stays under the old
+   version until its owner enters it, for a sign-in or to confirm another
+   change. Where OPAQUE is required that is nearly every account. The query
+   counts these accounts but cannot tell them from idle ones.
+4. **Unset** `AXIAM__AUTH__PEPPER_PREVIOUS`. The password of an account that
+   did not enter it since step 2 is refused from then on, and such a client
+   needs a new secret ([below](#when-hashes-no-longer-verify)). An owner who
+   uses OPAQUE, a passkey or a provider still signs in, but can no longer
+   confirm a change of password, e-mail, MFA or passkeys, and each attempt
+   counts towards the lockout, which stops OPAQUE sign-in as well. While the
+   count is high, leave the value set, or have those users set a new password
+   first. Password-history entries under the old pepper stop matching, so those
+   passwords can be used again.
+
+Both values can come from the secret provider instead: `auth_pepper` and
+`auth_pepper_previous` in Vault or as files (the `env` provider reads the latter
+from `AXIAM__AUTH__AUTH_PEPPER_PREVIOUS`). A value in the provider wins over the
+environment variable; an empty `auth_pepper_previous` counts as absent.
+
+**Cost.** While `PEPPER_PREVIOUS` is set, every password check runs Argon2id
+twice, for known and unknown accounts alike, so that the response time does not
+tell them apart. Peak memory does not change, sign-in throughput roughly halves.
+Do not leave it set for longer than the rotation needs.
+
+**A leaked pepper.** Rotating protects the hashes written from then on. Whoever
+also has a copy of the database can still attack the copied hashes with the old
+pepper: if that is possible, make users set new passwords too.
+
+**Adding or removing a pepper.** A release build always has one. A deployment
+that starts using one (a debug build) invalidates the hashes made without it;
+there is no previous value for "none". In the other direction, unset
+`AXIAM__AUTH__PEPPER` and keep the old value in `AXIAM__AUTH__PEPPER_PREVIOUS`
+until the hashes are rewritten.
+
+#### When hashes no longer verify
+
+After a pepper was replaced without `PEPPER_PREVIOUS`, or `PEPPER_PREVIOUS` was
+unset too early, first **put the old value back** as
+`AXIAM__AUTH__PEPPER_PREVIOUS`: the hashes verify again. Do it quickly. Users who
+retry a correct password meanwhile count towards the **account lockout**, and a
+locked account cannot use OPAQUE sign-in either.
+
+If the old value is lost, each password has to be set again:
+
+- The user completes a password reset by e-mail. This also clears the lockout.
+  It does not work for an account whose status is `Locked` or `Inactive`;
+  reactivate that account first.
+  It needs working e-mail delivery and a **verified** address. An unverified
+  account, such as the bootstrap administrator's until it is verified, must
+  first request `POST /auth/resend-verification`.
+- An account linked to an OpenID Connect or SAML provider cannot use password
+  reset; one whose providers are all plain OAuth2 can, once its address is
+  verified. A SCIM-managed account can get a new password from a SCIM `PATCH` (refused where OPAQUE is
+  required). The `PATCH` does **not** clear a lockout: a locked user is still
+  refused until the lock expires, or until an administrator holding
+  `users:admin` calls `POST /api/v1/users/{user_id}/unlock`.
+- A client secret has to be rotated: only its digest was ever stored.
 
 The AMQP connection string is not itself a `secret.yml` key; it is assembled
 from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
@@ -959,7 +1178,556 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 `AXIAM__AMQP__URL` at the deployment layer (see how
 `docker-compose.prod.yml` does this for the Compose path).
 
+## Upgrading from 1.7.1 to 1.8.0
+
+1.8.0 closes the hardening list left by the 2026-12-16 security audit
+([plan and execution record](../../claude_dev/security-next-round-plan.md)). Read
+the four steps below first. The [list by area](#what-changes-by-area) explains
+each change once; the entries marked **act** need something from you, and those
+marked **check** may, depending on your setup. From a release older than 1.7.1,
+read the [section on 1.7.0](#upgrading-to-the-release-with-the-2026-12-security-audit-fixes)
+first.
+
+### Before the upgrade
+
+1. **Take a backup** of the datastore and of the secret store.
+2. **Keep the way back open.** Set `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT=true`
+   for the first 1.8 replica. Without it, whoever signs in with a password or
+   sets one on 1.8 is locked out on 1.7, password reset included, and gets an
+   error from every replica that still runs 1.7 during the rollout. See
+   [Going back to 1.7](#going-back-to-17-password-hashes).
+3. **Set `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`** if anything but an AXIAM SDK asks for
+   decisions over AMQP with a fixed reply queue (H-034). 1.7 ignores it.
+4. **Set `AXIAM__DEPLOYMENT_OPERATORS`** if you will create organizations: a
+   deployment set up before 1.8 does not know its bootstrap account (H-105).
+5. **Look at your reactors** (H-152, PC-1): they are asked on more occasions, and a
+   `fail_closed` one that is down stops more than before.
+6. **Look at your scripts** for the answers that changed: role removal (S2-R6),
+   user status (S1-status), certificate requests and CA import (PKI below),
+   `private_key_jwt` audiences (H-014).
+7. **Look at your webhook receivers**: a hand-written one that compares the whole
+   `X-Axiam-Signature` header breaks (H-131).
+8. **Set the other new variables you need**, from the [table](#new-settings). Carry
+   over what the shipped manifests changed: a writable place for the client-CA
+   bundle (S4-AB2).
+9. **Finish what is under way**: a pepper rotation, a move of a CA's key to
+   another custodian, open account-lock reports.
+10. **Run NTP on every node.** Sign-ins are now compared across replicas.
+
+### During the upgrade
+
+Replicas of both versions may run side by side for the length of the rollout.
+Until the last one is on 1.8.0:
+
+- do not flag, un-flag or revoke a CA used for mTLS (H-140);
+- do not move a CA's key to another custodian (S2-custody);
+- do not change a webhook secret (H-131);
+- do not resolve an account-lock report (S5-F2);
+- do not set `manages_accounts` on a provider yet (LINK-MANAGED);
+- do not change the pepper.
+
+What people can notice, once: a sign-in that was under way when its replica was
+replaced can end in `login_required` or has to be started again, and so can a
+provider link or a step-up at a provider. Failed OPAQUE attempts that were open at that moment are not
+taken back. A 1.7 replica refuses the new password-changed mail (PWD-NOTICE).
+
+The first replica of 1.8.0 runs the [migrations](#schema-migrations-v129-to-v145)
+before it answers. On large `user` and `group` tables two new indexes make that
+first start longer; see
+[Schema migrations at startup](#schema-migrations-at-startup) for the probe.
+
+### After the upgrade
+
+1. **Read the log of the first start.** Warnings name a CA that holds more than one
+   PEM block (S4-AB1), a client-CA bundle that looks like yours (S4-AB3), a gRPC
+   listener left on the old bundle path (S4-AB2), and the compatibility setting for
+   as long as it is on. That nobody can create an organization (H-105) is logged at
+   level INFO: look for `No deployment operator`.
+2. **Set `manages_accounts`** on your company's own provider, if you have one
+   (LINK-MANAGED).
+3. **Push large SCIM groups once more** if they have more than 1,000 members:
+   earlier releases could leave members behind that should have gone (SCIM-1000).
+4. **Upgrade the SDKs**, then switch `require_v2` on in webhook receivers (H-131).
+5. **Expect the cleanup to work through a backlog**: expired sessions, mailed
+   links and export jobs that were never deleted go in portions, at most 10,000
+   rows of the session tables per run. `GET /health/jobs` lists eleven new jobs,
+   among them `session_sweep`, `gdpr_export_retention`, `password_reset_token` and
+   `organization_delete_mark`; add them to your monitoring.
+6. **When you no longer expect to go back**, unset
+   `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT` and roll the fleet. Only after that may the
+   pepper be rotated.
+
+### The way back
+
+**With the compatibility setting on since the first 1.8 replica**, stop every 1.8
+replica and start 1.7.1 on the same datastore. The migrations stay; 1.7.1 does not
+need them undone. It ignores what only 1.8.0 knows:
+
+- `manages_accounts`, `allowed_client_ids` and `single_use` protect nothing;
+- any organization's `super-admin` can create organizations again;
+- webhooks are signed with the current secret alone, and any `reply_to` is served;
+- an account that the directory withdrew while it was locked becomes active when
+  you unlock it;
+- an account that holds one role on several scopes keeps them all.
+
+**Without that setting**, or if the data itself is wrong, restore the backup;
+everything written since is lost, and what took access away (disabled accounts,
+removed roles, erased people) has to be done again.
+[Going back to 1.7](#going-back-to-17-password-hashes) says what is left to do for
+passwords if neither fits.
+
+Tested: 1.7.1 and this version in turn on one datastore, with the setting on, off,
+and switched on late. Not tested: both serving at the same time under load.
+
+### New settings
+
+All are read once at start, on every replica, and none is needed for a plain
+upgrade.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT` | `false` | Keeps password hashes readable for 1.7. Not together with a previous pepper: the server refuses to start. |
+| `AXIAM__AUTH__PEPPER_PREVIOUS` | unset | Not new, but it now covers passwords as well as client secrets, and doubles the cost of each password check while set. Vault and file providers read it as `auth_pepper_previous`. |
+| `AXIAM__DEPLOYMENT_OPERATORS` | unset | User IDs that may create organizations, besides the bootstrap account. A malformed entry stops the start. |
+| `AXIAM__AMQP__AUTHZ_REPLY_QUEUES` | unset | Reply queues, exact or a prefix with `*`, that authorization requests may name. A forbidden entry stops the start. |
+| `AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS` | `60` | How often each replica reads the flagged CAs from the database, 5 to 3600. |
+| `AXIAM__OAUTH2__CIMD_ALLOW_HTTP` | `false` | Lets a tenant's `cimd.allow_http` take effect. Development only. |
+| `AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES` | `false` | Allows certificates whose common name starts with `system:`. |
+| `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX` | `false` | Offers SecP384r1MLKEM1024 first on outgoing connections. A value that is not a boolean stops the start. |
+
+`AXIAM__AUTH__SSO_SPA_ORIGINS` and `AXIAM__SERVER__CORS_ALLOWED_ORIGINS` can now be set: origins separated by commas. Before, either variable stopped the start.
+
+New members of the API, all optional: `manages_accounts` (default `false`) and
+`token_exchange.allowed_client_ids` (`[]`) and `single_use` (`false`) on a
+federation configuration; `secret_grace_secs` (86400, at most 604800) when a
+webhook's secret changes.
+
+### Schema migrations v129 to v145
+
+They run at the first start. No row is deleted, and all but v131 and v132 only
+define fields, tables and indexes.
+
+| Version | What it adds |
+|---|---|
+| v129 | `allowed_client_ids` and `single_use` of a provider's token exchange, and the store of spent tokens |
+| v130, v131 | One role on several scopes: a key for each assignment, filled in for the existing ones, and the unique index over it in place of the old one |
+| v132 | Marks once the accounts that a provider sign-in created before 1.7.0 and that have no password of their own |
+| v133 | Records of a demanded sign-in, the browser binding of a pushed request, the lease on a move of a CA's key |
+| v134 | The time a directory withdrew a locked account |
+| v135 | Indexes for the SCIM `externalId` search |
+| v136 | An index on the erasure record |
+| v137 | The ID of the account the bootstrap created |
+| v138, v139 | Proofs of a new sign-in at a linked provider; offers to link a provider |
+| v140, v141 | A webhook's replaced secret; the revocation of an initial access token |
+| v142, v143 | `manages_accounts`; the account of a provider step-up under way |
+| v144, v145 | The status before an account-lock report; that an account still has no password of its own after a lock |
+
+### What changes, by area
+
+#### Organizations and roles
+
+- **H-105 — act** if you create organizations after the first one. `POST
+  /api/v1/organizations` is now for a deployment operator only: the account
+  created at bootstrap, or one listed in `AXIAM__DEPLOYMENT_OPERATORS`. Before,
+  the `super-admin` of any organization could do it, a customer's included. **A
+  deployment that was set up before 1.8 does not know its bootstrap account**,
+  so nobody can create an organization until you set the list; everything else
+  works as before. The `403` names the caller's user ID, which is what goes into
+  the list. During a rolling upgrade the replicas on 1.7 still apply the old
+  rule. It also takes the operator's own sign-in to AXIAM: a script that creates
+  organizations with a token issued to an OAuth2 client, or obtained by token
+  exchange, now gets `403` and has to sign in through `/api/v1/auth/login`. See
+  [Deployment operators](#deployment-operators).
+- **RS-1.** A user, group or service account can hold one role on several
+  resources. The role listings return one row for each assignment, so an account
+  can appear more than once. A manifest `apply` of a 1.75 SDK relies on it.
+- **S2-R6 — act** for scripts that remove roles. Removing a role takes away the
+  assignment on the resource the request names, or the tenant-wide one when it
+  names none. If there is none, the answer is now `404`; it was `204`, so a script
+  that forgot `resource_id` took access for removed that was still there.
+- **H-102.** The signing-CA routes answer `404` for a tenant that is not in the
+  organization of the path.
+- **Cached decisions.** Deleting a service account, a network segment or a UMA
+  resource set, changing the latter, and a SCIM group `PUT` can answer `503` while
+  the broadcast to the other replicas is not confirmed. A repeated request then
+  broadcasts again; its `404` or `409` means that the change is in force
+  everywhere.
+- **ORG-1.** `GET /api/v1/organizations` honours `offset`: the second page is
+  empty.
+
+#### Accounts, sign-in and recovery
+
+- **H-025.** Disabling or locking an account over REST ends its sessions and refresh
+  tokens. If that fails after the change was stored, `PUT /users/{id}` and SCIM
+  answer with an error: send the request again.
+- **S1-status — act** for scripts that delete accounts through `PUT`. `PUT` on a
+  user or a service account answers `400` for the statuses `Deleted` and
+  `Anonymized`. Use `DELETE`.
+- **H-026.** Disabling or deleting a service account, or deleting an OAuth2
+  client, ends its access tokens: at once on the replica that served the request,
+  within `AXIAM__DB__RECORD_CACHE_TTL_SECS` (5 s) on the others. A resource server that only
+  verifies signatures accepts them until they expire.
+- **H-104.** `max_failed_login_attempts: 0` is a `400`. A stored `0` counts as 1; you
+  need not save it again.
+- **H-003.** A wrong current password on *Change password* counts towards the
+  lockout, and while an account is locked even the right one is refused with
+  `401`.
+- **H-147.** A locked or inactive account gets no reset mail, and links it got
+  before no longer work.
+- **S2-R1.** Wrong passwords are not counted for an account without a password of
+  its own. Locks that 1.7 counted for such an account are disregarded.
+- **CA-02.** The pepper can now be rotated for passwords too. Finish the upgrade
+  first: [Rotating the pepper](#-rotating-axiam__auth__pepper).
+- **S5-F2.** Unlocking an account after a lock report now returns it to the status
+  it had before the report. An account that was already deactivated or locked by
+  an administrator used to become active; it now stays as it was, and gets no
+  reset mail until you activate or unlock it. The report shows the earlier
+  status (`previous_status`); reports from before the upgrade have none and are
+  resolved as before. Schema migration v144 (additive). Resolve no lock report
+  until every replica is upgraded: one of 1.7.1 still activates the account, and
+  a report it files does not record the status. If the erasure of the account is
+  pending, the unlock leaves it `Inactive` until the erasure is cancelled; the
+  SSF event `account-enabled` is sent then.
+- **S5g-M2.** The lock and the unlock of a lock report write a random password. An
+  account that a provider sign-in or SCIM created without a password was treated
+  as one with a password afterwards: wrong passwords counted and could lock it,
+  and it could no longer confirm a change to its providers with a sign-in there.
+  It is now still an account without a password. Schema migration v145
+  (additive). An account that an earlier release locked this way cannot be told
+  from one whose owner set a password, and stays as it is; with
+  `manages_accounts` its owner can still get a reset mail. Look at the resolved
+  reports if that matters to you.
+
+#### Federation and account linking
+
+- **FED-LOCK.** An account under a running failed-login lockout is not signed in
+  through a provider, a native sign-in or a token exchange either.
+- **PC-1 — act** if you have a reactor on `user.pre_create`. It is now also asked
+  before a first sign-in creates an account (SAML, OpenID Connect, OAuth2, native,
+  token exchange, directory) and before SCIM creates one. With `fail_closed`, a
+  reactor that is down stops first sign-ins and SCIM creations. On a first
+  exchange `login.post_auth` sees a `user_id` that does not exist yet, and a
+  refused one comes back under another.
+- **H-155 — act** for automation that edits providers. Setting or clearing Apple's
+  team ID and key ID needs `client_secret` in the same request, as moving an
+  endpoint does.
+- **H-089.** An `nbf` more than 60 seconds ahead, and a time claim outside the years
+  1970 to 9999, are refused in every token of a provider.
+- **H-065.** A tenant ID that belongs to another organization than the one named is
+  an unknown workspace.
+- **A-O4.** A first SAML sign-in answers `409` when the address has an account, and
+  gives the new account a variant of a user name that is taken.
+- **H-134.** People who signed up through an OpenID Connect or SAML provider can
+  add or remove a provider after signing in there again, if the provider says when they
+  signed in. For GitHub, Facebook and other plain OAuth2 providers this is not
+  possible: those people set a password first, with *Forgot password*, after
+  verifying their address. Clients of the linking operations get
+  `step_up_required` or `step_up_unavailable` instead of `authorization_denied`
+  as the `error` of that `403`.
+  *Forgot password* now also works for accounts whose providers are
+  all plain OAuth2 (GitHub, Facebook or another provider set up as `OAuth2`),
+  with or without a password of their own, once AXIAM's own mail has verified
+  the address; until now it silently sent nothing. Accounts with an OpenID
+  Connect or SAML provider, and directory accounts, get no reset mail, as
+  before. **Act** if your organization relies on a plain OAuth2 provider as its
+  only way in: its people can now also set an AXIAM password, so removing somebody at
+  the provider is not enough; disable the AXIAM account. See
+  [an account without a password of its own](../admin/federation-account-linking.md#an-account-without-a-password-of-its-own).
+- **LINK-MANAGED — act** if your people sign in through your company's own
+  provider. With the changes of this release (H-134 above) such a person can
+  link a private provider beside it, and remove the company's; up to 1.7.1 an
+  account without a password of its own could not change its links. Somebody you
+  remove at the provider can then still sign in to AXIAM. Once every replica is
+  upgraded, set `manages_accounts` on that provider
+  (`PUT /api/v1/federation-configs/{id}`): the people linked to it then change
+  no provider themselves, and get no first password by mail. The setting is off
+  by default and removes no way in that exists already, so still disable the
+  AXIAM account of everybody who leaves. An older replica does not know the
+  setting. Schema migration v142 (additive). See
+  [accounts managed by the company's provider](../admin/federation-account-linking.md#accounts-managed-by-the-companys-provider).
+- **H-134, H-136 during a rolling upgrade.** A replica of 1.7.1 refuses the
+  state of a new sign-in that confirms a change, and of a link an app started
+  on the server: the person or the app starts again. Schema migration v143
+  (additive).
+- **H-136.** An app can start a native link on the server
+  (`POST /api/v1/users/me/federation-links/native/start`) and send the `state`
+  back with the ID token. AXIAM then accepts only an ID token issued after that
+  start with its nonce. Apps that send no `state` are served as before; update
+  them to get the check. See
+  [Native ID-token link](../api/federation-account-linking.md#3-native-id-token-link).
+- **LINK-AT-SIGN-IN.** If somebody signs in with a provider and the address
+  already has an account, AXIAM now asks them to sign in to that account and
+  then links the provider. Accounts are still never joined by address alone.
+  Applications with their own callback page keep the `409`; they can offer the
+  same with its new member `link_offer`. For SAML and Apple the browser now
+  returns to the callback page with `error=account_exists` instead of showing a
+  JSON error; an application with its own callback page should show a message for
+  it. See
+  [linking during a sign-in](../api/federation-account-linking.md#4-during-a-sign-in).
+- **PWD-NOTICE.** People now get a mail when their password changes, whoever
+  changed it, if their address is verified. A SCIM sync that writes passwords
+  in bulk causes one mail each. During a rolling upgrade, a replica of the
+  earlier release does not know this mail: it refuses it and writes an
+  `amqp.internal_message_rejected` audit row. See
+  [the password-changed mail](../admin/federation-account-linking.md#the-password-changed-mail).
+- **SCIM-NOTICE.** When a connected system changes a person's address through
+  SCIM or in the LDAP or Active Directory directory, the previous address, if it
+  was verified, now gets the same notice as after a change in AXIAM, with the
+  link that locks the account. **Moving a company to a new mail domain, by SCIM
+  or in the directory, sends one such mail per person**, besides the
+  verification mail to the new address: tell people beforehand. An address the
+  directory sync changes is now unverified, as after a change by SCIM: relying
+  parties are told `email_verified: false` until the person follows the link.
+  Signing in is not affected, and addresses the sync wrote earlier stay as they
+  are. **Act when you move to a new mail domain:** for seven days after the move,
+  whoever receives mail at the old domain can lock each moved account with the
+  link in that mail, those of your administrators included. Keep the old domain
+  and its mailboxes under your control for at least that long, and keep one
+  administrator with `users:review_lock_reports` whose address does not move.
+  The link also goes to addresses that an earlier release's directory sync marked
+  as verified although nobody proved to receive mail there; AXIAM cannot tell
+  these from others, so make sure before the first change that the addresses your
+  directory holds today are the right ones. While an account
+  is locked by a report, SCIM gets `409` for its address, status and password
+  and the sync leaves its address alone,
+  until an administrator unlocks it; if the change was genuine, unlock with
+  `reject_report`. A custom `email_change_notice` template needs the placeholder
+  `{{password_note}}` to say that the password was changed too. See
+  [account-lock reports](../admin/account-lock-reports.md).
+
+#### Directories
+
+- **H-083 — act** if you create or replace a directory configuration by script. An
+  `external_id` mapped to an attribute that people can write themselves is a `400`.
+  Configurations already stored keep working.
+- **H-144.** The sync leaves the user name and address of a locked, inactive or
+  reported account alone, and writes them at the next full run after the unlock.
+- **N4.** The sync no longer turns an administrator's lock into a deactivation. An
+  account that was locked while its entry was disabled or gone becomes `Inactive`
+  when you lift the lock.
+- **H-135.** The provider links of an account whose entry has vanished are deleted
+  at the next full run after its deactivation. The first full run after the upgrade
+  can therefore remove links of accounts that have long been inactive.
+
+#### OAuth2, UMA and token exchange
+
+- **RPT — act** for UMA clients and gRPC callers. A permission token is refused as
+  the credential of a gRPC call (`UNAUTHENTICATED`), as `claim_token` and in a token
+  exchange (`invalid_grant`). Send the user's own access token. `ValidateToken` still
+  says `valid: true` for one; use `IntrospectToken`.
+- **H-014 — act** if clients use `private_key_jwt`.
+  `AXIAM__AUTH__OAUTH2_ISSUER_URL` must be an absolute `http(s)` URL, otherwise every
+  assertion is refused and a warning is logged at start. The `aud` must be exactly
+  the issuer that discovery publishes, without a slash added, or, outside FAPI, the
+  token endpoint.
+- **H-010.** An organization-level user who authorizes with `X-Axiam-Tenant` does so
+  for the clients of their own tenant; another client is `invalid_client`.
+- **H-121.** `PUT /oauth2-clients/{id}` answers `400` if a public client would end up
+  with a grant that only a confidential one may hold.
+- **H-099 — act** if a tenant uses `cimd.allow_http`. It has no effect until the
+  server sets `AXIAM__OAUTH2__CIMD_ALLOW_HTTP`; clients registered over `http` are
+  refused until then, and their records stay. See
+  [Plaintext client ID metadata documents](#plaintext-client-id-metadata-documents).
+- **S1-DN — act** if a client's `tls_client_auth_subject_dn` holds a separator
+  followed by something that reads as an attribute. Write the separator with a
+  backslash. See [the FAPI 2.0 profile](../admin/fapi2-profile.md).
+- **H-009.** A request with `prompt=login`, `consent` or `select_account`, or with
+  `max_age=0`, is answered `login_required` if the sign-in page stayed open for more than ten minutes, or
+  if the browser refuses the cookie. See
+  [the browser sign-in](../admin/browser-login-hop.md#the-marker-is-not-proof-of-a-sign-in).
+- **Consent.** Applications that registered themselves now always get the consent
+  page, which says that nobody has verified them.
+- **S1-F.** With `AXIAM__GRPC__STRICT_REVOCATION`, gRPC now accepts valid machine
+  tokens and tokens of the code, refresh, CIBA and exchange grants; it refused
+  them.
+- **H-152 — act** if you run reactors. `token.pre_issue` now also runs on every
+  console sign-in, on `POST /api/v1/auth/refresh` and on the certificate sign-in
+  of a device, and `login.post_auth` on the latter. Before the upgrade: a
+  reactor that allows only known values of `client_id` must allow
+  `axiam:first-party`, and one that answers `require_mfa` for everybody must
+  answer `allow` for `sub_kind: "service_account"`. With `fail_closed`, a
+  reactor that is down now also stops devices and refreshes; the refresh tokens
+  survive. A veto of a refresh binds only with `fail_closed`. Plan its capacity
+  for one question per user and access-token lifetime (15 minutes by default).
+  **Plan the audit log as well:** a refresh that a reactor enriched, vetoed or
+  left unanswered writes one row, about four per hour for each open console; 500
+  people with the console open for eight hours make some 16,000 rows a day. A
+  reactor that answers `allow` writes none. One account can have four questions
+  about sign-ins and four about refreshes open at a time in each server process;
+  more are refused, under `fail_open` too. Without a
+  registered reactor nothing changes. See [reactors](../admin/reactors.md).
+- **H-063.** An initial access token that has not been used can be revoked:
+  `DELETE /api/v1/oauth2-clients/registration-tokens/{token_id}`, permission
+  `oauth2_clients:delete`. Additive, with schema migration v141; an older server
+  answers `404`. During a rolling upgrade an older replica refuses a revoked
+  token too. See
+  [Initial-access-token mode](../admin/dynamic-client-registration.md#initial-access-token-mode).
+
+#### PKI and mTLS
+
+- **H-056 — act** if you send CSRs with a subject beyond the common name. `O` and `OU`
+  are certified only when they equal the organization's and the tenant's name;
+  `C` is kept when it is two capital letters. Under `vault_pki` anything else in
+  those three, and a `serialNumber`, `UID`, `emailAddress` or `DC`, is a `400`; under
+  the other custodians it is dropped. A common name with `=` is refused everywhere.
+  See [which attributes are certified](../pki/README.md#which-csr-subject-attributes-are-certified).
+- **S2-R4 — act** if AXIAM issues certificates such as `system:node:<name>` for
+  Kubernetes: set `AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES=true`. An `O` or `OU` that
+  starts with `system:` is never certified.
+- **H-109.** A CSR for a tenant's signing CA needs an RSA key of at least 4096 bits,
+  if it uses RSA.
+- **S2-custody.** Moving a CA's key to another custodian answers `409` for a CA that is
+  revoked, expired or not yet valid, and while another move of it runs. A move that
+  was cut off can be repeated after at most ten minutes. **Check** your Vault policy if you
+  move keys into `vault_pki`: with `update` on `pki_int/keys/import` and `read` on
+  `pki_int/key/+` a repeated move cleans up after itself. Without them it works, with
+  a warning.
+- **H-097.** AXIAM no longer connects to 168.63.129.16 (Azure), the IPv6 metadata
+  addresses of AWS and Google, or a private IPv4 address written as IPv6.
+- **H-140 — act** if CAs are flagged as mTLS trust anchors and more than one replica
+  runs. Un-flag and revoke CAs before or after the rolling upgrade, **not during
+  it**: a 1.7 replica does not hear of a change made on a 1.8 one and keeps trusting
+  the CA until its next restart. If you must do it meanwhile, restart the 1.7
+  replicas. See [Every replica follows](../pki/README.md#every-replica-follows).
+- **H-140, S4-AB8 — act** if the broker user AXIAM connects as is limited to named
+  exchanges and queues. It must also be allowed to declare, bind, write to and read
+  from the exchange `axiam.mtls.trust_anchors.reload`, and to declare and read
+  the queues `axiam.mtls.trust_anchors.reload.<replica id>`. Without that, nothing
+  stops: each replica logs that the reload consumer is not running, tries again at
+  growing intervals up to 30 seconds, and follows changes only by its periodic read.
+  The consumers of the outbound queues (webhooks and the other outbound kinds) now
+  wait the same way when the broker refuses them a queue; before, they tried again
+  every second. What they do with a delivery is unchanged.
+- **S4-AB1 — act** if you imported a CA together with other certificates.
+  `POST .../ca-certificates/import` takes exactly one certificate and answers
+  `400` for more than one PEM block. Of a CA stored before, the listeners trust
+  only the certificate AXIAM shows for it. Look for `holds more than one PEM
+  block` in the log of the first start; import any other CA you relied on by
+  itself, and flag it. `GET` of such a CA, and the `chain_pem` of tenant CAs made
+  under it, still show the further certificates. See
+  [PKI](../pki/README.md#what-is-trusted-of-a-flagged-ca).
+- **S4-AB2, S4-AB5 — check** if you flagged a CA on a server whose
+  `client-ca-bundle.pem` could not be written, such as one on the Kubernetes
+  manifests, where the default place is a read-only mount. Until now such a server
+  verified no client certificate, and logged that. It now verifies them against the
+  flagged CAs. The manifests and the production compose file set
+  `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH` to a writable volume; carry the
+  setting and the volume over into your own copies. **If
+  `AXIAM__GRPC_TLS_CLIENT_CA_PATH` names the old place**, `client-ca-bundle.pem`
+  beside `CERT_PATH`, change it to the new one at the same time. Otherwise the gRPC
+  listener treats the old file as your own bundle, and un-flagging or revoking a CA
+  no longer reaches it. A warning at start says so.
+- **S4-AB3, S4-AB4 — check** if the gRPC listener verifies client certificates
+  against the bundle AXIAM writes. Un-flagging or revoking the last CA, or its
+  expiry, now takes it out of the gRPC listener as well: `required` then refuses
+  every client, `optional` asks for no certificate. The server also starts in that
+  state, where it refused before; REST still refuses when `CLIENT_AUTH` is set to
+  `required`, `optional` or `optional_self_signed` and nothing is flagged. A bundle
+  AXIAM wrote is no longer trusted when no CA is flagged. Two things to look at:
+  if you **copied the certificate of a CA AXIAM holds into that file by hand** and
+  never flagged the CA, it loses its trust on gRPC until you flag it or move your
+  file to a path of its own; and a file left by 1.7 that lists the CA of a
+  **deleted organization** is kept as if it were yours, with a warning at start
+  that names the file: delete it. Keep a bundle you write by hand at a path of its
+  own. The first time 1.8 replaces a file that does not say AXIAM wrote it, it keeps
+  a copy beside it, `client-ca-bundle.pem.replaced-<hash>`. See
+  [When no CA is flagged](../pki/README.md#when-no-ca-is-flagged).
+
+#### TLS key exchange
+
+- **PQ-1.** The REST and gRPC listeners accept two more hybrid groups,
+  SecP256r1MLKEM768 and SecP384r1MLKEM1024. X25519MLKEM768 stays the first
+  choice of AXIAM's own clients, and clients without ML-KEM connect as before. A
+  client that already listed one of the new groups next to a classical one, and
+  not X25519MLKEM768, now gets the post-quantum group. AXIAM's outgoing
+  connections offer the two groups too, SecP384r1MLKEM1024 behind X25519; their
+  first `ClientHello` keeps its key shares (X25519MLKEM768 and X25519) and its
+  size of about 1.5 KB. See
+  [the edge](#the-edge-tls-13-and-post-quantum-key-exchange). New and off by
+  default: `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`, see
+  [Outgoing connections](#outgoing-connections-prefer-the-strongest-key-exchange).
+
+#### SCIM
+
+- **S2-R2 — act** if your identity provider unlocks accounts or sets passwords over
+  SCIM. While an account is locked, `active: true`, a password and a change of name
+  or address are a `409`; `active: false` ends its sessions and leaves the lock.
+- **H-145 — act** if your client sends more than 1,000 members in one group `POST` or `PUT`:
+  that is now a `400 tooMany`, as in a `PATCH`. Send the rest in further `PATCH`
+  requests. Bodies may now have 256 KiB, and a `PATCH` 1,000 operations.
+- **SCIM-1000.** A `PUT` of a group and "remove all members" now remove every member
+  that should go. Answers still list the first 1,000 members only.
+- **H-085.** An address changed over SCIM is unverified until its owner follows the
+  link in the mail.
+- **SCIM-SEARCH.** `externalId eq` searches the whole tenant. An identity provider can
+  find entries that it was told did not exist.
+
+#### AMQP
+
+- **H-034 — act** if something other than an AXIAM SDK publishes authorization
+  requests over AMQP, or an SDK does so through a transport of your own. Before
+  the upgrade, search your AMQP publishers for `reply_to`. A fixed queue name
+  must be listed in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`, or its requests time out:
+  the decision is made and goes to the shared `axiam.authz.response` queue, where
+  the broker drops it after 60 seconds. A fixed name can also come from the
+  library you use: Spring's `AnonymousQueue`, for example, names its queues
+  `spring.gen-…` itself. List such a prefix (`spring.gen-*`), or let the broker
+  name the queue. That is better anyway: declare an exclusive queue with an empty
+  name, as the requesters bundled with the SDKs do. The variable is ignored by older servers, so set it
+  first. An entry that may not be listed stops the server at start. See
+  [Reply queues of authorization requests](#reply-queues-of-authorization-requests-h-034).
+- **H-036.** An event on the audit queue for a suspended, deleted or unknown tenant, or
+  one sent while the tenant cannot be read, goes to the dead-letter queue. To send
+  it again it must be signed anew.
+
+#### Webhooks
+
+- **H-131, CA-08 — act** if a receiver parses `X-Axiam-Signature` by hand.
+  Webhook deliveries carry a second signature. The AXIAM SDK verifiers of 1.7.1
+  accept it. A hand-written receiver that compares the whole header, or takes
+  everything after `v1=` to the end, must split at commas first. After a secret
+  change the header holds two `v1` values for 24 hours; set `secret_grace_secs`
+  to 0 for the old behaviour. Upgrade the server, then the SDK, pass the
+  delivery and event headers, then switch `require_v2` on. During a rolling
+  upgrade a replica of the older version signs with `v1` and the current secret
+  alone: change no webhook secret until every replica is upgraded. To end the 24
+  hours early, send the current secret again with `secret_grace_secs: 0`. Schema
+  migration v140 (additive). See
+  [Changing a webhook's secret](../admin/README.md#changing-a-webhooks-secret).
+
+#### Personal data
+
+- **H-072.** The link of an expired export answers `404` instead of `403`, and a
+  finished export no longer blocks a new one.
+- **H-073 — act** if you replay the audit dead-letter file. Use the recipe
+  [of this release](#the-audit-dead-letter-file), not a copy you saved: the old one
+  can bring an erased person's data back.
+- **CONSENT-IP, H-074.** The cleanup also clears the address and browser from the
+  consents of people who were erased or deleted earlier.
+
+#### SDKs (contract 1.75)
+
+- **Re-sync** `CONTRACT.md`, `openapi.json`, `management-registry.json` and, new,
+  `webhook-signature-vectors.json` into the eleven SDK repositories (`proto/` is
+  unchanged). See [§34.19](../../sdks/CONTRACT.md).
+- **Contract 1.75 — act** when you upgrade an SDK to the release that
+  implements it. A route guard with no expected audience refuses to start until
+  you name one or set `accept_any_tenant_audience`, and refuses a UMA permission
+  token unless `accept_permission_tokens` is set. A manifest `apply` removes an
+  assignment of a role it names on a resource it does not list, so run `plan`
+  first. An SDK built against 1.74 keeps working against this server; it does not
+  know the new operations. The full list is in the contract's change log.
+- **OPAQUE C library.** Every `*_finish` consumes its state, also when it fails
+  because `ksf` is `NULL`: do not free the state afterwards. The published library
+  files can be checked with `gh attestation verify`.
+- Each SDK's own changes are in its changelog.
+
 ## Upgrading to the release with the 2026-12 security-audit fixes
+
+This is release **1.7.0**; 1.7.1 adds dependency updates only. On your way to
+1.8.0 from an older release, read this section first and then
+[Upgrading from 1.7.1 to 1.8.0](#upgrading-from-171-to-180), which changes some of
+it again.
 
 This release closes the confirmed findings and the reproduced leads of the
 2026-12-16 security audit
@@ -1013,7 +1781,7 @@ unchanged), and upgrade integrations to the SDK releases that implement it.
   Creating a tenant under a missing organization is `404`, and during the
   organization's delete `409`. The trust-store reload reaches only the replica
   that served the request; restart or roll the other replicas if they
-  terminate client certificates.
+  terminate client certificates. (Since 1.8.0 every replica follows by itself.)
 
 ### Accounts, sign-in and recovery
 
@@ -1045,7 +1813,8 @@ unchanged), and upgrade integrations to the SDK releases that implement it.
 - **SB-10 (N5).** With OPAQUE `optional` or `required`, each `login/start`
   against a real record counts as a failed attempt until a valid KE3 refunds
   it, and a locked account gets a decoy record. Under `optional`, the
-  browser's fallback to password login charges a typo twice.
+  browser's fallback to password login charges a typo twice; see
+  [the admin guide](../admin/README.md#lockout-while-opaque-is-optional).
 - **SB-11 (N23).** On the directory just-in-time path, a case or edge-space
   spelling of a locked account's name is refused before any directory bind, and
   a refused variant spelling of an unlocked account counts toward that
@@ -1150,6 +1919,7 @@ unchanged), and upgrade integrations to the SDK releases that implement it.
   `PATCH` with more than 100 operations or 1,000 member changes is
   `400 tooMany` and applies nothing: split it. See
   [SCIM provisioning](../api/scim-provisioning.md).
+  (Since 1.8.0 the bounds are 256 KiB and 1,000 operations.)
 - **O-7c** and **SB-14** above: SCIM `active: true` on an account with an open
   lock report is `409`, and SCIM `DELETE` now ends the account's credentials.
 
@@ -1414,7 +2184,9 @@ request's `reply_to` queue when one is set. Consumers that ignore unknown
 fields are unaffected. A requester that sets `reply_to` now receives its answer
 on that queue instead of the shared `axiam.authz.response`, except a queue
 named `axiam.…`, which is reserved: such a request is answered on the shared
-queue.
+queue. (Since the 2026-12 fixes only broker-named and listed queues are
+answered on; see
+[Reply queues of authorization requests](#reply-queues-of-authorization-requests-h-034).)
 
 ### Back-channel logout tokens name their key (#880, contract 1.69)
 
@@ -1508,6 +2280,17 @@ recorded status and restores `Active`, as every cancel did.
   CNI may see node IPs and neither selector matches, as before). The dev and e2e
   Compose files publish SurrealDB, RabbitMQ and dev Vault on `127.0.0.1` only.
   `TRUSTED_PROXIES` is documented next to `TRUSTED_HOPS` in the ConfigMap.
+
+## Plaintext client ID metadata documents
+
+`AXIAM__OAUTH2__CIMD_ALLOW_HTTP` — default **`false`**. Client ID metadata
+documents are fetched over `https` only unless this is `true` **and** the
+tenant's `cimd.allow_http` is on. Development only: with both on, the first hop
+may also resolve to a private or loopback address. **Upgrade note:** a tenant
+that already stores `cimd.allow_http: true` stops fetching over `http` until the
+variable is set, and a client registered from an `http` document can neither
+authorize nor obtain or refresh a token until then; its record is kept. See
+[client ID metadata documents](../admin/client-id-metadata-documents.md#cimdallow_http-does-more-than-its-name-says).
 
 ## Access-token type (`typ: at+jwt`) and upgrading
 
@@ -1725,13 +2508,16 @@ start without it) and `AXIAM__AMQP__SIGNING_KEY` must be set — the same
 mandatory §8 master key the authz/audit consumers use, from which a per-tenant
 HKDF-SHA256 subkey is derived per message. Every replica must share that key.
 No new broker credentials, exchange configuration or ports are needed beyond
-permission to declare and bind on that exchange.
+permission to declare and bind on that exchange. (A second fanout exchange,
+`axiam.mtls.trust_anchors.reload`, is always used, whatever this setting says:
+it tells the replicas to re-read the mTLS trust anchors, and needs the same
+permission.)
 
 **Two behaviour changes you must plan for before flipping this on:**
 
 | When | What happens | Why |
 |---|---|---|
-| The broker does not confirm an invalidation broadcast | The **mutation returns 503** (`service_unavailable`) | The database write is durable, but the other replicas were not told. Reporting success would be a lie, and would silently hand back the TTL window you enabled this to remove. These mutations are idempotent in the narrowing direction — **retry is safe**. |
+| The broker does not confirm an invalidation broadcast | The **mutation returns 503** (`service_unavailable`) | The database write is durable, but the other replicas were not told. Reporting success would be a lie, and would silently hand back the TTL window you enabled this to remove. These mutations are idempotent in the narrowing direction — **retry is safe**; a retry that finds the row already gone broadcasts again before it answers `404`. |
 | A replica's invalidation consumer is not connected (startup, broker outage, network partition) | That replica **stops serving from its cache** and evaluates every check against the database — correct, just slower — until it reconnects | Serving allows it can no longer invalidate is the security hole; hard-failing every authorization check would be a worse availability regression than the slowdown. |
 
 **Both degraded modes are loud, not silent:**
@@ -1804,7 +2590,7 @@ What the cache stores and does not store:
 > in a multi-replica deployment that needs a logout to reach every replica on
 > the next request, and never set it longer than the decision cache's TTL.
 
-## Record caches (tenant, client, user — v1.4)
+## Record caches (tenant, client, user, service account — v1.4)
 
 The token endpoints, UserInfo and session refresh re-read the same three
 records on every request: the client's tenant (is it still live?), the OAuth2
@@ -1823,12 +2609,19 @@ What it does and does not do:
   checked by UserInfo, introspection, refresh and the OAuth2 grants. The
   general `get_by_id` that read-modify-write code relies on (failed-login
   counters, TOTP replay steps, settings) is **never** cached.
+* The service account or OAuth2 client behind a machine token is checked through
+  it on every request, on REST and gRPC, so that disabling or deleting one ends
+  the tokens it holds. With the caches off that is one datastore read per
+  machine request.
 * A cached account carries **no credential material**: its password hash and
-  MFA secret are blanked before it is stored.
+  MFA secret, or a service account's secret hash, are blanked before it is
+  stored.
 * Every write through the owning repository — suspending or deleting a tenant,
   updating, deleting or re-keying a client, changing, locking or deleting an
-  account — drops the entry in the same call, so on a **single replica** it
-  takes effect on the next request.
+  account, disabling or deleting a service account — drops the entry in the same call, so on a **single replica** it
+  normally takes effect on the next request. The bound is the cache lifetime
+  (`AXIAM__DB__RECORD_CACHE_TTL_SECS`): a request that read the record just
+  before the write may still serve it that long.
 
 > **⚠ Multi-replica caveat — the same 5 s as the other caches.** A change made
 > on another replica, or outside the owning repository (a restore, a direct
@@ -1895,7 +2688,7 @@ unlimited, matching its siblings `GET /roles` and `GET /resources`.
 
 | Key | Purpose |
 |---|---|
-| `AXIAM__RATE_LIMIT__LOGIN_PER_MIN` | Max `/auth/login` requests per minute per key (default `10`). |
+| `AXIAM__RATE_LIMIT__LOGIN_PER_MIN` | Max `/auth/login` requests per minute per key (default `10`). `/auth/federation/link-offer` and `/auth/federation/link-offer/decline` have the same limit, each in a bucket of its own (`federation_link_offer`, `federation_link_offer_decline`) that takes nothing from the sign-ins'. |
 | `AXIAM__RATE_LIMIT__REGISTER_PER_MIN` | Max register requests per minute per key (default `5`). |
 | `AXIAM__RATE_LIMIT__TOKEN_PER_MIN` | Max `/oauth2/token` requests per minute per key (default `120`). A token request carrying **no client credential** (a public client) is counted here like any other; a flood from one address meets `429` `rate_limit_exceeded` — see [Public clients](../admin/public-clients.md#rate-limiting). The 1.1.0 second bucket for such requests was removed in 1.1.1 (#685). |
 | `AXIAM__RATE_LIMIT__PASSWORD_RESET_PER_MIN` | Max password-reset requests per minute per key (default `3`). |
@@ -1908,7 +2701,7 @@ unlimited, matching its siblings `GET /roles` and `GET /resources`.
 | `AXIAM__RATE_LIMIT__DEVICE_AUTHORIZATION_PER_MIN` | Max `/oauth2/device_authorization` requests per minute per IP (default `12`). |
 | `AXIAM__RATE_LIMIT__BC_AUTHORIZE_PER_MIN` | Max CIBA backchannel authentication requests (`POST /oauth2/bc-authorize`) per minute (default `60`), in a bucket of its own keyed like `/oauth2/token` (`AXIAM__RATE_LIMIT__KEY` applies), plus a per-client bucket of the same size after authentication. Scaled by `AXIAM__RATE_LIMIT__PROFILE` (`gateway` 600, `mesh` 6000). Each user is sent at most three CIBA notifications a minute whatever this is set to. |
 | `AXIAM__RATE_LIMIT__BC_AUTHORIZE_PER_HINT` | Max `POST /oauth2/bc-authorize` calls **admitted per client per hint** in any ten-minute stretch (default `3`; #599, #639) — not a per-minute rate. Ten minutes is the longest a CIBA request may live, so this is also the most open requests one client can hold for one person. A call past it is answered `429 slow_down` before the hint is looked up, whoever the hint names; a refused call is not counted. Counted in the shared rate-limit table, so it holds across replicas — give every replica the same value. Never moved by a profile. Raise it only for a conformance or SDK integration run ([`../conformance/README.md`](../conformance/README.md#the-ciba-hint-cap-and-a-ciba-run)); must be at least `1`, and `0` stops the server at startup. |
-| `AXIAM__RATE_LIMIT__END_SESSION_PER_MIN` | The browser-endpoint preset, per IP except on the five federation flow routes, which are per verified principal (default `30`): `/oauth2/end_session`, the `/oauth2/authorize/logout` hop, `GET /oauth2/authorize` on both the bare and the per-tenant mount (bucket `oauth2_authorize`, #532), the SAML identity provider's browser routes, and the five authenticated federation flow routes (`POST /api/v1/federation/saml/authn-request`, `POST .../saml/acs`, `GET .../saml/metadata`, `POST .../oidc/authorize`, `POST .../oidc/callback`; buckets `federation_saml_authn_request`, `federation_link_saml_acs`, `federation_saml_metadata`, `federation_oidc_authorize`, `federation_link_oidc_callback`, #614; the two `link` names keep them apart from the unauthenticated first-time-SSO routes, which own `federation_saml_acs` and `federation_oidc_callback`, #632), each route in a bucket of its own and keyed on the caller's verified principal `(tenant, sub)` rather than its address (#633; a token that does not verify is keyed on its address; a `DPoP`-scheme token counts as verified from 1.1.1, #670). Never moved by a profile; raise it where many people start sign-ins from one address. A backend relaying many people's federated sign-ins to the five federation routes from one address does not need to: each person has their own bucket there, up to a per-address backstop at ten times this value (R110W2-01; 300 a minute at the default) that each of the five routes also carries outermost. It bounds one address holding many principals, applies with `AXIAM__RATE_LIMIT__SHARED` on or off, counts per replica and has no knob of its own. |
+| `AXIAM__RATE_LIMIT__END_SESSION_PER_MIN` | The browser-endpoint preset, per IP except on the five federation flow routes, which are per verified principal (default `30`): `/oauth2/end_session`, the `/oauth2/authorize/logout` hop, `GET /oauth2/authorize` on both the bare and the per-tenant mount (bucket `oauth2_authorize`, #532), the SAML identity provider's browser routes, and the five authenticated federation flow routes (`POST /api/v1/federation/saml/authn-request`, `POST .../saml/acs`, `GET .../saml/metadata`, `POST .../oidc/authorize`, `POST .../oidc/callback`; buckets `federation_saml_authn_request`, `federation_link_saml_acs`, `federation_saml_metadata`, `federation_oidc_authorize`, `federation_link_oidc_callback`, #614; the two `link` names keep them apart from the unauthenticated first-time-SSO routes, which own `federation_saml_acs` and `federation_oidc_callback`, #632), each route in a bucket of its own and keyed on the caller's verified principal `(tenant, sub)` rather than its address (#633; a token that does not verify is keyed on its address; a `DPoP`-scheme token counts as verified from 1.1.1, #670). Never moved by a profile; raise it where many people start sign-ins from one address. A backend relaying many people's federated sign-ins to the five federation routes from one address does not need to: each person has their own bucket there, up to a per-address backstop at ten times this value (R110W2-01; 300 a minute at the default) that each of the five routes also carries outermost. It bounds one address holding many principals, applies with `AXIAM__RATE_LIMIT__SHARED` on or off, counts per replica and has no knob of its own. The provider-linking routes under `/api/v1/users/me/federation-links` that reach a provider or verify its answer (`start`, `complete`, `native`, `native/start`, `step-up/start`, `step-up/complete`, and `offer/complete`, which checks a proof) carry the same per-principal limit and backstop, in the process only. |
 | `AXIAM__RATE_LIMIT__DEVICE_VERIFY_PER_MIN` | Max `/api/v1/device/verify` + `/device/decide` requests per minute per IP (default `10`). Bounded by the user-code brute-force assertion in `RateLimitConfig::validate`. |
 | `AXIAM__RATE_LIMIT__DCR_PER_MIN` | Max `POST /oauth2/register` (RFC 7591 dynamic client registration) requests per minute per IP (default `5` — the smallest limit in AXIAM). It is the only endpoint that **writes** for a caller holding no credential, and every accepted request allocates a client row that counts against the tenant's `dcr_max_clients`, so the thing being limited is an anonymous party's ability to fill a tenant's client table — not throughput. The honest traffic is one person registering one MCP client once. Never moved by `AXIAM__RATE_LIMIT__PROFILE`. See [`docs/admin/dynamic-client-registration.md`](../admin/dynamic-client-registration.md). |
 | `AXIAM__RATE_LIMIT__DIRECTORY_ADMIN_PER_MIN` | Max writes per minute per IP to the tenant directory management API — `PUT`, `PATCH`, `DELETE` on `/api/v1/tenants/{tenant_id}/directory` and `POST …/directory/links` (default `30`). Each write resolves a tenant-chosen host name (the address guard), and linking opens directory connections, so the limit bounds how fast an administrator, or a stolen administrator token, can use the routes as a resolver. One bucket per route: the configuration resource's three methods share one, the link route has its own. Reads are not limited. Never moved by `AXIAM__RATE_LIMIT__PROFILE`. See [Managing a tenant's directory](#managing-a-tenants-directory). |
@@ -2260,6 +3053,8 @@ restricted to **TLS 1.3 only**:
 | `AXIAM__SERVER__TLS__RELOAD_INTERVAL_SECS` | How often to re-read the pair and pick up a renewal, in seconds (default `3600`, `0` disables). |
 | `AXIAM__SERVER__TLS__CLIENT_AUTH` | Native client-certificate policy: `off` (default), `optional`, `required`. |
 | `AXIAM__SERVER__TLS__CLIENT_CA_PATH` | PEM bundle used to verify client certificates. Required when `CLIENT_AUTH` is not `off`. |
+| `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH` | Where the server writes the bundle of the CAs flagged as mTLS trust anchors (default `client-ca-bundle.pem` beside `CERT_PATH`). Must be writable; the listeners do not depend on the file. |
+| `AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS` | How often each replica re-reads from the database which CAs are flagged as mTLS trust anchors, in seconds (default `60`, kept within `5` to `3600`; cannot be turned off). A change made on another replica normally arrives at once over AMQP; this is the bound when that message is lost or there is no broker. See [`docs/pki/README.md`](../pki/README.md#every-replica-follows). |
 
 When `ENABLED` is `true`, both paths are mandatory and must point at readable,
 well-formed PEM files — the server **fails fast at startup** (it never falls back
@@ -2349,6 +3144,36 @@ against `AXIAM_BACKEND_SNI`, never against whatever address the lookup returned,
 so a wrong DNS answer fails the handshake rather than reaching a different
 server.
 
+### Outgoing connections: prefer the strongest key exchange
+
+`AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX` — default `false`.
+
+With `true`, AXIAM's own **outgoing** TLS connections offer SecP384r1MLKEM1024
+(ML-KEM-1024 with P-384) first, then X25519MLKEM768, SecP256r1MLKEM768, X25519,
+P-256 and P-384. It is a preference, not a requirement: a peer that lacks the
+first group still gets another one.
+
+- **What follows it.** HTTPS (Vault, identity providers, webhooks, SCIM
+  targets, mail APIs), the broker over AMQPS, LDAP directories, SMTP, and the
+  datastore when its URL is `https://` or `wss://`, `axiam-server setup-token
+  --remint` included.
+- **What does not.** AXIAM's REST and gRPC listeners: there the client's order
+  decides, so a client that lists SecP384r1MLKEM1024 first gets it without any
+  setting. `axiam-server healthcheck` ignores the setting too, and offers
+  classical groups only; it probes the server on the same host. The frontend's
+  nginx and your TLS edge have settings of their own.
+- **When it matters.** Without it, a server on OpenSSL 3.5 that has
+  SecP384r1MLKEM1024 and X25519, but not X25519MLKEM768, can choose X25519, which
+  is classical ([the edge](#the-edge-tls-13-and-post-quantum-key-exchange)).
+- **What it costs.** The first `ClientHello` grows from about 1.5 KB to about
+  3 KB, because ML-KEM-1024 keys are larger, and carries key shares for the two
+  first groups only. A server without ML-KEM needs one more round trip, until
+  the client remembers which group that server chose. Check a firewall or an old TLS proxy on the way out that drops large or
+  split `ClientHello` messages.
+- **Who reads it.** The server, once at start. A value that is not a boolean, an
+  empty one included, **stops the start**. A server that has the setting on says
+  so in its log.
+
 ### The gRPC listener: TLS and client certificates
 
 The gRPC listener (`:50051`) terminates TLS itself when both of its certificate
@@ -2391,7 +3216,9 @@ self-signed OAuth2 clients, and the token endpoint they use is not served here.
 - `CLIENT_AUTH` is not one of the three words;
 - `CLIENT_AUTH` is `optional` or `required` but `CLIENT_CA_PATH` is unset;
 - `CLIENT_CA_PATH` is set but `CLIENT_AUTH` is `off`;
-- the bundle is unreadable, unparsable or empty;
+- a bundle of your own is unreadable, unparsable or empty (a listener on the
+  bundle AXIAM writes starts without a flagged CA; see
+  [When no CA is flagged](../pki/README.md#when-no-ca-is-flagged));
 - either client-auth variable is set while the listener is **plaintext**
   (neither certificate variable set, or only one of them).
 
@@ -2406,15 +3233,17 @@ bundle the REST listener uses: `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH`, or
 `client-ca-bundle.pem` beside `AXIAM__SERVER__TLS__CERT_PATH`. The two
 listeners then trust the same CAs. Flagging or unflagging a CA as an mTLS trust
 anchor in the admin console rewrites that file and reloads **both** listeners
-without a restart. The gRPC listener has its own verifier, because its policy
+without a restart, on every replica (see
+[`docs/pki/README.md`](../pki/README.md#every-replica-follows)). The gRPC
+listener has its own verifier, because its policy
 can differ from REST's (for example REST `optional` for browsers and gRPC
-`required` for the mesh). On each reload it re-reads its own bundle, so it never
-trusts a set that its next boot would not read. A reload that finds that file
-unreadable or empty logs an error and **keeps the previous anchors**; it never
-falls back to asking for nothing. If the gRPC bundle is a separate file you
-curate yourself, a reload re-reads it and nothing else changes. The gRPC
-listener is reloaded even when the REST half of the same reload is refused; the
-response then reports both failures.
+`required` for the mesh). It takes the flagged CAs from memory, as the REST
+listener does, so it does not depend on whether the file could be written. If the
+gRPC bundle is a separate file you curate yourself, a reload re-reads it and
+nothing else changes; a file that is then unreadable or empty is logged as an
+error and the listener **keeps the previous anchors**. The gRPC listener is
+reloaded even when the REST half of the same reload is refused; the response then
+reports both failures.
 
 ### Client certificates through a proxy
 
@@ -2857,6 +3686,33 @@ configure and it is not covered here.
 | `AXIAM__AMQP__CONNECT_TIMEOUT_MS` | `30000` | Budget for one connection attempt. lapin has none of its own, so without this a broker whose port is published but whose TLS listener never answers leaves the connect pending forever — no error, no retry, no log line. Raise it for a broker behind a slow link; do not disable it. |
 | `AXIAM__AMQP__INTERNAL_QUEUES__REQUIRE_SIGNATURE` | `true` | Whether the mail and outbound consumers refuse a message without the signed envelope ([SA-14](#the-server-internal-queues-are-signed-too-sa-14)). Set `false` for **one** rolling deployment only. A failing envelope is refused either way. |
 | `AXIAM__AMQP__INTERNAL_QUEUES__MAX_AGE_SECS` | `86400` | How long a signed message may wait in the mail and outbound queues before it is refused as stale, and how long its nonce is kept ([SA-14](#the-server-internal-queues-are-signed-too-sa-14)). Covers the longest retry schedule and a day-long consumer outage; raised to `AXIAM__AMQP__REPLAY_SKEW_SECS` if set lower. A future-dated `issued_at` is still bounded by the replay skew. |
+| `AXIAM__AMQP__AUTHZ_REPLY_QUEUES` | *(empty)* | Named queues that an authorization request may ask its answer on, beside those the broker names: comma-separated, each exact or a prefix ending in `*` ([Reply queues of authorization requests](#reply-queues-of-authorization-requests-h-034)). |
+
+### Reply queues of authorization requests (H-034)
+
+The server publishes a decision with its own rights on the broker. It therefore
+answers on the queue that a request's `reply_to` names only when that is
+
+1. an exclusive queue the broker named (`amq.gen-…`; what the requesters bundled
+   with the SDKs use), or RabbitMQ direct reply-to (`amq.rabbitmq.reply-to`); or
+2. a queue listed in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`, for example
+   `billing.authz-replies,orders.replies.*`: names separated by commas, each
+   exact or a prefix of at least four characters that ends in one `*`. The other
+   characters may be letters, digits and `_ . : -`. An entry that reaches names
+   beginning `axiam.` or `amq.`, or is malformed, stops the server at start.
+
+Any other request is decided too, and its answer goes to the shared
+`axiam.authz.response` queue. There the broker drops it after 60 seconds, so that
+answers nobody waits for do not pile up; the answer to a request without
+`reply_to` stays until it is read. (RabbitMQ drops an expired message when it is
+the oldest of the queue, so one behind an unread answer of the second kind stays
+as long as that one.) The server then logs a warning that names the
+tenant and the queue, at most one per tenant and minute. That warning is what you
+see: the server also counts these answers, but the count is internal and is not
+exported as a metric. A requester that reads only its own
+queue times out, which denies. List only queues that belong to consumers of
+decisions: whoever may publish requests can have the server write into every
+listed queue.
 
 ## Minimal profile (no broker)
 
@@ -3237,6 +4093,24 @@ rows of deliveries lost on restart, external audit ingestion — is reviewed pat
 by path in
 [`claude_dev/audit-durability-review-minimal-profile-2026-10-05.md`](../../claude_dev/audit-durability-review-minimal-profile-2026-10-05.md).
 
+#### The session sweep (`session_sweep`)
+
+The cleanup task's `session_sweep` job (on `GET /health/jobs`, run at the cleanup
+interval by every replica) deletes `session` rows **24 hours** past their expiry
+and the `session_client` rows (which clients took part in a session) that
+nothing needs any more. A session stays while an unexpired refresh token of it,
+or of its lineage, is not revoked, or was rotated within those 24 hours; a
+participation stays while its session, its lineage or such a token exists, and
+for 10 minutes after the job first finds none of them, so that a slow console
+refresh, which replaces the session row, does not lose it. A run reads at most
+10 000 rows of each table (20 pages of 500, each a range of record keys, so a
+page costs the same however large the table is) and the next tick goes on where
+it stopped, so the first runs after an upgrade, which find every session that
+ever expired, work through the backlog over as many ticks as it needs. Once a
+table has been read to its end the job leaves it alone for **six hours**, so an
+expired row can stay about that much longer than 24 hours. The position is kept
+in memory: every start, and every replica, begins with a pass of its own.
+
 #### The refresh-token sweep (`oauth2_refresh_token`)
 
 The cleanup task's `oauth2_refresh_token` job (on `GET /health/jobs`, run at the
@@ -3384,7 +4258,43 @@ source docker/.secrets/minimal-credentials.env   # the datastore credentials
 # a distroless image has no shell, so read the volume rather than the container:
 docker run --rm -v axiam-minimal_gdpr-audit-dlq:/d busybox cat /d/gdpr-audit-dlq.jsonl > gdpr-audit-dlq.jsonl
 
-jq -r '(if has("entry") then .entry else . end) as $e | (.occurred_at // null) as $at | (.reason // null) as $why | ($e.metadata // {}) as $m | ((if ($m|type) == "object" then $m else {original_metadata: $m} end) + (if $at then {occurred_at: $at} else {} end) + (if $why then {dead_lettered_reason: $why} else {} end)) as $meta | "CREATE type::record(\"audit_log\", <string>rand::uuid::v7()) SET tenant_id = \($e.tenant_id|@json), actor_id = \($e.actor_id|@json), actor_type = \($e.actor_type|@json), action = \($e.action|@json), resource_id = \($e.resource_id // null | if . == null then "NONE" else @json end), outcome = \($e.outcome|@json), ip_address = \($e.ip_address // null | if . == null then "NONE" else @json end), organization_id = \($e.organization_id // null | if . == null then "NONE" else @json end), metadata = \($meta|tojson);"' \
+jq -r '(if has("entry") then .entry else . end) as $e
+  | (.occurred_at // null) as $at | (.reason // null) as $why | ($e.metadata // {}) as $m
+  | ((if ($m|type) == "object" then $m else {original_metadata: $m} end)
+     + (if $at then {occurred_at: $at} else {} end)
+     + (if $why then {dead_lettered_reason: $why} else {} end)) as $meta
+  # What an erasure leaves of a line whose actor it has erased.
+  | ($meta | del(.forwarded_for_claimed, .client_ip_unverified)
+     | reduce ("email", "username", "name", "display_name", "phone") as $k
+         (.; if has($k) then .[$k] = "[redacted]" else . end)) as $clean
+  | (if ($meta.grantee | type) == "object" and $meta.grantee.kind == "user"
+     then $meta.grantee else null end) as $grantee
+  # The account a question to a reactor was about.
+  | (if $e.action | startswith("reactor.") then $meta.account_id else null end) as $about
+  | def q: if . == null then "NONE" else @json end;
+    def nil: "00000000-0000-0000-0000-000000000000";
+    # The person a refused role assignment names, on either side of the change.
+    def side($k): if ($e.action | IN("network_role.assign_refused", "network_role.unassign_refused"))
+      and ($meta[$k] | type) == "object" then $meta[$k] else {} end;
+    def without_user($k): {($k): (side($k) + {user: nil})} | tojson;
+    def proof: "(SELECT VALUE pseudonym FROM erasure_proof WHERE user_id = \(q))[0]";
+    "{ LET $a = \($e.actor_id | proof); LET $r = \($e.resource_id | proof); LET $g = \($grantee.id | proof); "
+  + "LET $x = \(side("after").user | proof); LET $y = \(side("before").user | proof); "
+  + "LET $q = \($about | proof); "
+  + "LET $erased = $a != NONE AND \($e.action|@json) != \"gdpr.user_pseudonymized\"; "
+  + "LET $m = IF $erased { object::extend(\($clean|tojson), { actor_pseudonym: $a }) } ELSE { \($meta|tojson) }; "
+  + "LET $m = IF $g != NONE { object::extend($m, { grantee: \(($grantee // {}) + {id: nil} | tojson) }) } ELSE { $m }; "
+  + "LET $m = IF $x != NONE { object::extend($m, \(without_user("after"))) } ELSE { $m }; "
+  + "LET $m = IF $y != NONE { object::extend($m, \(without_user("before"))) } ELSE { $m }; "
+  + "LET $m = IF $q != NONE { object::extend($m, { account_id: \"\(nil)\" }) } ELSE { $m }; "
+  + "CREATE type::record(\"audit_log\", <string>rand::uuid::v7()) SET tenant_id = \($e.tenant_id|@json), "
+  + "actor_id = IF $erased { \"00000000-0000-0000-0000-000000000000\" } ELSE { \($e.actor_id|@json) }, "
+  + "actor_type = \($e.actor_type|@json), action = \($e.action|@json), "
+  + "resource_id = IF $r != NONE { \"00000000-0000-0000-0000-000000000000\" } ELSE { \($e.resource_id | q) }, "
+  + "outcome = \($e.outcome|@json), "
+  + "ip_address = IF $erased { NONE } ELSE { \($e.ip_address | q) }, "
+  + "organization_id = \($e.organization_id | q), "
+  + "metadata = $m; };"' \
     gdpr-audit-dlq.jsonl \
   | docker exec -i axiam-minimal-surrealdb /surreal sql --endpoint ws://127.0.0.1:8000 \
       --user "$AXIAM__DB__USERNAME" --pass "$AXIAM__DB__PASSWORD" --ns axiam --db axiam --hide-welcome
@@ -3421,7 +4331,15 @@ GDPR record, so keep the log with the file). A system-partition line (nil
 `tenants.purged` record, or a request row whose organization was resolved — and
 the recipe writes it back, so `GET /api/v1/audit-logs/system` returns the
 replayed row to that organization; a line without one replays with none and is
-returned to nobody, exactly as it would have been written. Like every audit row, it can
+returned to nobody, exactly as it would have been written. **A line written before someone was erased still names them.** Each statement
+therefore looks the line's actor, its resource and the person a role change names
+(the grantee, or the user of a refused one) up in the erasure
+record (`erasure_proof`) and writes an erased person as the erasure's own scrub
+would have left them: nil id, no client address, personal metadata keys
+redacted. Replay with this statement, not one of your own, and against the
+datastore that holds the erasure records. A tenant that has been purged since
+has none left, so do not replay its lines (the nil-tenant records of its
+deletion and purge are fine). Like every audit row, it can
 neither be updated nor deleted afterwards, so **replay each line once**. Note how many lines you
 replayed (`wc -l gdpr-audit-dlq.jsonl`) and start the next replay after them
 (`tail -n +N`). Do not rename or delete the file while the server runs: the
@@ -4065,13 +4983,14 @@ removed, only aged out. `AXIAM__AUDIT_RETENTION_DAYS` bounds the *retention*
 side (default 730 days, the table's only deletion path). This bounds the
 **collection** side, which was previously not configurable at all.
 
-With it on, two fields are reduced immediately before the append — after it
+With it on, four fields are reduced immediately before the append — after it
 there is no second chance, by construction:
 
 | Field | Becomes | Kept for |
 |---|---|---|
 | `ip_address` | the `/24` (IPv4) or `/48` (IPv6) prefix, e.g. `203.0.113.42` → `203.0.113.0/24` | seeing a pattern, correlating a burst, answering "was this the office" |
 | `metadata.user_agent`, where a producer sets one | a coarse family — `Firefox`, `Chrome`, `curl`, `other` | the part an investigation reads |
+| `metadata.forwarded_for_claimed`, `metadata.client_ip_unverified` | the same prefix as `ip_address` | the same; the log events of a token exchange that name `client_ip_unverified` shorten it too |
 
 An address that does not parse is **dropped** rather than written through: a
 value that cannot be parsed cannot be shown to have been minimised, and passing

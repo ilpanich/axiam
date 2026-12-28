@@ -20,7 +20,10 @@ sustains).
 ## 2. The contract being measured (from `crates/axiam-amqp`)
 
 - **Request queue:** `axiam.authz.request` (`connection::queues::AUTHZ_REQUEST`).
-- **Response queue:** `axiam.authz.response` (`AUTHZ_RESPONSE`).
+- **Response queue:** `axiam.authz.response` (`AUTHZ_RESPONSE`). A `reply_to` of
+  the harness's own is honoured since 1.8.0 only for a queue the broker named
+  (`amq.gen-…`, or direct reply-to) or one listed in
+  `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`; any other answer goes to the shared queue.
 - **Request message** (`messages::AuthzRequest`): `correlation_id`,
   `tenant_id`, `subject_id`, `action`, `resource_id`, `scope?`, `key_version`
   (currently `2`), `nonce` (unique per message), `issued_at`, and an

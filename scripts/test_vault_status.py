@@ -60,6 +60,11 @@ class SecretPresence(unittest.TestCase):
         body = {"data": {"data": {"auth_pepper": "x", "someone_elses_key": "y"}}}
         self.assertEqual(unexpected_fields(body), ["someone_elses_key"])
 
+    def test_the_previous_pepper_is_known_but_not_expected(self):
+        body = {"data": {"data": {"auth_pepper_previous": "x"}}}
+        self.assertEqual(unexpected_fields(body), [])
+        self.assertNotIn("auth_pepper_previous", secret_presence(body))
+
     def test_a_response_with_no_data_is_all_missing(self):
         self.assertEqual(len(secret_presence({})), len(EXPECTED))
 

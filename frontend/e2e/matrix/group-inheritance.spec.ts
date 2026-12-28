@@ -1,5 +1,10 @@
 import { test, expect } from "@playwright/test";
-import { authzCheck, ensureOnApp, readFixture } from "../helpers/matrix";
+import {
+  authzCheck,
+  ensureOnApp,
+  readFixture,
+  blocked,
+} from "../helpers/matrix";
 import { storageStateFor } from "../helpers/matrix-fixture";
 
 /**
@@ -34,10 +39,7 @@ test.describe("group inheritance", () => {
     const group = groupId();
     const root = fx.resources["root"];
     if (!user || !group || !root) {
-      test.skip(
-        true,
-        `unverified — blocked: ${fx.problems.join("; ") || "group fixture incomplete"}`,
-      );
+      blocked(`${fx.problems.join("; ") || "group fixture incomplete"}`);
       return;
     }
 
@@ -113,10 +115,7 @@ test.describe("group inheritance", () => {
     const group = groupId();
     const root = fx.resources["root"];
     if (!sa || !group || !root) {
-      test.skip(
-        true,
-        `unverified — blocked: ${fx.problems.join("; ") || "service-account fixture incomplete"}`,
-      );
+      blocked(`${fx.problems.join("; ") || "service-account fixture incomplete"}`);
       return;
     }
 

@@ -2,11 +2,15 @@ name: SDK Artifact Drift (cross-repo)
 
 # publishing-and-secrets.md §8 — the second half of R5.8.
 #
-# Three artifacts are authored HERE and vendored into every SDK repo:
+# These artifacts are authored HERE and vendored into every SDK repo:
 #   sdks/CONTRACT.md              -> <sdk repo>/CONTRACT.md
 #   sdks/openapi.json             -> <sdk repo>/openapi.json
 #   sdks/opaque-test-vectors.json -> <sdk repo>/opaque-test-vectors.json
 #   proto/axiam/v1/*.proto        -> <sdk repo>/proto/axiam/v1/*.proto
+#
+# One more goes into every SDK repo, at a path that differs per repo (the table is
+# PER_REPO_ARTIFACT_PATHS in the script):
+#   sdks/webhook-signature-vectors.json -> <sdk repo>/<its test tree>
 #
 # Plus one tree vendored into a SINGLE repo:
 #   crates/axiam-opaque/src -> axiam-rust-sdk/vendor/axiam-opaque/src

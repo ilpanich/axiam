@@ -113,7 +113,7 @@ tenant or organization, not to an individual data subject), or (c)
 short-lived security/token material deliberately excluded by design
 (`oauth2_refresh_token`, `oauth2_auth_code`, `password_reset_token`,
 `email_verification_token`, `password_history`, `saml_replay`,
-`federation_login_state`, `account_deletion`, `export_job`,
+`federation_login_state`, `federation_link_step_up`, `federation_link_offer`, `account_deletion`, `export_job`,
 `erasure_proof`) — consistent with the same "no live credential/token
 material in the export" principle already applied to sessions and WebAuthn
 above. "Short-lived" describes the token, not the row, and the row names the
@@ -133,6 +133,21 @@ Phase 25 and is **not re-derived for them here** (amended 2026-10-23, R112-13,
 #806; the erasure and export coverage of the newer tables is described in the
 sections that introduced each). **No user-owned table was missing from the
 export blob at Phase 25.**
+
+### Export jobs: what blocks a new request, and when a job is deleted
+
+A second export request is refused (`409`) only while a job is **live**: still
+queued, or ready with a download link that has not expired. A failed, expired or
+downloaded job blocks nothing, so the person can ask again. The cleanup task's
+`gdpr_export_retention` job (on `GET /health/jobs`) deletes every job that is
+over, with the encrypted export a ready one holds; an expired link then answers
+`404`. Erasing or deleting an account deletes all of its export jobs in the same
+transaction as the change to the account.
+
+The cleanup task also deletes used and expired password-reset and e-mail
+verification tokens (the `password_reset_token` and `email_verification_token`
+jobs). One minted since UTC midnight stays until the day is over, because the
+daily mail limit counts it; a live token is never touched.
 
 ### Encryption at rest and the optional PGP layer
 
@@ -186,11 +201,15 @@ invoked as a deliberate additional step rather than an always-on default.
   user UUID no longer appears anywhere in the row, and `ip_address` is
   nulled, together with the request row's second client address,
   `metadata.forwarded_for_claimed` (the caller's leftmost `X-Forwarded-For`
-  entry, recorded since 1.1.2 when it differs from `ip_address`; #752, #794).
+  entry, recorded since 1.1.2 when it differs from `ip_address`; #752, #794),
+  and `metadata.client_ip_unverified`, the address a backend named for the user
+  on a token exchange that was refused for the account's sake (H-149).
   A `network_role.*` row written by someone else that names the erased user
   as its grantee, a success row (`grantee.id`) or a refused write's
   (`before.user` / `after.user`), has that id set to the nil UUID too (#758,
-  #802). The one row that names the erased account by id is the erasure's
+  #802). So has a `reactor.*` row about a question to a reactor whose sign-in or
+  token was the erased user's: its actor is the system, and the account in
+  `metadata.account_id` becomes the nil UUID. The one row that names the erased account by id is the erasure's
   own record, `gdpr.user_pseudonymized`, written after the scrub with the
   anonymized row's id as its actor and only the pseudonym and a certificate
   count in its metadata; the scrub never rewrites it, so a unit that runs late
@@ -472,6 +491,58 @@ and `tenant_test.rs::an_audit_row_written_after_the_export_survives_the_purge`;
 and, for the certificate retention,
 `crl_test.rs::a_deleted_tenants_certificates_stay_on_the_crl_until_they_expire`.
 
+### Known limit: tenants removed without a deletion record
+
+Pseudonymisation covers every tenant of the person's organization. A tenant the
+purge has removed is found through its `tenants.deleted` or `tenants.purged`
+record in the system log. **A tenant removed with no such record** (an orphan of
+a deletion made before deletion records existed, or rows deleted by hand) **cannot be found**: audit
+rows naming the person there are not pseudonymised, and stay until audit
+retention removes them.
+
+A crashed organization delete leaves its mark, which refuses new tenants; the
+cleanup task's `organization_delete_mark` job clears a mark no running delete has
+stamped for an hour.
+
+### Personal data outside the user record
+
+The `user` table's columns are declared in `axiam_core::personal_data::USER_COLUMNS`.
+The other places that hold an IP address, a user agent or a copy of a person's
+data are declared beside it in `STORES_OUTSIDE_USER_ROW`, and
+`personal_data_gate.rs` fails when a table with an `ip_address` or `user_agent`
+column is missing from it.
+
+| Store | Data | At erasure or deletion | Until |
+|---|---|---|---|
+| `session` | IP address, user agent | deleted | 24 hours after it expires, while no refresh token still uses it |
+| `session_client` | which clients took part in a session | deleted | its session and refresh tokens are gone |
+| `export_job` | the encrypted export | deleted | the job is over (see §1) |
+| `audit_log` | IP address | cleared by Art. 17 erasure only | audit retention |
+| `consent` | IP address, user agent | cleared, by erasure and by administrative deletion; the record is kept | the tenant is purged |
+| `rate_limit_bucket` | client address in the record key | untouched | within the hour |
+
+**An address a backend sends (H-149).** A client that exchanges a token can name
+the end user's address in `axiam_client_ip`. AXIAM keeps it as
+`client_ip_unverified` in the audit row of an exchange refused for the account's
+sake, under the rules of `audit_log` above. It also writes it to the
+`oauth2.token_exchange` events of the server log, whose retention the operator
+sets, and sends it to the tenant's reactors. It is in no token or session.
+Without the parameter nothing is recorded. The controller of the calling service
+needs its own legal basis for passing it on.
+
+`consent` rows are the Art. 7(1) record that consent was given. What was agreed,
+its version, when, and the account id (by then a pseudonymous tombstone) stay;
+the IP address and user agent of that moment are removed, in the same
+transaction as the rest of the erasure, so no erasure proof is written when
+that fails. For accounts removed before this was so, whether erased under
+Art. 17 or deleted by an administrator, the cleanup task's
+`erased_consent_client_data` job clears them: it goes over the consent table once
+after each start and then once a day, at most 25,000 rows a run, and clears the
+rows whose account is a tombstone or no longer exists.
+
+The cleanup task's `session_sweep` job deletes expired sessions and the
+participation records that are no longer needed, in bounded batches.
+
 ---
 
 ## 2a. Audit collection minimisation (Art. 5(1)(c) — data minimisation)
@@ -487,16 +558,21 @@ only deletion path). Collection was not configurable at all, which is the
 remaining half of Art. 5(1)(c): a deployment whose lawful basis does not support
 holding a full client address for two years had nothing to turn off.
 
-With minimisation on, three fields are reduced **before** the append:
+With minimisation on, four fields are reduced **before** the append:
 
 | Field | Minimised to | Why this granularity |
 |---|---|---|
 | `ip_address` | `/24` (IPv4) or `/48` (IPv6) prefix | Keeps the network an action came from and drops the part that identifies a subscriber line or a device |
 | `metadata.user_agent` | a coarse family (`Firefox`, `curl`, `other`) | A full user-agent string is a fingerprint; the family is what an investigation reads |
 | `metadata.forwarded_for_claimed` | the same prefix as `ip_address` | The request row's claimed address (#752) is a client address too (#794) |
+| `metadata.client_ip_unverified` | the same prefix as `ip_address` | The address a backend names for the end user on a token exchange (H-149) |
 
 An address that does not parse is dropped rather than written through: a value
 that cannot be parsed cannot be shown to have been minimised.
+
+The three log events that name `client_ip_unverified` beside such a row
+(`oauth2.token_exchange`, `oauth2.token_exchange.subject_refused`,
+`oauth2.token_exchange.reactor_refused`) shorten it in the same way.
 
 **Three limits, each deliberate and each stated rather than discovered.**
 
@@ -522,8 +598,8 @@ that cannot be parsed cannot be shown to have been minimised.
    startup, exactly as retention is.
 
 **Erasure and export keep working, and the reason is worth stating.** The Art.
-17 scrub (`pseudonymize_actor`, §2) clears `ip_address` and
-`metadata.forwarded_for_claimed` outright, so a truncated value is erased by the
+17 scrub (`pseudonymize_actor`, §2) clears `ip_address`,
+`metadata.forwarded_for_claimed` and `metadata.client_ip_unverified` outright, so a truncated value is erased by the
 same statement as a whole one. The Art. 15 export's
 `audit_entries` section (§1) reads `action`, `outcome`, `timestamp` and
 `resource_id` — never the address — so a data subject's inventory is identical

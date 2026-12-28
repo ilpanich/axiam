@@ -1,5 +1,10 @@
 import { test, expect } from "@playwright/test";
-import { authzCheck, ensureOnApp, readFixture } from "../helpers/matrix";
+import {
+  authzCheck,
+  ensureOnApp,
+  readFixture,
+  blocked,
+} from "../helpers/matrix";
 import { storageStateFor } from "../helpers/matrix-fixture";
 
 /**
@@ -152,10 +157,9 @@ test.describe("resource hierarchy and deny-override", () => {
     const viewer = fx.users["viewer"];
     const roleId = fx.roles["mx-role-scope-deny"];
     if (!viewer || !roleId || !fx.scopes["invoices"] || !fx.scopes["reports"]) {
-      test.skip(
-        true,
-        "unverified — blocked: the scoped-deny role or its scopes were not built " +
-          `(${fx.problems.join("; ") || "no reason recorded"})`,
+      blocked(
+        "the scoped-deny role or its scopes were not built " +
+          `(${fx.problems.join("; ") || "no reason recorded"})`
       );
       return;
     }

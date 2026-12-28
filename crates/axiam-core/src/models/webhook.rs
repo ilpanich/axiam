@@ -1,7 +1,7 @@
 //! Webhook domain model.
 //!
 //! Webhooks enable real-time event delivery to external systems
-//! via HTTPS POST with HMAC-SHA256 signature verification.
+//! via HTTPS POST, signed with the webhook's shared secret (HMAC).
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -38,14 +38,33 @@ pub struct Webhook {
     pub url: String,
     /// Event types this webhook is subscribed to (e.g., `["user.created", "auth.login"]`).
     pub events: Vec<String>,
-    /// HMAC-SHA256 shared secret for signing payloads (stored server-side
+    /// Shared secret deliveries are signed with (stored server-side
     /// AES-256-GCM encrypted, never returned in API responses).
     #[serde(skip_serializing)]
     pub secret: String,
+    /// The secret that [`Self::secret`] replaced, stored the same way (CA-08).
+    /// It signs too while [`Self::previous_secret_expires_at`] lies ahead, so
+    /// that a receiver still holding it keeps verifying.
+    #[serde(default, skip_serializing)]
+    pub previous_secret: Option<String>,
+    /// When [`Self::previous_secret`] stops signing. The row can outlive that
+    /// moment until a sweep clears it: read it with
+    /// [`Self::active_previous_secret`].
+    #[serde(default)]
+    pub previous_secret_expires_at: Option<DateTime<Utc>>,
     pub enabled: bool,
     pub retry_policy: RetryPolicy,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl Webhook {
+    /// The previous secret and the end of its grace window, while that window
+    /// is open at `now`.
+    pub fn active_previous_secret(&self, now: DateTime<Utc>) -> Option<(&str, DateTime<Utc>)> {
+        let expires_at = self.previous_secret_expires_at.filter(|at| *at > now)?;
+        Some((self.previous_secret.as_deref()?, expires_at))
+    }
 }
 
 /// Manual `Debug` impl (SEC-067 / SECHRD-09 / D-06): redacts the HMAC secret
@@ -58,6 +77,14 @@ impl std::fmt::Debug for Webhook {
             .field("url", &self.url)
             .field("events", &self.events)
             .field("secret", &"[REDACTED]")
+            .field(
+                "previous_secret",
+                &self.previous_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "previous_secret_expires_at",
+                &self.previous_secret_expires_at,
+            )
             .field("enabled", &self.enabled)
             .field("retry_policy", &self.retry_policy)
             .field("created_at", &self.created_at)
@@ -72,7 +99,7 @@ pub struct CreateWebhook {
     pub tenant_id: Uuid,
     pub url: String,
     pub events: Vec<String>,
-    /// HMAC-SHA256 shared secret for signing payloads.
+    /// Shared secret for signing payloads.
     pub secret: String,
     pub retry_policy: Option<RetryPolicy>,
 }
@@ -98,10 +125,22 @@ pub struct UpdateWebhook {
     pub events: Option<Vec<String>>,
     pub enabled: Option<bool>,
     pub retry_policy: Option<RetryPolicy>,
-    /// New HMAC-SHA256 shared secret (already encrypted by the caller before
-    /// reaching the repository — D-02 secret rotation). `None` leaves the
-    /// stored secret untouched.
+    /// New shared secret (already encrypted by the caller before reaching the
+    /// repository — D-02 secret rotation). `None` leaves the stored secret
+    /// untouched. The replaced one becomes the previous secret in the same
+    /// statement (CA-08).
     pub secret: Option<String>,
+    /// How long the replaced secret keeps signing; `0` ends it at once. Read
+    /// only together with [`Self::secret`].
+    pub secret_grace_secs: u32,
+    /// The stored (encrypted) secret that [`Self::secret`] is meant to replace.
+    /// When it is no longer the stored one, nothing is written and the update
+    /// answers [`AxiamError::Conflict`](crate::error::AxiamError::Conflict):
+    /// the caller compared the new secret with a value that has since changed.
+    pub expected_secret: Option<String>,
+    /// End an open grace window now, keeping the current secret: the previous
+    /// one is deleted (S5 review B4). Read only without [`Self::secret`].
+    pub end_secret_grace: bool,
 }
 
 /// Manual `Debug` impl (SEC-067): redact the rotated secret from `{:?}`.
@@ -113,6 +152,12 @@ impl std::fmt::Debug for UpdateWebhook {
             .field("enabled", &self.enabled)
             .field("retry_policy", &self.retry_policy)
             .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
+            .field("secret_grace_secs", &self.secret_grace_secs)
+            .field(
+                "expected_secret",
+                &self.expected_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("end_secret_grace", &self.end_secret_grace)
             .finish()
     }
 }
@@ -132,6 +177,12 @@ mod tests {
 
     const SECRET: &str = "s3cr3t-hmac-key-do-not-log";
 
+    /// The secret before the last rotation: one value per process.
+    fn previous_secret() -> &'static str {
+        static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        VALUE.get_or_init(|| Uuid::new_v4().to_string())
+    }
+
     fn webhook() -> Webhook {
         Webhook {
             id: Uuid::new_v4(),
@@ -139,6 +190,8 @@ mod tests {
             url: "https://hooks.example.test/axiam".into(),
             events: vec!["user.created".into(), "auth.login".into()],
             secret: SECRET.into(),
+            previous_secret: Some(previous_secret().into()),
+            previous_secret_expires_at: Some(Utc::now()),
             enabled: true,
             retry_policy: RetryPolicy::default(),
             created_at: Utc::now(),

@@ -44,6 +44,10 @@ struct FederationConfigRow {
     token_exchange_scope_map_json: Option<String>,
     token_exchange_max_token_age_secs: Option<i64>,
     token_exchange_max_lifetime_secs: Option<i64>,
+    // H-092 (schema v129): absent on an older row, which reads as "any client"
+    // and "not single-use".
+    token_exchange_allowed_client_ids: Option<Vec<String>>,
+    token_exchange_single_use: Option<bool>,
     // Login-provider columns (schema v52) — every one is optional or
     // DEFAULT-ed, so a pre-v52 row hydrates to exactly today's behaviour.
     provider_kind: Option<String>,
@@ -60,6 +64,8 @@ struct FederationConfigRow {
     button_icon: Option<String>,
     // #531 (schema v92) — absent on a pre-v92 row, which reads as `false`.
     allow_sha1_signatures: Option<bool>,
+    // LINK-MANAGED (schema v142) — absent on an older row: manages nothing.
+    manages_accounts: Option<bool>,
     // #530 (schema v93) — absent on a pre-v93 row: no metadata signature check.
     idp_metadata_signing_cert_pem: Option<String>,
     // G-A native sign-in trust (schema v111) — absent on a pre-v111 row,
@@ -96,6 +102,10 @@ struct FederationConfigRowWithId {
     token_exchange_scope_map_json: Option<String>,
     token_exchange_max_token_age_secs: Option<i64>,
     token_exchange_max_lifetime_secs: Option<i64>,
+    // H-092 (schema v129): absent on an older row, which reads as "any client"
+    // and "not single-use".
+    token_exchange_allowed_client_ids: Option<Vec<String>>,
+    token_exchange_single_use: Option<bool>,
     // Login-provider columns (schema v52) — every one is optional or
     // DEFAULT-ed, so a pre-v52 row hydrates to exactly today's behaviour.
     provider_kind: Option<String>,
@@ -112,6 +122,8 @@ struct FederationConfigRowWithId {
     button_icon: Option<String>,
     // #531 (schema v92) — absent on a pre-v92 row, which reads as `false`.
     allow_sha1_signatures: Option<bool>,
+    // LINK-MANAGED (schema v142) — absent on an older row: manages nothing.
+    manages_accounts: Option<bool>,
     // #530 (schema v93) — absent on a pre-v93 row: no metadata signature check.
     idp_metadata_signing_cert_pem: Option<String>,
     // G-A native sign-in trust (schema v111) — absent on a pre-v111 row,
@@ -148,6 +160,10 @@ struct FederationConfigListRow {
     token_exchange_scope_map_json: Option<String>,
     token_exchange_max_token_age_secs: Option<i64>,
     token_exchange_max_lifetime_secs: Option<i64>,
+    // H-092 (schema v129): absent on an older row, which reads as "any client"
+    // and "not single-use".
+    token_exchange_allowed_client_ids: Option<Vec<String>>,
+    token_exchange_single_use: Option<bool>,
     // Login-provider columns (schema v52) — every one is optional or
     // DEFAULT-ed, so a pre-v52 row hydrates to exactly today's behaviour.
     provider_kind: Option<String>,
@@ -164,6 +180,8 @@ struct FederationConfigListRow {
     button_icon: Option<String>,
     // #531 (schema v92) — absent on a pre-v92 row, which reads as `false`.
     allow_sha1_signatures: Option<bool>,
+    // LINK-MANAGED (schema v142) — absent on an older row: manages nothing.
+    manages_accounts: Option<bool>,
     // #530 (schema v93) — absent on a pre-v93 row: no metadata signature check.
     idp_metadata_signing_cert_pem: Option<String>,
     // G-A native sign-in trust (schema v111) — absent on a pre-v111 row,
@@ -266,7 +284,7 @@ fn login_provider_fields_from_columns(
     }
 }
 
-/// The six X4 columns, as they were read back, in row order.
+/// The X4 columns, as they were read back, in row order.
 type TrustColumns = (
     Option<bool>,
     Option<Vec<String>>,
@@ -274,6 +292,8 @@ type TrustColumns = (
     Option<String>,
     Option<i64>,
     Option<i64>,
+    Option<Vec<String>>,
+    Option<bool>,
 );
 
 /// Hydrate the X4 trust block from its columns.
@@ -285,7 +305,16 @@ type TrustColumns = (
 /// is `enabled`: it is read straight from its own column, so a corrupt
 /// neighbouring column can never switch external exchange on.
 fn trust_from_columns(cols: TrustColumns) -> TokenExchangeTrust {
-    let (enabled, audiences, mapping, scope_map_json, max_age, max_lifetime) = cols;
+    let (
+        enabled,
+        audiences,
+        mapping,
+        scope_map_json,
+        max_age,
+        max_lifetime,
+        allowed_client_ids,
+        single_use,
+    ) = cols;
     let default = TokenExchangeTrust::default();
     TokenExchangeTrust {
         enabled: enabled.unwrap_or(false),
@@ -300,6 +329,8 @@ fn trust_from_columns(cols: TrustColumns) -> TokenExchangeTrust {
             .unwrap_or_default(),
         max_token_age_secs: max_age.unwrap_or(DEFAULT_MAX_TOKEN_AGE_SECS),
         max_lifetime_secs: max_lifetime,
+        allowed_client_ids: allowed_client_ids.unwrap_or_default(),
+        single_use: single_use.unwrap_or(false),
     }
 }
 
@@ -373,6 +404,8 @@ impl FederationConfigRow {
                 self.token_exchange_scope_map_json,
                 self.token_exchange_max_token_age_secs,
                 self.token_exchange_max_lifetime_secs,
+                self.token_exchange_allowed_client_ids,
+                self.token_exchange_single_use,
             )),
             native_login: native_login_from_columns(
                 self.native_login_enabled,
@@ -392,6 +425,7 @@ impl FederationConfigRow {
             require_pkce: lp.require_pkce,
             button_icon: lp.button_icon,
             allow_sha1_signatures: self.allow_sha1_signatures.unwrap_or(false),
+            manages_accounts: self.manages_accounts.unwrap_or(false),
             idp_metadata_signing_cert_pem: self.idp_metadata_signing_cert_pem,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -447,6 +481,8 @@ impl FederationConfigListRow {
                 self.token_exchange_scope_map_json,
                 self.token_exchange_max_token_age_secs,
                 self.token_exchange_max_lifetime_secs,
+                self.token_exchange_allowed_client_ids,
+                self.token_exchange_single_use,
             )),
             native_login: native_login_from_columns(
                 self.native_login_enabled,
@@ -466,6 +502,7 @@ impl FederationConfigListRow {
             require_pkce: lp.require_pkce,
             button_icon: lp.button_icon,
             allow_sha1_signatures: self.allow_sha1_signatures.unwrap_or(false),
+            manages_accounts: self.manages_accounts.unwrap_or(false),
             idp_metadata_signing_cert_pem: self.idp_metadata_signing_cert_pem,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -517,6 +554,8 @@ impl FederationConfigRowWithId {
                 self.token_exchange_scope_map_json,
                 self.token_exchange_max_token_age_secs,
                 self.token_exchange_max_lifetime_secs,
+                self.token_exchange_allowed_client_ids,
+                self.token_exchange_single_use,
             )),
             native_login: native_login_from_columns(
                 self.native_login_enabled,
@@ -536,6 +575,7 @@ impl FederationConfigRowWithId {
             require_pkce: lp.require_pkce,
             button_icon: lp.button_icon,
             allow_sha1_signatures: self.allow_sha1_signatures.unwrap_or(false),
+            manages_accounts: self.manages_accounts.unwrap_or(false),
             idp_metadata_signing_cert_pem: self.idp_metadata_signing_cert_pem,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -565,6 +605,34 @@ impl<C: Connection> SurrealFederationConfigRepository<C> {
         Self { db }
     }
 
+    /// [`FederationConfigRepository::delete`], answering the configuration it
+    /// removed, in the same statement: what the audit says of it cannot be older
+    /// than the delete.
+    pub async fn delete_returning(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> AxiamResult<FederationConfig> {
+        let result = self
+            .db
+            .current()
+            .query(
+                "DELETE type::record('federation_config', $id) \
+                 WHERE tenant_id = $tenant_id RETURN BEFORE",
+            )
+            .bind(("id", id.to_string()))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?;
+
+        let mut result = result
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let rows: Vec<FederationConfigRow> = result.take(0).map_err(DbError::from)?;
+        let row = take_first_or_not_found(rows, "federation_config", &id.to_string())?;
+        row.try_into_entry(id).map_err(Into::into)
+    }
+
     /// Body of `list_all`.
     ///
     /// The projection is the narrowed, secret-free one (SECHRD-09) — the same
@@ -579,11 +647,13 @@ impl<C: Connection> SurrealFederationConfigRepository<C> {
              idp_signing_cert_pem, token_exchange_enabled, \
              token_exchange_accepted_audiences, token_exchange_subject_mapping, \
              token_exchange_scope_map_json, token_exchange_max_token_age_secs, \
-             token_exchange_max_lifetime_secs, provider_kind, provider_slug, \
+             token_exchange_max_lifetime_secs, token_exchange_allowed_client_ids, \
+             token_exchange_single_use, provider_kind, provider_slug, \
              allow_tenant_inheritance, scopes, authorization_endpoint, \
              token_endpoint, userinfo_endpoint, allowed_issuer_tenants, \
              apple_team_id, apple_key_id, require_pkce, button_icon, \
-             allow_sha1_signatures, idp_metadata_signing_cert_pem, native_login_enabled, \
+             allow_sha1_signatures, manages_accounts, idp_metadata_signing_cert_pem, \
+             native_login_enabled, \
              native_login_client_ids, native_login_max_token_age_secs, created_at, updated_at \
              FROM federation_config \
              WHERE tenant_id = $tenant_id \
@@ -654,6 +724,8 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                  token_exchange_scope_map_json = $tx_scope_map, \
                  token_exchange_max_token_age_secs = $tx_max_age, \
                  token_exchange_max_lifetime_secs = $tx_max_lifetime, \
+                 token_exchange_allowed_client_ids = $tx_clients, \
+                 token_exchange_single_use = $tx_single_use, \
                  provider_kind = $provider_kind, \
                  provider_slug = $provider_slug, \
                  allow_tenant_inheritance = $allow_inherit, \
@@ -667,6 +739,7 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                  require_pkce = $require_pkce, \
                  button_icon = $button_icon, \
                  allow_sha1_signatures = $allow_sha1_signatures, \
+                 manages_accounts = $manages_accounts, \
                  idp_metadata_signing_cert_pem = $idp_metadata_signing_cert_pem, \
                  native_login_enabled = $nl_enabled, \
                  native_login_client_ids = $nl_client_ids, \
@@ -689,13 +762,12 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
             .bind(("allowed_algorithms", allowed_algorithms))
             .bind(("tx_enabled", trust.enabled))
             .bind(("tx_audiences", trust.accepted_audiences.clone()))
-            .bind((
-                "tx_mapping",
-                trust.subject_mapping.as_str().to_string(),
-            ))
+            .bind(("tx_mapping", trust.subject_mapping.as_str().to_string()))
             .bind(("tx_scope_map", scope_map_json(&trust)))
             .bind(("tx_max_age", trust.max_token_age_secs))
             .bind(("tx_max_lifetime", trust.max_lifetime_secs))
+            .bind(("tx_clients", trust.allowed_client_ids.clone()))
+            .bind(("tx_single_use", trust.single_use))
             .bind(("provider_kind", provider_kind.as_str().to_string()))
             .bind(("provider_slug", input.provider_slug))
             .bind((
@@ -718,6 +790,7 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                 "allow_sha1_signatures",
                 input.allow_sha1_signatures.unwrap_or(false),
             ))
+            .bind(("manages_accounts", input.manages_accounts.unwrap_or(false)))
             .bind((
                 "idp_metadata_signing_cert_pem",
                 input.idp_metadata_signing_cert_pem,
@@ -807,6 +880,24 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
             set_clauses.push("client_secret = $client_secret".into());
             binds.push(("client_secret".into(), serde_json::json!(client_secret)));
         }
+        if let Some(secret) = input.encrypted_client_secret {
+            set_clauses.push(
+                "client_secret_nonce = $secret_nonce, \
+                 client_secret_ciphertext = $secret_ciphertext, \
+                 client_secret_key_version = $secret_key_version, \
+                 client_secret = ''"
+                    .into(),
+            );
+            binds.push(("secret_nonce".into(), serde_json::json!(secret.nonce)));
+            binds.push((
+                "secret_ciphertext".into(),
+                serde_json::json!(secret.ciphertext),
+            ));
+            binds.push((
+                "secret_key_version".into(),
+                serde_json::json!(secret.key_version),
+            ));
+        }
         if let Some(ref attribute_map) = input.attribute_map {
             set_clauses.push("attribute_map = $attribute_map".into());
             binds.push(("attribute_map".into(), serde_json::json!(attribute_map)));
@@ -863,6 +954,13 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                 }
                 None => set_clauses.push("token_exchange_max_lifetime_secs = NONE".into()),
             }
+            set_clauses.push("token_exchange_allowed_client_ids = $tx_clients".into());
+            binds.push((
+                "tx_clients".into(),
+                serde_json::json!(trust.allowed_client_ids),
+            ));
+            set_clauses.push("token_exchange_single_use = $tx_single_use".into());
+            binds.push(("tx_single_use".into(), serde_json::json!(trust.single_use)));
         }
 
         // G-A native sign-in block: wholesale too, for the same reason.
@@ -944,6 +1042,10 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
             set_clauses.push("allow_sha1_signatures = $allow_sha1_signatures".into());
             binds.push(("allow_sha1_signatures".into(), serde_json::json!(v)));
         }
+        if let Some(v) = input.manages_accounts {
+            set_clauses.push("manages_accounts = $manages_accounts".into());
+            binds.push(("manages_accounts".into(), serde_json::json!(v)));
+        }
         set_nullable(
             &mut set_clauses,
             &mut binds,
@@ -977,30 +1079,7 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
     }
 
     async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {
-        let result = self
-            .db
-            .current()
-            .query(
-                "DELETE type::record('federation_config', $id) \
-                 WHERE tenant_id = $tenant_id RETURN BEFORE",
-            )
-            .bind(("id", id.to_string()))
-            .bind(("tenant_id", tenant_id.to_string()))
-            .await
-            .map_err(DbError::from)?;
-
-        let mut result = result
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let rows: Vec<FederationConfigRow> = result.take(0).map_err(DbError::from)?;
-        if rows.is_empty() {
-            return Err(DbError::NotFound {
-                entity: "federation_config".into(),
-                id: id.to_string(),
-            }
-            .into());
-        }
-        Ok(())
+        self.delete_returning(tenant_id, id).await.map(|_| ())
     }
 
     async fn list(
@@ -1038,11 +1117,13 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                  idp_signing_cert_pem, token_exchange_enabled, \
                  token_exchange_accepted_audiences, token_exchange_subject_mapping, \
                  token_exchange_scope_map_json, token_exchange_max_token_age_secs, \
-                 token_exchange_max_lifetime_secs, provider_kind, provider_slug, \
+                 token_exchange_max_lifetime_secs, token_exchange_allowed_client_ids, \
+                 token_exchange_single_use, provider_kind, provider_slug, \
                  allow_tenant_inheritance, scopes, authorization_endpoint, \
                  token_endpoint, userinfo_endpoint, allowed_issuer_tenants, \
                  apple_team_id, apple_key_id, require_pkce, button_icon, \
-             allow_sha1_signatures, idp_metadata_signing_cert_pem, native_login_enabled, \
+             allow_sha1_signatures, manages_accounts, idp_metadata_signing_cert_pem, \
+             native_login_enabled, \
              native_login_client_ids, native_login_max_token_age_secs, created_at, updated_at \
                  FROM federation_config \
                  WHERE tenant_id = $tenant_id \
@@ -1085,11 +1166,13 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                  idp_signing_cert_pem, token_exchange_enabled, \
                  token_exchange_accepted_audiences, token_exchange_subject_mapping, \
                  token_exchange_scope_map_json, token_exchange_max_token_age_secs, \
-                 token_exchange_max_lifetime_secs, provider_kind, provider_slug, \
+                 token_exchange_max_lifetime_secs, token_exchange_allowed_client_ids, \
+                 token_exchange_single_use, provider_kind, provider_slug, \
                  allow_tenant_inheritance, scopes, authorization_endpoint, \
                  token_endpoint, userinfo_endpoint, allowed_issuer_tenants, \
                  apple_team_id, apple_key_id, require_pkce, button_icon, \
-             allow_sha1_signatures, idp_metadata_signing_cert_pem, native_login_enabled, \
+             allow_sha1_signatures, manages_accounts, idp_metadata_signing_cert_pem, \
+             native_login_enabled, \
              native_login_client_ids, native_login_max_token_age_secs, created_at, updated_at \
                  FROM federation_config \
                  WHERE tenant_id = $tenant_id \

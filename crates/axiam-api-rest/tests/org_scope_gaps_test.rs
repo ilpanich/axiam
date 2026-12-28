@@ -48,6 +48,10 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 
+#[path = "support/after_answer.rs"]
+mod after_answer;
+use after_answer::{settle, wait_until};
+
 type TestDb = surrealdb::engine::local::Db;
 
 const TEST_PEER: &str = "127.0.0.1:12345";
@@ -309,6 +313,7 @@ async fn reset_at_organization_scope_enqueues_a_mail() {
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status().as_u16(), 200);
 
+    wait_until(|| !sent.lock().unwrap().is_empty()).await;
     let sent = sent.lock().unwrap();
     assert_eq!(
         sent.len(),
@@ -349,6 +354,7 @@ async fn reset_treats_a_blank_tenant_slug_as_organization_scope() {
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status().as_u16(), 200);
 
+    wait_until(|| !sent.lock().unwrap().is_empty()).await;
     assert_eq!(
         sent.lock().unwrap().len(),
         1,
@@ -381,6 +387,7 @@ async fn reset_without_any_workspace_stays_a_silent_no_op() {
     assert_eq!(resp.status().as_u16(), 200);
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["sent"], json!(true));
+    settle().await;
     assert!(sent.lock().unwrap().is_empty());
 }
 
@@ -405,6 +412,7 @@ async fn reset_with_an_unknown_org_slug_stays_a_silent_no_op() {
     assert_eq!(resp.status().as_u16(), 200);
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["sent"], json!(true));
+    settle().await;
     assert!(sent.lock().unwrap().is_empty());
 }
 
@@ -633,6 +641,101 @@ async fn an_org_admin_still_reads_a_child_tenant_user_through_the_header() {
         "and without a selected tenant that user is not in scope at all — the \
          self-service rule must not widen anything"
     );
+}
+
+/// H-102: a tenant of another organization, named under the caller's own
+/// organization in the path, is answered as one that does not exist — also to
+/// an operator whose unrestricted reach "covers" any id.
+#[actix_rt::test]
+async fn an_org_admin_cannot_name_another_organizations_tenant_in_the_path() {
+    let f = setup().await;
+    let other_org = SurrealOrganizationRepository::new(f.db.clone())
+        .create(CreateOrganization {
+            name: "Other".into(),
+            slug: "other".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let foreign = SurrealTenantRepository::new(f.db.clone())
+        .create(CreateTenant {
+            organization_id: other_org.id,
+            kind: TenantKind::Standard,
+            name: "Foreign".into(),
+            slug: "foreign".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let auth = test_auth_config();
+    let state = AppState::for_test(f.db.clone(), auth.clone());
+    let app = test_app!(f, auth, state);
+    let (access, _) = login_at_org_scope(&app, ADMIN_PASSWORD.as_str()).await;
+
+    for (tenant_id, expected) in [
+        (f.child_tenant_id, 200),
+        (foreign.id, 404),
+        (Uuid::new_v4(), 404),
+    ] {
+        let req = test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!(
+                "/api/v1/organizations/{}/tenants/{tenant_id}/signing-cas",
+                f.org_id
+            ))
+            .insert_header(("Cookie", format!("axiam_access={access}")))
+            .to_request();
+        let status = test::call_service(&app, req).await.status().as_u16();
+        assert_eq!(status, expected, "tenant {tenant_id}");
+    }
+}
+
+/// UI-1: login and `/auth/me` name the tenant `tenant_id` designates — the one
+/// being acted on, which for an organization-level principal may be a child.
+#[actix_rt::test]
+async fn login_and_me_carry_the_name_of_the_tenant_they_report() {
+    let f = setup().await;
+    let auth = test_auth_config();
+    let state = AppState::for_test(f.db.clone(), auth.clone());
+    let app = test_app!(f, auth, state);
+
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/login")
+        .set_json(json!({
+            "org_slug": ORG_SLUG,
+            "username_or_email": ADMIN_USERNAME,
+            "password": ADMIN_PASSWORD.as_str(),
+        }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let access = resp
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name() == "axiam_access")
+        .map(|c| c.value().to_string())
+        .expect("access cookie");
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        body["user"]["tenant_name"],
+        json!("Org Scope Gaps (organization)")
+    );
+
+    for (acting, name) in [
+        (None, "Org Scope Gaps (organization)"),
+        (Some(f.child_tenant_id), "Child Tenant"),
+    ] {
+        let mut req = test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/auth/me")
+            .insert_header(("Cookie", format!("axiam_access={access}")));
+        if let Some(tenant) = acting {
+            req = req.insert_header((ACTIVE_TENANT_HEADER, tenant.to_string()));
+        }
+        let body: Value = test::call_and_read_body_json(&app, req.to_request()).await;
+        assert_eq!(body["user"]["tenant_name"], json!(name), "{body}");
+    }
 }
 
 /// `PUT /api/v1/users/{id}` for the caller's own id — the profile edit form.

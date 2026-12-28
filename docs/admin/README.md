@@ -195,8 +195,11 @@ Organizations are top-level entities; tenants nest under an organization and
 provide full data isolation (users, roles, permissions, resources are all
 tenant-scoped).
 
-To create an organization (restricted to an existing super-admin — this is
-the one action not scoped by the caller's own tenant):
+To create an organization (restricted to a
+[deployment operator](../deployment/README.md#deployment-operators): the account
+created at bootstrap, or one listed in `AXIAM__DEPLOYMENT_OPERATORS`; an
+organization's `super-admin` role alone is not enough), signed in to AXIAM
+itself; a token issued to an application is refused:
 
 ```
 POST /api/v1/organizations
@@ -272,7 +275,8 @@ once no other tenant is live; from the moment that delete starts until it
 finishes or fails, no tenant can be created in the organization (`409`), and
 a revoked or deleted mTLS trust anchor (an organization CA or a tenant signing
 CA) leaves the serving replica's listener at once, as revoking any anchor CA
-does.
+does, and the other replicas' as soon as they are told over AMQP, or at their
+next periodic read ([mTLS trust anchors](../pki/README.md#every-replica-follows)).
 
 Two permissions are involved: `tenants:export_audit` for the export and
 `tenants:delete` for the deletion. A role that has the second and not the first
@@ -376,11 +380,12 @@ A tenant deletion is **tombstone, then purge** (#523; GDPR Art. 17):
 Until the purge has run, the deleted tenant's **slug stays taken**: creating a
 tenant with the same slug answers `409`. Wait one cleanup interval and retry.
 
-A service account's access token carries no session, so it is not revoked by
-the deletion; it runs out within its lifetime (15 minutes by default), and the
-purge removes the account itself. The same holds for a user's access token on
-gRPC unless `AXIAM__GRPC__STRICT_REVOCATION=true`, since only then does gRPC
-re-check the session.
+The tenant's access tokens stop working with the deletion, a service account's
+and an OAuth2 client's included: REST and gRPC both read the tenant on every
+request and refuse a token whose tenant is no longer stored, whatever
+`AXIAM__GRPC__STRICT_REVOCATION` says. The purge removes the accounts
+themselves. A service that verifies tokens offline, without asking AXIAM, still
+accepts one until it expires (15 minutes by default).
 
 **Upgrading from a version before #523.** Earlier versions removed only the
 tenant record and left the rest. On its first run after the upgrade, and once
@@ -618,6 +623,12 @@ GET    /api/v1/roles/{role_id}/service-accounts
 GET    /api/v1/service-accounts/{service_account_id}/roles
 ```
 
+An unassign removes one assignment: the one on the resource it names, or the
+tenant-wide one when it names none. If the subject does not hold the role there,
+the answer is `404` and nothing was removed. Through 1.7 it was `204`, so a script
+that forgot `resource_id` took access for removed that was still there. The same
+holds for `/users/{id}` and `/groups/{id}`.
+
 Group membership works the same way, and is the right shape for a fleet: put
 every device's service account in one group, assign the role to the group, and
 the fleet is granted and revoked as one thing rather than one edge per device.
@@ -646,10 +657,83 @@ assignment specifically, not every assignment of that role.
 In the admin UI: **Roles → (a role) → Assignments → Service accounts**, and
 **Groups → (a group) → Service Accounts**.
 
+## Lockout while OPAQUE is optional
+
+Under `opaque_mode: optional`, **one mistyped password counts as two failed
+attempts** for a user who has an OPAQUE record. The browser first runs the
+OPAQUE exchange, which counts as one attempt until the right password takes it
+back. When that fails it tries password sign-in, because a user without a record
+gets the same answer, and the server counts the wrong password there as well. A
+right password costs nothing. A user without a record is charged once per typo,
+and so is everyone under `required` or `disabled`, where there is only one way
+to sign in.
+
+This is deliberate. OPAQUE hides the password from the server, so the server
+cannot tell the same typo sent twice from two different guesses. Counting both
+as one would give an attacker a second guess for every attempt.
+
+So with `max_failed_login_attempts` at 5, a user with a record is locked out by
+the third typo in a row, not by the fifth. If that is too strict while the
+tenant runs under `optional`:
+
+- raise `max_failed_login_attempts`, up to double the number of typos you want
+  to allow. A tenant can only tighten what its organization sets, so raise it on
+  the organization first. Someone who guesses over password sign-in alone gets
+  the higher number as well;
+- move to `required` once every user has a record, and set the threshold back.
+
+### After a change of `opaque_ksf`
+
+`login/start` answers every account and every unknown name alike, with one
+exception. A record made before the tenant changed `opaque_ksf` keeps naming the
+parameters it was made with, because its owner cannot sign in without them, while
+all other answers name the current ones. Until that user sets a password again,
+the answer shows that the account exists. After such a change, ask users to set
+their password again.
+
+## Changing a webhook's secret
+
+`PUT /api/v1/webhooks/{id}` with a new `secret` signs with it from the next
+delivery on. The secret it replaces keeps signing **beside** it for a grace
+window, so that the receiver can be changed afterwards without losing a
+delivery:
+
+```bash
+curl -X PUT "https://id.example.com/api/v1/webhooks/$WEBHOOK_ID" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"secret": "'"$NEW_SECRET"'", "secret_grace_secs": 86400}'
+```
+
+- `secret_grace_secs` is 0 to 604800 (seven days); a day when left out. Without
+  `secret` it is a `400`.
+- `previous_secret_expires_at` in the answer, and in every read of the webhook,
+  says until when the replaced secret signs; `null` when none does.
+- One replaced secret is kept. A second change inside the window drops the
+  oldest one.
+- Repeating the request with the secret that is already set changes nothing, the
+  window included, unless it says `"secret_grace_secs": 0`.
+- **Use `"secret_grace_secs": 0` when the old secret has leaked and the receiver
+  holding it is no longer trusted.** A receiver that already moved to the new
+  secret is not affected by the window: it ignores what the old one signed.
+- **To end an open window early**, send the current secret again with
+  `"secret_grace_secs": 0`. The old secret stops signing with the next delivery,
+  and the current one stays.
+
+The audit row of a request that changed the secret carries `secret_rotated: true`
+and `grace_secs`; that of one that ended a window early, `previous_secret_ended:
+true`.
+Replaced secrets are stored encrypted, as the current one is, and deleted by the
+`webhook_previous_secret` sweep (`GET /health/jobs`) after the window.
+
+Header format and verification:
+[webhooks on the documentation site](https://ilpanich.github.io/axiam/#/docs/webhooks).
+
 ## Rows ingested over AMQP are marked
 
 Audit events reach the log two ways: the server writes its own rows, and
-external services publish signed events to `axiam.audit.events`. The consumer
+external services publish signed events to `axiam.audit.events`. An event for a
+suspended or deleted tenant (or one whose tenant cannot be read) is not
+appended: it is dead-lettered to `axiam.audit.events.dlq`. The consumer
 stamps every row it persists from the second path with
 `metadata.ingested_via = "amqp"`. It writes the stamp after the producer's
 metadata is merged, so a producer cannot supply, change or clear it; metadata
@@ -745,9 +829,9 @@ directly into the mutation handlers:
 
 | Mutation | Invalidation |
 | --- | --- |
-| Unassign role from user; remove user from group | Targeted — that one subject |
+| Unassign role from user; remove user from group; delete user or service account | Targeted — that one subject |
 | Assign role to user; add user to group (widening) | Targeted — that one subject |
-| Unassign role from group; revoke grant from role; delete/update role or permission; assign role to group or grant to role; create/update/delete resource; rename/delete scope; delete group | Per-tenant flush (affected-subject set not known without a query) |
+| Unassign role from group; revoke grant from role; delete/update role or permission; assign role to group or grant to role; create/update/delete resource; rename/delete scope; delete group; delete network segment; update/delete UMA resource set; SCIM `PUT` of a group and SCIM `PATCH` removing all its members | Per-tenant flush (affected-subject set not known without a query) |
 
 A per-tenant flush is the conservative fallback for coarse mutations; it can
 never leave a stale allow. **The security guarantee is: on the replica that
@@ -840,7 +924,7 @@ alert conditions:**
 | `trusted=false`, or `bypassed` rising | This replica cannot hear invalidations and is evaluating every check against the database. Correct, but at uncached latency. | Check broker connectivity from that pod. It recovers on its own once the consumer reconnects. |
 | `AuthZ decision cache UNTRUSTED …` at **ERROR** | The moment it lost the invalidation stream. | As above. |
 | `AuthZ decision cache TRUSTED again …` at INFO | Recovered; the cache restarts from empty. | None. |
-| 503 with *"could not be broadcast to other replicas"* on a mutation | The broker, not the database, refused. The write landed; the fan-out did not. | Retry the mutation. |
+| 503 with *"could not be broadcast to other replicas"* on a mutation | The broker, not the database, refused. The write landed; the fan-out did not. | Retry the mutation until it no longer answers 503. A retried removal broadcasts again before it answers, so a 404 (or, for an addition, a 409 that the row exists) means the fan-out is confirmed. |
 
 ### Bounded-staleness backstop
 

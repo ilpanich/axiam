@@ -1,5 +1,5 @@
 import { test, expect, Page } from "@playwright/test";
-import { ensureOnApp, readFixture } from "../helpers/matrix";
+import { ensureOnApp, readFixture, blocked } from "../helpers/matrix";
 import { ORG_SLUG, storageStateFor } from "../helpers/matrix-fixture";
 
 /**
@@ -29,7 +29,7 @@ test.describe("cross-tenant isolation", () => {
 
   test("a super-admin of tenant B sees nothing of tenant A", async ({ page }) => {
     if (!fx.tenantB || !fx.users["viewer"]) {
-      test.skip(true, `unverified — blocked: ${fx.problems.join("; ") || "tenant B fixture missing"}`);
+      blocked(`${fx.problems.join("; ") || "tenant B fixture missing"}`);
       return;
     }
 
@@ -75,7 +75,7 @@ test.describe("cross-tenant isolation", () => {
     // be promoted by it — otherwise the header is an authorization bypass
     // available to anyone who reads the docs.
     if (!fx.tenantA) {
-      test.skip(true, "unverified — blocked: tenant A id missing from the fixture");
+      blocked("tenant A id missing from the fixture");
       return;
     }
     await ensureOnApp(page);
@@ -150,7 +150,7 @@ test.describe("organization-level reach", () => {
 
   test("switching tenants changes which tenant's data is shown", async ({ page }) => {
     if (!fx.users["viewer"]) {
-      test.skip(true, `unverified — blocked: ${fx.problems.join("; ") || "fixture users missing"}`);
+      blocked(`${fx.problems.join("; ") || "fixture users missing"}`);
       return;
     }
 

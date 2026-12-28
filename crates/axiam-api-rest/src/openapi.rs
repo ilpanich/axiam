@@ -226,6 +226,7 @@ use crate::handlers;
         // T21.4 — RFC 7591 initial access tokens (the admin half).
         handlers::dcr::create_registration_token,
         handlers::dcr::list_registration_tokens,
+        handlers::dcr::revoke_registration_token,
         // OAuth2 Flow
         handlers::oauth2::authorize,
         handlers::oauth2::token,
@@ -392,7 +393,14 @@ use crate::handlers;
         handlers::federation_account_links::list_my_links,
         handlers::federation_account_links::start_link,
         handlers::federation_account_links::complete_link,
+        handlers::federation_account_links::start_native_link,
         handlers::federation_account_links::native_link,
+        handlers::federation_link_step_up::start_step_up,
+        handlers::federation_link_step_up::complete_step_up,
+        // LINK-AT-SIGN-IN — linking a provider during a sign-in.
+        handlers::federation_link_offer::describe_offer,
+        handlers::federation_link_offer::decline_offer,
+        handlers::federation_link_offer::complete_offer,
         handlers::federation_account_links::unlink,
         handlers::federation_account_links::create_invitation,
         // First-time SSO — public OIDC start/callback (FUNC-01 / D-12). The
@@ -638,7 +646,18 @@ use crate::handlers;
         handlers::federation_account_links::StartFederationLinkRequest,
         handlers::federation_account_links::StartFederationLinkResponse,
         handlers::federation_account_links::CompleteFederationLinkRequest,
+        handlers::federation_link_step_up::LinkStepUpKind,
+        handlers::federation_link_step_up::FirstPassword,
+        handlers::federation_link_step_up::StartLinkStepUpRequest,
+        handlers::federation_link_step_up::CompleteLinkStepUpRequest,
+        handlers::federation_link_step_up::LinkStepUpResponse,
+        handlers::federation_link_offer::LinkOfferConflictResponse,
+        handlers::federation_link_offer::LinkOfferRequest,
+        handlers::federation_link_offer::LinkOfferResponse,
+        handlers::federation_link_offer::CompleteLinkOfferRequest,
         handlers::federation_account_links::FederationLinkResultResponse,
+        handlers::federation_account_links::StartNativeFederationLinkRequest,
+        handlers::federation_account_links::StartNativeFederationLinkResponse,
         handlers::federation_account_links::NativeFederationLinkRequest,
         handlers::federation_account_links::UnlinkFederationLinkRequest,
         handlers::federation_account_links::CreateFederationLinkInvitationRequest,
@@ -880,7 +899,7 @@ use crate::handlers;
         (name = "mds", description = "FIDO Alliance Metadata Service (MDS3) ingestion admin (X3)"),
         (name = "gdpr", description = "Data-subject export (Art. 15) and erasure (Art. 17)"),
     ),
-    modifiers(&SecurityAddon),
+    modifiers(&SecurityAddon, &TokenClientIpAddon),
 )]
 pub struct ApiDoc;
 
@@ -1003,6 +1022,37 @@ fn stamp_spec_digest(mut doc: utoipa::openapi::OpenApi) -> utoipa::openapi::Open
             .build(),
     );
     doc
+}
+
+/// Adds `axiam_client_ip` to the body of `POST /oauth2/token` (H-149).
+///
+/// The handler reads it apart from [`axiam_oauth2::token::TokenRequest`]
+/// (`handlers::oauth2::TokenForm`), so the derived schema does not have it.
+struct TokenClientIpAddon;
+
+impl utoipa::Modify for TokenClientIpAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::schema::{Object, Schema, SchemaType, Type};
+        use utoipa::openapi::{ObjectBuilder, RefOr};
+
+        let components = openapi.components.get_or_insert_with(Default::default);
+        if let Some(RefOr::T(Schema::Object(request))) = components.schemas.get_mut("TokenRequest")
+        {
+            let parameter: Object = ObjectBuilder::new()
+                .schema_type(SchemaType::from_iter([Type::String, Type::Null]))
+                .description(Some(
+                    "Token exchange only: the end user's IPv4 or IPv6 address as the calling \
+                     backend saw it, with no port and no list. Recorded as \
+                     `client_ip_unverified` in audit and reactor events; no decision uses it. \
+                     A malformed or repeated value is `invalid_request`. Other grants ignore it.",
+                ))
+                .build();
+            request.properties.insert(
+                axiam_oauth2::token_exchange::CLIENT_IP_PARAMETER.into(),
+                RefOr::T(Schema::Object(parameter)),
+            );
+        }
+    }
 }
 
 /// Adds the two Bearer JWT security schemes to the OpenAPI spec.

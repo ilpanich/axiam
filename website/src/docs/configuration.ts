@@ -108,6 +108,11 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "86400",
           ],
           [
+            "AXIAM__AMQP__AUTHZ_REPLY_QUEUES",
+            "The named queues that an authorization request over AMQP may ask its answer on through `reply_to`, beside exclusive queues the broker named (`amq.gen-…`) and RabbitMQ direct reply-to, which are always answered (default empty). Names separated by commas, each exact or a prefix of at least four characters ending in `*`. An entry that reaches names beginning `axiam.` or `amq.`, or is malformed, stops the server at start. A request that names any other queue is decided, and answered on the shared `axiam.authz.response` queue, where the answer is dropped after 60 seconds, once no older unread answer without an expiration waits before it.",
+            "billing.authz-replies,orders.replies.*",
+          ],
+          [
             "AXIAM__SERVER__HOST",
             "REST bind address (default 127.0.0.1). Set 0.0.0.0 in a container.",
             "0.0.0.0",
@@ -136,7 +141,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__GRPC_TLS_CLIENT_CA_PATH",
-            "PEM bundle the gRPC listener verifies client certificates against. Required unless the policy is `off`, and refused when it is. Point it at the REST listener's trust-anchor bundle and flagging a CA reloads both listeners without a restart; an empty or unreadable bundle refuses to boot, and on a reload keeps the previous anchors.",
+            "PEM bundle the gRPC listener verifies client certificates against. Required unless the policy is `off`, and refused when it is. Point it at the REST listener's trust-anchor bundle and flagging a CA reloads both listeners without a restart; with no CA flagged that listener starts and, under `required`, refuses every client. An empty or unreadable bundle of your own refuses to boot, and on a reload keeps the previous anchors.",
             "/etc/axiam/tls/client-ca-bundle.pem",
           ],
           [
@@ -151,12 +156,12 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__AUTH__SSO_SPA_ORIGINS",
-            "Extra browser origins a federated sign-in may return the browser to. Empty (the default) means the issuer's own origin only, which is right whenever the admin UI is served from the same origin as the API. Set it when the SPA is on a different host: every federated sign-in — SAML, Apple, OIDC and plain OAuth2 — is refused with a 400 for any other origin. On SAML and Apple this is the only check there is, because the identity provider never sees the SPA redirect URI; on OIDC and OAuth2 the provider's own registered-redirect comparison sits behind it as a second layer. Compared as scheme + host + port, so a different port needs its own entry.",
+            "Extra browser origins a federated sign-in may return the browser to, separated by commas (a TOML array in `config/default.toml`). Empty (the default) means the issuer's own origin only, which is right whenever the admin UI is served from the same origin as the API. Set it when the SPA is on a different host: every federated sign-in — SAML, Apple, OIDC and plain OAuth2 — is refused with a 400 for any other origin. On SAML and Apple this is the only check there is, because the identity provider never sees the SPA redirect URI; on OIDC and OAuth2 the provider's own registered-redirect comparison sits behind it as a second layer. Compared as scheme + host + port, so a different port needs its own entry.",
             "https://app.acme.dev",
           ],
           [
             "AXIAM__SERVER__CORS_ALLOWED_ORIGINS",
-            "Allowed CORS origins; empty disables cross-origin requests (restrictive default). The supported topologies serve the admin UI and the API from one origin, so this stays empty in both.",
+            "Allowed CORS origins, separated by commas (a TOML array in `config/default.toml`); empty disables cross-origin requests (restrictive default). The supported topologies serve the admin UI and the API from one origin, so this stays empty in both.",
             "https://admin.acme.dev",
           ],
           [
@@ -241,8 +246,18 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__AUTH__PEPPER",
-            "Password pepper (string) prepended before Argon2id hashing.",
+            "Pepper (string), the secret input of Argon2id password hashing; it also keys client and service-account secrets. **Replacing it without `AXIAM__AUTH__PEPPER_PREVIOUS` invalidates every stored password hash and client secret.** See [Rotating the pepper](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#-rotating-axiam__auth__pepper).",
             "<random string>",
+          ],
+          [
+            "AXIAM__AUTH__PEPPER_PREVIOUS",
+            "Second pepper that passwords and client secrets still verify under, for the duration of a rotation (field `auth_pepper_previous` in Vault or a mounted Secret). Each is rewritten under the current pepper when its owner next signs in. Every password check costs twice as much while it is set: unset it afterwards.",
+            "<random string>",
+          ],
+          [
+            "AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT",
+            "`true` keeps storing password hashes in the form that 1.7 and earlier read. Without it, anyone who signs in with a password or sets one on 1.8 is locked out after a return to 1.7, password reset included. Set it before the first 1.8 replica starts and unset it once going back is ruled out. The server refuses to start with it and `AXIAM__AUTH__PEPPER_PREVIOUS` together. See [Going back to 1.7](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#going-back-to-17-password-hashes).",
+            "false",
           ],
           [
             "AXIAM__AUTH__AUTH_PEPPER",
@@ -357,6 +372,11 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "AXIAM__OAUTH2__JWKS_CACHE_MAX_AGE_SECS",
             "Cache-Control max-age on the JWKS endpoint, in seconds.",
             "300",
+          ],
+          [
+            "AXIAM__OAUTH2__CIMD_ALLOW_HTTP",
+            "Operator switch for plaintext client ID metadata documents. Default `false`: they are fetched over `https` only, whatever a tenant's stored `cimd.allow_http` says, and a settings write turning it on is refused. Set `true` on a development deployment only: with both on, the first hop may also resolve to a private or loopback address (cloud metadata endpoints stay refused).",
+            "false",
           ],
           [
             "AXIAM__AUTH__ALLOW_MISSING_AUD_AS_USER",
@@ -744,7 +764,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
       },
       {
         type: "warn",
-        text: "AXIAM's own TLS endpoints support X25519MLKEM768 too: the REST and gRPC listeners (device mTLS included) and the clients to Vault, the broker, identity providers, LDAP and SMTP use rustls with the `aws-lc-rs` provider. The client's preference decides the group, so the shipped frontend's nginx (OpenSSL 3.5) pins `X25519MLKEM768:X25519:prime256v1` towards the server, which makes the frontend-to-server hop of the high-security profile post-quantum; keep that hop on the host or a private network all the same. Post-quantum covers key exchange only: certificates and their signatures, Ed25519 access tokens and the X.509 PKI remain classical. Per-tenant policy the recipes cannot set — required MFA, a WebAuthn attestation policy, OPAQUE, device mTLS — completes the high-security posture; see docs/deployment/README.md, \"Production profiles\".",
+        text: "AXIAM's own TLS endpoints support X25519MLKEM768 too, and SecP256r1MLKEM768 and SecP384r1MLKEM1024 for peers limited to the NIST curves: the REST and gRPC listeners (device mTLS included) and the clients to Vault, the broker, identity providers, LDAP and SMTP use rustls with the `aws-lc-rs` provider. The listeners pick a post-quantum group whenever the client lists one, so the shipped frontend's nginx (OpenSSL 3.5) pins `X25519MLKEM768:X25519:prime256v1` towards the server, which makes the frontend-to-server hop of the high-security profile post-quantum; keep that hop on the host or a private network all the same. Post-quantum covers key exchange only: certificates and their signatures, Ed25519 access tokens and the X.509 PKI remain classical. Per-tenant policy the recipes cannot set — required MFA, a WebAuthn attestation policy, OPAQUE, device mTLS — completes the high-security posture; see docs/deployment/README.md, \"Production profiles\".",
       },
       { type: "h", id: "mds", text: "WebAuthn attestation metadata (FIDO MDS3)" },
       {
@@ -790,6 +810,18 @@ export const CONFIGURATION_PAGES: DocPage[] = [
       {
         type: "p",
         text: "The bound applies to attestation only. A ceremony that requests no attestation consults no metadata, so stale metadata cannot have misled it.",
+      },
+      { type: "h", id: "system-common-names", text: "Common names Kubernetes reserves" },
+      {
+        type: "table",
+        headers: ["Variable", "Meaning", "Example"],
+        rows: [
+          [
+            "AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES",
+            "Whether a certificate's common name may start with `system:`. Default `false`: Kubernetes reads the common name as the user name and gives these names rights of their own, so AXIAM refuses to issue them. Set it only to issue a cluster's own certificates.",
+            "true",
+          ],
+        ],
       },
       { type: "h", id: "crl", text: "Certificate revocation lists" },
       {
@@ -933,6 +965,30 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
         ],
       },
+      { type: "h", id: "deployment-operators", text: "Deployment operators" },
+      {
+        type: "table",
+        headers: ["Variable", "Meaning", "Example"],
+        rows: [
+          [
+            "AXIAM__DEPLOYMENT_OPERATORS",
+            "User IDs, separated by commas, that may create an organization. They come on top of the account created at bootstrap, which the server remembers if the bootstrap ran on 1.8 or later; a deployment that was set up earlier has to list one. No API, role or permission makes anyone an operator, and the account still needs `organizations:create` in the scope of its own organization and has to be signed in to AXIAM itself: a token issued to an application is refused. The server refuses to start on an entry that is not a UUID, and logs a warning for an ID no usable account has. Read once at start. Unset by default.",
+            "0190b7a2-6f4e-7c1d-9a3b-5e8f2d4c6b7a",
+          ],
+        ],
+      },
+      { type: "h", id: "outbound-tls", text: "Outgoing TLS connections" },
+      {
+        type: "table",
+        headers: ["Variable", "Meaning", "Default"],
+        rows: [
+          [
+            "AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX",
+            "`true` makes AXIAM's own outgoing TLS connections (HTTPS, the broker, LDAP, SMTP, the datastore) offer the key-exchange group SecP384r1MLKEM1024 first, then X25519MLKEM768. A preference, never a requirement: a peer that lacks it gets another group. The REST and gRPC listeners do not change with it, because there the client's order decides among the post-quantum groups. A value that is not a boolean stops the start.",
+            "false",
+          ],
+        ],
+      },
       { type: "h", id: "audit-retention", text: "Audit retention" },
       {
         type: "table",
@@ -991,8 +1047,13 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH",
-            "Where the server writes the client-CA bundle assembled from the organization CAs an operator flagged as mTLS trust anchors. Defaults to `client-ca-bundle.pem` beside the other TLS material.",
+            "Where the server writes the client-CA bundle assembled from the organization CAs an operator flagged as mTLS trust anchors. Defaults to `client-ca-bundle.pem` beside the other TLS material, and must be writable. The listeners take the flagged CAs from the database, so they do not depend on this file.",
             "/etc/axiam/tls/client-ca-bundle.pem",
+          ],
+          [
+            "AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS",
+            "How often each replica re-reads from the database which CAs are flagged as mTLS trust anchors, in seconds. A change made on another replica normally arrives at once over AMQP; this read bounds how long an un-flagged or revoked CA stays trusted when that message is lost or there is no broker. Kept within 5 to 3600; it cannot be turned off.",
+            "60",
           ],
         ],
       },

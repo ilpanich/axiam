@@ -8,11 +8,12 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
 
+use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
-use axiam_core::models::federation::{CreateFederationLink, FederationConfig, FederationProtocol};
+use axiam_core::models::federation::{FederationConfig, FederationProtocol};
 use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
 use axiam_core::models::tenant::SharedTenantAdmission;
-use axiam_core::models::user::CreateUser;
+use axiam_core::models::user::PLACEHOLDER_EMAIL_DOMAIN;
 use axiam_core::repository::{
     AssertionReplayRepository, FederationConfigRepository, FederationLinkRepository, UserRepository,
 };
@@ -30,19 +31,23 @@ use tracing::info;
 use uuid::Uuid;
 
 use crate::error::FederationError;
-use crate::oidc::FederationCallbackResult;
+use crate::oidc::{FederationCallbackResult, unmapped_username};
+use crate::provisioning::{NewAccount, Provisioning};
 use crate::saml_gate::CryptoGate;
 use crate::saml_idp::request::{
     ALLOWED_XML_SIGNATURE_ALGORITHMS, receiver_parser_options, refuse_markup_declarations,
     refuse_other_encodings, signature_transforms_admitted, sole_algorithm,
 };
 use crate::saml_metadata::{
-    MetadataFetcher, SamlMetadataCache, SsoHostChange, guarded_metadata_fetcher,
-    parse_idp_metadata_off_worker,
+    MetadataFetcher, ResolvedIdpMetadata, SamlMetadataCache, SsoHostChange,
+    guarded_metadata_fetcher, parse_idp_metadata_off_worker,
 };
 
 /// SAML success status URI.
 const SAML_STATUS_SUCCESS: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
+
+/// Transient NameID format URI.
+const NAMEID_FORMAT_TRANSIENT: &str = "urn:oasis:names:tc:SAML:2.0:nameid-format:transient";
 
 /// Persistent NameID format URI.
 const NAMEID_FORMAT_PERSISTENT: &str = "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent";
@@ -68,6 +73,9 @@ pub struct IdpMetadata {
     pub sso_url: String,
     /// The binding type for the SSO endpoint.
     pub sso_binding: String,
+    /// The HTTP-Redirect SSO endpoint, if the document names an HTTPS one,
+    /// whichever binding `sso_url` prefers.
+    pub redirect_sso_url: Option<String>,
 }
 
 /// Result of building a SAML AuthnRequest.
@@ -100,6 +108,9 @@ pub struct SamlAuthnRequestResult {
 pub struct VerifiedSamlAssertion {
     /// The assertion's `NameID` — the key a federation link is stored under.
     pub name_id: String,
+    /// Whether the provider marked the `NameID` as `transient`: another one
+    /// comes with each sign-in.
+    pub transient_name_id: bool,
     /// The email the `attribute_map` resolved, if any.
     pub email: Option<String>,
     /// The display name the `attribute_map` resolved, if any.
@@ -197,6 +208,88 @@ pub struct SamlFederationService<FC, FL, UR, AR> {
     /// assertion has verified and before the user and the federation link
     /// are written; see [`crate::oidc::admit_tenant`].
     tenant_admission: Option<SharedTenantAdmission>,
+}
+
+/// Build the `<AuthnRequest>` for `config`, for the SSO endpoint `sso_url` over
+/// `binding`.
+fn authn_request(
+    config: &FederationConfig,
+    resolved: ResolvedIdpMetadata,
+    sso_url: String,
+    binding: String,
+    acs_url: &str,
+    relay_state: Option<String>,
+    force_authn: bool,
+) -> Result<SamlAuthnRequestResult, FederationError> {
+    // Deliberately v4, not `new_id()`: the AuthnRequest ID is echoed back
+    // in `InResponseTo` and gates replay detection, so it must not be
+    // predictable from the request's timing.
+    let authn_request_id = format!("_{}", Uuid::new_v4());
+    let authn_request = AuthnRequest {
+        id: authn_request_id.clone(),
+        version: "2.0".into(),
+        issue_instant: Utc::now(),
+        destination: Some(sso_url.clone()),
+        issuer: Some(Issuer {
+            value: Some(config.client_id.clone()),
+            ..Default::default()
+        }),
+        assertion_consumer_service_url: Some(acs_url.to_string()),
+        protocol_binding: Some(HTTP_POST_BINDING.to_string()),
+        name_id_policy: Some(NameIdPolicy {
+            allow_create: Some(true),
+            format: Some(NAMEID_FORMAT_PERSISTENT.into()),
+            ..Default::default()
+        }),
+        // Absent rather than `false` on an ordinary sign-in, so the
+        // request an IdP receives is byte-identical to the one it always
+        // received unless a re-authentication was asked for.
+        force_authn: force_authn.then_some(true),
+        ..Default::default()
+    };
+
+    let xml = authn_request.to_string().map_err(|e| {
+        FederationError::Internal(format!("Failed to serialize AuthnRequest to XML: {e:?}"))
+    })?;
+
+    let (saml_request, url) = if binding == HTTP_REDIRECT_BINDING {
+        // HTTP-Redirect: DEFLATE compress then base64 encode.
+        let deflated = deflate_encode(xml.as_bytes())?;
+        let encoded = STANDARD.encode(&deflated);
+
+        let mut redirect_url = url::Url::parse(&sso_url)
+            .map_err(|e| FederationError::SamlMetadataFailed(format!("Invalid SSO URL: {e}")))?;
+
+        redirect_url
+            .query_pairs_mut()
+            .append_pair("SAMLRequest", &encoded);
+
+        if let Some(ref rs) = relay_state {
+            redirect_url.query_pairs_mut().append_pair("RelayState", rs);
+        }
+
+        (encoded, redirect_url.to_string())
+    } else {
+        // HTTP-POST: base64 encode the raw XML (no deflate).
+        let encoded = STANDARD.encode(xml.as_bytes());
+        (encoded, sso_url.clone())
+    };
+
+    info!(
+        tenant_id = %config.tenant_id,
+        config_id = %config.id,
+        binding = %binding,
+        "Built SAML AuthnRequest"
+    );
+
+    Ok(SamlAuthnRequestResult {
+        url,
+        saml_request,
+        binding,
+        relay_state,
+        request_id: authn_request_id,
+        sso_host_change: resolved.sso_host_change,
+    })
 }
 
 /// What a signature that does not verify reads as (xmlsec's verdict as samael
@@ -332,6 +425,57 @@ where
         relay_state: Option<String>,
         force_authn: bool,
     ) -> Result<SamlAuthnRequestResult, FederationError> {
+        let config = self.saml_config(tenant_id, config_id).await?;
+        let resolved = self.resolve_metadata(&config).await?;
+        let (sso_url, binding) = (
+            resolved.metadata.sso_url.clone(),
+            resolved.metadata.sso_binding.clone(),
+        );
+        authn_request(
+            &config,
+            resolved,
+            sso_url,
+            binding,
+            acs_url,
+            relay_state,
+            force_authn,
+        )
+    }
+
+    /// [`Self::build_authn_request_with`] with `ForceAuthn="true"` over the
+    /// HTTP-Redirect binding, whichever binding the IdP's metadata puts first:
+    /// for a caller that can only send the browser to a URL (H-134). `None`
+    /// when the IdP offers no such endpoint.
+    pub async fn build_redirect_authn_request(
+        &self,
+        tenant_id: Uuid,
+        config_id: Uuid,
+        acs_url: &str,
+        relay_state: String,
+    ) -> Result<Option<SamlAuthnRequestResult>, FederationError> {
+        let config = self.saml_config(tenant_id, config_id).await?;
+        let resolved = self.resolve_metadata(&config).await?;
+        let Some(sso_url) = resolved.metadata.redirect_sso_url.clone() else {
+            return Ok(None);
+        };
+        authn_request(
+            &config,
+            resolved,
+            sso_url,
+            HTTP_REDIRECT_BINDING.to_owned(),
+            acs_url,
+            Some(relay_state),
+            true,
+        )
+        .map(Some)
+    }
+
+    /// The enabled SAML configuration a request is built for.
+    async fn saml_config(
+        &self,
+        tenant_id: Uuid,
+        config_id: Uuid,
+    ) -> Result<FederationConfig, FederationError> {
         let config = self
             .federation_config_repo
             .get_by_id(tenant_id, config_id)
@@ -350,96 +494,31 @@ where
                 "expected Saml protocol".into(),
             ));
         }
+        Ok(config)
+    }
 
+    async fn resolve_metadata(
+        &self,
+        config: &FederationConfig,
+    ) -> Result<ResolvedIdpMetadata, FederationError> {
         // #530: the parsed metadata from this process's cache while it is
         // fresh and the configuration unchanged; otherwise fetched, verified
         // against the configuration's metadata certificate if it has one, and
         // cached.
         let resolved = self
             .metadata_cache
-            .resolve(&config, Utc::now(), |url| (self.metadata_fetcher)(url))
+            .resolve(config, Utc::now(), |url| (self.metadata_fetcher)(url))
             .await?;
         if let Some(change) = &resolved.sso_host_change {
             tracing::warn!(
-                tenant_id = %tenant_id,
-                config_id = %config_id,
+                tenant_id = %config.tenant_id,
+                config_id = %config.id,
                 old_host = %change.old_host,
                 new_host = %change.new_host,
                 "SAML IdP metadata names a new SSO host"
             );
         }
-        let idp = resolved.metadata;
-
-        // Deliberately v4, not `new_id()`: the AuthnRequest ID is echoed back
-        // in `InResponseTo` and gates replay detection, so it must not be
-        // predictable from the request's timing.
-        let authn_request_id = format!("_{}", Uuid::new_v4());
-        let authn_request = AuthnRequest {
-            id: authn_request_id.clone(),
-            version: "2.0".into(),
-            issue_instant: Utc::now(),
-            destination: Some(idp.sso_url.clone()),
-            issuer: Some(Issuer {
-                value: Some(config.client_id.clone()),
-                ..Default::default()
-            }),
-            assertion_consumer_service_url: Some(acs_url.to_string()),
-            protocol_binding: Some(HTTP_POST_BINDING.to_string()),
-            name_id_policy: Some(NameIdPolicy {
-                allow_create: Some(true),
-                format: Some(NAMEID_FORMAT_PERSISTENT.into()),
-                ..Default::default()
-            }),
-            // Absent rather than `false` on an ordinary sign-in, so the
-            // request an IdP receives is byte-identical to the one it always
-            // received unless a re-authentication was asked for.
-            force_authn: force_authn.then_some(true),
-            ..Default::default()
-        };
-
-        let xml = authn_request.to_string().map_err(|e| {
-            FederationError::Internal(format!("Failed to serialize AuthnRequest to XML: {e:?}"))
-        })?;
-
-        let (saml_request, url) = if idp.sso_binding == HTTP_REDIRECT_BINDING {
-            // HTTP-Redirect: DEFLATE compress then base64 encode.
-            let deflated = deflate_encode(xml.as_bytes())?;
-            let encoded = STANDARD.encode(&deflated);
-
-            let mut redirect_url = url::Url::parse(&idp.sso_url).map_err(|e| {
-                FederationError::SamlMetadataFailed(format!("Invalid SSO URL: {e}"))
-            })?;
-
-            redirect_url
-                .query_pairs_mut()
-                .append_pair("SAMLRequest", &encoded);
-
-            if let Some(ref rs) = relay_state {
-                redirect_url.query_pairs_mut().append_pair("RelayState", rs);
-            }
-
-            (encoded, redirect_url.to_string())
-        } else {
-            // HTTP-POST: base64 encode the raw XML (no deflate).
-            let encoded = STANDARD.encode(xml.as_bytes());
-            (encoded, idp.sso_url.clone())
-        };
-
-        info!(
-            tenant_id = %tenant_id,
-            config_id = %config_id,
-            binding = %idp.sso_binding,
-            "Built SAML AuthnRequest"
-        );
-
-        Ok(SamlAuthnRequestResult {
-            url,
-            saml_request,
-            binding: idp.sso_binding,
-            relay_state,
-            request_id: authn_request_id,
-            sso_host_change: resolved.sso_host_change,
-        })
+        Ok(resolved)
     }
 
     /// Handle a SAML Response received at the Assertion Consumer Service.
@@ -468,6 +547,9 @@ where
     /// `<SubjectConfirmation>` with usable `<SubjectConfirmationData>`; see
     /// `validate_bearer_subject_confirmation` for the fail-closed rules and for
     /// AXIAM's IdP-initiated-SSO posture (R1.5/SEC-005).
+    ///
+    /// Asks no reactor about an account it creates: the public ACS endpoints,
+    /// which must, call [`handle_saml_response_for`](Self::handle_saml_response_for).
     pub async fn handle_saml_response(
         &self,
         tenant_id: Uuid,
@@ -495,6 +577,7 @@ where
             expected_request_id,
             expected_destination,
             require_in_response_to,
+            &NewAccountGate::open(),
         )
         .await
     }
@@ -515,8 +598,12 @@ where
     ///   in tenant B, never in the organization tenant.
     ///
     /// See `claude_dev/federation-sso-login-design.md` §4.4 and threat-model
-    /// T-224. Every other argument behaves exactly as documented on
+    /// T-224. `new_account` is asked before a first sign-in's account is
+    /// created (PC-1); its verdict covers `login.post_auth`, so the caller asks
+    /// that event only for an account that existed. Every other argument
+    /// behaves exactly as documented on
     /// [`handle_saml_response`](Self::handle_saml_response).
+    #[allow(clippy::too_many_arguments)]
     pub async fn handle_saml_response_for(
         &self,
         config: &FederationConfig,
@@ -526,6 +613,7 @@ where
         expected_request_id: Option<&str>,
         expected_destination: Option<&str>,
         require_in_response_to: bool,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
         let verified = self
             .verify_saml_response_for(
@@ -551,13 +639,7 @@ where
         // X7.2 — attached where the assertion is still in hand, exactly as the
         // OIDC path attaches `auth_time`.
         let mut result = self
-            .provision_or_link_user(
-                requesting_tenant_id,
-                config.id,
-                &verified.name_id,
-                verified.email.as_deref(),
-                verified.display_name.as_deref(),
-            )
+            .provision_or_link_user(requesting_tenant_id, config.id, &verified, new_account)
             .await?;
         result.upstream_auth_time = verified.authn_instant;
         Ok(result)
@@ -812,12 +894,19 @@ where
 
         // Extract claims from assertion.
         let claims = extract_assertion_claims(assertion)?;
+        let transient_name_id = assertion
+            .subject
+            .as_ref()
+            .and_then(|s| s.name_id.as_ref())
+            .and_then(|n| n.format.as_deref())
+            .is_some_and(|format| format.trim() == NAMEID_FORMAT_TRANSIENT);
 
         // Apply attribute_map to resolve email and display name.
         let (email, display_name) = apply_attribute_map(&claims, &config.attribute_map);
 
         Ok(VerifiedSamlAssertion {
             name_id: claims.name_id,
+            transient_name_id,
             email,
             display_name,
             authn_instant: claims.authn_instant,
@@ -906,68 +995,18 @@ where
         &self,
         tenant_id: Uuid,
         config_id: Uuid,
-        name_id: &str,
-        email: Option<&str>,
-        display_name: Option<&str>,
+        verified: &VerifiedSamlAssertion,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
-        // Check if a link already exists for this NameID.
-        let existing_link = self
-            .federation_link_repo
-            .get_by_external_subject(tenant_id, config_id, name_id)
-            .await;
+        let name_id = verified.name_id.as_str();
+        let email = verified.email.as_deref();
 
-        match existing_link {
-            Ok(link) => {
-                let user = self
-                    .user_repo
-                    .get_by_id(tenant_id, link.user_id)
-                    .await
-                    .map_err(|e| {
-                        FederationError::ProvisioningFailed(format!(
-                            "Failed to fetch linked user: {e}"
-                        ))
-                    })?;
-
-                info!(
-                    tenant_id = %tenant_id,
-                    user_id = %user.id,
-                    name_id = %name_id,
-                    "Returning existing SAML-federated user"
-                );
-
-                Ok(FederationCallbackResult {
-                    user,
-                    federation_link: link,
-                    newly_provisioned: false,
-                    // Set by the caller that owns the assertion.
-                    upstream_auth_time: None,
-                })
-            }
-            Err(AxiamError::NotFound { .. }) => {
-                self.provision_new_user(tenant_id, config_id, name_id, email, display_name)
-                    .await
-            }
-            Err(e) => Err(FederationError::ProvisioningFailed(format!(
-                "Failed to check existing federation link: {e}"
-            ))),
-        }
-    }
-
-    /// Create a new local user and federation link for a SAML identity.
-    async fn provision_new_user(
-        &self,
-        tenant_id: Uuid,
-        config_id: Uuid,
-        name_id: &str,
-        email: Option<&str>,
-        _display_name: Option<&str>,
-    ) -> Result<FederationCallbackResult, FederationError> {
-        // Derive a deterministic unique username: prefer email (likely
-        // unique per-tenant), otherwise use config_id + name_id. Display
-        // names are neither stable nor unique, so they are not used.
+        // Prefer the email as the username (likely unique per tenant),
+        // otherwise use config_id + name_id. Display names are neither stable
+        // nor unique, so they are not used.
         let username = email
             .map(String::from)
-            .unwrap_or_else(|| format!("federated-{config_id}-{name_id}"));
+            .unwrap_or_else(|| unmapped_username(config_id, name_id));
 
         // Prefer an explicit email attribute; otherwise, if the SAML NameID is
         // itself email-shaped (the common `emailAddress` NameID format), use it
@@ -976,65 +1015,32 @@ where
         let user_email = email
             .map(String::from)
             .or_else(|| name_id.contains('@').then(|| name_id.to_string()))
-            .unwrap_or_else(|| format!("{name_id}.{config_id}@federated.local"));
+            .unwrap_or_else(|| format!("{name_id}.{config_id}@{PLACEHOLDER_EMAIL_DOMAIN}"));
 
-        // Federated users get a random non-usable password since they
-        // authenticate through the external IdP.
-        //
-        // Deliberately v4, not `new_id()`: this value must be unguessable, and
-        // a v7 id spends 48 bits on a timestamp that an attacker can bound from
-        // the user's creation time. See `axiam_core::id` — v7 is for
-        // identifiers, never for secrets.
-        let random_password = Uuid::new_v4().to_string();
-
-        let create_user = CreateUser {
+        Provisioning {
+            link_repo: &self.federation_link_repo,
+            user_repo: &self.user_repo,
             tenant_id,
-            username,
-            email: user_email.clone(),
-            password: random_password,
-            metadata: Some(serde_json::json!({
-                "federation_config_id": config_id.to_string(),
-                "external_subject": name_id,
-                "provisioned_by": "saml_federation",
-            })),
-        };
-
-        let user = self.user_repo.create(create_user).await.map_err(|e| {
-            FederationError::ProvisioningFailed(format!("Failed to create user: {e}"))
-        })?;
-        crate::oidc::mark_federation_provisioned(&self.user_repo, tenant_id, user.id).await;
-
-        let create_link = CreateFederationLink {
-            tenant_id,
-            user_id: user.id,
-            federation_config_id: config_id,
-            external_subject: name_id.to_string(),
-            external_email: Some(user_email),
-        };
-
-        let link = self
-            .federation_link_repo
-            .create(create_link)
-            .await
-            .map_err(|e| {
-                FederationError::ProvisioningFailed(format!(
-                    "Failed to create federation link: {e}"
-                ))
-            })?;
-
-        info!(
-            tenant_id = %tenant_id,
-            user_id = %user.id,
-            name_id = %name_id,
-            "Provisioned new SAML-federated user"
-        );
-
-        Ok(FederationCallbackResult {
-            user,
-            federation_link: link,
-            newly_provisioned: true,
-            upstream_auth_time: None,
-        })
+            config_id,
+            external_subject: name_id,
+        }
+        .link_or_create(
+            NewAccount {
+                user_id: axiam_core::id::new_id(),
+                username,
+                email: user_email.clone(),
+                link_email: Some(user_email),
+                person: verified.display_name.clone(),
+                transient_subject: verified.transient_name_id,
+                metadata: serde_json::json!({
+                    "federation_config_id": config_id.to_string(),
+                    "external_subject": name_id,
+                    "provisioned_by": "saml_federation",
+                }),
+            },
+            new_account,
+        )
+        .await
     }
 }
 
@@ -1851,6 +1857,7 @@ pub(crate) mod tests {
             require_pkce: false,
             button_icon: None,
             allow_sha1_signatures: false,
+            manages_accounts: false,
             idp_metadata_signing_cert_pem: None,
         }
     }
@@ -1980,6 +1987,13 @@ pub(crate) mod tests {
             _: Uuid,
             _: Uuid,
         ) -> axiam_core::error::AxiamResult<Vec<FederationLink>> {
+            unimplemented!()
+        }
+        async fn link_protocols(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> axiam_core::error::AxiamResult<axiam_core::models::federation::LinkProtocols> {
             unimplemented!()
         }
         async fn delete(&self, _: Uuid, _: Uuid) -> axiam_core::error::AxiamResult<()> {
@@ -2496,6 +2510,13 @@ pub(crate) mod tests {
         ) -> axiam_core::error::AxiamResult<Vec<FederationLink>> {
             unimplemented!()
         }
+        async fn link_protocols(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> axiam_core::error::AxiamResult<axiam_core::models::federation::LinkProtocols> {
+            unimplemented!()
+        }
         async fn delete(&self, _: Uuid, _: Uuid) -> axiam_core::error::AxiamResult<()> {
             unimplemented!()
         }
@@ -2506,48 +2527,95 @@ pub(crate) mod tests {
     pub(crate) struct RecordingUserRepo {
         preset: Option<User>,
         fail_create: bool,
+        /// The username and address of accounts that are there already.
+        taken: Vec<(&'static str, &'static str)>,
         created: Mutex<Vec<CreateUser>>,
     }
+    /// The row `input` makes.
+    fn stored(id: Uuid, input: &CreateUser) -> User {
+        User {
+            id,
+            tenant_id: input.tenant_id,
+            username: input.username.clone(),
+            email: input.email.clone(),
+            password_hash: "x".into(),
+            status: UserStatus::Active,
+            mfa_enabled: false,
+            mfa_secret: None,
+            totp_last_used_step: None,
+            failed_login_attempts: 0,
+            last_failed_login_at: None,
+            locked_until: None,
+            email_verified_at: None,
+            deletion_pending: false,
+            scheduled_purge_at: None,
+            phone_number: None,
+            phone_number_verified_at: None,
+            address: None,
+            directory_external_id: None,
+            credential_changed_at: None,
+            credential_version: 0,
+            metadata: input.metadata.clone().unwrap_or(serde_json::Value::Null),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
     impl RecordingUserRepo {
+        fn holder(
+            &self,
+            held: impl Fn(&(&'static str, &'static str)) -> bool,
+        ) -> axiam_core::error::AxiamResult<User> {
+            let (name, email) =
+                self.taken
+                    .iter()
+                    .find(|account| held(account))
+                    .ok_or(AxiamError::NotFound {
+                        entity: "user".into(),
+                        id: "free".into(),
+                    })?;
+            Ok(stored(
+                Uuid::new_v4(),
+                &CreateUser {
+                    tenant_id: Uuid::new_v4(),
+                    username: (*name).into(),
+                    email: (*email).into(),
+                    password: String::new(),
+                    metadata: None,
+                },
+            ))
+        }
+
         pub(crate) fn provisioning() -> Self {
             Self {
                 preset: None,
                 fail_create: false,
+                taken: Vec::new(),
                 created: Mutex::new(Vec::new()),
             }
         }
     }
     impl UserRepository for RecordingUserRepo {
         async fn create(&self, input: CreateUser) -> axiam_core::error::AxiamResult<User> {
+            self.create_with_id(Uuid::new_v4(), input).await
+        }
+        async fn create_with_id(
+            &self,
+            id: Uuid,
+            input: CreateUser,
+        ) -> axiam_core::error::AxiamResult<User> {
             if self.fail_create {
                 return Err(AxiamError::Database("user create boom".into()));
             }
-            let user = User {
-                id: Uuid::new_v4(),
-                tenant_id: input.tenant_id,
-                username: input.username.clone(),
-                email: input.email.clone(),
-                password_hash: "x".into(),
-                status: UserStatus::Active,
-                mfa_enabled: false,
-                mfa_secret: None,
-                totp_last_used_step: None,
-                failed_login_attempts: 0,
-                last_failed_login_at: None,
-                locked_until: None,
-                email_verified_at: None,
-                deletion_pending: false,
-                scheduled_purge_at: None,
-                phone_number: None,
-                phone_number_verified_at: None,
-                address: None,
-                directory_external_id: None,
-                credential_changed_at: None,
-                credential_version: 0,
-                metadata: input.metadata.clone().unwrap_or(serde_json::Value::Null),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
-            };
+            if self
+                .taken
+                .iter()
+                .any(|(name, email)| input.username == *name || input.email == *email)
+            {
+                return Err(AxiamError::AlreadyExists {
+                    entity: "user".into(),
+                });
+            }
+            let user = stored(id, &input);
             self.created.lock().unwrap().push(input);
             Ok(user)
         }
@@ -2557,11 +2625,19 @@ pub(crate) mod tests {
                 id: "no-user".into(),
             })
         }
-        async fn get_by_username(&self, _: Uuid, _: &str) -> axiam_core::error::AxiamResult<User> {
-            unimplemented!()
+        async fn get_by_username(
+            &self,
+            _: Uuid,
+            wanted: &str,
+        ) -> axiam_core::error::AxiamResult<User> {
+            self.holder(|(name, _)| *name == wanted)
         }
-        async fn get_by_email(&self, _: Uuid, _: &str) -> axiam_core::error::AxiamResult<User> {
-            unimplemented!()
+        async fn get_by_email(
+            &self,
+            _: Uuid,
+            wanted: &str,
+        ) -> axiam_core::error::AxiamResult<User> {
+            self.holder(|(_, email)| *email == wanted)
         }
         async fn update(
             &self,
@@ -2671,6 +2747,136 @@ pub(crate) mod tests {
         assert_eq!(result.federation_link.external_subject, "user@example.com");
     }
 
+    // ----- handle_saml_response: a name or an address that is taken (A-O4) -----
+
+    /// The fixture's person, beside an account holding `name` and `email`.
+    async fn first_sign_in_beside(
+        name: &'static str,
+        email: &'static str,
+    ) -> (
+        AcsService,
+        Result<FederationCallbackResult, FederationError>,
+    ) {
+        let cfg = acs_config();
+        let cfg_id = cfg.id;
+        let svc = make_acs_service(
+            Some(cfg),
+            RecordingLinkRepo::provisioning(),
+            RecordingUserRepo {
+                taken: vec![(name, email)],
+                ..RecordingUserRepo::provisioning()
+            },
+        );
+        let result = svc
+            .handle_saml_response(
+                Uuid::new_v4(),
+                cfg_id,
+                &well_signed_b64(),
+                None,
+                None,
+                None,
+                false,
+            )
+            .await;
+        (svc, result)
+    }
+
+    /// A username alone is nobody's identity: the newcomer gets a variant of
+    /// it, as through an OIDC provider, and the other account is not joined.
+    #[tokio::test]
+    async fn a_first_saml_sign_in_whose_username_is_taken_gets_a_free_variant() {
+        let (svc, result) = first_sign_in_beside("user@example.com", "other@example.com").await;
+        let user = result.expect("provisioned").user;
+        assert!(
+            user.username.starts_with("user@example.com-"),
+            "the newcomer gets a variant of the taken name"
+        );
+        assert_eq!(user.email, "user@example.com");
+        let links = svc.federation_link_repo.created.lock().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].user_id, user.id);
+    }
+
+    /// An address that has an account is the clear refusal OIDC gives. Nothing
+    /// is written.
+    #[tokio::test]
+    async fn a_first_saml_sign_in_whose_address_is_taken_is_a_conflict() {
+        let (svc, result) = first_sign_in_beside("other", "user@example.com").await;
+        let error = result.map(|_| ()).unwrap_err();
+        assert!(
+            matches!(error, FederationError::ProvisioningConflict { .. }),
+            "{error:?}"
+        );
+        assert!(svc.user_repo.created.lock().unwrap().is_empty());
+        assert!(svc.federation_link_repo.created.lock().unwrap().is_empty());
+    }
+
+    /// LINK-AT-SIGN-IN: whom the refusal names. The address must be the
+    /// provider's own, and the subject one that comes again.
+    #[tokio::test]
+    async fn the_conflict_names_a_candidate_only_for_an_address_and_subject_that_last() {
+        use crate::error::LinkCandidate;
+
+        async fn candidate(verified: VerifiedSamlAssertion) -> Option<Box<LinkCandidate>> {
+            let svc = make_acs_service(
+                Some(acs_config()),
+                RecordingLinkRepo::provisioning(),
+                RecordingUserRepo {
+                    taken: vec![
+                        ("ada", "ada@example.com"),
+                        ("made-up", "x@federated.local"),
+                        ("made-up-2", "x@FEDERATED.local"),
+                    ],
+                    ..RecordingUserRepo::provisioning()
+                },
+            );
+            let result = svc
+                .provision_or_link_user(
+                    Uuid::new_v4(),
+                    Uuid::new_v4(),
+                    &verified,
+                    &NewAccountGate::open(),
+                )
+                .await;
+            match result.map(|_| ()) {
+                Err(FederationError::ProvisioningConflict { candidate, .. }) => candidate,
+                other => panic!("expected a conflict: {other:?}"),
+            }
+        }
+        let assertion =
+            |name_id: &str, email: Option<&str>, name: Option<&str>| VerifiedSamlAssertion {
+                name_id: name_id.into(),
+                transient_name_id: false,
+                email: email.map(Into::into),
+                display_name: name.map(Into::into),
+                authn_instant: None,
+            };
+
+        let by_attribute = assertion("nid-1", Some("ada@example.com"), Some("Ada L."));
+        let found = candidate(by_attribute.clone()).await.expect("a candidate");
+        assert_eq!(found.external_subject, "nid-1");
+        assert_eq!(found.email, "ada@example.com");
+        assert_eq!(found.display_name.as_deref(), Some("Ada L."));
+
+        // The address may be the NameID itself; the address again is no name.
+        for name in [None, Some("ADA@example.com"), Some(" ")] {
+            let found = candidate(assertion("ada@example.com", None, name))
+                .await
+                .expect("a candidate");
+            assert_eq!(found.external_subject, "ada@example.com");
+            assert_eq!(found.display_name, None, "{name:?}");
+        }
+
+        let transient = VerifiedSamlAssertion {
+            transient_name_id: true,
+            ..by_attribute
+        };
+        assert_eq!(candidate(transient).await, None);
+        for made_up in ["x@federated.local", "x@FEDERATED.local"] {
+            assert_eq!(candidate(assertion("n", Some(made_up), None)).await, None);
+        }
+    }
+
     // ----- handle_saml_response: existing link returns the linked user -----
 
     #[tokio::test]
@@ -2724,6 +2930,7 @@ pub(crate) mod tests {
             created: Mutex::new(Vec::new()),
         };
         let user_repo = RecordingUserRepo {
+            taken: Vec::new(),
             preset: Some(preset_user),
             fail_create: false,
             created: Mutex::new(Vec::new()),
@@ -3185,6 +3392,7 @@ pub(crate) mod tests {
             Some("_axiam-req-1"),
             expected_destination,
             false,
+            &NewAccountGate::open(),
         )
         .await
     }

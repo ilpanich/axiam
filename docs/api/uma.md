@@ -156,10 +156,23 @@ the reason, so a caller cannot use the grant to learn whether an account is
 locked or a session was revoked; the reason is in the audit record
 (`uma.rpt_refused`).
 
-An RPT is not a user credential on AXIAM's own REST API either: presented as a
-bearer token to `/api/v1`, it is refused (`401`). It authorizes the requested
-resource-server permissions and nothing else; introspection still reports it,
-and reports it inactive once its session ends.
+**An RPT is not a sign-in.** It authorizes the requested resource-server
+permissions and nothing else, so AXIAM refuses it wherever a token stands for
+its user:
+
+| Presented as | Answer |
+|---|---|
+| bearer token on `/api/v1` | `401` |
+| `authorization` metadata of a gRPC call | `UNAUTHENTICATED` |
+| `claim_token` of this grant | `invalid_grant`, with the same `error_description` as every other refusal; the ticket stays redeemable |
+| `subject_token` or `actor_token` of a token exchange | `invalid_grant` |
+
+A client that wants further permissions, or an exchange, presents the user's own
+access token. Introspection still reads an RPT, over REST and gRPC, for a caller
+with a credential of its own, and reports it inactive once its session ends. A
+resource server that validates tokens over gRPC should call `IntrospectToken`:
+`ValidateToken` answers `valid: true` for an RPT and has no field that says it
+is one.
 
 The ticket is **consumed before the request is evaluated**. Evaluating first
 would let two concurrent redemptions both pass and both mint, which is what
@@ -233,7 +246,7 @@ the 403 pointed at.
 | Protection API | `403` | not a PAT — wrong subject kind, or no `uma_protection` scope |
 | `/uma2/perm` | `400` | a scope the resource has not declared, or a resource this resource server did not register (the same body as an unknown id) |
 | ticket grant | `invalid_request` | `ticket` or `claim_token` absent, or an unsupported `claim_token_format` |
-| ticket grant | `invalid_grant` | ticket unknown, expired, used, or presented by the wrong client; or `claim_token` invalid, expired, cross-tenant, not a user token, of a revoked or expired session or one that names no session (device-grant tokens), or of an account that may no longer act (locked, inactive, deleted); every `claim_token` refusal answers one `error_description` |
+| ticket grant | `invalid_grant` | ticket unknown, expired, used, or presented by the wrong client; or `claim_token` invalid, expired, cross-tenant, not a user token, an RPT, of a revoked or expired session or one that names no session (device-grant tokens), or of an account that may no longer act (locked, inactive, deleted); every `claim_token` refusal answers one `error_description` |
 | ticket grant | `access_denied` (**403**) | the requesting party is not authorized for every requested pair |
 
 **The four ticket refusals answer one message on purpose.** Unknown, expired,

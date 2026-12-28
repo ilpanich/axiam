@@ -2376,11 +2376,23 @@ pub async fn saml_metadata<C: Connection + Clone>(
         return Err(validation_err("acs_url must not be empty"));
     }
 
+    // #1118: an inherited provider lives in the organization's tenant, and is
+    // found by the rule sign-in uses. Anything sign-in does not resolve stays
+    // with the caller's own tenant: its disabled providers are described as
+    // before, and every other id is a 404.
+    use super::federation_login::{resolve_config_for_login, workspace_for_tenant};
+    let workspace = workspace_for_tenant(&state, user.tenant_id).await?;
+    let owner = match resolve_config_for_login(&state, workspace, query.config_id).await {
+        Ok(provider) => provider.config.tenant_id,
+        Err(AxiamApiError(AxiamError::AuthenticationFailed { .. })) => user.tenant_id,
+        Err(e) => return Err(e),
+    };
+
     // QUAL-07: SamlFederationService is now a hoisted AppState singleton.
     let xml = state
         .federation
         .saml_federation_service
-        .generate_sp_metadata(user.tenant_id, query.config_id, &query.acs_url)
+        .generate_sp_metadata(owner, query.config_id, &query.acs_url)
         .await
         .map_err(axiam_core::error::AxiamError::from)?;
 

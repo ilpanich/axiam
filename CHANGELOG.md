@@ -76,6 +76,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Creating a federation provider stores it and its encrypted client secret in one write. A failure between
   the two writes used to leave a provider that existed and could not work
   ([#1117](https://github.com/ilpanich/axiam/issues/1117)).
+- `GET /api/v1/federation/saml/metadata` answers for a SAML provider a tenant inherits from its
+  organization, instead of `404`. It is resolved as at sign-in
+  ([#1118](https://github.com/ilpanich/axiam/issues/1118)).
 - A queue deleted while the server runs is declared again
   ([#1124](https://github.com/ilpanich/axiam/issues/1124)): the outbound queues and their dead-letter
   queues, `axiam.mail.outbound` on publish, `axiam.authz.response` and reactor queues, with the same

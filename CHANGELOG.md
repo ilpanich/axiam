@@ -113,7 +113,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kept the connection open and answered nothing, as it does with a memory or disk alarm, a password reset,
   a resent verification mail, an account deletion request, linking, unlinking or inviting to link a
   provider, and a change of roles or permissions waited without a limit
-  ([#1124](https://github.com/ilpanich/axiam/issues/1124)).
+  ([#1124](https://github.com/ilpanich/axiam/issues/1124)). An authorization answer to a requester's own
+  queue that never confirms no longer stops authorization over AMQP for everybody.
 - Broker outages no longer use up channel numbers, and one reactor queue the server may not declare no
   longer fails the round trips of other reactors.
 - The Kubernetes Vault StatefulSet (`k8s/vault/statefulset.yml`) starts

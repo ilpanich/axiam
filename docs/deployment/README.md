@@ -3792,8 +3792,17 @@ A publish on behalf of a request waits at most 10 seconds for the broker, also
 while a memory or disk alarm makes the broker stop answering. After that it counts
 as failed, although the message may still arrive: a mail that is then asked for
 again can arrive twice. The consumers have no such limit. They wait until the
-broker confirms a retry copy or an authorization answer, or until the connection
-is lost, and handle nothing else meanwhile.
+broker confirms a retry copy or an answer on `axiam.authz.response`, or until the
+connection is lost, and handle nothing else meanwhile.
+
+An authorization answer to a requester's own queue (`reply_to`) is the exception,
+because one queue that never confirms must not stop authorization for everybody.
+The server waits 10 seconds for it, and one second while another such queue has
+not confirmed. Then the request counts as answered: it is neither repeated nor
+dead-lettered. While an answer to a queue is unconfirmed, further answers to that
+queue are not sent; with eight such queues, none to any requester's queue are.
+The requesters time out. Answers on `axiam.authz.response` are not affected. The
+log says `not confirmed in time` or `Authz answer not sent`, with the queue.
 
 If the broker stays away for longer than the reconnect attempts last, or closes
 the channel of the authorization, audit or mail consumer, the server stops so

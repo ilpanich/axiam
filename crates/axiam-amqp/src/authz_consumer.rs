@@ -1,6 +1,8 @@
 //! AMQP consumer for async authorization requests.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use axiam_authz::AuthorizationEngine;
 use axiam_authz::types::{AccessDecision, AccessRequest, SubjectScope};
@@ -17,8 +19,8 @@ use lapin::types::FieldTable;
 use lapin::{BasicProperties, Channel};
 use tracing::{error, info, warn};
 
-use crate::confirm::{PublishChannels, Published};
-use crate::connection::{AmqpManager, queues, response_queue};
+use crate::confirm::{CHANNELS, PUBLISH_TIMEOUT, PublishChannels, Published};
+use crate::connection::{AmqpManager, queues, response_queue, to_the_end};
 use crate::error::AmqpError;
 use crate::messages::{
     AuthzRequest, AuthzResponse, MIN_ACCEPTED_KEY_VERSION, is_fresh, verify_tenant_signature,
@@ -387,6 +389,84 @@ async fn publish_shared_response(
     publisher.publish(queue, payload, properties).await
 }
 
+/// The wait for a confirm while a queue already fails to confirm.
+const WAIT_WHILE_UNCONFIRMED: Duration = Duration::from_secs(1);
+
+/// Answers to the queues requesters named.
+///
+/// The consumer handles one request at a time, for all tenants, and such a queue
+/// may never confirm (its node is down, say). So the wait has a limit, and an
+/// answer that passed it counts as given: it was sent once and may still arrive,
+/// and the requester has a time limit of its own.
+struct RequesterAnswers {
+    /// Not shared with the common queue's answers: an unconfirmed publish keeps
+    /// its channel and its turn.
+    publisher: PublishChannels,
+    /// The queues with an answer the broker has not confirmed yet: at most one
+    /// each, and at most [`CHANNELS`] queues, so a publish never waits for a turn.
+    unconfirmed: Arc<Mutex<HashSet<String>>>,
+}
+
+impl RequesterAnswers {
+    fn new(amqp: Arc<AmqpManager>) -> Self {
+        Self {
+            publisher: PublishChannels::of(amqp),
+            unconfirmed: Arc::default(),
+        }
+    }
+
+    /// Publish once. `Queued` also if nobody confirmed it in time, or if it was
+    /// not sent because the queue, or [`CHANNELS`] others, do not confirm.
+    async fn publish(
+        &self,
+        queue: &str,
+        payload: Vec<u8>,
+        properties: BasicProperties,
+    ) -> Result<Published, AmqpError> {
+        let limit = {
+            let mut unconfirmed = lock(&self.unconfirmed);
+            if unconfirmed.contains(queue) || unconfirmed.len() >= CHANNELS {
+                warn!(
+                    queue,
+                    unconfirmed_queues = unconfirmed.len(),
+                    "Authz answer not sent: earlier answers to requesters' queues are unconfirmed"
+                );
+                return Ok(Published::Queued);
+            }
+            let limit = if unconfirmed.is_empty() {
+                PUBLISH_TIMEOUT
+            } else {
+                WAIT_WHILE_UNCONFIRMED
+            };
+            unconfirmed.insert(queue.to_owned());
+            limit
+        };
+        let (publisher, unconfirmed) = (self.publisher.clone(), Arc::clone(&self.unconfirmed));
+        let name = queue.to_owned();
+        let publish = to_the_end(async move {
+            let published = publisher
+                .publish_if_there(&name, &payload, properties)
+                .await;
+            lock(&unconfirmed).remove(&name);
+            published
+        });
+        tokio::time::timeout(limit, publish)
+            .await
+            .unwrap_or_else(|_| {
+                warn!(
+                    queue,
+                    waited_secs = limit.as_secs(),
+                    "Authz answer to a requester's queue not confirmed in time; it may still arrive"
+                );
+                Ok(Published::Queued)
+            })
+    }
+}
+
+fn lock(queues: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
+    queues.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Start consuming authorization requests from the `axiam.authz.request` queue.
 ///
 /// Each message is deserialized, evaluated through the authorization engine,
@@ -451,6 +531,7 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
     };
 
     let publisher = PublishChannels::of(Arc::clone(&amqp));
+    let requester_answers = RequesterAnswers::new(Arc::clone(&amqp));
     let mut refusals = RefusalWarnings::default();
     while let Some(delivery_result) = consumer.next().await {
         let delivery = match delivery_result {
@@ -508,18 +589,16 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
             refusals.record(tenant_id, queue);
         }
         let properties = answer_properties(&route);
-        // Without a time limit: a request whose answer may still arrive is not
-        // to be refused.
         let published = match route {
+            // Without a time limit: a request whose answer may still arrive is
+            // not to be refused.
             ReplyRoute::Refused(_) | ReplyRoute::Shared => {
                 publish_shared_response(&amqp, &publisher, &payload, properties).await
             }
             // A requester's own queue: it is gone with the requester, and
             // there is nothing to keep the decision for.
             ReplyRoute::Requested(queue) => {
-                publisher
-                    .publish_if_there(queue, &payload, properties)
-                    .await
+                requester_answers.publish(queue, payload, properties).await
             }
         };
 

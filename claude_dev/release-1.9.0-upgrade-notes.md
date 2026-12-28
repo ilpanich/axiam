@@ -80,7 +80,7 @@ the same arguments as at start, and opens up to eight publish channels per publi
 
 **Who is affected.** Deployments where something deletes AXIAM's queues at run time (a policy, a script,
 an operator). Errors about failed publishes can appear where messages were lost silently until now.
-A broker configured with a low `channel_max` must allow the additional channels (at most about 80).
+A broker configured with a low `channel_max` must allow the additional channels (at most about 90).
 
 **Also changed.**
 
@@ -93,7 +93,8 @@ A broker configured with a low `channel_max` must allow the additional channels 
   webhook can then arrive twice if it is sent again, and `mail_sent: false` in the answer to a link invitation means that nobody
   confirmed the mail, not that it was not sent. Every link in such a mail is valid. A change of roles or
   permissions answers `503` as for any unreachable broker: the change is stored, and repeating it is safe.
-  The consumers have no such limit: they wait for the broker, or for the end of the connection.
+  The consumers have no such limit: they wait for the broker, or for the end of the connection. Only an
+  authorization answer to a requester's own `reply_to` queue has it, and then counts as given.
 - An audit event the broker delivers again after a lost connection is recorded, so an event can be in the
   log twice. Its producer's metadata is equal in both rows.
 - A failed delivery whose dead-letter queue is missing and cannot be declared is attempted again until the

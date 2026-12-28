@@ -375,6 +375,11 @@ fn audit_event(tenant_id: Uuid) -> (Vec<u8>, Uuid) {
 }
 
 async fn send(amqp: &AmqpManager, queue: &str, body: &[u8]) {
+    send_for_reply(amqp, queue, body, "").await;
+}
+
+/// `reply_to` may be empty: none.
+async fn send_for_reply(amqp: &AmqpManager, queue: &str, body: &[u8], reply_to: &str) {
     amqp.create_publisher_channel()
         .await
         .expect("channel")
@@ -383,7 +388,7 @@ async fn send(amqp: &AmqpManager, queue: &str, body: &[u8]) {
             queue.into(),
             BasicPublishOptions::default(),
             body,
-            BasicProperties::default(),
+            BasicProperties::default().with_reply_to(reply_to.into()),
         )
         .await
         .expect("publish")
@@ -494,17 +499,22 @@ async fn a_consumer_whose_channel_is_closed_ends() {
     subscribed.notified().await;
 
     for (name, channel, consumer) in consumers {
-        let missing = channel
-            .queue_declare(
-                format!("missing-{}", Uuid::new_v4()).into(),
-                QueueDeclareOptions {
-                    passive: true,
-                    ..QueueDeclareOptions::default()
-                },
-                FieldTable::default(),
-            )
-            .await;
-        assert!(missing.is_err());
+        // Not any error will do: lapin may be reconnecting after the channel
+        // before this one was closed, and then brings this consumer back.
+        eventually("the broker closes the channel", async || {
+            let missing = channel
+                .queue_declare(
+                    format!("missing-{}", Uuid::new_v4()).into(),
+                    QueueDeclareOptions {
+                        passive: true,
+                        ..QueueDeclareOptions::default()
+                    },
+                    FieldTable::default(),
+                )
+                .await;
+            missing.is_err_and(|e| e.is_amqp_soft_error())
+        })
+        .await;
         let ended = tokio::time::timeout(PATIENCE, consumer).await;
         assert!(
             ended.is_ok(),
@@ -1040,6 +1050,76 @@ async fn a_late_confirm_does_not_refuse_an_authorization_request() {
     .await;
     eventually("the next answer is queued", async || {
         messages(&admin, queues::AUTHZ_RESPONSE).await == 2
+    })
+    .await;
+    assert_eq!(messages(&admin, queues::AUTHZ_REQUEST_DLQ).await, 0);
+    consumer.abort();
+}
+
+/// The queues requesters named never confirm. That is their loss alone: the
+/// consumer waits for the first one, and hardly for the others.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn unconfirmed_answers_to_requesters_do_not_stop_authorization() {
+    let admin = connect().await;
+    fresh_queues(&admin).await;
+    let db = setup_db().await;
+    let outage = Outage::proxy().await;
+    // Only what the consumer publishes goes through the proxy.
+    let amqp = connect_as(None, Some(outage.port)).await;
+    let channel = admin.create_channel().await.expect("channel");
+    let consumer = authz_consumer(&amqp, channel, &db);
+    let owner = admin.create_channel().await.expect("channel");
+    let mut own_queues = Vec::new();
+    for _ in 0..10 {
+        let queue = owner
+            .queue_declare(
+                "".into(),
+                QueueDeclareOptions::exclusive(),
+                FieldTable::default(),
+            )
+            .await
+            .expect("a requester's queue");
+        own_queues.push(queue.name().to_string());
+    }
+    let stuck = own_queues[0].as_str();
+    let ask = async |reply_to: &str| {
+        let request = authz_request(Uuid::new_v4()).0;
+        send_for_reply(&admin, queues::AUTHZ_REQUEST, &request, reply_to).await;
+    };
+    // Opens the channels for both kinds of answers.
+    ask(stuck).await;
+    assert!(next_on(&admin, stuck).await.is_some());
+    ask("").await;
+    assert!(next_on(&admin, queues::AUTHZ_RESPONSE).await.is_some());
+
+    outage.hold_answers(true);
+    let started = std::time::Instant::now();
+    for _ in 0..10 {
+        ask(stuck).await;
+    }
+    for queue in &own_queues[1..] {
+        ask(queue).await;
+    }
+    ask("").await;
+    let limit = Duration::from_secs(10);
+    // Seven more queues at a second each, and time to work.
+    let margin = Duration::from_secs(12);
+    while messages(&admin, queues::AUTHZ_RESPONSE).await == 0 {
+        assert!(
+            started.elapsed() < limit + margin,
+            "the other tenant's request is not answered"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(messages(&admin, queues::AUTHZ_REQUEST_DLQ).await, 0);
+    assert_eq!(messages(&admin, stuck).await, 1, "sent again");
+
+    outage.hold_answers(false);
+    assert!(next_on(&admin, stuck).await.is_some());
+    eventually("the queue gets answers again", async || {
+        ask(stuck).await;
+        messages(&admin, stuck).await > 0
     })
     .await;
     assert_eq!(messages(&admin, queues::AUTHZ_REQUEST_DLQ).await, 0);

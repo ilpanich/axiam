@@ -65,14 +65,15 @@ async fn publish_and_confirm(
 /// How long one publish may take, with the wait for its turn, a declaration and
 /// the confirm. A broker with a memory or disk alarm keeps the connection open
 /// and answers nothing, for as long as the alarm lasts.
-const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Give up on `publish` after [`PUBLISH_TIMEOUT`]: somebody waits for it.
 ///
 /// Not for a consumer that settles a message by the outcome. If it gave the
 /// original back while the broker still takes the copy, there would be two of
 /// them, at every attempt. It waits for the broker, or for the end of the
-/// connection, with which the publish fails.
+/// connection, with which the publish fails. The exception is an answer to a
+/// requester's own queue, which counts as given: `authz_consumer`.
 ///
 /// The message may be with the broker by then, or still get there: the error
 /// says that nobody confirmed it, not that it was not sent. A caller that
@@ -91,7 +92,7 @@ pub(crate) async fn within_limit<T>(
 }
 
 /// How many publishes of one publisher may wait for their confirm at once.
-const CHANNELS: usize = 8;
+pub(crate) const CHANNELS: usize = 8;
 
 /// The confirm-enabled channels of one publisher. Clones share them.
 #[derive(Clone)]

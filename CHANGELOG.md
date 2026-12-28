@@ -49,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its RS256 refusal module instead of skipping it. Run `just conformance-register` again to get them.
 ### Security
 
+- **Breaking.** The server refuses to start when `AXIAM__AUTH__JWT_PRIVATE_KEY_PEM` and
+  `AXIAM__AUTH__JWT_PUBLIC_KEY_PEM` are not two halves of one key pair. Until now it started, signed tokens
+  and refused every one of them itself. An error about a JWT key names the setting and shows nothing of its
+  content ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
 - **Breaking.** The `https` origins of `AXIAM__SERVER__CORS_ALLOWED_ORIGINS`, and `http` ones on the
   loopback, now get credentialed access: they may send the session cookies, name a tenant (`X-Tenant-ID`,
   `X-Axiam-Tenant`) and read `X-CSRF-Token` and `Retry-After`, so the list must hold trusted origins only.

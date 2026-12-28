@@ -4435,6 +4435,26 @@ mod tests {
             .expect("deserialize")
     }
 
+    /// The deployment files pass the three rollover settings blank (#1104):
+    /// blank is unset, and such a server starts with its one key.
+    #[test]
+    fn blank_jwt_rollover_settings_are_unset() {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("a key pair");
+        let (private, public) = (pair.serialize_pem(), pair.public_key_pem());
+        for blank in ["", " "] {
+            let mut config = config_from(&[
+                ("AXIAM__AUTH__JWT_PRIVATE_KEY_PEM", &private),
+                ("AXIAM__AUTH__JWT_PUBLIC_KEY_PEM", &public),
+                ("AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM", blank),
+                ("AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM", blank),
+                ("AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL", blank),
+            ]);
+            config.auth.resolve_keys().expect("blank is unset");
+            let ring = config.auth.keyring().expect("resolved");
+            assert_eq!(ring.published(chrono::Utc::now()).count(), 1);
+        }
+    }
+
     /// The list-valued settings load from their variables, as names separated
     /// by commas, and from a TOML array.
     #[test]

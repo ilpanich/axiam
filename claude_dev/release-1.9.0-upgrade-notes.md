@@ -150,3 +150,18 @@ cannot work; look for the two setting names in the log after the first start.
 ones that were listed for calls with a bearer token only, and development origins such as
 `http://localhost:…`. See
 [Browser applications on another origin](../docs/deployment/README.md#browser-applications-on-another-origin-cors).
+
+## The server refuses JWT key halves that do not match (#1104)
+
+**What changes.** At start the server signs a probe with `AXIAM__AUTH__JWT_PRIVATE_KEY_PEM` and verifies it
+with `AXIAM__AUTH__JWT_PUBLIC_KEY_PEM`. When that fails, it does not start and says so.
+
+**Who is affected.** Only a deployment whose two settings come from different key pairs. It starts with 1.8,
+but every token it issues is refused, so nobody can use it.
+
+**What to do.** Check the pair before the upgrade; the two commands must print the same:
+
+```bash
+openssl pkey -in jwt_private.pem -pubout
+cat jwt_public.pem
+```

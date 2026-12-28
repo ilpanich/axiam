@@ -6,6 +6,8 @@ use jsonwebtoken::{DecodingKey, EncodingKey};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
+use crate::keyring::JwtKeyring;
+
 fn default_true() -> bool {
     true
 }
@@ -54,6 +56,20 @@ pub struct AuthConfig {
     pub jwt_private_key_pem: String,
     /// PEM-encoded Ed25519 public key for JWT verification.
     pub jwt_public_key_pem: String,
+    /// The public half of the **next** signing key, one or more PEM blocks
+    /// (#1104). Published in the JWKS and accepted, never signed with: it is set
+    /// everywhere before a key change, so that a replica still on the old key
+    /// accepts tokens of the new one. Empty outside a key change.
+    pub jwt_next_public_keys_pem: String,
+    /// The public half of the **previous** signing key, one or more PEM blocks
+    /// (#1104). Published and accepted, so that tokens issued before a key
+    /// change live out their time. Its private half can be destroyed at once.
+    /// Leave it empty after a key compromise: old tokens then end at once.
+    pub jwt_previous_public_keys_pem: String,
+    /// When the keys in [`Self::jwt_previous_public_keys_pem`] stop being
+    /// accepted and published (RFC 3339), checked while the server runs. Empty:
+    /// they stay until removed.
+    pub jwt_previous_keys_until: String,
     /// Trust an `X-Client-Certificate` request header as proof of device
     /// identity when the connection carries no TLS-verified client
     /// certificate. Default **`false`**.
@@ -434,6 +450,11 @@ pub struct AuthConfig {
     /// When `None`, they fall back to parsing from `jwt_public_key_pem`.
     #[serde(skip)]
     pub jwt_decoding_key: Option<Arc<DecodingKey>>,
+    /// The JWT keys, parsed and checked once at startup by
+    /// [`Self::resolve_keys`]. Read through [`Self::keyring`], which builds the
+    /// ring on demand when this is `None`.
+    #[serde(skip)]
+    pub jwt_keyring: Option<Arc<JwtKeyring>>,
     /// PERF-01: Consecutive HIBP failures/timeouts before the process-wide
     /// `HibpBreaker` trips open (default: 5). Overridable via
     /// `AXIAM__AUTH__HIBP_BREAKER_THRESHOLD`.
@@ -745,16 +766,27 @@ impl AuthConfig {
         (!trimmed.is_empty()).then_some(trimmed)
     }
 
-    /// CQ-B14: Parse Ed25519 keys from PEM once and cache in `Arc`.
+    /// Parse and check the JWT keys once and keep them (CQ-B14, #1104).
     ///
-    /// Call this once at startup after loading config from environment.
-    /// After this returns `Ok(())`, all token functions skip per-call PEM
-    /// parsing and use the cached keys instead.
+    /// Call this once at startup after loading config from environment. What is
+    /// legal but worth a look (a previous key without an end date, say) is
+    /// logged as a warning.
+    ///
+    /// # Errors
+    ///
+    /// The server must not start. An unusable or misplaced key, a private and a
+    /// public key that are not one pair, two keys of one `kid`, or a malformed
+    /// end date. The message names the variable and never its content.
     pub fn resolve_keys(&mut self) -> Result<(), String> {
+        let (ring, warnings) = JwtKeyring::load(self, chrono::Utc::now())?;
+        for warning in warnings {
+            tracing::warn!("{warning}");
+        }
+        self.jwt_keyring = Some(Arc::new(ring));
         let enc = EncodingKey::from_ed_pem(self.jwt_private_key_pem.as_bytes())
-            .map_err(|e| format!("invalid JWT private key PEM: {e}"))?;
+            .map_err(|_| "invalid JWT private key PEM".to_owned())?;
         let dec = DecodingKey::from_ed_pem(self.jwt_public_key_pem.as_bytes())
-            .map_err(|e| format!("invalid JWT public key PEM: {e}"))?;
+            .map_err(|_| "invalid JWT public key PEM".to_owned())?;
         self.jwt_encoding_key = Some(Arc::new(enc));
         self.jwt_decoding_key = Some(Arc::new(dec));
         Ok(())
@@ -789,6 +821,10 @@ impl Default for AuthConfig {
         Self {
             jwt_private_key_pem: String::new(),
             jwt_public_key_pem: String::new(),
+            // Empty: no key change in progress.
+            jwt_next_public_keys_pem: String::new(),
+            jwt_previous_public_keys_pem: String::new(),
+            jwt_previous_keys_until: String::new(),
             // Fail closed: a forwarded certificate is trusted only where an
             // operator has asserted a proxy terminates mTLS and overwrites the
             // header. See the field docs for what that assertion costs if wrong.
@@ -840,6 +876,7 @@ impl Default for AuthConfig {
             webauthn_rp_name: "AXIAM".into(),
             jwt_encoding_key: None,
             jwt_decoding_key: None,
+            jwt_keyring: None,
             hibp_breaker_threshold: 5,
             hibp_breaker_cooldown_secs: 30,
             // B1: 0 = auto → min(available_parallelism, 4) at construction.

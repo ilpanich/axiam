@@ -153,6 +153,16 @@ pub const JWT_PRIVATE_KEY_PEM: &str = "jwt_private_key_pem";
 /// private key and a mismatched pair is a confusing outage.
 pub const JWT_PUBLIC_KEY_PEM: &str = "jwt_public_key_pem";
 
+/// The public half of the **next** JWT signing key, one or more PEM blocks
+/// (#1104). Optional, and absent outside a key change. Not secret; it is here so
+/// that a key change is one write to the store that holds the active pair.
+pub const JWT_NEXT_PUBLIC_KEYS_PEM: &str = "jwt_next_public_keys_pem";
+
+/// The public half of the **previous** JWT signing key, one or more PEM blocks
+/// (#1104). Optional, as [`JWT_NEXT_PUBLIC_KEYS_PEM`]. Never the private half,
+/// which can be destroyed as soon as nothing signs with it.
+pub const JWT_PREVIOUS_PUBLIC_KEYS_PEM: &str = "jwt_previous_public_keys_pem";
+
 /// The SurrealDB username AXIAM signs in with.
 ///
 /// Not a key and not a password, but it travels with one and belongs in the
@@ -182,6 +192,8 @@ pub const ALL_SECRETS: &[&str] = &[
     AUTH_PEPPER_PREVIOUS,
     JWT_PRIVATE_KEY_PEM,
     JWT_PUBLIC_KEY_PEM,
+    JWT_NEXT_PUBLIC_KEYS_PEM,
+    JWT_PREVIOUS_PUBLIC_KEYS_PEM,
     DB_USERNAME,
     DB_PASSWORD,
     AMQP_URL,
@@ -311,6 +323,8 @@ mod credential_tests {
             AUTH_PEPPER_PREVIOUS,
             JWT_PRIVATE_KEY_PEM,
             JWT_PUBLIC_KEY_PEM,
+            JWT_NEXT_PUBLIC_KEYS_PEM,
+            JWT_PREVIOUS_PUBLIC_KEYS_PEM,
         ] {
             assert!(ALL_SECRETS.contains(&name));
         }

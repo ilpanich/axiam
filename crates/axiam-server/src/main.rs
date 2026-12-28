@@ -345,6 +345,12 @@ async fn main() -> std::io::Result<()> {
     if let Some(pem) = read_secret(keys::JWT_PUBLIC_KEY_PEM) {
         config.auth.jwt_public_key_pem = (*pem).clone();
     }
+    // The public keys around a change of the signing key (#1104). In the same
+    // store as the pair, so that a key change is one write.
+    config
+        .auth
+        .read_rollover_keys(secret_provider.as_ref())
+        .unwrap_or_else(|e| panic!("reading the JWT rollover keys failed: {e}"));
 
     // ---------------------------------------------------------------------
     // Datastore and broker credentials (T-132's follow-up, R-5)
@@ -420,13 +426,14 @@ async fn main() -> std::io::Result<()> {
          or provide `jwt_public_key_pem` through the configured secret provider"
     );
 
-    // CQ-B14: Parse Ed25519 JWT keys once at startup and cache them in the
+    // CQ-B14: Parse the JWT keys once at startup and keep them in the
     // AuthConfig so per-request token issuance/verification skips PEM parsing.
-    config
-        .auth
-        .resolve_keys()
-        .expect("Failed to parse JWT Ed25519 keys — check AXIAM__AUTH__JWT_*_KEY_PEM");
-    tracing::info!("JWT Ed25519 keys parsed and cached (CQ-B14)");
+    // Halves that do not match refuse the start here (#1104): such a server
+    // would refuse every token it issues.
+    if let Err(e) = config.auth.resolve_keys() {
+        panic!("the JWT keys are unusable: {e}");
+    }
+    tracing::info!(keyring = ?config.auth.jwt_keyring, "JWT keys parsed and checked");
 
     // Clamp cleanup interval to 60..=3600 seconds (T-04-35).
     config.cleanup_interval_secs = config.cleanup_interval_secs.clamp(60, 3600);

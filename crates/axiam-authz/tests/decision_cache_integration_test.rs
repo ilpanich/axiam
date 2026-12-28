@@ -150,6 +150,16 @@ impl RoleRepository for MockRoleRepo {
         Ok(snapshot)
     }
 
+    async fn acting_role_assignments(
+        &self,
+        tenant_id: Uuid,
+        subject_id: Uuid,
+    ) -> AxiamResult<Option<Vec<RoleAssignment>>> {
+        self.get_user_role_assignments(tenant_id, subject_id)
+            .await
+            .map(Some)
+    }
+
     async fn create(&self, _input: CreateRole) -> AxiamResult<Role> {
         unimplemented!()
     }

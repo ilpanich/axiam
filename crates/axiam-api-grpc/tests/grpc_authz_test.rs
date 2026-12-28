@@ -16,7 +16,7 @@ use axiam_core::models::resource::CreateResource;
 use axiam_core::models::role::{AssignmentScope, CreateRole};
 use axiam_core::models::service_account::{CreateServiceAccount, UpdateServiceAccount};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::{CreateUser, UserStatus};
+use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     OAuth2ClientRepository, OrganizationRepository, PermissionRepository, ResourceRepository,
     RoleRepository, ServiceAccountRepository, TenantRepository, UserRepository,
@@ -681,6 +681,58 @@ async fn batch_check_access_returns_mixed_results() {
         !resp.results[2].allowed,
         "result[2] should be denied (wrong action)"
     );
+}
+
+/// #1113: neither RPC allows anything to a subject that is locked, whatever
+/// roles it holds.
+#[tokio::test]
+async fn a_locked_subject_is_denied_by_both_rpcs() {
+    let (db, tenant_id, user_id) = setup().await;
+    let resource = create_resource(&db, tenant_id, "svc-locked").await;
+    grant_user_role_permission(
+        &db,
+        tenant_id,
+        user_id,
+        "viewer",
+        false,
+        "read",
+        Some(resource),
+    )
+    .await;
+    let auth_config = test_auth_config();
+    let token = mint_test_token(tenant_id, user_id, &auth_config);
+    let (endpoint, _shutdown) = start_test_server(make_engine(&db), auth_config).await;
+    let mut client = authed_client!(endpoint, token);
+    let check = CheckAccessRequest {
+        tenant_id: tenant_id.to_string(),
+        subject_id: user_id.to_string(),
+        action: "read".into(),
+        resource_id: resource.to_string(),
+        scope: None,
+    };
+
+    for (status, allowed) in [(UserStatus::Active, true), (UserStatus::Locked, false)] {
+        SurrealUserRepository::new(db.clone())
+            .update(
+                tenant_id,
+                user_id,
+                UpdateUser {
+                    status: Some(status.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let single = client.check_access(check.clone()).await.unwrap();
+        assert_eq!(single.into_inner().allowed, allowed, "{status:?}");
+        let batch = client
+            .batch_check_access(BatchCheckAccessRequest {
+                requests: vec![check.clone()],
+            })
+            .await
+            .unwrap();
+        assert_eq!(batch.into_inner().results[0].allowed, allowed, "{status:?}");
+    }
 }
 
 /// T19.2 — concurrent check_access from >=8 tasks all resolve correctly.

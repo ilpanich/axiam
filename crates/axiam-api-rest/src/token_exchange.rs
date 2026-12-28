@@ -455,6 +455,7 @@ mod tests {
         ) -> AxiamResult<Vec<RoleAssignment>> {
             Ok(self.0.clone())
         }
+        unreachable_method!(acting_role_assignments(Uuid, Uuid) -> Option<Vec<RoleAssignment>>);
         unreachable_method!(create(axiam_core::models::role::CreateRole) -> Role);
         unreachable_method!(get_by_id(Uuid, Uuid) -> Role);
         unreachable_method!(update(Uuid, Uuid, axiam_core::models::role::UpdateRole) -> Role);

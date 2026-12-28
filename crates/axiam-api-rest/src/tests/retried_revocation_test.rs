@@ -20,8 +20,8 @@ use axiam_core::models::permission::CreatePermission;
 use axiam_core::models::resource::CreateResource;
 use axiam_core::models::role::{AssignmentScope, CreateRole};
 use axiam_core::models::scope::CreateScope;
-use axiam_core::models::service_account::CreateServiceAccount;
-use axiam_core::models::user::CreateUser;
+use axiam_core::models::service_account::{CreateServiceAccount, UpdateServiceAccount};
+use axiam_core::models::user::{CreateUser, UserStatus};
 use axiam_core::repository::{
     AuditLogFilter, AuditLogRepository, GroupRepository, Pagination, PermissionRepository,
     ResourceRepository, RoleRepository, ScopeRepository, ServiceAccountRepository, UserRepository,
@@ -33,9 +33,9 @@ use uuid::Uuid;
 use super::user_invalidation_test::make_admin;
 use crate::authz::{AuthzChecker, AuthzData};
 use crate::error::AxiamApiError;
-use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::extractors::auth::{AuthenticatedPrincipal, ConsoleSignIn};
 use crate::handlers::{
-    groups, network, permissions, resources, roles, scopes, service_accounts, users,
+    gdpr, groups, network, permissions, resources, roles, scopes, service_accounts, users,
 };
 use crate::state::AppState;
 
@@ -466,4 +466,88 @@ async fn a_user_deletion_that_fails_half_way_flushes_what_it_removed() {
         "precondition: after the roles went"
     );
     assert_eq!(*w.checker.flushes.lock().unwrap(), [Some(w.user)]);
+}
+
+/// #1113: a decision depends on the subject's status, so every write of one
+/// drops what is cached about it, a lifted lock included.
+#[actix_web::test]
+async fn a_status_written_to_an_account_is_flushed_on_every_attempt() {
+    let w = World::new().await;
+    w.retried(
+        "service account update",
+        Some(w.service_account),
+        200,
+        || {
+            service_accounts::update(
+                w.caller(),
+                w.authz(),
+                w.state.clone(),
+                web::Path::from(w.service_account),
+                web::Json(UpdateServiceAccount {
+                    status: Some(UserStatus::Inactive),
+                    ..Default::default()
+                }),
+            )
+        },
+    )
+    .await;
+    w.retried("unlock", Some(w.user), 200, || {
+        users::unlock(
+            make_admin(w.tenant),
+            w.authz(),
+            w.state.clone(),
+            web::Path::from(w.user),
+        )
+    })
+    .await;
+}
+
+/// #1113: an erasure request deactivates the account and its cancellation
+/// restores it. A request that landed cannot be sent again, so a broadcast
+/// that is not confirmed does not fail it.
+#[actix_web::test]
+async fn an_erasure_request_and_its_cancellation_flush_the_account() {
+    let w = World::new().await;
+    let purge_at = chrono::Utc::now() + chrono::Duration::days(1);
+    w.checker.outage.store(1, Ordering::SeqCst);
+    let body: gdpr::DeleteRequest =
+        serde_json::from_value(serde_json::json!({ "user_id": w.user })).unwrap();
+    let requested = gdpr::request_account_delete(
+        ConsoleSignIn(make_admin(w.tenant)),
+        w.authz(),
+        w.state.clone(),
+        web::Json(body),
+    )
+    .await
+    .unwrap();
+    assert_eq!(requested.status(), 200);
+    assert_eq!(*w.checker.flushes.lock().unwrap(), [Some(w.user)]);
+
+    // A second account, whose cancel token is known.
+    let other = w
+        .state
+        .user_repo
+        .create(CreateUser {
+            tenant_id: w.tenant,
+            username: "other".into(),
+            email: "other@example.test".into(),
+            password: axiam_test_support::test_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let token = Uuid::new_v4().to_string();
+    w.state
+        .gdpr
+        .account_deletion_repo
+        .create_with_pending_flag(w.tenant, other, purge_at, gdpr::sha256_hex(&token))
+        .await
+        .unwrap();
+    w.checker.flushes.lock().unwrap().clear();
+    let query = web::Query::from_query(&format!("token={token}")).unwrap();
+    gdpr::cancel_account_delete(w.authz(), w.state.clone(), query)
+        .await
+        .unwrap();
+    assert_eq!(*w.checker.flushes.lock().unwrap(), [Some(other)]);
 }

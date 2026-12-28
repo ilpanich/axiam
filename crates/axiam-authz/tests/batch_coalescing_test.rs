@@ -138,6 +138,16 @@ impl RoleRepository for MockRoleRepo {
         Ok(self.by_subject.get(&user_id).cloned().unwrap_or_default())
     }
 
+    async fn acting_role_assignments(
+        &self,
+        tenant_id: Uuid,
+        subject_id: Uuid,
+    ) -> AxiamResult<Option<Vec<RoleAssignment>>> {
+        self.get_user_role_assignments(tenant_id, subject_id)
+            .await
+            .map(Some)
+    }
+
     async fn authorization_inputs(
         &self,
         _assignment_tenant_id: Uuid,
@@ -164,7 +174,7 @@ impl RoleRepository for MockRoleRepo {
             })
             .collect();
         Ok(Some(AuthorizationInputs {
-            assignments,
+            assignments: Some(assignments),
             ancestors: Ok(one.ancestors.get(&resource_id).cloned().unwrap_or_default()),
             grants_by_role,
         }))

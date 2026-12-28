@@ -322,7 +322,7 @@ async fn build(setup: Setup) -> Harness {
         }));
     }
     let mapper = RepositoryGroupMapper::new(Arc::clone(&authenticator), groups.clone())
-        .with_change_slot(slot);
+        .with_change_slot(slot.clone());
     let ssf = Arc::new(RecordingAccountSink::default());
     let changes = Arc::new(RecordingAddressSink::default());
     let sync = DirectorySync::new(
@@ -337,7 +337,8 @@ async fn build(setup: Setup) -> Harness {
     )
     .with_limits(setup.limits)
     .with_ssf_sink(ssf.clone())
-    .with_address_sink(changes.clone());
+    .with_address_sink(changes.clone())
+    .with_change_slot(slot);
 
     Harness {
         tenant_id,
@@ -794,6 +795,17 @@ async fn a_deactivation_is_reported_to_the_ssf_port_once() {
     h.age().await;
     h.run_one().await;
     assert_eq!(h.ssf.disabled.lock().unwrap().len(), 1);
+}
+
+/// #1113: an authorization decision depends on the status, so a deactivation
+/// flushes what is cached about the account, also when it took no group away.
+#[tokio::test]
+async fn a_deactivation_flushes_the_cached_decisions_of_an_account_in_no_group() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.run_one().await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
+    assert_eq!(*h.flushes.lock().unwrap(), [(h.tenant_id, alice_id)]);
 }
 
 /// The directory's word is about the person, whatever AXIAM thought of the

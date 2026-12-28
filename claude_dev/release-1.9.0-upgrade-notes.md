@@ -20,3 +20,16 @@ manifest overwrites that change.
 3. If `vault-0` was crash-looping or sealed (not Ready), delete it:
    `kubectl -n axiam delete pod vault-0`. A StatefulSet does not replace a pod that is not Ready.
 4. Unseal (a Vault that never ran needs `vault operator init` first).
+
+## Permission checks about an account that may not act are denied (#1113)
+
+**What changes.** A check whose subject is a user who is `Locked`, `Inactive`, `Deleted` or
+`Anonymized`, or a service account that is not `Active`, answers `allowed: false` with `reason_code`
+`no_grant`, over REST, gRPC, AMQP and UMA. Until 1.8 it was answered from the roles still assigned. The
+temporary lockout after wrong passwords and an unverified address change nothing.
+
+**Who is affected.** A service that asks about subjects other than its caller, for example for a
+background job of a user who has since been disabled, or for a service account that was never active.
+
+**What to do.** Look for such jobs before the upgrade. Run them as a service account of their own, or
+make the account active again. Nothing has to be migrated: roles stay assigned.

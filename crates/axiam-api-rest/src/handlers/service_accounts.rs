@@ -222,9 +222,15 @@ pub async fn update<C: Connection + Clone>(
         }
         .into());
     }
-    let sa = state
+    let id = path.into_inner();
+    let written = state
         .service_account_repo
-        .update(principal.tenant_id, path.into_inner(), req)
+        .update(principal.tenant_id, id, req)
+        .await;
+    // D7 (REVOCATION, security critical): a check reads the account's status
+    // (#1113), so a decision cached before the change must not outlive it.
+    let sa = CacheFlush::Subject(id)
+        .after(authz.get_ref().as_ref(), principal.tenant_id, written)
         .await?;
     Ok(HttpResponse::Ok().json(ServiceAccountResponse::from(sa)))
 }

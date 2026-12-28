@@ -47,6 +47,10 @@ export const AUTHORIZATION_PAGES: DocPage[] = [
           },
         ],
       },
+      {
+        type: "p",
+        text: "Before any of that, the principal must be able to act. A check about a user who is locked, inactive or deleted, or about a service account that is not active, is denied with `no_grant` whatever roles it holds. The temporary lockout after wrong passwords is not such a state.",
+      },
       { type: "h", id: "hierarchy", text: "Hierarchy & cascade" },
       {
         type: "p",

@@ -607,6 +607,20 @@ it.
   and says so; if even that fails, it says the subject no longer holds the
   role rather than leaving it to be discovered.
 
+### An account that may not act is refused
+
+A check about a user who is `Locked`, `Inactive`, `Deleted` or `Anonymized`, or
+about a service account that is not `Active`, is denied whatever roles the
+account holds (since 1.9.0). This holds for REST, gRPC and AMQP checks, for UMA
+tickets, and whoever asks: the caller's own token need not be the subject's. The
+answer is an ordinary refusal with `reason_code` `no_grant`. The roles stay
+assigned, so an account made active again has them back.
+
+Two states are **not** a refusal: a user who has not verified the address yet
+(`PendingVerification`), and the temporary lockout after wrong passwords, which
+stops a sign-in and nothing else. A stranger who types a wrong password often
+enough must not be able to take a person's access away.
+
 ### Service accounts hold roles too
 
 A service account is a principal like any other: the authorization engine
@@ -830,6 +844,7 @@ directly into the mutation handlers:
 | Mutation | Invalidation |
 | --- | --- |
 | Unassign role from user; remove user from group; delete user or service account | Targeted — that one subject |
+| Change the status of a user or service account: over REST or SCIM, by the directory sync, an account-lock report, an unlock, an erasure request or its cancellation | Targeted — that one subject |
 | Assign role to user; add user to group (widening) | Targeted — that one subject |
 | Unassign role from group; revoke grant from role; delete/update role or permission; assign role to group or grant to role; create/update/delete resource; rename/delete scope; delete group; delete network segment; update/delete UMA resource set; SCIM `PUT` of a group and SCIM `PATCH` removing all its members | Per-tenant flush (affected-subject set not known without a query) |
 

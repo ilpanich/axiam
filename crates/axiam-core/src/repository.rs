@@ -1121,8 +1121,9 @@ pub trait UserRepository: Send + Sync {
 /// reaches the tenant, no role applies) and never made the read.
 #[derive(Debug)]
 pub struct AuthorizationInputs {
-    /// As [`RoleRepository::get_user_role_assignments`] returns them.
-    pub assignments: Vec<RoleAssignment>,
+    /// As [`RoleRepository::acting_role_assignments`] returns them: `None` for a
+    /// subject whose account may not act.
+    pub assignments: Option<Vec<RoleAssignment>>,
     /// As [`ResourceRepository::get_ancestors`] returns them, error included
     /// (a hierarchy deeper than the cap is refused as a possible cycle).
     pub ancestors: AxiamResult<Vec<Resource>>,
@@ -1197,10 +1198,31 @@ pub trait RoleRepository: Send + Sync {
         user_id: Uuid,
     ) -> impl Future<Output = AxiamResult<Vec<RoleAssignment>>> + Send;
 
+    /// The role assignments an authorization check may count for `subject_id`
+    /// (#1113): those of [`Self::get_user_role_assignments`], if the account may
+    /// act.
+    ///
+    /// `Ok(None)` when it may not: a user whose status [shuts it out], or a
+    /// service account that is not `Active`. A subject that has no record in
+    /// `tenant_id` has no assignments, whatever edges still name it. A lockout
+    /// after wrong passwords is not a status, and changes nothing here.
+    ///
+    /// For a decision only. A caller that manages or cleans up the assignments
+    /// of an account that may not act needs [`Self::get_user_role_assignments`].
+    /// Required, without a default, so that no implementation can leave the
+    /// status out unnoticed.
+    ///
+    /// [shuts it out]: crate::models::user::UserStatus::shuts_out
+    fn acting_role_assignments(
+        &self,
+        tenant_id: Uuid,
+        subject_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<Option<Vec<RoleAssignment>>>> + Send;
+
     /// Everything one uncached authorization check reads, in one round trip.
     ///
     /// The same three reads the engine otherwise makes in sequence —
-    /// [`Self::get_user_role_assignments`] in `assignment_tenant_id`,
+    /// [`Self::acting_role_assignments`] in `assignment_tenant_id`,
     /// [`ResourceRepository::get_ancestors`] of `resource_id` in `tenant_id`,
     /// and [`PermissionRepository::get_role_permission_grants_for_roles`] in
     /// `assignment_tenant_id` — answered by one request to the datastore. The

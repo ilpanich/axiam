@@ -18,7 +18,7 @@ use axiam_core::models::resource::CreateResource;
 use axiam_core::models::role::AssignmentScope;
 use axiam_core::models::role::CreateRole;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::CreateUser;
+use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     AmqpNonceRepository, OrganizationRepository, PermissionRepository, ResourceRepository,
     RoleRepository, TenantRepository, UserRepository,
@@ -282,6 +282,50 @@ async fn valid_request_without_grant_publishes_deny() {
         AuthzOutcome::Publish(payload) => {
             assert!(!allowed_field(&payload), "ungranted access must be denied");
         }
+        other => panic!("expected Publish(Deny), got {other:?}"),
+    }
+}
+
+/// #1113: roles do not outlive the account they were assigned to.
+#[tokio::test]
+async fn a_disabled_subject_is_denied() {
+    let db = setup_db().await;
+    let (tenant_id, user_id) = seed_tenant_user(&db).await;
+    let resource_id = grant(&db, tenant_id, user_id, "read").await;
+    SurrealUserRepository::new(db.clone())
+        .update(
+            tenant_id,
+            user_id,
+            UpdateUser {
+                status: Some(UserStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let now = Utc::now();
+    let raw = signed_request(
+        tenant_id,
+        user_id,
+        resource_id,
+        "read",
+        CURRENT_KEY_VERSION,
+        now,
+        Uuid::new_v4(),
+    );
+    let outcome = process_authz_request(
+        &raw,
+        &make_engine(&db),
+        MASTER,
+        &SurrealAmqpNonceRepository::new(db.clone()),
+        &tenants(&db),
+        skew(),
+        now,
+    )
+    .await;
+    match outcome {
+        AuthzOutcome::Publish(payload) => assert!(!allowed_field(&payload)),
         other => panic!("expected Publish(Deny), got {other:?}"),
     }
 }

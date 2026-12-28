@@ -47,6 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of replacing it with the administrator's own.
 - The conformance `private_key_jwt` clients are registered with PS256 keys instead of ES256, so the suite runs
   its RS256 refusal module instead of skipping it. Run `just conformance-register` again to get them.
+### Security
+
+- **Breaking.** A permission check about a user who is locked, inactive, deleted or anonymized, or about a
+  service account that is not active, is denied on REST, gRPC, AMQP and UMA, whatever roles the account
+  holds. The temporary lockout after wrong passwords changes nothing. Every change of such a status, by the
+  directory sync, an unlock and an erasure request too, now drops the account's cached decisions
+  ([#1113](https://github.com/ilpanich/axiam/issues/1113)).
+
 ### Fixed
 
 - The Kubernetes Vault StatefulSet (`k8s/vault/statefulset.yml`) starts

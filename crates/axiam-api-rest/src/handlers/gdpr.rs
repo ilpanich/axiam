@@ -99,6 +99,24 @@ fn generate_cancel_token() -> String {
     hex::encode(bytes)
 }
 
+/// D7 (REVOCATION, security critical): drop the account's cached decisions, for
+/// a check reads its status (#1113).
+///
+/// A broadcast that could not be confirmed is logged and does not fail the
+/// request: the status change is committed and cannot be asked for again. This
+/// replica is flushed all the same, and the cache's TTL bounds the others.
+async fn flush_decisions(authz: &AuthzData, tenant_id: Uuid, user_id: Uuid) {
+    if let Err(error) = authz.invalidate_subject(tenant_id, user_id).await {
+        tracing::error!(
+            %tenant_id,
+            %user_id,
+            %error,
+            "the decision-cache flush after a change of an account's status could not be \
+             broadcast to the other replicas"
+        );
+    }
+}
+
 /// Record a GDPR request in the audit log. A refused append is dead-lettered,
 /// never propagated.
 ///
@@ -595,6 +613,7 @@ pub async fn request_account_delete<C: Connection + Clone>(
         .account_deletion_repo
         .create_with_pending_flag(scope, target_id, scheduled_purge_at, cancel_token_hash)
         .await?;
+    flush_decisions(&authz, scope, target_id).await;
 
     // Revoke all sessions immediately (D-08: account disabled). Kept as a
     // separate, subsequent call — not part of the D-14 strand-risk
@@ -674,6 +693,7 @@ pub async fn request_account_delete<C: Connection + Clone>(
     )
 )]
 pub async fn cancel_account_delete<C: Connection + Clone>(
+    authz: AuthzData,
     state: web::Data<AppState<C>>,
     query: web::Query<CancelQuery>,
 ) -> Result<HttpResponse, AxiamApiError> {
@@ -701,8 +721,10 @@ pub async fn cancel_account_delete<C: Connection + Clone>(
         .cancel_reporting_reenabled(deletion.tenant_id, deletion.id)
         .await?;
     match outcome {
-        // The receivers that were told `account-disabled` hear the end of it.
         CancelOutcome::Cancelled => {
+            // Whatever status it returns to: an unverified account acts too.
+            flush_decisions(&authz, deletion.tenant_id, deletion.user_id).await;
+            // The receivers that were told `account-disabled` hear the end of it.
             if let Some(user_id) = reenabled {
                 let emitter = &state.ssf.emitter;
                 emitter

@@ -46,7 +46,7 @@ use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::role::AssignmentScope;
 use axiam_core::models::service_account::{CreateServiceAccount, UpdateServiceAccount};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::{CreateUser, UserStatus};
+use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     AuditLogFilter, AuditLogRepository, OAuth2ClientRepository, OrganizationRepository, Pagination,
     RoleRepository, ServiceAccountRepository, TenantRepository, UserRepository,
@@ -1001,6 +1001,64 @@ async fn a_disabled_or_deleted_service_accounts_token_is_refused() {
     let (status, deleted) = call(&app, roles()).await;
     assert_eq!(status, 401, "a deleted account's token: {deleted}");
     assert_eq!(deleted, disabled, "one answer for both");
+}
+
+/// #1113: a check on behalf of a disabled or deleted account is refused like
+/// the account's own request, by the single and by the batch endpoint.
+#[actix_rt::test]
+async fn a_check_on_behalf_of_a_disabled_or_deleted_account_is_refused() {
+    let w = world().await;
+    let auth = test_auth_config();
+    let authz = engine(&w.db);
+    let accounts = SurrealServiceAccountRepository::new(w.db.clone());
+    let users = SurrealUserRepository::new(w.db.clone());
+    let caller = user(&w.db, w.tenant_id, Some("super-admin")).await;
+    let token = user_token(&auth, caller, w.tenant_id, w.org_id);
+    let sa = service_account(&w.db, w.tenant_id, Some("admin")).await;
+    let person = user(&w.db, w.tenant_id, Some("admin")).await;
+    let app = app!(w.db, auth, authz);
+
+    // `[single, batch]` for the account and for the person.
+    macro_rules! answers {
+        () => {{
+            let check = |subject: Uuid| {
+                serde_json::json!({
+                    "action": "roles:list", "resource_id": Uuid::nil(), "subject_id": subject,
+                })
+            };
+            let mut answers = Vec::new();
+            for subject in [sa, person] {
+                let single = bearer(&Method::POST, "/api/v1/authz/check", &token)
+                    .set_json(check(subject));
+                let (status, body) = call(&app, single).await;
+                assert_eq!(status, 200, "{body}");
+                let batch = bearer(&Method::POST, "/api/v1/authz/check/batch", &token)
+                    .set_json(serde_json::json!({ "checks": [check(subject)] }));
+                let (status, batched) = call(&app, batch).await;
+                assert_eq!(status, 200, "{batched}");
+                assert_eq!(batched["results"][0], body);
+                answers.push(body["allowed"].as_bool().unwrap());
+            }
+            answers
+        }};
+    }
+    assert_eq!(answers!(), [true, true]);
+
+    let disabled = UpdateServiceAccount {
+        status: Some(UserStatus::Inactive),
+        ..Default::default()
+    };
+    accounts.update(w.tenant_id, sa, disabled).await.unwrap();
+    let locked = UpdateUser {
+        status: Some(UserStatus::Locked),
+        ..Default::default()
+    };
+    users.update(w.tenant_id, person, locked).await.unwrap();
+    assert_eq!(answers!(), [false, false], "disabled, locked");
+
+    accounts.delete(w.tenant_id, sa).await.unwrap();
+    users.delete(w.tenant_id, person).await.unwrap();
+    assert_eq!(answers!(), [false, false], "deleted");
 }
 
 /// H-026 on [`AuthenticatedServiceAccount`], which admits every

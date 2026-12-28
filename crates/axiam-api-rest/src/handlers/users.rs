@@ -866,6 +866,9 @@ pub async fn unlock<C: Connection + Clone>(
     };
 
     let user = state.user_repo.update(tenant_id, user_id, update).await?;
+    // D7: a check reads the account's status (#1113), so the refusals cached
+    // while it was locked end here.
+    authz.invalidate_subject(tenant_id, user_id).await?;
     Ok(HttpResponse::Ok().json(UserResponse::from(user)))
 }
 

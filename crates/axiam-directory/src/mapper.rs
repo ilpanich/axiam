@@ -146,10 +146,10 @@ pub async fn apply_backed_groups<G: GroupRepository>(
     Ok(outcome)
 }
 
-/// What the mapper calls after it has changed a user's memberships:
-/// `(tenant_id, user_id)`. The composition root sets it to flush the
-/// authorization engine's decision cache for that subject, exactly as the
-/// group-membership routes do — a membership the directory removed must not
+/// What the mapper calls after it has changed a user's memberships, and the
+/// sync job after it has deactivated an account: `(tenant_id, user_id)`. The
+/// composition root sets it to flush the authorization engine's decision cache
+/// for that subject, exactly as the group-membership routes do — a membership the directory removed must not
 /// leave a cached *allow* behind.
 pub type MembershipChangeHook =
     Arc<dyn Fn(Uuid, Uuid) -> DirectoryFuture<'static, ()> + Send + Sync>;
@@ -178,7 +178,7 @@ impl MembershipChangeSlot {
         self.hook.set(hook).is_ok()
     }
 
-    async fn notify(&self, tenant_id: Uuid, user_id: Uuid) {
+    pub(crate) async fn notify(&self, tenant_id: Uuid, user_id: Uuid) {
         if let Some(hook) = self.hook.get() {
             hook(tenant_id, user_id).await;
         }

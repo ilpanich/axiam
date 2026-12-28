@@ -116,6 +116,7 @@ use uuid::Uuid;
 
 use crate::authenticator::RepositoryDirectoryAuthenticator;
 use crate::escape::{external_id_filter, is_usn};
+use crate::mapper::MembershipChangeSlot;
 use crate::sync_lookup::{DirectorySession, EntryLookup, RootDse, SyncEntry};
 
 /// The bounds and thresholds of the job. [`Default`] is the documented values;
@@ -473,6 +474,10 @@ pub struct DirectorySync<R, U, S, T, Z> {
     /// SCIM-NOTICE: told when the job changes an account's address. `None` — the
     /// default — tells nobody.
     address_sink: Option<Arc<dyn AddressChangeSink>>,
+    /// Told when the job deactivates an account, so its cached authorization
+    /// decisions go: a check reads the status (#1113). An empty slot tells
+    /// nobody.
+    on_change: MembershipChangeSlot,
 }
 
 /// What a full run read, before it writes anything.
@@ -530,6 +535,7 @@ where
             limits: SyncLimits::default(),
             ssf_sink: None,
             address_sink: None,
+            on_change: MembershipChangeSlot::new(),
         }
     }
 
@@ -548,6 +554,14 @@ where
     #[must_use]
     pub fn with_address_sink(mut self, sink: Arc<dyn AddressChangeSink>) -> Self {
         self.address_sink = Some(sink);
+        self
+    }
+
+    /// Call the slot's hook when this job deactivates an account: share the
+    /// mapper's slot, whose hook drops the cached decisions of a user.
+    #[must_use]
+    pub fn with_change_slot(mut self, slot: MembershipChangeSlot) -> Self {
+        self.on_change = slot;
         self
     }
 
@@ -1310,6 +1324,9 @@ where
             .await
         {
             Ok(Some(after)) => {
+                // After the status write: the flush the mapper made above
+                // came before it, and only for an account with memberships.
+                self.on_change.notify(tenant_id, user.id).await;
                 // A sign-in that commits its session after this is refused by
                 // its own re-read of the status, so nothing is left behind.
                 let sessions = self

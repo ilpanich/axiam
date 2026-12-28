@@ -354,9 +354,11 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
             RecordCaches::service_account_write(self.record_caches.as_deref(), tenant_id, id);
         let id_str = id.to_string();
 
-        // Delete the has_role edges then the record inside one transaction so
-        // a concurrent reader never observes a partial delete. The has_role
-        // edge carries no flat tenant_id column, so tenant scoping is a
+        // Delete the has_role and member_of edges then the record inside one
+        // transaction so a concurrent reader never observes a partial delete.
+        // The datastore drops a deleted record's edges itself; stated here so
+        // that no grant outliving an account rests on that (#1113). Neither
+        // edge carries a flat tenant_id column, so tenant scoping is a
         // node-tenant guard on the edge's `in` endpoint (in.tenant_id),
         // mirroring role.delete; without it a caller with a foreign-tenant
         // service-account id could strip another tenant's role bindings.
@@ -368,6 +370,7 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
             "BEGIN TRANSACTION; \
              {guard} \
              DELETE has_role WHERE in = service_account:`{id_str}` AND in.tenant_id = $tenant_id; \
+             DELETE member_of WHERE in = service_account:`{id_str}` AND in.tenant_id = $tenant_id; \
              DELETE type::record('service_account', $id) WHERE tenant_id = $tenant_id; \
              COMMIT TRANSACTION"
         );

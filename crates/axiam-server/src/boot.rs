@@ -2486,7 +2486,7 @@ where
                         %tenant_id,
                         %user_id,
                         %error,
-                        "the decision-cache flush after a directory group mapping change \
+                        "the decision-cache flush after a directory change of an account \
                          could not be broadcast to the other replicas"
                     );
                 }
@@ -3502,7 +3502,9 @@ where
         Arc::clone(&directory_audit_sink) as _,
     )
     // G-5 (D-52): a directory deactivation is an SSF `account-disabled`.
-    .with_ssf_sink(ssf_account_sink.clone());
+    .with_ssf_sink(ssf_account_sink.clone())
+    // A deactivation drops the account's cached decisions, as a changed mapping does.
+    .with_change_slot(directory_membership_slot.clone());
 
     // SECHRD-03 / D-01a (H2 performance fix): ONE write-behind shared
     // rate-limit counter for the whole process.

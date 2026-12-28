@@ -57,9 +57,12 @@ use axiam_db::{
     SurrealUserRepository,
 };
 use chrono::Utc;
-use lapin::options::{BasicGetOptions, BasicPublishOptions, QueueDeclareOptions};
+use lapin::options::{
+    BasicGetOptions, BasicPublishOptions, ExchangeDeclareOptions, ExchangeDeleteOptions,
+    QueueDeclareOptions,
+};
 use lapin::types::FieldTable;
-use lapin::{BasicProperties, Channel};
+use lapin::{BasicProperties, Channel, ExchangeKind};
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use tokio::task::JoinHandle;
@@ -645,6 +648,73 @@ async fn a_mismatched_dead_letter_queue_does_not_stop_the_repair() {
     assert!(published.is_ok(), "{published:?}");
     wait_for_queue(&amqp, &topology.retry).await;
     fresh_topology(&amqp, kind).await;
+}
+
+/// What the consumers of audit events and authorization requests refuse stays
+/// in their dead-letter queues, unchanged.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn refused_events_and_requests_are_kept() {
+    let amqp = connect().await;
+    fresh_queues(&amqp).await;
+    let db = setup_db().await;
+    let audit = audit_consumer(amqp.create_channel().await.expect("channel"), &db);
+    let channel = amqp.create_publisher_channel().await.expect("channel");
+    let authz = authz_consumer(&amqp, channel, &db);
+
+    for (queue, dlq) in [
+        (queues::AUDIT_EVENTS, queues::AUDIT_EVENTS_DLQ),
+        (queues::AUTHZ_REQUEST, queues::AUTHZ_REQUEST_DLQ),
+    ] {
+        let unsigned = Uuid::new_v4().into_bytes();
+        send(&amqp, queue, &unsigned).await;
+        let kept = next_on(&amqp, dlq).await;
+        assert!(kept.is_some(), "{queue}: the refused message was dropped");
+        assert_eq!(kept.unwrap(), unsigned);
+    }
+    audit.abort();
+    authz.abort();
+}
+
+/// The server starts with an account that may do what 1.8 needed and no more,
+/// and with an exchange an operator made under the name.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn dead_letter_exchanges_are_no_condition_for_the_start() {
+    let admin = connect().await;
+    fresh_queues(&admin).await;
+    let account = Account::create(".*", ".*", "^(?!axiam\\..*\\.dlq$).*").await;
+    let amqp = connect_as(Some(&account), None).await;
+    amqp.declare_queues()
+        .await
+        .expect("start without the binding");
+
+    let exchange = queues::AUDIT_EVENTS_DLQ;
+    let channel = admin.create_channel().await.expect("channel");
+    channel
+        .exchange_delete(exchange.into(), ExchangeDeleteOptions::default())
+        .await
+        .expect("delete");
+    channel
+        .exchange_declare(
+            exchange.into(),
+            ExchangeKind::Direct,
+            ExchangeDeclareOptions::default(),
+            FieldTable::default(),
+        )
+        .await
+        .expect("somebody's exchange");
+    admin
+        .declare_queues()
+        .await
+        .expect("start with another exchange of that name");
+
+    channel
+        .exchange_delete(exchange.into(), ExchangeDeleteOptions::default())
+        .await
+        .expect("delete");
+    admin.declare_queues().await.expect("restore");
+    account.remove().await;
 }
 
 // ---------------------------------------------------------------------------

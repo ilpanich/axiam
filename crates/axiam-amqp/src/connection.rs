@@ -2,11 +2,14 @@
 
 use std::sync::Arc;
 
-use lapin::options::{BasicQosOptions, ConfirmSelectOptions, QueueDeclareOptions};
+use lapin::options::{
+    BasicQosOptions, ConfirmSelectOptions, ExchangeDeclareOptions, QueueBindOptions,
+    QueueDeclareOptions,
+};
 use lapin::tcp::{OwnedIdentity, OwnedTLSConfig};
 use lapin::types::FieldTable;
-use lapin::{Channel, Connection, ConnectionProperties};
-use tracing::{info, warn};
+use lapin::{Channel, Connection, ConnectionProperties, ExchangeKind};
+use tracing::{error, info, warn};
 
 use crate::config::{AmqpConfig, redact_amqp_url};
 use crate::error::AmqpError;
@@ -188,9 +191,10 @@ pub mod queues {
     pub const NOTIFICATIONS: &str = "axiam.notifications";
     /// Outbound async mail delivery queue (D-14).
     ///
-    /// Messages dead-letter to [`MAIL_OUTBOUND_DLQ`] when exhausted.
+    /// The broker drops what the consumer rejects: see [`MAIL_OUTBOUND_DLQ`].
     pub const MAIL_OUTBOUND: &str = "axiam.mail.outbound";
-    /// Dead-letter queue for [`MAIL_OUTBOUND`] exhausted-retry messages (D-14).
+    /// Stays empty: no exchange leads to it, on purpose. See
+    /// [`AmqpManager::declare_queues`](super::AmqpManager::declare_queues).
     pub const MAIL_OUTBOUND_DLQ: &str = "axiam.mail.outbound.dlq";
     /// Primary webhook delivery queue (CORR-03/D-07).
     ///
@@ -504,14 +508,15 @@ impl AmqpManager {
     /// Declare all AXIAM queues as durable.
     ///
     /// DLQ queues are declared first (plain durable, no DLQ args of their own),
-    /// then the primary queues are declared with `x-dead-letter-exchange`
-    /// pointing at their corresponding DLQs so that exhausted/rejected messages
-    /// dead-letter rather than being silently dropped or hot-looping (CQ-B05).
+    /// then the primary queues with `x-dead-letter-exchange`, then the exchanges
+    /// that argument names.
     ///
-    /// Queues with dead-letter routing:
+    /// What a consumer rejects:
     /// - `AUDIT_EVENTS`  → `AUDIT_EVENTS_DLQ`   (CQ-B05 / REQ-14 AC-5)
     /// - `AUTHZ_REQUEST` → `AUTHZ_REQUEST_DLQ`   (CQ-B05 / REQ-14 AC-5)
-    /// - `MAIL_OUTBOUND` → `MAIL_OUTBOUND_DLQ`   (D-14)
+    /// - `MAIL_OUTBOUND` → dropped by the broker. Its argument names an exchange
+    ///   that does not exist, on purpose: a failed mail holds an address and
+    ///   often a link that still works. The audit log has the failure.
     pub async fn declare_queues(&self) -> Result<(), AmqpError> {
         // Declare plain-durable queues (DLQs and non-primary queues) first.
         for queue in ALL_QUEUES {
@@ -529,7 +534,54 @@ impl AmqpManager {
             info!(queue, "Declared queue (with dead-letter routing)");
         }
 
+        // Not a condition for the start: releases before 1.9 did without.
+        for dlq in [queues::AUDIT_EVENTS_DLQ, queues::AUTHZ_REQUEST_DLQ] {
+            if let Err(e) = self.bind_dead_letter_queue(dlq).await {
+                error!(
+                    exchange = dlq,
+                    error = %e,
+                    "Refused messages will be DROPPED, not kept in the dead-letter queue: its \
+                     exchange could not be declared or bound. The broker account needs the \
+                     rights `configure`, `write` and `read` on this name, and no other \
+                     exchange may have it"
+                );
+            }
+        }
+
         Ok(())
+    }
+
+    /// Declare the exchange `dlq` and bind the queue of that name to it.
+    ///
+    /// `x-dead-letter-exchange` of the primary queue holds the queue's name, and
+    /// the argument of a queue that exists cannot change; so an exchange gets
+    /// that name. On a channel of its own, which a refusal closes.
+    async fn bind_dead_letter_queue(&self, dlq: &str) -> Result<(), AmqpError> {
+        let channel = TemporaryChannel::from(self.create_channel().await?);
+        let options = ExchangeDeclareOptions {
+            durable: true,
+            ..ExchangeDeclareOptions::default()
+        };
+        // Fanout: a dead letter keeps the routing key it was published with.
+        channel
+            .exchange_declare(
+                dlq.into(),
+                ExchangeKind::Fanout,
+                options,
+                FieldTable::default(),
+            )
+            .await
+            .map_err(AmqpError::Declaration)?;
+        channel
+            .queue_bind(
+                dlq.into(),
+                dlq.into(),
+                "".into(),
+                QueueBindOptions::default(),
+                FieldTable::default(),
+            )
+            .await
+            .map_err(AmqpError::Declaration)
     }
 
     /// Declare the durable outbound-dispatcher topology for `kind`: a primary
@@ -541,13 +593,10 @@ impl AmqpManager {
     /// existed before the extraction (`axiam.webhook`, `.retry`, `.dlq`). Each
     /// further kind gets a disjoint sibling trio from this same function.
     ///
-    /// **Correct DLX form (Pitfall 4):** unlike [`Self::declare_queues`]'s
-    /// existing `AUDIT_EVENTS`/`AUTHZ_REQUEST`/`MAIL_OUTBOUND` wiring above
-    /// (which sets `x-dead-letter-exchange` to a queue NAME with no matching
-    /// `exchange_declare` anywhere in this crate, so RabbitMQ silently drops
-    /// dead-lettered messages in that case), this topology uses the default
-    /// (nameless, `""`) exchange plus an explicit `x-dead-letter-routing-key`
-    /// for both dead-letter hops.
+    /// **DLX form (Pitfall 4):** this topology uses the default (nameless, `""`)
+    /// exchange plus an explicit `x-dead-letter-routing-key` for both
+    /// dead-letter hops, so it needs no exchange of its own, unlike the queues
+    /// of [`Self::declare_queues`].
     ///
     /// Declaration order (the dead-letter target first, same discipline as
     /// [`Self::declare_queues`]'s `ALL_QUEUES` convention):

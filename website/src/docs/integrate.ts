@@ -478,7 +478,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
           ["axiam.authz.response", "The decisions for requests that name no `reply_to` queue, or one that is not honoured. The latter are dropped after 60 seconds, once no older unread answer without an expiration waits before them. A requester lets the broker name an exclusive reply queue, or the operator lists its name in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`.", "—"],
           ["axiam.audit.events", "Audit ingestion, off the request hot path.", "`axiam.audit.events.dlq`"],
           ["axiam.notifications", "Notification-rule delivery.", "—"],
-          ["axiam.mail.outbound", "Outbound mail — verification, reset, alerts.", "`axiam.mail.outbound.dlq`"],
+          ["axiam.mail.outbound", "Outbound mail — verification, reset, alerts.", "— (a failed mail is dropped)"],
           ["axiam.webhook", "Webhook delivery.", "`axiam.webhook.dlq`"],
           [
             "axiam.webhook.retry",
@@ -492,7 +492,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
       },
       {
         type: "note",
-        text: "Dead-lettering is per queue, not universal. Seven queues have a DLQ; `axiam.authz.response` and `axiam.notifications` do not, and each `.retry` queue dead-letters *forward* into its primary queue as its delay mechanism rather than as a failure path. Messages that reach a `.dlq` are real and replayable — they are not silently dropped. The three newer ones — `axiam.ssf_push.dlq`, `axiam.scim_push.dlq` and `axiam.ciba_ping.dlq` — are bounded: a message there can identify a person, so the broker discards it after seven days, and it is replayable until then.",
+        text: "Dead-lettering is per queue, not universal. Six queues have a DLQ; `axiam.authz.response` and `axiam.notifications` do not. A mail that cannot be delivered is dropped on purpose, because it holds an address and often a live link; once its attempts are used up the audit log has `email.delivery_failed`. Each `.retry` queue dead-letters *forward* into its primary queue as its delay mechanism rather than as a failure path. Messages that reach a `.dlq` are real and replayable — they are not silently dropped. `axiam.audit.events.dlq`, `axiam.authz.request.dlq` and `axiam.webhook.dlq` have no limit: they grow until an operator empties them or sets a broker policy. The three newer ones — `axiam.ssf_push.dlq`, `axiam.scim_push.dlq` and `axiam.ciba_ping.dlq` — are bounded: a message there can identify a person, so the broker discards it after seven days, and it is replayable until then.",
       },
       { type: "h", id: "exchanges", text: "Exchanges" },
       {
@@ -509,6 +509,11 @@ export const INTEGRATE_PAGES: DocPage[] = [
             "axiam.mtls.trust_anchors.reload",
             "fanout",
             "Tells every replica to re-read the CAs flagged as mTLS trust anchors from the database, after one was flagged, un-flagged or revoked. The message carries no anchors. Used by AXIAM only.",
+          ],
+          [
+            "axiam.audit.events.dlq, axiam.authz.request.dlq",
+            "fanout",
+            "Lead what the server refused from the two queues to the dead-letter queues of the same names. Declared at start; a broker account that may not declare or bind them is an error in the log, and those messages are then dropped.",
           ],
           [
             "axiam.reactor.events",

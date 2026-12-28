@@ -1677,8 +1677,9 @@ define fields, tables and indexes.
   first. An entry that may not be listed stops the server at start. See
   [Reply queues of authorization requests](#reply-queues-of-authorization-requests-h-034).
 - **H-036.** An event on the audit queue for a suspended, deleted or unknown tenant, or
-  one sent while the tenant cannot be read, goes to the dead-letter queue. To send
-  it again it must be signed anew.
+  one sent while the tenant cannot be read, is refused. To send it again it must be
+  signed anew. (Up to 1.8 the broker dropped it; since 1.9 the dead-letter queue
+  [keeps it](#messages-the-server-refused).)
 
 #### Webhooks
 
@@ -3426,7 +3427,7 @@ The default covers, with room to spare:
 Raise it if your mail or outbound consumers can be down longer than that, or
 you raise `MAX_ATTEMPTS` or the backoff ceiling a long way; the cost is one
 replay-store row per message for that long. An unsigned, tampered, stale or
-replayed message is dead-lettered and recorded in the system audit log as
+replayed message is dead-lettered (a mail is dropped) and recorded in the system audit log as
 `amqp.internal_message_rejected`, with the queue and the reason.
 
 **A redelivery is not a replay.** RabbitMQ delivers at least once: a consumer
@@ -3687,6 +3688,7 @@ What is deleted decides what happens next:
 | An outbound queue (`axiam.webhook`, `axiam.ssf_push`, `axiam.scim_push`, `axiam.ciba_ping`, their `.retry` and `.dlq`), `axiam.authz.response`, or a reactor's queue | Declared again when it is next needed: by the consumer within seconds of the deletion, or by the publisher or consumer at the next message. |
 | `axiam.mail.outbound` | The mail publisher declares it again. The mail consumer is cancelled, and the server stops as for any lost consumer; the restart brings it back. |
 | `axiam.authz.request`, `axiam.audit.events` | The server stops, and declares the queue when it starts again. |
+| `axiam.authz.request.dlq`, `axiam.audit.events.dlq` | Declared when the server starts. Until then the broker drops refused messages. |
 
 The messages that were **in** a deleted queue are gone; nothing brings them
 back. All of this needs the `configure` right on the queues, which starting the
@@ -3706,6 +3708,34 @@ Two cases to know about:
   one message at a time, so its other deliveries wait too. The log says
   `No dead-letter queue to keep a failed delivery in`. The same wait applies
   while a retry copy cannot be queued.
+
+### Messages the server refused
+
+| Queue | What becomes of a refused or failed message |
+|---|---|
+| `axiam.audit.events`, `axiam.authz.request` | Kept in `axiam.audit.events.dlq` and `axiam.authz.request.dlq`. |
+| `axiam.webhook`, `axiam.ssf_push`, `axiam.scim_push`, `axiam.ciba_ping` | Kept in the `.dlq` of that name; all but the webhook one drop it after seven days. |
+| `axiam.mail.outbound` | **Dropped.** A mail holds an address and often a link that still works. A mail given up after its attempts is `email.delivery_failed` in the tenant's audit log, a refused message `amqp.internal_message_rejected` in the system one. A mail that could not be attempted (no usable email configuration, or its user cannot be read) is only in the server log. `axiam.mail.outbound.dlq` is declared and stays empty. |
+
+`axiam.audit.events.dlq` and `axiam.authz.request.dlq` (and `axiam.webhook.dlq`)
+have **no limit**: they grow until an operator empties them. Watch their length,
+and set a limit with a broker policy, which needs no change of the queue:
+
+```sh
+rabbitmqctl set_policy axiam-refused '^axiam\.(audit\.events|authz\.request)\.dlq$' \
+  '{"message-ttl": 604800000, "max-length": 100000}' --apply-to queues
+rabbitmqctl purge_queue axiam.audit.events.dlq   # empties it at once
+```
+
+They hold whatever was published, so also unsigned messages, and audit events can
+name people and addresses. A message in them cannot be published again after the
+replay window (`AXIAM__AMQP__REPLAY_SKEW_SECS`); its producer signs a new one.
+
+The two are reached through exchanges of the same names, which the server
+declares at start. The broker account needs `configure`, `write` and `read` on
+both names. If the broker refuses, the server starts all the same, logs
+`Refused messages will be DROPPED`, and refused messages are dropped as they were
+up to 1.8.
 
 ### After a lost connection to the broker
 

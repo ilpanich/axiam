@@ -747,7 +747,9 @@ Header format and verification:
 Audit events reach the log two ways: the server writes its own rows, and
 external services publish signed events to `axiam.audit.events`. An event for a
 suspended or deleted tenant (or one whose tenant cannot be read) is not
-appended: it is dead-lettered to `axiam.audit.events.dlq`. The consumer
+appended: it is dead-lettered to `axiam.audit.events.dlq`, where it stays until
+an operator [removes it](../deployment/README.md#messages-the-server-refused).
+The consumer
 stamps every row it persists from the second path with
 `metadata.ingested_via = "amqp"`. It writes the stamp after the producer's
 metadata is merged, so a producer cannot supply, change or clear it; metadata

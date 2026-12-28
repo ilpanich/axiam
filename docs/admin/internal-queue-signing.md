@@ -38,7 +38,7 @@ source instead.
 
 ## Watching it
 
-Every refused message is dead-lettered and writes an
+Every refused message is dead-lettered (a refused mail is dropped) and writes an
 `amqp.internal_message_rejected` row to the **system** audit log, with the
 queue and a reason in its metadata: `malformed`, `unsigned`, `wrong_purpose`,
 `bad_signature`, `key_version`, `stale`, `replay`, `nonce_store_error` or

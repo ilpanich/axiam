@@ -100,3 +100,19 @@ A broker configured with a low `channel_max` must allow the additional channels 
 
 **What to do.** Nothing is required. No queue argument changes, so no queue has to be deleted or
 recreated. See [A queue deleted while the server runs](../docs/deployment/README.md#a-queue-deleted-while-the-server-runs).
+
+## Refused audit events and authorization requests are kept
+
+**What changes.** The queues `axiam.audit.events` and `axiam.authz.request` have always named a dead-letter
+exchange that nobody declared, so the broker dropped what the server refused. The server now declares the
+two exchanges (`axiam.audit.events.dlq`, `axiam.authz.request.dlq`, durable, fanout) and binds the queues
+of the same names. Failed mail is still dropped, on purpose; the documentation said otherwise.
+
+**Who is affected.** Every deployment with a broker. The two dead-letter queues grow, without a limit,
+until somebody empties them, and audit events can name people. A broker account with narrow rights needs
+`read` on the two names besides the `configure` and `write` it already needs for the queues.
+
+**What to do.** Watch the length of the two queues or set a limit with a broker policy. Look for
+`Refused messages will be DROPPED` in the log after the first start: the server starts without the right,
+and drops refused messages as before. See
+[Messages the server refused](../docs/deployment/README.md#messages-the-server-refused).

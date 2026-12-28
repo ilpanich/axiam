@@ -81,6 +81,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or, for authorization requests, audit events and mail, stops the server as any lost consumer does
   ([#1124](https://github.com/ilpanich/axiam/issues/1124)). The same happens now when the broker stays away
   longer than the reconnect attempts last, or refuses the server's queues after a restart.
+- Audit events and authorization requests the server refuses are kept in `axiam.audit.events.dlq` and
+  `axiam.authz.request.dlq`, as documented; the broker dropped them, because the exchange their queues
+  name was never declared. Both queues grow until an operator empties them. Failed mail is still dropped,
+  because it holds addresses and live links, and the documentation now says so.
 - An authorization request or audit event that the broker delivers again after a lost connection is
   processed, not refused as a replay of itself. An audit event can therefore be recorded twice.
 - A failed webhook, SSF, SCIM or CIBA delivery stays queued while its dead-letter queue is missing and

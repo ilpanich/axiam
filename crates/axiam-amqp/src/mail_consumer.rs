@@ -7,7 +7,7 @@
 //!
 //! On transient send failure the message is re-published with an
 //! incremented `attempt_count` for backoff retry.  After
-//! [`MAX_RETRIES`] exhausted attempts the message is dead-lettered and a
+//! [`MAX_RETRIES`] exhausted attempts the message is dropped and a
 //! PII-minimal `email.delivery_failed` audit event is appended (D-16).
 
 use crate::confirm::{self, PublishChannels, Published};
@@ -36,11 +36,11 @@ use lapin::options::{BasicAckOptions, BasicConsumeOptions, BasicNackOptions};
 use lapin::types::FieldTable;
 use tracing::{error, info, warn};
 
-/// Maximum number of delivery attempts before a message is dead-lettered.
+/// Maximum number of delivery attempts before a message is dropped.
 ///
 /// The first attempt is `attempt_count = 0`; retries increment to
 /// `MAX_RETRIES - 1`. On the `MAX_RETRIES`-th attempt failure the message
-/// is nack'd (→ DLQ) and `email.delivery_failed` is written.
+/// is nacked, which drops it, and `email.delivery_failed` is written.
 pub const MAX_RETRIES: u32 = 3;
 
 // ---------------------------------------------------------------------------
@@ -375,13 +375,13 @@ where
                     error_class: error_class.to_string(),
                 })
             } else {
-                // Retries exhausted — dead-letter and write PII-minimal audit.
+                // Retries exhausted — drop it and write PII-minimal audit.
                 error!(
                     attempt = msg.attempt_count,
                     max_retries = MAX_RETRIES,
                     error = %error_msg,
                     mail_type = ?msg.mail_type,
-                    "mail delivery exhausted retries — dead-lettering"
+                    "mail delivery exhausted retries — giving it up"
                 );
 
                 // D-16: metadata MUST NOT contain to_address or any raw PII.
@@ -531,7 +531,7 @@ pub enum SendOutcome {
     Delivered,
     /// Delivery failed but retries remain; caller must re-publish.
     RetryNeeded { error_class: String },
-    /// All retries exhausted; audit event written; caller must dead-letter.
+    /// All retries exhausted; audit event written; caller must drop the message.
     Exhausted,
 }
 
@@ -571,14 +571,14 @@ fn error_class_for(error_msg: &str) -> &'static str {
 /// Admit one delivery taken off `axiam.mail.outbound`: verify its signed
 /// envelope through `gate` and decode the [`OutboundMailMessage`] inside.
 ///
-/// Returns `None` — the caller nacks without requeue, which dead-letters it —
+/// Returns `None` — the caller nacks without requeue, which drops it —
 /// for an unsigned, tampered, stale or replayed message, or a body that is not
 /// a mail message, after appending an `amqp.internal_message_rejected` row to
 /// the system audit log. Broker-free so it can be tested directly.
 ///
 /// `redelivered` is the broker's flag on the delivery: a redelivery of a mail
 /// already admitted (this consumer died before it acked) is admitted again
-/// rather than dead-lettered as a replay (SR1-1).
+/// rather than dropped as a replay (SR1-1).
 pub async fn open_mail_delivery<A>(
     raw: &[u8],
     gate: &InternalQueueGate,
@@ -601,7 +601,7 @@ where
     };
     warn!(
         reason = rejection.as_str(),
-        "mail message refused by the internal-queue gate — dead-lettering (SA-14)"
+        "mail message refused by the internal-queue gate — dropping it (SA-14)"
     );
     if let Err(e) = audit_repo
         .append(rejection_audit_entry(queues::MAIL_OUTBOUND, rejection))
@@ -639,7 +639,7 @@ async fn republish_mail(
 ///
 /// Mirrors the `start_audit_consumer` loop pattern. On valid message delivery
 /// failure, re-publishes with incremented `attempt_count` for backoff retry
-/// (D-14). On exhaustion, nacks (→ DLQ) and writes `email.delivery_failed`
+/// (D-14). On exhaustion, nacks, which drops the mail, and writes `email.delivery_failed`
 /// audit (D-14, D-16). HTML body is always rendered via `render_email` for
 /// HTML-safety (D-18).
 ///
@@ -704,7 +704,7 @@ pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
 
         let tag = delivery.delivery_tag;
 
-        // Verify and decode. A refused message → nack requeue:false (DLQ);
+        // Verify and decode. A refused message → nack requeue:false (dropped);
         // the refusal is already audited.
         let msg: OutboundMailMessage = match open_mail_delivery(
             &delivery.data,
@@ -791,7 +791,7 @@ pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
                 }
             }
             Ok(SendOutcome::Exhausted) => {
-                // Dead-letter: nack with requeue:false → x-dead-letter-exchange.
+                // Dropped by the broker: `AmqpManager::declare_queues`.
                 // Audit event already written inside send_with_retry_and_audit.
                 let _ = delivery
                     .acker

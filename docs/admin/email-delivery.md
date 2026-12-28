@@ -225,8 +225,12 @@ the relay's certificate must be valid for the host name you configured.
 | `401`/`403` naming the key or token | The credential is wrong or revoked. |
 | Nothing at all, no error | Delivery is asynchronous. Check the mail consumer's log for `email.delivery_failed` audit events, and use the self-test to reproduce it in the foreground. |
 
-Failed deliveries retry three times with exponential backoff and then
-dead-letter, writing an `email.delivery_failed` audit entry. That entry carries
+A mail is attempted three times with exponential backoff and then dropped,
+writing an `email.delivery_failed` audit entry. The mail itself is not kept: it
+holds an address and often a link that still works. A mail that is not attempted
+at all, because no usable email configuration applies or its user cannot be read,
+is dropped too, and only the server log says so
+(`Mail config/infra error`). The audit entry carries
 the provider name and a coarse error class but **never** the recipient address
 or any other PII, so the provider's full message lives only in the consumer's
 log — which is exactly why the self-test exists.

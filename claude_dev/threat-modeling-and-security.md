@@ -14,6 +14,13 @@
 >
 > ## Handoff — this document and the website section
 >
+> **Tables refreshed 2026-12-28 (model 2.50.0).** The coverage tables, the open
+> risk register and the rows of the other tables were checked against the model
+> and the code. The long sections under *How AXIAM defends each layer* were not
+> re-derived, apart from the lines on audit signing, export encryption, webhook
+> signatures and audit deletion. The website's Security section still carries
+> the earlier text of the lines changed here.
+>
 > **Status: source current as of 2026-11-08 (the `1.3.0` tag, model 2.46.0 —
 > the post-1.2.0 follow-ups and the website pass recorded below, on top of the
 > `1.2.0` release branch's model 2.45.0 — the social-login gap plan's four waves and its reconciliation, on top of
@@ -2213,7 +2220,7 @@ Three principles run through the whole system:
   application — backup encryption, cluster RBAC, per-service broker credentials —
   is written down as an open item with guidance, not quietly assumed away.
 
-The system is verified against a **STRIDE threat model of 494 threats** and a
+The system is verified against a **STRIDE threat model of 578 threats** and a
 compliance self-assessment covering **OWASP ASVS Level 2, ISO/IEC 27001:2022,
 the EU Cyber Resilience Act and GDPR**, with its OAuth2/OIDC surface checked
 against the relevant RFC and OpenID conformance matrices and run against the
@@ -2236,8 +2243,8 @@ open and says why.
 | Methodology | STRIDE, per-element |
 | Tool | OWASP Threat Dragon (model schema v2) |
 | Diagrams | 10 |
-| Threats identified | 495 |
-| Mitigated / Open | 464 / 21 |
+| Threats identified | 578 |
+| Mitigated / Open | 546 / 22 |
 | Not applicable (specified, not built) | 10 |
 
 Every threat is examined against the STRIDE categories that apply to its element
@@ -2260,22 +2267,22 @@ built are judged for that code.
 
 | Area | Threats | Open | Not built |
 |---|---|---|---|
-| System context | 34 | 2 | 0 |
-| Authentication & session management | 36 | 0 | 0 |
-| OAuth2 / OIDC authorization server | 86 | 0 | 0 |
-| Federation (SAML SP and IdP, OIDC RP & directory) | 127 | 3 | 0 |
-| Authorization engine (RBAC, hierarchy, scopes) | 27 | 0 | 0 |
-| PKI, certificates & IoT device identity | 32 | 1 | 0 |
-| Audit, webhooks, email & notifications | 56 | 2 | 0 |
-| Deployment & platform (Kubernetes) | 30 | 6 | 0 |
-| Client SDKs & admin-UI integration surface | 28 | 3 | 0 |
-| RADIUS front end (native listener not built — G-11, declined; FreeRADIUS recipe, 1.0.1; decision route, 1.1.0) | 31 | 6 | 10 |
+| System context | 42 | 2 | 0 |
+| Authentication & session management | 50 | 0 | 0 |
+| OAuth2 / OIDC authorization server | 101 | 0 | 0 |
+| Federation (SAML SP and IdP, OIDC RP & directory) | 139 | 3 | 0 |
+| Authorization engine (RBAC, hierarchy, scopes) | 33 | 0 | 0 |
+| PKI, certificates & IoT device identity | 39 | 1 | 0 |
+| Audit, webhooks, email & notifications | 60 | 2 | 0 |
+| Deployment & platform (Kubernetes) | 38 | 7 | 0 |
+| Client SDKs & admin-UI integration surface | 45 | 3 | 0 |
+| RADIUS front end (native listener not built — G-11, declined; FreeRADIUS recipe, 1.0.1; decision route, 1.1.0) | 31 | 4 | 10 |
 
 The concentration of open items in *Deployment* and *Client SDKs* is deliberate
 and expected: those are the two areas where security is a shared responsibility
 between AXIAM and the people who run and integrate it. The five diagrams of
 AXIAM's own request path — authentication, OAuth2 and tokens, federation,
-authorization, PKI — carry **four** open items at model 2.46.0, all
+authorization, PKI — carry **four** open items at model 2.50.0, all
 residuals that land at least partly outside AXIAM: a key extracted from a
 device (T-94), a partner's IdP populating the user table under opt-in
 just-in-time provisioning (T-161), a leaked SAML signing key that service
@@ -2413,25 +2420,25 @@ the category recorded against it in the model.
 
 | Category | Threats | Open | Not built |
 |---|---|---|---|
-| Spoofing | 105 | 4 | 2 |
-| Tampering | 96 | 1 | 2 |
-| Repudiation | 17 | 2 | 0 |
-| Information disclosure | 113 | 7 | 1 |
-| Denial of service | 61 | 4 | 4 |
-| Elevation of privilege | 95 | 5 | 1 |
+| Spoofing | 136 | 5 | 2 |
+| Tampering | 104 | 1 | 2 |
+| Repudiation | 18 | 1 | 0 |
+| Information disclosure | 128 | 7 | 1 |
+| Denial of service | 66 | 4 | 4 |
+| Elevation of privilege | 126 | 4 | 1 |
 
 ### Coverage by severity
 
 | Severity | Threats | Open | Not built |
 |---|---|---|---|
 | Critical | 43 | 2 | 0 |
-| High | 201 | 9 | 6 |
-| Medium | 204 | 8 | 3 |
-| Low | 39 | 4 | 1 |
+| High | 217 | 10 | 6 |
+| Medium | 258 | 8 | 3 |
+| Low | 60 | 2 | 1 |
 
 Severity records the impact if the threat were realised, so it does not change
 when the threat is mitigated: a closed Critical stays Critical, because that is
-the weight the control carries. The 23 still-open items are listed one by one in
+the weight the control carries. The 22 still-open items are listed one by one in
 the open risk register under [Shared responsibility](#shared-responsibility), each
 with the element it sits on and where responsibility for it lands.
 
@@ -2449,10 +2456,10 @@ have to be re-established — nothing is assumed across a boundary.
 
 | Boundary | Separates | What must hold on every crossing |
 |---|---|---|
-| **Public Internet ↔ AXIAM** | Browsers, SDK callers, IoT devices, external IdPs | TLS 1.3 — terminated by the server itself on the documented topology — authentication, rate limiting keyed on a peer address derived by a stated rule, CSRF on cookie requests, input validation; forwarded headers (`X-Forwarded-For`, `X-Client-Certificate`) trusted only from a proxy the deployment runs; the authorization endpoint's own `SameSite=Lax` session cookie read only for a client that opted into browser sign-on, and `Secure` whatever the deployment says |
+| **Public Internet ↔ AXIAM** | Browsers, SDK callers, IoT devices, external IdPs | TLS 1.3 — terminated by the server itself on the documented topology — authentication, rate limiting keyed on a peer address derived by a stated rule, CSRF on cookie requests, input validation; no cross-origin answer unless the operator lists the origin, and the browser session given only to listed `https` and loopback origins; forwarded headers (`X-Forwarded-For`, `X-Client-Certificate`) trusted only from a proxy the deployment runs; the authorization endpoint's own `SameSite=Lax` session cookie read only for a client that opted into browser sign-on, and `Secure` whatever the deployment says |
 | **AXIAM ↔ data tier** | Application pods ↔ SurrealDB, RabbitMQ, Vault / Secrets | Private network, credentialed connections, TLS-only AMQP, parameterised queries, tenant scoping at the repository layer |
-| **Tenant ↔ tenant** | Every tenant's data from every other's | Tenant context derived from the verified session or JWT — never from request input — and enforced on every query and graph traversal; cross-tenant reach only as an explicit organization-scope claim — narrowable to named tenants per role assignment — verified to stay inside the caller's organization and reach |
-| **AXIAM ↔ third parties** | Outbound to IdPs, email providers, webhook receivers | SSRF guard with resolve-and-pin, HTTPS enforcement, response-size caps, HMAC signatures on deliveries |
+| **Tenant ↔ tenant** | Every tenant's data from every other's | Tenant context derived from the verified session or JWT — never from request input — and enforced on every query and graph traversal; a check about a subject that may not act (a user that is inactive, locked, deleted or anonymized; a disabled or deleted service account) is denied; cross-tenant reach only as an explicit organization-scope claim — narrowable to named tenants per role assignment — verified to stay inside the caller's organization and reach |
+| **AXIAM ↔ third parties** | Outbound to IdPs, email providers, webhook receivers | SSRF guard with resolve-and-pin, HTTPS enforcement, response-size caps, HMAC signatures on webhook deliveries (`v1` SHA-256, `v2` SHA-512) |
 | **AXIAM ↔ tenant directory** | AXIAM ↔ a tenant's own LDAP or Active Directory server | TLS before any bind or search — `ldaps://`, or StartTLS that fails closed — verified against the tenant's own anchors and the URL's host; referrals never followed; login names enter filters only through RFC 4515 escaping; a bounded per-tenant pool; a read-only bind account; the host resolved once and held to the deployment's address rule, the connection pinned to the vetted address; every message from the directory measured and checked before it is parsed |
 | **AXIAM ↔ SAML service provider** | AXIAM's SAML identity provider ↔ the applications a tenant registered to receive assertions | Assertions always signed with the tenant's own credential, inside its validity window, under the `Issuer` of the tenant in the request path; delivered only to a registered ACS URL; five-minute validity; a pairwise `NameID` by default; failure responses never signed; an SP's logout messages accepted only signed by its registered certificate and verified per node, and AXIAM's own signed only for a session holder or a verified SP (D-38) |
 | **AXIAM ↔ SSF receiver** | AXIAM's Shared Signals Framework transmitter ↔ the relying parties a tenant registered a stream for | Every SET signed with the deployment key, explicitly typed, under the tenant issuer and an audience unique across the deployment; signed only when delivered, for an enabled stream that carries the event; pushed only to an endpoint held to the outbound address policy, with a sealed credential that never follows the endpoint to another origin; stream management and polling only with the receiver's own client-credentials token carrying `ssf.manage`, for its own streams |
@@ -2465,13 +2472,13 @@ have to be re-established — nothing is assumed across a boundary.
 
 | Asset | Protection | Compromise would mean |
 |---|---|---|
-| JWT signing key (Ed25519) | Secret provider — Vault in production — never in the image | Any identity in any tenant forged |
+| JWT signing key (Ed25519) | Secret provider — Vault in production — never in the image; the server refuses to start on key halves that are not one pair | Any identity in any tenant forged |
 | Organization CA private key | Per-CA custody: AES-256-GCM at rest, or held in Vault | Any user/service/device certificate minted |
 | Tenant signing CA private key | Same per-CA custody; path-length-zero intermediate | One tenant's certificates minted; revocation scoped to that tenant |
 | Password hashes | Argon2id, per-user salt, pepper | Offline cracking of credentials |
 | OPAQUE setup key & per-tenant OPRF seeds | Secret provider; seeds AES-256-GCM encrypted at rest | Stolen OPAQUE records become dictionary-attackable |
 | MFA secrets | AES-256-GCM encrypted at rest | Second factor defeated |
-| Refresh tokens & sessions | Stored hashed, single-use rotation; a 60-second grace after rotation for FAPI 2.0 clients only, and any presentation after rotation is marked and audited | Sustained impersonation |
+| Refresh tokens & sessions | Stored hashed, single-use rotation; a 60-second grace after rotation for FAPI 2.0 clients only, and any presentation after rotation is marked and audited; a token that names a deleted OAuth2 client, or a service account whose secret was rotated after it was issued, is no longer admitted | Sustained impersonation |
 | Client & webhook secrets | Hashed / encrypted, redacted from logs | Service-account impersonation; forged events |
 | Directory bind secret | AES-256-GCM at rest under an optional key; write-only, never returned or logged | The tenant's directory readable by whoever holds it |
 | SCIM target credentials | AES-256-GCM at rest; write-only, never returned or logged; sent only to the URL it was registered for | The tenant's downstream directory writable as AXIAM |
@@ -2481,7 +2488,7 @@ have to be re-established — nothing is assumed across a boundary.
 | Network policy — segments, reply profiles, the `Session-Timeout` cap | A reserved resource subtree and permission namespace; every write through one gate that bounds it to what the writer may grant, conditional on the version read and audited with the values before and after | Devices re-placed onto other VLANs: a quarantine lifted, a fleet moved onto a privileged segment |
 | FreeRADIUS decision credential | A `Service` certificate whose key lives on the FreeRADIUS host, never in AXIAM; its token bound to that certificate and accepted only over mutual TLS that ends at AXIAM; `network:decide` granted per site | Placement answers for that server's sites, and audit volume up to its allowance, until the certificate is revoked |
 | Authorization graph | Private data tier, API-only mutation, audited | Silent privilege escalation |
-| Audit log | Append-only, OpenPGP-signed | Loss of accountability |
+| Audit log | Append-only: no update path, and rows are deleted only by retention and by the purge of a deleted tenant. OpenPGP signing of chosen entries on request; **gap:** nothing signs automatically and no signature is stored | Loss of accountability |
 
 ---
 
@@ -2782,10 +2789,10 @@ the RFC 6749 / 7636 / 7009 / 7662 MUST matrices and OIDC Core/Discovery
 conformance, and — since `1.0.0-beta13` — run against the OpenID Foundation's
 conformance suite itself: the OIDC Core Basic OP plan and the three FAPI 2.0
 Security Profile (Final) variants, 165 modules with zero `FAILED` in the latest
-full sweep of all four plans, on 2026-09-18 — 150 `PASSED`, 10 `REVIEW` with the
+full sweep of all four plans, on 2026-09-25 — 150 `PASSED`, 10 `REVIEW` with the
 screenshot each module uploaded published beside the receipts, 3 `WARNING`, 2
-`SKIPPED` — receipts published green and red alike. That is a self-run against a
-working-tree build, not a certification, and the `REVIEW` and `WARNING` verdicts
+`SKIPPED` — receipts published green and red alike. That is a self-run, not a
+certification, and the `REVIEW` and `WARNING` verdicts
 are published rather than counted as passes.
 
 - **Authorization Code with PKCE (S256 only)** — the `plain` method is rejected;
@@ -3467,8 +3474,9 @@ writes to it, and the directory, not AXIAM, decides whether a password is right:
   anchor instead of leaving one a restart would still trust. Client verification
   stays optional, and an operator's own explicitly configured bundle is never
   overridden.
-- **OpenPGP keys** sign the audit trail and encrypt GDPR data exports, so both are
-  independently verifiable and confidential.
+- **OpenPGP keys** can sign chosen audit entries and encrypt data for a
+  recipient, both on request. A GDPR export job encrypts its file with
+  AES-256-GCM under a server key, not with OpenPGP.
 - **WebAuthn attestation policy (X3)** verifies the FIDO Alliance's MDS3 metadata
   BLOB against a **digest-pinned vendored trust anchor** — chaining to the public
   GlobalSign root alone would only prove "some GlobalSign EV customer", so the
@@ -3549,9 +3557,12 @@ against the pinned upstream image.
 
 ### Audit & accountability
 
-- The audit log is **append-only** — no UPDATE or DELETE paths — and batches are
-  **OpenPGP-signed**, making tampering or selective deletion detectable rather than
-  merely difficult.
+- The audit log is **append-only** — the application has no UPDATE path, and
+  deletes only by retention and by the purge of a deleted tenant. An
+  administrator can have chosen entries **OpenPGP-signed**
+  (`POST /api/v1/pgp-keys/sign-audit-batch`). The server signs nothing on its
+  own and does not store the signature, so tampering is detectable only for
+  entries somebody signed and kept the signature of.
 - Every state-changing and authorization action is recorded with actor, actor
   type, IP, outcome and timestamp; **both allow and deny decisions** are
   captured, so probing shows up in the trail. Records are structured fields, not
@@ -3561,8 +3572,8 @@ against the pinned upstream image.
   account's request is recorded as `service_account`, from the signed `sub_kind`
   claim, so the trail tells a machine's write from a person's.
 - **Retention is bounded by default**: a background sweep prunes audit records
-  older than 730 days through the table's only deletion path — deployment-wide,
-  never reachable from any HTTP handler, so "prune old records" cannot become
+  older than 730 days — deployment-wide (the only other deletion is the purge of
+  a deleted tenant), never reachable from any HTTP handler, so "prune old records" cannot become
   "delete the evidence". Set the window to match your lawful basis, or `0` to
   disable; either state is logged at startup.
 - **Collection is bounded too, where a lawful basis needs it.**
@@ -3582,7 +3593,8 @@ against the pinned upstream image.
 
 - **Webhook deliveries are signed with a Stripe-style signed-timestamp HMAC** —
   HMAC-SHA256 over `<timestamp>.<body>`, so a stale or body-only forgery cannot be
-  produced — and use the same resolve-and-pin SSRF guard as federation, so a webhook
+  produced; since contract 1.75 a second `v2` HMAC-SHA-512 signature also covers
+  the delivery id and the event type — and use the same resolve-and-pin SSRF guard as federation, so a webhook
   URL cannot be used to scan internal services.
 - **AMQP messages** (async authz, audit ingestion, mail) carry an **HMAC-SHA256
   signature over the canonical body with a per-tenant HKDF-derived subkey**,
@@ -3880,9 +3892,9 @@ Resilience Act conformity assessment, and it says so plainly.
 |---|---|---|---|
 | **OWASP ASVS v4.0.3 Level 2** | 106 controls across authentication, session, access control, cryptography, error handling, data protection, communications, malicious code, configuration | 101 Pass, 5 N/A, 0 Deferred — **no control is Deferred** | [ASVS L2 checklist](../docs/compliance/asvs-l2-checklist.md) |
 | **ISO/IEC 27001:2022 Annex A** | Access control, secure authentication, cryptography, logging, network security, secure development | Interpretive control-family mapping; code-level themes Pass | [Annex A mapping](security-audit.md#3-iso-27001-annex-a--control-family-mapping) |
-| **EU Cyber Resilience Act (Annex I)** | Secure-by-design, no known exploitable vulnerabilities, confidentiality, data minimisation, access control, vulnerability handling, security updates | Themes Pass; SBOM deferred | [Essential-requirement mapping](security-audit.md#4-cybersecurity-act--essential-requirement-theme-mapping) |
+| **EU Cyber Resilience Act (Annex I)** | Secure-by-design, no known exploitable vulnerabilities, confidentiality, data minimisation, access control, vulnerability handling, security updates | Themes Pass; CycloneDX SBOMs generated by the release workflow (the mapping document still says deferred) | [Essential-requirement mapping](security-audit.md#4-cybersecurity-act--essential-requirement-theme-mapping) |
 | **GDPR** | Data-subject export (Art. 15), erasure (Art. 17), consent (Art. 7), pseudonymisation, data minimisation | Export excludes secrets; erasure is durable and re-selectable on failure; audit actor identities are pseudonymised; OIDC scope-release consent is per client, withdrawable in one call and re-checked on every release; every personal-data column of the user record is classified in one declared inventory that both erasure statements and the export render from, and a test introspects the live schema after migrations and fails on any column the inventory does not classify | [GDPR compliance](../docs/compliance/gdpr-compliance.md) |
-| **OAuth2 / OIDC** | RFC 6749 / 7636 / 7009 / 7662 + OIDC Core/Discovery MUST matrices; the OpenID Foundation conformance suite (OIDC Core Basic OP; FAPI 2.0 Security Profile Final — mTLS, self-signed, `private_key_jwt`) | All tracked MUSTs pass; 165 suite modules, zero `FAILED` in the full sweep of all four plans on 2026-09-18 — 150 `PASSED`, 10 `REVIEW` with each module's screenshot evidence published, 3 `WARNING`, 2 `SKIPPED` — a self-run against a working-tree build, not a certification; `REVIEW` and `WARNING` verdicts are published, not counted as passes | [OAuth2 RFC matrix](../docs/compliance/oauth2-rfc-compliance.md) · [OIDC conformance](../docs/compliance/oidc-conformance.md) · [conformance receipts](../docs/conformance/README.md) · [latest run](../docs/conformance/index.md) |
+| **OAuth2 / OIDC** | RFC 6749 / 7636 / 7009 / 7662 + OIDC Core/Discovery MUST matrices; the OpenID Foundation conformance suite (OIDC Core Basic OP; FAPI 2.0 Security Profile Final — mTLS, self-signed, `private_key_jwt`) | All tracked MUSTs pass; 165 suite modules, zero `FAILED` in the full sweep of all four plans on 2026-09-25 — 150 `PASSED`, 10 `REVIEW` with each module's screenshot evidence published, 3 `WARNING`, 2 `SKIPPED` — a self-run, not a certification; the final runs on a digest-pinned image are pending; `REVIEW` and `WARNING` verdicts are published, not counted as passes | [OAuth2 RFC matrix](../docs/compliance/oauth2-rfc-compliance.md) · [OIDC conformance](../docs/compliance/oidc-conformance.md) · [conformance receipts](../docs/conformance/README.md) · [latest run](../docs/conformance/index.md) |
 
 Each matrix is checked in per control, with the test or source location that
 satisfies it, so a status here can be read back to the line that earns it rather
@@ -3917,7 +3929,7 @@ checklist — most of the threat model's open items live here.
 
 **The open risk register**
 
-Every threat the model records as open, most severe first — 21 of 494. The 10
+Every threat the model records as open, most severe first — 22 of 578. The 10
 entries recorded *not applicable*, for the native RADIUS front end that is not
 built, are not risks anyone carries and are not listed. On the website this table is generated from the Threat Dragon model, so it
 cannot fall behind the diagrams; the full text of each entry, with the element it
@@ -3938,6 +3950,7 @@ each.
 | T-180 — Vault concentrates every long-lived secret behind one credential | High | Secrets (Vault / K8s Secrets / ConfigMap) · *Deployment & platform (Kubernetes)* |
 | T-216 — The unseal key sits on the same disk as the sealed data | High | Secrets (Vault / K8s Secrets / ConfigMap) · *Deployment & platform (Kubernetes)* |
 | T-450 — MD5-only attribute hiding gives up the Wi-Fi session key or a password to whoever holds the shared secret | High | Access-Request / Accept / Reject / Challenge · *RADIUS front end — native listener not built; FreeRADIUS recipe (1.0.1); decision route (1.1.0)* |
+| T-557 — The release signing identity is not bound to a protected ref, and the documented verification accepts `release.yml` at any ref | High | AXIAM deployment (N replicas, HPA) · *Deployment & platform (Kubernetes)* |
 | T-9 — Connection flood exhausts ingress capacity | Medium | Ingress / TLS 1.3 termination · *System diagram* |
 | T-123 — Final mail hop is not confidential | Medium | deliver mail · *Audit, webhooks, email & notifications* |
 | T-134 — Backup stream unencrypted in transit | Medium | scheduled backup · *Deployment & platform (Kubernetes)* |
@@ -3953,11 +3966,13 @@ None of these is an unhandled defect in AXIAM's own request path, save one
 Low residual of the network write gate that `1.1.0` entered and its W6 review
 kept open for `1.1.x` (T-481): they are accepted design
 trade-offs, responsibilities that land on whoever deploys AXIAM, and gaps on
-the SDK and distribution side. That holds for the eleven open at
+the SDK and distribution side. That holds for the twelve open at
 High or Critical severity — T-148 and T-306 (Critical), T-18, T-94, T-124,
-T-133, T-135, T-146, T-180, T-216 and T-450 (High) — with no exception: T-102
+T-133, T-135, T-146, T-180, T-216, T-450 and T-557 (High) — with no exception: T-102
 and T-108, the two High entries open when the 1.0.0 work began, are mitigated,
-and T-450 is the operator-run RADIUS recipe's, on plain UDP. The rest of this
+and T-450 is the operator-run RADIUS recipe's, on plain UDP. T-557 waits on
+hosted settings of the release repository (the `production` environment and a
+tag ruleset) that only its maintainer can set. The rest of this
 section is the same list read as a checklist — what to do about each, grouped
 by who does it.
 
@@ -4180,7 +4195,7 @@ by who does it.
 Everything in this document was last re-derived from source at the
 **`1.0.1`** release branch (model 2.41.0) on 2026-10-14, and reconciled with the
 **`1.1.0`** release branch's model (2.42.0) on 2026-10-16, and with the
-**`1.1.1`** release branch's model (2.43.0) on 2026-10-19, and with the **`1.1.2`** release branch's model (2.44.0) on 2026-10-23 (no status changed), and with the **`1.2.0`** release branch's model (2.45.0) on 2026-11-01 (no status changed; six entries enter, three are amended), and with the **`1.2.1`** release's model (2.46.0) on 2026-11-04 (T-495 enters, two entries are amended); the sections were brought up to the **`1.3.0`** tag on 2026-11-08 (no model change); the handoff block at
+**`1.1.1`** release branch's model (2.43.0) on 2026-10-19, and with the **`1.1.2`** release branch's model (2.44.0) on 2026-10-23 (no status changed), and with the **`1.2.0`** release branch's model (2.45.0) on 2026-11-01 (no status changed; six entries enter, three are amended), and with the **`1.2.1`** release's model (2.46.0) on 2026-11-04 (T-495 enters, two entries are amended); the tables were checked against model 2.50.0 on 2026-12-28; the sections were brought up to the **`1.3.0`** tag on 2026-11-08 (no model change); the handoff block at
 the top of this file says what each pass covered and what it changed. The website carries its own stamp,
 from a single constant in `website/src/version.ts`, recording the release *its*
 Security section was last re-derived against; it moves when that section does.

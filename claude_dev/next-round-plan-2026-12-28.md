@@ -149,6 +149,7 @@ Rust is the reference: it carries A8 as well.
 | K4 | The error of a failed role restore is thrown away; CONTRACT §27.6.1 wants it reported | C, Java, Swift, Kotlin | S, Q |
 | K5 | gRPC clients do not take the CA and client certificate of the client they belong to (§6.1) | TypeScript | S |
 | K6 | Run against a real server built from the branch, Swift and the webhook verifiers included | all | S |
+| K7 | A coroutine cancelled during a role rebind also cancels the restore and reports it as failed: run the restore uncancellable, as Swift does; check the others | Kotlin, all | S |
 
 ### Wave 7: end gate
 
@@ -220,3 +221,15 @@ anticipated:* `iat` is a whole second, so a sign-in within two seconds after a r
 under its URL must not revive old tokens; a rotation also ends tokens obtained with a certificate. A token exchanged from a deleted client's
 token lives until its own `exp`. `axiam-server` 469 tests, `axiam-api-rest` 2,675 with one mistake in a new test, fixed and run alone.
 Not verified: several replicas with differing clocks.
+
+### K2 logout skew and K4 restore error (Java, Kotlin), Java `23588eb`, `43867fe`, Kotlin `af3daec`
+
+Java resolves the logout skew as for ID tokens: unset 60 seconds, negative 0. The restore error is a new record component in Java (a record
+pattern over all components must name it) and a property outside the constructor in Kotlin, so `copy` drops it. Java 2,131 tests, Kotlin 1,771,
+on JDK 21 only. *Found on the way:* K7.
+
+### Security review of A1 and A2
+
+No high or medium finding, seven low. To fix: two protected APIs ignore an exchanged token's client; a rotation cut-off can move backwards.
+To document: clock requirement in both directions, the five-second leeway of metadata-document clients, and (residual) a token exchanged
+before the original client was deleted lives until its `exp`. Open decision: `client_id` in UMA permission tokens.

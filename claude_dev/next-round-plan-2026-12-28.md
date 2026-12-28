@@ -253,3 +253,12 @@ in the `Test` job. `axiam-scim` 296 tests after A1 and A2. Not verified: a revok
 No high finding, three medium, nine low, all in failure cases without a test: a refused declaration ends the authorization consumer unnoticed;
 channels leak at every broker outage; a dead letter is lost if its queue cannot be restored. Two are older: the broker password in two error
 messages, and redelivered audit events refused as replays. Moved from S to D, because it is about concurrency and recovery. The time limit of C13 is done with it.
+
+### Fixes for the queue review, A9 and C13: `ccdadb6`, `3ab761b`, `f687897`, `6fdc5d7`
+
+All findings were confirmed and fixed, L4 and L6 documented. Consumers end on a closed channel (five loops waited forever), a publish keeps its
+channel until the broker answers, a delivery without its dead-letter queue comes again, and a redelivery is no replay. Every publish has a limit of
+10 seconds. A9 declares two exchanges; if the broker refuses, the server starts and says so. 27 broker tests cover refusals, outages and
+cancelled publishes. `authz_reply_queue_broker_test` ran in no workflow; it does now. *Consequence:* the server stops where it used to hang.
+*Residuals:* a mail that cannot be attempted at all (no usable configuration) is only in the server log, not in the audit log; both dead-letter
+queues grow until an operator empties them (documented, with a broker policy). Not verified: a real memory alarm, a broker upgraded from 1.8.

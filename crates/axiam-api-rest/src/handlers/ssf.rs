@@ -35,7 +35,7 @@
 //! `min_verification_interval` (`429`) besides the route's bucket.
 
 use actix_web::{HttpRequest, HttpResponse, web};
-use axiam_auth::token::SubjectKind;
+use axiam_auth::token::{AccessTokenClaims, SubjectKind};
 use axiam_core::error::AxiamError;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::ssf::{
@@ -223,8 +223,6 @@ pub struct SsfReceiverToken {
     pub client_id: String,
     /// The token's tenant.
     pub tenant_id: Uuid,
-    /// The token's `iat`.
-    issued_at: i64,
 }
 
 fn forbidden(reason: &str) -> AxiamApiError {
@@ -235,7 +233,9 @@ fn forbidden(reason: &str) -> AxiamApiError {
     })
 }
 
-fn extract_receiver(req: &HttpRequest) -> Result<SsfReceiverToken, AxiamApiError> {
+fn extract_receiver(
+    req: &HttpRequest,
+) -> Result<(SsfReceiverToken, AccessTokenClaims), AxiamApiError> {
     let claims = crate::extractors::auth::parse_validated_claims(req)?.0;
     if claims.sub_kind != SubjectKind::OAuth2Client {
         return Err(forbidden(
@@ -256,11 +256,11 @@ fn extract_receiver(req: &HttpRequest) -> Result<SsfReceiverToken, AxiamApiError
             reason: "invalid tenant_id claim".into(),
         })
     })?;
-    Ok(SsfReceiverToken {
-        client_id: claims.sub,
+    let token = SsfReceiverToken {
+        client_id: claims.sub.clone(),
         tenant_id,
-        issued_at: claims.iat,
-    })
+    };
+    Ok((token, claims))
 }
 
 impl actix_web::FromRequest for SsfReceiverToken {
@@ -274,7 +274,7 @@ impl actix_web::FromRequest for SsfReceiverToken {
         let req = req.clone();
         Box::pin(async move {
             let admitted = async {
-                let receiver = extract_receiver(&req)?;
+                let (receiver, claims) = extract_receiver(&req)?;
                 // RFC 9449 §11.1: the proof `parse_validated_claims` verified
                 // is made single-use here, after the token is accepted, the
                 // same write the user, service-account and principal
@@ -286,13 +286,8 @@ impl actix_web::FromRequest for SsfReceiverToken {
                 // request: a suspended tenant's token is refused
                 // `403 tenant_suspended` for the rest of its lifetime. H-026:
                 // so is a deleted client's, `401`.
-                crate::extractors::auth::admit_client_token(
-                    &req,
-                    receiver.tenant_id,
-                    &receiver.client_id,
-                    receiver.issued_at,
-                )
-                .await?;
+                crate::extractors::auth::admit_client_token(&req, receiver.tenant_id, &claims)
+                    .await?;
                 Ok(receiver)
             }
             .await;

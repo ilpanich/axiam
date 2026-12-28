@@ -373,7 +373,10 @@ different things for different reasons.
 
 Deleting the row, by the sweep or by an administrator, ends the access tokens
 issued through the client within about five seconds. Presenting the document again
-registers the client again, and the old tokens stay refused.
+registers the client again, and the old tokens stay refused, except those issued
+in the five seconds before: the comparison allows for clocks that differ. So a
+client that is presented again at once can get its most recent tokens back, until
+their `exp`.
 
 **The clock is last presented, not last registered.** Every authorize, token
 and PAR request that resolves a document refreshes its row, including one

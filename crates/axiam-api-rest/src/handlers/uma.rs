@@ -7,7 +7,7 @@
 
 use actix_web::{HttpResponse, web};
 use axiam_auth::config::AuthConfig;
-use axiam_auth::token::SubjectKind;
+use axiam_auth::token::{AccessTokenClaims, SubjectKind};
 use axiam_core::error::AxiamError;
 use axiam_core::models::resource::{CreateResource, UpdateResource};
 use axiam_core::models::scope::CreateScope;
@@ -46,8 +46,6 @@ pub struct ProtectionApiToken {
     /// The resource server's `client_id` — the token's `sub`, unparsed.
     pub client_id: String,
     pub tenant_id: Uuid,
-    /// The token's `iat`.
-    issued_at: i64,
 }
 
 impl actix_web::FromRequest for ProtectionApiToken {
@@ -61,7 +59,7 @@ impl actix_web::FromRequest for ProtectionApiToken {
         let req = req.clone();
         Box::pin(async move {
             let admitted = async {
-                let pat = extract_pat(&req)?;
+                let (pat, claims) = extract_pat(&req)?;
                 // RFC 9449 §11.1: the proof `parse_validated_claims` verified
                 // is made single-use here, after the token is accepted, the
                 // same write the user, service-account and principal
@@ -73,13 +71,7 @@ impl actix_web::FromRequest for ProtectionApiToken {
                 // request: a suspended tenant's token is refused
                 // `403 tenant_suspended` for the rest of its lifetime. H-026:
                 // so is a deleted client's, `401`.
-                crate::extractors::auth::admit_client_token(
-                    &req,
-                    pat.tenant_id,
-                    &pat.client_id,
-                    pat.issued_at,
-                )
-                .await?;
+                crate::extractors::auth::admit_client_token(&req, pat.tenant_id, &claims).await?;
                 Ok(pat)
             }
             .await;
@@ -108,7 +100,9 @@ fn uma_gate_actor(pat: &ProtectionApiToken) -> crate::network_gate::GateActor {
     }
 }
 
-fn extract_pat(req: &actix_web::HttpRequest) -> Result<ProtectionApiToken, AxiamApiError> {
+fn extract_pat(
+    req: &actix_web::HttpRequest,
+) -> Result<(ProtectionApiToken, AccessTokenClaims), AxiamApiError> {
     let claims = crate::extractors::auth::parse_validated_claims(req)?.0;
 
     // Checked before the scope, so a user token gets the answer that names the
@@ -139,11 +133,11 @@ fn extract_pat(req: &actix_web::HttpRequest) -> Result<ProtectionApiToken, Axiam
         })
     })?;
 
-    Ok(ProtectionApiToken {
-        client_id: claims.sub,
+    let token = ProtectionApiToken {
+        client_id: claims.sub.clone(),
         tenant_id,
-        issued_at: claims.iat,
-    })
+    };
+    Ok((token, claims))
 }
 
 /// Body of `POST /uma2/perm` — what the resource server requires.

@@ -459,28 +459,13 @@ pub(crate) async fn admit_machine_principal(
 pub(crate) async fn admit_client_token(
     req: &HttpRequest,
     tenant_id: Uuid,
-    client_id: &str,
-    issued_at: i64,
+    claims: &AccessTokenClaims,
 ) -> Result<(), AxiamApiError> {
     let tenants = req
         .app_data::<web::Data<Arc<dyn TenantScopeResolver>>>()
         .map(|d| d.get_ref().clone());
-    let machines = machine_admission_of(req);
     admit_principal_tenant(tenants.as_ref(), tenant_id).await?;
-    if let Some(machines) = machines {
-        machines
-            .admit(
-                tenant_id,
-                TokenPrincipal {
-                    kind: SubjectKind::OAuth2Client,
-                    subject: client_id,
-                    client_id: None,
-                    issued_at,
-                },
-            )
-            .await?;
-    }
-    Ok(())
+    admit_machine_principal(machine_admission_of(req).as_ref(), tenant_id, claims).await
 }
 
 /// Object-safe lookup of how far a principal's roles reach across the tenants

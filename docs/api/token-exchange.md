@@ -258,6 +258,12 @@ Revoking the subject's session does **not** retroactively revoke tokens
 exchanged from it — they are separate tokens. That is why the cap matters and
 why it is documented rather than left to be discovered.
 
+The exchanged token names the client that ran the exchange, so it ends when
+**that** client is deleted. Deleting the
+client the subject token was issued through ends the subject token, and it can no
+longer be exchanged; a token another client exchanged from it before lives until
+its own `exp`.
+
 ### What is checked at exchange time
 
 Beyond signature, issuer, audience and expiry, a **user's** subject or actor token

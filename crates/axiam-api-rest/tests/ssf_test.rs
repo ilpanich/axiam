@@ -1979,6 +1979,33 @@ async fn a_deleted_clients_receiver_token_is_refused() {
     assert_eq!(status, 401, "a deleted client: {body}");
 }
 
+/// #1112: a receiver token obtained by a token exchange names the exchanging
+/// client in `client_id`, and ends with it, although the receiver itself is
+/// still registered.
+#[actix_rt::test]
+async fn a_receiver_token_ends_with_the_client_that_exchanged_it() {
+    let w = world().await;
+    let receiver = client_in(&w.db, w.tenant_id, "receiver", &["ssf.manage"]).await;
+    let exchanging = client_in(&w.db, w.tenant_id, "exchanging", &["ssf.manage"]).await;
+    let token = axiam_auth::token::AccessTokenSpec::oauth2_client(&receiver, w.tenant_id, w.org_id)
+        .scopes(&["ssf.manage".to_owned()])
+        .client_id(Some(&exchanging))
+        .issue(&w.auth)
+        .unwrap();
+    let app = app!(w.state(), w);
+    let streams = || request(Method::GET, "/ssf/v1/stream", Some(&token));
+    assert_eq!(send(&app, streams()).await.0, 200, "both are registered");
+
+    let clients = SurrealOAuth2ClientRepository::new(w.db.clone());
+    let client = clients
+        .get_by_client_id(w.tenant_id, &exchanging)
+        .await
+        .unwrap();
+    clients.delete(w.tenant_id, client.id).await.unwrap();
+    let (status, _) = send(&app, streams()).await;
+    assert_eq!(status, 401, "the exchanging client is deleted");
+}
+
 #[actix_rt::test]
 async fn a_receiver_narrows_its_events_and_cannot_widen_them() {
     let w = world().await;

@@ -54,12 +54,20 @@ token, above all an account that rotates its own secret; whoever deletes a clien
 
 1. After a rotation, sign in with the new secret before the next call. An SDK that signs in again on a `401`
    needs the new secret first.
-2. Keep the clocks of the replicas in sync (NTP), as token lifetimes already require. A replica whose clock
-   is more than a second behind can answer a sign-in right after a rotation with an error.
+2. Keep the clocks of the replicas within half a second of each other (NTP). It matters in both directions.
+   A replica that is behind answers a sign-in right after a rotation late, or with an error if it is more
+   than about a second behind. A replica that is ahead dates its tokens ahead: one more than a second ahead
+   of the replica that rotates issues tokens that survive the rotation until their `exp`. A rotation on a
+   replica far ahead also refuses the account's sign-ins until that time has come, and a further rotation
+   does not move it back.
 3. During a rolling upgrade the replicas on 1.8 still admit the ended tokens. Migration v146 adds one
    optional field; secrets rotated before the upgrade have no effect on tokens.
 
-Resource servers that only verify signatures are not affected: they accept a token until its `exp`.
+**What it does not end.** A token that another client obtained by a token exchange, before the original
+client was deleted, names the other client: it lives until its own `exp`, which is never later than the
+`exp` of the token it was exchanged from. To end it sooner, end the user's session or delete the client
+that exchanged it. Resource servers that only verify signatures are not affected: they accept a token until
+its `exp`.
 
 ## A message no queue takes is an error; deleted queues come back (#1124)
 

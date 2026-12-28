@@ -600,6 +600,42 @@ async fn permission_endpoint_refuses_the_pat_of_a_deleted_client() {
     assert_eq!(status, 401, "a deleted client's PAT: {body}");
 }
 
+/// #1112: a PAT obtained by a token exchange names the exchanging client in
+/// `client_id`, and ends with it, as it does at every other door, although the
+/// client it speaks for is still registered.
+#[actix_web::test]
+async fn permission_endpoint_refuses_a_pat_whose_exchanging_client_is_deleted() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let clients = SurrealOAuth2ClientRepository::new(f.db.clone());
+    let (exchanging, _secret) = clients
+        .create(
+            serde_json::from_value(json!({
+                "tenant_id": f.tenant_id,
+                "name": "exchanging",
+                "redirect_uris": [],
+                "grant_types": ["client_credentials"],
+                "scopes": ["uma_protection"],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let token =
+        axiam_auth::token::AccessTokenSpec::oauth2_client(&f.rs_client_id, f.tenant_id, f.org_id)
+            .scopes(&["uma_protection".to_owned()])
+            .client_id(Some(&exchanging.client_id))
+            .issue(&f.auth)
+            .unwrap();
+    let ask = json!([{ "resource_id": f.resource_id, "resource_scopes": ["view"] }]);
+
+    let (status, _) = perm!(app, f, token, ask.clone());
+    assert_eq!(status, 201, "both clients are registered");
+    clients.delete(f.tenant_id, exchanging.id).await.unwrap();
+    let (status, _) = perm!(app, f, token, ask.clone());
+    assert_eq!(status, 401, "the exchanging client is deleted");
+}
+
 /// A scope the resource never declared is refused at mint time. The resource
 /// server learns it asked for something that does not exist, rather than
 /// receiving a credential guaranteed to fail 60 seconds later.

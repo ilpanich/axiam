@@ -105,6 +105,13 @@ pub fn tokens_valid_after() -> DateTime<Utc> {
     Utc::now() + ROTATION_MARGIN
 }
 
+/// Whether a rotation that is committed by now, with this cut-off, ends all that
+/// the old secret can still buy: a sign-in that read the account just before the
+/// commit issues its token up to [`ACCOUNT_READ_VALID_FOR`] later.
+pub fn covers_sign_ins_under_way(tokens_valid_after: DateTime<Utc>) -> bool {
+    Utc::now() + ACCOUNT_READ_VALID_FOR <= tokens_valid_after
+}
+
 /// Wait until a token issued now is one the account's last rotation admits.
 /// Returns at once unless the secret was rotated in the last two seconds.
 pub async fn await_token_validity(account: &ServiceAccount) -> AxiamResult<()> {

@@ -74,6 +74,12 @@ fn status_to_str(s: &UserStatus) -> &'static str {
     }
 }
 
+/// Sets `tokens_valid_after`, but never back: a rotation on a replica whose clock
+/// is behind must not admit again what an earlier one ended.
+const RAISE_TOKENS_VALID_AFTER: &str = "tokens_valid_after = \
+     IF tokens_valid_after != NONE AND tokens_valid_after > $tokens_valid_after \
+     { tokens_valid_after } ELSE { $tokens_valid_after }";
+
 #[derive(Debug, SurrealValue)]
 struct ServiceAccountRow {
     tenant_id: String,
@@ -457,24 +463,22 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
         let raw_secret = generate_client_secret();
         let secret_hash = hash_client_secret(&raw_secret)?;
 
+        // #1112: in the same statement, so the new secret never takes effect
+        // while tokens the old one bought are still admitted.
+        let tokens_valid_after = axiam_auth::machine::tokens_valid_after();
         let result = self
             .db
             .current()
-            .query(
+            .query(format!(
                 "UPDATE type::record('service_account', $id) SET \
                  client_secret_hash = $secret_hash, \
-                 tokens_valid_after = $tokens_valid_after, \
+                 {RAISE_TOKENS_VALID_AFTER}, \
                  updated_at = time::now() \
-                 WHERE tenant_id = $tenant_id",
-            )
+                 WHERE tenant_id = $tenant_id"
+            ))
             .bind(("id", id_str.clone()))
             .bind(("secret_hash", secret_hash))
-            // #1112: in the same statement, so the new secret never takes effect
-            // while tokens the old one bought are still admitted.
-            .bind((
-                "tokens_valid_after",
-                axiam_auth::machine::tokens_valid_after(),
-            ))
+            .bind(("tokens_valid_after", tokens_valid_after))
             .bind(("tenant_id", tenant_id.to_string()))
             .await
             .map_err(DbError::from)?;
@@ -490,6 +494,28 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
                 id: id_str,
             }
             .into());
+        }
+
+        // The old secret signed in until the commit. When that came late, move
+        // the cut-off on. Nobody holds the new secret yet; if this fails, the
+        // caller gets an error and rotates again.
+        if !axiam_auth::machine::covers_sign_ins_under_way(tokens_valid_after) {
+            self.db
+                .current()
+                .query(format!(
+                    "UPDATE type::record('service_account', $id) SET {RAISE_TOKENS_VALID_AFTER} \
+                     WHERE tenant_id = $tenant_id"
+                ))
+                .bind(("id", id_str))
+                .bind((
+                    "tokens_valid_after",
+                    axiam_auth::machine::tokens_valid_after(),
+                ))
+                .bind(("tenant_id", tenant_id.to_string()))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| DbError::Migration(e.to_string()))?;
         }
 
         Ok(raw_secret)

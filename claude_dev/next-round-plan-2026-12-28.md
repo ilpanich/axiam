@@ -245,3 +245,9 @@ completes next, so a channel carries one publish at a time, with up to eight cha
 queue still stops the server on purpose, and the restart declares it. Against a real RabbitMQ: 24 broker tests, 7 failed before; CI runs them
 in the `Test` job. `axiam-scim` 296 tests after A1 and A2. Not verified: a revoked configure right, a broker restart, a complete server start.
 *Found on the way:* three older queues name a dead-letter exchange that does not exist, so what they refuse is dropped, not kept.
+
+### Review of A3 and A4
+
+No high finding, three medium, nine low, all in failure cases without a test: a refused declaration ends the authorization consumer unnoticed;
+channels leak at every broker outage; a dead letter is lost if its queue cannot be restored. Two are older: the broker password in two error
+messages, and redelivered audit events refused as replays. Moved from S to D, because it is about concurrency and recovery. The time limit of C13 is done with it.

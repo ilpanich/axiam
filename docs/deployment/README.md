@@ -600,13 +600,17 @@ never in git):
 | `AXIAM__AUTH__EMAIL_ENCRYPTION_KEY` | AES-256-GCM key (32 bytes, hex) encrypting email/SMTP provider secrets at rest. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY` | **Optional.** AES-256-GCM key (32 bytes, hex) encrypting each tenant's LDAP / Active Directory bind secret at rest. Without it the directory feature is unavailable: a directory write that carries a bind secret (every create, every move of the connection) is refused with `503`, the log line — not the response — names this key, reads, `DELETE` and the sync status still answer, and the server still starts. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__SAML_PAIRWISE_KEY` | **Optional, and must never change once set.** HMAC-SHA256 key (32 bytes, hex) deriving the persistent, pairwise SAML `NameID` the SAML identity provider gives each user at each service provider (D-22). Without it a sign-on to a service provider whose `NameID` policy is the persistent default is refused (`Responder`); an `emailAddress` service provider still works, and the server still starts. **Rotating or losing it gives every user a new, unknown account at every such service provider** — treat it like a database you cannot rebuild, and back it up with the secret store. Independent of the SAML signing credential, so rotating the credential changes no identifier. Generate with `openssl rand -hex 32`. |
+| `AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS`, `…__FEDERATION_ENCRYPTION_KEY_PREVIOUS`, `…__EMAIL_ENCRYPTION_KEY_PREVIOUS`, `…__DIRECTORY_ENCRYPTION_KEY_PREVIOUS`, `…__PKI_ENCRYPTION_KEY_PREVIOUS`, `…__OPAQUE_SETUP_KEY_PREVIOUS`, `…__OPAQUE_SESSION_KEY_PREVIOUS` | **Optional**, only while that key is being changed: the other key of the two, 32 bytes hex. Empty means unset. The server refuses to start on a malformed one, or on one without its current key. See [Changing an encryption key](#changing-an-encryption-key). |
 | `AXIAM__AUTH__GDPR_PSEUDONYM_PEPPER` | HMAC-SHA256 pepper (32 bytes, hex) used to pseudonymize audit-log actor identities on GDPR erasure. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__PEPPER` | Server pepper (plain string). The secret input of Argon2id password hashing, **and** the key of client-secret hashing (OBS-1). **Mandatory in a release build** — the server refuses to start without it. **Replacing it without `AXIAM__AUTH__PEPPER_PREVIOUS` invalidates every stored password hash and client secret** — read [Rotating `AXIAM__AUTH__PEPPER`](#-rotating-axiam__auth__pepper) first. Generate a long random string, e.g. `openssl rand -base64 32`. |
 | `AXIAM__AUTH__PEPPER_PREVIOUS` | Second pepper, **verify-only**, for passwords and for client and service-account secrets, set for the duration of a pepper rotation. Doubles the cost of every password check. Unset outside a rotation. See below. |
 | `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT` | `true` keeps storing password hashes in the form that 1.7 and earlier read. Default `false`. Set it **before** the first 1.8 replica starts if you may have to go back, and unset it afterwards: read [Going back to 1.7](#going-back-to-17-password-hashes). |
 
-One more setting decides who may do something, rather than how a secret is
-kept. It is no secret: set it in the ConfigMap or the Compose file.
+Two more settings are no secrets: set them in the ConfigMap or the Compose
+file. `AXIAM__AUTH__AT_REST_FORMAT` (`compat_1_8` by default, `envelope` or
+`envelope_only`) decides the form new encrypted values are written in, see
+[Encryption at rest](#encryption-at-rest-the-new-format-and-its-keys). The other
+decides who may do something:
 
 | Key | Purpose |
 |---|---|
@@ -1298,6 +1302,260 @@ replaced; an old replica that is still running accepts it until it is gone.
 No stored data changes. 1.8 uses the active pair as before and ignores the
 three settings. After step 2 it therefore rejects the tokens the old key signed:
 clients renew their access tokens or sign in again, once.
+
+### Encryption at rest: the new format and its keys
+
+AXIAM encrypts some database values itself: MFA secrets and passkeys, OPAQUE
+server setups, webhook, federation, mail, directory, SCIM and SSF credentials,
+and CA, SAML and OpenPGP private keys. Each is sealed with AES-256-GCM under one
+of the `*_encryption_key` secrets or `opaque_setup_key`.
+
+1.9 adds a second form for these values. It names the key it was sealed with, so
+a key can be changed, and it is bound to the row and column it belongs to, so a
+value copied elsewhere does not open. **1.9 reads both forms. It writes the old
+one until you say otherwise**, with `AXIAM__AUTH__AT_REST_FORMAT`:
+
+| Value | Writes | Reads |
+|---|---|---|
+| `compat_1_8` (default) | the 1.8 form | both |
+| `envelope` | the new form | both |
+| `envelope_only` | the new form | the new form only; an old value is refused |
+
+Any other value stops the start. The setting is read once, at start, on every
+replica. Data that only travels with a request (the passkey ceremony state and
+the OPAQUE exchange state) keeps its format whatever the setting.
+
+"Roll" below means what it means for the
+[JWT signing key](#rotating-the-jwt-signing-key): replace every replica and wait
+until the last old one is gone.
+
+#### Running rekey
+
+`axiam-server rekey` re-encrypts stored values. It reads the same configuration
+and secrets as the server, works beside a running server, and keeps no state of
+its own: stopped or run twice, it can simply be run again.
+
+| Command | What it does |
+|---|---|
+| `rekey --status` | Counts, per table, the values under the current key, under another key, and in the 1.8 form. Changes nothing. |
+| `rekey --dry-run` | Says what a run would do. Writes nothing. |
+| `rekey` | Rewrites every value that is not already in the new form under the current key. |
+| `rekey --to-legacy` | Rewrites every value into the 1.8 form, under the current key. |
+| `--table <name>` | Added to any of the above: that table only, by its database name (`user`, `webauthn_credential`, `webhook`, …). |
+
+Exit code `0`: done. `2`: refused, nothing changed. `1`: an error, or values
+that no configured key opens. Those are listed by table and row ID, and are
+never changed.
+
+- **Only with 1.9 or later.** An older server ignores the arguments and starts
+  serving.
+- It refuses to run while its own format is `compat_1_8`. Going back to 1.8
+  needs that one command to be given `envelope`, shown below.
+- It leaves GDPR export files (`export_job`) and CIBA ping data (`ciba_request`)
+  alone: they expire, after 24 hours and after minutes.
+- While it runs, a webhook secret change or an MFA enrolment that hits the same
+  row can fail once. Retry it.
+
+**Docker Compose.** Run it inside the server container, which already has the
+configuration, the secrets and the network
+(`axiam-minimal-server` on the minimal profile):
+
+```bash
+docker exec axiam-server /usr/local/bin/axiam-server rekey --status
+```
+
+After you change a key or a setting, recreate the container first, or the
+command still sees the old values.
+
+**Kubernetes.** [`k8s/server/rekey-job.yml`](../../k8s/server/rekey-job.yml) is a
+Job with the Deployment's configuration and secrets. Its network policies come
+with the kustomization (`network-policy/allow-rekey.yml`); apply that first.
+Give the Job the Deployment's image; as shipped it runs `--status`:
+
+```bash
+IMAGE=$(kubectl get deploy axiam-server -n axiam \
+    -o jsonpath='{.spec.template.spec.containers[0].image}')
+kubectl delete job axiam-rekey -n axiam --ignore-not-found
+sed "s#image: .*#image: $IMAGE#" k8s/server/rekey-job.yml | kubectl apply -f -
+kubectl logs -n axiam -f job/axiam-rekey      # once the pod has started
+kubectl get job axiam-rekey -n axiam          # complete or failed
+```
+
+For another run, change the arguments in the same `sed`: add
+`-e 's#"--status"#"--dry-run"#'`, or `-e 's#, "--status"##'` for the real run.
+
+**A plain host.** Run the same binary with the same environment and from the same
+working directory as the service (`config/default.*` is read from there), for
+example from the environment file of your service unit:
+
+```bash
+(set -a; . /etc/axiam/axiam.env; set +a; axiam-server rekey --status)
+```
+
+That path is an example. The file must be one your shell can read as written.
+
+#### Switching to the new format
+
+Switch only when **every replica runs 1.9** and you do not expect to go back.
+1.8 cannot read the new form: a TOTP or OPAQUE sign-in fails, and so does every
+webhook, SCIM, SSF, federation, mail, directory or signing operation on a value
+written that way. **Passkeys are the worst case.** Every passkey sign-in rewrites
+its row, so within minutes of a 1.9 replica writing the new form, a 1.8 replica
+silently stops showing those users' passkeys. That is why the switch is not part
+of the upgrade itself.
+
+1. **Upgrade every replica to 1.9** and let it run until you are satisfied.
+2. **Take a backup** of the database, and check that the keys are backed up.
+3. **Set `AXIAM__AUTH__AT_REST_FORMAT=envelope` and roll.** While the roll lasts,
+   some replicas still write the old form; all of them read both.
+4. **Run `rekey --dry-run`, then `rekey`**, only after the roll has finished, or a
+   replica still on `compat_1_8` writes old values behind it.
+5. **Check `rekey --status`**: no value in the old form and none under another
+   key. `export_job` and `ciba_request` may still show some until they expire.
+6. **Wait 24 hours from step 3**, so that the last export file written in the old
+   form has expired. Check `--status` again.
+7. **Set `envelope_only` and roll.** Do not set it while `--status` still counts
+   old values: each of them would stop working.
+
+**Only `envelope_only` gives the full protection against moved values.** Until
+then, somebody who can write to the database can still put an old-form value of
+one row into another, and it opens. Even then, the binding has limits: it does
+not stop an earlier value of the *same* row and column from being put back (the
+current and pending MFA secret of a user count as one column, as do a webhook's
+current and previous secret), it protects only the encrypted columns, and it
+does not help against somebody who has the key.
+
+Where to set it: the ConfigMap `axiam-config`; on the `just prod-up` stack export
+it for every run; on the `just minimal-up` stack add the `export` line to
+`docker/.secrets/minimal-credentials.env`.
+
+#### Changing an encryption key
+
+This needs the new format (`envelope` or `envelope_only`): `rekey` is what moves
+the stored values, and it does not run in `compat_1_8`. Change one key at a time.
+The steps use the MFA key; the others are the same with their names. Do not
+write a new value over a key without them: what was sealed with the old one
+becomes unreadable.
+
+```bash
+umask 077
+openssl rand -hex 32 > mfa_new.hex
+vault kv get -mount=secret -field=mfa_encryption_key axiam > mfa_old.hex
+```
+
+1. **Add the new key as `_previous` and roll.** Nothing is written with it yet.
+   Every replica learns to read it *before* any replica writes with it.
+
+   ```bash
+   vault kv patch -mount=secret axiam mfa_encryption_key_previous=@mfa_new.hex
+   ```
+
+2. **Swap the two in one write and roll.** One write, so that no replica can
+   start with the same key twice or without the old one. During the roll each
+   replica reads what the others write, because of step 1.
+
+   ```bash
+   vault kv patch -mount=secret axiam \
+       mfa_encryption_key=@mfa_new.hex mfa_encryption_key_previous=@mfa_old.hex
+   ```
+
+3. **Run `rekey`**, after the roll has finished: a replica still on the old
+   current key would write values under it behind the command.
+4. **Run `rekey --status`** until no value is under another key or in the old
+   form. Run `rekey` again if some are left: a row that was being written at the
+   same moment is skipped.
+5. **Wait before you remove the old key.** At least the record cache's lifetime
+   (`AXIAM__DB__RECORD_CACHE_TTL_SECS`, 5 seconds by default), because `rekey`
+   does not clear the replicas' caches and a replica can still hold the old
+   value. For the email key, **24 hours**: export files are not re-encrypted.
+   For the PKI key, until the CIBA requests under way have expired. A few minutes
+   cover a passkey ceremony (MFA key) and an OPAQUE exchange (session key) that
+   began before step 2.
+6. **Empty `_previous` and roll.**
+
+   ```bash
+   vault kv patch -mount=secret axiam mfa_encryption_key_previous=
+   ```
+
+Then delete `mfa_new.hex` and `mfa_old.hex`, once the old key is stored wherever
+you keep keys for old backups (below).
+
+`opaque_session_key` seals only exchanges in flight, so it needs no `rekey`: do
+steps 1 and 2, wait two minutes, do step 6.
+
+**Where to write the values** otherwise:
+
+- **Kubernetes Secret mounted as files** (`axiam-key-material`): the same fields,
+  with `kubectl patch secret … --type=merge` and `stringData`, as for the
+  [JWT keys](#where-to-write-the-values).
+- **Environment variables**: the upper-case names with `AXIAM__AUTH__` in front,
+  where you set the current key. On the `just minimal-up` stack that is
+  `docker/.secrets/minimal-credentials.env`, which overrides your shell.
+- **`just prod-up`**: Vault, as above. `scripts/vault-seed.sh` keeps the
+  `_previous` fields and never creates one.
+
+#### Going back to the 1.8 format
+
+With the format never changed from `compat_1_8`, there is nothing to do here:
+start 1.8 with the same keys. Otherwise:
+
+1. **Finish any key change first.** 1.8 knows only the current key.
+2. **Set `AXIAM__AUTH__AT_REST_FORMAT=compat_1_8` on every replica and roll**, so
+   that no replica writes the new form any more.
+3. **Run `rekey --to-legacy`.** Give the command, and only the command,
+   `envelope`, because it refuses to run in `compat_1_8`:
+
+   ```bash
+   # Compose
+   docker exec -e AXIAM__AUTH__AT_REST_FORMAT=envelope axiam-server \
+       /usr/local/bin/axiam-server rekey --to-legacy
+   # Kubernetes (IMAGE as above)
+   kubectl delete job axiam-rekey -n axiam --ignore-not-found
+   sed -e "s#image: .*#image: $IMAGE#" -e 's#"--status"#"--to-legacy"#' \
+       k8s/server/rekey-job.yml \
+     | kubectl set env --local -f - AXIAM__AUTH__AT_REST_FORMAT=envelope -o yaml \
+     | kubectl apply -f -
+   # A plain host: add AXIAM__AUTH__AT_REST_FORMAT=envelope after `set +a`,
+   # in front of the command.
+   ```
+
+4. **Run `rekey --status`** the same way: every count of new-form values must be
+   zero. If not, run step 3 again.
+5. **Export files** written in the new form are not converted. Wait 24 hours, or
+   those users ask for their export again.
+6. **Start 1.8** with the same current keys. It ignores the format setting and
+   the `_previous` keys.
+
+A database **backup** taken while the new form was being written cannot be read
+by 1.8, and `--to-legacy` helps only the live database. Restore it under 1.9 and
+do the steps above.
+
+#### If an encryption key leaked
+
+Change it as above without delay. Leaving out `_previous` does not speed this up:
+it makes the stored values unreadable. `opaque_session_key` is the exception:
+write the new key over it and set no `_previous`, because whoever holds it can
+make exchange state the server accepts. The cost is the exchanges of the last two
+minutes.
+
+**Re-encrypting does not take back what was read.** Somebody with the old key and
+a copy of the database, or of a backup, still has every secret in it. Replace the
+secrets themselves: MFA key, have users enrol TOTP again; PKI key, revoke the CAs
+and SAML and OpenPGP keys and change webhook, SCIM and SSF credentials; email,
+federation and directory keys, change those passwords, client secrets and API
+keys at the other end; OPAQUE setup key, treat the tenants' OPAQUE setups as
+exposed and have users set new passwords. Until `_previous` is empty, the old key
+is still accepted.
+
+#### Backups and old keys
+
+A backup holds values under the keys of its day, and `rekey` never touches it.
+**Keep every retired key for as long as you keep a backup that needs it**, noted
+with the dates it was in use. To restore such a backup, set the old key as
+`_previous` (the current key stays), start, and run `rekey`. A backup from before
+the switch holds old-form values: restore it with `envelope`, not
+`envelope_only`, and run `rekey`. Destroying a leaked key makes the backups that
+need it useless too.
 
 ### ⚠ Rotating `AXIAM__AUTH__PEPPER`
 

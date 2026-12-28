@@ -182,6 +182,21 @@ services:
       AXIAM__AUTH__PKI_ENCRYPTION_KEY: "${AXIAM__AUTH__PKI_ENCRYPTION_KEY:?PKI encryption key missing - run 'just minimal-up' instead of raw docker compose}"
       AXIAM__AUTH__OPAQUE_SESSION_KEY: "${AXIAM__AUTH__OPAQUE_SESSION_KEY:?OPAQUE session key missing - run 'just minimal-up' instead of raw docker compose}"
       AXIAM__AUTH__OPAQUE_SETUP_KEY: "${AXIAM__AUTH__OPAQUE_SETUP_KEY:?OPAQUE setup key missing - run 'just minimal-up' instead of raw docker compose}"
+      # The form new encrypted values are written in: compat_1_8 (readable by
+      # 1.8), envelope or envelope_only. Change it only as "Encryption at rest"
+      # in docs/deployment/README.md says, and keep it in
+      # docker/.secrets/minimal-credentials.env so that later runs keep it.
+      AXIAM__AUTH__AT_REST_FORMAT: "${AXIAM__AUTH__AT_REST_FORMAT:-compat_1_8}"
+      # Only while an encryption key is being changed: the other key of the two.
+      # Empty means unset. (For the directory key, add its
+      # AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY line beside this one.)
+      AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS: "${AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS:-}"
+      AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY_PREVIOUS: "${AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY_PREVIOUS:-}"
+      AXIAM__AUTH__EMAIL_ENCRYPTION_KEY_PREVIOUS: "${AXIAM__AUTH__EMAIL_ENCRYPTION_KEY_PREVIOUS:-}"
+      AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY_PREVIOUS: "${AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY_PREVIOUS:-}"
+      AXIAM__AUTH__PKI_ENCRYPTION_KEY_PREVIOUS: "${AXIAM__AUTH__PKI_ENCRYPTION_KEY_PREVIOUS:-}"
+      AXIAM__AUTH__OPAQUE_SETUP_KEY_PREVIOUS: "${AXIAM__AUTH__OPAQUE_SETUP_KEY_PREVIOUS:-}"
+      AXIAM__AUTH__OPAQUE_SESSION_KEY_PREVIOUS: "${AXIAM__AUTH__OPAQUE_SESSION_KEY_PREVIOUS:-}"
       # WebAuthn and the issuer are validated against what the BROWSER and the
       # relying parties see, not the address the API listens on — set these to
       # your public name before enrolling a passkey or pointing a client at it

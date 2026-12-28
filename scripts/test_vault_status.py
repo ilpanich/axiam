@@ -73,6 +73,24 @@ class SecretPresence(unittest.TestCase):
         for name in names:
             self.assertNotIn(name, secret_presence(body))
 
+    def test_the_previous_encryption_keys_are_known_but_not_expected(self):
+        names = [
+            f"{name}_previous"
+            for name in (
+                "mfa_encryption_key",
+                "federation_encryption_key",
+                "email_encryption_key",
+                "directory_encryption_key",
+                "pki_encryption_key",
+                "opaque_setup_key",
+                "opaque_session_key",
+            )
+        ]
+        body = {"data": {"data": {name: "x" for name in names}}}
+        self.assertEqual(unexpected_fields(body), [])
+        for name in names:
+            self.assertNotIn(name, secret_presence(body))
+
     def test_every_secret_the_server_reads_is_known(self):
         # Otherwise the report calls a key AXIAM needs one it never reads.
         body = {"data": {"data": {name: "x" for name in server_secret_names()}}}

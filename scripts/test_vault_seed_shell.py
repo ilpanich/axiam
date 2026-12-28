@@ -54,6 +54,7 @@ STORED = {
     "jwt_next_public_keys_pem": "EXISTING NEXT PEM",
     "jwt_previous_public_keys_pem": "EXISTING PREVIOUS PEM",
     "directory_encryption_key": "99" * 32,
+    "mfa_encryption_key_previous": "bb" * 32,
     "saml_pairwise_key": "aa" * 32,
     "an_operators_own_field": "kept",
 }

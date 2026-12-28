@@ -1,0 +1,89 @@
+# One run of `axiam-server rekey`: the same image, configuration and secrets as
+# the server Deployment. Not part of kustomization.yml; apply it by hand, as
+# "Running rekey" in docs/deployment/README.md says.
+#
+# The image must be the one the Deployment runs, and 1.9 or later. An older
+# server ignores the arguments and starts serving. The tag below is therefore
+# one that cannot be pulled: replace it.
+#
+# As shipped it only reports (`--status`), which changes nothing.
+#
+# If your overlay adds variables or volumes to the Deployment (a `file` secret
+# provider's mount, for one), add them here too.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: axiam-rekey
+  namespace: axiam
+  labels:
+    app: axiam
+    component: rekey
+spec:
+  # A refusal (exit 2) or rows left undecryptable (exit 1) do not change by
+  # running again. Read the log instead.
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: axiam
+        # Not `server`: the Service and the autoscaler select that label.
+        component: rekey
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rekey
+          image: ghcr.io/OWNER/server:REPLACE_ME
+          args: ["rekey", "--status"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+          envFrom:
+            - configMapRef:
+                name: axiam-config
+            - secretRef:
+                name: axiam-secrets
+          volumeMounts:
+            - name: broker-tls-ca
+              mountPath: /etc/axiam/broker-tls
+              readOnly: true
+            - name: vault-tls-ca
+              mountPath: /etc/axiam/vault-tls
+              readOnly: true
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: broker-tls-ca
+          secret:
+            secretName: rabbitmq-broker-tls
+            items:
+              - key: ca.crt
+                path: ca.crt
+            defaultMode: 0444
+        - name: vault-tls-ca
+          secret:
+            secretName: vault-tls
+            items:
+              - key: ca.crt
+                path: ca.crt
+            defaultMode: 0444

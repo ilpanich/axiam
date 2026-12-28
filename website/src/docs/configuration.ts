@@ -250,6 +250,46 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "<64 hex chars>",
           ],
           [
+            "AXIAM__AUTH__AT_REST_FORMAT",
+            "The form new encrypted database values are written in: `compat_1_8` (readable by 1.8), `envelope` (names its key and is bound to its row) or `envelope_only` (also refuses the old form). All read the new form. Switch only once every replica runs 1.9. See [Encryption at rest](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#encryption-at-rest-the-new-format-and-its-keys).",
+            "compat_1_8",
+          ],
+          [
+            "AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS",
+            "Optional, only while the key is being changed: the other key of the two (32-byte hex). Empty means unset. The order of the steps matters: see [Changing an encryption key](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#changing-an-encryption-key).",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__PKI_ENCRYPTION_KEY_PREVIOUS",
+            "The same for `AXIAM__AUTH__PKI_ENCRYPTION_KEY`.",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY_PREVIOUS",
+            "The same for `AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY`.",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__EMAIL_ENCRYPTION_KEY_PREVIOUS",
+            "The same for `AXIAM__AUTH__EMAIL_ENCRYPTION_KEY`.",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY_PREVIOUS",
+            "The same for `AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY`.",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__OPAQUE_SETUP_KEY_PREVIOUS",
+            "The same for `AXIAM__AUTH__OPAQUE_SETUP_KEY`.",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__OPAQUE_SESSION_KEY_PREVIOUS",
+            "The same for `AXIAM__AUTH__OPAQUE_SESSION_KEY`.",
+            "unset",
+          ],
+          [
             "AXIAM__AUTH__SAML_PAIRWISE_KEY",
             "Optional; must never change once set. HMAC-SHA256 key (hex) deriving the pairwise persistent SAML NameID each service provider sees. Without it, sign-on to a persistent-NameID service provider is refused; rotating or losing it gives every user a new account at every such service provider.",
             "<64 hex chars>",

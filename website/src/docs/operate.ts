@@ -394,6 +394,10 @@ export const OPERATE_PAGES: DocPage[] = [
         type: "p",
         text: "The signing key can be replaced without signing anyone out: publish the new public key as `jwt_next_public_keys_pem`, then switch the pair and keep the old public key as `jwt_previous_public_keys_pem` until its tokens have expired. A leaked key is switched without the last part, so its tokens die at once. Follow [Rotating the JWT signing key](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#rotating-the-jwt-signing-key).",
       },
+      {
+        type: "p",
+        text: "An encryption key can be changed without losing what it sealed: keep the old one as `<name>_previous` and re-encrypt with `axiam-server rekey`. This needs the new at-rest format, which 1.9 reads and writes only once `AXIAM__AUTH__AT_REST_FORMAT` says so, after every replica runs 1.9. Backups taken before still need the old key. Follow [Encryption at rest](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#encryption-at-rest-the-new-format-and-its-keys).",
+      },
       { type: "h", id: "providers", text: "Three providers" },
       {
         type: "p",

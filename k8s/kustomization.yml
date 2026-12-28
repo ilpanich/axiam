@@ -40,3 +40,6 @@ resources:
   - network-policy/allow-ingress-to-rabbitmq.yml
   # K8S-F1: and the same pairing for Vault, which was missing both halves.
   - network-policy/allow-ingress-to-vault.yml
+  # The same paths for the one-off `rekey` Job (server/rekey-job.yml, which is
+  # applied by hand and is deliberately not listed here).
+  - network-policy/allow-rekey.yml

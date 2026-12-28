@@ -36,6 +36,7 @@ else here.
 | `federation_encryption_key` | 32-byte hex | Stored IdP client secrets become undecryptable. |
 | `email_encryption_key` | 32-byte hex | Stored email addresses become undecryptable. |
 | `directory_encryption_key` | 32-byte hex | **Optional** — only needed for the LDAP / Active Directory identity source. Stored directory bind secrets become undecryptable and must be re-entered (the directory itself is untouched). Absent, the directory feature is unavailable and the server still starts. |
+| `<key>_previous` | 32-byte hex | **Optional**, for the `*_encryption_key` fields, `opaque_setup_key` and `opaque_session_key`, only while [that key is being changed](README.md#changing-an-encryption-key). Removed too early, what was still sealed with it can no longer be opened. Never minted; `just vault-seed` keeps it. |
 | `gdpr_pseudonym_pepper` | 32-byte hex | Existing audit pseudonyms stop linking to new ones; the audit trail breaks. |
 | `amqp_signing_key` | 32-byte hex | AMQP message signing is mandatory and has no unsigned path, so a release build **refuses to start** without it. Rotating it needs producers and consumers moved together. |
 | `jwt_public_key_pem` | Ed25519 PEM | Not secret, but a mismatched pair is a confusing outage. The server refuses to start with one. |
@@ -660,8 +661,10 @@ splits them rather than using one key for everything.
 | `opaque_session_key` | Invalidates in-flight exchanges (≤120 s). | Write the new value, restart. Do it whenever you like. |
 | `jwt_private_key_pem` | None with a rollover; written over in one go, all existing access and ID tokens become invalid. | [Below](#rolling-over-the-jwt-signing-key). |
 | `auth_pepper` | None, with the old value kept in `auth_pepper_previous`; without it, **every stored password hash and client secret is invalidated.** | Follow [Rotating `AXIAM__AUTH__PEPPER`](README.md#-rotating-axiam__auth__pepper). Passwords are rewritten as their owners sign in, and password checks cost twice as much until `auth_pepper_previous` is removed. |
-| `opaque_setup_key` | **Every OPAQUE record in every tenant becomes unopenable.** | Same. There is no re-encryption path, because the server cannot decrypt what it never had. |
-| `mfa`/`federation`/`email`/`pki` keys | Existing ciphertext becomes undecryptable. | Requires re-encrypting the affected rows; no tooling ships for this today. |
+| `opaque_setup_key`, `mfa`/`federation`/`email`/`directory`/`pki` keys | None with the old value kept as `<name>_previous` and the stored values re-encrypted; written over in one go, **what was sealed with the old key can no longer be opened.** | [Changing an encryption key](README.md#changing-an-encryption-key): `<name>_previous`, a swap in one write, `axiam-server rekey`. |
+
+The `<name>_previous` fields are optional, exist only during such a change and
+are never minted; `just vault-seed` keeps them.
 
 The asymmetry is the reason `opaque_session_key` and `opaque_setup_key` are two
 keys rather than one: sharing them would put the cheap rotation and the

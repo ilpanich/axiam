@@ -69,6 +69,31 @@ class PreservesExistingSecrets(unittest.TestCase):
         for name in names:
             self.assertNotIn(name, fresh)
 
+    def test_the_previous_encryption_keys_survive_and_are_never_minted(self):
+        # A re-seed in the middle of a key change would otherwise drop the key
+        # that rows not yet re-encrypted are still sealed with.
+        names = tuple(
+            f"{name}_previous"
+            for name in (
+                "mfa_encryption_key",
+                "federation_encryption_key",
+                "email_encryption_key",
+                "directory_encryption_key",
+                "pki_encryption_key",
+                "opaque_setup_key",
+                "opaque_session_key",
+            )
+        )
+        existing = {name: f"existing-{name}" for name in names}
+        env = {name.upper(): "from-env" for name in names}
+        out, minted = build(existing, env, keygen=lambda: ("p", "u"))
+        for name in names:
+            self.assertEqual(out[name], f"existing-{name}")
+            self.assertNotIn(name, minted)
+        fresh, _ = build({}, env, keygen=lambda: ("p", "u"))
+        for name in names:
+            self.assertNotIn(name, fresh)
+
     def test_seeding_twice_is_a_no_op(self):
         first, _ = build({}, {}, keygen=lambda: ("p", "u"))
         second, minted = build(first, {}, keygen=lambda: ("p", "u"))

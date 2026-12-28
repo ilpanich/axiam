@@ -262,3 +262,15 @@ channel until the broker answers, a delivery without its dead-letter queue comes
 cancelled publishes. `authz_reply_queue_broker_test` ran in no workflow; it does now. *Consequence:* the server stops where it used to hang.
 *Residuals:* a mail that cannot be attempted at all (no usable configuration) is only in the server log, not in the audit log; both dead-letter
 queues grow until an operator empties them (documented, with a broker policy). Not verified: a real memory alarm, a broker upgraded from 1.8.
+
+### A5 providers (#1117, #1118), `0e7e654`, `8bbb438`; A6 `listen` rule (#1123), `e6ad279`; A8 server half, `083ad3e`
+
+A provider and its encrypted secret are one write. Metadata of an inherited SAML provider follows the rule of sign-in. REST and gRPC share the
+rule that refuses an enabled `listen` reactor. Listed CORS origins get credentials, the tenant headers and the CSRF token; `/auth/me` returns
+the token to a cookie session only, if it has AXIAM's format. `null` in the list is ignored now, `*` stays a refusal. Tests failed before:
+create 500 with a provider left behind, metadata 404, gRPC accepted the listener, listed preflight 400. Not verified: a real browser (K6), SAML off.
+
+### Second review of the queue code
+
+Every medium finding is closed. Nine new points, one medium (a test that could pass without its defect), eight low; one was fixed already, the
+others are being fixed or documented. Among them an older one: resending a verification mail could tell an outsider that an account exists.

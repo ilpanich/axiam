@@ -793,6 +793,15 @@ jobs:
         run: |
           cargo test -p axiam-amqp --test reactor_containerized_test \
             -- --ignored --test-threads=1 --nocapture
+      # H-034: which queue an authorization decision reaches.
+      - name: Build the reply queue test
+        run: cargo test -p axiam-amqp --test authz_reply_queue_broker_test --no-run
+      - timeout-minutes: 10
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          cargo test -p axiam-amqp --test authz_reply_queue_broker_test \
+            -- --ignored --test-threads=1 --nocapture
       # What a publish no queue takes and a queue deleted at run time do, on the
       # same broker (#1124). The tests delete the server's queues, so they run
       # one at a time and after everything else that uses the broker.

@@ -572,6 +572,28 @@ impl std::fmt::Display for ReactorValidationError {
 
 impl std::error::Error for ReactorValidationError {}
 
+/// Why an enabled `listen` registration is refused.
+pub const LISTEN_NOT_DISPATCHED: &str = "listen-mode reactors are not dispatched to yet: the \
+     transport can publish a listen event, but no hook site fans out to listeners, so this \
+     registration would receive nothing and — being a listener — would produce no outcome in \
+     which you could notice. Register the reactor with mode 'intercept', or create it with \
+     enabled: false until the listener fan-out ships.";
+
+/// Refuse a write that would leave an enabled `listen` registration (SEC-101).
+///
+/// The one rule of REST and gRPC, for create and update; `would_be_enabled`
+/// and `mode` are those of the merged result. It binds writes only, so a row
+/// stored before it is still read, and can be disabled or deleted.
+pub fn require_dispatched_mode(
+    mode: ReactorMode,
+    would_be_enabled: bool,
+) -> Result<(), &'static str> {
+    if would_be_enabled && mode == ReactorMode::Listen {
+        return Err(LISTEN_NOT_DISPATCHED);
+    }
+    Ok(())
+}
+
 /// Validate a registration's events, mode and timeout against the registry.
 ///
 /// Deliberately a free function over the parts rather than a method on

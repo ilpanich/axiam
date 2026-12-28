@@ -775,3 +775,36 @@ async fn creating_a_disabled_registration_is_permitted() {
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 201);
 }
+
+/// #1123 — the listen rule covers `PUT` too, on the merged result.
+#[actix_web::test]
+async fn an_update_never_leaves_an_enabled_listener() {
+    let (db, org_id, tenant_id, user_id) = setup().await;
+    let auth = test_auth_config();
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+
+    let mut ids = Vec::new();
+    for (name, mode, enabled) in [("off", "listen", false), ("on", "intercept", true)] {
+        let req = authed!(post, "/api/v1/reactors", token)
+            .set_json(json!({
+                "name": name,
+                "events": ["login.post_auth"],
+                "mode": mode,
+                "enabled": enabled,
+            }))
+            .to_request();
+        let created: serde_json::Value = test::call_and_read_body_json(&app, req).await;
+        ids.push(created["id"].as_str().unwrap().to_string());
+    }
+
+    for (id, change) in [
+        (&ids[0], json!({ "enabled": true })),
+        (&ids[1], json!({ "mode": "listen" })),
+    ] {
+        let req = authed!(put, &format!("/api/v1/reactors/{id}"), token)
+            .set_json(change)
+            .to_request();
+        assert_eq!(test::call_service(&app, req).await.status().as_u16(), 503);
+    }
+}

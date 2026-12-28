@@ -73,6 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (or SSF, SCIM, CIBA) retry, a queued mail or an authorization answer on `axiam.authz.response` could be
   lost without a trace. A delivery whose retry copy cannot be queued now stays queued and is tried again,
   with a wait that grows to 30 seconds; a mail retry is acked only once its copy is confirmed.
+- gRPC `CreateReactor` and `UpdateReactor` refuse an enabled `listen` reactor with `UNAVAILABLE`, as REST
+  does with `503`. Nothing dispatches to listeners, so such a registration received nothing. Stored rows
+  are read as before and can be disabled or deleted
+  ([#1123](https://github.com/ilpanich/axiam/issues/1123)).
 - Creating a federation provider stores it and its encrypted client secret in one write. A failure between
   the two writes used to leave a provider that existed and could not work
   ([#1117](https://github.com/ilpanich/axiam/issues/1117)).

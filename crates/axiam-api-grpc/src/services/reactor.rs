@@ -27,7 +27,7 @@ use axiam_authz::types::{AccessRequest, SubjectScope};
 use axiam_core::models::deployment::DeploymentProfile;
 use axiam_core::models::reactor::{
     CreateReactor, DEFAULT_TIMEOUT_MS, EVENT_REGISTRY, FailurePolicy, Reactor, ReactorMode,
-    UpdateReactor, default_failure_policy_for, validate_registration,
+    UpdateReactor, default_failure_policy_for, require_dispatched_mode, validate_registration,
 };
 use axiam_core::repository::{
     AuditLogRepository, GroupRepository, Pagination, PermissionRepository, ReactorRepository,
@@ -125,9 +125,17 @@ where
     /// `UNAVAILABLE` is the gRPC status for "the dependency this call needs is
     /// not present", and is what `AxiamError::ServiceUnavailable` maps to on
     /// the REST side (503).
-    fn require_dispatchable_transport(&self, would_be_enabled: bool) -> Result<(), Status> {
-        if !would_be_enabled || self.dispatch_available {
+    fn require_dispatchable_transport(
+        &self,
+        would_be_enabled: bool,
+        mode: ReactorMode,
+    ) -> Result<(), Status> {
+        if !would_be_enabled {
             return Ok(());
+        }
+        if self.dispatch_available {
+            // The transport is there; listeners still have no fan-out.
+            return require_dispatched_mode(mode, would_be_enabled).map_err(Status::unavailable);
         }
         if self.profile.is_minimal() {
             return Err(Status::failed_precondition(
@@ -314,7 +322,7 @@ where
         let enabled = req.enabled.unwrap_or(true);
 
         // SEC-101 — the same refusal the REST create path makes.
-        self.require_dispatchable_transport(enabled)?;
+        self.require_dispatchable_transport(enabled, mode)?;
 
         validate_registration(&req.name, &req.events, mode, timeout_ms)
             .map_err(validation_status)?;
@@ -435,7 +443,7 @@ where
         let merged_enabled = req.enabled.unwrap_or(current.enabled);
 
         // SEC-101, on the merged result — disabling is always allowed.
-        self.require_dispatchable_transport(merged_enabled)?;
+        self.require_dispatchable_transport(merged_enabled, mode)?;
 
         validate_registration(&merged_name, &merged_events, mode, merged_timeout)
             .map_err(validation_status)?;

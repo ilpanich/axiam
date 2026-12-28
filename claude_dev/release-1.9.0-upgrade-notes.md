@@ -116,3 +116,14 @@ until somebody empties them, and audit events can name people. A broker account 
 `Refused messages will be DROPPED` in the log after the first start: the server starts without the right,
 and drops refused messages as before. See
 [Messages the server refused](../docs/deployment/README.md#messages-the-server-refused).
+
+## gRPC refuses an enabled `listen` reactor
+
+**What changes.** `CreateReactor` and `UpdateReactor` on gRPC answer `UNAVAILABLE` when the result would be
+an enabled reactor of mode `listen`, as REST has answered `503`. Nothing has ever been sent to listeners.
+
+**Who is affected.** A client that registers listeners over gRPC, and deployments that hold such a row. An
+update of one that keeps it enabled, of its name for example, is refused too.
+
+**What to do.** Register with `enabled: false`, or use mode `intercept`. A stored row is still read; disable
+or delete it.

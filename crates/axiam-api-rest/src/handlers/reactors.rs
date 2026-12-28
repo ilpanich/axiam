@@ -14,7 +14,7 @@ use axiam_amqp::reactor::gate::{
 };
 use axiam_core::models::reactor::{
     CreateReactor, DEFAULT_TIMEOUT_MS, EVENT_REGISTRY, FailurePolicy, Reactor, ReactorMode,
-    UpdateReactor, default_failure_policy_for, validate_registration,
+    UpdateReactor, default_failure_policy_for, require_dispatched_mode, validate_registration,
 };
 use axiam_core::repository::{PaginatedResult, Pagination, ReactorRepository};
 use chrono::{DateTime, Utc};
@@ -273,17 +273,8 @@ fn require_dispatchable_transport<C: Connection + Clone>(
         .into());
     }
 
-    if mode == ReactorMode::Listen {
-        return Err(axiam_core::error::AxiamError::ServiceUnavailable(
-            "listen-mode reactors are not dispatched to yet: the transport can publish a \
-             listen event, but no hook site fans out to listeners, so this registration \
-             would receive nothing and — being a listener — would produce no outcome in \
-             which you could notice. Register the reactor with mode 'intercept', or create \
-             it with enabled: false until the listener fan-out ships."
-                .into(),
-        )
-        .into());
-    }
+    require_dispatched_mode(mode, would_be_enabled)
+        .map_err(|why| axiam_core::error::AxiamError::ServiceUnavailable(why.into()))?;
 
     Ok(())
 }

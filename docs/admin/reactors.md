@@ -21,8 +21,8 @@ with a form on top.
 ## Webhook vs. listener Reactor
 
 > **Listeners are not delivered yet.** The server sends no event to a
-> `mode: "listen"` registration, and the REST API refuses one with `503` unless
-> it is stored with `enabled: false`. This section and the idempotency note below
+> `mode: "listen"` registration. Creating or updating one is refused unless it
+> is stored with `enabled: false`: REST answers `503`, gRPC `UNAVAILABLE`. This section and the idempotency note below
 > describe what a listener is meant to be. Until it ships, observe domain events
 > with a webhook, or register an interceptor that always answers `allow`, with
 > `failure_policy: "fail_open"` and a short `timeout_ms`.

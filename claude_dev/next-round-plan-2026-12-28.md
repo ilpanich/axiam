@@ -321,3 +321,24 @@ caller, for at most the client's request deadline; in Rust the whole change runs
 instead of returning a report. C# was protected already; TypeScript, PHP, C and C++ offer no way to cancel. Swift had a gap while the removal
 was on the wire: `4ff9d2d`. Java `a37cea6`: an interrupt no longer leaves `apply` as an undeclared exception; `plan` still does that (residual). *Residual, all eleven:* a removal that times out although the server did it gets no restore; §27.6.1 does not say what to
 do with an unknown outcome. Proposal for the next round: read the assignment again, then decide.
+
+### B1, tasks 3a to 3c: JWT key ring (#1104), `2225193`, `5f2dc08`, `e1708a1`; UMA key address, `f1211fa`
+
+One active key signs; the public halves of the next and the previous key are published and accepted, the previous one until an optional date. The
+algorithm comes from the key, never from the token; a token that names a key is checked with that key only. The server refuses to start with
+halves that do not match, a private key in a public setting or an unreadable date. One verifier replaces six for the internal tokens. Two
+configurations before and after a switch accept each other's tokens; without the announcing step they do not (tested). The UMA document names
+`/oauth2/jwks`; the old address answered 404. *Not verified:* a rolling restart of the real server, the SDKs with two published keys.
+
+### B2, task 4f: deployment side of the encryption format (#1105), `9dec3c3`
+
+Settings, status report, Compose, a Kubernetes job and network policy for `rekey`, runbooks. Rule for its modes, decided while building it: the
+forward run needs the new format switched on, `--to-legacy` needs `compat_1_8`, `--status` and `--dry-run` run in any format.
+
+### T5, first half: coverage tables, `2a34628`
+
+Counts corrected to the model (578 threats), missing controls added. Finding: the public texts say audit batches are signed; nothing is signed
+unless somebody asks, and no signature is stored. Decision of 2026-12-29: correct the texts, reopen T-19 and T-111, build automatic signing in the
+next round (ilpanich/axiam#1142).
+
+The container restarted in the night of 2026-12-29 while a question was open; about eight hours passed without work. Nothing was lost.

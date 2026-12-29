@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   AXIAM rather than the local rig.
 - The conformance registrars create the clients and the test user in the tenant `AXIAM_TENANT_ID` names, instead
   of replacing it with the administrator's own.
+- The conformance `private_key_jwt` clients are registered with PS256 keys instead of ES256, so the suite runs
+  its RS256 refusal module instead of skipping it. Run `just conformance-register` again to get them.
 
 ## [1.8.0] - 2026-12-28
 

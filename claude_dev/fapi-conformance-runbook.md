@@ -225,7 +225,10 @@ before has started to park, and every baselined module was reported. It is not
 lists were not evaluated by that run at all (no assertion ran while they waited
 for a browser), so their `PASSED`, `REVIEW` and `WARNING` verdicts, and the
 `REVIEW` and `WARNING` ones among them above all, are exactly what the
-maintainer's browser-driven run decides. The baseline names only `PASSED`,
+maintainer's browser-driven run decides. One listed module was not recorded:
+`ensure-signed-client-assertion-with-RS256-fails` was added by hand when the
+`private_key_jwt` clients got PS256 keys, because it no longer skips and signs a user
+in first. The next unattended run confirms it. The baseline names only `PASSED`,
 `REVIEW` and `WARNING` modules; the two `SKIPPED` modules of 2026-09-25 (one in the
 Basic plan, one in `private_key_jwt`) are not named by those reports, so any
 `SKIPPED` is tolerated. `oidcc-basic-static` is not run by the workflow and has
@@ -664,6 +667,12 @@ Per plan, the two commands underneath those recipes are:
 bash conformance/scripts/render-plan.sh conformance/plans/<plan>.json
 bash conformance/scripts/run-plan.sh conformance/.run/<plan>.json <suite plan name>
 ```
+
+The hosted suite 5.3.6 (run of 2026-12-29) has 38, 38 and 53 modules in the three FAPI
+plans; the evidence README of that date says which were added and replaced. The
+baseline and the CI gate stay on the pinned suite (`conformance/suite.env`), so
+`gate.py` over a hosted run reports the five replaced `private-key-jwt` modules as
+missing. That is the suite's change, not a regression.
 
 ### 3. What to compare with the baseline, and how
 

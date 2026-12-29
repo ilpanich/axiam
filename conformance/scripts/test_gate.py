@@ -35,6 +35,7 @@ BASELINE = {
 
 
 # Which modules park on the runner: only the interactive one here.
+RS256_MODULE = "fapi2-security-profile-final-ensure-signed-client-assertion-with-RS256-fails"
 UNATTENDED = {"plans": {PLAN: {"waiting": ["happy-flow", "claims-interactive"]}}}
 
 
@@ -370,8 +371,11 @@ class GateTest(unittest.TestCase):
             waiting = plan["waiting"]
             self.assertEqual(waiting, sorted(set(waiting)), name)
             # A parked module must be one the browser-driven baseline names,
-            # or the list is describing modules the plan does not have.
-            self.assertFalse(set(waiting) - set(baseline["plans"][name]["modules"]), name)
+            # or the list is describing modules the plan does not have. The one
+            # exception is declared: until the PS256 keys it was SKIPPED, so no
+            # browser-driven run has given it a verdict to record yet.
+            unnamed = set(waiting) - set(baseline["plans"][name]["modules"])
+            self.assertLessEqual(unnamed, {RS256_MODULE}, name)
             # ...and some module must complete unattended, or nothing is evaluated.
             self.assertLess(len(waiting), len(baseline["plans"][name]["modules"]), name)
 
@@ -380,6 +384,11 @@ class GateTest(unittest.TestCase):
         self.assertNotIn("SEEDED", data["source"])
         self.assertIn("38317560409", data["source"])
         self.assertIn("--record-unattended", data["source"])
+        # The one entry added by hand when the private_key_jwt keys became PS256;
+        # `note` says so. Re-recording makes it part of the recording.
+        self.assertIn(RS256_MODULE, data["note"].replace(
+            "ensure-signed", "fapi2-security-profile-final-ensure-signed"))
+        data["plans"]["fapi2-security-profile-final-private-key-jwt"]["waiting"].remove(RS256_MODULE)
         # Recorded from the run's gate log: the sizes are that run's WAITING sets,
         # and the nbf-8 module, which the seed wrongly left out, parks in private-key-jwt.
         sizes = {name: len(plan["waiting"]) for name, plan in data["plans"].items()}

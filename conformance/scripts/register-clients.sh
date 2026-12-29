@@ -411,9 +411,12 @@ write_env \
 # suite is the client and has to sign with it. `conf_write_local` puts the
 # private halves in the gitignored file — they are secrets, and suite.env is
 # tracked.
+#
+# PS256, because an RSA key is what lets the suite run
+# `ensure-signed-client-assertion-with-RS256-fails`; with an EC key it skips it.
 echo "[register] creating the two private_key_jwt clients"
 for n in 1 2; do
-  KEYS=$(python3 "$SCRIPTS/gen-client-jwks.py" --kid "axiam-conformance-pkjwt-$n")
+  KEYS=$(python3 "$SCRIPTS/gen-client-jwks.py" --alg PS256 --kid "axiam-conformance-pkjwt-$n")
   PUB=$(jq -c '.public' <<<"$KEYS")
   PRIV=$(jq -c '.private' <<<"$KEYS")
 

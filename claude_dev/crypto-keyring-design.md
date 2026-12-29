@@ -280,20 +280,20 @@ This is why the new form should not be written while 1.8.0 replicas run (D4). Fo
 
 ### 2.5 Rekey
 
-`axiam-server rekey [--dry-run | --status | --to-legacy] [--table T]`, in `axiam-server/src/cli.rs` next to `setup-token --remint`. That parser is deliberately not clap; an incomplete `rekey` command must give `Usage`, never `Serve`. Exit codes: 0 finished, 2 refused, 1 error or undecryptable rows left.
+`axiam-server rekey [--dry-run | --status | --to-legacy] [--table T]`, in `axiam-server/src/cli.rs` next to `setup-token --remint`. That parser is deliberately not clap; an incomplete `rekey` command must give `Usage`, never `Serve`. Exit codes: 0 finished, 1 error or rows that cannot be done, 2 refused, 3 rows left that kept changing.
 
 - Uses the same config and secret loading as serve, extracted from `main.rs`. The forward run refuses `compat_1_8`, `--to-legacy` requires it, `--status` and `--dry-run` run in any format.
 - Per table: page by record id (for example 200), select rows whose value is not `axe1:<current kid>:…`, open, seal, then
   `UPDATE … SET field = $new WHERE id = $id AND field = $old`
   under `retry_on_write_conflict`. Multi-field rows update all their fields in one statement. For CAs add `key_custody = 'database'`.
-- **Concurrency:** a lost CAS means a normal writer was first; re-read once, else leave it to the next run. In the other direction, `promote_pending_mfa_secret` and webhook rotation also CAS on the ciphertext, so a rekey between their read and write makes them fail once. Test that this surfaces as a retryable outcome.
+- **Concurrency:** a lost CAS means a normal writer was first; the row is read again, up to three passes per table. In the other direction, `promote_pending_mfa_secret`, webhook rotation and a mail save that keeps its secret also CAS on the ciphertext, so a rekey between their read and write makes them try again. An MFA confirmation has spent its code by then, so it promotes the changed pending value if that opens to the secret the code was checked against, and no other.
 - **Crash-safe and idempotent:** no state is kept; progress is recomputed from the prefix, and two runs at once are safe. No progress table is needed.
 - Undecryptable rows are reported (table and id only) and never changed.
 - Skip `export_job` and `ciba_request`: they expire. Before removing a previous EMAIL key wait 24 h.
 - **Record caches:** checked: the user cache blanks `mfa_secret`, and no other cache holds a sealed value, so there is no TTL to wait for.
 - `--status` counts current, other-key and legacy values per table. "Drained" means only current ones are left.
 
-**As built:** `legacy` counts the 1.8 form under the *current* key only; `other` is either form under another key, and what no key opens. `--status` opens every value and exits 1 when one does not open. A row with such a value is left whole. A lost CAS is not read again: the row is counted and left to the next run. The command connects without `DEFINE USER`, which would invalidate the tokens of the running servers.
+**As built:** `legacy` counts the 1.8 form under the *current* key only; `other` is either form under another key, and what no key opens. `--status` opens every value and exits 1 when one does not open, else 0 whatever the forms. Each value that opens is rewritten, also beside one that does not; the failure names the column. A row whose update the database refuses is a failure too, reported with the field and never with the engine's text, which quotes values; only a lost connection or session stops the run. Migration v147 fills the required columns that made the engine refuse rows of early releases. Under `envelope_only` a legacy value is a failure, for a run and a dry run: rewritten it would be bound to its row and accepted, whoever put it there. The way out for genuine leftovers is `envelope`, `rekey`, `envelope_only`. For the same reason `envelope_only` refuses a plain-text federation secret, and the start-up backfill does not seal it. The command connects without `DEFINE USER`, which would invalidate the tokens of the running servers, and renews its token by the lifetime the user's definition gives.
 
 **Key rotation runbook:** (1) add the *new* key as `_previous` on all replicas and roll; (2) swap both in one write and roll; (3) run `rekey`; (4) `--status` shows drained; (5) wait for the cache TTL and 24 h for exports; (6) unset `_previous`. Backups made before still need the old key: say so.
 

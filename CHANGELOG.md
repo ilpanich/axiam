@@ -113,7 +113,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   credentials, CIBA ping data and data exports. It names its key, so that the key can be changed, and is bound
   to the row and column it belongs to, so that a value copied elsewhere in the database does not open. AXIAM
   reads the old and the new form and writes the old one unless `AXIAM__AUTH__AT_REST_FORMAT` is set to
-  `envelope` or `envelope_only`; 1.8 cannot read the new form
+  `envelope` or `envelope_only`; 1.8 cannot read the new form. `envelope_only` also refuses values in the old
+  form and federation client secrets that were never encrypted
   ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
 - A key that encrypts these values can be changed without losing them: `mfa_encryption_key_previous`,
   `pki_encryption_key_previous`, `federation_encryption_key_previous`, `email_encryption_key_previous`,
@@ -122,13 +123,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
 - `axiam-server rekey` re-encrypts the stored values beside a running server: into the new form under the
   current key, or with `--to-legacy` back into the form 1.8 reads. `--status` counts the values per table and
-  names the rows that no configured key opens; `--dry-run` writes nothing; `--table` limits it to one table
+  names the rows that no configured key opens; `--dry-run` writes nothing; `--table` limits it to one table. A
+  row it cannot do is named and does not stop the others. Under `envelope_only` it refuses values in the old
+  form, as the servers do. Exit code 3 means that rows kept changing: run it again
   ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
 - `infra/axiam-tech-vm`: `./run.sh upgrade --encrypt-new-format [<version>]` switches the VM to the new at-rest
   encryption format during an upgrade or later (checks, backup, upgrade, switch, `rekey`, status);
   `./run.sh upgrade --encrypt-old-format` (which takes a backup first) is the way back. A plain upgrade leaves
   the format as it is. `rollback --keep-data` and `install` refuse a release before 1.9 while values in the new
   format may be left. New `install.env` setting `AT_REST_FORMAT`
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- Schema migration v147 fills required columns that rows from early releases lack in the tables of users,
+  passkeys, CA certificates, mail settings and federation configurations, with the value AXIAM has assumed for
+  them. The database refused every update of such a row, `axiam-server rekey` included
   ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
 - The server warns at start when a next or previous JWT public key is set in the environment only, while
   another secret provider is configured ([#1104](https://github.com/ilpanich/axiam/issues/1104)).

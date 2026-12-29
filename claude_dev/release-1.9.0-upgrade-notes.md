@@ -208,11 +208,24 @@ or a fixed address keeps working; a rewrite of the old path in a proxy is no lon
 **What changes.** `AXIAM__AUTH__AT_REST_FORMAT` selects the form in which every encrypted value is written (MFA
 secrets, passkeys, OPAQUE server setups, CA, SAML and OpenPGP private keys, webhook, federation, mail, directory,
 SCIM and SSF credentials, CIBA ping data, data exports): `compat_1_8` (the default, also for an empty value),
-`envelope`, or `envelope_only`, which also refuses stored values in the old form. Every setting reads the new
+`envelope`, or `envelope_only`, which also refuses stored values in the old form and federation client secrets that
+were never encrypted (the start names those in a warning; with the other settings it encrypts them). Every setting reads the new
 form, and the first two read both. The server does not start on any other value.
 
 `axiam-server rekey` rewrites what is stored, beside the running servers, into the new form under the current key
-or with `--to-legacy` into the 1.8 form; `--status` only counts.
+or with `--to-legacy` into the 1.8 form; `--status` only counts. It ends with 0 when it is done, 1 after an error or
+when rows are left that it cannot do (it names them, without values, and does all others), 2 when the format does not
+allow the command, and 3 when rows are left that changed each time it came to them: run it again. `--status` ends with
+0 when every value opens, whatever its form.
+
+Under `envelope_only`, `rekey` refuses values in the old form like the servers. If you know that such values are
+genuine leftovers, set `envelope`, run `rekey`, and set `envelope_only` again. Under `envelope`, `rekey` accepts
+whatever old-form value is stored at that moment.
+
+Migration v147 runs at the first start, whatever the format. In rows from early releases it fills required columns
+that they lack (`user.deletion_pending`, `webauthn_credential.attested`, `ca_certificate.mtls_trust_anchor`,
+`email_config.reply_to_overridden`, eight columns of `federation_config`) with the value AXIAM has assumed for them.
+Until then the database refuses every update of such a row. 1.8 reads the filled columns as before.
 
 Optional previous keys (`AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS`, `…PKI_ENCRYPTION_KEY_PREVIOUS`,
 `…FEDERATION_ENCRYPTION_KEY_PREVIOUS`, `…EMAIL_ENCRYPTION_KEY_PREVIOUS`, `…DIRECTORY_ENCRYPTION_KEY_PREVIOUS`,

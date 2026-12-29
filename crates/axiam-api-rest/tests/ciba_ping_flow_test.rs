@@ -352,7 +352,7 @@ async fn world(endpoint: &str) -> World {
     let service = CibaService::new(
         requests,
         users,
-        auth.jwt_public_key_pem.clone(),
+        auth.clone(),
         axiam_oauth2::ciba::CibaHintCap::derived_from(
             Arc::new(axiam_db::SurrealRateLimitBucketRepository::new(db.clone())),
             auth.jwt_private_key_pem.as_bytes(),

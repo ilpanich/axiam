@@ -4,7 +4,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::Utc;
-use jsonwebtoken::{Algorithm, DecodingKey, Header, TokenData, Validation};
+use jsonwebtoken::{Algorithm, Header, TokenData, Validation};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -79,7 +79,11 @@ fn is_untyped(typ: Option<&str>) -> bool {
 const NEVER_IN_AN_ID_TOKEN: [&str; 4] = ["jti", "purpose", "scope", "client_id"];
 
 /// Verify an `id_token_hint` with `validation` and return its claims, or
-/// `None` when it is not an ID token this key signed.
+/// `None` when it is not an ID token this deployment signed.
+///
+/// A previous signing key counts for as long as it is configured, past its end
+/// date too ([`crate::keyring::JwtKeyring::decode_hint`]): a hint names a session
+/// or a user, authenticates nothing, and is routinely older than any live token.
 ///
 /// Two rules beyond the signature, applied by both hint decoders
 /// (end-session and `/oauth2/authorize`, CIBA):
@@ -94,12 +98,14 @@ const NEVER_IN_AN_ID_TOKEN: [&str; 4] = ["jti", "purpose", "scope", "client_id"]
 ///    refuses nothing an ID token has ever contained.
 pub fn decode_id_token_hint_claims(
     token: &str,
-    key: &DecodingKey,
+    config: &AuthConfig,
     validation: &Validation,
 ) -> Option<IdTokenClaims> {
-    let data =
-        jsonwebtoken::decode::<serde_json::Map<String, serde_json::Value>>(token, key, validation)
-            .ok()?;
+    let data = config
+        .keyring()
+        .ok()?
+        .decode_hint::<serde_json::Map<String, serde_json::Value>>(token, validation)
+        .ok()?;
     if !is_untyped(data.header.typ.as_deref()) {
         return None;
     }
@@ -2491,7 +2497,7 @@ pub fn hash_browser_session_token(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jsonwebtoken::EncodingKey;
+    use jsonwebtoken::{DecodingKey, EncodingKey};
 
     /// Generate an Ed25519 key pair in PEM format for testing.
     fn test_keypair() -> (String, String) {

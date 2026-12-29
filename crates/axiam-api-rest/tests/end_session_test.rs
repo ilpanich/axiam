@@ -435,6 +435,121 @@ async fn an_unverifiable_hint_ends_nothing() {
     );
 }
 
+/// Two replicas around a change of the signing key (#1104): `.0` before the
+/// switch (the new key announced), `.1` after it (the old key kept).
+fn around_a_key_change(old: &AuthConfig) -> (AuthConfig, AuthConfig) {
+    let (private, public) = test_keypair();
+    let mut before = AuthConfig {
+        jwt_next_public_keys_pem: public.clone(),
+        ..old.clone()
+    };
+    let mut after = AuthConfig {
+        jwt_private_key_pem: private,
+        jwt_public_key_pem: public,
+        jwt_previous_public_keys_pem: old.jwt_public_key_pem.clone(),
+        ..old.clone()
+    };
+    before.resolve_keys().expect("the keys before the switch");
+    after.resolve_keys().expect("the keys after the switch");
+    (before, after)
+}
+
+/// Both servers of a rolling key change, over one datastore, publish the same
+/// two keys and serve each other's access tokens. A server that has dropped the
+/// old key refuses its tokens at once.
+#[actix_web::test]
+async fn replicas_around_a_key_change_serve_each_others_tokens() {
+    let mut f = setup().await;
+    let session = new_session(&f).await;
+    let (before, after) = around_a_key_change(&f.auth);
+    let access = |cfg: &AuthConfig| {
+        axiam_auth::token::AccessTokenSpec::user(
+            f.user_id,
+            f.tenant_id,
+            f.org_id,
+            session.to_string(),
+        )
+        .scopes(&["openid".to_string()])
+        .issue(cfg)
+        .unwrap()
+    };
+    let (of_before, of_after) = (access(&before), access(&after));
+    let mut finished = after.clone();
+    finished.jwt_previous_public_keys_pem.clear();
+    finished.resolve_keys().unwrap();
+
+    for (config, keys, old_token) in [(before, 2, 200), (after, 2, 200), (finished, 1, 401)] {
+        let active = config.keyring().unwrap().active().kid().to_owned();
+        f.auth = config;
+        let app = test_app!(f);
+        let jwks: serde_json::Value = test::call_and_read_body_json(
+            &app,
+            test::TestRequest::get()
+                .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+                .uri("/oauth2/jwks")
+                .to_request(),
+        )
+        .await;
+        assert_eq!(jwks["keys"].as_array().unwrap().len(), keys);
+        assert_eq!(
+            jwks["keys"][0]["kid"], active,
+            "the signing key comes first"
+        );
+        for (token, status) in [(&of_before, old_token), (&of_after, 200)] {
+            let resp = test::call_service(
+                &app,
+                test::TestRequest::get()
+                    .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+                    .uri("/oauth2/userinfo")
+                    .insert_header(("Authorization", format!("Bearer {token}")))
+                    .to_request(),
+            )
+            .await;
+            assert_eq!(resp.status().as_u16(), status);
+        }
+    }
+}
+
+/// An expired hint signed with the previous key still ends its session after
+/// the key's end date, while the key is configured; no longer once it is gone.
+#[actix_web::test]
+async fn an_expired_hint_of_the_previous_key_still_ends_its_session() {
+    let mut f = setup().await;
+    let (_, after) = around_a_key_change(&f.auth);
+    // Issued two hours ago with the old key, as `id_token_for` would have.
+    let old = f.auth.clone();
+    let old_hint = |session: Uuid| {
+        let fresh = id_token_for(&f, &f.client_id, Some(session));
+        let header = jsonwebtoken::decode_header(&fresh).unwrap();
+        let mut claims: serde_json::Value =
+            jsonwebtoken::dangerous::insecure_decode_claims(&fresh).unwrap();
+        for name in ["iat", "exp"] {
+            claims[name] = (claims[name].as_i64().unwrap() - 7200).into();
+        }
+        let key =
+            jsonwebtoken::EncodingKey::from_ed_pem(old.jwt_private_key_pem.as_bytes()).unwrap();
+        jsonwebtoken::encode(&header, &claims, &key).unwrap()
+    };
+    let (kept, dropped) = (new_session(&f).await, new_session(&f).await);
+    let (hint_kept, hint_dropped) = (old_hint(kept), old_hint(dropped));
+
+    let mut ended = after.clone();
+    ended.jwt_previous_keys_until =
+        (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+    let mut without = after;
+    without.jwt_previous_public_keys_pem.clear();
+    for (mut config, session, hint, live) in [
+        (ended, kept, hint_kept, false),
+        (without, dropped, hint_dropped, true),
+    ] {
+        config.resolve_keys().unwrap();
+        f.auth = config;
+        let app = test_app!(f);
+        end_session!(app, &f, format!("&id_token_hint={hint}"));
+        assert_eq!(session_is_live(&f, session).await, live);
+    }
+}
+
 #[actix_web::test]
 async fn garbage_in_the_hint_is_not_an_error() {
     // Treated as an absent hint per RP-Initiated Logout 1.0 §2, not a 400:

@@ -841,7 +841,7 @@ impl<C: Connection + Clone> AppState<C> {
         let ciba_service = axiam_oauth2::ciba::CibaService::new(
             axiam_db::SurrealCibaRequestRepository::new(db.clone(), None),
             user_repo.clone(),
-            auth_config.jwt_public_key_pem.clone(),
+            auth_config.clone(),
             // #599: the per-(client, hint) cap counts in the shared rate-limit
             // table, keyed under a key derived from the signing key.
             axiam_oauth2::ciba::CibaHintCap::derived_from(

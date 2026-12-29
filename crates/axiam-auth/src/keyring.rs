@@ -875,4 +875,41 @@ mod tests {
         assert!(shown.contains(&kid_of(&active)));
         assert!(!shown.contains("content"));
     }
+
+    /// The deployment's keys are read here and nowhere else: a second reader
+    /// would sign without the pair check, or verify with the active key alone.
+    /// Test modules, which forge tokens, are left out.
+    #[test]
+    fn no_other_code_reads_a_jwt_key() {
+        fn walk(dir: &std::path::Path, found: &mut Vec<String>, seen: &mut usize) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, found, seen);
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && !path.ends_with("tests.rs")
+                    && !path.ends_with("axiam-auth/src/keyring.rs")
+                {
+                    *seen += 1;
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let shipped = text.split("#[cfg(test)]\nmod ").next().unwrap();
+                    if shipped.contains("codingKey::from_ed_pem") {
+                        found.push(path.display().to_string());
+                    }
+                }
+            }
+        }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap();
+        let (mut found, mut seen) = (Vec::new(), 0);
+        for krate in std::fs::read_dir(crates).unwrap() {
+            let src = krate.unwrap().path().join("src");
+            if src.is_dir() {
+                walk(&src, &mut found, &mut seen);
+            }
+        }
+        assert!(seen > 100, "the scan must reach the other crates");
+        assert!(found.is_empty(), "{found:?}");
+    }
 }

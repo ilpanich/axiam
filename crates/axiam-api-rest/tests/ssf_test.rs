@@ -2254,7 +2254,7 @@ async fn the_verification_event_is_submitted_signed_on_delivery_and_rate_limited
 
     // Signed as delivery will sign it, it verifies against the published JWKS.
     let set = axiam_oauth2::ssf::sign_set(&w.auth, w.issuer_check(), for_stream, event).unwrap();
-    let jwks = axiam_oauth2::oidc::build_jwks(&w.auth.jwt_public_key_pem).unwrap();
+    let jwks = axiam_oauth2::oidc::build_jwks(&w.auth.keyring().unwrap(), chrono::Utc::now());
     let key = jsonwebtoken::DecodingKey::from_ed_components(&jwks.keys[0].x).unwrap();
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);
     validation.required_spec_claims.clear();
@@ -2651,7 +2651,7 @@ async fn set_status_via_repo(w: &World, stream: &SsfStream, status: SsfStreamSta
 
 /// Verify `set` against the JWKS AXIAM publishes, the way a receiver does.
 fn verify_set(w: &World, set: &str, audience: &str) -> Value {
-    let jwks = axiam_oauth2::oidc::build_jwks(&w.auth.jwt_public_key_pem).unwrap();
+    let jwks = axiam_oauth2::oidc::build_jwks(&w.auth.keyring().unwrap(), chrono::Utc::now());
     let header = jsonwebtoken::decode_header(set).unwrap();
     let jwk = jwks
         .keys

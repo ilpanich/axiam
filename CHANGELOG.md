@@ -86,6 +86,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slow broker the time of the answer told it from an unknown address. A database error while the link is
   minted is logged and no longer answered with `500`.
 
+### Added
+
+- The key that signs JWTs can be replaced without signing anybody out. Two optional settings hold public
+  keys that are published and accepted beside it: `AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM` before the switch
+  and `AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM` after it, the latter until
+  `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` if that is set. `/oauth2/jwks` then lists several keys, the signing
+  one first. Without the settings nothing changes, the bytes of `/oauth2/jwks` included. The deployment
+  guide has the procedure ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
+
 ### Fixed
 
 - A message the broker could not route is no longer counted as sent. Publishes to AXIAM's queues are

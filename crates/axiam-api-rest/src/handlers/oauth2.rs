@@ -472,7 +472,7 @@ fn decode_authorize_id_token_hint<C: Connection + Clone>(
     params: &AuthnRequestParams,
 ) -> Option<axiam_oauth2::logout::IdTokenHint> {
     let raw = params.id_token_hint.as_deref()?;
-    axiam_oauth2::logout::decode_id_token_hint(raw, &state.auth_config.jwt_public_key_pem)
+    axiam_oauth2::logout::decode_id_token_hint(raw, &state.auth_config)
 }
 
 /// Classify a request object on an authorization request (X7 G12, plan §4.10).
@@ -4115,15 +4115,20 @@ pub async fn revocations<C: Connection + Clone>(
 /// Returns the public signing keys used by the authorization server
 /// so that relying parties can verify JWTs without sharing a secret.
 ///
+/// Usually one key. While the operator changes the signing key there are more:
+/// the next or the previous one beside the key that signs, which comes first.
+/// Choose the key by the token's `kid`, never by its position.
+///
 /// B3: served from an in-process cache (`state.oauth2_jwks_cache`) keyed by
-/// a hash of the source PEM, with a `Cache-Control: public, max-age=<n>`
+/// the published keys, with a `Cache-Control: public, max-age=<n>`
 /// header (configurable, default 300s) and a strong `ETag`. Clients that
 /// send a matching `If-None-Match` get `304 Not Modified` with no body;
 /// clients that ignore caching headers entirely still get the identical
 /// `200 OK` + JWKS body they always did -- this is a pure additive change.
+/// `max-age` is lower while a previous key is about to end.
 /// See `axiam_oauth2::jwks_cache` module docs for the cache design and the
-/// documented limitations (no key-rotation mechanism exists yet; the
-/// endpoint serves one global, not per-tenant, key set).
+/// documented limitation (the endpoint serves one global, not per-tenant,
+/// key set).
 //
 // F3 note, deliberately NOT a doc comment: the field is `state.oauth2.
 // oauth2_jwks_cache` since the sub-state split. The line above still says
@@ -4152,12 +4157,20 @@ pub async fn jwks<C: Connection + Clone>(
         .get(actix_web::http::header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok());
 
-    let cache_control = state.oauth2.oauth2_jwks_cache_config.cache_control_header();
+    let ring = match state.auth_config.keyring() {
+        Ok(ring) => ring,
+        Err(e) => return build_oauth2_error_response(&OAuth2Error::ServerError(e.to_string())),
+    };
+    let now = chrono::Utc::now();
+    let cache_control = state
+        .oauth2
+        .oauth2_jwks_cache_config
+        .cache_control_header_at(&ring, now);
 
     match state
         .oauth2
         .oauth2_jwks_cache
-        .get(&state.auth_config.jwt_public_key_pem, if_none_match)
+        .get(&ring, if_none_match, now)
     {
         Ok(JwksCacheResponse::Fresh { body, etag }) => HttpResponse::Ok()
             .content_type("application/json")
@@ -7068,9 +7081,10 @@ pub async fn end_session<C: Connection + Clone>(
     // 1. Identify the session and client. The hint is a *signed* statement of
     //    both; `client_id` is an unauthenticated parameter and is only a
     //    fallback for choosing the redirect allow-list.
-    let hinted = q.id_token_hint.as_deref().and_then(|t| {
-        axiam_oauth2::logout::decode_id_token_hint(t, &state.auth_config.jwt_public_key_pem)
-    });
+    let hinted = q
+        .id_token_hint
+        .as_deref()
+        .and_then(|t| axiam_oauth2::logout::decode_id_token_hint(t, &state.auth_config));
 
     let (session_id, hint_client_id, subject_id) = match hinted {
         Some(h) => (h.session_id, Some(h.client_id), h.subject_id),

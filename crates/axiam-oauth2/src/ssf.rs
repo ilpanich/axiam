@@ -1477,7 +1477,7 @@ mod tests {
 
     /// Verify `set` against the JWKS AXIAM publishes, the way a receiver does.
     fn verify(set: &str, cfg: &AuthConfig, aud: &str, iss: &str) -> Result<Value, String> {
-        let jwks = crate::oidc::build_jwks(&cfg.jwt_public_key_pem).unwrap();
+        let jwks = crate::oidc::build_jwks(&cfg.keyring().unwrap(), Utc::now());
         let header = jsonwebtoken::decode_header(set).map_err(|e| e.to_string())?;
         let jwk = jwks
             .keys
@@ -1493,6 +1493,38 @@ mod tests {
         jsonwebtoken::decode::<Value>(set, &key, &v)
             .map(|d| d.claims)
             .map_err(|e| e.to_string())
+    }
+
+    /// Around a change of the signing key (#1104) a receiver verifies the SETs of
+    /// a replica before the switch and of one after it with the key set of
+    /// either.
+    #[test]
+    fn sets_verify_under_the_key_set_of_either_replica_around_a_key_change() {
+        let old = config(false);
+        let new = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        let before = AuthConfig {
+            jwt_next_public_keys_pem: new.public_key_pem(),
+            ..old.clone()
+        };
+        let after = AuthConfig {
+            jwt_private_key_pem: new.serialize_pem(),
+            jwt_public_key_pem: new.public_key_pem(),
+            jwt_previous_public_keys_pem: old.jwt_public_key_pem.clone(),
+            ..old.clone()
+        };
+        let s = stream(SsfStreamStatus::Enabled, SsfSubjectFormat::IssSub);
+        let issue = |cfg: &AuthConfig| {
+            let event = sample(SsfEventType::SessionRevoked);
+            issue_set(cfg, one_tenant(), &s, &event, &subject(true), None).unwrap()
+        };
+        let iss = "https://id.example.test";
+        for issuer in [&before, &after] {
+            let set = issue(issuer);
+            for served in [&before, &after] {
+                verify(&set, served, &s.audience, iss).unwrap();
+            }
+        }
+        assert!(verify(&issue(&after), &old, &s.audience, iss).is_err());
     }
 
     fn sample(event: SsfEventType) -> SsfEvent {
@@ -1632,9 +1664,7 @@ mod tests {
                 assert!(axiam_auth::token::validate_access_token(&set, &cfg).is_err());
                 assert!(axiam_auth::token::decode_access_token(&set, &cfg).is_err());
                 assert!(axiam_auth::token::decode_access_token_any_audience(&set, &cfg).is_err());
-                assert!(
-                    crate::logout::decode_id_token_hint(&set, &cfg.jwt_public_key_pem).is_none()
-                );
+                assert!(crate::logout::decode_id_token_hint(&set, &cfg).is_none());
                 let header = jsonwebtoken::decode_header(&set).unwrap();
                 assert_eq!(header.typ.as_deref(), Some(SET_TYP));
                 assert_ne!(header.typ.as_deref(), Some("logout+jwt"));

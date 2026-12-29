@@ -308,7 +308,7 @@ async fn world_with(publisher: RecordingPublisher, endpoint: &str) -> World {
     let service = CibaService::new(
         requests.clone(),
         users,
-        "unused".into(),
+        axiam_auth::AuthConfig::default(),
         axiam_oauth2::ciba::CibaHintCap::derived_from(
             Arc::new(axiam_db::SurrealRateLimitBucketRepository::new(db.clone())),
             b"test",

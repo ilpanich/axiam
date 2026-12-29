@@ -311,7 +311,7 @@ async fn with_paths_on_two_tenants_keep_ssf_and_their_own_issuers() {
     assert_eq!(sets.len(), 1);
     let set = sets.values().next().unwrap().as_str().unwrap();
     let header = jsonwebtoken::decode_header(set).unwrap();
-    let jwks = axiam_oauth2::oidc::build_jwks(&w.auth.jwt_public_key_pem).unwrap();
+    let jwks = axiam_oauth2::oidc::build_jwks(&w.auth.keyring().unwrap(), chrono::Utc::now());
     let jwk = jwks
         .keys
         .iter()

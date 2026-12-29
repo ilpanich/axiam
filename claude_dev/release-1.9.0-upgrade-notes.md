@@ -165,3 +165,23 @@ but every token it issues is refused, so nobody can use it.
 openssl pkey -in jwt_private.pem -pubout
 cat jwt_public.pem
 ```
+
+## The JWT signing key can be changed without signing anybody out (#1104)
+
+**What changes.** Three optional settings (`AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM`,
+`AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM`, `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL`) let the server publish and
+accept a new or an old public key beside the one that signs. While they are in use, `/oauth2/jwks` lists more
+than one key, and its `max-age` is shorter in the last minutes before the end date. A token that names a key
+is verified with that key only. The server does not start when one of the settings holds a private key, an
+unreadable key or an invalid date.
+
+**Who is affected.** Nobody, as long as the settings are unset or empty. When you use them: a client that takes
+the first or the only key of `/oauth2/jwks` instead of the one the token's `kid` names. It works until the
+switch, because the signing key comes first, and fails for tokens of the old key after it.
+
+**What to do.** Nothing for the upgrade. Change the key only when every replica runs 1.9, as "Rotating the JWT
+signing key" in the deployment guide describes.
+
+**Going back to 1.8.** It ignores the three settings and knows the active key only. Do it before the switch, or
+after it once the old key's tokens have expired. In between, a token of the other key is
+refused, and its holder has to refresh it.

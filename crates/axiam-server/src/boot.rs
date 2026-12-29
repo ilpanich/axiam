@@ -1661,7 +1661,7 @@ where
     let ciba_service = axiam_oauth2::ciba::CibaService::new(
         ciba_request_repo.clone(),
         user_repo.clone(),
-        config.auth.jwt_public_key_pem.clone(),
+        config.auth.clone(),
         // #599 (T-424) — the per-(client, hint) cap on `bc-authorize` counts in
         // the shared rate-limit table every replica writes, so it holds across
         // replicas; its bucket keys are an HMAC under a key derived from the

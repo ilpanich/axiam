@@ -58,6 +58,7 @@
 //! never refused: the fourth call told the client whether the hint named a
 //! user who may sign in.)
 
+use axiam_auth::config::AuthConfig;
 use axiam_core::models::ciba::{
     CIBA_GRANT_TYPE, CibaApprovalEvidence, CibaClientMetadata, CibaDeliveryMode,
     CibaPingCredentials, CibaRequest, CibaRequestSigningAlg, CibaRequestStatus,
@@ -673,7 +674,7 @@ pub fn select_hint(req: &BackchannelAuthenticationRequest) -> Result<CibaHint, O
 ///
 /// The hint must be an ID token (header `typ` `JWT` or absent, never
 /// `at+jwt` or another AXIAM kind, and no `jti`, `purpose`, `scope` or
-/// `client_id` claim) **this deployment** signed (its EdDSA key),
+/// `client_id` claim) **this deployment** signed (one of its configured keys),
 /// issued **to this client** (`aud`) under **one of the issuers this request
 /// may name** (`iss`: the deployment's, or the tenant path's the request
 /// arrived under). Expiry is not checked: CIBA Core §7.1 describes the hint as
@@ -687,25 +688,24 @@ pub fn select_hint(req: &BackchannelAuthenticationRequest) -> Result<CibaHint, O
 /// `invalid_request` for anything that fails; the message does not say which.
 pub fn verify_id_token_hint(
     token: &str,
-    public_key_pem: &str,
+    config: &AuthConfig,
     client_id: &str,
     acceptable_issuers: &[String],
 ) -> Result<Uuid, OAuth2Error> {
-    use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+    use jsonwebtoken::{Algorithm, Validation};
 
     let invalid = || {
         OAuth2Error::InvalidRequest(
             "id_token_hint is not an ID token this server issued to this client".into(),
         )
     };
-    let key = DecodingKey::from_ed_pem(public_key_pem.as_bytes()).map_err(|_| invalid())?;
     let mut validation = Validation::new(Algorithm::EdDSA);
     validation.validate_exp = false;
     validation.validate_aud = false;
     validation.required_spec_claims.clear();
     // Q-8 / S-10, SR2-2: an access token (or any other AXIAM kind, typed or
     // minted before SA-03) is not an ID token, however well its claims fit.
-    let claims = axiam_auth::token::decode_id_token_hint_claims(token, &key, &validation)
+    let claims = axiam_auth::token::decode_id_token_hint_claims(token, config, &validation)
         .ok_or_else(invalid)?;
     if claims.aud != client_id {
         return Err(invalid());
@@ -1176,8 +1176,8 @@ pub enum CibaDecisionOutcome {
 pub struct CibaService<CR, UR> {
     requests: CR,
     users: UR,
-    /// The deployment's ID-token verification key, for `id_token_hint`.
-    public_key_pem: String,
+    /// Holds the deployment's JWT keys, for `id_token_hint`.
+    auth_config: AuthConfig,
     /// Verifies signed authentication requests (CIBA Core §7.1.1). `None`
     /// refuses every signed request with `server_error` — never accepts one
     /// unverified, and never lets a client that registered a signing
@@ -1200,11 +1200,11 @@ where
     /// Build the service. `hint_cap` is required, not a builder option: a
     /// deployment that forgot it would have no cap on one client's requests
     /// for one person (T-424).
-    pub fn new(requests: CR, users: UR, public_key_pem: String, hint_cap: CibaHintCap) -> Self {
+    pub fn new(requests: CR, users: UR, auth_config: AuthConfig, hint_cap: CibaHintCap) -> Self {
         Self {
             requests,
             users,
-            public_key_pem,
+            auth_config,
             signed_requests: None,
             ping: None,
             hint_cap,
@@ -1316,7 +1316,7 @@ where
             CibaHint::LoginHint(value) => HintName::Login(value.clone()),
             CibaHint::IdTokenHint(token) => HintName::Subject(verify_id_token_hint(
                 token,
-                &self.public_key_pem,
+                &self.auth_config,
                 client_id,
                 acceptable_issuers,
             )?),
@@ -2098,7 +2098,7 @@ mod tests {
                 .aud("rp-1")
                 .issue(&cfg)
                 .unwrap();
-        let verdict = verify_id_token_hint(&access, &cfg.jwt_public_key_pem, "rp-1", &issuers);
+        let verdict = verify_id_token_hint(&access, &cfg, "rp-1", &issuers);
         assert!(
             verdict.is_err(),
             "an at+jwt access token was accepted as an id_token_hint: {verdict:?}"
@@ -2116,7 +2116,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            verify_id_token_hint(&id, &cfg.jwt_public_key_pem, "rp-1", &issuers).unwrap(),
+            verify_id_token_hint(&id, &cfg, "rp-1", &issuers).unwrap(),
             user
         );
     }
@@ -2162,7 +2162,7 @@ mod tests {
             let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
             header.typ = typ.map(str::to_owned);
             let legacy = jsonwebtoken::encode(&header, &payload, &key).unwrap();
-            let verdict = verify_id_token_hint(&legacy, &cfg.jwt_public_key_pem, "rp-1", &issuers);
+            let verdict = verify_id_token_hint(&legacy, &cfg, "rp-1", &issuers);
             assert!(
                 verdict.is_err(),
                 "a legacy (typ {typ:?}) access token was accepted as an id_token_hint: {verdict:?}"
@@ -2186,7 +2186,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            verify_id_token_hint(&id, &cfg.jwt_public_key_pem, "rp-1", &issuers).unwrap(),
+            verify_id_token_hint(&id, &cfg, "rp-1", &issuers).unwrap(),
             user
         );
     }

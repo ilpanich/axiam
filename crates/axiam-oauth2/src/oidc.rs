@@ -1,7 +1,9 @@
 //! OpenID Connect Discovery, JWKS, and UserInfo types.
 
+use axiam_auth::keyring::{JwtKey, JwtKeyring, JwtPublicKey};
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -711,56 +713,28 @@ pub struct JwksDocument {
     pub keys: Vec<Jwk>,
 }
 
-/// Build a JWKS document from an Ed25519 public key in PEM format.
-///
-/// The PEM must contain a SubjectPublicKeyInfo structure (44 bytes
-/// when DER-decoded: 12-byte OID header + 32-byte raw Ed25519 key).
-/// The `kid` is derived deterministically as the first 16 hex
-/// characters (64 bits) of the SHA-256 hash of the raw public key bytes.
-pub fn build_jwks(public_key_pem: &str) -> Result<JwksDocument, String> {
-    // Strip PEM headers, trim whitespace (handles CRLF / trailing
-    // spaces from env vars or Windows-formatted PEMs), and decode.
-    let b64: String = public_key_pem
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with("-----"))
-        .collect();
-    let der = STANDARD
-        .decode(&b64)
-        .map_err(|e| format!("PEM decode: {e}"))?;
-
-    // Ed25519 SubjectPublicKeyInfo is exactly 44 bytes:
-    // 12-byte ASN.1/OID header + 32-byte raw public key.
-    if der.len() != 44 {
-        return Err(format!("expected 44-byte Ed25519 SPKI, got {}", der.len()));
+impl From<&JwtKey> for Jwk {
+    fn from(key: &JwtKey) -> Self {
+        match key.public() {
+            JwtPublicKey::Ed25519(raw) => Self {
+                kty: "OKP".into(),
+                crv: "Ed25519".into(),
+                x: URL_SAFE_NO_PAD.encode(raw),
+                kid: key.kid().to_owned(),
+                use_: "sig".into(),
+                alg: "EdDSA".into(),
+            },
+        }
     }
-    let raw_key = &der[12..44];
+}
 
-    // Base64url-encode the raw key bytes for the JWK `x` parameter.
-    let x = URL_SAFE_NO_PAD.encode(raw_key);
-
-    // Deterministic kid: first 16 hex chars of SHA-256(raw_key).
-    //
-    // X7 §1.3 — derived by `axiam_auth::token::ed25519_jwk_kid`, which is also
-    // what stamps the `kid` into every signed header. One definition, because
-    // a JWKS advertising one `kid` while the tokens name another is worse than
-    // no `kid` at all: the relying party looks up a key that is not there and
-    // rejects a good signature. The PEM has already been validated above, so
-    // the `None` arm is unreachable in practice and is answered with the same
-    // message the length check would have given.
-    let kid = axiam_auth::token::ed25519_jwk_kid(public_key_pem)
-        .ok_or_else(|| "expected a 44-byte Ed25519 SPKI".to_owned())?;
-
-    Ok(JwksDocument {
-        keys: vec![Jwk {
-            kty: "OKP".into(),
-            crv: "Ed25519".into(),
-            x,
-            kid,
-            use_: "sig".into(),
-            alg: "EdDSA".into(),
-        }],
-    })
+/// The JWKS document at `now`: the active signing key first, then the next and
+/// the previous ones around a key change (#1104). Exactly the keys whose tokens
+/// the server accepts, each under the `kid` it stamps into a token's header.
+pub fn build_jwks(ring: &JwtKeyring, now: DateTime<Utc>) -> JwksDocument {
+    JwksDocument {
+        keys: ring.published(now).map(Jwk::from).collect(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1506,13 +1480,35 @@ mod tests {
         }
     }
 
+    fn jwks_of(pem: &str) -> JwksDocument {
+        let config = axiam_auth::AuthConfig {
+            jwt_public_key_pem: pem.into(),
+            ..Default::default()
+        };
+        build_jwks(&config.keyring().expect("a good key"), Utc::now())
+    }
+
+    /// Without the settings of a key change the document is, byte for byte, the
+    /// one 1.8 serves for this key.
+    #[test]
+    fn a_single_key_is_published_as_in_1_8() {
+        let pem = "\
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
+-----END PUBLIC KEY-----";
+        assert_eq!(
+            serde_json::to_string(&jwks_of(pem)).unwrap(),
+            r#"{"keys":[{"kty":"OKP","crv":"Ed25519","x":"cweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs","kid":"2f3403f5b7be848d","use":"sig","alg":"EdDSA"}]}"#
+        );
+    }
+
     #[test]
     fn jwks_parses_ed25519_pem() {
         let pem = "\
 -----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
 -----END PUBLIC KEY-----";
-        let jwks = build_jwks(pem).unwrap();
+        let jwks = jwks_of(pem);
         assert_eq!(jwks.keys.len(), 1);
         assert_eq!(jwks.keys[0].kty, "OKP");
         assert_eq!(jwks.keys[0].crv, "Ed25519");
@@ -1528,8 +1524,8 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
 -----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
 -----END PUBLIC KEY-----";
-        let jwks1 = build_jwks(pem).unwrap();
-        let jwks2 = build_jwks(pem).unwrap();
+        let jwks1 = jwks_of(pem);
+        let jwks2 = jwks_of(pem);
         assert_eq!(jwks1.keys[0].kid, jwks2.keys[0].kid);
     }
 
@@ -1622,7 +1618,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
 -----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
 -----END PUBLIC KEY-----";
-        let published = build_jwks(pem).unwrap().keys[0].kid.clone();
+        let published = jwks_of(pem).keys[0].kid.clone();
         let stamped =
             axiam_auth::token::ed25519_jwk_kid(pem).expect("a valid Ed25519 SPKI yields a kid");
         assert_eq!(published, stamped);
@@ -1631,9 +1627,8 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
         assert!(published.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
-    /// A PEM the signer cannot derive a `kid` from is not an outage: the
-    /// header simply goes unnamed, exactly as it did before X7. It is the
-    /// JWKS endpoint's job to complain about the key.
+    /// A PEM that is no key has no `kid` and no key ring, so nothing is
+    /// published or signed with it.
     #[test]
     fn an_unusable_pem_yields_no_kid_rather_than_an_error() {
         for bad in [
@@ -1642,10 +1637,11 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
         ] {
             assert_eq!(axiam_auth::token::ed25519_jwk_kid(bad), None, "{bad:?}");
-            assert!(
-                build_jwks(bad).is_err(),
-                "{bad:?} must still fail at the JWKS endpoint"
-            );
+            let config = axiam_auth::AuthConfig {
+                jwt_public_key_pem: bad.into(),
+                ..Default::default()
+            };
+            assert!(config.keyring().is_err(), "{bad:?} must publish nothing");
         }
     }
 }

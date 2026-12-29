@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.8.0",
-    "x-axiam-spec-digest": "sha256:f0169a6db4f11011ff5488f7f690beaa92be725075e45b56ef9e7eaac89ff91e"
+    "x-axiam-spec-digest": "sha256:037bb8b91c6868d0a9a8d1ae48816ec02aacfeb23d027fb97627acd6f2ded250"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -16163,7 +16163,7 @@
           "oauth2"
         ],
         "summary": "`GET /oauth2/authorize/logout` (and `/t/{tenant_id}/oauth2/authorize/logout`)\n— where every RP-initiated logout finishes (T23.1.8, P23W1-10).",
-        "description": "It sits *under* the authorization endpoint's path for one reason: RFC 6265\n§5.1.4 path-match sends the `axiam_op_session` copy scoped to that path\nhere, and to nowhere else a logout could be handled.\n\n- **The cookie names a live session**: no valid hint ended it, so the person\n  is asked (RP-Initiated Logout 1.0 §2) and nothing changes until they\n  answer. See [`confirm_end_session_at_cookie_path`].\n- **It names none**: the logout is done. Every OP-cookie copy for the tenant\n  and the API cookies are cleared, and the browser continues to an\n  allow-listed `post_logout_redirect_uri` or AXIAM's own page.\n\nPublic (a logout must work for a session that is already gone) and\nrate-limited with the `end_session` preset under its own bucket.",
+        "description": "Asks whether to sign out when no valid hint ended the browser's session, and\nfinishes the logout otherwise.\n\nIt sits *under* the authorization endpoint's path for one reason: RFC 6265\n§5.1.4 path-match sends the `axiam_op_session` copy scoped to that path\nhere, and to nowhere else a logout could be handled.\n\n- **The cookie names a live session**: no valid hint ended it, so the person\n  is asked (RP-Initiated Logout 1.0 §2) and nothing changes until they\n  answer. See [`confirm_end_session_at_cookie_path`].\n- **It names none**: the logout is done. Every OP-cookie copy for the tenant\n  and the API cookies are cleared, and the browser continues to an\n  allow-listed `post_logout_redirect_uri` or AXIAM's own page.\n\nPublic (a logout must work for a session that is already gone) and\nrate-limited with the `end_session` preset under its own bucket.",
         "operationId": "end_session_at_cookie_path",
         "parameters": [
           {

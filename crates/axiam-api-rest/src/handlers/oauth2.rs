@@ -7220,6 +7220,9 @@ fn logout_confirmation_token(op_session: &str) -> String {
 /// `GET /oauth2/authorize/logout` (and `/t/{tenant_id}/oauth2/authorize/logout`)
 /// — where every RP-initiated logout finishes (T23.1.8, P23W1-10).
 ///
+/// Asks whether to sign out when no valid hint ended the browser's session, and
+/// finishes the logout otherwise.
+///
 /// It sits *under* the authorization endpoint's path for one reason: RFC 6265
 /// §5.1.4 path-match sends the `axiam_op_session` copy scoped to that path
 /// here, and to nowhere else a logout could be handled.

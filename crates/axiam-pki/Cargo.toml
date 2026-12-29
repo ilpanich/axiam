@@ -20,7 +20,6 @@ rcgen = { workspace = true, features = ["x509-parser"] }
 x509-parser = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-aes-gcm = { workspace = true }
 rand = { workspace = true }
 # RSA-4096 certificate key generation. rcgen delegates to *ring*, which
 # implements RSA signing but deliberately implements no RSA key *generation*, so
@@ -57,6 +56,8 @@ pem = { workspace = true }
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false }
 
 [dev-dependencies]
+# Test-only: the decryption of 1.8.0, frozen in axiam-core's tests.
+aes-gcm = { workspace = true }
 axiam-db = { workspace = true }
 # Test-only (tests/ecdsa_ca_test.rs): verify issued chains with the provider
 # every AXIAM TLS endpoint uses, and show ring's would refuse a P-521 one.

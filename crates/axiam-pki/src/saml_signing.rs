@@ -30,7 +30,7 @@
 
 use std::sync::Arc;
 
-use axiam_core::ca_keys::{CaKeyCustody, CaKeyRef, StoredCaKey};
+use axiam_core::ca_keys::{CaKeyCustody, CaKeyRef, KeyPurpose, StoredCaKey};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
 use axiam_core::models::certificate::{CertificateType, CreateCertificate, KeyAlgorithm};
@@ -194,7 +194,10 @@ where
         // signs on every assertion, so a Vault round trip per sign-in is the
         // wrong latency, and `VaultPki` cannot hold an exported key at all.
         let custodian = self.custodians.store_for(CaKeyCustody::Database)?;
-        let key = match custodian.store(org_id, id, &private_key_pem).await? {
+        let key = match custodian
+            .store(KeyPurpose::SamlIdp, org_id, id, &private_key_pem)
+            .await?
+        {
             StoredCaKey::Inline(ciphertext) => SealedSamlIdpKey {
                 custody: custodian.custody(),
                 locator: None,
@@ -241,6 +244,7 @@ where
         let key_ref = CaKeyRef {
             organization_id: org_id,
             ca_id: sealed.credential.id,
+            purpose: KeyPurpose::SamlIdp,
             custody: sealed.key.custody,
             locator: sealed.key.locator.clone().unwrap_or_default(),
         };

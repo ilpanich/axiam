@@ -9,7 +9,7 @@
 #[allow(dead_code)] // only the fake Vault is used here
 mod support;
 
-use axiam_core::ca_keys::{CaKeyCustody, CaKeyRef, CaKeyStore, StoredCaKey};
+use axiam_core::ca_keys::{CaKeyCustody, CaKeyRef, CaKeyStore, KeyPurpose, StoredCaKey};
 use axiam_pki::{VaultCaKeyConfig, VaultCaKeyStore};
 use serde_json::json;
 use support::VaultServer;
@@ -36,6 +36,7 @@ fn key_ref(org: Uuid, ca: Uuid) -> CaKeyRef {
     CaKeyRef {
         organization_id: org,
         ca_id: ca,
+        purpose: KeyPurpose::Ca,
         custody: CaKeyCustody::Vault,
         locator: format!("{PREFIX}/{org}/{ca}"),
     }
@@ -65,7 +66,10 @@ async fn store_writes_the_key_and_returns_a_locator_without_the_address() {
         .mount(&server)
         .await;
 
-    let stored = store_for(&server).store(org, ca, PEM).await.unwrap();
+    let stored = store_for(&server)
+        .store(KeyPurpose::Ca, org, ca, PEM)
+        .await
+        .unwrap();
 
     match stored {
         StoredCaKey::Referenced(locator) => {
@@ -92,7 +96,7 @@ async fn store_sends_the_key_under_the_field_load_reads_back() {
         .await;
 
     let store = store_for(&server);
-    store.store(org, ca, PEM).await.unwrap();
+    store.store(KeyPurpose::Ca, org, ca, PEM).await.unwrap();
 
     let request = &server.received_requests().await.unwrap()[0];
     let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
@@ -114,7 +118,7 @@ async fn a_refused_write_names_the_policy_rather_than_the_status_alone() {
         .await;
 
     let err = store_for(&server)
-        .store(Uuid::new_v4(), Uuid::new_v4(), PEM)
+        .store(KeyPurpose::Ca, Uuid::new_v4(), Uuid::new_v4(), PEM)
         .await
         .unwrap_err();
     let msg = err.to_string();
@@ -150,7 +154,7 @@ async fn a_sealed_vault_is_not_reported_as_a_policy_problem() {
         .await;
 
     let err = store_for(&server)
-        .store(Uuid::new_v4(), Uuid::new_v4(), PEM)
+        .store(KeyPurpose::Ca, Uuid::new_v4(), Uuid::new_v4(), PEM)
         .await
         .unwrap_err();
     let msg = err.to_string();
@@ -403,7 +407,7 @@ async fn an_unreachable_vault_names_the_operation_that_failed() {
         (
             "store",
             store
-                .store(r.organization_id, r.ca_id, PEM)
+                .store(r.purpose, r.organization_id, r.ca_id, PEM)
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -449,7 +453,11 @@ async fn a_redirect_from_vault_is_an_error_and_the_other_host_sees_nothing() {
     let host = host.host_str().unwrap();
 
     let errors = [
-        store.store(org, ca, PEM).await.unwrap_err().to_string(),
+        store
+            .store(KeyPurpose::Ca, org, ca, PEM)
+            .await
+            .unwrap_err()
+            .to_string(),
         store
             .load(&key_ref(org, ca), None)
             .await

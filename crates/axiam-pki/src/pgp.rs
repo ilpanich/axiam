@@ -1,5 +1,6 @@
 //! OpenPGP key management — generation, audit signing, and encryption.
 
+use axiam_core::at_rest::{AtRestKeyring, Location};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
 use axiam_core::models::audit::AuditLogEntry;
@@ -19,16 +20,17 @@ use pgp::types::{KeyDetails, KeyVersion, Password};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::PkiConfig;
-use crate::crypto::{decrypt_secret, encrypt_secret, os_rng};
+use crate::crypto::os_rng;
 
 /// Service for OpenPGP key management, audit signing, and encryption.
 #[derive(Clone)]
 pub struct PgpService<R> {
     repo: R,
-    config: PkiConfig,
+    /// Seals the signing keys; `None` when no key is configured.
+    keyring: Option<AtRestKeyring>,
     /// Shared bounding semaphore for CPU-bound crypto (CQ-B02).
     crypto_semaphore: Arc<Semaphore>,
     /// How long an acquire of that semaphore waits before `503` (#671).
@@ -39,7 +41,7 @@ impl<R: PgpKeyRepository> PgpService<R> {
     pub fn new(repo: R, config: PkiConfig, crypto_semaphore: Arc<Semaphore>) -> Self {
         Self {
             repo,
-            config,
+            keyring: config.keyring(),
             crypto_semaphore,
             permit_wait: crate::permit::DEFAULT_PERMIT_WAIT,
         }
@@ -51,6 +53,15 @@ impl<R: PgpKeyRepository> PgpService<R> {
     pub fn with_permit_wait(mut self, wait: std::time::Duration) -> Self {
         self.permit_wait = wait;
         self
+    }
+
+    fn keyring(&self) -> AxiamResult<&AtRestKeyring> {
+        self.keyring.as_ref().ok_or_else(|| {
+            AxiamError::Internal(
+                "AXIAM__AUTH__PKI_ENCRYPTION_KEY not set — CA/cert key encryption unavailable"
+                    .into(),
+            )
+        })
     }
 
     /// Generate an OpenPGP keypair.
@@ -65,22 +76,29 @@ impl<R: PgpKeyRepository> PgpService<R> {
             crate::permit::bounded_permit(&self.crypto_semaphore, self.permit_wait).await?;
 
         let algorithm = input.algorithm.clone();
-        let (private_key_armored, public_key_armored, fingerprint) =
-            tokio::task::spawn_blocking(move || -> AxiamResult<(String, String, String)> {
-                let secret_key = generate_keypair(&algorithm, &user_id)?;
-                let public_key = secret_key.to_public_key();
+        let (mut private_key_armored, public_key_armored, fingerprint) =
+            tokio::task::spawn_blocking(
+                move || -> AxiamResult<(Zeroizing<String>, String, String)> {
+                    let secret_key = generate_keypair(&algorithm, &user_id)?;
+                    let public_key = secret_key.to_public_key();
 
-                let private_key_armored: String = secret_key
-                    .to_armored_string(ArmorOptions::default())
-                    .map_err(|e| AxiamError::Crypto(format!("failed to armor private key: {e}")))?;
+                    let private_key_armored = secret_key
+                        .to_armored_string(ArmorOptions::default())
+                        .map(Zeroizing::new)
+                        .map_err(|e| {
+                            AxiamError::Crypto(format!("failed to armor private key: {e}"))
+                        })?;
 
-                let public_key_armored: String = public_key
-                    .to_armored_string(ArmorOptions::default())
-                    .map_err(|e| AxiamError::Crypto(format!("failed to armor public key: {e}")))?;
+                    let public_key_armored: String = public_key
+                        .to_armored_string(ArmorOptions::default())
+                        .map_err(|e| {
+                            AxiamError::Crypto(format!("failed to armor public key: {e}"))
+                        })?;
 
-                let fingerprint = hex::encode(public_key.fingerprint());
-                Ok((private_key_armored, public_key_armored, fingerprint))
-            })
+                    let fingerprint = hex::encode(public_key.fingerprint());
+                    Ok((private_key_armored, public_key_armored, fingerprint))
+                },
+            )
             .await
             .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
 
@@ -88,13 +106,11 @@ impl<R: PgpKeyRepository> PgpService<R> {
         // Encryption key must be present for non-export keys (SEC-012).
         let is_export = input.purpose == PgpKeyPurpose::Export;
         let encrypted_private_key = if !is_export {
-            let enc_key = self.config.encryption_key.ok_or_else(|| {
-                AxiamError::Internal(
-                    "AXIAM__AUTH__PKI_ENCRYPTION_KEY not set — CA/cert key encryption unavailable"
-                        .into(),
-                )
-            })?;
-            Some(encrypt_secret(private_key_armored.as_bytes(), &enc_key)?)
+            let at = Location::pgp_private_key(input.tenant_id, &fingerprint);
+            Some(
+                self.keyring()?
+                    .seal_bytes(&at, private_key_armored.as_bytes())?,
+            )
         } else {
             None
         };
@@ -113,7 +129,7 @@ impl<R: PgpKeyRepository> PgpService<R> {
 
         // Only return private key for Export keys; AuditSigning keys are server-side only.
         let returned_private_key = if is_export {
-            Some(private_key_armored)
+            Some(std::mem::take(&mut *private_key_armored))
         } else {
             None
         };
@@ -153,15 +169,8 @@ impl<R: PgpKeyRepository> PgpService<R> {
             .as_ref()
             .ok_or_else(|| AxiamError::Crypto("signing key has no encrypted private key".into()))?;
 
-        let enc_key = self.config.encryption_key.ok_or_else(|| {
-            AxiamError::Internal(
-                "AXIAM__AUTH__PKI_ENCRYPTION_KEY not set — CA/cert key encryption unavailable"
-                    .into(),
-            )
-        })?;
-        let private_key_pem = decrypt_secret(encrypted_pk, &enc_key)?;
-        let mut private_key_armored = String::from_utf8(private_key_pem)
-            .map_err(|e| AxiamError::Crypto(format!("invalid UTF-8 in private key: {e}")))?;
+        let at = Location::pgp_private_key(tenant_id, &signing_key.fingerprint);
+        let private_key_armored = self.keyring()?.open(&at, encrypted_pk.as_slice())?;
 
         // CPU-bound PGP signing runs in spawn_blocking behind semaphore (CQ-B02).
         let _permit =
@@ -174,10 +183,12 @@ impl<R: PgpKeyRepository> PgpService<R> {
             .map_err(|e| AxiamError::Crypto(format!("failed to serialize entries: {e}")))?;
 
         let signed_msg = tokio::task::spawn_blocking(move || -> AxiamResult<String> {
-            let (secret_key, _) = SignedSecretKey::from_string(&private_key_armored)
+            let armored = std::str::from_utf8(&private_key_armored)
+                .map_err(|e| AxiamError::Crypto(format!("invalid UTF-8 in private key: {e}")))?;
+            let (secret_key, _) = SignedSecretKey::from_string(armored)
                 .map_err(|e| AxiamError::Crypto(format!("failed to parse private key: {e}")))?;
-            // Scrub the decrypted armored private key once parsed (defense-in-depth).
-            private_key_armored.zeroize();
+            // The decrypted text is wiped as soon as it is parsed.
+            drop(private_key_armored);
 
             let mut msg_builder = MessageBuilder::from_bytes("audit-batch", data);
             msg_builder.sign(

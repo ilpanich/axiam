@@ -51,7 +51,7 @@ async fn setup_db() -> Surreal<TestDb> {
 /// failure mode this asserts against.
 #[tokio::test]
 async fn ca_custody_without_any_key_source_defers_its_refusal_to_first_use() {
-    let custodians = axiam_pki::custodians_from_env(None)
+    let custodians = axiam_pki::custodians_from_env(None::<[u8; 32]>)
         .expect("a deployment that issues no certificates must still boot");
     assert_eq!(
         custodians.default_custody(),

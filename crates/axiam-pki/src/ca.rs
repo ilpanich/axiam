@@ -2,7 +2,7 @@
 
 use axiam_core::ca_keys::{
     CaGenerationRequest, CaKeyCustody, CaKeyRef, CaKeyStore, IntermediateCaRequest,
-    IntermediateSigningRequest, IntermediateSpec, StoredCaKey,
+    IntermediateSigningRequest, IntermediateSpec, KeyPurpose, StoredCaKey,
 };
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::certificate::{
@@ -218,7 +218,12 @@ impl<R: CaCertificateRepository> CaService<R> {
             .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
 
         let stored = store
-            .store(input.organization_id, ca_id, &private_key_pem)
+            .store(
+                KeyPurpose::Ca,
+                input.organization_id,
+                ca_id,
+                &private_key_pem,
+            )
             .await?;
         let (encrypted_private_key, key_locator) = split_stored(stored);
 
@@ -870,6 +875,7 @@ impl<R: CaCertificateRepository> CaService<R> {
         CaKeyRef {
             organization_id: certificate.organization_id,
             ca_id: certificate.id,
+            purpose: KeyPurpose::Ca,
             custody: certificate.key_custody,
             locator: certificate.key_locator.clone().unwrap_or_default(),
         }
@@ -1135,6 +1141,7 @@ impl<R: CaCertificateRepository> CaService<R> {
                         let target_ref = CaKeyRef {
                             organization_id,
                             ca_id: id,
+                            purpose: KeyPurpose::Ca,
                             custody: target.custody(),
                             locator: locator.unwrap_or_default(),
                         };

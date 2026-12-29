@@ -1,5 +1,7 @@
 //! PKI configuration types.
 
+use axiam_core::at_rest::{AtRestFormat, AtRestKeyring};
+
 /// PKI configuration — holds the AES-256-GCM key for encrypting CA private keys,
 /// plus the FIDO MDS3 ingestion settings (D10, X3).
 ///
@@ -15,6 +17,11 @@
 #[derive(Clone)]
 pub struct PkiConfig {
     pub encryption_key: Option<[u8; 32]>,
+    /// The other key while `encryption_key` is being changed; see
+    /// [`AtRestKeyring`].
+    pub encryption_key_previous: Option<[u8; 32]>,
+    /// The form the private keys are written in.
+    pub at_rest_format: AtRestFormat,
 
     /// Whether a certificate's common name may start with `system:` (S2-R4).
     /// Kubernetes reads the common name as the user name and gives those names
@@ -78,12 +85,26 @@ pub const DEFAULT_MDS_REFRESH_INTERVAL_SECS: u64 = 604_800;
 /// Default expected leaf DNS name on the MDS BLOB signing certificate (D4/D10).
 pub const DEFAULT_MDS_LEAF_DNS: &str = "mds.fidoalliance.org";
 
+impl PkiConfig {
+    /// The keys that seal private keys, or `None` when none is configured.
+    #[must_use]
+    pub fn keyring(&self) -> Option<AtRestKeyring> {
+        AtRestKeyring::configured(
+            self.encryption_key.as_ref(),
+            self.encryption_key_previous.as_ref(),
+            self.at_rest_format,
+        )
+    }
+}
+
 impl Default for PkiConfig {
     /// No encryption key configured, no `system:` common names, and MDS
     /// ingestion fully disabled (no outbound calls).
     fn default() -> Self {
         Self {
             encryption_key: None,
+            encryption_key_previous: None,
+            at_rest_format: AtRestFormat::default(),
             allow_system_common_names: false,
             mds_enabled: false,
             mds_blob_url: DEFAULT_MDS_BLOB_URL.to_string(),

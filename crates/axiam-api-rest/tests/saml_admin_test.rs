@@ -328,7 +328,7 @@ async fn world_on(db: Surreal<TestDb>) -> World {
         SurrealGroupRepository::new(db.clone()),
     ));
     let custodians = Arc::new(
-        axiam_pki::ca_key_store::custodians_from(Some(runtime_bytes()), &|_| None).unwrap(),
+        axiam_pki::ca_key_store::custodians_from(Some(runtime_bytes().into()), &|_| None).unwrap(),
     );
     World {
         db,
@@ -414,7 +414,12 @@ impl World {
             .custodians
             .store_for(CaKeyCustody::Database)
             .unwrap()
-            .store(self.org_id, id, &pair.serialize_pem())
+            .store(
+                axiam_core::ca_keys::KeyPurpose::SamlIdp,
+                self.org_id,
+                id,
+                &pair.serialize_pem(),
+            )
             .await
             .unwrap();
         let StoredCaKey::Inline(ciphertext) = sealed else {

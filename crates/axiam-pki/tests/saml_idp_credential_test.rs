@@ -13,6 +13,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use axiam_core::at_rest::{AtRestFormat, AtRestKeyring};
 use axiam_core::ca_keys::CaKeyCustody;
 use axiam_core::error::AxiamError;
 use axiam_core::models::certificate::{
@@ -84,6 +85,10 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(custodians()).await
+}
+
+async fn rig_with(custodians: Arc<axiam_pki::CaKeyCustodians>) -> Rig {
     let db = Surreal::new::<Mem>(()).await.unwrap();
     db.use_ns("test").use_db("test").await.unwrap();
     axiam_db::run_migrations(&db).await.unwrap();
@@ -96,11 +101,11 @@ async fn rig() -> Rig {
         cert_repo.clone(),
         pki_config(),
         sem.clone(),
-        custodians(),
+        custodians.clone(),
     );
     Rig {
-        cas: CaService::new(ca_repo.clone(), pki_config(), sem, custodians()),
-        svc: SamlIdpCredentialService::new(certs.clone(), custodians(), creds.clone()),
+        cas: CaService::new(ca_repo.clone(), pki_config(), sem, custodians.clone()),
+        svc: SamlIdpCredentialService::new(certs.clone(), custodians, creds.clone()),
         certs,
         ca_repo,
         cert_repo,
@@ -382,6 +387,41 @@ async fn an_issued_credential_has_the_saml_profile_chains_to_its_ca_and_seals_it
     );
     let sealed_left = rig.creds.get_active_sealed(tenant).await.unwrap().is_some();
     assert!(!sealed_left);
+}
+
+/// In the envelope, the key opens for the organization it was issued in and for
+/// no other: what the assertion signer asks for is what the seal is bound to.
+#[tokio::test]
+async fn an_enveloped_key_opens_only_for_its_organization() {
+    let ring = AtRestKeyring::new(&pki_encryption_key(), None, AtRestFormat::Envelope);
+    let rig = rig_with(Arc::new(
+        axiam_pki::custodians_from_env(Some(ring)).expect("test CA custodians"),
+    ))
+    .await;
+    let (org, tenant) = (Uuid::new_v4(), Uuid::new_v4());
+    let (_root, ca) = rig.tenant_ca(org, tenant, 1825).await;
+    rig.svc
+        .issue(
+            org,
+            tenant,
+            IssuingScope::Tenant,
+            ca.id,
+            365,
+            SamlIdpCredentialStatus::Active,
+        )
+        .await
+        .expect("issuance");
+
+    let sealed = rig.creds.get_active_sealed(tenant).await.unwrap().unwrap();
+    assert!(sealed.key.ciphertext.unwrap().starts_with(b"axe1:"));
+    let opened = rig.svc.get_active_signing_key(org, tenant).await.unwrap();
+    assert!(opened.unwrap().private_key_pem.contains("PRIVATE KEY"));
+    assert!(
+        rig.svc
+            .get_active_signing_key(Uuid::new_v4(), tenant)
+            .await
+            .is_err()
+    );
 }
 
 /// A credential can be issued into the `next` slot beside an active one, and the

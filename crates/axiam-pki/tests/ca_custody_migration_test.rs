@@ -16,7 +16,7 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use axiam_core::ca_keys::{CaKeyCustody, CaKeyRef, CaKeyStore as _};
+use axiam_core::ca_keys::{CaKeyCustody, CaKeyRef, CaKeyStore as _, KeyPurpose};
 use axiam_core::error::AxiamError;
 use axiam_core::models::certificate::{CreateCaCertificate, KeyAlgorithm};
 use axiam_core::repository::CaCertificateRepository as _;
@@ -785,6 +785,7 @@ async fn an_issuer_that_is_not_this_cas_is_not_adopted() {
             &CaKeyRef {
                 organization_id: org,
                 ca_id: id,
+                purpose: KeyPurpose::Ca,
                 custody: CaKeyCustody::Database,
                 locator: String::new(),
             },

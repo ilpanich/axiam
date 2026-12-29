@@ -1224,6 +1224,8 @@ where
     // reproduces `PkiConfig::default()`'s documented behavior exactly.
     let pki_config = PkiConfig {
         encryption_key: config.pki_encryption_key,
+        encryption_key_previous: config.pki_encryption_key_previous,
+        at_rest_format: config.auth.at_rest_format,
         // S2-R4: off unless the operator turns it on.
         allow_system_common_names: std::env::var("AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES")
             .is_ok_and(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes")),
@@ -1297,7 +1299,7 @@ where
     // that configured neither issues no certificates and boots without either;
     // it learns what to set when it first tries to generate a CA.
     let ca_custodians = Arc::new(
-        axiam_pki::custodians_from_env(pki_config.encryption_key)
+        axiam_pki::custodians_from_env(pki_config.keyring())
             .map_err(|e| std::io::Error::other(format!("CA key custody: {e}")))?,
     );
     match ca_custodians.default_custody() {

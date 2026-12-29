@@ -118,6 +118,16 @@ impl std::str::FromStr for CaKeyCustody {
     }
 }
 
+/// What a key handed to a [`CaKeyStore`] signs. An inlining custodian binds the
+/// ciphertext to it, so that a key moved from one table to the other does not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyPurpose {
+    /// Certificates; the ciphertext is in the `ca_certificate` row.
+    Ca,
+    /// SAML assertions; the ciphertext is in the `saml_idp_credential` row.
+    SamlIdp,
+}
+
 /// Everything needed to find one CA's private key again.
 ///
 /// Carries the custodian as well as the locator, so a caller holding one of
@@ -126,7 +136,10 @@ impl std::str::FromStr for CaKeyCustody {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaKeyRef {
     pub organization_id: Uuid,
+    /// The id of the row the key belongs to: a CA's, or a credential's for
+    /// [`KeyPurpose::SamlIdp`].
     pub ca_id: Uuid,
+    pub purpose: KeyPurpose,
     pub custody: CaKeyCustody,
     /// Where the custodian put it. A Vault path; empty for `Database`, whose
     /// locator is the row itself.
@@ -319,6 +332,7 @@ pub trait CaKeyStore: Send + Sync {
     /// nowhere.
     fn store<'a>(
         &'a self,
+        purpose: KeyPurpose,
         organization_id: Uuid,
         ca_id: Uuid,
         private_key_pem: &'a str,
@@ -394,7 +408,7 @@ pub trait CaKeyStore: Send + Sync {
         private_key_pem: &'a str,
     ) -> Pin<Box<dyn Future<Output = AxiamResult<StoredCaKey>> + Send + 'a>> {
         let _ = certificate_pem;
-        self.store(organization_id, ca_id, private_key_pem)
+        self.store(KeyPurpose::Ca, organization_id, ca_id, private_key_pem)
     }
 
     /// Whether signing happens inside the custodian.
@@ -577,6 +591,7 @@ mod tests {
     impl CaKeyStore for MinimalCustodian {
         fn store<'a>(
             &'a self,
+            _purpose: KeyPurpose,
             _organization_id: Uuid,
             _ca_id: Uuid,
             private_key_pem: &'a str,
@@ -616,6 +631,7 @@ mod tests {
         CaKeyRef {
             organization_id: Uuid::new_v4(),
             ca_id: Uuid::new_v4(),
+            purpose: KeyPurpose::Ca,
             custody: CaKeyCustody::Database,
             locator: "locator".to_string(),
         }

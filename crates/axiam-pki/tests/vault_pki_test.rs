@@ -11,7 +11,7 @@
 #[allow(dead_code)] // only the CSR builder is used here
 mod support;
 
-use axiam_core::ca_keys::{CaKeyCustody, CaKeyRef, CaKeyStore};
+use axiam_core::ca_keys::{CaKeyCustody, CaKeyRef, CaKeyStore, KeyPurpose};
 use axiam_core::error::AxiamError;
 use axiam_core::models::certificate::{
     CertificateStatus, CertificateType, CreateCaCertificate, CreateCertificate,
@@ -389,6 +389,7 @@ async fn the_key_cannot_be_loaded_and_the_refusal_says_why() {
     let key_ref = CaKeyRef {
         organization_id: Uuid::nil(),
         ca_id: Uuid::nil(),
+        purpose: KeyPurpose::Ca,
         custody: CaKeyCustody::VaultPki,
         locator: String::new(),
     };

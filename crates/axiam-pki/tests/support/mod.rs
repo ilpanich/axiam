@@ -2,6 +2,7 @@
 
 /// The AES-256-GCM key a test deployment wraps CA keys with: random per
 /// process, stable within one, so no key-shaped literal appears in the source.
+#[allow(dead_code)]
 pub fn test_key() -> [u8; 32] {
     static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
     *KEY.get_or_init(|| {

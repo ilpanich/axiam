@@ -1030,8 +1030,9 @@ unreachable port cost an afternoon.
 
 On your PC, in an AXIAM checkout at the **same tag** as the VM:
 
-1. Create a **dedicated** organization and tenant for certification (for example `oidf` /
-   `certification`) in the console. Keep it separate from any showcase tenant (§12) and change
+1. Create a **dedicated** tenant for certification (for example `certification`) in the console,
+   in the organization your administrator belongs to: the registrars reach it from that
+   administrator's session. Keep it separate from any showcase tenant (§12) and change
    nothing in it between certification and re-certification.
 2. `just conformance-certs` writes `conformance/certs/` (CA-issued and self-signed client
    certificates). Copy **only** `ca.crt` to the VM as the client-CA bundle:

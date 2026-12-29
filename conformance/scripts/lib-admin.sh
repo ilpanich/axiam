@@ -113,48 +113,32 @@ admin_login() {
   _ADMIN_MODE="session"
   echo "[admin] signed in as $user (session + CSRF)"
 
-  # --- resolve the tenant this session actually writes into ----------------
+  # --- the tenant this session writes into ---------------------------------
   #
-  # This is not belt-and-braces; it fixes a silent, expensive failure.
+  # AXIAM takes it from the session or from `X-Axiam-Tenant` (axiam_api sends
+  # that when AXIAM_TENANT_ID is set), and IGNORES a `?tenant_id=` query. Clients
+  # created in another tenant than the harness believes fail much later, as a
+  # `401 authentication_failed` at the authorization endpoint, so /auth/me is
+  # asked which tenant it really is, before anything is written.
   #
-  # suite.env carried a hard-coded AXIAM_TENANT_ID, and the registrars passed it
-  # as `?tenant_id=` on every create. AXIAM IGNORES that parameter for an
-  # admin-session caller — the tenant a session acts in comes from the session,
-  # not from a query string a caller could move — so every conformance client
-  # and the test user were created in the ADMIN's tenant while the harness went
-  # on believing they were somewhere else. Nothing failed. The clients existed,
-  # the registrar printed their ids, and the authorization endpoint then
-  # answered `401 authentication_failed` for a client it could not find in the
-  # tenant it was asked about. That reads as a broken login hop and is a wrong
-  # constant.
-  #
-  # So the tenant is DISCOVERED, once, from the session that will do the
-  # writing, and recorded in the gitignored file. A committed UUID cannot be
-  # right for two deployments anyway.
-  #
-  # Note `tenant_slug` here is usually `organization`, not `default`: the
-  # bootstrap admin is an ORGANIZATION-level principal and its home tenant is
-  # the organization-scope row. The browser automation needs the slug, and
-  # guessing `default` puts the sign-in form in a tenant with no users in it.
-  local me
-  me=$(axiam_api GET "/api/v1/auth/me" 2>/dev/null || true)
-  local tid tslug
-  tid=$(jq -r '.user.tenant_id // empty' <<<"$me")
-  tslug=$(jq -r '.user.tenant_slug // empty' <<<"$me")
-  if [ -n "$tid" ]; then
-    if [ -n "${AXIAM_TENANT_ID:-}" ] && [ "$AXIAM_TENANT_ID" != "$tid" ]; then
-      echo "[admin] NOTE: AXIAM_TENANT_ID=$AXIAM_TENANT_ID is not this session's tenant;" >&2
-      echo "[admin]       using $tid ($tslug), which is where writes actually land." >&2
-    fi
-    AXIAM_TENANT_ID="$tid"
-    AXIAM_TENANT_SLUG="$tslug"
-    export AXIAM_TENANT_ID AXIAM_TENANT_SLUG
-    conf_write_local "AXIAM_TENANT_ID=$tid" "AXIAM_TENANT_SLUG=$tslug"
-    echo "[admin] tenant $tid ($tslug)"
-  else
-    echo "[admin] WARNING: could not read the session tenant from /api/v1/auth/me;" >&2
-    echo "[admin]          falling back to AXIAM_TENANT_ID=${AXIAM_TENANT_ID:-<unset>}" >&2
+  # With AXIAM_TENANT_ID unset that is the admin's own tenant, usually
+  # `organization` rather than `default`: the bootstrap admin is an
+  # organization-level principal. The browser automation needs the slug.
+  local want="${AXIAM_TENANT_ID:-}" me tid tslug
+  me=$(axiam_api GET "/api/v1/auth/me" || true)
+  tid=$(jq -r '.user.tenant_id // empty' <<<"$me" 2>/dev/null || true)
+  tslug=$(jq -r '.user.tenant_slug // empty' <<<"$me" 2>/dev/null || true)
+  if [ -z "$tid" ] || { [ -n "$want" ] && [ "${want,,}" != "$tid" ]; }; then
+    echo "[admin] cannot work in tenant ${want:-of the admin}: $me" >&2
+    echo "[admin] AXIAM_TENANT_ID must be a tenant of organization $slug, and $user an" >&2
+    echo "[admin] organization-level admin. Remove it from suite.local.env to use the tenant of the admin itself." >&2
+    exit 1
   fi
+  AXIAM_TENANT_ID="$tid"
+  AXIAM_TENANT_SLUG="$tslug"
+  export AXIAM_TENANT_ID AXIAM_TENANT_SLUG
+  conf_write_local "AXIAM_TENANT_ID=$tid" "AXIAM_TENANT_SLUG=$tslug"
+  echo "[admin] tenant $tid ($tslug)"
 }
 
 # axiam_api <METHOD> <path> [json-body]
@@ -166,6 +150,7 @@ axiam_api() {
     session) args+=(-b "$_ADMIN_JAR" -c "$_ADMIN_JAR" -H "X-CSRF-Token: $_ADMIN_CSRF") ;;
     *) echo "[admin] admin_login was not called" >&2; exit 1 ;;
   esac
+  [ -n "${AXIAM_TENANT_ID:-}" ] && args+=(-H "X-Axiam-Tenant: $AXIAM_TENANT_ID")
   [ -n "$body" ] && args+=(-d "$body")
   curl "${args[@]}"
 }

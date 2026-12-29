@@ -19,8 +19,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 used = set()
 SESSION = {"X-CSRF-Token": "csrf-1", "Set-Cookie": "axiam_access=ok; Path=/; HttpOnly"}
-USER = {"id": "u1", "tenant_id": "t-1", "tenant_slug": "organization", "email": "conformance-user@axiam.dev",
+USER = {"id": "u1", "email": "conformance-user@axiam.dev",
         "name": {"formatted": "C T"}, "phoneNumbers": [{"value": "1"}], "addresses": [{"formatted": "a"}]}
+SLUGS = {"t-1": "organization", "t-cert": "certification"}
 store = {"metadata": {"scim": {"formatted": "C T"}}}
 
 class H(BaseHTTPRequestHandler):
@@ -50,7 +51,11 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, {}, SESSION)
         if "axiam_access=ok" not in self.headers.get("Cookie", ""): return self.reply(401, {})
         if self.command != "GET" and self.headers.get("X-CSRF-Token") != "csrf-1": return self.reply(403, {})
-        if path == "/api/v1/auth/me": return self.reply(200, {"user": USER})
+        tenant = self.headers.get("X-Axiam-Tenant", "t-1")
+        with open(sys.argv[2], "a") as log: log.write(f"tenant {tenant} {self.command} {path}\n")
+        if tenant not in SLUGS: return self.reply(403, {"error": "authorization_denied"})
+        if path == "/api/v1/auth/me":
+            return self.reply(200, {"user": {**USER, "tenant_id": tenant, "tenant_slug": SLUGS[tenant]}})
         if path == "/api/v1/organizations": return self.reply(200, {"items": [{"slug": "acme", "id": "o1"}]})
         if path.endswith("/settings"): return self.reply(200, {"oidc": {"sensitive_scopes_enabled": True}})
         if path == "/api/v1/oauth2-clients": return self.reply(201, {"client_id": "c", "client_secret": "s"})
@@ -86,6 +91,7 @@ run() { # run <user> <stdin> <command...>: sets OUT and RC
   OUT="$(printf '%s' "$input" | env NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 \
     AXIAM_ISSUER="$BASE" AXIAM_ADMIN_BASE_URL="$BASE" AXIAM_ADMIN_TOKEN='' \
     AXIAM_ADMIN_ORG_SLUG=acme AXIAM_ADMIN_USER="$user" AXIAM_ADMIN_PASSWORD="${PW-pw}" \
+    AXIAM_TENANT_ID="${TENANT-}" \
     CURL_CA_BUNDLE=/dev/null "$@" 2>&1)"
   RC=$?
 }
@@ -105,6 +111,11 @@ run unenrolled "" "${LOGIN[@]}";          expect 1 "has not enrolled" "MFA setup
 PW=wrong run plain "" "${LOGIN[@]}";      expect 1 "login failed with HTTP 401" "wrong password"
 unset PW
 
+# AXIAM_TENANT_ID is obeyed, and refused rather than replaced.
+TENANT=t-cert run plain "" "${LOGIN[@]}"; expect 0 "tenant t-cert (certification)" "configured tenant"
+TENANT=t-other run plain "" "${LOGIN[@]}"; expect 1 "cannot work in tenant t-other" "unreachable tenant"
+unset TENANT
+
 # Which CA curl gets: the harness's for the local rig, the system's elsewhere.
 ca_for() { # ca_for <admin base url>
   # shellcheck disable=SC2016 # expanded by the inner shell
@@ -117,9 +128,11 @@ ca_for() { # ca_for <admin base url>
 
 # The Basic lane creates clients AND the user with one sign-in, so one code.
 start_stub
-run mfa $'123456\n' bash "$WORK/conformance/scripts/register-clients.sh" basic
+TENANT=t-cert run mfa $'123456\n' bash "$WORK/conformance/scripts/register-clients.sh" basic
 expect 0 "conformance-user@axiam.dev is Active" "register-clients.sh basic with MFA"
 [[ "$(grep -c '/auth/login$' "$WORK/log")" = 1 ]] && ok || fail "basic lane signed in more than once"
+grep -q '^tenant t-cert POST /api/v1/oauth2-clients$' "$WORK/log" && ! grep -q '^tenant t-1 ' "$WORK/log" && ok \
+  || fail "basic lane wrote outside the configured tenant"
 
 echo "admin_login_test: $checks passed, $fails failed"
 [[ "$fails" = 0 ]]

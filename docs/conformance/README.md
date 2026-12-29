@@ -229,7 +229,8 @@ a hard-coded `AXIAM_TENANT_ID` and the registrars passed it as `?tenant_id=`.
 AXIAM ignores that parameter for an admin-session caller — the tenant a session
 acts in comes from the session — so every client and the test user were created
 in the *admin's* tenant while the harness believed otherwise. Nothing failed
-loudly. `admin_login` now discovers the tenant from `/api/v1/auth/me`.
+loudly. `admin_login` now discovers the tenant from `/api/v1/auth/me`, or, when
+`AXIAM_TENANT_ID` is set, works in that one through `X-Axiam-Tenant` and stops if it cannot.
 
 **5. And then the one that is a genuine AXIAM defect.** See below.
 

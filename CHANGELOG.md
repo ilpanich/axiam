@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a TOTP code instead of reporting a failed login.
 - The conformance registrars trust a publicly issued certificate when `AXIAM_ADMIN_BASE_URL` names a deployed
   AXIAM rather than the local rig.
+- The conformance registrars create the clients and the test user in the tenant `AXIAM_TENANT_ID` names, instead
+  of replacing it with the administrator's own.
 
 ## [1.8.0] - 2026-12-28
 

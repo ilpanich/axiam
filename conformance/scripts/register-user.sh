@@ -40,7 +40,6 @@ if [[ -z "${_ADMIN_MODE:-}" ]]; then
 fi
 
 : "${AXIAM_ISSUER:?set AXIAM_ISSUER in conformance/suite.env}"
-: "${AXIAM_TENANT_ID:?set AXIAM_TENANT_ID in conformance/suite.env}"
 
 USER_EMAIL="${CONFORMANCE_USER:-conformance-user@axiam.dev}"
 USER_NAME="${USER_EMAIL%%@*}"
@@ -54,6 +53,8 @@ if [[ -z "$USER_PASS" ]]; then
 fi
 
 if [[ -z "${_ADMIN_MODE:-}" ]]; then admin_login; fi
+# A session discovers it; a bearer cannot, so there it must be configured.
+: "${AXIAM_TENANT_ID:?set AXIAM_TENANT_ID in conformance/suite.local.env}"
 
 TENANT_QS="?tenant_id=${AXIAM_TENANT_ID}"
 

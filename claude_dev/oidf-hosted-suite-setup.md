@@ -36,8 +36,10 @@ template's `alias`** and re-register the clients (§3), because the redirect URI
 
 1. **The VM passes its own checks.** `./run.sh install` ended without a `✗`, and
    `./run.sh check-ports` is green.
-2. **A dedicated tenant exists.** Create the organization and tenant for certification in the
-   console (runbook §11.2), for example `oidf` / `certification`. Note its UUID.
+2. **A dedicated tenant exists.** In the console, create a tenant for certification, for example
+   `certification`, **in the organization your administrator belongs to**. Note its UUID. The
+   registrars switch to it from the administrator's session, and AXIAM never lets a session act
+   on another organization's tenant.
 3. **Sign in to the hosted suite** at <https://www.certification.openid.net/> with a Google or
    GitLab account *(OIDF)*. Use the account whose name you want on the published logs; it
    cannot be changed afterwards.
@@ -58,7 +60,7 @@ AXIAM_ISSUER=https://id.axiam.tech
 AXIAM_ADMIN_BASE_URL=https://id.axiam.tech
 AXIAM_MTLS_BASE_URL=https://id.axiam.tech:8443
 AXIAM_TENANT_ID=<certification tenant UUID>
-AXIAM_ORG_SLUG=oidf
+AXIAM_ORG_SLUG=<organization slug, the same as AXIAM_ADMIN_ORG_SLUG>
 AXIAM_TENANT_SLUG=certification
 AXIAM_ADMIN_ORG_SLUG=<organization slug of the super-admin>
 AXIAM_ADMIN_USER=<super-admin username>
@@ -105,7 +107,11 @@ just conformance-register
 just conformance-register-basic
 ```
 
-The second command also creates the test user.
+The second command also creates the test user, and turns on `sensitive_scopes_enabled` for the
+**whole organization**, which the `address` and `phone` modules need.
+
+Both commands must print `[admin] tenant <UUID> (certification)`. If they stop with
+`cannot work in tenant`, nothing was registered: check `AXIAM_TENANT_ID` (§2).
 
 Check that each client's `redirect_uris` start with `https://www.certification.openid.net/test/a/`.
 

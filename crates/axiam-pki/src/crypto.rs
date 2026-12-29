@@ -12,6 +12,8 @@ use aes_gcm::aead::{Aead, Generate};
 use aes_gcm::{Aes256Gcm, Key, KeyInit, Nonce};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::certificate::KeyAlgorithm;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use rcgen::{KeyPair, PKCS_RSA_SHA256};
 use rsa::PrivateKey;
 use rsa::pkcs8::der::Encode as _;
@@ -85,13 +87,17 @@ pub(crate) fn generate_keypair(algorithm: &KeyAlgorithm) -> AxiamResult<KeyPair>
     }
 }
 
+/// The operating system's generator, for long-lived keys, certificate serials
+/// and OpenPGP messages: directly, not through `rand::rng()`. `SysRng` is
+/// fallible in rand_core 0.10; `UnwrapErr` panics on an OS RNG failure, which is
+/// what rand_core 0.6's `OsRng` did.
+pub(crate) fn os_rng() -> UnwrapErr<SysRng> {
+    UnwrapErr(SysRng)
+}
+
 /// Generate an RSA-4096 key pair and load it into rcgen for signing.
 fn generate_rsa_keypair() -> AxiamResult<KeyPair> {
-    // The OS generator directly, not `rand::rng()`: this is a long-lived
-    // certificate key. `SysRng` is fallible in rand_core 0.10; `UnwrapErr`
-    // panics on an OS RNG failure, which is what rand_core 0.6's `OsRng` did.
-    let mut rng = rand::rand_core::UnwrapErr(rand::rngs::SysRng);
-    let private_key = PrivateKey::new(&mut rng, RSA_MODULUS_BITS)
+    let private_key = PrivateKey::new(&mut os_rng(), RSA_MODULUS_BITS)
         .map_err(|e| AxiamError::Certificate(format!("RSA-4096 keygen failed: {e}")))?;
 
     // PKCS#8 PEM rather than DER purely to keep the hand-off inside rcgen's own

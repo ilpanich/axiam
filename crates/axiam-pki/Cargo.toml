@@ -22,8 +22,6 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 aes-gcm = { workspace = true }
 rand = { workspace = true }
-# Required: pgp uses rand_core 0.6 CryptoRng (rsa 0.10 does not; it takes `rand`); do not upgrade until pgp does
-rand_core = { version = "0.6", features = ["getrandom"] }
 # RSA-4096 certificate key generation. rcgen delegates to *ring*, which
 # implements RSA signing but deliberately implements no RSA key *generation*, so
 # `KeyPair::generate_for(&PKCS_RSA_SHA256)` fails outright. This supplies the
@@ -32,7 +30,7 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 # promotes an existing dependency edge rather than adding a crate.
 # 0.10 (not 0.9): RUSTSEC-2023-0071 / GHSA-c38w-74pg-36hr (Marvin) is fixed
 # there. 0.10 has no `pem` feature of its own; PEM output comes from `pkcs8`'s.
-# `pgp` and `jsonwebtoken` still pull rsa 0.9 in for their own use.
+# `jsonwebtoken` still pulls rsa 0.9 in for its own use.
 rsa = "0.10"
 pkcs8 = { version = "0.11", features = ["pem"] }
 # ECDSA CSR self-signature verification (`ca::verify_ec_csr_signature`):

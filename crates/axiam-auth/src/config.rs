@@ -49,7 +49,7 @@ impl std::fmt::Display for DefaultTenantProblem {
 pub const TENANT_PATH_PREFIX: &str = "/t/";
 
 /// Configuration for the authentication service.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct AuthConfig {
     /// PEM-encoded Ed25519 private key for JWT signing.
@@ -524,6 +524,84 @@ pub struct AuthConfig {
     /// The default matches the decision cache's TTL, so the two caches bound
     /// the same window.
     pub session_validation_cache_ttl_secs: u64,
+}
+
+/// Every field but the values of keys. The compiler refuses a new field that is
+/// missing here. A public key is not shown either, because a private one may stand
+/// in its place by mistake. The peppers and the JWT key ring show no content of
+/// their own accord.
+impl std::fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const HIDDEN: &str = "[redacted]";
+        macro_rules! show {
+            (pem { $($pem:ident)* } keys { $($key:ident)* } shown { $($shown:ident)* }) => {{
+                let Self { $($pem,)* $($key,)* $($shown,)* } = self;
+                let mut out = f.debug_struct("AuthConfig");
+                $(out.field(stringify!($pem), &if $pem.is_empty() { "" } else { HIDDEN });)*
+                $(out.field(stringify!($key), &$key.map(|_| HIDDEN));)*
+                $(out.field(stringify!($shown), $shown);)*
+                out.finish()
+            }};
+        }
+        show! {
+            pem {
+                jwt_private_key_pem
+                jwt_public_key_pem
+                jwt_next_public_keys_pem
+                jwt_previous_public_keys_pem
+            }
+            keys {
+                mfa_encryption_key
+                federation_encryption_key
+                opaque_session_key
+                opaque_setup_key
+                mfa_encryption_key_previous
+                federation_encryption_key_previous
+                opaque_session_key_previous
+                opaque_setup_key_previous
+            }
+            shown {
+                jwt_previous_keys_until
+                trust_forwarded_client_cert
+                access_token_lifetime_secs
+                refresh_token_lifetime_secs
+                auth_code_lifetime_secs
+                jwt_issuer
+                oauth2_issuer_url
+                oauth2_mtls_base_url
+                oauth2_default_tenant_id
+                tenant_issuer_paths
+                request_issuer
+                revocation_feed_enabled
+                sso_spa_origins
+                pepper
+                pepper_previous
+                password_hash_1_7_compat
+                min_password_length
+                at_rest_format
+                allow_missing_aud_as_user
+                require_access_token_typ
+                cookie_secure
+                mfa_challenge_lifetime_secs
+                totp_issuer
+                max_failed_login_attempts
+                lockout_duration_secs
+                lockout_backoff_multiplier
+                max_lockout_duration_secs
+                email_verification_grace_period_hours
+                password_reset_token_expiry_hours
+                webauthn_rp_id
+                webauthn_rp_origin
+                webauthn_rp_name
+                jwt_keyring
+                hibp_breaker_threshold
+                hibp_breaker_cooldown_secs
+                max_concurrent_hashes
+                hash_acquire_timeout_secs
+                session_validation_cache_ttl_secs
+            }
+        }
+    }
 }
 
 impl AuthConfig {
@@ -1137,5 +1215,61 @@ mod absolute_link_tests {
     fn an_unset_origin_leaves_the_path_as_it_is() {
         assert_eq!(absolute_link("", "/auth/x"), "/auth/x");
         assert_eq!(absolute_link("  ", "/auth/x"), "/auth/x");
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    /// A config that reaches a log or a panic message must not show a secret, in
+    /// any of the ways a string or an array is printed.
+    #[test]
+    fn debug_shows_no_secret() {
+        let random = || crate::token::generate_refresh_token();
+        let key = || {
+            let mut key = [0u8; 32];
+            getrandom::fill(&mut key).expect("a CSPRNG");
+            key
+        };
+        let (pepper, pepper_previous) = (random(), random());
+        let pems: [String; 4] = std::array::from_fn(|_| random());
+        let keys: [[u8; 32]; 8] = std::array::from_fn(|_| key());
+        let config = AuthConfig {
+            jwt_private_key_pem: pems[0].clone(),
+            jwt_public_key_pem: pems[1].clone(),
+            // Where a private key ends up by mistake; the start refuses it.
+            jwt_next_public_keys_pem: pems[2].clone(),
+            jwt_previous_public_keys_pem: pems[3].clone(),
+            pepper: Some(pepper.clone().into()),
+            pepper_previous: Some(pepper_previous.clone().into()),
+            mfa_encryption_key: Some(keys[0]),
+            federation_encryption_key: Some(keys[1]),
+            opaque_session_key: Some(keys[2]),
+            opaque_setup_key: Some(keys[3]),
+            mfa_encryption_key_previous: Some(keys[4]),
+            federation_encryption_key_previous: Some(keys[5]),
+            opaque_session_key_previous: Some(keys[6]),
+            opaque_setup_key_previous: Some(keys[7]),
+            jwt_issuer: "an-issuer".into(),
+            ..AuthConfig::default()
+        };
+        for shown in [format!("{config:?}"), format!("{config:#?}")] {
+            // The pretty form breaks an array into lines.
+            let shown: String = shown.split_whitespace().collect();
+            for (n, secret) in pems.iter().chain([&pepper, &pepper_previous]).enumerate() {
+                assert!(!shown.contains(secret.as_str()), "text secret #{n}");
+            }
+            for (n, key) in keys.iter().enumerate() {
+                let decimal = key.map(|byte| byte.to_string()).join(",");
+                assert!(!shown.contains(&decimal), "key #{n}");
+                assert!(!shown.contains(&hex::encode(key)), "key #{n}");
+            }
+            // Still of use: what is not secret, and whether a key is set.
+            assert!(shown.contains("an-issuer"));
+            assert!(shown.contains("mfa_encryption_key:Some("));
+        }
+        let unset = format!("{:?}", AuthConfig::default());
+        assert!(unset.contains("mfa_encryption_key: None"));
     }
 }

@@ -21,6 +21,30 @@ failure: a row consumed but claimable by nobody is a burned credential.
 
 ---
 
+## surrealdb 4.1.5 / surrealdb-core 4.1.5 / surrealkv 1.4.0
+
+**Taken:** 2026-12-29, for the Dependabot minor-patch update in PR #1139. It moved
+`surrealdb` and `surrealdb-core` from 4.1.2 to 4.1.5; `surrealkv` is unchanged at 1.4.0.
+**Host:** Linux x86_64, **4 cores** (a cloud sandbox VM), embedded engine, multi-threaded
+tokio, release build, a fresh `PROBE_DIR` per run. **The host was not idle:** a compile at
+the lowest CPU priority (`nice` 19, two jobs) ran beside both measurements.
+**Probe commit:** the one that re-pinned this lockfile to `=4.1.5`.
+
+| Datastore      | Mechanism | Rounds × racers | Rounds with >1 winner | Rounds with 0 winners | Attempts the engine aborted | Wall time |
+|----------------|-----------|-----------------|-----------------------|-----------------------|-----------------------------|-----------|
+| `kv-surrealkv` | `tx`      | 5000 × 8        | **0**                 | 0                     | 30 840 / 40 000 (77%)       | 39 s      |
+| `kv-surrealkv` | `nonce`   | 5000 × 8        | **0**                 | 0                     | 0 / 40 000                  | 76 s      |
+
+No unexpected errors in either run.
+
+### What changed against 4.1.2
+
+The property holds in both shapes. The `tx` abort rate is nine points lower (77.1% against
+86.4%) and both runs took about a quarter longer. The compile beside them can explain both,
+so neither figure says anything about the engine.
+
+---
+
 ## surrealdb 4.1.2 / surrealdb-core 4.1.2 / surrealkv 1.4.0
 
 **Taken:** 2026-12-22, for the Dependabot minor-patch update in PR #965. It moved

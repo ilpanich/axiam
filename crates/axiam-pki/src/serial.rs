@@ -26,10 +26,12 @@
 //! hex-encoded. (Vault's own spelling, `aa:bb:…`, is [`crate::cert`]'s
 //! `serial_hex`; it is for Vault's API and is not stored.)
 
-use rand_core::{OsRng, RngCore};
+use rand::Rng;
 use rcgen::SerialNumber;
 use x509_parser::certificate::X509Certificate;
 use x509_parser::prelude::FromDer;
+
+use crate::crypto::os_rng;
 
 /// The length of a serial AXIAM issues: the 20 octets RFC 5280 §4.1.2.2 allows.
 pub const SERIAL_LEN: usize = 20;
@@ -42,7 +44,7 @@ pub const SERIAL_LEN: usize = 20;
 pub(crate) fn random_serial_bytes() -> [u8; SERIAL_LEN] {
     loop {
         let mut bytes = [0u8; SERIAL_LEN];
-        OsRng.fill_bytes(&mut bytes);
+        os_rng().fill_bytes(&mut bytes);
         bytes[0] &= 0x7f;
         if bytes.iter().any(|b| *b != 0) {
             return bytes;

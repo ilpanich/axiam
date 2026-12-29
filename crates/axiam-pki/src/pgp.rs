@@ -16,14 +16,13 @@ use pgp::composed::{
 use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::types::{KeyDetails, KeyVersion, Password};
-use rand_core::OsRng;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 use zeroize::Zeroize;
 
 use crate::PkiConfig;
-use crate::crypto::{decrypt_secret, encrypt_secret};
+use crate::crypto::{decrypt_secret, encrypt_secret, os_rng};
 
 /// Service for OpenPGP key management, audit signing, and encryption.
 #[derive(Clone)]
@@ -187,7 +186,7 @@ impl<R: PgpKeyRepository> PgpService<R> {
                 HashAlgorithm::Sha256,
             );
             msg_builder
-                .to_armored_string(OsRng, ArmorOptions::default())
+                .to_armored_string(&mut os_rng(), ArmorOptions::default())
                 .map_err(|e| AxiamError::Crypto(format!("failed to sign data: {e}")))
         })
         .await
@@ -233,13 +232,13 @@ impl<R: PgpKeyRepository> PgpService<R> {
 
         let plaintext_owned = plaintext.to_vec();
         let mut builder = MessageBuilder::from_bytes("export.bin", plaintext_owned)
-            .seipd_v1(OsRng, SymmetricKeyAlgorithm::AES256);
+            .seipd_v1(&mut os_rng(), SymmetricKeyAlgorithm::AES256);
         builder
-            .encrypt_to_key(OsRng, &public_key)
+            .encrypt_to_key(&mut os_rng(), &public_key)
             .map_err(|e| AxiamError::Crypto(format!("failed to encrypt data: {e}")))?;
 
         let ciphertext_armored: String = builder
-            .to_armored_string(OsRng, ArmorOptions::default())
+            .to_armored_string(&mut os_rng(), ArmorOptions::default())
             .map_err(|e| AxiamError::Crypto(format!("failed to armor ciphertext: {e}")))?;
 
         Ok(EncryptedExport {
@@ -274,7 +273,7 @@ fn generate_keypair(algorithm: &PgpKeyAlgorithm, user_id: &str) -> AxiamResult<S
         .map_err(|e| AxiamError::Crypto(format!("failed to build key params: {e}")))?;
 
     let signed_secret_key = params
-        .generate(OsRng)
+        .generate(&mut os_rng())
         .map_err(|e| AxiamError::Crypto(format!("failed to generate keypair: {e}")))?;
 
     Ok(signed_secret_key)

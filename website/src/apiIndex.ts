@@ -1270,7 +1270,7 @@ export const API_INDEX: ApiGroup[] = [
  {
   "id": "api-pki-certificates",
   "label": "PKI & certificates",
-  "blurb": "Certificate authorities, issued certificates, each issuing CA's revocation list, and the OpenPGP keys audit exports are signed with.",
+  "blurb": "Certificate authorities, issued certificates, each issuing CA's revocation list, and the OpenPGP keys that sign chosen audit entries and encrypt data on request.",
   "operations": [
    {
     "method": "GET",

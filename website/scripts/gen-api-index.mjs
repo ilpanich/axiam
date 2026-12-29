@@ -77,7 +77,7 @@ const DOMAINS = [
   },
   {
     label: "PKI & certificates",
-    blurb: "Certificate authorities, issued certificates, each issuing CA's revocation list, and the OpenPGP keys audit exports are signed with.",
+    blurb: "Certificate authorities, issued certificates, each issuing CA's revocation list, and the OpenPGP keys that sign chosen audit entries and encrypt data on request.",
     tags: ["ca-certificates", "certificates", "pki", "pgp-keys"],
   },
   {

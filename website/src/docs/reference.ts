@@ -228,7 +228,7 @@ export const REFERENCE_PAGES: DocPage[] = [
           ],
           [
             "GDPR",
-            "Data export (Art. 15), erasure (Art. 17) and consent (Art. 7) endpoints, with audit-actor pseudonymisation so an append-only trail can coexist with a right to erasure. Exports can be PGP-encrypted. OIDC scope-release consent is per client and per exact scope set, withdrawable in one call with no confirmation step (Art. 7(3)), and re-checked on **every** release rather than once at issuance. Every personal-data column of the user record is classified in one declared inventory that both erasure statements and the export render from, and a test introspects the live schema after migrations and fails on any column the inventory does not classify — so adding a column is a failing build rather than a subject who keeps a telephone number after erasure.",
+            "Data export (Art. 15), erasure (Art. 17) and consent (Art. 7) endpoints, with audit-actor pseudonymisation so an append-only trail can coexist with a right to erasure. An export file is encrypted at rest with AES-256-GCM; `POST /api/v1/pgp-keys/{id}/encrypt` can re-encrypt a downloaded one for an OpenPGP recipient. OIDC scope-release consent is per client and per exact scope set, withdrawable in one call with no confirmation step (Art. 7(3)), and re-checked on **every** release rather than once at issuance. Every personal-data column of the user record is classified in one declared inventory that both erasure statements and the export render from, and a test introspects the live schema after migrations and fails on any column the inventory does not classify — so adding a column is a failing build rather than a subject who keeps a telephone number after erasure.",
             `[GDPR compliance record](${COMPLIANCE}/gdpr-compliance.md) — export completeness, erasure durability and consent, article by article.`,
           ],
           [
@@ -254,7 +254,7 @@ export const REFERENCE_PAGES: DocPage[] = [
           ["Token signing", "EdDSA (Ed25519)"],
           ["Secrets at rest", "AES-256-GCM — MFA secrets, CA keys, federation secrets, OPRF seeds, email"],
           ["Webhook signatures", "HMAC-SHA256 (`v1`) and, since 1.8.0, HMAC-SHA-512 over the delivery id and event type too (`v2`)"],
-          ["Audit signing & exports", "OpenPGP"],
+          ["Audit signing & payload encryption, on request", "OpenPGP"],
           ["Certificates", "X.509 with RSA-4096, Ed25519, ECDSA P-384 or ECDSA P-521"],
           ["Transport", "TLS 1.3 minimum; the native listener is TLS 1.3-only by policy"],
         ],

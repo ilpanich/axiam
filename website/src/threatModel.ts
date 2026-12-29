@@ -15,11 +15,11 @@ export const THREAT_MODEL: ThreatModel = {
  "title": "Axiam",
  "owner": "ilpanich",
  "description": "Complete IAM SW written in Rust using SurrealDB to store data and relationships. STRIDE threat model covering the system context, authentication and session management, the OAuth2/OIDC provider, inbound federation, the RBAC authorization engine, PKI and IoT device identity, audit/webhooks/email, and the Kubernetes deployment, and a RADIUS front end whose native listener is not built — its native elements recorded Not applicable — with the operator-run FreeRADIUS recipe of 1.0.1 and, since 1.1.0, AXIAM's decision route and network management API (the Live profile, formerly RADIUS D4) on the same diagram.",
- "version": "2.50.0",
+ "version": "2.51.0",
  "diagramCount": 10,
  "total": 578,
- "open": 22,
- "mitigated": 546,
+ "open": 25,
+ "mitigated": 543,
  "notApplicable": 10,
  "diagrams": [
   {
@@ -94,7 +94,7 @@ export const THREAT_MODEL: ThreatModel = {
        "severity": "Medium",
        "status": "Mitigated",
        "description": "A tenant or org administrator disputes a role assignment, certificate revocation or settings change attributed to them.",
-       "mitigation": "Every state-changing request is written to the append-only audit_log with actor id, actor type, IP, outcome and timestamp; audit batches are signed with the tenant OpenPGP key."
+       "mitigation": "Every state-changing request is written to the append-only audit_log with actor id, actor type, IP, outcome and timestamp; an administrator can have chosen entries signed with the tenant's OpenPGP key (`POST /api/v1/pgp-keys/sign-audit-batch`); nothing is signed automatically and no signature is stored (T-19, T-111; corrected 2026-12-29, model 2.51.0)."
       }
      ],
      "open": 0,
@@ -638,11 +638,10 @@ export const THREAT_MODEL: ThreatModel = {
      "y": 204,
      "w": 170,
      "h": 80,
-     "name": "Audit log (append-only, PGP signed)",
+     "name": "Audit log (append-only)",
      "lines": [
       "Audit log",
-      "(append-only, PGP",
-      "signed)"
+      "(append-only)"
      ],
      "description": "Immutable audit trail; no UPDATE or DELETE permission.",
      "outOfScope": false,
@@ -652,12 +651,12 @@ export const THREAT_MODEL: ThreatModel = {
        "title": "Audit record tampering or selective deletion",
        "type": "Tampering",
        "severity": "High",
-       "status": "Mitigated",
+       "status": "Open",
        "description": "An attacker with datastore access edits or removes the records describing their own activity, destroying the forensic trail.",
-       "mitigation": "The audit_log table grants no UPDATE or DELETE at the SurrealDB permission level, and batches are signed with the tenant OpenPGP key so removal or edit is detectable. Ship audit records to an external WORM sink for defence in depth."
+       "mitigation": "**Open** (reopened 2026-12-29, model 2.51.0; automatic signing is planned, ilpanich/axiam#1142). What exists: AXIAM offers no operation that edits or deletes an audit entry. Rows are removed only by the retention sweep and by the purge of a deleted tenant, and rewritten only by the Art. 17 erasure, which replaces the erased person's identifiers. The table permissions of `audit_log` do not bind the root sign-in the server uses (`crates/axiam-db/src/connection.rs`), so whoever holds the datastore credential or can write to the database can change or remove entries, and nothing in AXIAM detects it. Nothing is signed automatically: `POST /api/v1/pgp-keys/sign-audit-batch` signs the entries it is asked for and returns a signed message holding them, which AXIAM does not store. Until #1142: request signatures on a schedule and keep the responses, and a copy of the signing public key, outside AXIAM, and ship the audit log to a write-once store. The earlier text of this entry said that the table permissions and signed batches made a change detectable; neither was so."
       }
      ],
-     "open": 0,
+     "open": 1,
      "notApplicable": 0
     },
     {
@@ -1104,7 +1103,7 @@ export const THREAT_MODEL: ThreatModel = {
     }
    ],
    "total": 42,
-   "open": 2,
+   "open": 3,
    "notApplicable": 0,
    "bySeverity": {
     "High": 19,
@@ -7918,7 +7917,7 @@ export const THREAT_MODEL: ThreatModel = {
   {
    "id": 5,
    "title": "PKI, certificates & IoT device identity",
-   "description": "Organization and tenant CA lifecycle with per-CA key custody (sealed database row or Vault), tenant signing CAs beneath the organization CA, tenant certificate issuance with policy enforcement, mTLS device and workload authentication with full chain verification against hot-reloadable trust anchors, revocation by certificate status (AXIAM publishes no CRL and runs no OCSP responder, T-102), and the OpenPGP key service used for audit signing and GDPR export encryption. Extended for X3 with FIDO MDS3 metadata ingestion (BLOB trust-chain verification, rollback protection, staleness posture) feeding the WebAuthn attestation policy engine.",
+   "description": "Organization and tenant CA lifecycle with per-CA key custody (sealed database row or Vault), tenant signing CAs beneath the organization CA, tenant certificate issuance with policy enforcement, mTLS device and workload authentication with full chain verification against hot-reloadable trust anchors, revocation by certificate status (AXIAM publishes no CRL and runs no OCSP responder, T-102), and the OpenPGP key service used to sign audit entries and encrypt data on request. Extended for X3 with FIDO MDS3 metadata ingestion (BLOB trust-chain verification, rollback protection, staleness posture) feeding the WebAuthn attestation policy engine.",
    "width": 1438,
    "height": 828,
    "boundaries": [
@@ -8370,14 +8369,14 @@ export const THREAT_MODEL: ThreatModel = {
      "y": 504,
      "w": 140,
      "h": 140,
-     "name": "OpenPGP key service (audit signing, GDPR export)",
+     "name": "OpenPGP key service (signing and encryption on request)",
      "lines": [
       "OpenPGP key",
       "service",
-      "(audit",
-      "signing,",
-      "GDPR",
-      "export)"
+      "(signing",
+      "and",
+      "encryption",
+      "on request)"
      ],
      "description": "",
      "outOfScope": false,
@@ -8387,12 +8386,12 @@ export const THREAT_MODEL: ThreatModel = {
        "title": "Substituted PGP key invalidates audit tamper-evidence",
        "type": "Tampering",
        "severity": "High",
-       "status": "Mitigated",
+       "status": "Open",
        "description": "If the audit-signing key can be replaced, an attacker can rewrite audit batches and re-sign them so verification still passes.",
-       "mitigation": "PGP key management is tenant-scoped and administratively audited, key rotation is itself an audited event, and verification pins the key fingerprint recorded with the batch."
+       "mitigation": "**Open** (reopened 2026-12-29, model 2.51.0; automatic signing is planned, ilpanich/axiam#1142). What exists: generating and revoking PGP keys is permissioned (`pgp_keys:generate`, `pgp_keys:revoke`), scoped to the tenant and recorded in the audit log like other state-changing requests, and a signature verifies only against the key that made it. What does not: AXIAM verifies no batch and pins no key fingerprint. It signs with the tenant's newest active audit-signing key, so an account allowed to generate keys can replace the signer, and the rows that record it are in the log T-19 describes. Until #1142: record the public key and its fingerprint outside AXIAM when the key is created, verify every kept batch against that copy, treat a batch signed by another key as an incident, and grant `pgp_keys:generate` narrowly. The earlier text of this entry said that verification pins the fingerprint recorded with the batch; AXIAM has no such verification."
       }
      ],
-     "open": 0,
+     "open": 1,
      "notApplicable": 0
     },
     {
@@ -8842,7 +8841,7 @@ export const THREAT_MODEL: ThreatModel = {
     }
    ],
    "total": 39,
-   "open": 1,
+   "open": 2,
    "notApplicable": 0,
    "bySeverity": {
     "Critical": 7,
@@ -8854,7 +8853,7 @@ export const THREAT_MODEL: ThreatModel = {
   {
    "id": 6,
    "title": "Audit, webhooks, email & notifications",
-   "description": "The append-only audit trail and its OpenPGP batch signing, webhook delivery with HMAC signatures and the SSRF guard, the pluggable email service and templates, and admin notification rules. Since Phase 23 (G-5, T23.5.2, model 2.27.0) it also covers the Shared Signals Framework transmitter: the SSF stream registry and its per-stream event buffer (`ssf_stream`, `ssf_event_buffer`), SET issuance with the deployment key, the stream management API and transmitter metadata a receiver calls with its own client credentials, and the push and poll flows to the receiver, across a boundary of their own (D-44 … D-52). Since model 2.29.0 (T23.5.4) the store also holds the step-up record (`ssf_step_up`, D-53 (1)) the authorization endpoint keeps for `assurance-level-change`. Since model 2.31.0 (D-55) the transmitter is inactive for every tenant while the deployment holds more than one tenant and serves no per-tenant issuers, so tenants never share an issuer. Since model 2.32.0 (G-6, T23.6.4) it also covers outbound SCIM provisioning: the target registry and its management routes (`scim_target`, contract §31), the link rows and delivery state (`scim_target_link`, `scim_target_state`), the provisioning source every user and group repository reports to, the `ScimPush` deliverer on the shared dispatcher, reconciliation, and the dead-letter row that reaches the notification rules, with the downstream SCIM service provider across a boundary of its own (D-57, D-58). At model 2.34.0 (T23.8.2, the review of the audit-write path in the minimal profile against T19.27) an instance's stop with audit rows still queued or in flight enters as T-444, Mitigated; T-405 is amended (a queued push is at-least-once in the full profile only) and T-108 reopened (its text now describes the controls the code has).",
+   "description": "The append-only audit trail and its OpenPGP batch signing on request, webhook delivery with HMAC signatures and the SSRF guard, the pluggable email service and templates, and admin notification rules. Since Phase 23 (G-5, T23.5.2, model 2.27.0) it also covers the Shared Signals Framework transmitter: the SSF stream registry and its per-stream event buffer (`ssf_stream`, `ssf_event_buffer`), SET issuance with the deployment key, the stream management API and transmitter metadata a receiver calls with its own client credentials, and the push and poll flows to the receiver, across a boundary of their own (D-44 … D-52). Since model 2.29.0 (T23.5.4) the store also holds the step-up record (`ssf_step_up`, D-53 (1)) the authorization endpoint keeps for `assurance-level-change`. Since model 2.31.0 (D-55) the transmitter is inactive for every tenant while the deployment holds more than one tenant and serves no per-tenant issuers, so tenants never share an issuer. Since model 2.32.0 (G-6, T23.6.4) it also covers outbound SCIM provisioning: the target registry and its management routes (`scim_target`, contract §31), the link rows and delivery state (`scim_target_link`, `scim_target_state`), the provisioning source every user and group repository reports to, the `ScimPush` deliverer on the shared dispatcher, reconciliation, and the dead-letter row that reaches the notification rules, with the downstream SCIM service provider across a boundary of its own (D-57, D-58). At model 2.34.0 (T23.8.2, the review of the audit-write path in the minimal profile against T19.27) an instance's stop with audit rows still queued or in flight enters as T-444, Mitigated; T-405 is amended (a queued push is at-least-once in the full profile only) and T-108 reopened (its text now describes the controls the code has).",
    "width": 1438,
    "height": 1348,
    "boundaries": [
@@ -9073,10 +9072,12 @@ export const THREAT_MODEL: ThreatModel = {
      "y": 294,
      "w": 140,
      "h": 140,
-     "name": "Audit batch PGP signing",
+     "name": "Audit batch signing (on request)",
      "lines": [
       "Audit batch",
-      "PGP signing"
+      "signing",
+      "(on",
+      "request)"
      ],
      "description": "",
      "outOfScope": false,
@@ -9086,12 +9087,12 @@ export const THREAT_MODEL: ThreatModel = {
        "title": "Signing gap leaves a batch unattested",
        "type": "Tampering",
        "severity": "Medium",
-       "status": "Mitigated",
+       "status": "Open",
        "description": "If a batch can be written and left unsigned without notice, tamper-evidence has a hole exactly where an attacker would want one.",
-       "mitigation": "Signing failures raise a compliance admin notification rather than failing silently, so an unsigned batch is visible."
+       "mitigation": "**Open** (reopened 2026-12-29, model 2.51.0; automatic signing is planned, ilpanich/axiam#1142). Nothing signs audit entries automatically, so every entry is unattested until somebody requests a signature for it. The signature is not stored (the `audit_signature` table is defined and nothing writes it), and no notification or report names entries that were never signed. A signing request that fails answers its caller with an error and raises no notification; the earlier text of this entry said it raised a compliance notification, and no such notification exists. Until #1142: run the signing on a schedule of your own, record which `entry_ids` each kept response covers, and alert on that job's failures."
       }
      ],
-     "open": 0,
+     "open": 1,
      "notApplicable": 0
     },
     {
@@ -9230,10 +9231,10 @@ export const THREAT_MODEL: ThreatModel = {
      "y": 144,
      "w": 170,
      "h": 80,
-     "name": "audit_log (append-only, signed)",
+     "name": "audit_log (append-only)",
      "lines": [
       "audit_log",
-      "(append-only, signed)"
+      "(append-only)"
      ],
      "description": "",
      "outOfScope": false,
@@ -9707,37 +9708,18 @@ export const THREAT_MODEL: ThreatModel = {
     {
      "id": "e671d12f-58a9-5a28-95ef-5ee1ddb25fcb",
      "path": "M444,214 L444,294",
-     "name": "batch for signing",
+     "name": "chosen entries, on request",
      "description": "",
-     "label": "batch for signing (in-process)",
+     "label": "chosen entries, on request (REST)",
      "labelLines": [
-      "batch for signing (in-process)"
+      "chosen entries, on request (REST)"
      ],
      "lx": 444,
      "ly": 254,
      "bidirectional": false,
      "encrypted": true,
      "publicNetwork": false,
-     "protocol": "in-process",
-     "threats": [],
-     "open": 0,
-     "notApplicable": 0
-    },
-    {
-     "id": "e46b372a-dcb2-51bb-a440-992a3f5aca99",
-     "path": "M511.9,347 L1079,205.3",
-     "name": "store signature",
-     "description": "",
-     "label": "store signature (SurrealQL)",
-     "labelLines": [
-      "store signature (SurrealQL)"
-     ],
-     "lx": 795.5,
-     "ly": 276.1,
-     "bidirectional": false,
-     "encrypted": true,
-     "publicNetwork": false,
-     "protocol": "SurrealQL",
+     "protocol": "HTTPS",
      "threats": [],
      "open": 0,
      "notApplicable": 0
@@ -10137,7 +10119,7 @@ export const THREAT_MODEL: ThreatModel = {
     }
    ],
    "total": 60,
-   "open": 2,
+   "open": 3,
    "notApplicable": 0,
    "bySeverity": {
     "Medium": 37,
@@ -11074,7 +11056,7 @@ export const THREAT_MODEL: ThreatModel = {
        "severity": "High",
        "status": "Mitigated",
        "description": "Cookie-based sessions mean a cross-origin form or fetch can drive privileged endpoints in the victim's browser.",
-       "mitigation": "D-01: the CSRF middleware requires an X-CSRF-Token header matching the axiam_csrf cookie on every state-changing method, compared in constant time; cookies are SameSite; CORS allowed origins are explicit with strict defaults. CONTRACT §3 mirrors the same behaviour in the SDKs."
+       "mitigation": "D-01: the CSRF middleware requires an X-CSRF-Token header matching the axiam_csrf cookie on every state-changing method, compared in constant time; cookies are SameSite; CORS allowed origins are explicit with strict defaults; a listed https or loopback origin is trusted with credentialed access to the session, including the CSRF token, so the list holds trusted origins only, and other http origins get no credentials. CONTRACT §3 mirrors the same behaviour in the SDKs."
       },
       {
        "number": 138,

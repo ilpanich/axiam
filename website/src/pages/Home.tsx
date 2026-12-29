@@ -40,7 +40,7 @@ const FEATURES: Feature[] = [
     icon: <LockIcon />,
     accent: "cyan",
     title: "PKI & certificates",
-    body: "Hierarchical X.509 certificates and mTLS for IoT devices, with GnuPG-backed audit-log signing and encrypted data exports.",
+    body: "Hierarchical X.509 certificates and mTLS for IoT devices, with OpenPGP signing of chosen audit entries and encryption on request.",
   },
   {
     icon: <NodesIcon />,
@@ -51,8 +51,8 @@ const FEATURES: Feature[] = [
   {
     icon: <ListIcon />,
     accent: "cyan",
-    title: "Tamper-evident audit",
-    body: "An append-only, cryptographically chained audit trail — every privileged action logged, signed and verifiable after the fact.",
+    title: "Append-only audit",
+    body: "Every privileged action is logged, and no API edits or deletes an entry. Signatures over chosen entries on request.",
   },
   {
     icon: <LayersIcon />,

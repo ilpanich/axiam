@@ -753,7 +753,7 @@ export const OPERATE_PAGES: DocPage[] = [
     navLabel: "PKI & certificates",
     title: "PKI & certificates",
     intro:
-      "Per-tenant X.509 issuance under an organization CA, for users, services and IoT devices — plus the OpenPGP keys that sign the audit trail.",
+      "Per-tenant X.509 issuance under an organization CA, for users, services and IoT devices — plus the OpenPGP keys that sign chosen audit entries on request.",
     verifiedRelease: DOCS_VERIFIED_RELEASE,
     blocks: [
       { type: "h", id: "hierarchy", text: "Certificate hierarchy" },
@@ -1001,7 +1001,7 @@ export const OPERATE_PAGES: DocPage[] = [
       { type: "h", id: "gnupg", text: "OpenPGP keys" },
       {
         type: "p",
-        text: "PGP keys managed through the PKI layer sign the audit trail and encrypt data exports, so exported data and audit records are verifiable and confidential end to end.",
+        text: "PGP keys managed through the PKI layer do two things, both only when asked: sign the audit entries you name, and encrypt a payload you send to a key's recipient. AXIAM signs no audit entry by itself, and a GDPR export job encrypts its file with AES-256-GCM under a server key, not with OpenPGP.",
       },
       {
         type: "api",
@@ -1010,7 +1010,7 @@ export const OPERATE_PAGES: DocPage[] = [
           { method: "POST", path: "/api/v1/pgp-keys", summary: "Create one." },
           { method: "POST", path: "/api/v1/pgp-keys/{id}/encrypt", summary: "Encrypt a payload to a key." },
           { method: "POST", path: "/api/v1/pgp-keys/{id}/revoke", summary: "Revoke it." },
-          { method: "POST", path: "/api/v1/pgp-keys/sign-audit-batch", summary: "Sign a batch of audit records." },
+          { method: "POST", path: "/api/v1/pgp-keys/sign-audit-batch", summary: "Sign the named audit entries; the result is not stored." },
         ],
       },
       {
@@ -1509,22 +1509,30 @@ export const OPERATE_PAGES: DocPage[] = [
     navLabel: "Audit logging",
     title: "Audit logging",
     intro:
-      "An append-only record of every privileged action, with OpenPGP-signed batches — tamper-evident rather than merely tamper-resistant.",
+      "An append-only record of every privileged action, with OpenPGP signatures on request.",
     verifiedRelease: DOCS_VERIFIED_RELEASE,
     blocks: [
       { type: "h", id: "appendonly", text: "Append-only by design" },
       {
         type: "p",
-        text: "The `audit_log` table grants no UPDATE and no DELETE at the SurrealDB permission level, and nothing changes a record after the append except the two paths this page describes — the erasure pseudonymisation and the retention sweep. Batches of records can be signed, so an alteration or removal of a signed batch is detectable after the fact rather than silent.",
+        text: "No AXIAM API edits or deletes an audit record. The server itself rewrites one only to pseudonymise an erased user, and removes rows only in the retention sweep and in the purge of a deleted tenant. The table also carries SurrealDB permissions, but they do not bind the root sign-in the server uses: whoever holds the datastore credential can change or remove records.",
       },
       {
         type: "p",
         text: "Ingestion runs asynchronously — through an in-process queue for AXIAM's own events, and over AMQP for events other services publish — so that writing an audit record never slows down the operation being audited, and never fails it. Every authentication, authorization decision and administrative mutation across every tenant flows through the same pipeline.",
       },
-      { type: "h", id: "signing", text: "Cryptographic signing" },
+      { type: "h", id: "signing", text: "Signing on request" },
       {
         type: "p",
-        text: "Batches of entries are signed, on request (`POST /api/v1/pgp-keys/sign-audit-batch`), with the tenant's OpenPGP key managed by the PKI layer, which gives you a record verifiable independently of AXIAM itself. That is what makes the log tamper-*evident*: an attacker who can write to the database still cannot rewrite a signed batch without breaking its signature. Records are not chained to one another, so what a signature covers is the batch it was made over.",
+        text: "Nothing signs audit records automatically. `POST /api/v1/pgp-keys/sign-audit-batch` signs the entries you name with the tenant's newest active audit-signing key and returns a signed message holding them. AXIAM does not store it, does not verify it later and does not report unsigned entries. A change made with database access is therefore not detected, except against a copy you kept. Records are not chained to one another. Automatic signing is planned ([#1142](https://github.com/ilpanich/axiam/issues/1142)).",
+      },
+      {
+        type: "list",
+        items: [
+          "Create an audit-signing key, and keep a copy of its public key and fingerprint outside AXIAM.",
+          "Request signatures on your own schedule, keep each response outside AXIAM, and alert when the job fails.",
+          "Ship the audit log (`GET /api/v1/audit-logs`) to a write-once store.",
+        ],
       },
       { type: "h", id: "reading", text: "Reading it" },
       {

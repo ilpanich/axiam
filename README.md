@@ -38,9 +38,9 @@ While the aim is to build a fully functional IAM system, the deeper goal is to e
 - **FAPI 2.0 profile** — An opt-in constraint bundle a client cannot half-apply, with mTLS client auth and certificate-bound access tokens
 - **UMA 2.0** — Permission tickets and the ticket grant, so a resource server can describe what a request needs without becoming the authority
 - **PKI & certificate management** — Hierarchical X.509, mTLS terminated in-process for IoT devices and services
-- **GnuPG integration** — Audit log signing, encrypted data exports, identity attestation
+- **GnuPG integration** — OpenPGP signatures over chosen audit entries, and encryption of a payload for a recipient, both on request
 - **Webhooks & Reactors** — HMAC-signed event delivery, plus external hook actors that can allow, deny or narrowly mutate an operation *without running third-party code inside the authorization server*
-- **Comprehensive audit trail** — Append-only, tamper-evident logging, with GDPR-compatible actor pseudonymisation
+- **Comprehensive audit trail** — Append-only logging with GDPR-compatible actor pseudonymisation; entries are not signed automatically ([#1142](https://github.com/ilpanich/axiam/issues/1142))
 - **Pluggable secret providers** — Environment, mounted files, or HashiCorp Vault
 - **A broker-less minimal profile** — `AXIAM__AMQP__ENABLED=false` runs a single instance without RabbitMQ, the broker's work done in-process
 

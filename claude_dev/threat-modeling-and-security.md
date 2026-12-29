@@ -18,8 +18,14 @@
 > risk register and the rows of the other tables were checked against the model
 > and the code. The long sections under *How AXIAM defends each layer* were not
 > re-derived, apart from the lines on audit signing, export encryption, webhook
-> signatures and audit deletion. The website's Security section still carries
-> the earlier text of the lines changed here.
+> signatures and audit deletion.
+>
+> **Model 2.51.0 (2026-12-29).** T-19, T-103 and T-111 are open again: the model
+> and several public texts described audit signing that AXIAM does not do.
+> Nothing signs entries automatically, no signature is stored or verified, and
+> nothing reports unsigned entries. The counts and the register below follow the
+> model, and the website's Security section carries the corrected lines.
+> Automatic signing is planned (ilpanich/axiam#1142).
 >
 > **Status: source current as of 2026-11-08 (the `1.3.0` tag, model 2.46.0 —
 > the post-1.2.0 follow-ups and the website pass recorded below, on top of the
@@ -2244,7 +2250,7 @@ open and says why.
 | Tool | OWASP Threat Dragon (model schema v2) |
 | Diagrams | 10 |
 | Threats identified | 578 |
-| Mitigated / Open | 546 / 22 |
+| Mitigated / Open | 543 / 25 |
 | Not applicable (specified, not built) | 10 |
 
 Every threat is examined against the STRIDE categories that apply to its element
@@ -2267,13 +2273,13 @@ built are judged for that code.
 
 | Area | Threats | Open | Not built |
 |---|---|---|---|
-| System context | 42 | 2 | 0 |
+| System context | 42 | 3 | 0 |
 | Authentication & session management | 50 | 0 | 0 |
 | OAuth2 / OIDC authorization server | 101 | 0 | 0 |
 | Federation (SAML SP and IdP, OIDC RP & directory) | 139 | 3 | 0 |
 | Authorization engine (RBAC, hierarchy, scopes) | 33 | 0 | 0 |
-| PKI, certificates & IoT device identity | 39 | 1 | 0 |
-| Audit, webhooks, email & notifications | 60 | 2 | 0 |
+| PKI, certificates & IoT device identity | 39 | 2 | 0 |
+| Audit, webhooks, email & notifications | 60 | 3 | 0 |
 | Deployment & platform (Kubernetes) | 38 | 7 | 0 |
 | Client SDKs & admin-UI integration surface | 45 | 3 | 0 |
 | RADIUS front end (native listener not built — G-11, declined; FreeRADIUS recipe, 1.0.1; decision route, 1.1.0) | 31 | 4 | 10 |
@@ -2282,8 +2288,9 @@ The concentration of open items in *Deployment* and *Client SDKs* is deliberate
 and expected: those are the two areas where security is a shared responsibility
 between AXIAM and the people who run and integrate it. The five diagrams of
 AXIAM's own request path — authentication, OAuth2 and tokens, federation,
-authorization, PKI — carry **four** open items at model 2.50.0, all
-residuals that land at least partly outside AXIAM: a key extracted from a
+authorization, PKI — carry **five** open items at model 2.51.0. One is a gap in
+AXIAM itself, on the audit-signing key (T-103, see *Audit & accountability*); the
+other four are residuals that land at least partly outside AXIAM: a key extracted from a
 device (T-94), a partner's IdP populating the user table under opt-in
 just-in-time provisioning (T-161), a leaked SAML signing key that service
 providers pinned (T-306) and a service provider's own session outliving the
@@ -2421,7 +2428,7 @@ the category recorded against it in the model.
 | Category | Threats | Open | Not built |
 |---|---|---|---|
 | Spoofing | 136 | 5 | 2 |
-| Tampering | 104 | 1 | 2 |
+| Tampering | 104 | 4 | 2 |
 | Repudiation | 18 | 1 | 0 |
 | Information disclosure | 128 | 7 | 1 |
 | Denial of service | 66 | 4 | 4 |
@@ -2432,13 +2439,13 @@ the category recorded against it in the model.
 | Severity | Threats | Open | Not built |
 |---|---|---|---|
 | Critical | 43 | 2 | 0 |
-| High | 217 | 10 | 6 |
-| Medium | 258 | 8 | 3 |
+| High | 217 | 12 | 6 |
+| Medium | 258 | 9 | 3 |
 | Low | 60 | 2 | 1 |
 
 Severity records the impact if the threat were realised, so it does not change
 when the threat is mitigated: a closed Critical stays Critical, because that is
-the weight the control carries. The 22 still-open items are listed one by one in
+the weight the control carries. The 25 still-open items are listed one by one in
 the open risk register under [Shared responsibility](#shared-responsibility), each
 with the element it sits on and where responsibility for it lands.
 
@@ -2488,7 +2495,7 @@ have to be re-established — nothing is assumed across a boundary.
 | Network policy — segments, reply profiles, the `Session-Timeout` cap | A reserved resource subtree and permission namespace; every write through one gate that bounds it to what the writer may grant, conditional on the version read and audited with the values before and after | Devices re-placed onto other VLANs: a quarantine lifted, a fleet moved onto a privileged segment |
 | FreeRADIUS decision credential | A `Service` certificate whose key lives on the FreeRADIUS host, never in AXIAM; its token bound to that certificate and accepted only over mutual TLS that ends at AXIAM; `network:decide` granted per site | Placement answers for that server's sites, and audit volume up to its allowance, until the certificate is revoked |
 | Authorization graph | Private data tier, API-only mutation, audited | Silent privilege escalation |
-| Audit log | Append-only: no update path, and rows are deleted only by retention and by the purge of a deleted tenant. OpenPGP signing of chosen entries on request; **gap:** nothing signs automatically and no signature is stored | Loss of accountability |
+| Audit log | Append-only: no update path, and rows are deleted only by retention and by the purge of a deleted tenant. OpenPGP signing of chosen entries on request; **gap (T-19, T-111):** nothing signs automatically, no signature is stored, and whoever can write to the database can change entries unnoticed | Loss of accountability |
 
 ---
 
@@ -3562,7 +3569,11 @@ against the pinned upstream image.
   administrator can have chosen entries **OpenPGP-signed**
   (`POST /api/v1/pgp-keys/sign-audit-batch`). The server signs nothing on its
   own and does not store the signature, so tampering is detectable only for
-  entries somebody signed and kept the signature of.
+  entries somebody signed and kept the signature of. The database permissions on
+  the table do not bind the root sign-in the server uses. Until automatic
+  signing exists (ilpanich/axiam#1142; T-19, T-103, T-111 are open), request
+  signatures on your own schedule, keep the responses and the signing public key
+  outside AXIAM, and ship the audit log to a write-once store.
 - Every state-changing and authorization action is recorded with actor, actor
   type, IP, outcome and timestamp; **both allow and deny decisions** are
   captured, so probing shows up in the trail. Records are structured fields, not
@@ -3929,7 +3940,7 @@ checklist — most of the threat model's open items live here.
 
 **The open risk register**
 
-Every threat the model records as open, most severe first — 22 of 578. The 10
+Every threat the model records as open, most severe first — 25 of 578. The 10
 entries recorded *not applicable*, for the native RADIUS front end that is not
 built, are not risks anyone carries and are not listed. On the website this table is generated from the Threat Dragon model, so it
 cannot fall behind the diagrams; the full text of each entry, with the element it
@@ -3942,7 +3953,9 @@ each.
 | T-148 — Compromised release pipeline publishes a backdoored SDK | Critical | Public package registries · *Client SDKs & admin UI integration surface* |
 | T-306 — A leaked signing key keeps forging assertions after the credential is retired | Critical | SAML service provider (registered per tenant) · *Federation — SAML SP & OIDC relying party* |
 | T-18 — Backup or snapshot exfiltration | High | SurrealDB cluster (all tenant data) · *System diagram* |
+| T-19 — Audit record tampering or selective deletion | High | Audit log (append-only) · *System diagram* |
 | T-94 — Key extracted from device firmware or flash | High | IoT device · *PKI, certificates & IoT device identity* |
+| T-103 — Substituted PGP key invalidates audit tamper-evidence | High | OpenPGP key service · *PKI, certificates & IoT device identity* |
 | T-124 — Operator credentials grant unaudited data access | High | Cluster operator / SRE · *Deployment & platform (Kubernetes)* |
 | T-133 — Backup media accessible outside the cluster | High | Backups / volume snapshots · *Deployment & platform (Kubernetes)* |
 | T-135 — Dependency-confusion or typosquatted SDK package | High | Integrator / developer · *Client SDKs & admin UI integration surface* |
@@ -3952,6 +3965,7 @@ each.
 | T-450 — MD5-only attribute hiding gives up the Wi-Fi session key or a password to whoever holds the shared secret | High | Access-Request / Accept / Reject / Challenge · *RADIUS front end — native listener not built; FreeRADIUS recipe (1.0.1); decision route (1.1.0)* |
 | T-557 — The release signing identity is not bound to a protected ref, and the documented verification accepts `release.yml` at any ref | High | AXIAM deployment (N replicas, HPA) · *Deployment & platform (Kubernetes)* |
 | T-9 — Connection flood exhausts ingress capacity | Medium | Ingress / TLS 1.3 termination · *System diagram* |
+| T-111 — Signing gap leaves a batch unattested | Medium | Audit batch signing (on request) · *Audit, webhooks, email & notifications* |
 | T-123 — Final mail hop is not confidential | Medium | deliver mail · *Audit, webhooks, email & notifications* |
 | T-134 — Backup stream unencrypted in transit | Medium | scheduled backup · *Deployment & platform (Kubernetes)* |
 | T-380 — SP sessions outlive the AXIAM session they came from | Medium | SAML SLO endpoint (/saml/v2/{tenant}/slo) · *Federation — SAML SP & OIDC relying party* |
@@ -3962,12 +3976,14 @@ each.
 | T-161 — A partner's IdP silently populates the AXIAM user table (X4) | Low | Attribute mapping & JIT provisioning · *Federation — SAML SP & OIDC relying party* |
 | T-481 — The network gate clears a write on a state that changes before the write lands | Low | Network management API and write gate · *RADIUS front end — native listener not built; FreeRADIUS recipe (1.0.1); decision route (1.1.0)* |
 
-None of these is an unhandled defect in AXIAM's own request path, save one
-Low residual of the network write gate that `1.1.0` entered and its W6 review
-kept open for `1.1.x` (T-481): they are accepted design
+Three of these are gaps in AXIAM itself, on the audit trail (T-19, T-103,
+T-111; automatic signing is planned, ilpanich/axiam#1142). None of the others is
+an unhandled defect in AXIAM's own request path, save one Low residual of the
+network write gate that `1.1.0` entered and its W6 review kept open for `1.1.x`
+(T-481): they are accepted design
 trade-offs, responsibilities that land on whoever deploys AXIAM, and gaps on
-the SDK and distribution side. That holds for the twelve open at
-High or Critical severity — T-148 and T-306 (Critical), T-18, T-94, T-124,
+the SDK and distribution side. That holds for twelve of the fourteen open at
+High or Critical severity (the other two are T-19 and T-103) — T-148 and T-306 (Critical), T-18, T-94, T-124,
 T-133, T-135, T-146, T-180, T-216, T-450 and T-557 (High) — with no exception: T-102
 and T-108, the two High entries open when the 1.0.0 work began, are mitigated,
 and T-450 is the operator-run RADIUS recipe's, on plain UDP. T-557 waits on
@@ -3978,6 +3994,11 @@ by who does it.
 
 **Platform & operations**
 
+- **Keep your own evidence for the audit trail** (T-19, T-103, T-111). AXIAM
+  signs nothing by itself. Create an audit-signing key, keep its public key and
+  fingerprint elsewhere, request signatures on a schedule
+  (`POST /api/v1/pgp-keys/sign-audit-batch`), keep the responses outside AXIAM
+  and ship the audit log to a write-once store.
 - Apply the shipped NetworkPolicies (`k8s/network-policy/` — a namespace-wide
   default-deny on ingress *and* egress, plus the minimum allows a working
   deployment needs) and replace their two deliberate placeholders: the cluster

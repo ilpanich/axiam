@@ -48,11 +48,11 @@ export const GETTING_STARTED_PAGES: DocPage[] = [
           ],
           [
             "Machine identity",
-            "Per-tenant X.509 issuance under an organization CA, mTLS authentication terminated in-process, certificate-bound access tokens, and OpenPGP keys for audit signing and encrypted exports.",
+            "Per-tenant X.509 issuance under an organization CA, mTLS authentication terminated in-process, certificate-bound access tokens, and OpenPGP keys that sign chosen audit entries and encrypt data on request.",
           ],
           [
             "Operations",
-            "Append-only signed audit log, webhooks, Reactors (external hook actors on the AMQP bus), pluggable secret providers including HashiCorp Vault, and GDPR export/erasure endpoints.",
+            "Append-only audit log (signed on request), webhooks, Reactors (external hook actors on the AMQP bus), pluggable secret providers including HashiCorp Vault, and GDPR export/erasure endpoints.",
           ],
         ],
       },
@@ -683,7 +683,7 @@ export const GETTING_STARTED_PAGES: DocPage[] = [
       { type: "h", id: "audit", text: "Everything is audited" },
       {
         type: "p",
-        text: "Every authentication, authorization decision and administrative mutation is written to an append-only, cryptographically signed audit log. There are no UPDATE or DELETE paths on it. This is a property of the platform rather than a feature you enable.",
+        text: "Every authentication, authorization decision and administrative mutation is written to an append-only audit log: no API edits or deletes an entry. This is a property of the platform rather than a feature you enable. Entries are not signed automatically; see [Audit logging](#/docs/audit).",
       },
       {
         type: "cards",

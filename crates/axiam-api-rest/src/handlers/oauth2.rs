@@ -7351,7 +7351,7 @@ pub async fn confirm_end_session_at_cookie_path<C: Connection + Clone>(
     let onward = post_logout_location(&state, tenant_id, &q)
         .await
         .map(|_| cookie_logout_location(&req, tenant_id, &q));
-    let mut response = logged_out_page_noting(
+    let mut response = logged_out_page(
         &state.auth_config,
         tenant_id,
         unregistered_target(&q, &onward),
@@ -7439,7 +7439,7 @@ async fn finish_logout<C: Connection + Clone>(
     let onward = post_logout_location(state, tenant_id, q).await;
     let unregistered = unregistered_target(q, &onward);
     let Some(location) = onward else {
-        return logged_out_page_noting(&state.auth_config, tenant_id, unregistered);
+        return logged_out_page(&state.auth_config, tenant_id, unregistered);
     };
     let mut response = HttpResponse::Found();
     response
@@ -7505,21 +7505,13 @@ pub(crate) fn api_logout_cookies(
 ///
 /// Deliberately carries no RP-supplied content — not the `state`, not the
 /// rejected URI. Echoing either would put an attacker-controlled string into
-/// a page served from AXIAM's own origin.
+/// a page served from AXIAM's own origin. With `unregistered_target` the page
+/// says why the browser was not sent back to the application.
 ///
 /// The removal cookies carry the same attributes as the ones they clear
 /// (`AuthConfig::cookie_secure`, D-18, for the API cookies; every OP copy for
 /// `tenant_id`, D-11).
 pub(crate) fn logged_out_page(
-    config: &axiam_auth::config::AuthConfig,
-    tenant_id: Uuid,
-) -> HttpResponse {
-    logged_out_page_noting(config, tenant_id, false)
-}
-
-/// [`logged_out_page`], saying — when `unregistered_target` — why the browser
-/// was not sent back to the application. The rejected URI itself is not shown.
-fn logged_out_page_noting(
     config: &axiam_auth::config::AuthConfig,
     tenant_id: Uuid,
     unregistered_target: bool,

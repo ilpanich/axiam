@@ -191,35 +191,25 @@ const remember = (testId, kind, png) => {
 const filled = new Set();
 
 /**
- * Tell the suite a URL it handed out has been visited.
+ * Tell the suite a URL it handed out is being visited, as its own page does the
+ * moment a person clicks the link (`log-detail.js`), before anything has loaded.
  *
- * Normally the suite learns this from the callback the flow ends at, so nothing
- * needs to say it. One module has no callback to learn it from:
- * `par-ensure-reused-request-uri-prior-to-auth-completion-succeeds` sends the
- * browser to the authorization endpoint and then waits — deliberately — for the
- * login page to be REACHED and not completed, up to 120 seconds, before it
- * issues the second request that is the actual subject of the test. With
- * nothing reporting the visit it times out with "The initial authorization
- * server login page was not visited within the 120 seconds timeout period",
- * which reads as a driver that never got there and is a driver that got there
- * and said nothing.
+ * `par-ensure-reused-request-uri-prior-to-auth-completion-succeeds` needs both
+ * halves of that. It waits for the first visit to be reported before it issues
+ * the second, and when the callback arrives it counts the reported visits and
+ * fails below two, so the second has to be reported before it is completed.
  *
- * `POST /api/runner/browser/{id}/visit` is the suite's own endpoint for this —
- * `TestRunner.visitBrowserUrl` calls `BrowserControl.urlVisited(url)` — and it
- * is the same fact the callback would have carried, reported by the only party
- * that knows it.
+ * Returns whether the suite recorded it: a reported URL leaves the `urls` list,
+ * and an unreported one stays there to be tried on the next sweep.
  */
-const reported = new Map();
 async function reportVisited(testId, url) {
   const res = await suiteFetch(
     `/api/runner/browser/${testId}/visit?url=${encodeURIComponent(url)}`,
     { method: 'POST' },
   ).catch(() => undefined);
-  if (!res || !res.ok) {
-    console.error(`[drive] could not report the visit to the suite: ${res ? res.status : 'no response'}`);
-    return;
-  }
-  reported.set(testId, (reported.get(testId) ?? 0) + 1);
+  if (res?.ok) return true;
+  console.error(`[drive] could not report the visit to the suite: ${res ? res.status : 'no response'}`);
+  return false;
 }
 
 /**
@@ -413,7 +403,6 @@ async function visit(context, url, testId, testName = '') {
         await page.getByText('You are signed out.').waitFor({ timeout: 20_000 });
       }
       remember(testId, 'signedOut', await shot());
-      await reportVisited(testId, url);
       const body = await page.evaluate(() => document.body.innerText.slice(0, 200));
       console.log(`[drive] the logout ended on AXIAM's page: ${body.replace(/\s+/g, ' ')}`);
       return true;
@@ -439,12 +428,8 @@ async function visit(context, url, testId, testName = '') {
     // Checked before the sign-in form is waited for, because that wait would
     // otherwise spend twenty seconds on a page that will never grow one and
     // then report the suite's own "Please wait…" callback page as though AXIAM
-    // had shown it. The visit is reported for the same reason the stop-at-login
-    // branch reports it: the suite handed this URL out with a placeholder
-    // attached, and a placeholder nobody accounts for leaves the module WAITING
-    // until the runner's timeout stops it.
+    // had shown it.
     if (atSuite(new URL(page.url()))) {
-      await reportVisited(testId, url);
       console.log(`[drive] the server answered the client directly; no sign-in was asked for`);
       return true;
     }
@@ -495,7 +480,6 @@ async function visit(context, url, testId, testName = '') {
     // `fillPlaceholders` uploads it on the next sweep — which is what releases
     // the second visit, the one that does sign in.
     if (stopAtLogin) {
-      await reportVisited(testId, url);
       console.log(`[drive] reached the login page without signing in (${testName})`);
       return true;
     }
@@ -621,25 +605,6 @@ async function main() {
     }
     return contexts.get(testId);
   };
-  // How many of each test's published URLs have been driven.
-  //
-  // A COUNT, not a set of URL strings, and the difference is the whole of
-  // `par-attempt-reuse-request_uri`. That module presents ONE `request_uri`
-  // twice — the second time to prove it is refused — so the two URLs the suite
-  // publishes are byte-identical. A `Set` keyed by the URL therefore skipped
-  // the second silently: the browser never made the request the module exists
-  // to make, the suite waited for a visit that never came, and the only
-  // evidence the run could offer was a screenshot of the sign-in page from the
-  // FIRST visit. `/api/runner/browser/{id}` returns `urls` as an ordered list
-  // that is appended to, and that loses an entry only when its visit is
-  // reported (`BrowserControl.urlVisited`). The next one to drive is therefore
-  // at "how many I have driven, less how many I have reported": without the
-  // second term, the authorization that follows a logout page is never made.
-  //
-  // Per test rather than global for the same reason the contexts are: two
-  // tests may legitimately be given the same URL, and one must not consume the
-  // other's.
-  const driven = new Map();
   try {
     for (;;) {
       let drove = 0;
@@ -677,8 +642,6 @@ async function main() {
             contexts.delete(testId);
             shots.delete(testId);
             visitCounts.delete(testId);
-            driven.delete(testId);
-            reported.delete(testId);
             await finished.close().catch(() => {});
           }
           continue;
@@ -690,14 +653,16 @@ async function main() {
         } catch {
           continue;
         }
-        const urls = info.urls ?? [];
-        const next = (driven.get(testId) ?? 0) - (reported.get(testId) ?? 0);
-        for (let i = next; i < urls.length; i += 1) {
-          driven.set(testId, (driven.get(testId) ?? 0) + 1);
+        // `urls` holds what is still to be visited: reporting a visit takes its
+        // URL out (`BrowserControl.urlVisited`). Nothing is remembered here by
+        // URL, because a test may be given the same one twice
+        // (`par-attempt-reuse-request_uri`) and both have to be driven.
+        for (const url of info.urls ?? []) {
+          if (!(await reportVisited(testId, url))) continue;
           // Reused across every authorization this test performs, and closed
           // only when the test leaves WAITING for good — see `contextFor`.
           const context = await contextFor(testId);
-          if (await visit(context, urls[i], testId, testName)) drove += 1;
+          if (await visit(context, url, testId, testName)) drove += 1;
         }
 
         // After the URLs, not instead of them: a placeholder is only created

@@ -76,11 +76,12 @@ fi
 # ---------------------------------------------------------------------------
 # 1. Is it already bootstrapped? Ask, do not infer.
 # ---------------------------------------------------------------------------
-login_body="$(jq -nc --arg o "$ORG_SLUG" --arg u "$ADMIN_EMAIL" --arg p "$AXIAM_ADMIN_PASSWORD" \
-    '{org_slug:$o, username_or_email:$u, password:$p}')"
+# A password or a secret goes to jq through its environment and to curl through
+# stdin (`printf` is a builtin): an argument is readable by every user in
+# /proc/<pid>/cmdline.
+login_body="$(P="$AXIAM_ADMIN_PASSWORD" jq -nc --arg o "$ORG_SLUG" --arg u "$ADMIN_EMAIL" \
+    '{org_slug:$o, username_or_email:$u, password:env.P}')"
 
-# Bodies that hold a password or a secret go to curl through stdin (`printf` is
-# a builtin): an argument is readable by every user in /proc/<pid>/cmdline.
 probe="$(printf '%s' "$login_body" | curl -sS -o /dev/null -w '%{http_code}' \
     -H 'Content-Type: application/json' -d @- "${BASE}/api/v1/auth/login" || echo 000)"
 
@@ -123,13 +124,12 @@ case "$probe" in
   and re-run with it:  AXIAM_SETUP_TOKEN=... $0"
         fi
 
-        body="$(jq -nc \
+        body="$(P="$AXIAM_ADMIN_PASSWORD" T="$setup_token" jq -nc \
             --arg org_name "$ORG_NAME" --arg org_slug "$ORG_SLUG" \
             --arg email "$ADMIN_EMAIL" --arg username "$ADMIN_USERNAME" \
-            --arg password "$AXIAM_ADMIN_PASSWORD" --arg tok "$setup_token" \
             '{organization_name:$org_name, organization_slug:$org_slug,
-              email:$email, username:$username, password:$password}
-             + (if $tok == "" then {} else {setup_token:$tok} end)')"
+              email:$email, username:$username, password:env.P}
+             + (if env.T == "" then {} else {setup_token:env.T} end)')"
 
         say "POST /api/v1/admin/bootstrap"
         resp="$(mktemp)"; trap 'rm -f "$resp"' EXIT

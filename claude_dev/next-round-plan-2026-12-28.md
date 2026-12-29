@@ -424,3 +424,13 @@ key is kept and named in the log with what to do; deleting the key of a CA that 
 affected suites, clippy and fmt pass. *Not verified:* a real Vault for #1125. *Residuals:* in the minimal profile the in-process mail queue stops before the
 notices are waited for; a failure between storing the key and writing the row, or a process that ends there, leaves a key without a log line; a registration
 with `private_key_jwt` is accepted without a usable issuer; the review date of RUSTSEC-2026-0387 in `deny.toml` (2026-12-23) has passed (T5).
+
+### C5, C4 and the rest of C6 (#1116, #1114, #1115): `97d053d`, `bb27bb0`, `e63b43f`
+
+*#1116:* creating an organization and seeing the full list share one gate; a refusal means the own organization only, any other error fails the request.
+`search` works on name, slug and id. The organizations page shows other organizations without controls; the tenants page and the top bar, which the longer list
+would have broken, use the own one. *#1114:* new route `GET /api/v1/account/consents/oidc-client` for the console sign-in: name without control and
+direction characters, the origin of the **registered** redirect URI that matches the request (all of them for a pushed request), and whether an administrator
+created the client. *#1115:* the algorithms of signed CIBA requests are left out as well without a usable issuer. *Tests:* new ones failed before; the
+test that expected the operator to see one organization was changed to the decision. *Not verified:* a browser. *For wave 6:* `get_oidc_consent_client` must
+be added to `scripts/gen-management-registry.py`. Two website pages listed a route that does not exist (`DELETE …/oidc-scopes` without a client); removed.

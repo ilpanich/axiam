@@ -392,7 +392,6 @@ export const OAUTH2_PAGES: DocPage[] = [
         endpoints: [
           { method: "GET", path: "/api/v1/account/consents", summary: "What the signed-in subject has consented to, per client." },
           { method: "POST", path: "/api/v1/account/consents/oidc-scopes", summary: "Grant consent for a client and an exact scope set." },
-          { method: "DELETE", path: "/api/v1/account/consents/oidc-scopes", summary: "Withdraw all OIDC scope consent." },
           { method: "DELETE", path: "/api/v1/account/consents/oidc-scopes/{client_id}", summary: "Withdraw it for one client." },
         ],
       },

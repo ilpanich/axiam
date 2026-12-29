@@ -135,7 +135,6 @@ export const INTEGRATE_PAGES: DocPage[] = [
           { method: "GET", path: "/api/v1/account/consents", summary: "The signed-in subject's own OIDC scope consents." },
           { method: "GET", path: "/api/v1/account/consents/oidc-client", summary: "The name, return origin and verification standing of a client asking for consent." },
           { method: "POST", path: "/api/v1/account/consents/oidc-scopes", summary: "Consent to a client and an exact scope set." },
-          { method: "DELETE", path: "/api/v1/account/consents/oidc-scopes", summary: "Withdraw every OIDC scope consent." },
           { method: "DELETE", path: "/api/v1/account/consents/oidc-scopes/{client_id}", summary: "Withdraw it for one client." },
           { method: "GET", path: "/api/v1/users/{user_id}/sessions", summary: "A user's sessions with their refresh-replay counters." },
           { method: "POST", path: "/api/v1/certificates/sign-csr", summary: "Issue an end-entity certificate from a CSR you bring; no key is generated and none is returned.", },

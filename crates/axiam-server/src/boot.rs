@@ -261,6 +261,57 @@ impl AppConfig {
         self.keyring_of(&self.pki_encryption_key, &self.pki_encryption_key_previous)
     }
 
+    /// The keys of every encrypted field, for `rekey`. The same rings as the
+    /// services get.
+    #[must_use]
+    pub fn rekey_keys(&self) -> axiam_db::repository::RekeyKeys {
+        axiam_db::repository::RekeyKeys {
+            mfa: self.auth.mfa_keyring(),
+            opaque_setup: self.auth.opaque_setup_keyring(),
+            pki: self.pki_keyring(),
+            federation: self.auth.federation_keyring(),
+            email: self.email_keyring(),
+            directory: self.directory_keyring(),
+        }
+    }
+
+    /// The configuration of this process: `config/default.*` below the working
+    /// directory, and the `AXIAM__*` environment variables over it.
+    ///
+    /// # Errors
+    ///
+    /// A source that cannot be read, or a value its setting does not take.
+    pub fn load() -> Result<Self, config::ConfigError> {
+        config::Config::builder()
+            .add_source(config::File::with_name("config/default").required(false))
+            .add_source(config::Environment::with_prefix("AXIAM").separator("__"))
+            .build()?
+            .try_deserialize()
+    }
+
+    /// Read every key that encrypts stored values, and the previous ones.
+    ///
+    /// # Errors
+    ///
+    /// The server must not start: a key that cannot be read, or what
+    /// [`Self::read_previous_keys`] refuses.
+    pub fn read_encryption_keys(
+        &mut self,
+        provider: &dyn axiam_core::secrets::SecretProvider,
+    ) -> axiam_core::error::AxiamResult<()> {
+        use axiam_core::secrets as keys;
+        self.auth.mfa_encryption_key = provider.get_key(keys::MFA_ENCRYPTION_KEY)?;
+        self.auth.federation_encryption_key = provider.get_key(keys::FEDERATION_ENCRYPTION_KEY)?;
+        self.auth.opaque_session_key = provider.get_key(keys::OPAQUE_SESSION_KEY)?;
+        self.auth.opaque_setup_key = provider.get_key(keys::OPAQUE_SETUP_KEY)?;
+        self.email_encryption_key = provider.get_key(keys::EMAIL_ENCRYPTION_KEY)?;
+        self.directory_encryption_key = provider.get_key(keys::DIRECTORY_ENCRYPTION_KEY)?;
+        // Also seals webhook secrets, SSF push credentials, SCIM targets and
+        // CIBA notification credentials.
+        self.pki_encryption_key = provider.get_key(keys::PKI_ENCRYPTION_KEY)?;
+        self.read_previous_keys(provider)
+    }
+
     fn keyring_of(
         &self,
         current: &Option<[u8; 32]>,
@@ -310,6 +361,23 @@ impl AppConfig {
             read(keys::PKI_ENCRYPTION_KEY_PREVIOUS, &self.pki_encryption_key)?;
         Ok(())
     }
+}
+
+/// The secret provider `AXIAM__AUTH__SECRET_PROVIDER` names, with every secret
+/// AXIAM knows fetched.
+///
+/// # Errors
+///
+/// Its configuration is invalid, or it cannot be reached or read.
+pub async fn secret_provider()
+-> axiam_core::error::AxiamResult<Box<dyn axiam_core::secrets::SecretProvider>> {
+    use axiam_auth::secrets::{SecretProviderKind, bootstrap_client};
+    use axiam_core::secrets::{ALL_KEYS, ALL_SECRETS};
+    // A short-lived client: this runs once, before the shared one exists. It
+    // carries the Vault token, so it never follows a redirect (T-476).
+    SecretProviderKind::from_env()?
+        .build(&bootstrap_client()?, ALL_KEYS, ALL_SECRETS)
+        .await
 }
 
 /// The one LDAP client every directory path shares (G-3), with the

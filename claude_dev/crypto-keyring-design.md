@@ -293,6 +293,8 @@ This is why the new form should not be written while 1.8.0 replicas run (D4). Fo
 - **Record caches:** checked: the user cache blanks `mfa_secret`, and no other cache holds a sealed value, so there is no TTL to wait for.
 - `--status` counts current, other-key and legacy values per table. "Drained" means only current ones are left.
 
+**As built:** `legacy` counts the 1.8 form under the *current* key only; `other` is either form under another key, and what no key opens. `--status` opens every value and exits 1 when one does not open. A row with such a value is left whole. A lost CAS is not read again: the row is counted and left to the next run. The command connects without `DEFINE USER`, which would invalidate the tokens of the running servers.
+
 **Key rotation runbook:** (1) add the *new* key as `_previous` on all replicas and roll; (2) swap both in one write and roll; (3) run `rekey`; (4) `--status` shows drained; (5) wait for the cache TTL and 24 h for exports; (6) unset `_previous`. Backups made before still need the old key: say so.
 
 Nonces: random 96-bit nonces are safe up to about 2^32 encryptions per key, even with a write per passkey sign-in.

@@ -77,6 +77,11 @@ async fn main() -> std::io::Result<()> {
             std::process::exit(remint_setup_token().await);
         }
 
+        // #1105: re-encrypt the stored values, beside a running server.
+        axiam_server::cli::Command::Rekey(command) => {
+            std::process::exit(axiam_server::rekey::run(command).await);
+        }
+
         axiam_server::cli::Command::Usage(line) => {
             eprintln!("{line}");
             std::process::exit(2);
@@ -160,23 +165,15 @@ async fn main() -> std::io::Result<()> {
     // silently disables a control the operator believes is on, and "the server
     // did not start" is a far better signal than "logins began failing an hour
     // later".
-    use axiam_auth::secrets::SecretProviderKind;
     use axiam_core::secrets as keys;
 
-    let secret_provider = {
-        let kind = SecretProviderKind::from_env()
-            .unwrap_or_else(|e| panic!("secret provider configuration is invalid: {e}"));
-        // A short-lived client: this runs once, before the shared one exists.
-        // It carries the Vault token, so it never follows a redirect (T-476).
-        let bootstrap_http =
-            axiam_auth::secrets::bootstrap_client().unwrap_or_else(|e| panic!("{e}"));
-        let provider = kind
-            .build(&bootstrap_http, keys::ALL_KEYS, keys::ALL_SECRETS)
-            .await
-            .unwrap_or_else(|e| panic!("secret provider `{kind:?}` could not be initialised: {e}"));
-        tracing::info!(provider = provider.describe(), "secret provider ready");
-        provider
-    };
+    let secret_provider = axiam_server::boot::secret_provider()
+        .await
+        .unwrap_or_else(|e| panic!("the secret provider could not be initialised: {e}"));
+    tracing::info!(
+        provider = secret_provider.describe(),
+        "secret provider ready"
+    );
 
     let read_key = |name: &str| {
         secret_provider
@@ -209,14 +206,17 @@ async fn main() -> std::io::Result<()> {
         );
     }
 
-    // Load MFA encryption key.
-    config.auth.mfa_encryption_key = read_key(keys::MFA_ENCRYPTION_KEY);
+    // The keys that encrypt stored values, and the other key of each change under
+    // way (#1105), as `rekey` reads them too.
+    config
+        .read_encryption_keys(secret_provider.as_ref())
+        .unwrap_or_else(|e| panic!("reading the encryption keys failed: {e}"));
+    tracing::info!(format = ?config.auth.at_rest_format, "form of newly encrypted values");
+
     if config.auth.mfa_encryption_key.is_some() {
         tracing::info!("MFA encryption key loaded");
     }
 
-    // Load federation encryption key.
-    config.auth.federation_encryption_key = read_key(keys::FEDERATION_ENCRYPTION_KEY);
     if config.auth.federation_encryption_key.is_some() {
         tracing::info!("Federation encryption key loaded");
     }
@@ -230,8 +230,6 @@ async fn main() -> std::io::Result<()> {
     // setup key makes every registration record in every tenant unopenable.
     // That asymmetry is why the setup key is the one most worth putting in a
     // KMS — see `axiam_auth::secrets`.
-    config.auth.opaque_session_key = read_key(keys::OPAQUE_SESSION_KEY);
-    config.auth.opaque_setup_key = read_key(keys::OPAQUE_SETUP_KEY);
     match (
         config.auth.opaque_session_key.is_some(),
         config.auth.opaque_setup_key.is_some(),
@@ -251,8 +249,6 @@ async fn main() -> std::io::Result<()> {
         ),
     }
 
-    // Load email encryption key (D-17).
-    config.email_encryption_key = read_key(keys::EMAIL_ENCRYPTION_KEY);
     if config.email_encryption_key.is_some() {
         tracing::info!("Email encryption key loaded");
     }
@@ -262,7 +258,6 @@ async fn main() -> std::io::Result<()> {
     // one, so its absence is reported at INFO and never refuses boot. What it
     // costs is stated where the operator will read it, because the symptom
     // otherwise appears later and elsewhere — as a refused configuration save.
-    config.directory_encryption_key = read_key(keys::DIRECTORY_ENCRYPTION_KEY);
     if config.directory_encryption_key.is_some() {
         tracing::info!(
             provider = secret_provider.describe(),
@@ -321,18 +316,6 @@ async fn main() -> std::io::Result<()> {
             "AMQP signing key loaded"
         );
     }
-
-    // The key webhook secrets, SSF push credentials, SCIM targets, CIBA
-    // notification credentials and the PKI custodian are sealed under
-    // (`pki_encryption_key`). Resolved here with every other secret and handed
-    // to the composition root as configuration.
-    config.pki_encryption_key = read_key(keys::PKI_ENCRYPTION_KEY);
-
-    // The other key of each change under way (#1105). After every current key.
-    config
-        .read_previous_keys(secret_provider.as_ref())
-        .unwrap_or_else(|e| panic!("reading the previous encryption keys failed: {e}"));
-    tracing::info!(format = ?config.auth.at_rest_format, "form of newly encrypted values");
 
     // Load GDPR pseudonym pepper (D-02).
     config.gdpr_pseudonym_pepper = read_key(keys::GDPR_PSEUDONYM_PEPPER);
@@ -837,13 +820,7 @@ async fn remint_setup_token() -> i32 {
 }
 
 fn load_config() -> AppConfig {
-    let builder = config::Config::builder()
-        .add_source(config::File::with_name("config/default").required(false))
-        .add_source(config::Environment::with_prefix("AXIAM").separator("__"));
-
-    let config: AppConfig = builder
-        .build()
-        .and_then(|c| c.try_deserialize())
+    let config = AppConfig::load()
         .expect("Failed to load configuration — check config/default.toml or AXIAM__* env vars");
 
     // The signing keys are NOT asserted here (T-132 follow-up, R-5). They are

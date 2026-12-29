@@ -6,11 +6,11 @@
 //! This module is the parse, as a pure function over the arguments, so the
 //! table of what the binary answers to is checkable.
 //!
-//! Deliberately not `clap`. The binary answers to three subcommands and
+//! Deliberately not `clap`. The binary answers to four subcommands and
 //! otherwise serves; a dependency that renders help for an argument surface
 //! this small would be more code than it replaces, and the one thing this has
-//! to get right — `setup-token` never silently starting a server — is one
-//! branch.
+//! to get right — an incomplete `setup-token` or `rekey` never silently
+//! starting a server — is one branch each.
 
 /// What the binary was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,9 +25,67 @@ pub enum Command {
     /// `setup-token --remint` — replace the bootstrap setup token on a
     /// deployment nobody has bootstrapped yet (DF-019).
     RemintSetupToken,
+    /// `rekey` — re-encrypt the stored values, or count them (#1105).
+    Rekey(Rekey),
     /// A subcommand that was recognised but not completed. Carries the line to
     /// print; the binary exits 2 rather than booting.
     Usage(&'static str),
+}
+
+/// A complete `rekey` command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rekey {
+    /// What to do.
+    pub action: RekeyAction,
+    /// The only table to go through, by its database name.
+    pub table: Option<&'static str>,
+}
+
+/// What `rekey` was asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RekeyAction {
+    /// No flag: write the new form under the current key.
+    Run,
+    /// `--status`: count the values per table.
+    Status,
+    /// `--dry-run`: what [`Self::Run`] would do.
+    DryRun,
+    /// `--to-legacy`: write the 1.8 form under the current key.
+    ToLegacy,
+}
+
+const REKEY_USAGE: &str =
+    "usage: axiam-server rekey [--status | --dry-run | --to-legacy] [--table <database table>]";
+
+/// The arguments after `rekey`. Anything that is not a complete command is its
+/// usage: a guess could change stored values, or start a server.
+fn parse_rekey(args: &[String]) -> Command {
+    let mut action = None;
+    let mut table = None;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let refused = match arg {
+            "--status" => action.replace(RekeyAction::Status).is_some(),
+            "--dry-run" => action.replace(RekeyAction::DryRun).is_some(),
+            "--to-legacy" => action.replace(RekeyAction::ToLegacy).is_some(),
+            "--table" => {
+                let known = args.next().and_then(|name| {
+                    axiam_db::repository::rekey_tables()
+                        .into_iter()
+                        .find(|table| *table == name)
+                });
+                known.is_none() || table.replace(known).is_some()
+            }
+            _ => true,
+        };
+        if refused {
+            return Command::Usage(REKEY_USAGE);
+        }
+    }
+    Command::Rekey(Rekey {
+        action: action.unwrap_or(RekeyAction::Run),
+        table: table.flatten(),
+    })
 }
 
 /// Parse `args` — the whole of `std::env::args()`, program name included.
@@ -44,6 +102,9 @@ pub fn parse(args: &[String]) -> Command {
             Some("--remint") => Command::RemintSetupToken,
             _ => Command::Usage("usage: axiam-server setup-token --remint"),
         },
+        Some("rekey") => parse_rekey(&args[2..]),
+        // `rekey` behind its own flags, as in `--status rekey`.
+        _ if args.iter().skip(1).any(|arg| arg == "rekey") => Command::Usage(REKEY_USAGE),
         _ => Command::Serve,
     }
 }
@@ -91,6 +152,60 @@ mod tests {
             assert!(
                 matches!(parse(&argv(&rest)), Command::Usage(_)),
                 "{rest:?} must not start a server"
+            );
+        }
+    }
+
+    #[test]
+    fn a_complete_rekey_command_is_recognised() {
+        let rekey = |action, table| Command::Rekey(Rekey { action, table });
+        for (rest, command) in [
+            (vec!["rekey"], rekey(RekeyAction::Run, None)),
+            (vec!["rekey", "--status"], rekey(RekeyAction::Status, None)),
+            (vec!["rekey", "--dry-run"], rekey(RekeyAction::DryRun, None)),
+            (
+                vec!["rekey", "--to-legacy"],
+                rekey(RekeyAction::ToLegacy, None),
+            ),
+            (
+                vec!["rekey", "--table", "webhook"],
+                rekey(RekeyAction::Run, Some("webhook")),
+            ),
+            (
+                vec!["rekey", "--table", "export_job", "--status"],
+                rekey(RekeyAction::Status, Some("export_job")),
+            ),
+        ] {
+            assert_eq!(parse(&argv(&rest)), command, "{rest:?}");
+        }
+    }
+
+    /// Every other command line that names `rekey` prints the usage: it neither
+    /// guesses what to rewrite nor starts a server.
+    #[test]
+    fn an_incomplete_or_contradictory_rekey_is_usage() {
+        for rest in [
+            vec!["rekey", "status"],
+            vec!["rekey", ""],
+            vec!["rekey", "--status=yes"],
+            vec!["rekey", "--dryrun"],
+            vec!["rekey", "--help"],
+            vec!["rekey", "--status", "--status"],
+            vec!["rekey", "--status", "--dry-run"],
+            vec!["rekey", "--dry-run", "--to-legacy"],
+            vec!["rekey", "--table"],
+            vec!["rekey", "--table", "--status"],
+            vec!["rekey", "--table", "webhooks"],
+            vec!["rekey", "--table", "role"],
+            vec!["rekey", "--table=webhook"],
+            vec!["rekey", "--table", "webhook", "--table", "user"],
+            vec!["rekey", "--table", "webhook", "--table", "webhook"],
+            vec!["--status", "rekey"],
+            vec!["--table", "webhook", "rekey"],
+        ] {
+            assert!(
+                matches!(parse(&argv(&rest)), Command::Usage(line) if line.contains("rekey")),
+                "{rest:?}"
             );
         }
     }

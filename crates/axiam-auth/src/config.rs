@@ -640,12 +640,19 @@ impl AuthConfig {
                 self.opaque_session_key_previous.as_ref(),
                 self.at_rest_format,
             )?,
-            setup: AtRestKeyring::configured(
-                self.opaque_setup_key.as_ref(),
-                self.opaque_setup_key_previous.as_ref(),
-                self.at_rest_format,
-            )?,
+            setup: self.opaque_setup_keyring()?,
         })
+    }
+
+    /// The keys of [`Self::opaque_setup_key`] alone, for `rekey`: what is stored
+    /// under them is there whether or not a session key is.
+    #[must_use]
+    pub fn opaque_setup_keyring(&self) -> Option<AtRestKeyring> {
+        AtRestKeyring::configured(
+            self.opaque_setup_key.as_ref(),
+            self.opaque_setup_key_previous.as_ref(),
+            self.at_rest_format,
+        )
     }
 
     /// The peppers a password is hashed and verified with.

@@ -1231,6 +1231,7 @@ dependencies = [
  "actix-rt",
  "actix-tls",
  "actix-web",
+ "aes-gcm 0.11.1",
  "arc-swap",
  "axiam-amqp",
  "axiam-api-grpc",

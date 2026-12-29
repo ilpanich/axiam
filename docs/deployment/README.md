@@ -1480,25 +1480,31 @@ its own: stopped or run twice, it can simply be run again.
 
 | Command | What it does |
 |---|---|
-| `rekey --status` | Counts, per table, the values under the current key, under another key, and in the 1.8 form. Changes nothing. |
+| `rekey --status` | Opens every value and counts, per table: `current`, the new form under the current key; `legacy`, the 1.8 form under the current key; `other`, either form under another key, and values that no key opens. Changes nothing. |
 | `rekey --dry-run` | Says what a run would do. Writes nothing. |
 | `rekey` | Rewrites every value that is not already in the new form under the current key. |
 | `rekey --to-legacy` | Rewrites every value into the 1.8 form, under the current key. |
 | `--table <name>` | Added to any of the above: that table only, by its database name (`user`, `webauthn_credential`, `webhook`, …). |
 
-Exit code `0`: done. `2`: refused, nothing changed. `1`: an error, or values
-that no configured key opens. Those are listed by table and row ID, and are
-never changed.
+Exit code `0`: done. `2`: refused, or a command line it does not know; nothing
+changed. `1`: an error, or values that no configured key opens, or whose key is
+not configured, also for `--status`. Those are listed by table and row ID and are
+never changed, and neither is any other value of the same row; all other rows are
+done. The counts go to standard output, everything else to standard error.
 
 - **Only with 1.9 or later.** An older server ignores the arguments and starts
   serving.
 - Which format it must run in depends on the command. `rekey` needs
   `AT_REST_FORMAT` to be `envelope` or `envelope_only`. `rekey --to-legacy` needs
   `compat_1_8`. `--status` and `--dry-run` run in any format.
+- It needs the datastore and the secret provider, not the broker, and it applies
+  no migration: run it once the new release has started.
 - It leaves GDPR export files (`export_job`) and CIBA ping data (`ciba_request`)
   alone: they expire, after 24 hours and after minutes.
-- While it runs, a webhook secret change or an MFA enrolment that hits the same
-  row can fail once. Retry it.
+- A value that changes while it runs keeps the change; a row it had to leave for
+  that reason is counted, and the next run takes it. The other way round, a
+  webhook secret change or an MFA enrolment that hits the same row can fail once.
+  Retry it.
 
 **Docker Compose.** Run it inside the server container, which already has the
 configuration, the secrets and the network

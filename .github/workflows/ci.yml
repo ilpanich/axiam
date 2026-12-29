@@ -728,6 +728,10 @@ jobs:
       # pass (the suite only began running once libxmlsec1 was installed, so
       # surfacing the whole picture at once is far cheaper than one-per-run).
       - run: cargo test --workspace --no-fail-fast
+        env:
+          # `axiam-server rekey` is tested against the server started above;
+          # without this its tests use the embedded engine.
+          AXIAM_TEST_SURREALDB_URL: http://localhost:8000
       # The bulk of that 104G is, by construction, the linked test executables —
       # one per integration-test target across the workspace, most of them
       # carrying the SurrealDB tree. The step prints `target/debug` before

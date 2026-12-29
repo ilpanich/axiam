@@ -49,6 +49,11 @@ AMQP_AUTHZ_REPLY_QUEUES="${AMQP_AUTHZ_REPLY_QUEUES:-}"
 JWT_PREVIOUS_KEYS_UNTIL="${JWT_PREVIOUS_KEYS_UNTIL:-}"
 AXIAM_DIR="$OP_HOME/axiam"
 CONF_DIR="$OP_HOME/axiam-tech"
+# shellcheck source-path=SCRIPTDIR source=at-rest.sh
+source "$HERE/at-rest.sh"
+# The form of the values AXIAM encrypts itself. Empty keeps what the VM has: a
+# line lost from install.env must not switch a VM back.
+AT_REST_FORMAT="${AT_REST_FORMAT:-$(at_rest_configured "$CONF_DIR/compose.override.yml")}"
 HOSTS=("$ISSUER_HOST" "$APEX_HOST" "www.$APEX_HOST")
 export DEBIAN_FRONTEND=noninteractive
 
@@ -60,12 +65,14 @@ render() { # render <template> <dest>: replace @VAR@ placeholders
         -e "s|@PASSWORD_HASH_1_7_COMPAT@|$PASSWORD_HASH_1_7_COMPAT|g" \
         -e "s|@AMQP_AUTHZ_REPLY_QUEUES@|$AMQP_AUTHZ_REPLY_QUEUES|g" \
         -e "s|@JWT_PREVIOUS_KEYS_UNTIL@|$JWT_PREVIOUS_KEYS_UNTIL|g" \
+        -e "s|@AT_REST_FORMAT@|$AT_REST_FORMAT|g" \
         -e '/: ""  # optional$/d' "$1" > "$2"
 }
 
 # A value the server refuses would stop it at start, after the database has been
 # migrated. So the same rules are applied here, before anything changes.
 check_optional_settings() {
+    at_rest_check "$AT_REST_FORMAT" "$AXIAM_IMAGE_TAG" || die "install.env: fix AT_REST_FORMAT. Nothing was changed."
     python3 - "$DEPLOYMENT_OPERATORS" "$PASSWORD_HASH_1_7_COMPAT" "$AMQP_AUTHZ_REPLY_QUEUES" "$JWT_PREVIOUS_KEYS_UNTIL" <<'PY' || die "install.env: fix the setting named above. Nothing was changed."
 import datetime, re, sys, uuid
 operators, compat, queues, until = sys.argv[1:]
@@ -289,6 +296,7 @@ stage_images() {
 # ── stack configuration (runbook §9.2, §9.3) ────────────────────────────────
 stage_config() {
     say "Stack configuration"
+    at_rest_guard "$CONF_DIR" "$AXIAM_IMAGE_TAG" || die "Nothing was changed."
     install -d -o "$OPERATOR" -g "$OPERATOR" -m 0700 "$CONF_DIR"
     render "$HERE/compose.override.yml.tmpl" "$CONF_DIR/compose.override.yml"
     install -m 0644 "$HERE/window.override.yml" "$CONF_DIR/window.override.yml"
@@ -296,6 +304,8 @@ stage_config() {
     install -d -o "$OPERATOR" -g "$OPERATOR" -m 0755 "$CONF_DIR/vault"
     install -o "$OPERATOR" -g "$OPERATOR" -m 0644 "$HERE/vault.hcl" "$CONF_DIR/vault/vault.hcl"
     chown "$OPERATOR:" "$CONF_DIR"/*.yml
+    at_rest_mark "$CONF_DIR" "$AT_REST_FORMAT"
+    [[ ! -f "$CONF_DIR/at-rest-new" ]] || chown "$OPERATOR:" "$CONF_DIR/at-rest-new"
     local tenant=""
     [[ -f "$CONF_DIR/settings.env" ]] && tenant="$(sed -n 's/^AXIAM_CERT_TENANT_ID=//p' "$CONF_DIR/settings.env")"
     {

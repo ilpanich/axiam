@@ -12,6 +12,9 @@
 #   axiam-tech-data schema           number of the newest schema migration in the database
 #   axiam-tech-data stack-plan|stack-pull|stack-apply|stack-undo [component...]
 #                                    replace SurrealDB, RabbitMQ or Vault (UPGRADE-STACK.md)
+#   axiam-tech-data room             enough disk for a backup?
+#   axiam-tech-data format <what>    the encryption format of 1.9: marker | check |
+#                                    rekey | to-legacy | left new|old | verify new|old
 #
 # From your PC: ./run.sh backup | upgrade | rollback | rebuild | accounts (UPGRADE.md)
 #               ./run.sh upgrade-stack | rollback-stack (UPGRADE-STACK.md)
@@ -269,6 +272,126 @@ open_archive() { # open_archive <archive>: unpacked into WORK, checksums verifie
     tar -xzOf "$WORK/secrets.tar.gz" ./stack-credentials.env > "$WORK/stack-credentials.env"
 }
 
+# The copy, its archive and the throwaway restore, at worst uncompressed.
+room() { # room [database volume]
+    local volume="${1:-}" size free
+    [[ -n "$volume" ]] || volume="$(volume_at axiam-surrealdb /data)"
+    size="$(docker run --rm --network none -v "$volume:/v:ro" busybox du -sk /v | cut -f1)"
+    free="$(df -Pk "$HOME" | awk 'NR==2{print $4}')"
+    (( free > 4 * size + 512000 )) || die "Not enough disk: $((free/1024)) MB free, $(((4*size + 512000)/1024)) MB needed. Nothing was changed."
+}
+
+# ── the encryption format (1.9) ─────────────────────────────────────────────
+NEW_FORMAT_MARK="$CONF_DIR/at-rest-new"  # written by install.sh when it switches
+
+server_format() {
+    docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' axiam-server \
+        | sed -n 's/^AXIAM__AUTH__AT_REST_FORMAT=//p'
+}
+rekey() { # rekey <args>: in the server's container, which has its keys and settings
+    local tag capable=""
+    running axiam-server || die "axiam-server is not running: ./run.sh up, then try again."
+    # A server before 1.9 ignores the arguments and starts a second server.
+    tag="$(image_of axiam-server)"; tag="${tag##*:}"
+    if [[ "$tag" =~ ^([0-9]+)\.([0-9]+)\. ]]; then
+        if (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 9) )); then capable=1; fi
+    fi
+    [[ -n "$capable" ]] || die "axiam-server runs '$tag', which has no rekey (1.9.0 or later)."
+    docker exec axiam-server /usr/local/bin/axiam-server rekey "$@"
+}
+explain() { # explain <exit code of rekey>
+    case "$1" in
+        0) return 0 ;;
+        1) warn "rekey failed, or some values open with no configured key (listed above by table and row; they were not changed)." ;;
+        2) warn "rekey refused: the server's AT_REST_FORMAT ($(server_format)) does not allow this. Nothing was changed." ;;
+        *) warn "rekey did not finish (exit $1). It keeps no state: run the command again." ;;
+    esac
+    return 1
+}
+# Reads `rekey --status` from stdin and fails while it counts values that are not
+# in the wanted form: new = the 1.9 form under the current key, old = the 1.8
+# form. export_job and ciba_request expire by themselves. It reads either
+# `table current=N other=N legacy=N` lines or a table whose header names the
+# columns current, other and legacy. Anything else is a failure, never "none".
+remaining() { # remaining new|old
+    python3 -c '
+import re, sys
+want, expiring = sys.argv[1], {"export_job", "ciba_request"}
+names = ("current", "other", "legacy")
+columns, seen, left = None, 0, []
+for line in sys.stdin.read().splitlines():
+    words = line.replace("|", " ").split()
+    if not words:
+        continue
+    pairs = dict(re.findall(r"\b(current|other|legacy)[a-z0-9_ -]*?[=:]\s*(\d+)", line))
+    head = [n for w in words for n in names if w.lower().startswith(n)]
+    if len(pairs) == 3:
+        row = {n: int(pairs[n]) for n in names}
+    elif sorted(head) == sorted(names) and not any(w.isdigit() for w in words):
+        columns = head
+        continue
+    elif columns and len(words) == 4 and all(w.isdigit() for w in words[1:]):
+        row = dict(zip(columns, map(int, words[1:])))
+    else:
+        continue
+    table = words[0].rstrip(":").split(".")[0]
+    if table.lower() == "total":
+        continue
+    seen += 1
+    bad = row["legacy"] + row["other"] if want == "new" else row["current"] + row["other"]
+    if bad and table not in expiring:
+        left.append("%s: %d" % (table, bad))
+if not seen:
+    sys.exit("! Cannot read the output of rekey --status (above): check it by hand.")
+if left:
+    sys.exit("! Not yet in the %s format: %s" % (want, ", ".join(left)))
+' "$1"
+}
+left() { # left new|old: fails while values in the other form remain
+    local out rc=0
+    case "$1:$(server_format)" in
+        new:envelope|new:envelope_only|old:compat_1_8|old:) ;;
+        *) warn "The running server is not set to the $1 format."; return 1 ;;
+    esac
+    out="$(rekey --status)" || rc=$?
+    printf '%s\n' "$out"
+    explain "$rc" || return 1
+    remaining "$1" <<<"$out"
+}
+format() {
+    local rc=0
+    case "${1:-}" in
+        marker) [[ -f "$NEW_FORMAT_MARK" ]] && echo new || echo old ;;
+        check)
+            say "Every stored value must open with a configured key (rekey --status)"
+            rekey --status || rc=$?
+            explain "$rc" && ok "No value that no key opens" ;;
+        rekey)
+            say "Re-encrypting the stored values (rekey)"
+            [[ "$(server_format)" == envelope* ]] || die "axiam-server does not run with the new format: nothing was changed."
+            rekey || rc=$?
+            explain "$rc" ;;
+        to-legacy)
+            say "Rewriting the stored values into the 1.8 form (rekey --to-legacy)"
+            rekey --to-legacy || rc=$?
+            explain "$rc" ;;
+        left) left "${2:?usage: format left new|old}" ;;
+        verify)
+            left "${2:?usage: format verify new|old}" || die "The status above is not what the $2 format needs."
+            if [[ "$2" == old ]]; then rm -f "$NEW_FORMAT_MARK"; fi
+            ok "Status: every value is in the $2 format" ;;
+        *) die "usage: axiam-tech-data format marker|check|rekey|to-legacy|left|verify" ;;
+    esac
+}
+# A restored database is in the form it had when the archive was made.
+format_of_archive() {
+    if tar -tzf "$WORK/config.tar.gz" 2>/dev/null | grep -qx '\./at-rest-new'; then
+        touch "$NEW_FORMAT_MARK"
+    else
+        rm -f "$NEW_FORMAT_MARK"
+    fi
+}
+
 # ── backup ──────────────────────────────────────────────────────────────────
 backup() {
     local leave="" vault=1 next=()
@@ -281,15 +404,12 @@ backup() {
         esac
         shift
     done
-    local c db_volume dlq_volume size free tag stamp archive
+    local c db_volume dlq_volume tag stamp archive
     for c in axiam-vault axiam-surrealdb; do running "$c" || die "$c is not running: axiam-tech-up first. Nothing was changed."; done
     docker inspect axiam-server >/dev/null 2>&1 || die "There is no container axiam-server. Nothing was changed."
     db_volume="$(volume_at axiam-surrealdb /data)"; dlq_volume="$(volume_at axiam-server /var/lib/axiam/audit-dlq)"
     [[ -n "$db_volume" ]] || die "axiam-surrealdb has no volume at /data."
-    # The copy, its archive and the throwaway restore, at worst uncompressed.
-    size="$(docker run --rm --network none -v "$db_volume:/v:ro" busybox du -sk /v | cut -f1)"
-    free="$(df -Pk "$HOME" | awk 'NR==2{print $4}')"
-    (( free > 4 * size + 512000 )) || die "Not enough disk: $((free/1024)) MB free, $(((4*size + 512000)/1024)) MB needed. Nothing was changed."
+    room "$db_volume"
 
     install -d -m 0700 "$BACKUP_DIR"
     WORK="$(mktemp -d "$BACKUP_DIR/.new-XXXXXX")"
@@ -391,6 +511,7 @@ WARN
     fi
     docker start axiam-surrealdb >/dev/null; db_wait axiam-surrealdb
     db_counts axiam-surrealdb | diff "$WORK/counts.txt" - >&2 || die "The database does not hold the rows of the backup (differences above)."
+    format_of_archive
     ok "The database is the one of $then_created again (schema v$(db_schema axiam-surrealdb))"
     warn "axiam-server is stopped. Start it with AXIAM $then_version only: a newer one would migrate the database again."
 }
@@ -437,6 +558,7 @@ rebuild() { # rebuild <archive>
     [[ -n "$image" ]] || image="$(grep -oE 'image: hashicorp/vault:\S+' "$AXIAM_DIR/docker/docker-compose.prod.yml" | head -1 | cut -d' ' -f2)"
     check_vault "$WORK/vault.snap" "$image" docker_vault-raft-data
     SHARES=()
+    format_of_archive
     ok "Database, Vault and secrets are those of $(sed -n 's/^created=//p' "$WORK/MANIFEST"). Next: axiam-tech-up, and three shares again."
 }
 
@@ -645,6 +767,8 @@ case "${1:-}" in
         [[ -n "$newest" ]] || die "No backup in $BACKUP_DIR."
         printf '%s %s\n' "$(sha256sum "$newest" | cut -d' ' -f1)" "$newest" ;;
     schema)  db_schema axiam-surrealdb ;;
+    room)    room; ok "Enough disk" ;;
+    format)  shift; format "$@" ;;
     accounts)
         # Accounts of the organization's own scope: where the bootstrap put its administrator.
         db_query axiam-surrealdb "SELECT meta::id(id) AS id, username, email, status, created_at FROM user WHERE tenant_id IN (SELECT VALUE meta::id(id) FROM tenant WHERE kind = 'organization') ORDER BY created_at" \
@@ -655,6 +779,6 @@ for a in json.load(sys.stdin)[0]:
     note = "   <- BOOTSTRAP_ADMIN_EMAIL" if a["email"].lower() == sys.argv[1].lower() else ""
     print("%-36s  %-10s  %-8s  %s, %s%s" % (a["id"], a["created_at"][:10], a["status"], a["username"], a["email"], note))' \
             "$BOOTSTRAP_ADMIN_EMAIL" ;;
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) die "usage: axiam-tech-data backup|check|restore|rebuild|latest|accounts|schema|stack-plan|stack-pull|stack-apply|stack-undo (--help)" ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) die "usage: axiam-tech-data backup|check|restore|rebuild|latest|accounts|schema|room|format|stack-plan|stack-pull|stack-apply|stack-undo (--help)" ;;
 esac

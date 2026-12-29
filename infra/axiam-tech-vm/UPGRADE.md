@@ -16,6 +16,9 @@ there: SSH access to the VM, your `host/install.env`, and **three of the five Va
 ./run.sh rollback …                      # only if you must go back
 ```
 
+From 1.9.0, `upgrade` can also switch to the new encryption format:
+[The new encryption format](#the-new-encryption-format).
+
 **What it means for your users.** AXIAM does not answer from the moment the backup starts until the
 new release is up. In the rehearsal, with little data, that was under a minute. Announce a window
 of 30 minutes, so that you have time to look and, if needed, to go back. Sign-ins, sessions, access
@@ -244,6 +247,48 @@ does not have these scripts.
 
 ---
 
+## The new encryption format
+
+From 1.9.0, AXIAM can write the secrets it stores (second factors, passkeys, keys, webhook and
+provider credentials) in a new form. It is **off** until you switch it on; a plain `upgrade` changes
+nothing about it. **1.8 cannot read the new form.** What it means:
+[Encryption at rest](../../docs/deployment/README.md#encryption-at-rest-the-new-format-and-its-keys).
+
+```bash
+./run.sh upgrade --encrypt-new-format <version>   # with an upgrade
+./run.sh upgrade --encrypt-new-format             # later, on the release that runs
+```
+
+It does this and stops at the first failure:
+
+1. Checks: release 1.9.0 or later, disk space, `AT_REST_FORMAT` valid, and on a 1.9 server
+   `rekey --status` (every value opens).
+2. The upgrade as in step 4, in the old form, with its backup (not with `--without-backup`) and checks.
+3. `rekey --status` again, then `AT_REST_FORMAT=envelope` in `host/install.env`, restart, checks.
+4. `rekey`, which rewrites the stored values beside the running server.
+5. `rekey --status`: no value in the old form may be left. `export_job` and `ciba_request` expire by
+   themselves and do not count.
+
+**After a failure or an interruption**, run the same command again. It takes another backup
+(three shares) unless nothing is left to do. AXIAM reads both forms, so it keeps working in
+between. If the script says AXIAM is not running, `./run.sh up` first.
+
+**Afterwards**, keep the encryption keys in Vault: older backups open only with them. The script
+says when `envelope_only` is possible. Later upgrades stay on the new format.
+
+**The way back** to 1.8 starts on 1.9:
+
+```bash
+./run.sh upgrade --encrypt-old-format      # compat_1_8, restart, rekey --to-legacy, status
+./run.sh rollback --keep-data <1.8 version>
+```
+
+`rollback --keep-data` and `install` refuse a release before 1.9 until the first command has proven
+that no value in the new form is left. If 1.9 is too broken for it, restore a backup
+(`rollback <archive>`): the database of an archive made before the switch holds no new values.
+
+---
+
 ## When something goes wrong
 
 Look at the server's own words first. They usually name the reason:
@@ -325,6 +370,9 @@ credentials, sign-in with password and with the app's code, the browser flow, au
 | Wrong shares; an archive that did not reach the PC | each stopped the upgrade before the new release started; after the second one, `./run.sh up` brought 1.7.1 back |
 | A damaged archive, and a file that is no archive | refused |
 | `rebuild <archive>`: containers, volumes and files of the VM deleted, then rebuilt from the archive, with 1.7.1 and with the new release | worked, all checks green, sessions included. Its steps are in the runbook, [§13.3](../../claude_dev/axiam-tech-vm-runbook.md#133-backups) |
+
+**The encryption format** has only been tried against stand-ins for docker, SSH and the server
+(`tests/encrypt_format_test.sh`), never with a real 1.9 server.
 
 **Not tried:**
 

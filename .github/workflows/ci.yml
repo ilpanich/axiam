@@ -225,6 +225,16 @@ jobs:
       - name: Conformance registrars sign in with MFA and OPAQUE
         run: bash conformance/scripts/tests/admin_login_test.sh
 
+      # The axiam.tech VM scripts run against a real VM only by hand. Their
+      # switch of the encryption format rewrites stored secrets, so its order,
+      # its stops and its way back are pinned here, with docker, ssh and the
+      # server faked.
+      - name: VM scripts parse
+        run: |
+          for f in infra/axiam-tech-vm/run.sh infra/axiam-tech-vm/host/{*.sh,axiam-*}; do bash -n "$f"; done
+      - name: VM encryption-format switch (fakes)
+        run: bash infra/axiam-tech-vm/tests/encrypt_format_test.sh
+
   build:
     name: Build
     runs-on: ubuntu-latest

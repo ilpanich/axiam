@@ -18,7 +18,9 @@ host/stack-versions.env        the SurrealDB, RabbitMQ and Vault versions of upg
 host/vault.hcl                 Vault's configuration from upgrade-stack on
 host/axiam-install-cert        runs ON the VM: certbot deploy hook (Caddy + server, SIGHUP)
 host/*.tmpl, window.override.yml   files install.sh renders onto the VM
+host/at-rest.sh                runs ON the VM: rules for the 1.9 encryption format (AT_REST_FORMAT)
 host/install.env.example       the installer's settings (no secrets)
+tests/encrypt_format_test.sh   the encryption-format switch, with docker, ssh and the server faked
 UPGRADE.md                     how to move the running VM to a new release, and back
 UPGRADE-STACK.md               how to replace SurrealDB, RabbitMQ or Vault without a new release, and back
 ```
@@ -65,6 +67,8 @@ What is left to you afterwards is what cannot be scripted without handing a scri
 ./run.sh backup                          # copy, test the copy, bring it to this PC
 ./run.sh upgrade --dry-run <version>     # what an upgrade would do; changes nothing
 ./run.sh upgrade <version>               # backup included; stops if the backup is not proven
+./run.sh upgrade --encrypt-new-format [<version>]  # and switch to the 1.9 encryption format
+./run.sh upgrade --encrypt-old-format    # back to the 1.8 form, before a rollback to 1.8
 ./run.sh rollback <archive>              # the old release with the backed-up database
 ./run.sh rollback --keep-data <version>  # the old release with the present database
 ./run.sh rebuild <archive>               # the VM is lost: fill a new, empty one
@@ -99,11 +103,11 @@ State is local and outside the repository: `~/axiam-infra/state/axiam-tech/{vm,d
 ## Tests
 
 ```bash
-./run.sh vm test && ./run.sh dns test
+./run.sh vm test && ./run.sh dns test && bash tests/encrypt_format_test.sh
 ```
 
 Offline (mocked providers): 8 runs for the VM stage, 5 for DNS. `shellcheck` covers
-`run.sh` and `host/*` with no findings. Backup, upgrade, both ways back and the rebuild were rehearsed in a
+`run.sh`, `host/*` and `tests/*` with no findings. Backup, upgrade, both ways back and the rebuild were rehearsed in a
 closed test system; [UPGRADE.md](UPGRADE.md#what-was-rehearsed-and-what-was-not) lists what was
 tried and what was not. `host/axiam-tech-up` was run against the real v1.5.6
 stack in a disposable Docker host (runbook §9.3, "Tested"). The stages that need a real VM and

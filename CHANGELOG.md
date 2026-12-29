@@ -148,8 +148,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Discovery lists `private_key_jwt`, and the signing algorithms of its assertions, only when the deployment
-  has an absolute `http(s)` issuer URL. Without one every such assertion was already refused
-  ([#1115](https://github.com/ilpanich/axiam/issues/1115)).
+  has an absolute `http(s)` issuer URL. Without one every such assertion was already refused. The same now
+  holds for `backchannel_authentication_request_signing_alg_values_supported`, the algorithms of signed CIBA
+  requests ([#1115](https://github.com/ilpanich/axiam/issues/1115)).
 - `axiam-server healthcheck` uses AXIAM's TLS provider, so it offers the post-quantum key exchange, and it
   accepts TLS 1.3 only. It no longer panics in a build with debug assertions
   ([#1127](https://github.com/ilpanich/axiam/issues/1127)).

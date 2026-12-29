@@ -120,7 +120,9 @@ pub struct OidcDiscoveryDocument {
     /// CIBA Core §4 — `false`: AXIAM accepts no `user_code`.
     pub backchannel_user_code_parameter_supported: bool,
     /// CIBA Core §4 — the algorithms a signed authentication request
-    /// (§7.1.1) may use: `PS256`, `ES256`, `EdDSA`. Never `none`.
+    /// (§7.1.1) may use: `PS256`, `ES256`, `EdDSA`. Never `none`. Omitted
+    /// without a usable issuer, where every signed request is refused (#1115).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub backchannel_authentication_request_signing_alg_values_supported: Vec<String>,
     /// OIDC RP-Initiated Logout 1.0 §3 — B5.
     pub end_session_endpoint: String,
@@ -473,6 +475,13 @@ pub fn build_discovery_document_for(
     let assertions_verifiable = crate::private_key_jwt::is_usable_issuer(issuer);
     // RFC 8414 §3.2: a member with no values is omitted, so an empty list here
     // leaves the three signing-alg members out.
+    // A signed CIBA request names the issuer in `aud` too
+    // (`ciba_signed_request`), so the same applies to its algorithms.
+    let ciba_signing_algorithms = if assertions_verifiable {
+        crate::ciba_signed_request::supported_algorithm_names()
+    } else {
+        Vec::new()
+    };
     let assertion_algorithms = if assertions_verifiable {
         crate::jose::permitted_algorithm_names()
     } else {
@@ -555,8 +564,7 @@ pub fn build_discovery_document_for(
         ),
         backchannel_token_delivery_modes_supported: vec!["poll".into(), "ping".into()],
         backchannel_user_code_parameter_supported: false,
-        backchannel_authentication_request_signing_alg_values_supported:
-            crate::ciba_signed_request::supported_algorithm_names(),
+        backchannel_authentication_request_signing_alg_values_supported: ciba_signing_algorithms,
         end_session_endpoint: tenant_scoped(format!("{issuer}/oauth2/end_session"), tenant_id),
         backchannel_logout_supported: true,
         backchannel_logout_session_supported: true,
@@ -1323,6 +1331,10 @@ mod tests {
                 let algs = format!("{endpoint}_endpoint_auth_signing_alg_values_supported");
                 assert!(json.get(&algs).is_none(), "{algs} with issuer {issuer:?}");
             }
+            // A signed CIBA request names the issuer in `aud` too, so none is
+            // accepted without one.
+            let ciba = "backchannel_authentication_request_signing_alg_values_supported";
+            assert!(json.get(ciba).is_none(), "{ciba} with issuer {issuer:?}");
         }
     }
 

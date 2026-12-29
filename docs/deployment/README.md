@@ -5465,8 +5465,9 @@ If it is unset the server falls back to `AXIAM__AUTH__JWT_ISSUER`, which is a
 bare identifier rather than a URL. That is enough to sign tokens and not enough
 to publish a conformant discovery document, so set it on any deployment a third
 party talks to. Without an absolute `http(s)` issuer URL every `private_key_jwt`
-client assertion is refused, and discovery lists neither the method nor its
-`…_endpoint_auth_signing_alg_values_supported` members.
+client assertion and every signed CIBA request is refused, and discovery lists neither the method, its
+`…_endpoint_auth_signing_alg_values_supported` members nor
+`backchannel_authentication_request_signing_alg_values_supported`.
 
 ### Two ways to name a tenant
 

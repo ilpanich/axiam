@@ -5463,7 +5463,9 @@ fragment, which is what RFC 8414 §2 requires of an issuer identifier.
 If it is unset the server falls back to `AXIAM__AUTH__JWT_ISSUER`, which is a
 bare identifier rather than a URL. That is enough to sign tokens and not enough
 to publish a conformant discovery document, so set it on any deployment a third
-party talks to.
+party talks to. Without an absolute `http(s)` issuer URL every `private_key_jwt`
+client assertion is refused, and discovery lists neither the method nor its
+`…_endpoint_auth_signing_alg_values_supported` members.
 
 ### Two ways to name a tenant
 

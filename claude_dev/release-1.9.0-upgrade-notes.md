@@ -314,3 +314,13 @@ no data is rewritten).
 account was activated since, the next activating write (or SCIM write) sends the event then.
 
 **What to do.** Nothing.
+
+## Discovery without an issuer URL no longer lists `private_key_jwt` (#1115)
+
+**What changes.** Without an absolute `http(s)` issuer URL, the discovery documents leave out
+`private_key_jwt` and the three `…_endpoint_auth_signing_alg_values_supported` members.
+
+**Who is affected.** Only deployments with `AXIAM__AUTH__OAUTH2_ISSUER_URL` unset or not a URL, where every
+assertion was refused already.
+
+**What to do.** To use the method, set the issuer URL.

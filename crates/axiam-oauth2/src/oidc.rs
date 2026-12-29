@@ -215,12 +215,16 @@ pub struct OidcDiscoveryDocument {
     /// (`FAPI2CheckDiscEndpointTokenEndpointAuthSigningAlgValuesSupported`).
     /// The member is required once an assertion-based method is advertised,
     /// and `token_endpoint_auth_methods_supported` above advertises
-    /// `private_key_jwt` unconditionally.
+    /// `private_key_jwt` wherever the issuer is usable. Without one (#1115)
+    /// neither the method nor these three members are published.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub token_endpoint_auth_signing_alg_values_supported: Vec<String>,
     /// RFC 8414 §2 — the `private_key_jwt` assertion algorithms at the
     /// revocation endpoint; required because the method is listed there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub revocation_endpoint_auth_signing_alg_values_supported: Vec<String>,
     /// RFC 8414 §2 — as for revocation, at the introspection endpoint.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub introspection_endpoint_auth_signing_alg_values_supported: Vec<String>,
     /// RFC 8705 §5 — the mTLS-specific endpoint URLs, when this deployment
     /// terminates mutual TLS somewhere other than the issuer's own host.
@@ -463,10 +467,21 @@ pub fn build_discovery_document_for(
     } = capabilities;
     let issuer = issuer.trim_end_matches('/');
     let mtls_endpoint_aliases = build_mtls_aliases(mtls_base_url, tenant_id)?;
+    // #1115 — a `private_key_jwt` assertion names this server in `aud`, so
+    // without an absolute issuer URL the verifier refuses every one
+    // (`private_key_jwt::JwksAssertionVerifier`, H-014).
+    let assertions_verifiable = crate::private_key_jwt::is_usable_issuer(issuer);
+    // RFC 8414 §3.2: a member with no values is omitted, so an empty list here
+    // leaves the three signing-alg members out.
+    let assertion_algorithms = if assertions_verifiable {
+        crate::jose::permitted_algorithm_names()
+    } else {
+        Vec::new()
+    };
     // The order is the operator's recommendation, and the three endpoints that
     // authenticate a client with it publish it (or, for introspection, all of
     // it but `none`) below.
-    let token_endpoint_auth_methods: Vec<String> = vec![
+    let mut token_endpoint_auth_methods: Vec<String> = vec![
         "client_secret_post".into(),
         // W8 / RFC 6749 §2.3.1. Advertised unconditionally, like the two
         // mTLS methods and for a narrower version of the same reason:
@@ -491,10 +506,9 @@ pub fn build_discovery_document_for(
         // other on a multi-listener deployment.
         "tls_client_auth".into(),
         "self_signed_tls_client_auth".into(),
-        // X5.1 second half / RFC 7523 §2.2. Unlike the two mTLS methods
-        // this one needs nothing from the deployment's listeners at all,
-        // so advertising it carries no caveat: every AXIAM deployment can
-        // serve it.
+        // X5.1 second half / RFC 7523 §2.2. Needs nothing from the
+        // deployment's listeners, only a usable issuer: removed below
+        // without one (#1115).
         "private_key_jwt".into(),
         // T21.2 / RFC 6749 §2.1, OIDC Core §9. Listed LAST, because the
         // order is the operator's recommendation and no deployment should
@@ -511,6 +525,8 @@ pub fn build_discovery_document_for(
         // the truthful answer was no.
         "none".into(),
     ];
+    token_endpoint_auth_methods
+        .retain(|method| assertions_verifiable || method != "private_key_jwt");
     let mut doc = OidcDiscoveryDocument {
         issuer: issuer.to_string(),
         // `tenant_scoped` on everything that authenticates a client, and its
@@ -665,13 +681,11 @@ pub fn build_discovery_document_for(
         tls_client_certificate_bound_access_tokens: true,
         dpop_signing_alg_values_supported: vec!["PS256".into(), "ES256".into(), "EdDSA".into()],
         code_challenge_methods_supported: vec!["S256".into()],
-        token_endpoint_auth_signing_alg_values_supported: crate::jose::permitted_algorithm_names(),
+        token_endpoint_auth_signing_alg_values_supported: assertion_algorithms.clone(),
         // RFC 8414 §2 requires these once `private_key_jwt` is listed for the
         // endpoint, and the assertion is verified by the same code.
-        revocation_endpoint_auth_signing_alg_values_supported:
-            crate::jose::permitted_algorithm_names(),
-        introspection_endpoint_auth_signing_alg_values_supported:
-            crate::jose::permitted_algorithm_names(),
+        revocation_endpoint_auth_signing_alg_values_supported: assertion_algorithms.clone(),
+        introspection_endpoint_auth_signing_alg_values_supported: assertion_algorithms,
         mtls_endpoint_aliases,
         // T21.4. `tenant_scoped` like every other endpoint that needs to know
         // which tenant it is acting for: the registration endpoint takes
@@ -1284,6 +1298,32 @@ mod tests {
                 .contains(&"private_key_jwt".to_string()),
             "the signing-alg member exists to serve private_key_jwt"
         );
+    }
+
+    /// #1115 — without an absolute issuer URL the token endpoint refuses every
+    /// `private_key_jwt` assertion, so discovery must not offer the method,
+    /// nor the signing algorithms that only exist for it.
+    #[test]
+    fn private_key_jwt_is_listed_only_with_a_usable_issuer() {
+        for issuer in ["axiam:local", "localhost:8090", "urn:axiam"] {
+            let json = serde_json::to_value(
+                build_discovery_document(issuer, None).expect("document builds"),
+            )
+            .expect("document serialises");
+            for endpoint in ["token", "revocation", "introspection"] {
+                let methods = json[format!("{endpoint}_endpoint_auth_methods_supported")]
+                    .as_array()
+                    .expect("methods are an array");
+                assert!(
+                    !methods.iter().any(|m| m == "private_key_jwt"),
+                    "{endpoint} with issuer {issuer:?}"
+                );
+                assert!(methods.iter().any(|m| m == "client_secret_post"));
+                // RFC 8414 §3.2: a member with no values is omitted.
+                let algs = format!("{endpoint}_endpoint_auth_signing_alg_values_supported");
+                assert!(json.get(&algs).is_none(), "{algs} with issuer {issuer:?}");
+            }
+        }
     }
 
     /// Both members must survive serialisation as JSON arrays. RFC 8414 gives

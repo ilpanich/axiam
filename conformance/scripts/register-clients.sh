@@ -4,6 +4,8 @@
 #
 #   register-clients.sh          # the FAPI 2.0 clients (default, X5.2)
 #   register-clients.sh basic    # the Basic OP clients + test user (W9)
+#   register-clients.sh thumbprint  # after a certificate renewal: the self-signed
+#                                   # client's new thumbprint, nothing created
 #
 # The FAPI clients are registered with `profile: "fapi2"`, which is the whole
 # X5.1 switch: the server then refuses the registration outright unless it also
@@ -239,6 +241,21 @@ done
 SUBJECT_DN=$(openssl x509 -in "$CERTS/client-mtls.crt" -noout -subject -nameopt rfc2253 | sed 's/^subject=//')
 THUMBPRINT=$(openssl x509 -in "$CERTS/client-self-signed.crt" -outform der \
   | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+
+# A renewed self-signed certificate is a new credential for the client that
+# exists. The CA-issued one is matched by its subject and needs nothing.
+if [[ "$PROFILE" = "thumbprint" ]]; then
+  : "${CLIENT_SELF_SIGNED_ID:?no client is registered; run just conformance-register}"
+  ROW=$(api GET "/api/v1/oauth2-clients?offset=0&limit=200" \
+    | jq -r --arg c "$CLIENT_SELF_SIGNED_ID" '.items[]? | select(.client_id == $c) | .id')
+  [[ -n "$ROW" ]] || { echo "[register] no client $CLIENT_SELF_SIGNED_ID in this tenant" >&2; exit 1; }
+  RESP=$(api PUT "/api/v1/oauth2-clients/$ROW" "$(jq -n --arg tp "$THUMBPRINT" \
+    '{self_signed_tls_client_auth_thumbprints: [$tp]}')")
+  jq -e --arg tp "$THUMBPRINT" '.self_signed_tls_client_auth_thumbprints == [$tp]' >/dev/null 2>&1 <<<"$RESP" \
+    || { echo "[register] AXIAM did not save the thumbprint: ${RESP:0:1500}" >&2; exit 1; }
+  echo "[register] $CLIENT_SELF_SIGNED_ID now accepts the renewed certificate ($THUMBPRINT)"
+  exit 0
+fi
 
 REDIRECT="$SUITE/test/a/axiam-fapi2-mtls/callback"
 REDIRECT2="$SUITE/test/a/axiam-fapi2-self-signed/callback"

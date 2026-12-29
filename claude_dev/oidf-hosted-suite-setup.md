@@ -127,6 +127,23 @@ The scripts call the suite's own API with your token (P-2, runbook §3.3):
 read -rs SUITE_API_TOKEN && export SUITE_API_TOKEN
 ```
 
+Most modules wait for a browser sign-in. In a **second terminal**, export the token the same way
+and leave the driver running (the first two commands are needed once):
+
+```bash
+npm --prefix frontend ci
+```
+
+```bash
+(cd frontend && npx playwright install chromium)
+```
+
+```bash
+just conformance-drive
+```
+
+Then, in the first terminal, one plan at a time:
+
 ```bash
 just conformance-run
 ```
@@ -214,6 +231,8 @@ For each row of §0:
 |---|---|---|
 | Discovery module fails on the issuer | The issuer is not `https://id.axiam.tech`, or the discovery URL has a query string | runbook §10.1; the templates' W9 comments |
 | Every mTLS module fails at the token endpoint | 8443 unreachable from the suite, or `client-ca.pem` is not the CA of `conformance/certs/` | `./run.sh check-ports`; §3 |
+| `certificate_expired` at PAR or the token endpoint | The client certificates last 30 days | `just conformance-renew-certs`; the CA on the VM stays the same |
+| A module stays at `...` for minutes | It waits for a browser and no driver is running | `just conformance-drive`, §4.1 |
 | `invalid_redirect_uri` | Clients registered before `SUITE_BASE_URL` was set, or the alias was changed | §2, §3 |
 | Login modules answer 429 | The window is closed | `./run.sh up --status` (on the VM) |
 | `401` from the suite's API in the scripts | Token expired, or `SUITE_API_TOKEN` not exported | §1 step 4 |

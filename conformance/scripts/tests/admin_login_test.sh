@@ -104,6 +104,9 @@ class H(BaseHTTPRequestHandler):
         if path.endswith("/settings"):
             if self.command == "PUT": store["scopes"] = body["sensitive_scopes_enabled"]
             return self.reply(200, {"oidc": {"sensitive_scopes_enabled": store.get("scopes", False)}})
+        if path == "/api/v1/oauth2-clients/row-1": return self.reply(200, body)
+        if path == "/api/v1/oauth2-clients" and self.command == "GET":
+            return self.reply(200, {"items": [{"id": "row-0", "client_id": "x"}, {"id": "row-1", "client_id": "c-ss"}]})
         if path == "/api/v1/oauth2-clients": return self.reply(201, {"client_id": "c", "client_secret": "s"})
         if self.command == "POST" and path == "/api/v1/users" and tenant == "t-strict":
             sent = body.get("opaque") or {}
@@ -202,6 +205,30 @@ start_stub
 ORG=mixed run plain "" bash "$WORK/conformance/scripts/register-clients.sh" basic
 expect 1 "Uncovered users by tenant: production (2)" "settings write refused"
 grep -q 'POST /api/v1/oauth2-clients$' "$WORK/log" && fail "clients were created after a refused settings write" || ok
+
+# Certificates: a valid one is kept, an expired one renewed with its key, and
+# AXIAM told the new thumbprint without another client being created.
+CERTS="$WORK/conformance/certs"
+gen() { CONFORMANCE_CERTS_DIR="$CERTS" CONFORMANCE_GATEWAY_IP=172.17.0.1 bash "$WORK/conformance/scripts/gen-certs.sh" >/dev/null; }
+fp() { openssl x509 -in "$CERTS/$1.crt" -noout -fingerprint -sha256; }
+CONFORMANCE_CERT_DAYS=1 gen
+for c in client-mtls client-self-signed server ca; do cp "$CERTS/$c.key" "$WORK/$c.key"; fp "$c" >"$WORK/$c.fp"; done
+gen
+for c in client-mtls client-self-signed server; do
+  [[ "$(fp $c)" != "$(cat "$WORK/$c.fp")" ]] && cmp -s "$CERTS/$c.key" "$WORK/$c.key" \
+    && openssl x509 -in "$CERTS/$c.crt" -noout -checkend 2000000 >/dev/null && ok || fail "$c was not renewed with its key"
+  fp "$c" >"$WORK/$c.fp"
+done
+[[ "$(fp ca)" = "$(cat "$WORK/ca.fp")" ]] && openssl verify -CAfile "$CERTS/ca.crt" "$CERTS/client-mtls.crt" >/dev/null 2>&1 \
+  && ok || fail "the CA changed"
+gen
+[[ "$(fp client-self-signed)" = "$(cat "$WORK/client-self-signed.fp")" ]] && ok || fail "a valid certificate was replaced"
+start_stub
+export CLIENT_SELF_SIGNED_ID=c-ss
+run plain "" bash "$WORK/conformance/scripts/register-clients.sh" thumbprint
+unset CLIENT_SELF_SIGNED_ID
+expect 0 "c-ss now accepts the renewed certificate" "thumbprint update"
+grep -q 'POST /api/v1/oauth2-clients$' "$WORK/log" && fail "a renewal created clients" || ok
 
 echo "admin_login_test: $checks passed, $fails failed"
 [[ "$fails" = 0 ]]

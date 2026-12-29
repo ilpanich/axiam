@@ -846,6 +846,10 @@ bootstrap-local:
 conformance-certs:
     bash conformance/scripts/gen-certs.sh
 
+# Renew expired client certificates and tell AXIAM about the self-signed one.
+conformance-renew-certs: conformance-certs
+    bash conformance/scripts/register-clients.sh thumbprint
+
 # Build the admin SPA the conformance front door serves.
 #
 # Not optional and not cosmetic: `/oauth2/authorize` redirects an

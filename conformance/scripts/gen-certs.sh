@@ -34,6 +34,16 @@ cd "$DIR"
 
 echo "[conformance/gen-certs] writing throwaway client certs to $DIR"
 
+# usable <name> — its certificate exists and stays valid for two more days.
+#
+# Asked of the certificate, not of the key file: a leaf that outlived its
+# $DAYS days was once kept for good, and AXIAM's listener then refused every
+# mTLS module with `certificate_expired`. A renewal keeps the key.
+usable() {
+  [[ -f "$1.key" ]] && [[ -f "$1.crt" ]] && openssl x509 -in "$1.crt" -noout -checkend 172800 >/dev/null 2>&1
+}
+new_key() { [[ -f "$1.key" ]] || openssl genrsa -out "$1.key" 2048 2>/dev/null; }
+
 # --- a CA, for the tls_client_auth variant --------------------------------
 if [[ ! -f ca.key ]]; then
   openssl genrsa -out ca.key 4096 2>/dev/null
@@ -43,8 +53,9 @@ if [[ ! -f ca.key ]]; then
 fi
 
 # --- client 1: PKI mTLS ---------------------------------------------------
-if [[ ! -f client-mtls.key ]]; then
-  openssl req -newkey rsa:2048 -nodes -keyout client-mtls.key -out client-mtls.csr \
+if ! usable client-mtls; then
+  new_key client-mtls
+  openssl req -new -key client-mtls.key -out client-mtls.csr \
     -subj "/CN=axiam-conformance-mtls/O=axiam-conformance" 2>/dev/null
   openssl x509 -req -in client-mtls.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
     -out client-mtls.crt -days "$DAYS" \
@@ -54,9 +65,10 @@ if [[ ! -f client-mtls.key ]]; then
 fi
 
 # --- client 2: self-signed ------------------------------------------------
-if [[ ! -f client-self-signed.key ]]; then
-  openssl req -x509 -newkey rsa:2048 -nodes \
-    -keyout client-self-signed.key -out client-self-signed.crt -days "$DAYS" \
+if ! usable client-self-signed; then
+  new_key client-self-signed
+  openssl req -x509 -new -key client-self-signed.key \
+    -out client-self-signed.crt -days "$DAYS" \
     -subj "/CN=axiam-conformance-self-signed/O=axiam-conformance" \
     -addext "extendedKeyUsage=clientAuth" \
     -addext "keyUsage=critical,digitalSignature" \
@@ -80,8 +92,9 @@ GATEWAY_IP="${GATEWAY_IP:-172.17.0.1}"
 # finishing an interactive module reaches the same server as `localhost`. Both
 # names must be in the certificate or one of the two audiences breaks, and
 # which one broke is not obvious from the error either audience reports.
-if [[ ! -f server.key ]]; then
-  openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr \
+if ! usable server; then
+  new_key server
+  openssl req -new -key server.key -out server.csr \
     -subj "/CN=host.docker.internal/O=axiam-conformance" 2>/dev/null
   openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
     -out server.crt -days "$DAYS" \
@@ -112,4 +125,5 @@ echo "    cert: $DIR/server.crt   key: $DIR/server.key"
 echo "    SANs: host.docker.internal, localhost, localhost.emobix.co.uk, 127.0.0.1, $GATEWAY_IP"
 echo
 echo "  The deployment's mTLS listener must trust $DIR/ca.crt for the first client."
-echo "  Run 'just conformance-register' to create both clients and fill in suite.env."
+echo "  Run 'just conformance-register' to create both clients and fill in suite.env,"
+echo "  or 'just conformance-renew-certs' if they are registered already."

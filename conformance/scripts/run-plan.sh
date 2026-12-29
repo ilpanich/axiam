@@ -103,6 +103,16 @@ echo "[run-plan] $MODULE_COUNT modules in this plan"
 RESULTS_JSON="$OUT_DIR/$(basename "$PLAN_CONFIG" .json).results.json"
 : > "$RESULTS_JSON.tmp"
 
+# Said once, and only after half a minute: a driver that is running needs a few
+# seconds, and without one every interactive module sits out its whole timeout.
+hinted=""
+hint_driver() {
+  [[ -z "$hinted" ]] && [[ "$status" = "WAITING" ]] && [[ "$(date +%s)" -ge "$1" ]] || return 0
+  hinted=1
+  printf '\n[run-plan] this module waits for a browser: run "just conformance-drive" in a second terminal\n' >&2
+  [[ -z "${SUITE_API_TOKEN:-}" ]] || echo "[run-plan] (export SUITE_API_TOKEN there too)" >&2
+}
+
 i=0
 while IFS= read -r module; do
   [[ -n "$module" ]] || continue
@@ -128,6 +138,7 @@ while IFS= read -r module; do
   # one of those plus a sign-in hop could reach the deadline while still
   # perfectly healthy.
   deadline=$(( $(date +%s) + module_timeout ))
+  hint_at=$(( $(date +%s) + 30 ))
   status=""
   while [[ "$(date +%s)" -lt "$deadline" ]]; do
     INFO=$("${CURL[@]}" "$BASE/api/info/$TEST_ID" 2>/dev/null || echo '{}')
@@ -135,6 +146,7 @@ while IFS= read -r module; do
     case "$status" in
       FINISHED|INTERRUPTED) break ;;
     esac
+    hint_driver "$hint_at"
     sleep 2
   done
 

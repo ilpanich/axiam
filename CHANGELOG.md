@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test user an OPAQUE record. They never send a password to an organization that requires OPAQUE.
 - `just conformance-register-basic` reports why AXIAM refused to save `sensitive_scopes_enabled`, and leaves the
   settings alone when it is on already.
+- Expired conformance client certificates are renewed: `gen-certs.sh` kept them for good, and AXIAM refused them
+  with `certificate_expired`. `just conformance-renew-certs` also updates the registered thumbprint.
+- `run-plan.sh` says when a module is waiting for `just conformance-drive`.
 - The conformance registrars trust a publicly issued certificate when `AXIAM_ADMIN_BASE_URL` names a deployed
   AXIAM rather than the local rig.
 - The conformance registrars create the clients and the test user in the tenant `AXIAM_TENANT_ID` names, instead

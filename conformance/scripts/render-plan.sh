@@ -41,6 +41,11 @@ read_pem() {
     echo "[render-plan] run 'just conformance-certs' first, or point suite.env at real ones" >&2
     exit 1
   fi
+  if grep -q 'BEGIN CERTIFICATE' "$path" && ! openssl x509 -in "$path" -noout -checkend 0 >/dev/null; then
+    echo "[render-plan] $label has expired: $path" >&2
+    echo "[render-plan] run 'just conformance-renew-certs'" >&2
+    exit 1
+  fi
   # JSON-encode: the PEM is multi-line, and an unescaped newline is a syntax
   # error in the rendered config.
   python3 -c 'import json,sys; print(json.dumps(open(sys.argv[1]).read()))' "$path"
@@ -94,7 +99,10 @@ for v in $NEEDED; do
         echo "[render-plan] $PLAN wants \${$v}, but $src_var is empty in suite.env" >&2
         exit 1
       fi
-      printf -v "$v" '%s' "$(read_pem "$path" "$src_var")"
+      # Assigned on its own: inside another command's arguments, read_pem's
+      # refusal would not stop the script.
+      pem="$(read_pem "$path" "$src_var")"
+      printf -v "$v" '%s' "$pem"
       export "${v?}"
       PEM_VARS="$PEM_VARS $v"
       ;;

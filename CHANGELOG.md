@@ -191,6 +191,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decision cache until its time to live ended. A change that answered `503` still does. This concerns
   deployments with `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED=true` only
   ([#1120](https://github.com/ilpanich/axiam/issues/1120)).
+- A SCIM group `PUT` drops the cached decisions of the members it adds or removes, and none when it changes
+  no membership. It emptied the tenant's decision cache every time. It still does so when more than 64 members
+  change, and for the first `PUT` after one that failed with a datastore error. A client that
+  disconnects no longer keeps the changed members' decisions in the cache. After a `503` over an
+  unconfirmed broadcast, a repeated `PUT` can answer `200` while the server is still repeating the
+  broadcast ([#1119](https://github.com/ilpanich/axiam/issues/1119)).
 - Broker outages no longer use up channel numbers, and one reactor queue the server may not declare no
   longer fails the round trips of other reactors.
 - The Kubernetes Vault StatefulSet (`k8s/vault/statefulset.yml`) starts

@@ -4305,8 +4305,9 @@ where
         tracing::error!(
             deadline_secs = budget.cleanup.as_secs_f64(),
             in_flight = network_writes.in_flight(),
-            "a cleared network write did not finish in time — it is cut where it is, and a \
-             write that committed may have no `network_role.*` row (see T-484)"
+            "a cleared network write or a SCIM group write did not finish in time — it is cut \
+             where it is, and a network write that committed may have no `network_role.*` row \
+             (see T-484)"
         );
     }
 

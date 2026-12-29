@@ -848,7 +848,8 @@ directly into the mutation handlers:
 | Unassign role from user; remove user from group; delete user or service account | Targeted — that one subject |
 | Change the status of a user or service account: over REST or SCIM, by the directory sync, an account-lock report, an unlock, an erasure request or its cancellation | Targeted — that one subject |
 | Assign role to user; add user to group (widening) | Targeted — that one subject |
-| Unassign role from group; revoke grant from role; delete/update role or permission; assign role to group or grant to role; create/update/delete resource; rename/delete scope; delete group; delete network segment; update/delete UMA resource set; SCIM `PUT` of a group and SCIM `PATCH` removing all its members | Per-tenant flush (affected-subject set not known without a query) |
+| SCIM `PUT` of a group | Targeted — the members it added or removed; per-tenant when they are more than 64, or when the last `PUT` of the group failed with a datastore error |
+| Unassign role from group; revoke grant from role; delete/update role or permission; assign role to group or grant to role; create/update/delete resource; rename/delete scope; delete group; delete network segment; update/delete UMA resource set; SCIM `PATCH` removing all members of a group | Per-tenant flush (affected-subject set not known without a query) |
 
 A per-tenant flush is the conservative fallback for coarse mutations; it can
 never leave a stale allow. **The security guarantee is: on the replica that
@@ -946,7 +947,7 @@ alert conditions:**
 | `trusted=false`, or `bypassed` rising | This replica cannot hear invalidations and is evaluating every check against the database. Correct, but at uncached latency. | Check broker connectivity from that pod. It recovers on its own once the consumer reconnects. |
 | `AuthZ decision cache UNTRUSTED …` at **ERROR** | The moment it lost the invalidation stream. | As above. |
 | `AuthZ decision cache TRUSTED again …` at INFO | Recovered; the cache restarts from empty. | None. |
-| 503 with *"could not be broadcast to other replicas"* on a mutation | The broker, not the database, refused. The write landed; the fan-out did not. | Retry the mutation until it no longer answers 503. A retried removal broadcasts again before it answers, so a 404 (or, for an addition, a 409 that the row exists) means the fan-out is confirmed. |
+| 503 with *"could not be broadcast to other replicas"* on a mutation | The broker, not the database, refused. The write landed; the fan-out did not. | Retry the mutation until it no longer answers 503. A retried removal broadcasts again before it answers, so a 404 (or, for an addition, a 409 that the row exists) means the fan-out is confirmed. A repeated SCIM group `PUT` finds nothing left to change and answers 200 without a broadcast of its own; the server is repeating the first one. |
 | `a cache invalidation was not confirmed by the broker; it is kept …` at WARN | The first broadcast that failed after a time without failures. The server repeats it. | Check the broker. |
 | `the pending cache invalidations are confirmed` at INFO | Every kept broadcast went out. | None. |
 | `cache invalidations the broker never confirmed end with this process` at ERROR | The server stopped with that many (`lost`) still waiting. | None after the TTL: the other replicas' entries have expired by then. |

@@ -277,3 +277,17 @@ not configured". In Vault, compare the field names of older versions with the cu
 **How to recover.** Update the scripts first, then copy the field from an older KV v2 version and patch it in
 (same section), and restart. KV v2 keeps 10 versions by default and every seeder run adds one, so check before
 running it again. Beyond that, restore from a Vault backup.
+
+## An unconfirmed cache broadcast is repeated; what a repeated SCIM group `PUT` means (#1119, #1120)
+
+**What changes.** With `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED=true`, a cache invalidation the broker
+does not confirm is kept in memory and repeated until it is confirmed. Changes still answer `503` in that case.
+A SCIM group `PUT` now flushes only the members it changed. Sent again after a `503`, it finds nothing left to
+change and answers `200` without a broadcast of its own; until 1.8 that `200` said that the other replicas had
+been told.
+
+**Who is affected.** Only deployments with that setting on, and there only somebody who reads the `200` of a
+repeated group `PUT` as "in force on every replica".
+
+**What to do.** Nothing. To know when the kept broadcasts are out, look for `the pending cache invalidations are
+confirmed` in the server log. Without it, the decision-cache TTL (5 s by default) is the bound.

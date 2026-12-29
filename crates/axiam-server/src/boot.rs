@@ -126,7 +126,8 @@ pub struct OutboundTlsConfig {
     pub prefer_strongest_kex: bool,
 }
 
-#[derive(Debug, Deserialize)]
+/// Holds raw keys: its `Debug`, below, shows none.
+#[derive(Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub server: ServerConfig,
@@ -492,6 +493,49 @@ pub fn email_egress(config: &AppConfig) -> axiam_email::EmailEgress {
             .with_allowed_private_networks(networks)
             .with_listener_ports([config.server.port, config.grpc.port]),
     )
+}
+
+/// Every field but the values of keys. The compiler refuses a new field that is
+/// missing here. The parts that hold secrets show none of their own accord.
+impl std::fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        macro_rules! show {
+            (keys { $($key:ident)* } shown { $($shown:ident)* }) => {{
+                let Self { $($key,)* $($shown,)* } = self;
+                let mut out = f.debug_struct("AppConfig");
+                $(out.field(stringify!($key), &$key.map(|_| "[redacted]"));)*
+                $(out.field(stringify!($shown), $shown);)*
+                out.finish()
+            }};
+        }
+        show! {
+            keys {
+                email_encryption_key
+                directory_encryption_key
+                saml_pairwise_key
+                gdpr_pseudonym_pepper
+                pki_encryption_key
+                email_encryption_key_previous
+                directory_encryption_key_previous
+                pki_encryption_key_previous
+            }
+            shown {
+                server
+                db
+                auth
+                grpc
+                authz
+                oauth2
+                amqp
+                outbound_tls
+                rate_limit
+                cleanup_interval_secs
+                audit_retention_days
+                audit
+                deployment_operators
+            }
+        }
+    }
 }
 
 impl Default for AppConfig {
@@ -4533,6 +4577,37 @@ mod tests {
             .build()
             .and_then(|c| c.try_deserialize::<super::AppConfig>());
         assert!(loaded.is_err(), "a typo must not load");
+    }
+
+    /// A panic message or a log line that prints the configuration gives no key
+    /// away, and still says whether each is set.
+    #[test]
+    fn debug_shows_no_key() {
+        let keys: [[u8; 32]; 8] = std::array::from_fn(|_| rand::random());
+        let mut keys_left = keys.into_iter();
+        let mut next = || keys_left.next();
+        let config = super::AppConfig {
+            email_encryption_key: next(),
+            directory_encryption_key: next(),
+            saml_pairwise_key: next(),
+            gdpr_pseudonym_pepper: next(),
+            pki_encryption_key: next(),
+            email_encryption_key_previous: next(),
+            directory_encryption_key_previous: next(),
+            pki_encryption_key_previous: next(),
+            ..Default::default()
+        };
+        for shown in [format!("{config:?}"), format!("{config:#?}")] {
+            // The pretty form breaks an array into lines.
+            let shown: String = shown.split_whitespace().collect();
+            for (n, key) in keys.iter().enumerate() {
+                let decimal = key.map(|byte| byte.to_string()).join(",");
+                assert!(!shown.contains(&decimal), "key #{n}");
+                assert!(!shown.contains(&hex::encode(key)), "key #{n}");
+            }
+            assert!(shown.contains(r#"pki_encryption_key:Some("[redacted]""#));
+            assert!(shown.contains("cleanup_interval_secs:300"));
+        }
     }
 
     /// #1105: unset and blank are the form 1.8 reads; a typo stops the start,

@@ -401,22 +401,21 @@ node that recorded the request by more than the sign-in took, the answer is
 
 Both `POST /api/v1/auth/logout` and RP-initiated `GET /oauth2/end_session`, on
 the bare path or a tenant path, clear **every** copy of `axiam_op_session`
-alongside the other three cookies, and the session row it named is gone either
-way. A user who signs out through one relying party is not silently recognised
+alongside the other three cookies once the session row it named is gone. A user who signs out through one relying party is not silently recognised
 by the next.
 
-An `end_session` request with an `id_token_hint` naming the session (`sid`)
-ends that session directly. Without one, the endpoint cannot see the cookie,
-which is scoped to the authorization endpoint. It answers with a `302` to the
-`/logout` sub-path of the authorization endpoint it came through, either
-`/oauth2/authorize/logout` or `/t/{tenant_id}/oauth2/authorize/logout`, which
-the cookie does reach. That hop ends the one session the cookie names in that
-tenant, clears every cookie, and continues to the allow-listed
-`post_logout_redirect_uri` (exact match, the relying party's `state` echoed),
-or to AXIAM's own signed-out page. The relying party sees one more redirect, and
-nothing else changes for it. Back-channel logout is sent only for a session a
-signed hint named, so a page that merely navigates a browser to `end_session`
-cannot sign the user out of every relying party.
+An `end_session` request with an `id_token_hint` naming the session (`sid`) ends
+that session directly. The endpoint cannot see the cookie, which is scoped to the
+authorization endpoint, so every request then goes on by `302` to the `/logout`
+sub-path of the authorization endpoint it came through, either
+`/oauth2/authorize/logout` or `/t/{tenant_id}/oauth2/authorize/logout`, which the
+cookie does reach. If the cookie still names a live session there (the hint was
+missing, invalid or for another session), AXIAM asks "Do you want to sign out?" and
+ends that session only when the person confirms. The browser then continues to the
+allow-listed `post_logout_redirect_uri` (exact match, the relying party's `state`
+echoed), or to AXIAM's own signed-out page. Releases up to 1.8.0 did not ask.
+Back-channel logout is sent only for a session a signed hint named. See
+[`docs/api/logout.md`](../api/logout.md#when-the-person-is-asked).
 
 Suspending an account ends its OP session too, without a logout. Locking or
 deactivating a user revokes no session by itself; instead, every time the cookie

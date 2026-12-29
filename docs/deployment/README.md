@@ -1464,7 +1464,7 @@ one until you say otherwise**, with `AXIAM__AUTH__AT_REST_FORMAT`:
 |---|---|---|
 | `compat_1_8` (default) | the 1.8 form | both |
 | `envelope` | the new form | both |
-| `envelope_only` | the new form | the new form only; an old value is refused |
+| `envelope_only` | the new form | the new form only; an old value is refused, and so is a federation client secret that was never encrypted |
 
 Any other value stops the start. The setting is read once, at start, on every
 replica. Data that only travels with a request (the passkey ceremony state and
@@ -1488,11 +1488,17 @@ its own: stopped or run twice, it can simply be run again.
 | `rekey --to-legacy` | Rewrites every value into the 1.8 form, under the current key. |
 | `--table <name>` | Added to any of the above: that table only, by its database name (`user`, `webauthn_credential`, `webhook`, …). |
 
-Exit code `0`: done. `2`: refused, or a command line it does not know; nothing
-changed. `1`: an error, or values that no configured key opens, or whose key is
-not configured, also for `--status`. Those are listed by table and row ID and are
-never changed, and neither is any other value of the same row; all other rows are
-done. The counts go to standard output, everything else to standard error.
+| Exit code | Meaning |
+|---|---|
+| `0` | Done. `--status` ends with it when every value opens, whatever its form: read its counts. |
+| `1` | An error, or values that could not be done: no configured key opens them, their key is not configured (both also for `--status`), they have the old form under `envelope_only` (not for `--status`), or the database refuses the update of their row. |
+| `2` | Refused, or a command line it does not know. Nothing changed. |
+| `3` | Some rows changed each of the three times `rekey` came to them. Run it again. |
+
+With `1`, each value is listed by table, row ID and column, never with its
+content. It is not changed; the other values of its row and all other rows are
+done, unless the database refused the row or the connection was lost, which stops
+the run. The counts go to standard output, everything else to standard error.
 
 - **Only with 1.9 or later.** An older server ignores the arguments and starts
   serving.
@@ -1503,10 +1509,10 @@ done. The counts go to standard output, everything else to standard error.
   no migration: run it once the new release has started.
 - It leaves GDPR export files (`export_job`) and CIBA ping data (`ciba_request`)
   alone: they expire, after 24 hours and after minutes.
-- A value that changes while it runs keeps the change; a row it had to leave for
-  that reason is counted, and the next run takes it. The other way round, a
-  webhook secret change or an MFA enrolment that hits the same row can fail once.
-  Retry it.
+- A value that changes while it runs keeps the change, and the same run comes back
+  to the row. Saving mail settings, changing a webhook secret and confirming an
+  MFA enrolment work beside it. Under constant changes to the same row, one of
+  these can fail once. Retry it.
 
 **Docker Compose.** Run it inside the server container, which already has the
 configuration, the secrets and the network
@@ -1567,7 +1573,9 @@ of the upgrade itself.
 6. **Wait 24 hours from the end of the roll in step 3**, so that the last export
    file written in the old form has expired. Check `--status` again.
 7. **Set `envelope_only` and roll.** Do not set it while `--status` still counts
-   old values: each of them would stop working.
+   old values: each of them would stop working. A federation client secret that
+   was never encrypted would be refused too. A start with `envelope` encrypts it;
+   under `envelope_only` the start only warns about it.
 
 **Old values under `envelope_only`**, for example after restoring a backup from
 before the switch, are refused, by `rekey` too. If you know where they come from,
@@ -1682,8 +1690,11 @@ steps 1 and 2, wait two minutes, do steps 6, 8 and 9.
 
 #### Rows that rekey cannot rewrite
 
-`rekey` ends with exit code 1 and lists each such row by table and ID. The listed
-rows are the cause, all others are done. After a database error, run it again.
+`rekey` ends with exit code 1 and lists each such value by table, row ID and
+column. The listed values are the cause; the other values of the same rows and all
+other rows are done. A line that says `the database refused the update` names the
+field the database does not accept, and nothing in that row was changed. After a
+database error, run it again.
 For a value that no key opens, running it again changes nothing. AXIAM cannot
 use that value either, so go through this in order:
 

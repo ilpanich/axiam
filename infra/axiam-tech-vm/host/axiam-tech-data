@@ -305,7 +305,7 @@ rekey() { # rekey <args>: in the server's container, which has its keys and sett
 explain() { # explain <exit code of rekey>
     case "$1" in
         0) return 0 ;;
-        1) warn "rekey failed. If rows are listed above by table and id, they are the cause, and only they: they were not changed, all others are in order.
+        1) warn "rekey failed. If values are listed above by table, id and column, they are the cause, and only they: they were not changed, all others are in order.
   Running it again helps after a database error. A value that no key opens must be cleared first:
   docs/deployment/README.md, \"Rows that rekey cannot rewrite\".
   If no row is listed, the configuration or the database failed." ;;

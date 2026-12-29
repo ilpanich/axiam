@@ -234,7 +234,7 @@ case "$op" in
         echo "0 0 $((cur + oth + old))" > "$VALUES" ;;
     *) exit 2 ;;
 esac
-(( ! unopenable )) || { echo "cannot be opened, not changed: user abc: no configured key opens it" >&2; exit 1; }
+(( ! unopenable )) || { echo "failed: user abc: mfa_secret: no configured key opens it" >&2; exit 1; }
 EOF
 
 export PATH="$BIN:$PATH"
@@ -526,7 +526,7 @@ touch "$T/state/unopenable"
 run upgrade upgrade --encrypt-new-format
 check "fails" test "$RC" != 0
 check "before the backup and the switch" steps_are "rekey --status;"
-check "names the cause" says "rows are listed above"
+check "names the cause" says "values are listed above"
 check "and the way on" says "Rows that rekey cannot rewrite"
 set_env AT_REST_FORMAT envelope
 run "" install --from config

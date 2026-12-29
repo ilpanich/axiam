@@ -24,9 +24,8 @@ output "next_step" {
     1. REVOKE THE ROOT TOKEN. It has done its job and it is the one credential
        that can undo everything above:
 
-         kubectl -n ${var.namespace} exec vault-0 -- \
-           env VAULT_ADDR=https://127.0.0.1:8200 VAULT_CACERT=/vault/tls/ca.crt \
-               VAULT_TOKEN="$VAULT_TOKEN" vault token revoke -self
+         printf '%s\n' "$VAULT_TOKEN" | kubectl -n ${var.namespace} exec -i vault-0 -- sh -c \
+           'read -r VAULT_TOKEN; export VAULT_TOKEN VAULT_ADDR=https://127.0.0.1:8200 VAULT_CACERT=/vault/tls/ca.crt; vault token revoke -self'
          unset VAULT_TOKEN
 
     2. Prove the server's token is scoped, rather than assuming it:

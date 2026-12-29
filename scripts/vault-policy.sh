@@ -37,7 +37,7 @@ if [[ ! -r "$POLICY_FILE" ]]; then
     exit 1
 fi
 
-CURL=(curl --fail --silent --show-error --header "X-Vault-Token: ${VAULT_TOKEN}")
+CURL=(curl --fail --silent --show-error)
 if [[ -n "${VAULT_CACERT:-}" ]]; then
     CURL+=(--cacert "${VAULT_CACERT}")
 elif [[ "${VAULT_SKIP_VERIFY:-}" == "true" ]]; then
@@ -50,7 +50,9 @@ fi
 # policy — which is full of it — cannot corrupt the JSON envelope.
 BODY="$(python3 -c 'import json,sys; print(json.dumps({"policy": open(sys.argv[1], encoding="utf-8").read()}))' "$POLICY_FILE")"
 
+# The token goes in through a descriptor, never as an argument (/proc/*/cmdline).
 "${CURL[@]}" --request PUT --data "$BODY" \
+    --config <(printf 'header = "X-Vault-Token: %s"\n' "$VAULT_TOKEN") \
     "${VAULT_ADDR}/v1/sys/policies/acl/${POLICY_NAME}" >/dev/null
 
 echo "→ Wrote the '${POLICY_NAME}' policy from docker/vault/axiam-policy.hcl"

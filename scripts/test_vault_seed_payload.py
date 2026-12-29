@@ -4,7 +4,9 @@
 Run: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
 
+import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -21,6 +23,7 @@ from vault_seed_payload import (
     SeedAbort,
     assert_preserved,
     build,
+    generate_ed25519_keypair,
     interpret_read,
     main,
 )
@@ -201,9 +204,8 @@ class JwtKeysComeFromTheCaller(unittest.TestCase):
     def test_supplied_keys_override_stored_ones(self):
         # This is how `just prod-up` moves an on-disk keypair into Vault. It is
         # the one intended overwrite in the whole builder.
-        out, _ = build(
-            {"jwt_private_key_pem": "OLD"}, {"JWT_PRIVATE_KEY_PEM": "NEW"}, keygen=self.KEYGEN
-        )
+        env = {"JWT_PRIVATE_KEY_PEM": "NEW", "JWT_PUBLIC_KEY_PEM": "NEW-PUB"}
+        out, _ = build({"jwt_private_key_pem": "OLD"}, env, keygen=self.KEYGEN)
         self.assertEqual(out["jwt_private_key_pem"], "NEW")
 
     def test_a_complete_stored_pair_survives_when_the_caller_has_none(self):
@@ -225,6 +227,81 @@ class JwtKeysComeFromTheCaller(unittest.TestCase):
         existing = {"jwt_private_key_pem": "KEEP", "jwt_public_key_pem": "KEEP-PUB"}
         out, _ = build(existing, {"JWT_PRIVATE_KEY_PEM": ""}, keygen=self.KEYGEN)
         self.assertEqual(out["jwt_private_key_pem"], "KEEP")
+
+
+def key_id(public_pem):
+    """AXIAM's `kid`: 64 bits of SHA-256 over the raw Ed25519 key."""
+    body = "".join(public_pem.strip().splitlines()[1:-1])
+    return hashlib.sha256(base64.b64decode(body)[-32:]).hexdigest()[:16]
+
+
+def supplied(pair):
+    return {"JWT_PRIVATE_KEY_PEM": pair[0], "JWT_PUBLIC_KEY_PEM": pair[1]}
+
+
+def stored(pair, **more):
+    return {"jwt_private_key_pem": pair[0], "jwt_public_key_pem": pair[1], **more}
+
+
+class AStaleSuppliedPairIsRefused(unittest.TestCase):
+    """`just prod-up` supplies whatever pair is on disk. After a rollover, a
+    stale file must not make the old key the signing key again."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.old = generate_ed25519_keypair()
+        cls.new = generate_ed25519_keypair()
+        cls.other = generate_ed25519_keypair()
+
+    def test_a_supplied_key_listed_as_previous_aborts(self):
+        existing = stored(self.new, jwt_previous_public_keys_pem=self.old[1])
+        with self.assertRaises(SeedAbort) as caught:
+            build(existing, supplied(self.old))
+        self.assertIn(key_id(self.old[1]), str(caught.exception))
+
+    def test_keys_are_compared_rather_than_text(self):
+        # Another line ending, another line length, and second in a list.
+        head, *lines, tail = self.old[1].strip().splitlines()
+        body = "".join(lines)
+        rewrapped = "\r\n".join([head, body[:20], body[20:], tail])
+        existing = stored(
+            self.new, jwt_previous_public_keys_pem=self.other[1] + rewrapped
+        )
+        with self.assertRaises(SeedAbort):
+            build(existing, supplied(self.old))
+
+    def test_half_a_supplied_pair_aborts(self):
+        for name in ("JWT_PRIVATE_KEY_PEM", "JWT_PUBLIC_KEY_PEM"):
+            with self.subTest(name=name), self.assertRaises(SeedAbort):
+                build(stored(self.new), {name: supplied(self.old)[name]})
+
+    def test_a_current_pair_is_accepted_during_a_rollover(self):
+        existing = stored(self.new, jwt_previous_public_keys_pem=self.old[1])
+        out, _ = build(existing, supplied(self.new))
+        self.assertEqual(out["jwt_public_key_pem"], self.new[1])
+
+    def _main(self, fields, env):
+        body = json.dumps({"data": {"data": fields, "metadata": {"version": 2}}})
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch("sys.stdin", io.StringIO(body)):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(["--http-status", "200"])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_refusal_emits_no_payload(self):
+        existing = stored(self.new, jwt_previous_public_keys_pem=self.old[1])
+        code, stdout, _ = self._main(existing, supplied(self.old))
+        self.assertEqual((code, stdout), (1, ""))
+
+    def test_a_replacement_names_both_key_ids(self):
+        code, _, stderr = self._main(stored(self.old), supplied(self.new))
+        self.assertEqual(code, 0)
+        self.assertIn(f"{key_id(self.old[1])} -> {key_id(self.new[1])}", stderr)
+
+    def test_the_stored_pair_supplied_again_reports_no_replacement(self):
+        code, _, stderr = self._main(stored(self.new), supplied(self.new))
+        self.assertEqual(code, 0)
+        self.assertNotIn("->", stderr)
 
 
 class MintsTheJwtKeypair(unittest.TestCase):
@@ -401,9 +478,11 @@ class TheWriteIsPinnedToTheReadThroughMain(unittest.TestCase):
 
     def _run(self, status, body, env=None):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, env or {}, clear=False):
+        with mock.patch.dict(os.environ, env or {}, clear=False), mock.patch(
+            "sys.stdin", io.StringIO(body)
+        ):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = main(["--http-status", str(status), body])
+                code = main(["--http-status", str(status)])
         return code, out.getvalue(), err.getvalue()
 
     def test_a_good_read_emits_a_cas_pinned_payload(self):

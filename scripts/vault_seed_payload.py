@@ -44,8 +44,12 @@ followed by somebody else's write cannot be overwritten blindly.
 """
 
 import argparse
+import base64
+import binascii
+import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -133,6 +137,48 @@ def generate_ed25519_keypair():
     return private, public
 
 
+def public_keys(pem_text):
+    """The DER of every PEM public key in `pem_text`, so that keys are compared
+    rather than their line endings or wrapping. Text holding none is compared as
+    itself."""
+    found = []
+    for body in re.findall(
+        r"-----BEGIN PUBLIC KEY-----(.*?)-----END PUBLIC KEY-----", pem_text, re.S
+    ):
+        try:
+            found.append(base64.b64decode("".join(body.split()), validate=True))
+        except binascii.Error:
+            pass
+    return found or ([pem_text.strip().encode()] if pem_text.strip() else [])
+
+
+def key_id(der):
+    """AXIAM's `kid` of an Ed25519 public key: the first 64 bits of SHA-256 over
+    the raw key, which is the last 32 bytes of its DER."""
+    return hashlib.sha256(der[-32:]).hexdigest()[:16]
+
+
+def check_supplied_pair(existing_fields, supplied):
+    """Refuse a supplied pair that must not become the signing key."""
+    if not all(supplied.values()):
+        raise SeedAbort(
+            "Only one half of the JWT key pair was supplied. Set both "
+            "JWT_PRIVATE_KEY_PEM and JWT_PUBLIC_KEY_PEM, or neither. Nothing "
+            "has been written."
+        )
+    retired = set(public_keys(existing_fields.get("jwt_previous_public_keys_pem") or ""))
+    for der in public_keys(supplied["jwt_public_key_pem"]):
+        if der in retired:
+            raise SeedAbort(
+                f"The supplied JWT key (key id {key_id(der)}) is listed in "
+                "jwt_previous_public_keys_pem: it is the key being retired, and "
+                "writing it would make it the signing key again. The files it "
+                "was read from are stale (docker/.secrets/jwt_ed25519.pem and "
+                ".pub.pem on the Compose stack): replace them with the current "
+                "pair. Nothing has been written."
+            )
+
+
 def build(existing_fields, env, keygen=generate_ed25519_keypair):
     """Return `(fields, minted_names)`.
 
@@ -163,11 +209,11 @@ def build(existing_fields, env, keygen=generate_ed25519_keypair):
         # A caller that explicitly hands us a keypair wins: this is how
         # `just prod-up` moves the JWT keys it generated on disk into Vault.
         # Overwriting is intended here and nowhere else.
+        check_supplied_pair(existing_fields, supplied)
         for name in PEM_NAMES:
-            if supplied[name]:
-                if not out.get(name):
-                    minted.append(name)
-                out[name] = supplied[name]
+            if not out.get(name):
+                minted.append(name)
+            out[name] = supplied[name]
     elif not all(out.get(name) for name in PEM_NAMES):
         # Neither supplied nor present: mint one. Both halves are replaced
         # together — a private key from one pair beside a public key from
@@ -298,21 +344,16 @@ def main(argv=None) -> int:
         required=True,
         help="numeric status of the GET that produced BODY (0 = no response)",
     )
-    parser.add_argument(
-        "body",
-        nargs="?",
-        default="",
-        help="raw body of the KV v2 read",
-    )
     args = parser.parse_args(argv)
 
+    # The reply holds every secret, so it arrives on stdin: an argument is
+    # readable by every user of the host in /proc/<pid>/cmdline.
     try:
-        fields, cas = interpret_read(args.http_status, args.body)
+        fields, cas = interpret_read(args.http_status, sys.stdin.read())
+        out, minted = build(fields, os.environ)
     except SeedAbort as exc:
         sys.stderr.write(f"✗ {exc}\n")
         return 1
-
-    out, minted = build(fields, os.environ)
 
     # The JWT pair has two documented, intended replacement paths — a keypair
     # supplied by the caller (how `just prod-up` moves the one it generated on
@@ -330,6 +371,16 @@ def main(argv=None) -> int:
     except SeedAbort as exc:
         sys.stderr.write(f"✗ {exc}\n")
         return 1
+
+    if supplied and stored_pair_complete:
+        old, new = (
+            ", ".join(map(key_id, public_keys(source["jwt_public_key_pem"])))
+            for source in (fields, out)
+        )
+        if old != new:
+            sys.stderr.write(
+                f"→ The supplied JWT pair replaces the stored one: key {old} -> {new}\n"
+            )
 
     # `cas` makes the write conditional on the version that was read: 0 creates
     # the path and fails if it exists, N updates it and fails if anything wrote

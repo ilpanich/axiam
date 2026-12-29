@@ -79,8 +79,10 @@ fi
 login_body="$(jq -nc --arg o "$ORG_SLUG" --arg u "$ADMIN_EMAIL" --arg p "$AXIAM_ADMIN_PASSWORD" \
     '{org_slug:$o, username_or_email:$u, password:$p}')"
 
-probe="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
-    -d "$login_body" "${BASE}/api/v1/auth/login" || echo 000)"
+# Bodies that hold a password or a secret go to curl through stdin (`printf` is
+# a builtin): an argument is readable by every user in /proc/<pid>/cmdline.
+probe="$(printf '%s' "$login_body" | curl -sS -o /dev/null -w '%{http_code}' \
+    -H 'Content-Type: application/json' -d @- "${BASE}/api/v1/auth/login" || echo 000)"
 
 case "$probe" in
     200) ok "Already bootstrapped — $ADMIN_EMAIL signs in. Skipping bootstrap." ;;
@@ -131,8 +133,8 @@ case "$probe" in
 
         say "POST /api/v1/admin/bootstrap"
         resp="$(mktemp)"; trap 'rm -f "$resp"' EXIT
-        status="$(curl -sS -o "$resp" -w '%{http_code}' -X POST \
-            -H 'Content-Type: application/json' -d "$body" \
+        status="$(printf '%s' "$body" | curl -sS -o "$resp" -w '%{http_code}' -X POST \
+            -H 'Content-Type: application/json' -d @- \
             "${BASE}/api/v1/admin/bootstrap" || echo 000)"
         case "$status" in
             201) ok "Bootstrapped. Organization '$ORG_SLUG', its organization-scope
@@ -170,8 +172,8 @@ need python3
 say "Signing in at organization level"
 JAR="$(mktemp)"; HDRS="$(mktemp)"
 trap 'rm -f "$JAR" "$HDRS" "${resp:-}"' EXIT
-login_status="$(curl -sS -o /dev/null -w '%{http_code}' -D "$HDRS" -c "$JAR" \
-    -H 'Content-Type: application/json' -d "$login_body" \
+login_status="$(printf '%s' "$login_body" | curl -sS -o /dev/null -w '%{http_code}' -D "$HDRS" -c "$JAR" \
+    -H 'Content-Type: application/json' -d @- \
     "${BASE}/api/v1/auth/login" || echo 000)"
 [[ "$login_status" == "200" ]] || die "Login returned $login_status."
 CSRF="$(grep -i '^x-csrf-token:' "$HDRS" | tail -1 | tr -d '\r' | cut -d' ' -f2-)"
@@ -203,9 +205,9 @@ for cfg in "${CONFIGS[@]}"; do
     fi
     say "POST /api/v1/federation-configs — $provider"
     resp="$(mktemp)"
-    status="$(curl -sS -o "$resp" -w '%{http_code}' -X POST \
+    status="$(printf '%s' "$cfg" | curl -sS -o "$resp" -w '%{http_code}' -X POST \
         -b "$JAR" -c "$JAR" -H "X-CSRF-Token: ${CSRF}" \
-        -H 'Content-Type: application/json' -d "$cfg" \
+        -H 'Content-Type: application/json' -d @- \
         "${BASE}/api/v1/federation-configs" || echo 000)"
     case "$status" in
         200 | 201) ok "$provider created and enabled." ;;

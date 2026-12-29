@@ -1294,7 +1294,10 @@ vault kv patch -mount=secret axiam jwt_previous_public_keys_pem=
 ConfigMap or the Compose environment. On the Compose stack of `just prod-up`,
 also move the new pair to `docker/.secrets/jwt_ed25519.pem` and
 `jwt_ed25519.pub.pem` in step 2: each run writes the pair on disk into Vault, so
-a stale file would bring the old key back. Keep a copy of the old public key.
+a stale file would bring the old key back. The seeder writes nothing when that
+file holds a key listed as previous, and prints both key ids when it replaces
+the stored pair; after step 3, or after a leak, only that message shows it. Keep
+a copy of the old public key.
 
 **Kubernetes Secret, mounted as files** (`axiam-key-material`, the `file`
 provider). Each command writes once:

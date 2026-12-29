@@ -498,10 +498,12 @@ To make it fail rather than warn — in a deployment smoke test, say — add
 `--strict`:
 
 ```sh
-curl -fsS -H "X-Vault-Token: $VAULT_TOKEN" -X POST \
+# The token is read from a descriptor, so that it is not in any command line.
+hdr() { printf 'header = "X-Vault-Token: %s"\n' "$VAULT_TOKEN"; }
+curl -fsS --config <(hdr) -X POST \
     --data "$(python3 scripts/vault-status.py --print-paths)" \
     "$VAULT_ADDR/v1/sys/capabilities-self" > caps.json
-curl -fsS -H "X-Vault-Token: $VAULT_TOKEN" "$VAULT_ADDR/v1/secret/data/axiam" \
+curl -fsS --config <(hdr) "$VAULT_ADDR/v1/secret/data/axiam" \
     | python3 scripts/vault-status.py --capabilities caps.json --strict
 ```
 
@@ -686,8 +688,10 @@ destruction of old versions, the way back and the return to 1.8 are in
 
 With the default mount and path; use `AXIAM__AUTH__VAULT_MOUNT` and
 `AXIAM__AUTH__VAULT_PATH` if you changed them. `scripts/vault-seed.sh` keeps
-the two rollover fields, but a `JWT_PRIVATE_KEY_PEM` or `JWT_PUBLIC_KEY_PEM`
-you pass to it replaces the active pair.
+the two rollover fields, but a `JWT_PRIVATE_KEY_PEM` and `JWT_PUBLIC_KEY_PEM`
+you pass to it replace the active pair; it prints both key ids. It writes
+nothing when only one of the two is set, or when the public key passed is listed
+in `jwt_previous_public_keys_pem` (a stale file of the retired key).
 
 **Back up `opaque_setup_key` and `jwt_private_key_pem` separately from your
 database backups.** A restore that brings back records without the key that

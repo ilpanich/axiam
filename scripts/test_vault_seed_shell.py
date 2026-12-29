@@ -28,8 +28,10 @@ every one of its keys and left every login answering
 
 import json
 import os
+import secrets
 import shutil
 import subprocess
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -75,6 +77,7 @@ class FakeVault:
         self.health_statuses = list(health_statuses or [])
         self.write_status = write_status
         self.writes = []
+        self.tokens = []
         self.health_probes = 0
 
         outer = self
@@ -99,6 +102,7 @@ class FakeVault:
                         outer.health_statuses.pop(0) if outer.health_statuses else 200
                     )
                     return self._reply(status, {"initialized": True})
+                outer.tokens.append(self.headers.get("X-Vault-Token"))
                 if self.path == "/v1/sys/mounts/secret":
                     return self._reply(200, {"type": "kv"})
                 if self.path == "/v1/secret/data/axiam":
@@ -255,6 +259,72 @@ class AGoodReadPreservesEverything(unittest.TestCase):
         self.assertEqual(written["jwt_private_key_pem"], "FROM DISK PRIV")
         # ...and it changes nothing else.
         self.assertEqual(written["opaque_setup_key"], STORED["opaque_setup_key"])
+
+
+@unittest.skipUnless(
+    shutil.which("curl") and shutil.which("bash"), "needs curl and bash"
+)
+class NoSecretLeavesThroughArgvOrAFile(unittest.TestCase):
+    """`/proc/<pid>/cmdline` is readable by every user of the host, and a
+    temporary file outlives a script that is killed."""
+
+    def test_no_secret_is_an_argument_or_on_disk(self):
+        token = secrets.token_hex(16)
+        private = secrets.token_hex(16)
+        public = secrets.token_hex(16)
+        with tempfile.TemporaryDirectory() as root:
+            tools, tmp = Path(root, "bin"), Path(root, "tmp")
+            tools.mkdir()
+            tmp.mkdir()
+            argv_log, disk_log = Path(root, "argv"), Path(root, "disk")
+            # Stand-ins that record what they were given, and what is in the
+            # temporary directory while they run, then do the real work.
+            for name in ("curl", "python3"):
+                wrapper = tools / name
+                wrapper.write_text(
+                    "#!/bin/sh\n"
+                    f'printf "%s\\n" "$@" >> "{argv_log}"\n'
+                    f'find "{tmp}" -type f -exec cat {{}} + >> "{disk_log}"\n'
+                    f'exec "{shutil.which(name)}" "$@"\n'
+                )
+                wrapper.chmod(0o755)
+            with FakeVault() as vault:
+                result = run_seeder(
+                    vault,
+                    PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+                    TMPDIR=str(tmp),
+                    VAULT_TOKEN=token,
+                    JWT_PRIVATE_KEY_PEM=private,
+                    JWT_PUBLIC_KEY_PEM=public,
+                )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(vault.writes[0]["data"]["jwt_private_key_pem"], private)
+            self.assertEqual(set(vault.tokens), {token})
+            argv, disk = argv_log.read_text(), disk_log.read_text()
+        for label, value in (
+            ("token", token),
+            ("supplied private key", private),
+            ("stored secret", STORED["opaque_setup_key"]),
+        ):
+            with self.subTest(secret=label, seen="argv"):
+                self.assertFalse(value in argv, f"the {label} was an argument")
+            with self.subTest(secret=label, seen="disk"):
+                self.assertFalse(value in disk, f"the {label} was in a file")
+
+
+@unittest.skipUnless(
+    shutil.which("curl") and shutil.which("bash"), "needs curl and bash"
+)
+class AStaleKeyOnDiskWritesNothing(unittest.TestCase):
+    def test_a_supplied_key_listed_as_previous_writes_nothing(self):
+        with FakeVault() as vault:
+            result = run_seeder(
+                vault,
+                JWT_PRIVATE_KEY_PEM="FROM DISK PRIV",
+                JWT_PUBLIC_KEY_PEM=STORED["jwt_previous_public_keys_pem"],
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(vault.writes, [])
 
 
 @unittest.skipUnless(

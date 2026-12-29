@@ -116,6 +116,8 @@ surrealdb = { workspace = true, features = ["kv-mem", "kv-surrealkv"] }
 tempfile = "3"
 surrealdb-types = "4"
 tokio-test = { workspace = true }
+# Codes for the MFA enrolment that meets rekey (tests/rekey_test.rs).
+totp-rs = { workspace = true }
 base64 = { workspace = true }
 # The frozen 1.8.0 decryption (axiam-core/tests/at_rest), read by tests/rekey_test.rs.
 aes-gcm = { workspace = true }

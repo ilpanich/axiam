@@ -1275,6 +1275,7 @@ dependencies = [
  "tokio-test",
  "tokio-util",
  "tonic",
+ "totp-rs",
  "tracing",
  "tracing-actix-web",
  "tracing-log",

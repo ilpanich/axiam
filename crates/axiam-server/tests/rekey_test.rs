@@ -16,11 +16,17 @@ mod stores;
 mod release_1_8;
 
 use std::collections::BTreeMap;
+use std::pin::Pin;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 
+use axiam_auth::service::AuthService;
 use axiam_core::at_rest::{AT_REST_FORMAT_VAR, AtRestFormat, AtRestKeyring, Location, Stored};
 use axiam_core::ca_keys::CaKeyCustody;
-use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
+use axiam_core::error::AxiamError;
+use axiam_core::models::certificate::{CaKeyMove, KeyAlgorithm, StoreCaCertificate};
 use axiam_core::models::gdpr::CreateExportJob;
 use axiam_core::models::opaque::{OpaqueServerSetup, OpaqueSuite};
 use axiam_core::models::organization::CreateOrganization;
@@ -31,7 +37,7 @@ use axiam_core::models::saml_idp_credential::{
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::CreateUser;
 use axiam_core::models::webauthn_credential::{CreateWebauthnCredential, WebauthnCredentialType};
-use axiam_core::models::webhook::CreateWebhook;
+use axiam_core::models::webhook::{CreateWebhook, UpdateWebhook};
 use axiam_core::repository::{
     CaCertificateRepository, ExportJobRepository, OpaqueServerSetupRepository,
     OrganizationRepository, PgpKeyRepository, SamlIdpCredentialRepository, TenantRepository,
@@ -39,8 +45,9 @@ use axiam_core::repository::{
 };
 use axiam_db::repository::{RekeyMode, RekeyReport, SurrealRekey, rekey_tables};
 use axiam_db::{
-    SurrealCaCertificateRepository, SurrealExportJobRepository, SurrealOpaqueServerSetupRepository,
-    SurrealOrganizationRepository, SurrealPgpKeyRepository, SurrealSamlIdpCredentialRepository,
+    SurrealCaCertificateRepository, SurrealExportJobRepository, SurrealFederationLinkRepository,
+    SurrealOpaqueServerSetupRepository, SurrealOrganizationRepository, SurrealPgpKeyRepository,
+    SurrealRefreshTokenRepository, SurrealSamlIdpCredentialRepository, SurrealSessionRepository,
     SurrealTenantRepository, SurrealUserRepository, SurrealWebauthnCredentialRepository,
     SurrealWebhookRepository,
 };
@@ -268,6 +275,12 @@ impl Sealed {
         opened.is_ok_and(|opened| opened == self.secret.as_bytes())
     }
 
+    /// [`Self::opens`], and not only while the old form is accepted.
+    async fn opens_as_new(&self, db: &Surreal<Any>, ring: &AtRestKeyring) -> bool {
+        self.opens(db, &ring.with_format(AtRestFormat::EnvelopeOnly))
+            .await
+    }
+
     fn expires(&self) -> bool {
         EXPIRING.contains(&self.table)
     }
@@ -275,6 +288,7 @@ impl Sealed {
 
 /// A database with a value of every field, and the tenant of all of them.
 struct Population {
+    organization: Uuid,
     tenant: Uuid,
     /// The values other crates seal.
     sealed: Vec<Sealed>,
@@ -320,10 +334,17 @@ impl Population {
             stored.push((store, owner, id, secret));
         }
         Self {
+            organization,
             tenant,
             sealed,
             stored,
         }
+    }
+
+    /// The first value in a column of this name.
+    fn take(&mut self, column: &str) -> Sealed {
+        let at = self.sealed.iter().position(|value| value.column == column);
+        self.sealed.remove(at.expect("a value"))
     }
 
     /// Every value opens as the server opens it, but for the ones that expire
@@ -656,7 +677,14 @@ async fn every_table_goes_to_the_new_form_and_back() {
     assert_eq!(rekey(db, &only_new, RekeyAction::ToLegacy).await, 2);
     assert!(snapshot(db).await == before);
 
-    // `envelope_only` still has to read what it is there to replace.
+    // `envelope_only` accepts no old value, so neither does rekey under it.
+    for action in [RekeyAction::DryRun, RekeyAction::Run] {
+        assert_eq!(rekey(db, &only_new, action).await, 1, "{action:?}");
+    }
+    assert_eq!(rekey(db, &only_new, RekeyAction::Status).await, 0);
+    assert!(snapshot(db).await == before);
+
+    assert_eq!(rekey(db, &new, RekeyAction::Run).await, 0);
     assert_eq!(rekey(db, &only_new, RekeyAction::Run).await, 0);
     for (table, report) in status(db, &only_new).await {
         let counts = (report.current, report.other, report.legacy);
@@ -901,62 +929,819 @@ async fn an_interrupted_run_is_simply_run_again() {
     }
 }
 
-/// Whatever a server writes while `rekey` runs is what stays.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_concurrent_change_always_wins() {
-    let test = database().await;
-    let db = &test.db;
-    let keys = Keys::random();
-    let new = config(AtRestFormat::Envelope, &keys, None);
-    let ring = ring(&new, 2);
-    let legacy = ring.with_format(AtRestFormat::Compat18);
-    let tenant = Uuid::new_v4();
-    let id = webhook(db, tenant).await;
-    let mut value = Sealed {
-        table: "webhook",
-        id: id.to_string(),
-        column: "secret",
-        shape: Shape::Text,
-        key: 2,
-        at: Location::webhook_secret(tenant, id),
-        secret: secret(),
-    };
-    let rekey = SurrealRekey::new(db.clone(), new.rekey_keys());
+/// A future that runs from one wait to the next, so that a test can put
+/// something between any two of its steps. Against a server the steps are the
+/// statements. The embedded database runs inside the future: it can stop in the
+/// middle of a statement, and need not stop between two.
+struct Stepped<T> {
+    future: Pin<Box<dyn Future<Output = T>>>,
+    woken: Arc<Woken>,
+}
+
+#[derive(Default)]
+struct Woken(tokio::sync::Notify);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.notify_one();
+    }
+}
+
+impl<T> Stepped<T> {
+    fn new(future: impl Future<Output = T> + 'static) -> Self {
+        Self {
+            future: Box::pin(future),
+            woken: Arc::default(),
+        }
+    }
+
+    /// `None` once what the future waits for has happened. It has not seen that
+    /// yet: the server has answered, and the next statement is not sent.
+    async fn step(&mut self) -> Option<T> {
+        let waker = Waker::from(self.woken.clone());
+        match self.future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            Poll::Ready(out) => Some(out),
+            Poll::Pending => {
+                self.woken.0.notified().await;
+                None
+            }
+        }
+    }
+}
+
+/// Runs `rekey` whole at every point at which the server waits, and the server
+/// whole at every point at which `rekey` waits, and `check` after each round.
+/// `start` sets the rows back and gives the two.
+async fn at_every_step(
+    mut start: impl AsyncFnMut() -> (Stepped<()>, Stepped<()>),
+    check: impl AsyncFn(),
+) {
+    for server_is_split in [false, true] {
+        for after in 0.. {
+            let (rekey, server) = start().await;
+            let (mut split, whole) = match server_is_split {
+                false => (rekey, server),
+                true => (server, rekey),
+            };
+            let mut done = false;
+            for _ in 0..after {
+                done = split.step().await.is_some();
+                if done {
+                    break;
+                }
+            }
+            whole.future.await;
+            if !done {
+                split.future.await;
+            }
+            check().await;
+            if done {
+                assert!(after > 1 || !live(), "it never waited");
+                break;
+            }
+        }
+    }
+}
+
+/// `rekey` on one table, whose every value must open.
+fn rekey_of(db: &Surreal<Any>, config: &AppConfig, table: &'static str) -> Stepped<()> {
+    let rekey = SurrealRekey::new(db.clone(), config.rekey_keys());
     let mode = RekeyMode::Rewrite {
         to: AtRestFormat::Envelope,
         dry_run: false,
     };
-    let webhooks = SurrealWebhookRepository::new(db.clone());
-    for round in 0..60 {
-        value.seal(db, &legacy).await;
-        value.secret = secret();
-        let sealed = legacy
+    Stepped::new(async move {
+        let report = rekey.table(table, mode).await.unwrap();
+        assert!(report.failures.is_empty());
+        assert_eq!(report.overtaken, 0);
+    })
+}
+
+/// How many values the table has, all of the new form under the current key.
+async fn all_current(db: &Surreal<Any>, config: &AppConfig, table: &'static str) -> u64 {
+    let report = status(db, config).await.remove(table).unwrap();
+    assert_eq!((report.other, report.legacy), (0, 0), "{table}");
+    report.current
+}
+
+fn one_webhook(tenant: Uuid, id: Uuid, column: &'static str, secret: &str) -> Sealed {
+    Sealed {
+        table: "webhook",
+        id: id.to_string(),
+        column,
+        shape: Shape::Text,
+        key: 2,
+        at: Location::webhook_secret(tenant, id),
+        secret: secret.to_owned(),
+    }
+}
+
+/// Whatever a server writes while `rekey` runs is what stays, and the same run
+/// goes back to the row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_concurrent_change_always_wins() {
+    let test = database().await;
+    let db = &test.db;
+    let new = config(AtRestFormat::Envelope, &Keys::random(), None);
+    let ring = ring(&new, 2);
+    let legacy = ring.with_format(AtRestFormat::Compat18);
+    let tenant = Uuid::new_v4();
+    let id = webhook(db, tenant).await;
+    let changed = one_webhook(tenant, id, "secret", &secret());
+
+    at_every_step(
+        async || {
+            one_webhook(tenant, id, "secret", &secret())
+                .seal(db, &legacy)
+                .await;
+            let sealed = legacy
+                .seal_text(&changed.at, changed.secret.as_bytes())
+                .unwrap();
+            let db_of_the_server = db.clone();
+            let server = Stepped::new(async move {
+                write_secret(&db_of_the_server, id, &sealed).await;
+            });
+            (rekey_of(db, &new, "webhook"), server)
+        },
+        async || {
+            assert!(changed.opens(db, &ring).await, "the change was lost");
+        },
+    )
+    .await;
+    rekey_of(db, &new, "webhook").future.await;
+    assert_eq!(all_current(db, &new, "webhook").await, 1);
+}
+
+/// An unconditional write, retried as the engine asks.
+async fn write_secret(db: &Surreal<Any>, webhook: Uuid, sealed: &str) {
+    axiam_db::helpers::retry_on_write_conflict(|| async {
+        db.query("UPDATE type::record('webhook', $id) SET secret = $sealed")
+            .bind(("id", webhook.to_string()))
+            .bind(("sealed", sealed.to_owned()))
+            .await?
+            .check()
+            .map(drop)
+    })
+    .await
+    .unwrap();
+}
+
+/// A row that is written again before every statement of `rekey`: it gives up
+/// after a few tries, changes nothing, and does not call that success.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_that_never_rests_is_left_and_the_exit_code_says_so() {
+    if !live() {
+        eprintln!("{LIVE_URL} is not set: rekey does not stop between its statements");
+        return;
+    }
+    let test = database().await;
+    let db = &test.db;
+    let keys = Keys::random();
+    let new = config(AtRestFormat::Envelope, &keys, None);
+    let legacy = ring(&new, 2).with_format(AtRestFormat::Compat18);
+    let tenant = Uuid::new_v4();
+    let id = webhook(db, tenant).await;
+    let value = one_webhook(tenant, id, "secret", &secret());
+    value.seal(db, &legacy).await;
+
+    let command = Rekey {
+        action: RekeyAction::Run,
+        table: Some("webhook"),
+    };
+    let handle = db.clone().into();
+    let config = config(AtRestFormat::Envelope, &keys, None);
+    let mut run = Stepped::new(async move { execute(handle, &config, command).await });
+    let mut last = String::new();
+    let code = loop {
+        if let Some(code) = run.step().await {
+            break code;
+        }
+        last = legacy
             .seal_text(&value.at, value.secret.as_bytes())
             .unwrap();
-        let change = async {
-            tokio::time::sleep(std::time::Duration::from_micros(round * 100)).await;
-            // An unconditional write, retried as the engine asks.
-            axiam_db::helpers::retry_on_write_conflict(|| async {
-                db.query("UPDATE type::record('webhook', $id) SET secret = $sealed")
-                    .bind(("id", id.to_string()))
-                    .bind(("sealed", sealed.clone()))
-                    .await?
-                    .check()
-                    .map(drop)
-            })
-            .await
-            .unwrap();
-        };
-        let (report, ()) = tokio::join!(rekey.table("webhook", mode), change);
-        let report = report.unwrap();
-        assert_eq!(report.rewritten + report.overtaken, 1, "round {round}");
-        assert!(value.opens(db, &ring).await, "round {round}");
+        write_secret(db, id, &last).await;
+    };
+    assert_eq!(code, 3);
+    let (stored, _) = value.stored(db).await;
+    assert!(stored == Value::String(last), "the last change was lost");
+    let report = &status(db, &new).await["webhook"];
+    assert_eq!((report.current, report.legacy), (0, 1));
+
+    // Counting is not judging: scripts read the counts.
+    assert_eq!(rekey(db, &new, RekeyAction::Status).await, 0);
+    assert_eq!(rekey(db, &new, RekeyAction::Run).await, 0);
+    assert_eq!(all_current(db, &new, "webhook").await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passkey_sign_in_beside_rekey_keeps_its_counter_and_its_state() {
+    let test = database().await;
+    let db = &test.db;
+    let keys = Keys::random();
+    let old = config(AtRestFormat::Compat18, &keys, None);
+    let new = config(AtRestFormat::Envelope, &keys, None);
+    let ring = ring(&new, 0);
+    let mut population = Population::of(db, &old).await;
+    let mut value = population.take("passkey_json");
+    let before = value.secret.clone();
+    let after = secret();
+    let (tenant, id) = (population.tenant, value.id.parse().unwrap());
+
+    value.secret = after.clone();
+    let value = &value;
+    at_every_step(
+        async || {
+            let sealed = ring.with_format(AtRestFormat::Compat18);
+            let sealed = sealed.seal_text(&value.at, before.as_bytes()).unwrap();
+            value.put(db, Value::String(sealed), None).await;
+            set(db, value, "sign_count = NONE").await;
+            let credentials = SurrealWebauthnCredentialRepository::new(db.clone());
+            let sealed = ring.seal_text(&value.at, after.as_bytes()).unwrap();
+            let server = Stepped::new(async move {
+                let advanced = credentials.advance_sign_count(tenant, id, 1, sealed);
+                assert!(advanced.await.unwrap());
+            });
+            (rekey_of(db, &new, "webauthn_credential"), server)
+        },
+        async || {
+            assert!(value.opens(db, &ring).await, "the new state was lost");
+            assert_eq!(all_current(db, &new, "webauthn_credential").await, 1);
+        },
+    )
+    .await;
+}
+
+type Auth = AuthService<
+    SurrealUserRepository<Any>,
+    SurrealSessionRepository<Any>,
+    SurrealFederationLinkRepository<Any>,
+    SurrealRefreshTokenRepository<Any>,
+>;
+
+fn auth_service(db: &Surreal<Any>, config: &AppConfig) -> Auth {
+    AuthService::new(
+        SurrealUserRepository::new(db.clone()),
+        SurrealSessionRepository::new(db.clone()),
+        SurrealFederationLinkRepository::new(db.clone()),
+        SurrealRefreshTokenRepository::new(db.clone()),
+        config.auth.clone(),
+        Arc::new(tokio::sync::Semaphore::new(1)),
+    )
+}
+
+const WITHOUT_MFA: &str = "mfa_secret = NONE, mfa_enabled = false, totp_last_used_step = NONE";
+
+fn current_code(secret_base32: &str) -> String {
+    let secret = totp_rs::Secret::try_from_base32(secret_base32).unwrap();
+    let totp = totp_rs::Builder::new().with_secret(secret.as_bytes().to_vec());
+    totp.build().unwrap().generate_current().to_string()
+}
+
+/// The code is spent by the first of its two writes, so a confirmation that
+/// meets `rekey` must still succeed: its user has no second try with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mfa_enrolment_is_confirmed_beside_rekey() {
+    let test = database().await;
+    let db = &test.db;
+    let keys = Keys::random();
+    let old = config(AtRestFormat::Compat18, &keys, None);
+    let new = config(AtRestFormat::Envelope, &keys, None);
+    let mut population = Population::of(db, &old).await;
+    let user = population.take("mfa_secret");
+    let (tenant, id): (_, Uuid) = (population.tenant, user.id.parse().unwrap());
+    let auth = |config: &AppConfig| auth_service(db, config);
+    let last_code = std::cell::RefCell::new(String::new());
+
+    at_every_step(
+        async || {
+            set(db, &user, WITHOUT_MFA).await;
+            let enrolment = auth(&old).enroll_mfa(tenant, id).await.unwrap();
+            let code = current_code(&enrolment.secret_base32);
+            last_code.replace(code.clone());
+            let auth = auth(&new);
+            let server = Stepped::new(async move {
+                let confirmed = auth.confirm_mfa(tenant, id, &code).await;
+                assert!(confirmed.is_ok(), "the code was spent for nothing");
+            });
+            (rekey_of(db, &new, "user"), server)
+        },
+        async || {
+            assert_eq!(all_current(db, &new, "user").await, 1);
+            let users = SurrealUserRepository::new(db.clone());
+            assert!(users.get_by_id(tenant, id).await.unwrap().mfa_enabled);
+            // The code does not work twice, not even for the same secret.
+            let (stored, _) = user.stored(db).await;
+            let Value::String(stored) = stored else {
+                panic!("no confirmed secret");
+            };
+            users
+                .stage_pending_mfa_secret(tenant, id, stored)
+                .await
+                .unwrap();
+            let code = last_code.borrow().clone();
+            assert!(auth(&new).confirm_mfa(tenant, id, &code).await.is_err());
+            users.clear_pending_mfa_secret(tenant, id).await.unwrap();
+        },
+    )
+    .await;
+}
+
+/// Only the same secret in another ciphertext is confirmed, never one that an
+/// enrolment put there meanwhile and nobody has proved.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enrolment_that_restarts_meanwhile_is_not_confirmed() {
+    let test = database().await;
+    let db = &test.db;
+    let new = config(AtRestFormat::Envelope, &Keys::random(), None);
+    let mut population = Population::of(db, &new).await;
+    let user = population.take("mfa_secret");
+    let (tenant, id): (_, Uuid) = (population.tenant, user.id.parse().unwrap());
+    let proved = std::cell::RefCell::new(String::new());
+
+    at_every_step(
+        async || {
+            set(db, &user, WITHOUT_MFA).await;
+            let auth = || auth_service(db, &new);
+            let first = auth().enroll_mfa(tenant, id).await.unwrap();
+            let code = current_code(&first.secret_base32);
+            proved.replace(first.secret_base32);
+            let (confirming, restarting) = (auth(), auth());
+            let confirm = Stepped::new(async move {
+                // Refused when the restart came first.
+                let _ = confirming.confirm_mfa(tenant, id, &code).await;
+            });
+            let restart = Stepped::new(async move {
+                assert!(restarting.enroll_mfa(tenant, id).await.is_ok());
+            });
+            (confirm, restart)
+        },
+        async || {
+            let users = SurrealUserRepository::new(db.clone());
+            let row = users.get_by_id(tenant, id).await.unwrap();
+            assert_eq!(row.mfa_enabled, row.mfa_secret.is_some());
+            if let Some(stored) = row.mfa_secret {
+                let opened = ring(&new, user.key).open(&user.at, stored.as_str());
+                let secret = totp_rs::Secret::try_from_base32(proved.borrow().as_str()).unwrap();
+                assert!(
+                    opened.is_ok_and(|opened| *opened == secret.as_bytes()),
+                    "an unproved secret was confirmed"
+                );
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_webhook_secret_is_changed_beside_rekey() {
+    let test = database().await;
+    let db = &test.db;
+    let new = config(AtRestFormat::Envelope, &Keys::random(), None);
+    let ring = ring(&new, 2);
+    let tenant = Uuid::new_v4();
+    let id = webhook(db, tenant).await;
+    let replaced = one_webhook(tenant, id, "secret", &secret());
+    let previous = one_webhook(tenant, id, "previous_secret", &replaced.secret);
+    let current = one_webhook(tenant, id, "secret", &secret());
+    let refusals = Arc::new(AtomicUsize::new(0));
+
+    at_every_step(
+        async || {
+            set(db, &replaced, "previous_secret = NONE").await;
+            let legacy = ring.with_format(AtRestFormat::Compat18);
+            replaced.seal(db, &legacy).await;
+            let sealed = ring
+                .seal_text(&current.at, current.secret.as_bytes())
+                .unwrap();
+            let webhooks = SurrealWebhookRepository::new(db.clone());
+            let refusals = refusals.clone();
+            // As `PUT /webhooks/{id}` does it.
+            let server = Stepped::new(async move {
+                for attempt in 1.. {
+                    let stored = webhooks.get_by_id(tenant, id).await.unwrap();
+                    let change = UpdateWebhook {
+                        secret: Some(sealed.clone()),
+                        secret_grace_secs: 60,
+                        expected_secret: Some(stored.secret),
+                        ..Default::default()
+                    };
+                    match webhooks.update(tenant, id, change).await {
+                        Ok(_) => break,
+                        Err(AxiamError::Conflict { .. }) if attempt == 1 => {
+                            refusals.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(_) => panic!("a second change in a row was refused"),
+                    }
+                }
+            });
+            (rekey_of(db, &new, "webhook"), server)
+        },
+        async || {
+            assert!(current.opens(db, &ring).await, "the new secret was lost");
+            assert!(previous.opens(db, &ring).await, "the old secret was lost");
+            assert_eq!(all_current(db, &new, "webhook").await, 2);
+        },
+    )
+    .await;
+    assert!(
+        refusals.load(Ordering::Relaxed) > 0 || !live(),
+        "they never met"
+    );
+}
+
+/// A key that moved to Vault does not come back into the row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ca_key_is_moved_beside_rekey() {
+    let test = database().await;
+    let db = &test.db;
+    let keys = Keys::random();
+    let old = config(AtRestFormat::Compat18, &keys, None);
+    let new = config(AtRestFormat::Envelope, &keys, None);
+    let mut population = Population::of(db, &old).await;
+    let organization = population.organization;
+    let value = population.take("encrypted_private_key");
+    assert_eq!(value.table, "ca_certificate");
+    let id: Uuid = value.id.parse().unwrap();
+    let lease = Uuid::new_v4();
+
+    at_every_step(
+        async || {
+            set(db, &value, "key_custody = 'database', key_locator = NONE").await;
+            value.seal(db, &ring(&old, value.key)).await;
+            let cas = SurrealCaCertificateRepository::new(db.clone());
+            let hour = std::time::Duration::from_secs(3600);
+            let claimed = cas
+                .claim_custody_lease(organization, id, CaKeyCustody::Database, lease, hour)
+                .await;
+            assert!(claimed.unwrap().is_some());
+            let server = Stepped::new(async move {
+                let key_move = CaKeyMove {
+                    from: CaKeyCustody::Database,
+                    to: CaKeyCustody::Vault,
+                    lease,
+                    key_locator: Some("ca".into()),
+                    encrypted_private_key: None,
+                };
+                let moved = cas.update_key_custody(organization, id, key_move).await;
+                assert!(moved.is_ok());
+            });
+            (rekey_of(db, &new, "ca_certificate"), server)
+        },
+        async || {
+            assert_eq!(all_current(db, &new, "ca_certificate").await, 0);
+            let cas = SurrealCaCertificateRepository::new(db.clone());
+            let ca = cas.get_by_id(organization, id).await.unwrap();
+            assert_eq!(ca.key_custody, CaKeyCustody::Vault);
+        },
+    )
+    .await;
+}
+
+/// Mail settings saved without typing the secret again keep it, as `rekey` left
+/// it: the old ciphertext would need the key that is about to go. A secret that
+/// is typed in stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn mail_settings_are_saved_beside_rekey() {
+    let test = database().await;
+    let db = &test.db;
+    let (old_keys, new_keys) = (Keys::random(), Keys::random());
+    let old = config(AtRestFormat::Envelope, &old_keys, None);
+    let during = config(AtRestFormat::Envelope, &new_keys, Some(&old_keys));
+    let after = config(AtRestFormat::EnvelopeOnly, &new_keys, None);
+
+    let cases = [Store::EmailSmtp, Store::EmailApi].map(|store| [(store, false), (store, true)]);
+    for (store, typed) in cases.into_iter().flatten() {
+        let owner = Uuid::new_v4();
+        let (stored, typed) = (secret(), if typed { secret() } else { String::new() });
+        let secret = if typed.is_empty() { &stored } else { &typed };
+        at_every_step(
+            async || {
+                let sealed = store.create(db, &ring(&old, 4), owner, &stored).await;
+                assert!(sealed.is_ok());
+                let (db_of_the_server, ring) = (db.clone(), ring(&during, 4));
+                let typed = typed.clone();
+                let server = Stepped::new(async move {
+                    let saved = store.create(&db_of_the_server, &ring, owner, &typed).await;
+                    assert!(saved.is_ok(), "{store:?}: the save was refused");
+                });
+                (rekey_of(db, &during, "email_config"), server)
+            },
+            async || {
+                let read = store.read(db, &ring(&after, 4), owner, owner).await;
+                assert!(
+                    read.is_ok_and(|read| read == *secret),
+                    "{store:?}: the secret is lost or needs the old key"
+                );
+            },
+        )
+        .await;
     }
-    // The next run takes what the last one had to leave.
-    rekey.table("webhook", mode).await.unwrap();
-    assert_eq!(status(db, &new).await["webhook"].current, 1);
-    let stored = webhooks.get_by_id(tenant, id).await.unwrap();
-    assert!(ring.is_current(stored.secret.as_str()));
+}
+
+/// Columns that a later release added to a table with rows, as required ones and
+/// without filling them in, and what their readers take for a missing one.
+const ADDED_LATER: [(&str, &str, &str, &str); 12] = [
+    ("user", "deletion_pending", "bool", "false"),
+    ("webauthn_credential", "attested", "bool", "false"),
+    ("email_config", "reply_to_overridden", "bool", "false"),
+    ("ca_certificate", "mtls_trust_anchor", "bool", "false"),
+    (
+        "federation_config",
+        "allow_sha1_signatures",
+        "bool",
+        "false",
+    ),
+    (
+        "federation_config",
+        "token_exchange_enabled",
+        "bool",
+        "false",
+    ),
+    (
+        "federation_config",
+        "token_exchange_accepted_audiences",
+        "array<string>",
+        "[]",
+    ),
+    (
+        "federation_config",
+        "token_exchange_scope_map_json",
+        "string",
+        "'{}'",
+    ),
+    (
+        "federation_config",
+        "allow_tenant_inheritance",
+        "bool",
+        "false",
+    ),
+    ("federation_config", "scopes", "array<string>", "[]"),
+    (
+        "federation_config",
+        "allowed_issuer_tenants",
+        "array<string>",
+        "[]",
+    ),
+    ("federation_config", "require_pkce", "bool", "false"),
+];
+
+/// Make the rows of `db` as old as they are in a database of an early release.
+async fn forget_the_later_columns(db: &Surreal<Any>) {
+    // From level 4 on the engine refuses to add such a column to a table that
+    // has rows, so there are none like these.
+    exec(db, "ALTER DATABASE COMPATIBILITY 3").await;
+    for (table, column, ..) in ADDED_LATER {
+        for column in [&format!("{column}.*"), column] {
+            exec(
+                db,
+                &format!("REMOVE FIELD IF EXISTS {column} ON TABLE {table}"),
+            )
+            .await;
+        }
+    }
+    let mut columns: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (table, column, ..) in ADDED_LATER {
+        columns.entry(table).or_default().push(column);
+    }
+    for (table, columns) in columns {
+        exec(db, &format!("UPDATE {table} UNSET {}", columns.join(", "))).await;
+    }
+    for (table, column, kind, default) in ADDED_LATER {
+        exec(
+            db,
+            &format!("DEFINE FIELD {column} ON TABLE {table} TYPE {kind} DEFAULT {default}"),
+        )
+        .await;
+    }
+}
+
+async fn exec(db: &Surreal<Any>, statement: &str) {
+    let done = db.query(statement).await.unwrap().check();
+    assert!(done.is_ok(), "{statement}");
+}
+
+/// `assignments` on the row of `value`.
+async fn set(db: &Surreal<Any>, value: &Sealed, assignments: &str) {
+    let (table, id) = (value.table, &value.id);
+    exec(db, &format!("UPDATE {table}:`{id}` SET {assignments}")).await;
+}
+
+/// One row the database does not let anybody update is one failure: the others
+/// of its table and the later tables are done.
+#[tokio::test]
+async fn a_row_the_database_refuses_does_not_stop_the_rest() {
+    let test = database().await;
+    let db = &test.db;
+    let keys = Keys::random();
+    let old = config(AtRestFormat::Compat18, &keys, None);
+    let new = config(AtRestFormat::Envelope, &keys, None);
+    let population = Population::of(db, &old).await;
+    forget_the_later_columns(db).await;
+    let users = SurrealUserRepository::new(db.clone());
+    let younger = users
+        .create(CreateUser {
+            tenant_id: population.tenant,
+            username: "grace".into(),
+            email: "grace@example.com".into(),
+            password: axiam_test_support::test_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let younger = Sealed {
+        table: "user",
+        id: younger.id.to_string(),
+        column: "mfa_secret",
+        shape: Shape::Text,
+        key: 0,
+        at: Location::mfa_secret(population.tenant, younger.id),
+        secret: secret(),
+    };
+    younger.seal(db, &ring(&old, 0)).await;
+
+    assert_eq!(rekey(db, &new, RekeyAction::Run).await, 1);
+    let refused = |table| ADDED_LATER.iter().any(|(later, ..)| *later == table);
+    for (table, report) in status(db, &new).await {
+        let left = match refused(table) {
+            _ if EXPIRING.contains(&table) => 1,
+            true => values_in(table),
+            false => 0,
+        };
+        assert_eq!(report.legacy, left, "{table}");
+    }
+    assert!(younger.opens_as_new(db, &ring(&new, 0)).await);
+
+    let report = SurrealRekey::new(db.clone(), new.rekey_keys())
+        .table(
+            "user",
+            RekeyMode::Rewrite {
+                to: AtRestFormat::Envelope,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.failures.len(), 1);
+    assert_eq!(report.failures[0].id, population.sealed[0].id);
+    let reason = &report.failures[0].reason;
+    assert!(reason.contains("deletion_pending"), "{reason}");
+
+    // The migration fills them in with what their readers have assumed.
+    exec(db, "DELETE _migration WHERE version >= 147").await;
+    axiam_db::run_migrations(db).await.unwrap();
+    for (table, column, _, default) in ADDED_LATER {
+        let missing: Vec<bool> = db
+            .query(format!("SELECT VALUE {column} != {default} FROM {table}"))
+            .await
+            .unwrap()
+            .take(0)
+            .unwrap();
+        assert!(!missing.is_empty(), "{table}");
+        assert!(!missing.contains(&true), "{table}.{column}");
+    }
+    assert_eq!(rekey(db, &new, RekeyAction::Run).await, 0);
+    population
+        .assert_opens(db, &config(AtRestFormat::EnvelopeOnly, &keys, None), false)
+        .await;
+}
+
+/// The engine quotes the value it refuses. That can be a secret.
+#[tokio::test]
+async fn a_refused_row_is_reported_without_its_content() {
+    let test = database().await;
+    let db = &test.db;
+    let keys = Keys::random();
+    let new = config(AtRestFormat::Envelope, &keys, None);
+    let population = Population::of(db, &config(AtRestFormat::Compat18, &keys, None)).await;
+    let hash: Option<String> = db
+        .query("SELECT VALUE password_hash FROM ONLY user LIMIT 1")
+        .await
+        .unwrap()
+        .take(0)
+        .unwrap();
+    let hash = hash.unwrap();
+    // Later levels do not let a definition contradict the rows.
+    exec(db, "ALTER DATABASE COMPATIBILITY 3").await;
+    for definition in ["TYPE string ASSERT $value = 'other'", "TYPE int"] {
+        exec(
+            db,
+            &format!("DEFINE FIELD OVERWRITE password_hash ON TABLE user {definition}"),
+        )
+        .await;
+        let report = SurrealRekey::new(db.clone(), new.rekey_keys())
+            .table(
+                "user",
+                RekeyMode::Rewrite {
+                    to: AtRestFormat::Envelope,
+                    dry_run: false,
+                },
+            )
+            .await;
+        let text = format!("{report:?}");
+        assert!(!text.contains(&hash), "the report quotes the hash");
+        for secret in population.secrets() {
+            assert!(!text.contains(secret), "the report quotes a secret");
+        }
+        let report = report.expect("one row is not the whole table");
+        let reason = &report.failures[0].reason;
+        assert!(reason.contains("password_hash"), "{reason}");
+    }
+}
+
+/// Under `envelope_only` the servers refuse an old-form value, also one that
+/// somebody put there from a backup or from another row. `rekey` must not turn
+/// it into one they accept.
+#[tokio::test]
+async fn rekey_does_not_launder_an_old_value_under_envelope_only() {
+    let test = database().await;
+    let db = &test.db;
+    let (old_keys, new_keys) = (Keys::random(), Keys::random());
+    let population = Population::of(db, &config(AtRestFormat::Envelope, &old_keys, None)).await;
+    let only_new = config(AtRestFormat::EnvelopeOnly, &new_keys, Some(&old_keys));
+    let victim = &population.sealed[0];
+    assert_eq!((victim.table, victim.column), ("user", "mfa_secret"));
+    let planted = ring(&config(AtRestFormat::Compat18, &old_keys, None), victim.key)
+        .seal_text(&victim.at, secret().as_bytes())
+        .unwrap();
+    victim.put(db, Value::String(planted), None).await;
+    let before = victim.stored(db).await;
+
+    assert_eq!(rekey(db, &only_new, RekeyAction::DryRun).await, 1);
+    assert_eq!(rekey(db, &only_new, RekeyAction::Status).await, 0);
+    assert_eq!(rekey(db, &only_new, RekeyAction::Run).await, 1);
+    assert!(victim.stored(db).await == before, "it was rewritten");
+    // The other values, the pending one in the same row too, are done.
+    let after = status(db, &only_new).await;
+    for (table, report) in &after {
+        let left = u64::from(*table == "user" || EXPIRING.contains(table));
+        assert_eq!(report.other + report.legacy, left, "{table}");
+    }
+
+    // The way out for genuine leftovers.
+    let accepting = config(AtRestFormat::Envelope, &new_keys, Some(&old_keys));
+    assert_eq!(rekey(db, &accepting, RekeyAction::Run).await, 0);
+    assert_eq!(rekey(db, &only_new, RekeyAction::Run).await, 0);
+}
+
+/// What is lost must not take what is not with it when the old key goes.
+#[tokio::test]
+async fn a_lost_value_does_not_hold_the_other_one_of_its_row() {
+    let test = database().await;
+    let db = &test.db;
+    let (lost, old_keys, new_keys) = (Keys::random(), Keys::random(), Keys::random());
+    let tenant = Uuid::new_v4();
+    let id = webhook(db, tenant).await;
+    let live = one_webhook(tenant, id, "secret", &secret());
+    let previous = one_webhook(tenant, id, "previous_secret", &secret());
+    let ring_of = |keys| ring(&config(AtRestFormat::Compat18, keys, None), 2);
+    live.seal(db, &ring_of(&old_keys)).await;
+    previous.seal(db, &ring_of(&lost)).await;
+    let before = previous.stored(db).await;
+
+    let during = config(AtRestFormat::Envelope, &new_keys, Some(&old_keys));
+    assert_eq!(rekey(db, &during, RekeyAction::Run).await, 1);
+    let after = config(AtRestFormat::EnvelopeOnly, &new_keys, None);
+    assert!(
+        live.opens(db, &ring(&after, 2)).await,
+        "it needs the old key"
+    );
+    assert!(previous.stored(db).await == before);
+    let report = &status(db, &during).await["webhook"];
+    assert_eq!((report.current, report.other), (1, 1));
+    let reason = &report.failures[0].reason;
+    assert!(reason.contains("previous_secret:"), "{reason}");
+}
+
+/// More export files than are read at once.
+#[tokio::test]
+async fn every_export_file_is_counted() {
+    let test = database().await;
+    let db = &test.db;
+    let new = config(AtRestFormat::Envelope, &Keys::random(), None);
+    let tenant = Uuid::new_v4();
+    let exports = SurrealExportJobRepository::new(db.clone());
+    for _ in 0..12 {
+        let input = CreateExportJob {
+            tenant_id: tenant,
+            user_id: Uuid::new_v4(),
+        };
+        let id = exports.create(input).await.unwrap().id;
+        let value = Sealed {
+            table: "export_job",
+            id: id.to_string(),
+            column: "encrypted_blob",
+            shape: Shape::Split("blob_nonce"),
+            key: 4,
+            at: Location::export_blob(tenant, id),
+            secret: secret(),
+        };
+        value.seal(db, &ring(&new, 4)).await;
+    }
+    assert_eq!(all_current(db, &new, "export_job").await, 12);
+}
+
+fn live() -> bool {
+    std::env::var_os(LIVE_URL).is_some()
 }
 
 fn binary(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
@@ -966,6 +1751,61 @@ fn binary(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
         command.env_remove(name);
     }
     command.envs(env.iter().copied()).output().unwrap()
+}
+
+/// The command does not start the server's log, and a warning about the keys is
+/// what explains why values do not open.
+#[test]
+fn warnings_go_to_stderr() {
+    let key = hex::encode(random_key());
+    let env = [
+        ("AXIAM__DB__URL", "http://127.0.0.1:1"),
+        ("AXIAM__AUTH__MFA_ENCRYPTION_KEY", key.as_str()),
+        ("AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS", key.as_str()),
+    ];
+    let out = binary(&["rekey", "--status"], &env);
+    assert_eq!(out.status.code(), Some(1), "there is no database here");
+    assert!(out.stdout.is_empty(), "stdout is for the counts");
+    let log = String::from_utf8(out.stderr).unwrap();
+    assert!(!log.contains(&key), "it printed the key");
+    assert!(log.contains("mfa_encryption_key_previous"), "{log}");
+}
+
+/// A token that lives shorter than a run is renewed before it ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_connection_outlives_its_token() {
+    let Ok(url) = std::env::var(LIVE_URL) else {
+        eprintln!("{LIVE_URL} is not set: an embedded database has no tokens");
+        return;
+    };
+    let test = database().await;
+    let user = format!("rekey_{}", Uuid::new_v4().simple());
+    exec(
+        &test.db,
+        &format!(
+            "DEFINE USER {user} ON ROOT PASSWORD '{user}' ROLES OWNER \
+             DURATION FOR TOKEN 3s, FOR SESSION NONE"
+        ),
+    )
+    .await;
+    let config = axiam_db::DbConfig {
+        url,
+        namespace: test.namespace.clone(),
+        database: "test".into(),
+        username: user.clone(),
+        password: user.clone(),
+        ..Default::default()
+    };
+    let pool = axiam_db::DbPool::connect_beside_servers(&config)
+        .await
+        .unwrap();
+    let db = pool.handle_for_repo();
+    for round in 0..40 {
+        let answer = db.current().query("RETURN 1").await;
+        assert!(answer.is_ok(), "signed out after {round} rounds");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    exec(&test.db, &format!("REMOVE USER {user} ON ROOT")).await;
 }
 
 /// Refused before anything is connected to: there is no database here.

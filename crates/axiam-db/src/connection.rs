@@ -497,6 +497,18 @@ impl DbManager {
         Ok((db, refresh_handle, reconnect_handle))
     }
 
+    /// How long a token of the configured user lives. Changes nothing. One hour,
+    /// the engine's own default, when the user's definition does not say.
+    pub(crate) async fn root_token_duration(
+        config: &DbConfig,
+    ) -> Result<Duration, surrealdb::Error> {
+        let db = Self::reconnect(config).await?;
+        let duration = current_root_token_duration(&db, &config.username).await;
+        Ok(duration
+            .filter(|duration| !duration.is_zero())
+            .unwrap_or(Duration::from_secs(3600)))
+    }
+
     /// Best-effort: redefine the root user with a long token duration so the
     /// connection's cached JWT does not expire mid-process. Failures are logged
     /// and ignored (the server still starts; it just reverts to the ~1h window).

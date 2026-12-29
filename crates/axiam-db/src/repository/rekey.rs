@@ -7,6 +7,7 @@
 //! leaves values the servers read and can simply run again.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::ops::Bound;
 
 use axiam_core::at_rest::{
@@ -19,12 +20,17 @@ use surrealdb::Connection;
 use surrealdb_types::{Bytes, Object, RecordId, RecordIdKey, RecordIdKeyRange, Value};
 use uuid::Uuid;
 
+use crate::connection::DbManager;
 use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{is_write_conflict, retry_on_write_conflict};
 
 /// Rows read at once.
 const BATCH: usize = 200;
+/// The same for export files: each value is a user's whole export.
+const EXPORT_BATCH: usize = 5;
+/// How often a row that changes while it is rewritten is tried in one run.
+const PASSES: usize = 3;
 
 /// The keys of every encrypted field, as the server has them. `None` is a key
 /// that is not configured: its values are reported, not skipped.
@@ -325,17 +331,19 @@ fn locate(
 pub enum RekeyMode {
     /// Count them.
     Status,
-    /// Bring them into this form, [`AtRestFormat::Envelope`] or
-    /// [`AtRestFormat::Compat18`], under the current key.
+    /// Bring them into the form this format writes, under the current key.
     Rewrite {
-        /// The form to write.
+        /// The form to write. With [`AtRestFormat::EnvelopeOnly`] a value of the
+        /// 1.8 form is a failure: the servers refuse it, whoever stored it, and
+        /// rewritten it would be bound to its row and accepted.
         to: AtRestFormat,
         /// Count what would be written and write nothing.
         dry_run: bool,
     },
 }
 
-/// A row with a value that could not be opened. Nothing in the row was changed.
+/// A row that was not done, or only in part: a value does not open, or the
+/// database refused the update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RekeyFailure {
     /// The record id without its table.
@@ -352,16 +360,20 @@ pub struct RekeyReport {
     pub table: &'static str,
     /// Values of the new form under the current key.
     pub current: u64,
-    /// Values under another key, in either form, and those no key opens.
+    /// Values under another key, in either form, and those that do not open.
     pub other: u64,
     /// Values of the 1.8 form under the current key.
     pub legacy: u64,
     /// Values rewritten, or that a dry run would rewrite.
     pub rewritten: u64,
-    /// Rows that changed after they were read, left as they are.
+    /// Rows that changed after they were read, every time, and were left as they
+    /// are. Their values are in no other count.
     pub overtaken: u64,
-    /// Rows with a value that does not open.
+    /// The rows that were not done, or only in part.
     pub failures: Vec<RekeyFailure>,
+    /// Values of the 1.8 form that [`AtRestFormat::EnvelopeOnly`] refuses. Their
+    /// rows are among the failures.
+    pub refused_legacy: u64,
     /// The table is counted, and never rewritten.
     pub expires: bool,
 }
@@ -384,6 +396,85 @@ pub struct SurrealRekey<C: Connection> {
     keys: RekeyKeys,
 }
 
+/// Where a batch comes from.
+enum Source {
+    /// The rows of the table behind this id.
+    From(Bound<RecordIdKey>),
+    /// These rows, as far as they still are there.
+    These(Vec<RecordId>),
+}
+
+/// What became of the changes of one row.
+enum Written {
+    Yes,
+    /// The row changed since it was read.
+    Overtaken,
+    /// The database does not accept the row.
+    Refused(String),
+}
+
+/// Why the update of one row failed.
+enum UpdateError {
+    /// The statement ran, and this is its answer.
+    Statement(surrealdb::Error),
+    /// There was no answer.
+    Request(surrealdb::Error),
+}
+
+impl fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Statement(e) | Self::Request(e) => e.fmt(f),
+        }
+    }
+}
+
+/// Why the database refused a row, without the engine's own text: that quotes
+/// the value it refused.
+fn refusal(error: &surrealdb::Error) -> String {
+    let message = error.message();
+    let rest = match message.strip_prefix("Couldn't coerce value for field `") {
+        Some(rest) => Some(rest),
+        // `Found <value> for field …`: the value can contain the same words, so
+        // the last ones are the engine's.
+        None if message.starts_with("Found ") => {
+            message.rsplit_once(" for field `").map(|(_, rest)| rest)
+        }
+        None => None,
+    };
+    let field = rest
+        .and_then(|rest| rest.split_once('`'))
+        .map(|(field, _)| field);
+    let named = field.filter(|field| {
+        field.len() <= 64
+            && field
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.*[]".contains(&b))
+    });
+    match named {
+        Some(field) => format!("the database refused the update because of the field {field}"),
+        None => format!(
+            "the database refused the update ({} error)",
+            error.kind_str()
+        ),
+    }
+}
+
+/// A value that is not opened.
+struct Unopened {
+    reason: String,
+    refused_legacy: bool,
+}
+
+impl From<String> for Unopened {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            refused_legacy: false,
+        }
+    }
+}
+
 /// A value to write over the one that was read.
 struct Change {
     column: &'static str,
@@ -404,7 +495,8 @@ impl<C: Connection> SurrealRekey<C> {
     ///
     /// # Errors
     ///
-    /// The database failed. What was written before stays, and is valid.
+    /// The database cannot be read or reached. What was written before stays, and
+    /// is valid. A row that the database refuses is a failure in the report.
     pub async fn table(&self, table: &'static str, mode: RekeyMode) -> AxiamResult<RekeyReport> {
         let fields: Vec<(Field, Entry)> = Field::ALL
             .iter()
@@ -420,34 +512,51 @@ impl<C: Connection> SurrealRekey<C> {
             return Ok(report);
         }
 
+        let batch = match table == Field::ExportBlob.table() {
+            true => EXPORT_BATCH,
+            false => BATCH,
+        };
         let mut organizations = HashMap::new();
+        let mut skipped = Vec::new();
         let mut after = Bound::Unbounded;
         loop {
-            let rows = self.batch(table, &fields, after).await?;
+            let rows = self
+                .batch(table, &fields, Source::From(after), batch)
+                .await?;
             let last = rows.last().map(|(id, _)| id.key.clone());
-            let full = rows.len() == BATCH;
-            for (id, row) in rows {
-                let organization = if table == Field::SamlIdpPrivateKey.table() {
-                    self.organization(&row, &mut organizations).await?
-                } else {
-                    None
-                };
-                self.row(&fields, &id, &row, organization, mode, &mut report)
-                    .await?;
-            }
+            let full = rows.len() == batch;
+            skipped.extend(
+                self.rows(&fields, rows, mode, &mut organizations, &mut report)
+                    .await?,
+            );
             match last {
                 Some(key) if full => after = Bound::Excluded(key),
-                _ => return Ok(report),
+                _ => break,
             }
         }
+        for _ in 1..PASSES {
+            let again = std::mem::take(&mut skipped);
+            for ids in again.chunks(batch) {
+                let rows = self
+                    .batch(table, &fields, Source::These(ids.to_vec()), batch)
+                    .await?;
+                skipped.extend(
+                    self.rows(&fields, rows, mode, &mut organizations, &mut report)
+                        .await?,
+                );
+            }
+        }
+        report.overtaken = skipped.len() as u64;
+        Ok(report)
     }
 
-    /// The next rows that hold a value, in the order of their ids.
+    /// Up to `limit` rows that hold a value, in the order of their ids.
     async fn batch(
         &self,
         table: &'static str,
         fields: &[(Field, Entry)],
-        start: Bound<RecordIdKey>,
+        source: Source,
+        limit: usize,
     ) -> Result<Vec<(RecordId, Object)>, DbError> {
         let mut projection = vec!["id"];
         let mut present = Vec::new();
@@ -462,20 +571,28 @@ impl<C: Connection> SurrealRekey<C> {
         projection.sort_unstable();
         projection.dedup();
         let query = format!(
-            "SELECT {} FROM $range WHERE {} LIMIT {BATCH}",
+            "SELECT {} FROM $source WHERE {} LIMIT {limit}",
             projection.join(", "),
             present.join(" OR ")
         );
-        let range = RecordIdKeyRange {
-            start,
-            end: Bound::Unbounded,
+        let source = match source {
+            Source::From(start) => {
+                let end = Bound::Unbounded;
+                let range = RecordIdKey::Range(Box::new(RecordIdKeyRange { start, end }));
+                Value::RecordId(RecordId::new(table, range))
+            }
+            Source::These(ids) => Value::Array(
+                ids.into_iter()
+                    .map(Value::RecordId)
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
         };
-        let range = RecordId::new(table, RecordIdKey::Range(Box::new(range)));
         let rows: Vec<Object> = self
             .db
             .current()
             .query(query)
-            .bind(("range", range))
+            .bind(("source", source))
             .await?
             .check()?
             .take(0)?;
@@ -485,6 +602,33 @@ impl<C: Connection> SurrealRekey<C> {
                 _ => Err(DbError::Migration(format!("a {table} row without an id"))),
             })
             .collect()
+    }
+
+    /// Go through `rows`. Gives those that changed meanwhile, which are not in
+    /// `report`.
+    async fn rows(
+        &self,
+        fields: &[(Field, Entry)],
+        rows: Vec<(RecordId, Object)>,
+        mode: RekeyMode,
+        organizations: &mut HashMap<String, Option<Uuid>>,
+        report: &mut RekeyReport,
+    ) -> Result<Vec<RecordId>, DbError> {
+        let mut overtaken = Vec::new();
+        for (id, row) in rows {
+            let organization = if report.table == Field::SamlIdpPrivateKey.table() {
+                self.organization(&row, organizations).await?
+            } else {
+                None
+            };
+            if !self
+                .row(fields, &id, &row, organization, mode, report)
+                .await?
+            {
+                overtaken.push(id);
+            }
+        }
+        Ok(overtaken)
     }
 
     /// The organization of the row's tenant, if there still is one.
@@ -512,6 +656,7 @@ impl<C: Connection> SurrealRekey<C> {
         Ok(organization)
     }
 
+    /// `false` when the row changed since it was read. It is not in `report` then.
     async fn row(
         &self,
         fields: &[(Field, Entry)],
@@ -520,50 +665,59 @@ impl<C: Connection> SurrealRekey<C> {
         organization: Option<Uuid>,
         mode: RekeyMode,
         report: &mut RekeyReport,
-    ) -> Result<(), DbError> {
+    ) -> Result<bool, DbError> {
         let record = match &id.key {
             RecordIdKey::String(key) => key.clone(),
             key => format!("{key:?}"),
         };
+        let mut states = Vec::new();
         let mut changes = Vec::new();
         let mut reasons = Vec::new();
+        let mut refused_legacy = 0;
         for (field, entry) in fields {
             for column in entry.columns {
                 match self.value(*field, entry, *column, row, &record, organization, mode) {
                     Ok(None) => {}
                     Ok(Some((state, change))) => {
-                        *match state {
-                            StoredState::CurrentKey => &mut report.current,
-                            StoredState::Legacy => &mut report.legacy,
-                            StoredState::OtherKey | StoredState::Unreadable => &mut report.other,
-                        } += 1;
+                        states.push(state);
                         changes.extend(change);
                     }
-                    Err(reason) => {
-                        report.other += 1;
-                        reasons.push(reason);
+                    Err(unopened) => {
+                        states.push(StoredState::Unreadable);
+                        refused_legacy += u64::from(unopened.refused_legacy);
+                        reasons.push(format!("{}: {}", column.main(), unopened.reason));
                     }
                 }
             }
         }
+
+        // Also beside a value that does not open: that one may be lost, and the
+        // others must not be lost with it when the old key goes.
+        let dry_run = matches!(mode, RekeyMode::Rewrite { dry_run: true, .. });
+        let written = match changes.is_empty() || dry_run {
+            true => Written::Yes,
+            false => self.replace(id, &changes).await?,
+        };
+        match written {
+            Written::Yes => report.rewritten += changes.len() as u64,
+            Written::Overtaken => return Ok(false),
+            Written::Refused(reason) => reasons.push(reason),
+        }
+        for state in states {
+            *match state {
+                StoredState::CurrentKey => &mut report.current,
+                StoredState::Legacy => &mut report.legacy,
+                StoredState::OtherKey | StoredState::Unreadable => &mut report.other,
+            } += 1;
+        }
+        report.refused_legacy += refused_legacy;
         if !reasons.is_empty() {
             report.failures.push(RekeyFailure {
                 id: record,
                 reason: reasons.join("; "),
             });
-            return Ok(());
         }
-        if changes.is_empty() {
-            return Ok(());
-        }
-        let values = changes.len() as u64;
-        let dry_run = matches!(mode, RekeyMode::Rewrite { dry_run: true, .. });
-        if dry_run || self.replace(id, &changes).await? {
-            report.rewritten += values;
-        } else {
-            report.overtaken += 1;
-        }
-        Ok(())
+        Ok(true)
     }
 
     /// The state of one value, which was opened to tell, and what to write over
@@ -578,16 +732,25 @@ impl<C: Connection> SurrealRekey<C> {
         record: &str,
         organization: Option<Uuid>,
         mode: RekeyMode,
-    ) -> Result<Option<(StoredState, Option<Change>)>, String> {
+    ) -> Result<Option<(StoredState, Option<Change>)>, Unopened> {
         let Some(stored) = column.stored(row)? else {
             return Ok(None);
         };
         let (ring, name) = self.keys.of(entry.purpose);
-        let ring = ring.ok_or_else(|| format!("{}: {name} is not configured", column.main()))?;
+        let ring = ring.ok_or_else(|| format!("{name} is not configured"))?;
         let at = locate(field, row, record, organization)?;
-        // Reads both forms, also under `envelope_only`.
-        let ring = ring.with_format(AtRestFormat::Envelope);
-        let plaintext = ring.open(&at, stored).map_err(|e| e.to_string())?;
+        // Counting reads both forms, whatever the servers accept.
+        let ring = ring.with_format(match mode {
+            RekeyMode::Rewrite {
+                to: AtRestFormat::EnvelopeOnly,
+                ..
+            } => AtRestFormat::EnvelopeOnly,
+            _ => AtRestFormat::Envelope,
+        });
+        let plaintext = ring.open(&at, stored).map_err(|e| Unopened {
+            reason: e.to_string(),
+            refused_legacy: matches!(e, AtRestError::LegacyRefused { .. }),
+        })?;
 
         let legacy = ring.with_format(AtRestFormat::Compat18);
         let state = match ring.state(stored) {
@@ -621,7 +784,7 @@ impl<C: Connection> SurrealRekey<C> {
     /// Write all `changes` of a row, unless one of the values is no longer the
     /// one that was read. A ciphertext has a random nonce, so an equal one is
     /// the same one.
-    async fn replace(&self, id: &RecordId, changes: &[Change]) -> Result<bool, DbError> {
+    async fn replace(&self, id: &RecordId, changes: &[Change]) -> Result<Written, DbError> {
         let mut set = Vec::new();
         let mut guard = Vec::new();
         let mut binds = Vec::new();
@@ -644,14 +807,26 @@ impl<C: Connection> SurrealRekey<C> {
             for (name, value) in &binds {
                 query = query.bind((name.clone(), value.clone()));
             }
-            let written: Vec<bool> = query.await?.check()?.take(0)?;
-            Ok::<_, DbError>(!written.is_empty())
+            let answer = query.await.map_err(UpdateError::Request)?;
+            let written = answer.check().and_then(|mut rows| rows.take(0));
+            let written: Vec<bool> = written.map_err(UpdateError::Statement)?;
+            Ok(!written.is_empty())
         })
         .await;
         match written {
+            Ok(true) => Ok(Written::Yes),
+            Ok(false) => Ok(Written::Overtaken),
             // Somebody keeps writing this row: theirs stands.
-            Err(e) if is_write_conflict(&e.to_string()) => Ok(false),
-            written => written,
+            Err(e) if is_write_conflict(&e.to_string()) => Ok(Written::Overtaken),
+            Err(UpdateError::Request(e)) => Err(DbManager::classify_query_error(e)),
+            Err(UpdateError::Statement(e)) if e.is_connection() => Err(e.into()),
+            Err(UpdateError::Statement(e)) => {
+                let reason = refusal(&e);
+                match DbManager::classify_query_error(e) {
+                    signed_out @ DbError::Unhealthy(_) => Err(signed_out),
+                    _ => Ok(Written::Refused(reason)),
+                }
+            }
         }
     }
 }

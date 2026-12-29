@@ -19,15 +19,25 @@ use crate::cli::{Rekey, RekeyAction};
 
 /// Done.
 pub const DONE: i32 = 0;
-/// The configuration or the database failed, or a value opens with no
-/// configured key.
+/// The configuration or the database failed, a value does not open, or the
+/// database refused a row.
 pub const FAILED: i32 = 1;
 /// Not allowed in the configured format. Nothing was changed.
 pub const REFUSED: i32 = 2;
+/// Rows are left that changed each time the command came to them. Running it
+/// again is all there is to do.
+pub const INCOMPLETE: i32 = 3;
 
 /// Run the command with the configuration of this process and give its exit
 /// code.
 pub async fn run(command: Rekey) -> i32 {
+    // Before the configuration: reading that warns too. The caller may have a
+    // subscriber already.
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
     let mut config = match AppConfig::load() {
         Ok(config) => config,
         Err(e) => return failed("the configuration cannot be read", &e),
@@ -101,7 +111,10 @@ pub async fn execute<C: Connection>(db: DbHandle<C>, config: &AppConfig, command
             dry_run: false,
         },
         RekeyAction::Run | RekeyAction::DryRun => RekeyMode::Rewrite {
-            to: AtRestFormat::Envelope,
+            to: match config.auth.at_rest_format {
+                AtRestFormat::EnvelopeOnly => AtRestFormat::EnvelopeOnly,
+                _ => AtRestFormat::Envelope,
+            },
             dry_run: command.action == RekeyAction::DryRun,
         },
     };
@@ -133,6 +146,15 @@ pub async fn execute<C: Connection>(db: DbHandle<C>, config: &AppConfig, command
     }
     let failures = failures_text(&reports);
     eprint!("{failures}");
+    if reports.iter().any(|report| report.refused_legacy > 0) {
+        eprintln!(
+            "note: with {AT_REST_FORMAT_VAR}=envelope_only the servers and rekey refuse the 1.8 \
+             form, because a value of that form can have been copied there from another row or a \
+             backup. If these values are genuine leftovers, set {AT_REST_FORMAT_VAR}=envelope on every \
+             replica, run rekey, and set envelope_only again. Under envelope, rekey accepts \
+             whatever value of the 1.8 form is stored at that moment."
+        );
+    }
     if let Some((table, e)) = error {
         eprintln!(
             "stopped at table {table}: {e}\nWhat was written before stays and is valid. \
@@ -140,7 +162,18 @@ pub async fn execute<C: Connection>(db: DbHandle<C>, config: &AppConfig, command
         );
         return FAILED;
     }
-    if failures.is_empty() { DONE } else { FAILED }
+    let overtaken: u64 = reports.iter().map(|report| report.overtaken).sum();
+    if overtaken > 0 {
+        eprintln!(
+            "not finished: {overtaken} rows changed each time rekey came to them and were left \
+             as they are. Run the command again."
+        );
+    }
+    match (failures.is_empty(), overtaken) {
+        (false, _) => FAILED,
+        (true, 0) => DONE,
+        (true, _) => INCOMPLETE,
+    }
 }
 
 /// `--status`: one header line, then a line per table.
@@ -188,14 +221,15 @@ fn run_text(reports: &[RekeyReport], action: RekeyAction) -> String {
     out
 }
 
-/// The rows with a value that does not open. Names rows, never values.
+/// The rows that were not done, or only in part. Names rows and columns, never
+/// values.
 fn failures_text(reports: &[RekeyReport]) -> String {
     let mut out = String::new();
     for report in reports {
         for failure in &report.failures {
             writeln!(
                 out,
-                "cannot be opened, not changed: {} {}: {}",
+                "failed: {} {}: {}",
                 report.table, failure.id, failure.reason
             )
             .expect("writing to a String");

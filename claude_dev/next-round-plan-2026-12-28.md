@@ -393,3 +393,12 @@ under `envelope_only` old-form values are refused, not rewritten; a mail save ca
 one damaged value no longer blocks the others of its row; warnings go to standard error. Migration v147, see section 3. *Tests:* `rekey_test` 22, also with
 the built binary against SurrealDB 4.0.0; the races are stepped statement by statement instead of with sleeps; `encrypt_format_test.sh` 171 checks.
 *Not verified:* a connection lost in the middle of a run (read only); two transactions that overlap inside the server.
+
+### C1 (#1120, #1119): `c4eccd2`, `34810e0`
+
+One retry layer around the cache broadcast that every engine uses: an event the broker did not confirm is kept, equal ones once, and sent again with growing
+pauses until it is; from 1,000 pending events a subject's becomes its tenant's. Callers still get their error, so changes still answer `503`. A SCIM group
+`PUT` flushes only the members it changed, or the tenant above 64 of them; its write and flush survive a client that disconnects. *Tests:* 10 for the layer
+(9 failed before), 4 new for SCIM that failed before. *Remaining:* after an ambiguous datastore error, a retry that reaches another replica does not flush
+the tenant; the cache lifetime (5 seconds by default) bounds it. *Not verified:* a real broker outage with two replicas (wave 7). *Residual:* SCIM `POST`,
+`PATCH` and `/Users` and the native group and user routes flush in the request itself, so a client that disconnects between write and flush leaves the cached decision until its lifetime ends.

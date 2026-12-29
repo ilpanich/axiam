@@ -77,6 +77,9 @@ pub const SYNC_INTERVAL_MIN_SECS: u64 = 300;
 pub const SYNC_INTERVAL_MAX_SECS: u64 = 86_400;
 /// Sync interval a new configuration starts with (one hour).
 pub const SYNC_INTERVAL_DEFAULT_SECS: u64 = 3_600;
+/// The longest grace period before a vanished entry's sign-in links are
+/// deleted.
+pub const LINK_DELETION_GRACE_MAX_DAYS: u16 = 365;
 
 /// Why a directory configuration was refused. The first defect found is
 /// reported; the messages are fixed text and never echo the offending value.
@@ -129,6 +132,12 @@ pub enum ConfigError {
          {SYNC_INTERVAL_MAX_SECS} seconds"
     )]
     SyncInterval,
+    /// The link grace period is longer than
+    /// [`LINK_DELETION_GRACE_MAX_DAYS`].
+    #[error(
+        "directory link_deletion_grace_days must be between 0 and {LINK_DELETION_GRACE_MAX_DAYS}"
+    )]
+    LinkDeletionGrace,
     /// More trust anchors than [`TRUST_ANCHORS_MAX`].
     #[error("directory trust_anchors_pem may hold at most {TRUST_ANCHORS_MAX} certificates")]
     TooManyTrustAnchors,
@@ -369,6 +378,9 @@ pub fn validate(input: &NewDirectoryConfig) -> Result<(), ConfigError> {
     }
     if !(SYNC_INTERVAL_MIN_SECS..=SYNC_INTERVAL_MAX_SECS).contains(&input.sync_interval_secs) {
         return Err(ConfigError::SyncInterval);
+    }
+    if input.link_deletion_grace_days > LINK_DELETION_GRACE_MAX_DAYS {
+        return Err(ConfigError::LinkDeletionGrace);
     }
 
     validate_trust_anchors(&input.trust_anchors_pem)
@@ -789,6 +801,7 @@ mod tests {
             group_nesting_depth: GROUP_NESTING_DEPTH_DEFAULT,
             group_mappings: vec![],
             sync_interval_secs: SYNC_INTERVAL_DEFAULT_SECS,
+            link_deletion_grace_days: 7,
             jit_provisioning: true,
             trust_anchors_pem: vec![],
         }

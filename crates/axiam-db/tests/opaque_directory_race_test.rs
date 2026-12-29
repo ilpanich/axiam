@@ -93,6 +93,7 @@ fn directory(tenant_id: Uuid, enabled: bool, secret: bool) -> NewDirectoryConfig
         group_nesting_depth: 4,
         group_mappings: vec![],
         sync_interval_secs: 900,
+        link_deletion_grace_days: 7,
         jit_provisioning: true,
         trust_anchors_pem: vec![],
     }

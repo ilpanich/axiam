@@ -65,6 +65,8 @@ export interface DirectoryConfig {
   group_nesting_depth: number;
   group_mappings: GroupMapping[];
   sync_interval_secs: number;
+  /** Days the sign-in links of a vanished entry are kept. */
+  link_deletion_grace_days: number;
   jit_provisioning: boolean;
   trust_anchors_pem: string[];
   created_at: string;
@@ -93,6 +95,7 @@ export interface SetDirectoryConfigPayload {
   group_nesting_depth?: number;
   group_mappings?: GroupMapping[];
   sync_interval_secs?: number;
+  link_deletion_grace_days?: number;
   jit_provisioning?: boolean;
   trust_anchors_pem?: string[];
 }
@@ -117,6 +120,7 @@ export interface UpdateDirectoryConfigPayload {
   group_nesting_depth?: number;
   group_mappings?: GroupMapping[];
   sync_interval_secs?: number;
+  link_deletion_grace_days?: number;
   jit_provisioning?: boolean;
   trust_anchors_pem?: string[];
 }

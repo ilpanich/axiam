@@ -51,7 +51,7 @@ use axiam_core::error::AxiamError;
 use axiam_core::models::audit::AuditOutcome;
 use axiam_core::models::directory::{
     CONNECTION_MOVED_WITHOUT_SECRET, DirectoryConfig, DirectoryKind, GroupMapping,
-    NewDirectoryConfig, UserAttributeMap,
+    LINK_DELETION_GRACE_DAYS_DEFAULT, NewDirectoryConfig, UserAttributeMap,
 };
 use axiam_core::models::opaque::OpaqueMode;
 use axiam_core::repository::{
@@ -148,6 +148,11 @@ pub struct SetDirectoryConfig {
     #[serde(default)]
     #[schema(minimum = 300, maximum = 86400)]
     pub sync_interval_secs: Option<u64>,
+    /// Days the sign-in links of an account whose entry vanished are kept;
+    /// `0` deletes them at the next full sync run. Defaults to 7.
+    #[serde(default)]
+    #[schema(minimum = 0, maximum = 365)]
+    pub link_deletion_grace_days: Option<u16>,
     /// Default false.
     #[serde(default)]
     pub jit_provisioning: Option<bool>,
@@ -215,6 +220,10 @@ pub struct UpdateDirectoryConfig {
     #[serde(default)]
     #[schema(minimum = 300, maximum = 86400)]
     pub sync_interval_secs: Option<u64>,
+    /// See [`SetDirectoryConfig::link_deletion_grace_days`].
+    #[serde(default)]
+    #[schema(minimum = 0, maximum = 365)]
+    pub link_deletion_grace_days: Option<u16>,
     /// See [`SetDirectoryConfig::jit_provisioning`].
     #[serde(default)]
     pub jit_provisioning: Option<bool>,
@@ -299,6 +308,9 @@ impl SetDirectoryConfig {
             sync_interval_secs: self
                 .sync_interval_secs
                 .unwrap_or(SYNC_INTERVAL_DEFAULT_SECS),
+            link_deletion_grace_days: self
+                .link_deletion_grace_days
+                .unwrap_or(LINK_DELETION_GRACE_DAYS_DEFAULT),
             jit_provisioning: self.jit_provisioning.unwrap_or(false),
             trust_anchors_pem: self.trust_anchors_pem.unwrap_or_default(),
         }
@@ -340,6 +352,9 @@ impl UpdateDirectoryConfig {
                 .group_mappings
                 .unwrap_or_else(|| stored.group_mappings.clone()),
             sync_interval_secs: self.sync_interval_secs.unwrap_or(stored.sync_interval_secs),
+            link_deletion_grace_days: self
+                .link_deletion_grace_days
+                .unwrap_or(stored.link_deletion_grace_days),
             jit_provisioning: self.jit_provisioning.unwrap_or(stored.jit_provisioning),
             trust_anchors_pem: self
                 .trust_anchors_pem
@@ -466,7 +481,7 @@ fn guard_refusal(error: &GuardError, url: &str) -> (&'static str, String) {
 const RULE_CONNECTION_MOVED: &str = "connection_moved_without_secret";
 
 /// Every member name a configuration has, for a create's audit row.
-const ALL_FIELDS: [&str; 16] = [
+const ALL_FIELDS: [&str; 17] = [
     "enabled",
     "kind",
     "url",
@@ -481,6 +496,7 @@ const ALL_FIELDS: [&str; 16] = [
     "group_nesting_depth",
     "group_mappings",
     "sync_interval_secs",
+    "link_deletion_grace_days",
     "jit_provisioning",
     "trust_anchors_pem",
 ];
@@ -523,6 +539,10 @@ fn changed_fields(old: Option<&DirectoryConfig>, new: &NewDirectoryConfig) -> Ve
     note(
         old.sync_interval_secs != new.sync_interval_secs,
         "sync_interval_secs",
+    );
+    note(
+        old.link_deletion_grace_days != new.link_deletion_grace_days,
+        "link_deletion_grace_days",
     );
     note(
         old.jit_provisioning != new.jit_provisioning,

@@ -778,6 +778,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "lock_report_enabled_signal",
         sql: SCHEMA_V149,
     },
+    Migration {
+        version: 150,
+        name: "directory_link_deletion_grace",
+        sql: SCHEMA_V150,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6793,9 +6798,31 @@ DEFINE FIELD IF NOT EXISTS enabled_signalled_at ON TABLE account_lock_report \
     TYPE option<datetime>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v150 — #1121: a grace period before a vanished entry's links go
+// -----------------------------------------------------------------------
+//
+// The configured days, and when a full sync run first found the account's
+// entry gone. Both optional, no backfill: a configuration without the value
+// reads as the default, and an account deactivated by an earlier release gets
+// its time from the first run of this one.
+const SCHEMA_V150: &str = "\
+DEFINE FIELD IF NOT EXISTS link_deletion_grace_days ON TABLE directory_config \
+    TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS directory_missing_since ON TABLE user TYPE option<datetime>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1121 — v150 adds two optional fields.
+    #[test]
+    fn v150_is_additive() {
+        assert!(is_additive(SCHEMA_V150));
+        assert_eq!(SCHEMA_V150.matches("DEFINE FIELD IF NOT EXISTS").count(), 2);
+        assert_eq!(SCHEMA_V150.matches("TYPE option<").count(), 2);
+    }
 
     /// #1111 — v149 adds one optional field.
     #[test]
@@ -9456,8 +9483,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&149),
-            "v149 is the newest migration (#1111: the optional \
+            Some(&150),
+            "v150 is the newest migration (#1121: the optional \
+             `directory_config.link_deletion_grace_days` and `user.directory_missing_since`, \
+             additive, no backfill); v149 was (#1111: the optional \
              `account_lock_report.enabled_signalled_at`, additive, no backfill); \
              v148 was (#1102: the optional \
              `account_lock_report.address_history`, additive, no backfill); \

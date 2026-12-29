@@ -221,6 +221,7 @@ fn config_input(
         group_nesting_depth: depth,
         group_mappings: mappings,
         sync_interval_secs: 3600,
+        link_deletion_grace_days: 7,
         jit_provisioning: true,
         trust_anchors_pem: vec![h.ca.pem.clone()],
     }

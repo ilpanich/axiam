@@ -1073,11 +1073,62 @@ pub trait UserRepository: Send + Sync {
         }
     }
 
+    /// The tenant's directory accounts whose entry a full run has found gone,
+    /// with when it first did (#1121).
+    ///
+    /// The default implementation refuses.
+    fn list_missing_directory_accounts(
+        &self,
+        _tenant_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<Vec<(Uuid, DateTime<Utc>)>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
+    /// Record that the entry `external_id` was not found at `seen_at`, unless a
+    /// time is recorded already, and return the recorded one. `None` when the
+    /// account no longer carries that marker.
+    ///
+    /// The default implementation refuses.
+    fn mark_directory_account_missing(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+        _external_id: &str,
+        _seen_at: DateTime<Utc>,
+    ) -> impl Future<Output = AxiamResult<Option<DateTime<Utc>>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
+    /// The entry is there again: forget when it was found gone.
+    ///
+    /// The default implementation refuses.
+    fn clear_directory_account_missing(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
     /// Delete the federation links of a directory account whose entry has
     /// vanished (H-135), returning how many went. Decided inside the
     /// transaction that deletes: nothing goes unless the account still carries
-    /// the marker `external_id` the directory was asked about **and** is still
-    /// `Inactive`, so an account re-enabled meanwhile keeps its links.
+    /// the marker `external_id` the directory was asked about, is still
+    /// `Inactive` **and** still records `missing_since`, the time the caller
+    /// read, so an account re-enabled or an entry seen again meanwhile keeps
+    /// its links.
     ///
     /// The default implementation refuses.
     fn delete_links_of_vanished_directory_account(
@@ -1085,6 +1136,7 @@ pub trait UserRepository: Send + Sync {
         _tenant_id: Uuid,
         _user_id: Uuid,
         _external_id: &str,
+        _missing_since: DateTime<Utc>,
     ) -> impl Future<Output = AxiamResult<usize>> + Send {
         async {
             Err(AxiamError::Internal(

@@ -1018,8 +1018,15 @@ read-only against the directory and **cannot grant anything**.
 - **What happens to linked identities.** An `Inactive` account cannot sign in
   through a linked provider either, but a **disabled** account keeps its links,
   so re-enabling it restores them. When a full run finds that the entry of an
-  account that was **already `Inactive`** is gone, it deletes the account's
-  links (`directory.account_links_deleted`), whoever deactivated the account.
+  account that was **already `Inactive`** is gone **and has been missing for
+  `link_deletion_grace_days`** (7 by default, 0 to 365), it deletes the account's
+  links (`directory.account_links_deleted`), whoever deactivated the account. The
+  period starts at the first full run that does not find the entry (for an account
+  an earlier release deactivated: the first run of this one) and is forgotten when
+  any run sees the entry again, so the next disappearance gets the whole period.
+  With `0` the links go at the next full run after the deactivation. A run that
+  fails, finds no entry at all or trips the safety valve neither starts nor uses a
+  period. Reactivating an account needs no link.
   They are kept when the run found no entry for any account (a wrong `base_dn`)
   and when, together with the run's deactivations, they exceed the safety
   valve's thresholds below; `link_deletions_withheld` in the

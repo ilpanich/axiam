@@ -688,7 +688,7 @@ fn message_of(body: &serde_json::Value) -> String {
 
 /// The members `DirectoryConfig` has, and no other: in particular no secret, no
 /// flag that says one is set, and no hash or prefix of it.
-const CONFIG_MEMBERS: [&str; 20] = [
+const CONFIG_MEMBERS: [&str; 21] = [
     "id",
     "tenant_id",
     "enabled",
@@ -705,6 +705,7 @@ const CONFIG_MEMBERS: [&str; 20] = [
     "group_nesting_depth",
     "group_mappings",
     "sync_interval_secs",
+    "link_deletion_grace_days",
     "jit_provisioning",
     "trust_anchors_pem",
     "created_at",
@@ -742,6 +743,7 @@ async fn a_tenant_without_a_configuration_reads_404_and_put_creates_it_with_201(
     // The defaults of an omitted member, by kind.
     assert_eq!(created["group_nesting_depth"], 5);
     assert_eq!(created["sync_interval_secs"], 3600);
+    assert_eq!(created["link_deletion_grace_days"], 7);
     assert_eq!(created["jit_provisioning"], false);
     assert_eq!(created["group_member_attribute"], "member");
     assert_eq!(created["user_attribute_map"]["username"], "uid");
@@ -797,6 +799,7 @@ async fn put_replaces_and_resets_what_it_omits_and_keeps_the_stored_secret() {
     first["jit_provisioning"] = true.into();
     first["group_nesting_depth"] = 3.into();
     first["sync_interval_secs"] = 600.into();
+    first["link_deletion_grace_days"] = 30.into();
     first["group_base_dn"] = "ou=groups,dc=example,dc=com".into();
     first["group_filter"] = "(objectClass=groupOfNames)".into();
     first["group_mappings"] = serde_json::json!([
@@ -815,6 +818,7 @@ async fn put_replaces_and_resets_what_it_omits_and_keeps_the_stored_secret() {
     assert_eq!(replaced["jit_provisioning"], false);
     assert_eq!(replaced["group_nesting_depth"], 5);
     assert_eq!(replaced["sync_interval_secs"], 3600);
+    assert_eq!(replaced["link_deletion_grace_days"], 7);
     assert_eq!(replaced["group_base_dn"], serde_json::Value::Null);
     assert_eq!(replaced["group_filter"], serde_json::Value::Null);
     assert_eq!(replaced["group_mappings"], serde_json::json!([]));
@@ -855,6 +859,17 @@ async fn patch_is_sparse_and_an_explicit_null_clears_a_nullable_member() {
     assert_eq!(cleared["group_filter"], serde_json::Value::Null);
     assert_eq!(cleared["group_base_dn"], "ou=groups,dc=example,dc=com");
     assert_eq!(cleared["sync_interval_secs"], 900);
+
+    // Zero is a value, not an omission.
+    let (status, zeroed, _) = patch_config(
+        &app,
+        &w,
+        serde_json::json!({ "link_deletion_grace_days": 0 }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(zeroed["link_deletion_grace_days"], 0);
+    assert_eq!(zeroed["sync_interval_secs"], 900);
 
     // A PATCH with no configuration to edit is a 404.
     let (status, _) = send(
@@ -1026,6 +1041,12 @@ async fn validate_runs_on_put_and_on_patch_and_names_the_rule_without_echoing_a_
             "sync_interval_secs",
             serde_json::json!(60),
             "sync_interval_secs",
+        ),
+        (
+            "a link grace period over 365 days",
+            "link_deletion_grace_days",
+            serde_json::json!(366),
+            "link_deletion_grace_days",
         ),
         (
             "an anchor that is not PEM",
@@ -1670,6 +1691,7 @@ async fn without_the_key_a_write_with_a_secret_is_503_and_everything_else_still_
             group_nesting_depth: 5,
             group_mappings: vec![],
             sync_interval_secs: 3600,
+            link_deletion_grace_days: 7,
             jit_provisioning: false,
             trust_anchors_pem: vec![],
         })

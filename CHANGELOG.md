@@ -147,6 +147,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking.** The provider links of a directory account whose entry vanished are no longer deleted at the
+  next full sync run but after a grace period, 7 days by default, set per directory with the new optional field
+  `link_deletion_grace_days` (0 to 365; `0` keeps the old behaviour). The account is deactivated at once, as
+  before. The period is counted from the first full run that did not find the entry, and starts anew after the
+  entry was seen again. Schema migration v150 ([#1121](https://github.com/ilpanich/axiam/issues/1121)).
 - The consent screen shows the application's name and the origin the sign-in returns to, beside its
   `client_id`. The name of a self-registered application is marked as unchecked. Both come from the
   registration, through the new `GET /api/v1/account/consents/oidc-client`

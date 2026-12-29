@@ -18,7 +18,7 @@ use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
 use axiam_core::models::directory::{
     CONNECTION_MOVED_WITHOUT_SECRET, DirectoryConfig, DirectoryKind, GROUP_MAPPINGS_MAX,
-    GroupMapping, NewDirectoryConfig, UserAttributeMap,
+    GroupMapping, LINK_DELETION_GRACE_DAYS_DEFAULT, NewDirectoryConfig, UserAttributeMap,
 };
 use axiam_core::repository::DirectoryConfigRepository;
 use axiam_core::secrets::{DIRECTORY_ENCRYPTION_KEY, env_var_name};
@@ -46,7 +46,7 @@ const PUBLIC_COLUMNS: &str = "meta::id(id) AS record_id, tenant_id, enabled, kin
     start_tls, bind_dn, base_dn, user_filter, attr_username, attr_email, \
     attr_display_name, attr_external_id, group_base_dn, group_filter, \
     group_member_attribute, group_nesting_depth, group_mappings, sync_interval_secs, \
-    jit_provisioning, trust_anchors_pem, created_at, updated_at";
+    link_deletion_grace_days, jit_provisioning, trust_anchors_pem, created_at, updated_at";
 
 /// One stored row of the group-mapping table (v74).
 #[derive(Debug, Clone, SurrealValue)]
@@ -78,6 +78,8 @@ struct DirectoryRow {
     /// Absent on a row written before v74: reads as no mapping at all.
     group_mappings: Option<Vec<GroupMappingRow>>,
     sync_interval_secs: i64,
+    /// Absent on a row written before v150: reads as the default.
+    link_deletion_grace_days: Option<i64>,
     jit_provisioning: bool,
     trust_anchors_pem: Vec<String>,
     created_at: DateTime<Utc>,
@@ -111,6 +113,14 @@ impl DirectoryRow {
         let interval = u64::try_from(self.sync_interval_secs).map_err(|_| {
             DbError::Serialization("directory_config sync_interval_secs is out of range".into())
         })?;
+        let grace = match self.link_deletion_grace_days {
+            None => LINK_DELETION_GRACE_DAYS_DEFAULT,
+            Some(days) => u16::try_from(days).map_err(|_| {
+                DbError::Serialization(
+                    "directory_config link_deletion_grace_days is out of range".into(),
+                )
+            })?,
+        };
         let group_mappings = self
             .group_mappings
             .unwrap_or_default()
@@ -144,6 +154,7 @@ impl DirectoryRow {
             group_nesting_depth: depth,
             group_mappings,
             sync_interval_secs: interval,
+            link_deletion_grace_days: grace,
             jit_provisioning: self.jit_provisioning,
             trust_anchors_pem: self.trust_anchors_pem,
             created_at: self.created_at,
@@ -379,6 +390,7 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
                  group_nesting_depth = $group_nesting_depth, \
                  group_mappings = $group_mappings, \
                  sync_interval_secs = $sync_interval_secs, \
+                 link_deletion_grace_days = $link_deletion_grace_days, \
                  jit_provisioning = $jit_provisioning, \
                  trust_anchors_pem = $trust_anchors_pem, \
                  created_at = time::now(), updated_at = time::now()";
@@ -422,6 +434,10 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
             .bind(("group_nesting_depth", i64::from(input.group_nesting_depth)))
             .bind(("group_mappings", mapping_rows))
             .bind(("sync_interval_secs", interval))
+            .bind((
+                "link_deletion_grace_days",
+                i64::from(input.link_deletion_grace_days),
+            ))
             .bind(("jit_provisioning", input.jit_provisioning))
             .bind(("trust_anchors_pem", input.trust_anchors_pem.clone()));
         if let Some(claim) = claim {
@@ -556,6 +572,7 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
              group_nesting_depth = $group_nesting_depth, \
              group_mappings = $group_mappings, \
              sync_interval_secs = $sync_interval_secs, \
+             link_deletion_grace_days = $link_deletion_grace_days, \
              jit_provisioning = $jit_provisioning, \
              trust_anchors_pem = $trust_anchors_pem, \
              updated_at = time::now() \
@@ -592,6 +609,10 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
             .bind(("group_nesting_depth", i64::from(input.group_nesting_depth)))
             .bind(("group_mappings", mapping_rows))
             .bind(("sync_interval_secs", interval))
+            .bind((
+                "link_deletion_grace_days",
+                i64::from(input.link_deletion_grace_days),
+            ))
             .bind(("jit_provisioning", input.jit_provisioning))
             .bind(("trust_anchors_pem", input.trust_anchors_pem.clone()));
         if let Some(Sealed {

@@ -357,3 +357,15 @@ and the screen says that nobody checked it.
 screen finds more text on it; the two buttons and their ids are unchanged.
 
 **What to do.** Nothing. Tell users to check the address, not the name, if you allow self-registration.
+
+## A vanished directory entry keeps its sign-in links for seven days (#1121)
+
+**What changes.** The links (social and upstream-IdP) of a directory account whose entry is gone are deleted
+only once the entry has been missing for `link_deletion_grace_days` (default 7), not at the next full sync
+run. The account is deactivated at once, as before. An account deactivated by an earlier release starts its
+period at the first full run after the upgrade.
+
+**Who is affected.** Tenants with a directory. Anyone who relied on the links being gone after about a day.
+
+**What to do.** Nothing. For the old timing set `link_deletion_grace_days` to `0` on the directory
+configuration (`PATCH`, or the Directory page).

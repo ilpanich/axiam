@@ -204,6 +204,7 @@ struct Setup {
     /// Map the directory group `staff` onto the AXIAM group of the same name.
     mapped: bool,
     depth: u8,
+    grace_days: u16,
     limits: SyncLimits,
 }
 
@@ -218,6 +219,7 @@ impl Setup {
             },
             mapped: false,
             depth: 5,
+            grace_days: 7,
             limits: SyncLimits::default(),
         }
     }
@@ -293,6 +295,7 @@ async fn build(setup: Setup) -> Harness {
             vec![]
         },
         sync_interval_secs: 3600,
+        link_deletion_grace_days: setup.grace_days,
         jit_provisioning: true,
         trust_anchors_pem: vec![server.ca.pem.clone()],
     };
@@ -526,6 +529,17 @@ impl Harness {
             .unwrap();
     }
 
+    /// The accounts with a recorded time of going missing.
+    async fn missing(&self) -> Vec<Uuid> {
+        self.users
+            .list_missing_directory_accounts(self.tenant_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
     async fn link_count(&self, user_id: Uuid) -> usize {
         self.links
             .get_by_user_id(self.tenant_id, user_id)
@@ -543,6 +557,17 @@ impl Harness {
         state.last_attempt_at = Some(Utc::now() - Age::hours(2));
         state.last_result = Some(DirectorySyncResult::Ok);
         self.states.save(&state).await.unwrap();
+    }
+
+    /// A full run as if `after` had passed since now.
+    async fn full_run_after(&self, after: Age) -> axiam_directory::TenantReport {
+        self.age_full().await;
+        let config = self.config_repo.list_enabled().await.unwrap().remove(0);
+        self.sync
+            .sync_tenant(&config, Utc::now() + after)
+            .await
+            .expect("the run was expected to complete")
+            .expect("the tenant was due")
     }
 
     async fn run(&self) -> SyncSummary {
@@ -1961,6 +1986,7 @@ async fn the_valve_trips_and_applies_nothing() {
     for id in &ids {
         assert_eq!(h.status(*id).await, UserStatus::Active);
     }
+    assert!(h.missing().await.is_empty(), "no time is recorded");
 }
 
 /// The valve is for a mass disappearance, not a small one: four of ten is 40 %
@@ -2068,11 +2094,15 @@ async fn an_empty_directory_does_not_disable_the_tenant() {
 // Federation links (H-135)
 // ---------------------------------------------------------------------------
 
-/// A vanished entry suspends the links with the account; the next full run,
-/// which finds the entry still gone, deletes them.
+/// With a grace period of zero the next full run, which finds the entry still
+/// gone, deletes the links; the run that deactivates never does.
 #[tokio::test]
-async fn the_links_of_a_vanished_account_are_deleted_by_the_next_full_run() {
-    let h = build(Setup::open_ldap(vec![bob()])).await;
+async fn without_a_grace_period_the_next_full_run_deletes_the_links() {
+    let h = build(Setup {
+        grace_days: 0,
+        ..Setup::open_ldap(vec![bob()])
+    })
+    .await;
     let alice_id = h.account("alice", ALICE_UUID).await;
     let bob_id = h.account("bob", BOB_UUID).await;
     h.link(alice_id).await;
@@ -2086,6 +2116,97 @@ async fn the_links_of_a_vanished_account_are_deleted_by_the_next_full_run() {
     h.run_one().await;
     assert_eq!(h.link_count(alice_id).await, 0);
     assert_eq!(h.link_count(bob_id).await, 1);
+}
+
+/// An account an earlier release deactivated has no recorded time: its period
+/// starts at the first run of this one.
+#[tokio::test]
+async fn an_account_deactivated_without_a_recorded_time_gets_the_whole_period() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.account("bob", BOB_UUID).await;
+    h.link(alice_id).await;
+    h.set_status(alice_id, UserStatus::Inactive).await;
+    assert!(h.missing().await.is_empty());
+
+    h.run_one().await;
+    assert_eq!(h.missing().await, vec![alice_id]);
+    h.full_run_after(Age::days(6)).await;
+    assert_eq!(h.link_count(alice_id).await, 1);
+    h.full_run_after(Age::days(8)).await;
+    assert_eq!(h.link_count(alice_id).await, 0);
+}
+
+/// Reactivating an account needs no link, and the grace period changes nothing
+/// about it: an administrator sets it active and the links are still there.
+#[tokio::test]
+async fn an_account_reactivated_within_the_period_still_has_its_links() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.account("bob", BOB_UUID).await;
+    h.link(alice_id).await;
+    h.run_one().await;
+    h.full_run_after(Age::days(3)).await;
+
+    h.server.set_entries(vec![alice(), bob()]);
+    h.set_status(alice_id, UserStatus::Active).await;
+    h.full_run_after(Age::days(4)).await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Active);
+    assert_eq!(h.link_count(alice_id).await, 1);
+    assert!(h.missing().await.is_empty());
+}
+
+/// An incremental run that reads the entry stops the clock too.
+#[tokio::test]
+async fn an_incremental_run_that_sees_the_entry_forgets_when_it_was_missing() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.account("bob", BOB_UUID).await;
+    h.run_one().await;
+    assert_eq!(h.missing().await, vec![alice_id]);
+
+    h.server.set_entries(vec![
+        alice().with_values("modifyTimestamp", &["20990101000000Z"]),
+        bob(),
+    ]);
+    h.resume_from("20000101000000Z", None).await;
+    let report = h.run_one().await;
+    assert_eq!(report.run, RunKind::Incremental);
+    assert!(h.missing().await.is_empty());
+}
+
+/// #1121: the deactivation is immediate, the links wait for the grace period.
+/// An entry that returns inside it finds them; one that vanishes again gets the
+/// whole period again.
+#[tokio::test]
+async fn the_links_of_a_vanished_entry_survive_the_grace_period() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.account("bob", BOB_UUID).await;
+    h.link(alice_id).await;
+
+    h.run_one().await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
+    h.full_run_after(Age::days(1)).await;
+    h.full_run_after(Age::days(6)).await;
+    assert_eq!(h.link_count(alice_id).await, 1, "inside the grace period");
+
+    // Back inside the period: nothing was lost, and the clock stops.
+    h.server.set_entries(vec![alice(), bob()]);
+    h.full_run_after(Age::days(6)).await;
+    assert_eq!(h.link_count(alice_id).await, 1);
+
+    // Gone again, long after the first time: the period starts anew.
+    h.server.set_entries(vec![bob()]);
+    h.full_run_after(Age::days(30)).await;
+    h.full_run_after(Age::days(36)).await;
+    assert_eq!(
+        h.link_count(alice_id).await,
+        1,
+        "a new period of seven days"
+    );
+    h.full_run_after(Age::days(38)).await;
+    assert_eq!(h.link_count(alice_id).await, 0);
 }
 
 /// A disable, by the directory or by an administrator, keeps the links: a
@@ -2131,13 +2252,40 @@ async fn the_deletion_itself_refuses_a_live_or_relinked_account() {
     let h = build(Setup::open_ldap(vec![bob()])).await;
     let alice_id = h.account("alice", ALICE_UUID).await;
     h.link(alice_id).await;
+    let since = h
+        .users
+        .mark_directory_account_missing(h.tenant_id, alice_id, ALICE_UUID, Utc::now())
+        .await
+        .unwrap()
+        .unwrap();
     let delete = |marker: &'static str| {
         h.users
-            .delete_links_of_vanished_directory_account(h.tenant_id, alice_id, marker)
+            .delete_links_of_vanished_directory_account(h.tenant_id, alice_id, marker, since)
     };
     assert_eq!(delete(ALICE_UUID).await.unwrap(), 0, "active");
     h.set_status(alice_id, UserStatus::Inactive).await;
     assert_eq!(delete(BOB_UUID).await.unwrap(), 0, "another entry");
+    let another_time = h
+        .users
+        .delete_links_of_vanished_directory_account(
+            h.tenant_id,
+            alice_id,
+            ALICE_UUID,
+            since - Age::days(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(another_time, 0, "not the recorded time");
+    // Seen again meanwhile: the time the caller read is gone.
+    h.users
+        .clear_directory_account_missing(h.tenant_id, alice_id)
+        .await
+        .unwrap();
+    assert_eq!(delete(ALICE_UUID).await.unwrap(), 0, "seen again");
+    h.users
+        .mark_directory_account_missing(h.tenant_id, alice_id, ALICE_UUID, since)
+        .await
+        .unwrap();
     assert_eq!(h.link_count(alice_id).await, 1);
     assert_eq!(delete(ALICE_UUID).await.unwrap(), 1);
     assert_eq!(h.link_count(alice_id).await, 0);
@@ -2154,6 +2302,13 @@ async fn a_run_that_finds_nobody_deletes_no_link() {
         h.run_one().await;
         h.age_full().await;
     }
+    assert!(h.missing().await.is_empty(), "no time is recorded");
+    // Nor is a recorded one used.
+    h.users
+        .mark_directory_account_missing(h.tenant_id, alice_id, ALICE_UUID, Utc::now())
+        .await
+        .unwrap();
+    h.full_run_after(Age::days(30)).await;
     assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
     assert_eq!(h.link_count(alice_id).await, 1);
 }
@@ -2180,6 +2335,8 @@ async fn the_valve_keeps_the_links_when_too_many_would_go() {
 
     let report = h.run_one().await;
     assert_eq!(report.deactivated_vanished, 1, "carol is still handled");
+    let report = h.full_run_after(Age::days(8)).await;
+    assert_eq!(report.link_deletions_withheld, 5, "due, and too many");
     assert_eq!(h.status(carol_id).await, UserStatus::Inactive);
     assert_eq!(h.status(bob_id).await, UserStatus::Active);
     for id in gone {
@@ -2251,6 +2408,7 @@ async fn a_failure_part_way_through_the_reads_applies_nothing() {
     assert_eq!(h.status(a).await, UserStatus::Active);
     assert_eq!(h.status(b).await, UserStatus::Active);
     assert!(h.rows(AUDIT_ACCOUNT_DEACTIVATED).await.is_empty());
+    assert!(h.missing().await.is_empty(), "no time is recorded");
 }
 
 /// A service account that may not search is a configuration fault, not an empty
@@ -2345,6 +2503,7 @@ async fn a_tenant_without_a_directory_or_with_it_disabled_is_skipped_without_a_c
             group_nesting_depth: config.group_nesting_depth,
             group_mappings: config.group_mappings,
             sync_interval_secs: config.sync_interval_secs,
+            link_deletion_grace_days: config.link_deletion_grace_days,
             jit_provisioning: config.jit_provisioning,
             trust_anchors_pem: config.trust_anchors_pem,
         })

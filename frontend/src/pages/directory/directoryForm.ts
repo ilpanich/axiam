@@ -38,6 +38,8 @@ export const NESTING_DEPTH_MAX = 10;
 export const SYNC_INTERVAL_MIN_SECS = 300;
 export const SYNC_INTERVAL_MAX_SECS = 86_400;
 export const SYNC_INTERVAL_DEFAULT_SECS = 3_600;
+export const LINK_DELETION_GRACE_MAX_DAYS = 365;
+export const LINK_DELETION_GRACE_DEFAULT_DAYS = 7;
 export const NESTING_DEPTH_DEFAULT = 5;
 
 /** The per-kind defaults the server applies to an omitted member. */
@@ -83,6 +85,7 @@ export interface DirectoryForm {
   groupMemberAttribute: string;
   groupNestingDepth: string;
   syncIntervalSecs: string;
+  linkDeletionGraceDays: string;
   jitProvisioning: boolean;
   /** One PEM certificate after another. */
   anchorsText: string;
@@ -150,6 +153,7 @@ export function emptyForm(kind: DirectoryKind = "open_ldap"): DirectoryForm {
     groupMemberAttribute: defaults.groupMemberAttribute,
     groupNestingDepth: String(NESTING_DEPTH_DEFAULT),
     syncIntervalSecs: String(SYNC_INTERVAL_DEFAULT_SECS),
+    linkDeletionGraceDays: String(LINK_DELETION_GRACE_DEFAULT_DAYS),
     jitProvisioning: false,
     anchorsText: "",
     anchorsOriginal: [],
@@ -177,6 +181,7 @@ export function formFromConfig(config: DirectoryConfig): DirectoryForm {
     groupMemberAttribute: config.group_member_attribute,
     groupNestingDepth: String(config.group_nesting_depth),
     syncIntervalSecs: String(config.sync_interval_secs),
+    linkDeletionGraceDays: String(config.link_deletion_grace_days),
     jitProvisioning: config.jit_provisioning,
     anchorsText: anchorsToText(config.trust_anchors_pem),
     anchorsOriginal: config.trust_anchors_pem,
@@ -260,6 +265,10 @@ export function validateForm(
   ) {
     return `Sync interval must be between ${SYNC_INTERVAL_MIN_SECS} and ${SYNC_INTERVAL_MAX_SECS} seconds.`;
   }
+  const grace = wholeNumber(form.linkDeletionGraceDays);
+  if (grace === null || grace > LINK_DELETION_GRACE_MAX_DAYS) {
+    return `Link grace period must be a whole number of days from 0 to ${LINK_DELETION_GRACE_MAX_DAYS}.`;
+  }
   if (hasStrayAnchorText(form.anchorsText)) {
     return "Trust anchors must be PEM certificates (-----BEGIN CERTIFICATE----- … -----END CERTIFICATE-----).";
   }
@@ -327,6 +336,7 @@ export function buildSetPayload(form: DirectoryForm): SetDirectoryConfigPayload 
     group_nesting_depth: Number(form.groupNestingDepth.trim()),
     group_mappings: mappings(form),
     sync_interval_secs: Number(form.syncIntervalSecs.trim()),
+    link_deletion_grace_days: Number(form.linkDeletionGraceDays.trim()),
     jit_provisioning: form.jitProvisioning,
     trust_anchors_pem: currentAnchors(form),
   };
@@ -375,6 +385,9 @@ export function buildUpdatePayload(
   }
   if (next.sync_interval_secs !== stored.sync_interval_secs) {
     patch.sync_interval_secs = next.sync_interval_secs;
+  }
+  if (next.link_deletion_grace_days !== stored.link_deletion_grace_days) {
+    patch.link_deletion_grace_days = next.link_deletion_grace_days;
   }
   if (next.jit_provisioning !== stored.jit_provisioning) {
     patch.jit_provisioning = next.jit_provisioning;

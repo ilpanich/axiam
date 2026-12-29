@@ -189,6 +189,13 @@ struct PreviousAddressRow {
 /// excludes these fields so they are never hydrated into list responses).
 /// NOTE: `Debug` is manually implemented below to prevent future accidental
 /// re-addition of those fields from leaking ciphertext into logs.
+/// One row of [`UserRepository::list_missing_directory_accounts`].
+#[derive(Debug, SurrealValue)]
+struct MissingRow {
+    record_id: String,
+    directory_missing_since: DateTime<Utc>,
+}
+
 #[derive(SurrealValue)]
 struct UserRowWithId {
     record_id: String,
@@ -2137,6 +2144,96 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             .collect()
     }
 
+    async fn list_missing_directory_accounts(
+        &self,
+        tenant_id: Uuid,
+    ) -> AxiamResult<Vec<(Uuid, DateTime<Utc>)>> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT meta::id(id) AS record_id, directory_missing_since FROM user \
+                 WHERE tenant_id = $tenant_id AND directory_missing_since != NONE",
+            )
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(DbError::from)?;
+        let rows: Vec<MissingRow> = result.take(0).map_err(DbError::from)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok((
+                    parse_uuid(&row.record_id, "user")?,
+                    row.directory_missing_since,
+                ))
+            })
+            .collect()
+    }
+
+    async fn mark_directory_account_missing(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        external_id: &str,
+        seen_at: DateTime<Utc>,
+    ) -> AxiamResult<Option<DateTime<Utc>>> {
+        let (id, tenant, marker) = (
+            user_id.to_string(),
+            tenant_id.to_string(),
+            external_id.to_string(),
+        );
+        let stored = crate::helpers::retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE type::record('user', $id) SET \
+                     directory_missing_since = directory_missing_since ?? $seen_at \
+                     WHERE tenant_id = $tenant_id AND directory_external_id = $external_id \
+                     RETURN VALUE directory_missing_since",
+                )
+                .bind(("id", id.clone()))
+                .bind(("tenant_id", tenant.clone()))
+                .bind(("external_id", marker.clone()))
+                .bind(("seen_at", seen_at))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "user"))?;
+            let rows: Vec<DateTime<Utc>> = result.take(0).map_err(DbError::from)?;
+            Ok::<_, DbError>(rows.into_iter().next())
+        })
+        .await?;
+        Ok(stored)
+    }
+
+    async fn clear_directory_account_missing(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> AxiamResult<()> {
+        let (id, tenant) = (user_id.to_string(), tenant_id.to_string());
+        crate::helpers::retry_on_write_conflict(|| async {
+            self.db
+                .current()
+                .query(
+                    "UPDATE type::record('user', $id) SET directory_missing_since = NONE \
+                     WHERE tenant_id = $tenant_id AND directory_missing_since != NONE \
+                     RETURN NONE",
+                )
+                .bind(("id", id.clone()))
+                .bind(("tenant_id", tenant.clone()))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "user"))
+                .map(|_| ())
+        })
+        .await
+        .map_err(Into::into)
+    }
+
     async fn users_with_federation_links(
         &self,
         tenant_id: Uuid,
@@ -2174,6 +2271,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         tenant_id: Uuid,
         user_id: Uuid,
         external_id: &str,
+        missing_since: DateTime<Utc>,
     ) -> AxiamResult<usize> {
         let external_id = external_id.to_string();
         let deleted: Option<usize> = crate::helpers::retry_on_write_conflict(|| async {
@@ -2185,6 +2283,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                      LET $gone = (SELECT VALUE meta::id(id) FROM type::record('user', $id) \
                          WHERE tenant_id = $tenant_id \
                            AND directory_external_id = $external_id \
+                           AND directory_missing_since = $missing_since \
                            AND status = 'Inactive'); \
                      LET $links = (DELETE federation_link WHERE tenant_id = $tenant_id \
                          AND user_id = $id AND array::len($gone) > 0 RETURN BEFORE); \
@@ -2194,6 +2293,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 .bind(("id", user_id.to_string()))
                 .bind(("tenant_id", tenant_id.to_string()))
                 .bind(("external_id", external_id.clone()))
+                .bind(("missing_since", missing_since))
                 .await
                 .map_err(DbError::from)?
                 .check()

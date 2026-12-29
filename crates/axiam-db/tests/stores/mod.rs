@@ -263,6 +263,7 @@ pub fn directory(tenant_id: Uuid, secret: Option<&str>) -> NewDirectoryConfig {
         group_nesting_depth: 4,
         group_mappings: Vec::new(),
         sync_interval_secs: 900,
+        link_deletion_grace_days: 7,
         jit_provisioning: true,
         trust_anchors_pem: Vec::new(),
     }

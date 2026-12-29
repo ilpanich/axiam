@@ -900,6 +900,83 @@ where
     Session::from_response(&resp)
 }
 
+/// #1102: the report lists every recorded change of the address of the seven
+/// days before it, oldest first, so a reviewer sees an earlier step of a chain
+/// and not only the change the followed link was sent for.
+#[actix_rt::test]
+async fn a_report_lists_the_address_changes_of_the_last_seven_days() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    let admin = admin_session(&app, &f).await;
+
+    // A change from eight days ago, outside the window.
+    let repo = SurrealAccountLockReportRepository::new(f.db.clone());
+    let stale = repo
+        .create_notice(
+            axiam_core::models::account_lock_report::CreateEmailChangeNotice {
+                tenant_id: f.tenant_id,
+                user_id: f.user_id,
+                old_email: "ancient@example.test".into(),
+                new_email: VICTIM_EMAIL.into(),
+                token_hash: "e".repeat(64),
+                expires_at: chrono::Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+    f.db.query("UPDATE type::record('email_change_notice', $id) SET created_at = time::now() - 8d")
+        .bind(("id", stale.id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+    // A -> B, then B -> C.
+    change_own_email(&app, &f).await;
+    let (tenant, change, token) = notice_link(&recorder.sent);
+    verify_current_address(&f).await;
+    let third = "third@example.test";
+    assert_eq!(
+        admin_put(&app, &admin, &f, json!({ "email": third })).await,
+        200
+    );
+
+    test::call_service(&app, report_request(&tenant, &change, &token)).await;
+    let listed = the_report(&app, &admin).await;
+    let history = listed["address_history"]
+        .as_array()
+        .expect("the report carries the address history");
+    let pairs: Vec<(&str, &str)> = history
+        .iter()
+        .map(|h| {
+            (
+                h["old_email"].as_str().unwrap(),
+                h["new_email"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        [(VICTIM_EMAIL, ATTACKER_EMAIL), (ATTACKER_EMAIL, third)]
+    );
+    let times: Vec<chrono::DateTime<chrono::Utc>> = history
+        .iter()
+        .map(|h| h["changed_at"].as_str().unwrap().parse().unwrap())
+        .collect();
+    assert!(times[0] < times[1], "oldest first");
+
+    // A report filed before the history was recorded reads as having none.
+    f.db.query("UPDATE account_lock_report SET address_history = NONE")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let listed = the_report(&app, &admin).await;
+    assert_eq!(listed["address_history"], json!([]));
+}
+
 // ---------------------------------------------------------------------------
 // The reviewer's unlock
 // ---------------------------------------------------------------------------

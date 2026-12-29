@@ -48,6 +48,49 @@ beforeEach(() => {
 });
 
 describe("AccountLockReportsPage", () => {
+  it("shows the address changes a report recorded, oldest first", async () => {
+    const report = {
+      ...openReport,
+      address_history: [
+        {
+          changed_at: "2026-11-28T08:00:00Z",
+          old_email: "first@example.test",
+          new_email: "owner@example.test",
+        },
+        {
+          changed_at: "2026-12-01T10:00:00Z",
+          old_email: "owner@example.test",
+          new_email: "thief@example.test",
+        },
+      ],
+    };
+    apiMock.get.mockResolvedValue(page([report]));
+    renderWithProviders(<AccountLockReportsPage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Review the report for owner@example.test/ }),
+    );
+    const list = within(screen.getByRole("dialog")).getByRole("list", {
+      name: "Address changes before the report",
+    });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("first@example.test to owner@example.test");
+    expect(rows[1]).toHaveTextContent("owner@example.test to thief@example.test");
+  });
+
+  it("shows no history for a report that recorded none", async () => {
+    apiMock.get.mockResolvedValue(page([openReport]));
+    renderWithProviders(<AccountLockReportsPage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Review the report for owner@example.test/ }),
+    );
+    expect(
+      within(screen.getByRole("dialog")).queryByRole("list", {
+        name: "Address changes before the report",
+      }),
+    ).not.toBeInTheDocument();
+  });
+
   it("lists open reports by default", async () => {
     apiMock.get.mockResolvedValue(page([openReport]));
     renderWithProviders(<AccountLockReportsPage />);

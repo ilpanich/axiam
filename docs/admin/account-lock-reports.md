@@ -104,6 +104,21 @@ previous address was restored and the account's address after the lock, the
 status the account had before the lock (`previous_status`), whether
 the lock completed, when the change happened and when it was reported.
 
+It also shows the account's **address changes of the seven days before the
+report** (`address_history`), oldest first, each with its time, the address
+before and the address after. It is for reading only: the unlock takes no
+address from it. Know what it leaves out:
+
+- only a change away from a **verified** address is recorded (the notice is sent
+  to nobody else), so every `old_email` in the list was verified, and a change
+  away from an unverified address is missing. A step of a chain can therefore be
+  absent: after A → B → C with B never verified, the list shows A → B only;
+- at most 50 changes are kept, the oldest ones;
+- a report filed before this was recorded has an empty list.
+
+The list is copied onto the report when it is filed and lasts as long as the
+report does: it is deleted with the account's erasure or the tenant.
+
 Whether the request is genuine is your call: AXIAM records what happened, not who
 is telling the truth. **Verify the person out of band**, through a channel you
 already trust and that neither party to the dispute controls: their manager, a
@@ -117,8 +132,8 @@ Before you decide, also look at:
 
 - **Earlier changes of the same account.** The report is about one change. After
   A → B → C the holder of B can report the second one, which ends the link that A
-  was sent. Look for `account.email_change_notice_sent` rows of the account in
-  the last seven days; if there is an older change, ask whether the person still
+  was sent. Read the report's list of address changes (above); if there is an
+  older change, ask whether the person still
   reads the *first* address, and do not take B for the owner's because the
   report came from there.
 - **The providers linked to the account** (*Users → the user → Federated
@@ -213,7 +228,7 @@ moved account, the reviewers' own included.
 
 - **A chain of changes.** After A → B → C the holder of B can report first. That
   puts the account on B and ends the link A was sent, and the unlock offers only B
-  and C. The reviewer has to look for the first change; see
+  and C. The report lists the earlier changes; see
   [Reviewing a report](#reviewing-a-report). To give the account back to A, unlock
   it and change its address to A at once. A is sent the link that verifies it,
   and after that *Forgot password* works there.

@@ -291,3 +291,15 @@ repeated group `PUT` as "in force on every replica".
 
 **What to do.** Nothing. To know when the kept broadcasts are out, look for `the pending cache invalidations are
 confirmed` in the server log. Without it, the decision-cache TTL (5 s by default) is the bound.
+
+## Account-lock reports list the earlier address changes (#1102)
+
+**What changes.** A report filed from now on carries `address_history`: the changes of the account's
+address in the seven days before it, shown in the console and returned by the report routes. Schema
+v148 adds the optional field (no data is rewritten).
+
+**Who is affected.** Reviewers, and records of processing: the old addresses that were kept for 30
+days in the email-change notices are now also kept on a report for as long as the report exists
+(until the account is erased or the tenant deleted).
+
+**What to do.** Nothing. Reports filed before the upgrade have an empty list.

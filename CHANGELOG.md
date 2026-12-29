@@ -102,6 +102,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An account-lock report lists the address changes of the seven days before it (`address_history`: time, old
+  and new address), oldest first, at most 50, in the API and in the admin console, so a reviewer sees an
+  earlier step of a chain and not only the reported change. It is for reading only; the unlock is unchanged.
+  A change away from an unverified address is not recorded. Reports filed before have an empty list
+  (schema v148) ([#1102](https://github.com/ilpanich/axiam/issues/1102)).
 - The key that signs JWTs can be replaced without signing anybody out. Two optional settings hold public
   keys that are published and accepted beside it: `AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM` before the switch
   and `AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM` after it, the latter until

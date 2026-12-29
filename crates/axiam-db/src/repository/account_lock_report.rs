@@ -5,8 +5,8 @@
 use axiam_core::error::AxiamResult;
 use axiam_core::id::new_id;
 use axiam_core::models::account_lock_report::{
-    AccountLockReport, AccountLockReportStatus, CreateEmailChangeNotice, EmailChangeNotice,
-    NoticeRedemption, UnlockOutcome,
+    ADDRESS_HISTORY_DAYS, ADDRESS_HISTORY_MAX, AccountLockReport, AccountLockReportStatus,
+    AddressChange, CreateEmailChangeNotice, EmailChangeNotice, NoticeRedemption, UnlockOutcome,
 };
 use axiam_core::repository::{AccountLockReportRepository, PaginatedResult, Pagination};
 use chrono::{DateTime, Utc};
@@ -63,6 +63,13 @@ impl NoticeRow {
 }
 
 #[derive(SurrealValue)]
+struct AddressChangeRow {
+    changed_at: DateTime<Utc>,
+    old_email: String,
+    new_email: String,
+}
+
+#[derive(SurrealValue)]
 struct ReportRow {
     record_id: String,
     tenant_id: String,
@@ -82,6 +89,8 @@ struct ReportRow {
     outcome: Option<String>,
     #[surreal(default)]
     previous_status: Option<String>,
+    #[surreal(default)]
+    address_history: Option<Vec<AddressChangeRow>>,
 }
 
 impl std::fmt::Debug for ReportRow {
@@ -135,6 +144,16 @@ impl ReportRow {
                 .as_deref()
                 .map(super::user::parse_status)
                 .transpose()?,
+            address_history: self
+                .address_history
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| AddressChange {
+                    changed_at: c.changed_at,
+                    old_email: c.old_email,
+                    new_email: c.new_email,
+                })
+                .collect(),
         })
     }
 }
@@ -150,7 +169,7 @@ const NOTICE_COLUMNS: &str = "meta::id(id) AS record_id, tenant_id, user_id, old
 const REPORT_COLUMNS: &str = "meta::id(id) AS record_id, tenant_id, user_id, change_id, \
      old_email, new_email, changed_at, reported_at, status, resolved_at, resolved_by, \
      resolution_note, previous_address_restored, current_email, lock_incomplete, outcome, \
-     previous_status";
+     previous_status, address_history";
 
 /// SurrealDB-backed [`AccountLockReportRepository`].
 pub struct SurrealAccountLockReportRepository<C: Connection> {
@@ -310,6 +329,8 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
         // * The report is filed with `lock_incomplete = true`: the credential
         //   wipe and the session revocation run after this transaction, and the
         //   caller clears the flag only when they all succeeded (fail closed).
+        // * The account's address changes of the last days are copied onto the
+        //   report (#1102): the notices they are read from are swept later.
         const REDEEM: &str = "BEGIN TRANSACTION; \
              LET $candidate = (SELECT user_id FROM type::record('email_change_notice', $change_id) \
                  WHERE tenant_id = $tenant_id)[0]; \
@@ -365,7 +386,11 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
                      resolved_by = NONE, resolution_note = NONE, \
                      previous_address_restored = $restore, current_email = $current, \
                      lock_incomplete = true, outcome = NONE, \
-                     previous_status = $parked ?? $account.status; \
+                     previous_status = $parked ?? $account.status, \
+                     address_history = (SELECT created_at AS changed_at, old_email, new_email \
+                         FROM email_change_notice WHERE tenant_id = $tenant_id \
+                           AND user_id = $uid AND created_at > $history_since \
+                         ORDER BY changed_at ASC LIMIT $history_max); \
              }; \
              RETURN { found: $notice != NONE, user_id: $notice.user_id }; \
              COMMIT TRANSACTION";
@@ -373,6 +398,7 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
         const OUTCOME_SLOT: usize = 6;
 
         let report_id = new_id();
+        let history_since = Utc::now() - chrono::Duration::days(ADDRESS_HISTORY_DAYS);
         let redeemed = retry_on_write_conflict(|| async {
             let mut result = self
                 .db
@@ -382,6 +408,8 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
                 .bind(("change_id", change_id.to_string()))
                 .bind(("token_hash", token_hash.to_owned()))
                 .bind(("report_id", report_id.to_string()))
+                .bind(("history_since", history_since))
+                .bind(("history_max", ADDRESS_HISTORY_MAX))
                 .await
                 .map_err(DbError::from)?;
             let errors = result.take_errors();

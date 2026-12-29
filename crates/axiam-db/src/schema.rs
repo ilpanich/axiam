@@ -768,6 +768,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "required_columns_backfill",
         sql: SCHEMA_V147,
     },
+    Migration {
+        version: 148,
+        name: "lock_report_address_history",
+        sql: SCHEMA_V148,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6758,9 +6763,33 @@ UPDATE federation_config SET
         OR allowed_issuer_tenants = NONE OR require_pkce = NONE;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v148 — #1102: the address changes before an account-lock report
+// -----------------------------------------------------------------------
+//
+// Copied from the account's `email_change_notice` rows when a report is filed,
+// because those are swept while the report lasts. FLEXIBLE: the shape belongs
+// to the domain model (`AddressChange`). Optional, no backfill: a report filed
+// before has no history.
+const SCHEMA_V148: &str = "\
+DEFINE FIELD IF NOT EXISTS address_history ON TABLE account_lock_report \
+    TYPE option<array<object>> FLEXIBLE;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1102 — v148 adds one optional field.
+    #[test]
+    fn v148_is_additive() {
+        assert!(is_additive(SCHEMA_V148));
+        assert_eq!(
+            SCHEMA_V148,
+            "DEFINE FIELD IF NOT EXISTS address_history ON TABLE account_lock_report \
+             TYPE option<array<object>> FLEXIBLE;\n"
+        );
+    }
 
     /// #1112 — v146 adds one optional field.
     #[test]
@@ -9399,8 +9428,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&147),
-            "v147 is the newest migration (#1105: fills required columns that \
+            Some(&148),
+            "v148 is the newest migration (#1102: the optional \
+             `account_lock_report.address_history`, additive, no backfill); \
+             v147 was (#1105: fills required columns that \
              old rows do not have, an `UPDATE` per table); \
              v146 was (#1112: the optional \
              `service_account.tokens_valid_after`, additive, no backfill); \

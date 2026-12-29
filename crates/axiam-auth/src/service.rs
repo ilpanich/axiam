@@ -20,6 +20,7 @@ use axiam_core::repository::{
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -282,9 +283,11 @@ struct SetupTokenIds {
 
 /// A TOTP enrolment code that verified and has not yet been recorded (SR1-2):
 /// the pending secret it was checked against (`None` for an enrolment started
-/// before the pending column existed) and the time step it used.
+/// before the pending column existed), what that opens to, and the time step
+/// the code used.
 struct VerifiedEnrolment {
     pending: Option<String>,
+    secret: Zeroizing<Vec<u8>>,
     used_step: u64,
 }
 
@@ -1821,7 +1824,11 @@ impl<
             return Err(AuthError::MfaInvalidCode.into());
         }
 
-        Ok(VerifiedEnrolment { pending, used_step })
+        Ok(VerifiedEnrolment {
+            pending,
+            secret: secret_bytes,
+            used_step,
+        })
     }
 
     /// The writing half of [`Self::confirm_mfa`]: record the step the code
@@ -1832,7 +1839,11 @@ impl<
         user_id: Uuid,
         verified: VerifiedEnrolment,
     ) -> AxiamResult<()> {
-        let VerifiedEnrolment { pending, used_step } = verified;
+        let VerifiedEnrolment {
+            pending,
+            secret,
+            used_step,
+        } = verified;
 
         // Seed totp_last_used_step atomically. A lost CAS here means the
         // enrollment code was already consumed (e.g. a concurrent duplicate
@@ -1853,13 +1864,8 @@ impl<
         // proved.
         match pending {
             Some(pending) => {
-                if !self
-                    .user_repo
-                    .promote_pending_mfa_secret(tenant_id, user_id, &pending)
-                    .await?
-                {
-                    return Err(AuthError::MfaInvalidCode.into());
-                }
+                self.promote_enrolment(tenant_id, user_id, pending, &secret)
+                    .await?;
             }
             None => {
                 self.user_repo
@@ -1876,6 +1882,47 @@ impl<
         }
 
         Ok(())
+    }
+
+    /// Make `pending`, which opened to `secret`, the user's `mfa_secret`.
+    ///
+    /// `axiam-server rekey` seals the pending secret anew while the servers
+    /// run. The code is spent by then, so the same secret in another
+    /// ciphertext is promoted as well; any other one is refused.
+    async fn promote_enrolment(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        mut pending: String,
+        secret: &[u8],
+    ) -> AxiamResult<()> {
+        const ATTEMPTS: usize = 4;
+        let keyring = self.mfa_keyring()?;
+        let at = Location::mfa_secret(tenant_id, user_id);
+        for _ in 0..ATTEMPTS {
+            if self
+                .user_repo
+                .promote_pending_mfa_secret(tenant_id, user_id, &pending)
+                .await?
+            {
+                return Ok(());
+            }
+            let stored = self
+                .user_repo
+                .pending_mfa_secret(tenant_id, user_id)
+                .await?;
+            match stored {
+                Some(stored)
+                    if keyring
+                        .open(&at, stored.as_str())
+                        .is_ok_and(|opened| opened.as_slice() == secret) =>
+                {
+                    pending = stored;
+                }
+                _ => break,
+            }
+        }
+        Err(AuthError::MfaInvalidCode.into())
     }
 
     /// Rotate a refresh token: consume the old one, verify the user

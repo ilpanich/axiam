@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{CountRow, open_text, take_first_or_not_found};
+use crate::helpers::{CountRow, open_text, retry_on_write_conflict, take_first_or_not_found};
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -272,6 +272,24 @@ struct ExistingSecretColumns {
     api_url: Option<String>,
 }
 
+/// The column and the ciphertext of a stored secret that a write keeps.
+type KeptSecret = (&'static str, String);
+
+/// How often a write that keeps the stored secret is tried when that secret
+/// changes meanwhile.
+const SAVE_ATTEMPTS: usize = 4;
+
+/// What a write sets besides the provider.
+struct Settings {
+    enabled: bool,
+    from_name: String,
+    from_email: String,
+    reply_to: Option<String>,
+    /// `enabled_override` and `reply_to_overridden`, for a tenant's row.
+    overrides: Option<(Option<bool>, bool)>,
+}
+
+#[derive(Default)]
 struct EncryptedProviderBinds {
     provider_kind: String,
     smtp_host: Option<String>,
@@ -485,13 +503,17 @@ impl<C: Connection> SurrealEmailConfigRepository<C> {
     /// receive it in the next `AUTH` (or `Authorization` header). A stored
     /// secret that is empty (an unauthenticated relay) protects nothing and
     /// follows the destination as before.
+    ///
+    /// Returns what was carried forward. The write must only replace that: a
+    /// rotation or `axiam-server rekey` can store another ciphertext in
+    /// between, and the older one may need a key that is about to go.
     async fn preserve_omitted_secret(
         &self,
         scope: &str,
         scope_id: Uuid,
         provider: &ProviderConfig,
         encrypted: &mut EncryptedProviderBinds,
-    ) -> AxiamResult<()> {
+    ) -> AxiamResult<Option<KeptSecret>> {
         let secret_omitted = match provider {
             ProviderConfig::Smtp(smtp) => smtp.password.is_empty(),
             ProviderConfig::SendGrid(api)
@@ -500,16 +522,17 @@ impl<C: Connection> SurrealEmailConfigRepository<C> {
             | ProviderConfig::Brevo(api) => api.api_key.is_empty(),
         };
         if !secret_omitted {
-            return Ok(());
+            return Ok(None);
         }
 
         let Some(existing) = self.fetch_secret_columns(scope, scope_id).await? else {
-            return Ok(());
+            return Ok(None);
         };
         if existing.provider_kind != encrypted.provider_kind {
-            return Ok(());
+            return Ok(None);
         }
 
+        let mut kept = None;
         match provider {
             ProviderConfig::Smtp(smtp) => {
                 if existing.smtp_password_ciphertext.is_some() {
@@ -533,6 +556,10 @@ impl<C: Connection> SurrealEmailConfigRepository<C> {
                                 .into(),
                         });
                     }
+                    kept = existing
+                        .smtp_password_ciphertext
+                        .clone()
+                        .map(|stored| ("smtp_password_ciphertext", stored));
                     encrypted.smtp_password_ciphertext = existing.smtp_password_ciphertext;
                     encrypted.smtp_password_nonce = existing.smtp_password_nonce;
                 }
@@ -556,12 +583,142 @@ impl<C: Connection> SurrealEmailConfigRepository<C> {
                                 .into(),
                         });
                     }
+                    kept = existing
+                        .api_key_ciphertext
+                        .clone()
+                        .map(|stored| ("api_key_ciphertext", stored));
                     encrypted.api_key_ciphertext = existing.api_key_ciphertext;
                     encrypted.api_key_nonce = existing.api_key_nonce;
                 }
             }
         }
-        Ok(())
+        Ok(kept)
+    }
+
+    /// Create or replace the row of `scope`/`scope_id`.
+    ///
+    /// D-02: an empty secret in `provider` means "no new secret supplied" and
+    /// keeps the stored one, in both scopes. `None` clears the provider.
+    ///
+    /// CQ-B41: the record id is derived from the scope, so this is idempotent
+    /// whether or not the row exists. `created_at` is set only on insert.
+    async fn save(
+        &self,
+        scope: &'static str,
+        scope_id: Uuid,
+        provider: Option<&ProviderConfig>,
+        settings: &Settings,
+    ) -> AxiamResult<EmailConfigRow> {
+        let record_id = Uuid::new_v5(
+            &Uuid::NAMESPACE_URL,
+            format!("email_config:{scope}:{scope_id}").as_bytes(),
+        )
+        .to_string();
+        for _ in 0..SAVE_ATTEMPTS {
+            let mut encrypted = EncryptedProviderBinds::default();
+            let mut kept = None;
+            if let Some(provider) = provider {
+                encrypted = encrypt_provider(provider, &self.key, scope, scope_id)?;
+                kept = self
+                    .preserve_omitted_secret(scope, scope_id, provider, &mut encrypted)
+                    .await?;
+            }
+            let rows = self
+                .write(&record_id, scope, scope_id, settings, &encrypted, &kept)
+                .await?;
+            if rows.is_empty() && kept.is_some() {
+                continue;
+            }
+            return Ok(take_first_or_not_found(
+                rows,
+                "email_config",
+                &scope_id.to_string(),
+            )?);
+        }
+        Err(AxiamError::WriteContention)
+    }
+
+    /// One try of [`Self::save`]. Nothing is written, and no row returned, when
+    /// `kept` is no longer the stored secret.
+    async fn write(
+        &self,
+        record_id: &str,
+        scope: &'static str,
+        scope_id: Uuid,
+        settings: &Settings,
+        encrypted: &EncryptedProviderBinds,
+        kept: &Option<KeptSecret>,
+    ) -> Result<Vec<EmailConfigRow>, DbError> {
+        let (verb, only_where) = match kept {
+            Some((column, _)) => ("UPDATE", format!(" WHERE {column} = $kept")),
+            None => ("UPSERT", String::new()),
+        };
+        let overrides = match settings.overrides {
+            Some(_) => {
+                "enabled_override = $enabled_override, \
+                 reply_to_overridden = $reply_to_overridden, "
+            }
+            None => "",
+        };
+        let sql = format!(
+            "{verb} type::record('email_config', $record_id) SET \
+             scope = $scope, \
+             scope_id = $scope_id, \
+             enabled = $enabled, \
+             from_name = $from_name, \
+             from_email = $from_email, \
+             reply_to = $reply_to, \
+             {overrides}\
+             provider_kind = $provider_kind, \
+             smtp_host = $smtp_host, \
+             smtp_port = $smtp_port, \
+             smtp_username = $smtp_username, \
+             smtp_starttls = $smtp_starttls, \
+             smtp_password_ciphertext = $smtp_password_ciphertext, \
+             smtp_password_nonce = $smtp_password_nonce, \
+             api_url = $api_url, \
+             api_key_ciphertext = $api_key_ciphertext, \
+             api_key_nonce = $api_key_nonce, \
+             secret_key_version = $secret_key_version, \
+             created_at = IF created_at = NONE THEN time::now() ELSE created_at END, \
+             updated_at = time::now(){only_where}"
+        );
+        let (enabled_override, reply_to_overridden) = settings.overrides.unwrap_or_default();
+        retry_on_write_conflict(|| async {
+            self.db
+                .current()
+                .query(&sql)
+                .bind(("record_id", record_id.to_owned()))
+                .bind(("scope", scope))
+                .bind(("scope_id", scope_id.to_string()))
+                .bind(("enabled", settings.enabled))
+                .bind(("enabled_override", enabled_override))
+                .bind(("from_name", settings.from_name.clone()))
+                .bind(("from_email", settings.from_email.clone()))
+                .bind(("reply_to", settings.reply_to.clone()))
+                .bind(("reply_to_overridden", reply_to_overridden))
+                .bind(("provider_kind", encrypted.provider_kind.clone()))
+                .bind(("smtp_host", encrypted.smtp_host.clone()))
+                .bind(("smtp_port", encrypted.smtp_port))
+                .bind(("smtp_username", encrypted.smtp_username.clone()))
+                .bind(("smtp_starttls", encrypted.smtp_starttls))
+                .bind((
+                    "smtp_password_ciphertext",
+                    encrypted.smtp_password_ciphertext.clone(),
+                ))
+                .bind(("smtp_password_nonce", encrypted.smtp_password_nonce.clone()))
+                .bind(("api_url", encrypted.api_url.clone()))
+                .bind(("api_key_ciphertext", encrypted.api_key_ciphertext.clone()))
+                .bind(("api_key_nonce", encrypted.api_key_nonce.clone()))
+                .bind(("secret_key_version", encrypted.secret_key_version))
+                .bind(("kept", kept.as_ref().map(|(_, stored)| stored.clone())))
+                .await?
+                .check()
+                .map_err(|e| DbError::Migration(e.to_string()))?
+                .take(0)
+                .map_err(DbError::from)
+        })
+        .await
     }
 
     /// Whether a stored secret decrypts to the empty string — the one stored
@@ -608,83 +765,16 @@ impl<C: Connection> EmailConfigRepository for SurrealEmailConfigRepository<C> {
         org_id: Uuid,
         input: SetOrgEmailConfig,
     ) -> AxiamResult<EmailConfig> {
-        // D-02: an empty secret on the write path means "no new secret
-        // supplied" — preserve whatever ciphertext is already stored rather
-        // than persisting ciphertext of an empty value.
-        let mut encrypted = encrypt_provider(&input.provider, &self.key, "org", org_id)?;
-        self.preserve_omitted_secret("org", org_id, &input.provider, &mut encrypted)
+        let settings = Settings {
+            enabled: input.enabled,
+            from_name: input.from_name.clone(),
+            from_email: input.from_email.clone(),
+            reply_to: input.reply_to.clone(),
+            overrides: None,
+        };
+        let row = self
+            .save("org", org_id, Some(&input.provider), &settings)
             .await?;
-
-        // Clone fields we need post-move for the domain object reconstruction.
-        let enabled = input.enabled;
-        let from_name = input.from_name.clone();
-        let from_email = input.from_email.clone();
-        let reply_to = input.reply_to.clone();
-
-        // CQ-B41: UPSERT keyed on (scope, scope_id) — idempotent whether or
-        // not a row for this org already exists.  created_at is set only on
-        // insert (IF created_at = NONE); updated_at is always refreshed.
-        // Use a deterministic record ID derived from org_id to avoid
-        // SurrealDB v3 auto-generated ULID IDs which fail UUID parsing in
-        // the SDK response deserialization.
-        let record_id = Uuid::new_v5(
-            &Uuid::NAMESPACE_URL,
-            format!("email_config:org:{org_id}").as_bytes(),
-        )
-        .to_string();
-        let result = self
-            .db
-            .current()
-            .query(
-                "UPSERT type::record('email_config', $record_id) SET \
-                 scope = 'org', \
-                 scope_id = $scope_id, \
-                 enabled = $enabled, \
-                 from_name = $from_name, \
-                 from_email = $from_email, \
-                 reply_to = $reply_to, \
-                 provider_kind = $provider_kind, \
-                 smtp_host = $smtp_host, \
-                 smtp_port = $smtp_port, \
-                 smtp_username = $smtp_username, \
-                 smtp_starttls = $smtp_starttls, \
-                 smtp_password_ciphertext = $smtp_password_ciphertext, \
-                 smtp_password_nonce = $smtp_password_nonce, \
-                 api_url = $api_url, \
-                 api_key_ciphertext = $api_key_ciphertext, \
-                 api_key_nonce = $api_key_nonce, \
-                 secret_key_version = $secret_key_version, \
-                 created_at = IF created_at = NONE THEN time::now() ELSE created_at END, \
-                 updated_at = time::now()",
-            )
-            .bind(("record_id", record_id))
-            .bind(("scope_id", org_id.to_string()))
-            .bind(("enabled", enabled))
-            .bind(("from_name", from_name.clone()))
-            .bind(("from_email", from_email.clone()))
-            .bind(("reply_to", reply_to.clone()))
-            .bind(("provider_kind", encrypted.provider_kind))
-            .bind(("smtp_host", encrypted.smtp_host))
-            .bind(("smtp_port", encrypted.smtp_port))
-            .bind(("smtp_username", encrypted.smtp_username))
-            .bind(("smtp_starttls", encrypted.smtp_starttls))
-            .bind((
-                "smtp_password_ciphertext",
-                encrypted.smtp_password_ciphertext,
-            ))
-            .bind(("smtp_password_nonce", encrypted.smtp_password_nonce))
-            .bind(("api_url", encrypted.api_url))
-            .bind(("api_key_ciphertext", encrypted.api_key_ciphertext))
-            .bind(("api_key_nonce", encrypted.api_key_nonce))
-            .bind(("secret_key_version", encrypted.secret_key_version))
-            .await
-            .map_err(DbError::from)?;
-
-        let mut result = result
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let rows: Vec<EmailConfigRow> = result.take(0).map_err(DbError::from)?;
-        let row = take_first_or_not_found(rows, "email_config", &org_id.to_string())?;
 
         // Re-construct domain with original plaintext provider.
         // Use a placeholder UUID for the record id since UPSERT does not
@@ -788,96 +878,17 @@ impl<C: Connection> EmailConfigRepository for SurrealEmailConfigRepository<C> {
         tenant_id: Uuid,
         input: SetTenantEmailOverride,
     ) -> AxiamResult<EmailConfigOverride> {
-        let enc = match input.provider {
-            Some(ref p) => {
-                let mut enc = encrypt_provider(p, &self.key, "tenant", tenant_id)?;
-                // D-02, same contract the org path has always honoured: an
-                // empty secret means "keep the stored one". Without this a
-                // tenant override saved from the admin panel — which sends a
-                // blank secret whenever the operator does not re-type it —
-                // replaced the stored API key with the ciphertext of an empty
-                // string, and every send then failed provider authentication.
-                self.preserve_omitted_secret("tenant", tenant_id, p, &mut enc)
-                    .await?;
-                enc
-            }
-            None => EncryptedProviderBinds {
-                provider_kind: String::new(),
-                smtp_host: None,
-                smtp_port: None,
-                smtp_username: None,
-                smtp_starttls: None,
-                smtp_password_ciphertext: None,
-                smtp_password_nonce: None,
-                api_url: None,
-                api_key_ciphertext: None,
-                api_key_nonce: None,
-                secret_key_version: 0,
-            },
-        };
-        let provider_kind = enc.provider_kind.clone();
-
-        // CQ-B41: UPSERT keyed on (scope, scope_id) — idempotent whether or
-        // not a tenant override row already exists for this tenant.
-        // Use a deterministic record ID derived from tenant_id to avoid
-        // SurrealDB v3 auto-generated ULID IDs which fail UUID parsing in
-        // the SDK response deserialization.
-        let tenant_record_id = Uuid::new_v5(
-            &Uuid::NAMESPACE_URL,
-            format!("email_config:tenant:{tenant_id}").as_bytes(),
-        )
-        .to_string();
-        self.db
-            .current()
-            .query(
-                "UPSERT type::record('email_config', $record_id) SET \
-                 scope = 'tenant', \
-                 scope_id = $scope_id, \
-                 enabled = $enabled, \
-                 enabled_override = $enabled_override, \
-                 from_name = $from_name, \
-                 from_email = $from_email, \
-                 reply_to = $reply_to, \
-                 reply_to_overridden = $reply_to_overridden, \
-                 provider_kind = $provider_kind, \
-                 smtp_host = $smtp_host, \
-                 smtp_port = $smtp_port, \
-                 smtp_username = $smtp_username, \
-                 smtp_starttls = $smtp_starttls, \
-                 smtp_password_ciphertext = $smtp_password_ciphertext, \
-                 smtp_password_nonce = $smtp_password_nonce, \
-                 api_url = $api_url, \
-                 api_key_ciphertext = $api_key_ciphertext, \
-                 api_key_nonce = $api_key_nonce, \
-                 secret_key_version = $secret_key_version, \
-                 created_at = IF created_at = NONE THEN time::now() ELSE created_at END, \
-                 updated_at = time::now()",
-            )
-            .bind(("record_id", tenant_record_id))
-            .bind(("scope_id", tenant_id.to_string()))
+        let settings = Settings {
             // `enabled` keeps the schema's non-null column populated; only
             // `enabled_override` carries intent.
-            .bind(("enabled", input.enabled.unwrap_or(true)))
-            .bind(("enabled_override", input.enabled))
-            .bind(("from_name", input.from_name.clone().unwrap_or_default()))
-            .bind(("from_email", input.from_email.clone().unwrap_or_default()))
-            .bind(("reply_to", input.reply_to.clone().flatten()))
-            .bind(("reply_to_overridden", input.reply_to.is_some()))
-            .bind(("provider_kind", provider_kind))
-            .bind(("smtp_host", enc.smtp_host))
-            .bind(("smtp_port", enc.smtp_port))
-            .bind(("smtp_username", enc.smtp_username))
-            .bind(("smtp_starttls", enc.smtp_starttls))
-            .bind(("smtp_password_ciphertext", enc.smtp_password_ciphertext))
-            .bind(("smtp_password_nonce", enc.smtp_password_nonce))
-            .bind(("api_url", enc.api_url))
-            .bind(("api_key_ciphertext", enc.api_key_ciphertext))
-            .bind(("api_key_nonce", enc.api_key_nonce))
-            .bind(("secret_key_version", enc.secret_key_version))
-            .await
-            .map_err(DbError::from)?
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
+            enabled: input.enabled.unwrap_or(true),
+            from_name: input.from_name.clone().unwrap_or_default(),
+            from_email: input.from_email.clone().unwrap_or_default(),
+            reply_to: input.reply_to.clone().flatten(),
+            overrides: Some((input.enabled, input.reply_to.is_some())),
+        };
+        self.save("tenant", tenant_id, input.provider.as_ref(), &settings)
+            .await?;
 
         Ok(input)
     }

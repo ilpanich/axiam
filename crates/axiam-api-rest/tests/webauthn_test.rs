@@ -19,6 +19,10 @@ use axiam_api_rest::state::AppState;
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{AUD_USER, issue_access_token};
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::ssf::{
+    NewSsfStream, SsfDeliveryMethod, SsfEventType, SsfFuture, SsfOutbox, SsfOutboxError,
+    SsfPendingEvent, SsfStream, SsfStreamStatus, SsfSubjectFormat,
+};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{OrganizationRepository, TenantRepository, UserRepository};
@@ -1181,4 +1185,217 @@ async fn setup_register_finish_refuses_the_same_tokens_start_refuses() {
         }))
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 401);
+}
+
+// ---------------------------------------------------------------------------
+// #1122: the credential change is announced once the factor is stored
+// ---------------------------------------------------------------------------
+
+#[path = "support/event_gate.rs"]
+mod event_gate;
+
+/// What fails after a forced enrolment has stored its factor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FailsAfterStore {
+    /// A reactor refuses the sign-in's tokens.
+    SignIn,
+    /// The write that marks MFA as required.
+    EnableMfa,
+}
+
+#[derive(Default)]
+struct RecordingOutbox {
+    submitted: std::sync::Mutex<Vec<(String, Value)>>,
+}
+
+impl SsfOutbox for RecordingOutbox {
+    fn submit<'a>(
+        &'a self,
+        _stream: &'a SsfStream,
+        event: &'a SsfPendingEvent,
+    ) -> SsfFuture<'a, Result<(), SsfOutboxError>> {
+        self.submitted
+            .lock()
+            .unwrap()
+            .push((event.event_uri.clone(), event.event.clone()));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A tenant that enforces MFA, with a receiver of credential changes.
+async fn enforcing_tenant_with_receiver() -> (Surreal<TestDb>, Uuid, Uuid, Uuid) {
+    use axiam_core::models::settings::system_defaults;
+    use axiam_core::repository::{SettingsRepository, SsfStreamRepository};
+
+    let (db, org_id, tenant_id, user_id) = setup().await;
+    let mut settings = system_defaults();
+    settings.mfa_enforced = true;
+    settings.ssf_enabled = true;
+    axiam_db::SurrealSettingsRepository::new(db.clone())
+        .set_org_settings(org_id, settings)
+        .await
+        .unwrap();
+    axiam_db::SurrealSsfStreamRepository::new(db.clone(), None)
+        .create(NewSsfStream {
+            tenant_id,
+            receiver_client_id: "receiver".into(),
+            audience: "https://rp.example.test/ssf".into(),
+            description: None,
+            delivery_method: SsfDeliveryMethod::Poll,
+            endpoint_url: None,
+            authorization_header: None,
+            events_allowed: vec![SsfEventType::CredentialChange],
+            events_requested: vec![SsfEventType::CredentialChange],
+            subject_format: SsfSubjectFormat::IssSub,
+            status: SsfStreamStatus::Enabled,
+            status_reason: None,
+        })
+        .await
+        .unwrap();
+    (db, org_id, tenant_id, user_id)
+}
+
+macro_rules! failing_app {
+    ($db:expr, $auth:expr, $outbox:expr, $fails:expr) => {{
+        let mut state = AppState::for_test($db.clone(), $auth.clone());
+        state.ssf.bind_outbox($outbox.clone() as Arc<dyn SsfOutbox>);
+        if $fails == FailsAfterStore::SignIn {
+            let (gate, _) = event_gate::denying(&["token.pre_issue"]);
+            state.auth_service = state.auth_service.clone().with_reactor_gate(gate);
+        } else {
+            $db.query(
+                "DEFINE EVENT refuse_mfa ON TABLE user WHEN $after.mfa_enabled = true \
+                 THEN { THROW 'refused by the test' }",
+            )
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        }
+        test::init_service(
+            App::new()
+                .app_data(web::Data::new($auth.clone()))
+                .app_data(web::Data::new(state))
+                .app_data(web::Data::new(
+                    Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
+                ))
+                .configure(|cfg| {
+                    register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())
+                }),
+        )
+        .await
+    }};
+}
+
+fn post(uri: &str, body: Value) -> actix_http::Request {
+    test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(uri)
+        .set_json(body)
+        .to_request()
+}
+
+#[actix_web::test]
+async fn a_totp_setup_whose_sign_in_fails_still_announces_the_stored_factor() {
+    let (db, org_id, tenant_id, user_id) = enforcing_tenant_with_receiver().await;
+    let auth = test_auth_config();
+    let outbox = Arc::new(RecordingOutbox::default());
+    let app = failing_app!(db, auth, outbox, FailsAfterStore::SignIn);
+
+    let token = setup_token_for(&app, org_id, tenant_id, "wa-user-a").await;
+    let resp = test::call_service(
+        &app,
+        post(
+            "/api/v1/auth/mfa/setup/enroll",
+            json!({ "setup_token": token }),
+        ),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    let secret = totp_rs::Secret::try_from_base32(body["secret_base32"].as_str().unwrap())
+        .unwrap()
+        .as_bytes()
+        .to_vec();
+    let code = totp_rs::Builder::new()
+        .with_algorithm(totp_rs::Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(1)
+        .with_step_duration(30)
+        .with_secret(secret)
+        .with_issuer(Some("AXIAM-Test"))
+        .with_account_name("wa-user-a@example.com")
+        .build()
+        .unwrap()
+        .generate_current()
+        .to_string();
+    // A wrong code stores nothing and announces nothing.
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let confirm = |code: &str| {
+        post(
+            "/api/v1/auth/mfa/setup/confirm",
+            json!({ "setup_token": token, "totp_code": code }),
+        )
+    };
+    let resp = test::call_service(&app, confirm(wrong)).await;
+    assert_ne!(resp.status().as_u16(), 200);
+    assert!(outbox.submitted.lock().unwrap().is_empty());
+
+    let resp = test::call_service(&app, confirm(&code)).await;
+    assert_ne!(resp.status().as_u16(), 200, "the sign-in is refused");
+    let user = SurrealUserRepository::new(db.clone())
+        .get_by_id(tenant_id, user_id)
+        .await
+        .unwrap();
+    assert!(user.mfa_enabled, "the factor is stored");
+
+    // The token is spent: a retry stores and announces nothing more.
+    test::call_service(&app, confirm(&code)).await;
+    let sent = outbox.submitted.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "one stored factor, one event");
+    assert_eq!(sent[0].0, SsfEventType::CredentialChange.uri());
+    assert_eq!(sent[0].1["credential_type"], "app");
+    assert_eq!(sent[0].1["change_type"], "create");
+}
+
+#[actix_web::test]
+async fn a_passkey_setup_that_fails_after_storing_still_announces_the_credential() {
+    use axiam_core::repository::WebauthnCredentialRepository;
+
+    for fails in [FailsAfterStore::SignIn, FailsAfterStore::EnableMfa] {
+        let (db, org_id, tenant_id, user_id) = enforcing_tenant_with_receiver().await;
+        let auth = test_auth_config();
+        let outbox = Arc::new(RecordingOutbox::default());
+        let app = failing_app!(db, auth, outbox, fails);
+
+        let token = setup_token_for(&app, org_id, tenant_id, "wa-user-a").await;
+        let resp = test::call_service(&app, setup_start(&token).to_request()).await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: Value = test::read_body_json(resp).await;
+        let challenge = body["challenge"]["publicKey"]["challenge"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let finish = post(
+            "/api/v1/auth/webauthn/setup/register/finish",
+            json!({
+                "setup_token": token,
+                "state_token": body["state_token"].as_str().unwrap(),
+                "credential_name": "key",
+                "response": sa43_none_registration(&challenge),
+            }),
+        );
+        let resp = test::call_service(&app, finish).await;
+        assert_ne!(resp.status().as_u16(), 200, "{fails:?}");
+
+        let stored = axiam_db::repository::SurrealWebauthnCredentialRepository::new(db.clone())
+            .list_by_user(tenant_id, user_id)
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 1, "{fails:?}: the credential is stored");
+        let sent = outbox.submitted.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "{fails:?}: one stored factor, one event");
+        assert_eq!(sent[0].0, SsfEventType::CredentialChange.uri());
+        assert_eq!(sent[0].1["change_type"], "create");
+    }
 }

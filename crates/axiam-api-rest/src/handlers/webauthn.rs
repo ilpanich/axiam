@@ -747,6 +747,10 @@ pub async fn setup_finish_registration<C: Connection + Clone>(
         )
         .await?;
 
+    // G-5 (D-52): the first factor of a forced enrolment. Announced now that it
+    // is stored: what follows may still fail (#1122).
+    emit_registered(&state, tenant_id, user_id, &cred).await;
+
     // Unlike `finish_registration`, a failure here **is** the request's
     // failure. There, the credential is registered from a profile page the user
     // is already signed in to, so leaving `mfa_enabled` off is a state the next
@@ -761,9 +765,6 @@ pub async fn setup_finish_registration<C: Connection + Clone>(
         .mfa_method_service
         .enable_after_enrollment(tenant_id, user_id)
         .await?;
-
-    // G-5 (D-52): the first factor of a forced enrolment.
-    emit_registered(&state, tenant_id, user_id, &cred).await;
 
     // The tenant's user-verification policy decides whether `user` is
     // truthful, and it is read again rather than carried from `start`: the

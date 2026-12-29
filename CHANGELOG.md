@@ -147,6 +147,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A forced first-factor enrolment sends the SSF `credential-change` as soon as the factor is stored. Until now a
+  TOTP setup whose sign-in then failed, and a passkey setup whose account could not be marked as requiring
+  MFA, stored the factor and told no receiver ([#1122](https://github.com/ilpanich/axiam/issues/1122)).
 - Activating an account that was already `Locked` when its account-lock report was filed now sends the SSF
   `account-enabled` that answers the report's `account-disabled`, once, whether the user routes or SCIM
   activate it (schema v149) ([#1111](https://github.com/ilpanich/axiam/issues/1111)).

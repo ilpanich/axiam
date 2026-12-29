@@ -1474,34 +1474,29 @@ pub async fn setup_confirm_mfa<C: Connection + Clone>(
     // WebAuthn setup twins. A pending TOTP enrolment is not a factor, so the
     // confirmation of the enrolment this token started is still admitted.
     crate::handlers::webauthn::setup_token_registration_context(&state, &b.setup_token).await?;
-    let out = state
+    let spent = state
         .auth_service
-        .confirm_mfa_with_setup_token(
-            &b.setup_token,
-            &b.totp_code,
-            client_ip(&req),
-            user_agent(&req),
-        )
+        .store_totp_with_setup_token(&b.setup_token, &b.totp_code)
         .await?;
     // G-5 (D-52): the first factor of a forced enrolment, a TOTP authenticator.
-    // The token was just accepted above, so decoding it again names the same
-    // account; a failure here is not the request's failure.
-    if let Ok((user_id, tenant_id, _org_id)) =
-        state.auth_service.decode_setup_token(&b.setup_token).await
-    {
-        state
-            .ssf
-            .emitter
-            .credential_changed(
-                tenant_id,
-                user_id,
-                CredentialType::App,
-                ChangeType::Create,
-                InitiatingEntity::User,
-                CredentialDetail::default(),
-            )
-            .await;
-    }
+    // Announced now that it is stored: the sign-in below may still be refused
+    // (#1122).
+    state
+        .ssf
+        .emitter
+        .credential_changed(
+            spent.tenant_id(),
+            spent.user_id(),
+            CredentialType::App,
+            ChangeType::Create,
+            InitiatingEntity::User,
+            CredentialDetail::default(),
+        )
+        .await;
+    let out = state
+        .auth_service
+        .complete_totp_setup_login(spent, client_ip(&req), user_agent(&req))
+        .await?;
 
     cookie_response_from_output(
         &out,

@@ -2927,6 +2927,23 @@ impl<
         ip_address: Option<String>,
         user_agent: Option<String>,
     ) -> AxiamResult<LoginOutput> {
+        let spent = self
+            .store_totp_with_setup_token(setup_token, totp_code)
+            .await?;
+        self.complete_totp_setup_login(spent, ip_address, user_agent)
+            .await
+    }
+
+    /// The first half of [`Self::confirm_mfa_with_setup_token`]: verify the
+    /// code, spend the token and store the factor.
+    ///
+    /// Apart from the sign-in so that a caller can announce the stored factor
+    /// whatever the sign-in then does (#1122).
+    pub async fn store_totp_with_setup_token(
+        &self,
+        setup_token: &str,
+        totp_code: &str,
+    ) -> AxiamResult<SpentSetupToken> {
         let ids = self.decode_mfa_setup_token(setup_token).await?;
         let (tenant_id, user_id) = (ids.tenant_id, ids.user_id);
         // SR1-2: a token with no `jti` can never be spent, so it is refused
@@ -2949,7 +2966,17 @@ impl<
         let spent = self.spend_decoded_setup_token(ids).await?;
         self.activate_enrolment(tenant_id, user_id, verified)
             .await?;
+        Ok(spent)
+    }
 
+    /// The second half of [`Self::confirm_mfa_with_setup_token`]: the sign-in,
+    /// with the token [`Self::store_totp_with_setup_token`] spent.
+    pub async fn complete_totp_setup_login(
+        &self,
+        spent: SpentSetupToken,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+    ) -> AxiamResult<LoginOutput> {
         self.complete_setup_token_login(
             spent,
             // Same evidence as `verify_mfa`: the setup token descends from a

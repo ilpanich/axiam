@@ -797,7 +797,7 @@ pub fn build_ssf_configuration(config: &AuthConfig, tenant_id: Uuid) -> SsfConfi
     let root = config.root_issuer();
     SsfConfiguration {
         spec_version: SSF_SPEC_VERSION.to_owned(),
-        jwks_uri: format!("{issuer}/oauth2/jwks"),
+        jwks_uri: crate::oidc::jwks_uri(&issuer),
         issuer,
         delivery_methods_supported: vec![
             PUSH_DELIVERY_METHOD_URI.to_owned(),

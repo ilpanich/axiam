@@ -520,6 +520,19 @@ async fn discovery_advertises_only_the_endpoints_v1_actually_serves() {
         doc["resource_registration_endpoint"],
         "https://id.test.example/uma2/rreg/resource_set"
     );
+    // Fetched, not compared with a constant: the address has to answer.
+    let jwks_path = doc["jwks_uri"]
+        .as_str()
+        .and_then(|uri| uri.strip_prefix("https://id.test.example"))
+        .expect("jwks_uri under the issuer");
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(jwks_path)
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 200, "{jwks_path} must be served");
+    let jwks: Value = test::read_body_json(resp).await;
+    assert_eq!(jwks["keys"].as_array().map(Vec::len), Some(1));
     assert!(
         doc.get("claims_interaction_endpoint").is_none(),
         "claims-gathering is deferred to v2 and must not be advertised"

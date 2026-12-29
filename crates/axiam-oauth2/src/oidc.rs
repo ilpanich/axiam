@@ -520,7 +520,7 @@ pub fn build_discovery_document_for(
         authorization_endpoint: tenant_scoped(format!("{issuer}/oauth2/authorize"), tenant_id),
         token_endpoint: tenant_scoped(endpoint!(issuer, "/oauth2/token"), tenant_id),
         userinfo_endpoint: endpoint!(issuer, "/oauth2/userinfo"),
-        jwks_uri: format!("{issuer}/oauth2/jwks"),
+        jwks_uri: jwks_uri(issuer),
         revocation_endpoint: tenant_scoped(endpoint!(issuer, "/oauth2/revoke"), tenant_id),
         introspection_endpoint: tenant_scoped(endpoint!(issuer, "/oauth2/introspect"), tenant_id),
         device_authorization_endpoint: tenant_scoped(
@@ -726,6 +726,12 @@ impl From<&JwtKey> for Jwk {
             },
         }
     }
+}
+
+/// The address of the deployment's key set under `issuer`: the `jwks_uri` of
+/// every discovery document (OpenID, SSF, UMA).
+pub fn jwks_uri(issuer: &str) -> String {
+    format!("{issuer}/oauth2/jwks")
 }
 
 /// The JWKS document at `now`: the active signing key first, then the next and

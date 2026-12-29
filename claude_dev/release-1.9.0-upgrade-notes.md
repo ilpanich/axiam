@@ -185,3 +185,9 @@ signing key" in the deployment guide describes.
 **Going back to 1.8.** It ignores the three settings and knows the active key only. Do it before the switch, or
 after it once the old key's tokens have expired. In between, a token of the other key is
 refused, and its holder has to refresh it.
+
+## The UMA document names the right address for the keys
+
+`jwks_uri` in `/.well-known/uma2-configuration` is now `{issuer}/oauth2/jwks`. Until now it was
+`{issuer}/.well-known/jwks.json`, which answers `404`. A client that worked around it with the OpenID document
+or a fixed address keeps working; a rewrite of the old path in a proxy is no longer needed.

@@ -97,6 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `jwks_uri` in `/.well-known/uma2-configuration` names `/oauth2/jwks`, where the keys are, as the OpenID
+  document does. It named `/.well-known/jwks.json`, which does not exist.
 - A message the broker could not route is no longer counted as sent. Publishes to AXIAM's queues are
   `mandatory`; until now the broker acknowledged and dropped a message for a missing queue, so a webhook
   (or SSF, SCIM, CIBA) retry, a queued mail or an authorization answer on `axiam.authz.response` could be

@@ -256,7 +256,7 @@ pub async fn uma2_configuration(auth_config: web::Data<AuthConfig>) -> HttpRespo
         introspection_endpoint: format!("{issuer}/oauth2/introspect"),
         permission_endpoint: format!("{issuer}/uma2/perm"),
         resource_registration_endpoint: format!("{issuer}/uma2/rreg/resource_set"),
-        jwks_uri: format!("{issuer}/.well-known/jwks.json"),
+        jwks_uri: axiam_oauth2::oidc::jwks_uri(&issuer),
         issuer,
         grant_types_supported: vec![UMA_TICKET_GRANT_TYPE.to_string()],
         uma_profiles_supported: vec![],

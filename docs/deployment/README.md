@@ -1506,7 +1506,9 @@ the run. The counts go to standard output, everything else to standard error.
   `AT_REST_FORMAT` to be `envelope` or `envelope_only`. `rekey --to-legacy` needs
   `compat_1_8`. `--status` and `--dry-run` run in any format.
 - It needs the datastore and the secret provider, not the broker, and it applies
-  no migration: run it once the new release has started.
+  no migration: run it once the new release has started. That start matters: a
+  1.9 migration fills columns that rows from early releases lack, and without it
+  the database refuses to update such a row.
 - It leaves GDPR export files (`export_job`) and CIBA ping data (`ciba_request`)
   alone: they expire, after 24 hours and after minutes.
 - A value that changes while it runs keeps the change, and the same run comes back
@@ -1693,8 +1695,9 @@ steps 1 and 2, wait two minutes, do steps 6, 8 and 9.
 `rekey` ends with exit code 1 and lists each such value by table, row ID and
 column. The listed values are the cause; the other values of the same rows and all
 other rows are done. A line that says `the database refused the update` names the
-field the database does not accept, and nothing in that row was changed. After a
-database error, run it again.
+field the database does not accept, and nothing in that row was changed: start the
+new release once, so that its migrations run, then run `rekey` again. After any
+other database error, run it again.
 For a value that no key opens, running it again changes nothing. AXIAM cannot
 use that value either, so go through this in order:
 

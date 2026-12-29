@@ -74,6 +74,7 @@ All taken by the maintainer on 2026-12-28, with the multiple-choice tool. No def
 | #1126 | No change; documented behaviour. The maintainer closes the issue |
 | axiam-rust-sdk#180 | Works for origins on the CORS list too: the server allows credentials and exposes the CSRF header for listed origins only. The list stays empty by default. Upgrade note |
 | axiam-rust-sdk#180, after a reload | (same day, during execution) `GET /api/v1/auth/me` also returns `X-CSRF-Token`, so that a page on another listed origin keeps its session after a reload. Additive, contract 1.76 |
+| Migration v147 (B2) | (2026-12-29, during execution) Approved, although it is not purely additive: it fills required fields that old rows lack with the default the server already assumes, and overwrites nothing |
 | Failed role restore (K4) | Additive fields in Java, Swift and Kotlin; in C the public structure grows and the SOVERSION goes from 5 to 6 |
 
 ## 4. Work list
@@ -382,3 +383,13 @@ the ordinary one redefines the root user and would sign out running servers. *Al
 from the environment is reported at start; three tests of the audit replay recipe that `f2e6133` had broken pass again. *Tests:* about 4,000 in the
 affected crates, `rekey_test` also with the built binary against SurrealDB 4.0.0. *Open:* `rekey` beside a serving server, with Vault, and as a
 Kubernetes Job (wave 7); the CI variable for these tests has not run in CI yet.
+
+### Fixes after the reviews of wave 2 (#1105): `2cc1111`, `5c78d7f`, `293eb80`, `fe9291a`, `0504d34`, `ca46e82`, `c954350`, `4468dd1`, `8acdea7`, `2ea4d5a`
+
+Two independent reviews: scripts and guides (1 high, 5 medium, 6 low), server and `rekey` (2 medium, 7 low, 3 gaps in tests). All are fixed.
+*Scripts:* a rollback in strict mode starts in the mode that reads both forms; 1.8.0 is refused on new data also after an interrupted restore; the tests
+run the real scripts. *Server:* a row the database refuses is listed and the run goes on; rows that change meanwhile are tried three times, then exit code 3;
+under `envelope_only` old-form values are refused, not rewritten; a mail save cannot bring back an old ciphertext; an MFA confirmation survives a `rekey`;
+one damaged value no longer blocks the others of its row; warnings go to standard error. Migration v147, see section 3. *Tests:* `rekey_test` 22, also with
+the built binary against SurrealDB 4.0.0; the races are stepped statement by statement instead of with sleeps; `encrypt_format_test.sh` 171 checks.
+*Not verified:* a connection lost in the middle of a run (read only); two transactions that overlap inside the server.

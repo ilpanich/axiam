@@ -191,25 +191,25 @@ export const REFERENCE_PAGES: DocPage[] = [
       },
       {
         type: "table",
-        headers: ["Plan (2026-09-25)", "Modules", "PASSED", "REVIEW", "SKIPPED", "WARNING", "FAILED"],
+        headers: ["Plan (2026-12-29)", "Modules", "PASSED", "REVIEW", "SKIPPED", "WARNING", "FAILED"],
         rows: [
           ["`oidcc-basic-static`", "35", "30", "4", "1", "0", "0"],
-          ["`fapi2-security-profile-final-mtls`", "37", "34", "2", "0", "1", "0"],
-          ["`fapi2-security-profile-final-self-signed`", "37", "34", "2", "0", "1", "0"],
-          ["`fapi2-security-profile-final-private-key-jwt`", "56", "52", "2", "1", "1", "0"],
+          ["`fapi2-security-profile-final-mtls`", "38", "35", "2", "0", "1", "0"],
+          ["`fapi2-security-profile-final-self-signed`", "38", "35", "2", "0", "1", "0"],
+          ["`fapi2-security-profile-final-private-key-jwt`", "53", "48", "2", "2", "1", "0"],
         ],
       },
       {
         type: "warn",
-        text: "**165 modules, zero** `FAILED` **— and that is not a certification.** It is a self-run against a working-tree build. The `REVIEW` and `WARNING` verdicts are published rather than counted as passes: a `REVIEW` is a screenshot-evidence module the suite cannot decide automatically and a human must judge, and the one `WARNING` per FAPI plan is a module that now runs where it used to be skipped. `conformance-run` itself exits non-zero on them. No submission has been made.",
+        text: "**164 modules, none ending** `FAILED` **— and that is not a certification.** It is a self-run. The `REVIEW` and `WARNING` verdicts are published rather than counted as passes: a `REVIEW` is a screenshot-evidence module the suite cannot decide automatically and a human must judge, and the one `WARNING` per FAPI plan is the `claims` module, which reports claims AXIAM withholds from FAPI clients and extra ones it adds. `conformance-run` itself exits non-zero on them. No submission has been made.",
       },
       {
         type: "p",
-        text: `The table is the 2026-09-25 sweep — the latest full run of all four plans, against a host build of \`1.0.0-beta16\` with a lockfile-wide dependency update. Its counts are the 2026-09-18 sweep's: the same ten modules end \`REVIEW\`, and the one \`WARNING\` per FAPI plan is the same module. Each of the ten \`REVIEW\` modules uploaded one screenshot, and all ten are [published and matched to the condition they answer](${GH_BLOB}/docs/conformance/evidence/2026-09-25/README.md). The eight modules that passed only when run individually after 2026-09-14 are passes in this sweep. The 2026-09-18 and 2026-09-11 runs stand in the archive beside it.`,
+        text: `The table is the 2026-12-29 run: the AXIAM deployed at \`id.axiam.tech\`, tested by the Foundation's hosted suite, version 5.3.6. The same ten modules end \`REVIEW\` and the same one per FAPI plan ends \`WARNING\` as on 2026-09-25; the module counts moved with the suite's version. One mTLS module failed twice, because the sign-in came after the 60-second request had expired, and passed when re-run. Each of the ten \`REVIEW\` modules uploaded one screenshot, and all ten are [published and matched to the condition they answer](${GH_BLOB}/docs/conformance/evidence/2026-12-29/README.md). The earlier runs stand in the archive beside it.`,
       },
       {
         type: "p",
-        text: `On 2026-10-05 the [\`fapi-conformance.yml\`](${GH_BLOB}/.github/workflows/fapi-conformance.yml) workflow — dispatched by hand, never on a pull request — ran the three FAPI plans end to end in CI for the first time. Every module that finishes without a browser passed, matching the 2026-09-25 baseline with nothing \`FAILED\`; the rest, the \`REVIEW\` and \`WARNING\` modules among them, waited for a browser an unattended runner does not have and gave no verdict. That run is a **smoke run** built from the checkout, not evidence: the reports above remain the 2026-09-25 sweep.`,
+        text: `On 2026-10-05 the [\`fapi-conformance.yml\`](${GH_BLOB}/.github/workflows/fapi-conformance.yml) workflow — dispatched by hand, never on a pull request — ran the three FAPI plans end to end in CI for the first time. Every module that finishes without a browser passed, matching the 2026-09-25 baseline with nothing \`FAILED\`; the rest, the \`REVIEW\` and \`WARNING\` modules among them, waited for a browser an unattended runner does not have and gave no verdict. That run is a **smoke run** built from the checkout, not evidence: it is not what the table above shows.`,
       },
       {
         type: "p",

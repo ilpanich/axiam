@@ -32,6 +32,15 @@ It is prepared and **unsent**: the maintainer runs the suites and sends it.
 
 ## What is here
 
+**The latest run, 2026-12-29**: all four plans, by the maintainer, against the AXIAM
+deployed at `id.axiam.tech` with the Foundation's hosted suite 5.3.6. 164 modules:
+148 `PASSED`, 10 `REVIEW`, 3 `WARNING`, 3 `SKIPPED`, none ending `FAILED`. The reports are
+in [`index.md`](index.md); the plan ids, the skip reasons, the one module that was re-run
+and the screenshots are in
+[`evidence/2026-12-29/`](evidence/2026-12-29/README.md); what each verdict means for
+AXIAM is in [`REVIEW-JUDGEMENTS.md`](REVIEW-JUDGEMENTS.md). The AXIAM image digest was not
+recorded, so this is not submission evidence yet.
+
 The first run, 2026-09-08, against suite `release-v5.2.4`
 (`sha256:3a2615ed95a7f3bb92d545b4c65c0268f82a3893d6cd97fd98fd8e44eb15d81f`),
 with AXIAM built from the W9 working tree — **not** a release image, and

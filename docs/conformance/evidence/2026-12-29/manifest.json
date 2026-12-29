@@ -1,0 +1,102 @@
+[
+  {
+    "plan": "fapi2-security-profile-final-mtls",
+    "module": "fapi2-security-profile-final-ensure-unsigned-authorization-request-without-using-par-fails",
+    "testId": "zrjCDdgJfBkKNF6",
+    "condition": "If the server does not return an invalid_request error back to the client, it must show an error page saying the request is invalid as it is missing the request_object - upload a screenshot of the error page.",
+    "image": "fapi2-security-profile-final-mtls__ensure-unsigned-authorization-request-without-using-par-fails__824c470291.jpg",
+    "md5": "824c470291474d89892e4c3d630e24ac",
+    "bytes": 23577,
+    "images_uploaded": 1
+  },
+  {
+    "plan": "fapi2-security-profile-final-mtls",
+    "module": "fapi2-security-profile-final-par-ensure-reused-request-uri-prior-to-auth-completion-succeeds",
+    "testId": "gzqnRFOmdmQpMwJ",
+    "condition": "The login page should be shown, if not upload a screenshot of the error page.",
+    "image": "fapi2-security-profile-final-mtls__par-ensure-reused-request-uri-prior-to-auth-completion-succeeds__e16247ad00.jpg",
+    "md5": "e16247ad00b1d250466efaefd9afa7bf",
+    "bytes": 24180,
+    "images_uploaded": 1
+  },
+  {
+    "plan": "fapi2-security-profile-final-private-key-jwt",
+    "module": "fapi2-security-profile-final-ensure-unsigned-authorization-request-without-using-par-fails",
+    "testId": "UECjqieuJDsKen4",
+    "condition": "If the server does not return an invalid_request error back to the client, it must show an error page saying the request is invalid as it is missing the request_object - upload a screenshot of the error page.",
+    "image": "fapi2-security-profile-final-private-key-jwt__ensure-unsigned-authorization-request-without-using-par-fails__824c470291.jpg",
+    "md5": "824c470291474d89892e4c3d630e24ac",
+    "bytes": 23577,
+    "images_uploaded": 1
+  },
+  {
+    "plan": "fapi2-security-profile-final-private-key-jwt",
+    "module": "fapi2-security-profile-final-par-ensure-reused-request-uri-prior-to-auth-completion-succeeds",
+    "testId": "hNoDpGVOfL5JO5h",
+    "condition": "The login page should be shown, if not upload a screenshot of the error page.",
+    "image": "fapi2-security-profile-final-private-key-jwt__par-ensure-reused-request-uri-prior-to-auth-completion-succeeds__e16247ad00.jpg",
+    "md5": "e16247ad00b1d250466efaefd9afa7bf",
+    "bytes": 24180,
+    "images_uploaded": 1
+  },
+  {
+    "plan": "fapi2-security-profile-final-self-signed",
+    "module": "fapi2-security-profile-final-ensure-unsigned-authorization-request-without-using-par-fails",
+    "testId": "sAZa1JFCg1uUHhX",
+    "condition": "If the server does not return an invalid_request error back to the client, it must show an error page saying the request is invalid as it is missing the request_object - upload a screenshot of the error page.",
+    "image": "fapi2-security-profile-final-self-signed__ensure-unsigned-authorization-request-without-using-par-fails__824c470291.jpg",
+    "md5": "824c470291474d89892e4c3d630e24ac",
+    "bytes": 23577,
+    "images_uploaded": 1
+  },
+  {
+    "plan": "fapi2-security-profile-final-self-signed",
+    "module": "fapi2-security-profile-final-par-ensure-reused-request-uri-prior-to-auth-completion-succeeds",
+    "testId": "ubYMKBS9OfaRPrv",
+    "condition": "The login page should be shown, if not upload a screenshot of the error page.",
+    "image": "fapi2-security-profile-final-self-signed__par-ensure-reused-request-uri-prior-to-auth-completion-succeeds__e16247ad00.jpg",
+    "md5": "e16247ad00b1d250466efaefd9afa7bf",
+    "bytes": 24180,
+    "images_uploaded": 1
+  },
+  {
+    "plan": "oidcc-basic-static",
+    "module": "oidcc-prompt-login",
+    "testId": "6bWuDVDj7aMxS4V",
+    "condition": "The server must ask the user to login for a second time; a screenshot of this must be uploaded.",
+    "image": "oidcc-basic-static__prompt-login__1230c3b42e.jpg",
+    "md5": "1230c3b42e17646ccfa588fc4106c33f",
+    "bytes": 24192,
+    "images_uploaded": 1
+  },
+  {
+    "plan": "oidcc-basic-static",
+    "module": "oidcc-max-age-1",
+    "testId": "hIUCEVZ54IB2lEc",
+    "condition": "The server must ask the user to login for a second time; a screenshot of this must be uploaded.",
+    "image": "oidcc-basic-static__max-age-1__c078bfae98.jpg",
+    "md5": "c078bfae9867048536538ccb01fbde61",
+    "bytes": 24196,
+    "images_uploaded": 1
+  },
+  {
+    "plan": "oidcc-basic-static",
+    "module": "oidcc-ensure-registered-redirect-uri",
+    "testId": "b3R73XGVDFGn9pk",
+    "condition": "Show redirect URI error page",
+    "image": "oidcc-basic-static__ensure-registered-redirect-uri__9d1d47a100.jpg",
+    "md5": "9d1d47a100e82703ddbe0ba65fe50f6c",
+    "bytes": 19889,
+    "images_uploaded": 1
+  },
+  {
+    "plan": "oidcc-basic-static",
+    "module": "oidcc-ensure-request-object-with-redirect-uri",
+    "testId": "71G5GNqZDHwdlTo",
+    "condition": "Show redirect URI error page",
+    "image": "oidcc-basic-static__ensure-request-object-with-redirect-uri__9d1d47a100.jpg",
+    "md5": "9d1d47a100e82703ddbe0ba65fe50f6c",
+    "bytes": 19889,
+    "images_uploaded": 1
+  }
+]

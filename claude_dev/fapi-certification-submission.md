@@ -340,6 +340,15 @@ is a working tree, not a release image).
 | Contact for the Foundation | the maintainer | `<maintainer contact>` |
 | The Foundation's request or certification id, once opened | the Foundation | `<id issued by the Foundation>` |
 
+**What the run of 2026-12-29 already gives.** The plan ids, verdict counts, `REVIEW` and
+`WARNING` log ids and skipped modules are in
+[`evidence/2026-12-29/README.md`](../docs/conformance/evidence/2026-12-29/README.md) and
+the index of [`REVIEW-JUDGEMENTS.md`](../docs/conformance/REVIEW-JUDGEMENTS.md). They are
+not copied into the table yet, for two reasons: the AXIAM image digest was not
+recorded, and the `private-key-jwt` plan is to be repeated with PS256 client keys, which
+gives it new ids. If that repetition is the submission run, take that plan's values
+from it.
+
 ## 3. Files to attach
 
 Everything below is in the repository or produced by the run. Attach the dated

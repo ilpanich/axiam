@@ -41,7 +41,8 @@ Three rules keep the file honest.
 **Status of this revision.** The Basic OP entries (T23.1.6) and the FAPI 2.0
 entries (T23.1.7) are written from the 2026-09-25 reports and evidence, against
 the tree at `claude/phase23-w2`. No entry has been confirmed against a final run
-yet; every entry's verdict below is *proposed*. D-12 (an essential
+yet; every entry's verdict below is *proposed*. The 2026-12-29 paragraphs were added from
+that run's suite logs; the sign-off is still blank. D-12 (an essential
 `claims.id_token.auth_time` refused on `fapi2`) landed on the same branch as
 `1218dbe` (T23.1.4), after the FAPI claims entry was first drafted; the entry
 was re-read against that commit.
@@ -56,7 +57,21 @@ was re-read against that commit.
 | Basic OP | `oidcc-ensure-request-object-with-redirect-uri` | `d93KQKPrWLutU8W` | [`oidcc-basic-static__ensure-request-object-with-redirect-uri__f39dea4139.jpg`](evidence/2026-09-25/oidcc-basic-static__ensure-request-object-with-redirect-uri__f39dea4139.jpg) | Conformant on the evidence, with one point the live log must confirm |
 | FAPI 2.0 | `ensure-unsigned-authorization-request-without-using-par-fails` | `hubHxFIqq4NIObo` (`mtls`), `73MqxLgoSS6V38N` (`self-signed`), `c0Rb6Ejn7RpJoRQ` (`private-key-jwt`) | [`…__dc2918eeb2.jpg`](evidence/2026-09-25/fapi2-security-profile-final-mtls__ensure-unsigned-authorization-request-without-using-par-fails__dc2918eeb2.jpg), the same bytes for all three | Conformant on the evidence: an error page carrying `invalid_request`; two points the log must settle (wording; whether a sign-in came first — none can since #524) |
 | FAPI 2.0 | `par-ensure-reused-request-uri-prior-to-auth-completion-succeeds` | `H2OiSzJ5MolJxvg`, `yhcCDPi0oikE4FC`, `xHPfInpD8AbPbaU` | [`…__3bfc90363d.jpg`](evidence/2026-09-25/fapi2-security-profile-final-mtls__par-ensure-reused-request-uri-prior-to-auth-completion-succeeds__3bfc90363d.jpg) (`mtls`, `self-signed`), [`…__736d1520ee.jpg`](evidence/2026-09-25/fapi2-security-profile-final-private-key-jwt__par-ensure-reused-request-uri-prior-to-auth-completion-succeeds__736d1520ee.jpg) (`private-key-jwt`) | Conformant; the image is the login page, the log must show which visit it is |
-| FAPI 2.0 | `test-claims-parameter-identity-claims` (`WARNING`) | `E3LMGPfxxRnrBff`, `Ifh31qq9b0lDMpw`, `v440VDWfwxP7kKo` | none (a `WARNING` uploads nothing) | **Open.** Not the "claims not supported" deviation (discovery says `true`); the reason is in the log only |
+| FAPI 2.0 | `test-claims-parameter-identity-claims` (`WARNING`) | `E3LMGPfxxRnrBff`, `Ifh31qq9b0lDMpw`, `v440VDWfwxP7kKo` | none (a `WARNING` uploads nothing) | Accept, proposed; the maintainer decides. Three causes, read from the 2026-12-29 logs, all design decisions of AXIAM's |
+
+The 2026-12-29 run, against the deployed AXIAM at `id.axiam.tech` and the hosted suite
+5.3.6, ended the same modules with the same verdicts. Its logs answer most of the
+points this file left to the log; each entry has a "2026-12-29 run" paragraph.
+
+| Module | 2026-12-29 log |
+|---|---|
+| `oidcc-prompt-login` | `6bWuDVDj7aMxS4V` |
+| `oidcc-max-age-1` | `hIUCEVZ54IB2lEc` |
+| `oidcc-ensure-registered-redirect-uri` | `b3R73XGVDFGn9pk` |
+| `oidcc-ensure-request-object-with-redirect-uri` | `71G5GNqZDHwdlTo` |
+| `ensure-unsigned-authorization-request-without-using-par-fails` | `zrjCDdgJfBkKNF6` (`mtls`), `sAZa1JFCg1uUHhX` (`self-signed`), `UECjqieuJDsKen4` (`private-key-jwt`) |
+| `par-ensure-reused-request-uri-prior-to-auth-completion-succeeds` | `gzqnRFOmdmQpMwJ`, `ubYMKBS9OfaRPrv`, `hNoDpGVOfL5JO5h` |
+| `test-claims-parameter-identity-claims` (`WARNING`) | `1siiBZdX4sEspym`, `ueLFyBtJvcHpOkK`, `yiCtiXmFHTZOCd5` |
 
 The four Basic OP modules have been `REVIEW` in every Basic OP report since
 [2026-09-10](2026-09-10-oidcc-basic-static.md) and were `WAITING` (no assertion
@@ -172,6 +187,14 @@ the notice is the only thing that tells the first sign-in from the second, so an
 image without it belongs to the first visit and the module is not evidenced. The
 checklist in `claude_dev/fapi-conformance-runbook.md` has the item.
 
+**2026-12-29 run.** Log `6bWuDVDj7aMxS4V`, `REVIEW`, evidence
+[`…__1230c3b42e.jpg`](evidence/2026-12-29/oidcc-basic-static__prompt-login__1230c3b42e.jpg):
+the sign-in page with the notice "Please sign in again to continue.". The log
+settles the three points above. The first authorization completed and its ID token
+validated; the second request carried `prompt=login`; it completed too, and
+`CheckSecondIdTokenAuthTimeIsLaterIfPresent` succeeded (`auth_time` 1798548472,
+then 1798548478).
+
 **Open, for the maintainer.** None specific to this module. Whether a reviewer
 accepts one screenshot plus the log is the Foundation's decision; nothing in the
 repository decides it.
@@ -237,6 +260,13 @@ the module leaves the session more than a whole second old before it asks again,
 since AXIAM would not reauthenticate a session younger than the bound. The
 2026-09-25 image is itself the evidence that it did on that run; the log shows
 how.
+
+**2026-12-29 run.** Log `hIUCEVZ54IB2lEc`, `REVIEW`, evidence
+[`…__c078bfae98.jpg`](evidence/2026-12-29/oidcc-basic-static__max-age-1__c078bfae98.jpg):
+the same page and notice. The log settles the open point: the module sleeps two
+seconds (`WaitFor2Seconds`) before it sends `max_age=1`, and the session was four
+seconds old by then. The second ID token carries `auth_time`, later than the first
+(1798548505, then 1798548512), and the suite found it recent.
 
 **Open, for the maintainer.** None specific to this module.
 
@@ -318,6 +348,11 @@ that renders HTML is exercised for another error by
 This is an observation for a later hardening task and not a doubt about the
 behaviour, which the `400`/no-`Location` tests above pin.
 
+**2026-12-29 run.** Log `b3R73XGVDFGn9pk`, `REVIEW`, evidence
+[`…__9d1d47a100.jpg`](evidence/2026-12-29/oidcc-basic-static__ensure-registered-redirect-uri__9d1d47a100.jpg):
+the same page, title, message and error code. The suite recorded no callback, so
+the browser was not redirected.
+
 **Open, for the maintainer.** None.
 
 ---
@@ -376,6 +411,14 @@ rewritten rather than relied on.
 
 **Does the existing evidence suffice?** For the condition, yes, as for the
 previous module. The one point above is a reading of the log, not a new capture.
+
+**2026-12-29 run.** Log `71G5GNqZDHwdlTo`, `REVIEW`, evidence
+[`…__9d1d47a100.jpg`](evidence/2026-12-29/oidcc-basic-static__ensure-request-object-with-redirect-uri__9d1d47a100.jpg).
+The log settles the point above in favour of this entry: the module put the
+**unregistered** `…/callback_invalid` in the query and the registered `…/callback`
+inside the unsigned (`alg: none`) request object. The page therefore answers the
+query value, as step 2 says, and the registered value in the object did not rescue
+the request.
 
 **Open, for the maintainer.** Whether a reviewer expects an OP that does not
 support request objects to satisfy this module by the page alone is the
@@ -514,6 +557,21 @@ was asked for first, or if it was, that the reviewer is shown that; and, for the
 final run, that the image still says `invalid_request` (T23.1.1 changed the
 `fapi2` gate after the baseline, though not this refusal).
 
+**2026-12-29 run.** Logs `zrjCDdgJfBkKNF6` (`mtls`), `sAZa1JFCg1uUHhX` (`self-signed`),
+`UECjqieuJDsKen4` (`private-key-jwt`), each `REVIEW`, one image, the same bytes for
+all three
+([`…__824c470291.jpg`](evidence/2026-12-29/fapi2-security-profile-final-mtls__ensure-unsigned-authorization-request-without-using-par-fails__824c470291.jpg)):
+the error page, the PAR sentence and `invalid_request`. The logs confirm that the
+request carried its parameters in the query and no `request_uri`. They do **not**
+show whether a sign-in page came first: the suite records the redirect it asks for
+and the image it receives, and nothing in between. That half rests on the #524 tests
+above.
+
+The suite's source (`release-v5.3.6`) says when this module would end `PASSED`
+instead: when the error is redirected to the client's callback as `invalid_request`.
+AXIAM does not do that by decision (B5: the `redirect_uri` arrived by the channel
+`require_par` forbids), and the module accepts the page. No change is proposed.
+
 **Open, for the maintainer.** (1) The wording divergence above. (2) *Fixed by
 #524 (P23W2-03).* An anonymous request from a `require_par` client is now refused
 before the login hop, as `response_type` and a dead `request_uri` already were,
@@ -606,6 +664,17 @@ refusal for signing in on the first, in `drive-browser.mjs`, `STOP_AT_LOGIN_SUFF
 and the interval between the push and the second request, which must stay inside
 the 60-second lifetime or the second request is refused as gone, which is
 AXIAM working as intended and the module failing.
+
+**2026-12-29 run.** Logs `gzqnRFOmdmQpMwJ` (`mtls`), `ubYMKBS9OfaRPrv` (`self-signed`),
+`hNoDpGVOfL5JO5h` (`private-key-jwt`), each `REVIEW`, one image, the same bytes for
+all three
+([`…__e16247ad00.jpg`](evidence/2026-12-29/fapi2-security-profile-final-mtls__par-ensure-reused-request-uri-prior-to-auth-completion-succeeds__e16247ad00.jpg)):
+the sign-in page, without the re-authentication notice. The logs settle two points.
+The image belongs to the **second** visit: the suite opens the upload slot only when
+it sends the browser there again. That second visit came 6, 6 and 12 seconds after
+the push, inside the 60-second lifetime. They correct one expectation above: no
+callback was recorded, so the second visit did not sign in and complete. The suite
+finishes the module when the image arrives.
 
 **Open, for the maintainer.** None specific to this module.
 
@@ -732,6 +801,31 @@ to a failure; that would be a finding to judge before the submission, not a
 harness defect. It is unknown without a run whether the module requests `acr` or
 an essential `auth_time`.
 
+**2026-12-29 run: the reason, read from the logs.** Logs `1siiBZdX4sEspym` (`mtls`),
+`ueLFyBtJvcHpOkK` (`self-signed`), `yiCtiXmFHTZOCd5` (`private-key-jwt`), each
+`WARNING`. The module requests every standard claim listed in `claims_supported`,
+the same set in `id_token` and in `userinfo`, plus a random member the server must
+ignore. It requests neither `acr` nor `auth_time`, so the W1 and D-12 refusals do
+not apply to it, and its `sub` carries no value. Three conditions raised the
+warning, the same three on every variant:
+
+| Condition | What it found | Where it comes from |
+|---|---|---|
+| `EnsureIdentityClaimsContainRequestedClaims` | `phone_number`, `phone_number_verified` and `address` not returned | They are consent-gated and `claims` alone never releases them (`claims_request::RELEASABLE`); a `fapi2` client may not even register their scopes (`fapi.rs`, `SensitiveScopesOnFapiClient`) |
+| `CheckForUnexpectedClaimsInUserinfo` | `tenant_id`, `org_id` in UserInfo | AXIAM extension claims, listed in `claims_supported` |
+| `CheckForUnexpectedClaimsInIdToken` | `sid` in the ID token | The session claim of OpenID Connect Back-Channel and Front-Channel Logout. The suite's list of known claims (`release-v5.3.6`) does not have it |
+
+Every other requested claim was returned. The hypothesis above is therefore wrong:
+the module is satisfied by a claim in **either** place, so ignoring the `id_token`
+member does not raise the warning.
+
+The verdict changes only if all three findings go. That would mean releasing
+telephone and address to `fapi2` clients, or no longer listing them; removing
+`tenant_id` and `org_id` from UserInfo; and dropping the `sid` that logout uses to
+end one session rather than all. **Proposed judgement: accept the `WARNING` and
+publish it with this account.** OIDC Core §5.1.2 allows additional claims, and
+§5.5.1 lets the server leave a requested claim out.
+
 **Open, for the maintainer.** If the log shows the warning comes from identity
 claims requested in the `id_token` member being ignored, clearing it would mean
 honouring the `id_token` member of `claims` on the `fapi2` lane, or on the honour
@@ -748,6 +842,13 @@ variant, reason unread, not the "not supported" deviation.**
 ---
 
 # Open questions, collected
+
+**Answered by the 2026-12-29 run:** items 1, 2 and 4 (except whether a sign-in page
+preceded the unsigned-request refusal, which the suite does not log), and the cause
+asked for in item 5. The skipped modules are named, with their reasons, in the
+[evidence README](evidence/2026-12-29/README.md#skipped-modules). **Still the
+maintainer's:** items 3 and 5, the sign-off below, and the build digest the run was
+made against.
 
 For the maintainer. None of them blocks writing the entries above; each is
 something the repository cannot decide. Items 1 to 3 are the Basic OP entries'

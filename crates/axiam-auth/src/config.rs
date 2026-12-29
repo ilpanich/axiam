@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use axiam_core::at_rest::AtRestFormat;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
@@ -379,6 +380,24 @@ pub struct AuthConfig {
     /// doing neither. Set from `AXIAM__AUTH__OPAQUE_SETUP_KEY`.
     #[serde(skip)]
     pub opaque_setup_key: Option<[u8; 32]>,
+    /// The other [`Self::mfa_encryption_key`] of a key change (#1105): it opens
+    /// what is stored and never encrypts. This one and the next three are read by
+    /// [`crate::secrets::previous_key`] and `None` outside a key change.
+    #[serde(skip)]
+    pub mfa_encryption_key_previous: Option<[u8; 32]>,
+    /// The other [`Self::federation_encryption_key`] of a key change.
+    #[serde(skip)]
+    pub federation_encryption_key_previous: Option<[u8; 32]>,
+    /// The other [`Self::opaque_session_key`] of a key change.
+    #[serde(skip)]
+    pub opaque_session_key_previous: Option<[u8; 32]>,
+    /// The other [`Self::opaque_setup_key`] of a key change.
+    #[serde(skip)]
+    pub opaque_setup_key_previous: Option<[u8; 32]>,
+    /// The form encrypted values are stored in, under every key
+    /// (`AXIAM__AUTH__AT_REST_FORMAT`, #1105): `compat_1_8` (the default, also
+    /// for a blank value), `envelope` or `envelope_only`.
+    pub at_rest_format: AtRestFormat,
     /// When `true`, access tokens decoded without an `aud` claim are treated as
     /// `axiam:user`. Was a back-compat window for the Phase 4 rollout, while
     /// pre-Phase-4 tokens were still circulating.
@@ -841,6 +860,11 @@ impl Default for AuthConfig {
             opaque_session_key: None,
             opaque_setup_key: None,
             federation_encryption_key: None,
+            mfa_encryption_key_previous: None,
+            federation_encryption_key_previous: None,
+            opaque_session_key_previous: None,
+            opaque_setup_key_previous: None,
+            at_rest_format: AtRestFormat::default(),
             // SA-03 (N10): off. See the field docs.
             allow_missing_aud_as_user: false,
             // SA-03 (N10, D-7): strict from the first release that ships it.

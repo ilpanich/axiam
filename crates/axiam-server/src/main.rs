@@ -328,6 +328,12 @@ async fn main() -> std::io::Result<()> {
     // to the composition root as configuration.
     config.pki_encryption_key = read_key(keys::PKI_ENCRYPTION_KEY);
 
+    // The other key of each change under way (#1105). After every current key.
+    config
+        .read_previous_keys(secret_provider.as_ref())
+        .unwrap_or_else(|e| panic!("reading the previous encryption keys failed: {e}"));
+    tracing::info!(format = ?config.auth.at_rest_format, "form of newly encrypted values");
+
     // Load GDPR pseudonym pepper (D-02).
     config.gdpr_pseudonym_pepper = read_key(keys::GDPR_PSEUDONYM_PEPPER);
     if config.gdpr_pseudonym_pepper.is_some() {

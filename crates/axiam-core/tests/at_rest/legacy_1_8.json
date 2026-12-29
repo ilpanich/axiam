@@ -1,0 +1,7 @@
+{
+  "about": "Written by the encryption functions of axiam v1.8.0 (3785ee0): aes256gcm_encrypt and encrypt_separate of axiam-auth, encrypt_secret of axiam-pki. The key is SHA-256 of key_label. Do not regenerate: these stand for values deployments hold.",
+  "key_label": "axiam at-rest test key 1",
+  "text": { "plaintext": "a secret sealed by 1.8.0, text column", "value": "02gCf9M9VJ2JAqCxJagcQSIJMxi0SPZDi0EX4fwLBuz2V/Kh9QjQypNIZm1htWjFYHFcG0b1q37neUF0gbgu8Qo=" },
+  "split": { "plaintext": "a secret sealed by 1.8.0, split column", "nonce": "d9nDiIzdpTf4HPOd", "ciphertext": "n43Q/w2cabBHaspzeXDSqy0OeSHOtfbNNHlCB0VG+6HLYgtZxFglE5ZXXaFBQiq6uXbxMhsb" },
+  "bytes": { "plaintext": "a secret sealed by 1.8.0, bytes column", "value_base64": "nnBUC+DYheOVNwM3lkM4YKtru1ZpOYkIN77dMWRGtTmIOCR0yj1bXPN8PtMSOav0YjaNSHw8S53T5CUpZLGodboH" }
+}

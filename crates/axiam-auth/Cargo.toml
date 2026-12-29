@@ -8,7 +8,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-axiam-core = { workspace = true }
+axiam-core = { workspace = true, features = ["at-rest"] }
 argon2 = { workspace = true, features = ["alloc", "getrandom", "password-hash"] }
 jsonwebtoken = { workspace = true }
 totp-rs = { workspace = true }

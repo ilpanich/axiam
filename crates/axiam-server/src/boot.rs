@@ -221,6 +221,56 @@ pub struct AppConfig {
     /// secrets from the configuration it is handed rather than from a provider.
     #[serde(skip)]
     pub pki_encryption_key: Option<[u8; 32]>,
+    /// The other `email_encryption_key` of a key change (#1105): it opens what is
+    /// stored and never encrypts. As the two below, `None` outside a key change.
+    #[serde(skip)]
+    pub email_encryption_key_previous: Option<[u8; 32]>,
+    /// The other `directory_encryption_key` of a key change.
+    #[serde(skip)]
+    pub directory_encryption_key_previous: Option<[u8; 32]>,
+    /// The other `pki_encryption_key` of a key change.
+    #[serde(skip)]
+    pub pki_encryption_key_previous: Option<[u8; 32]>,
+}
+
+impl AppConfig {
+    /// Read the previous encryption keys (#1105), after the current ones.
+    ///
+    /// # Errors
+    ///
+    /// The server must not start: a malformed previous key, or one without its
+    /// current key.
+    pub fn read_previous_keys(
+        &mut self,
+        provider: &dyn axiam_core::secrets::SecretProvider,
+    ) -> axiam_core::error::AxiamResult<()> {
+        use axiam_core::secrets as keys;
+        let read = |name: &str, current: &Option<[u8; 32]>| {
+            axiam_auth::secrets::previous_key(provider, name, current.as_ref())
+        };
+        let auth = &mut self.auth;
+        auth.mfa_encryption_key_previous =
+            read(keys::MFA_ENCRYPTION_KEY_PREVIOUS, &auth.mfa_encryption_key)?;
+        auth.federation_encryption_key_previous = read(
+            keys::FEDERATION_ENCRYPTION_KEY_PREVIOUS,
+            &auth.federation_encryption_key,
+        )?;
+        auth.opaque_session_key_previous =
+            read(keys::OPAQUE_SESSION_KEY_PREVIOUS, &auth.opaque_session_key)?;
+        auth.opaque_setup_key_previous =
+            read(keys::OPAQUE_SETUP_KEY_PREVIOUS, &auth.opaque_setup_key)?;
+        self.email_encryption_key_previous = read(
+            keys::EMAIL_ENCRYPTION_KEY_PREVIOUS,
+            &self.email_encryption_key,
+        )?;
+        self.directory_encryption_key_previous = read(
+            keys::DIRECTORY_ENCRYPTION_KEY_PREVIOUS,
+            &self.directory_encryption_key,
+        )?;
+        self.pki_encryption_key_previous =
+            read(keys::PKI_ENCRYPTION_KEY_PREVIOUS, &self.pki_encryption_key)?;
+        Ok(())
+    }
 }
 
 /// The one LDAP client every directory path shares (G-3), with the
@@ -361,6 +411,9 @@ impl Default for AppConfig {
             saml_pairwise_key: None,
             gdpr_pseudonym_pepper: None,
             pki_encryption_key: None,
+            email_encryption_key_previous: None,
+            directory_encryption_key_previous: None,
+            pki_encryption_key_previous: None,
         }
     }
 }
@@ -4377,6 +4430,85 @@ mod tests {
             .build()
             .and_then(|c| c.try_deserialize::<super::AppConfig>());
         assert!(loaded.is_err(), "a typo must not load");
+    }
+
+    /// #1105: unset and blank are the form 1.8 reads; a typo stops the start,
+    /// for either guess would be wrong for somebody.
+    #[test]
+    fn the_at_rest_format_is_read_from_the_environment() {
+        use axiam_core::at_rest::{AT_REST_FORMAT_VAR, AtRestFormat};
+        let default = config_from(&[]).auth.at_rest_format;
+        assert_eq!(default, AtRestFormat::Compat18);
+        for (value, format) in [
+            ("", AtRestFormat::Compat18),
+            (" ", AtRestFormat::Compat18),
+            ("compat_1_8", AtRestFormat::Compat18),
+            ("envelope", AtRestFormat::Envelope),
+            ("envelope_only", AtRestFormat::EnvelopeOnly),
+        ] {
+            let read = config_from(&[(AT_REST_FORMAT_VAR, value)]);
+            assert_eq!(read.auth.at_rest_format, format, "{value:?}");
+        }
+        let typo = HashMap::from([(AT_REST_FORMAT_VAR.to_owned(), "envelop".to_owned())]);
+        let error = config::Config::builder()
+            .add_source(
+                config::Environment::with_prefix("AXIAM")
+                    .separator("__")
+                    .source(Some(typo)),
+            )
+            .build()
+            .and_then(|c| c.try_deserialize::<super::AppConfig>())
+            .unwrap_err();
+        assert!(error.to_string().contains(AT_REST_FORMAT_VAR), "{error}");
+    }
+
+    /// #1105: every previous key lands in its own field, and one without its
+    /// current key stops the start, whichever it is.
+    #[test]
+    fn each_previous_key_is_read_beside_its_current_key() {
+        use axiam_auth::secrets::VaultSecretProvider;
+        use axiam_core::secrets::PREVIOUS_KEYS;
+
+        let random = rand::random::<[u8; 32]>;
+        let with_current_keys = || {
+            let mut config = super::AppConfig::default();
+            config.auth.mfa_encryption_key = Some(random());
+            config.auth.federation_encryption_key = Some(random());
+            config.auth.opaque_session_key = Some(random());
+            config.auth.opaque_setup_key = Some(random());
+            config.email_encryption_key = Some(random());
+            config.directory_encryption_key = Some(random());
+            config.pki_encryption_key = Some(random());
+            config
+        };
+        let read = |config: &super::AppConfig, name: &str| match name {
+            "mfa_encryption_key_previous" => config.auth.mfa_encryption_key_previous,
+            "federation_encryption_key_previous" => config.auth.federation_encryption_key_previous,
+            "opaque_session_key_previous" => config.auth.opaque_session_key_previous,
+            "opaque_setup_key_previous" => config.auth.opaque_setup_key_previous,
+            "email_encryption_key_previous" => config.email_encryption_key_previous,
+            "directory_encryption_key_previous" => config.directory_encryption_key_previous,
+            "pki_encryption_key_previous" => config.pki_encryption_key_previous,
+            other => panic!("{other} has no field"),
+        };
+        for set in PREVIOUS_KEYS {
+            let key = random();
+            let provider = VaultSecretProvider::from_values(
+                HashMap::from([(set.to_string(), key)]),
+                HashMap::new(),
+            );
+            let mut config = with_current_keys();
+            config.read_previous_keys(&provider).unwrap();
+            for name in PREVIOUS_KEYS {
+                assert!(
+                    read(&config, name) == (name == set).then_some(key),
+                    "{name}"
+                );
+            }
+
+            let refused = super::AppConfig::default().read_previous_keys(&provider);
+            assert!(refused.unwrap_err().to_string().contains(set), "{set}");
+        }
     }
 
     /// S-9: the `allow_missing_aud_as_user` override enables only on an

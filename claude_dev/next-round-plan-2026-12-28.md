@@ -342,3 +342,16 @@ unless somebody asks, and no signature is stored. Decision of 2026-12-29: correc
 next round (ilpanich/axiam#1142).
 
 The container restarted in the night of 2026-12-29 while a question was open; about eight hours passed without work. Nothing was lost.
+
+### Review of B1, and what followed: `988492d`, `ebd160e`; audit texts `62e26c0`; runbook corrections `f87ba4b`
+
+One high finding, in the runbook only: it called a leaked signing key harmless for sessions. The key alone allows account takeover. The section now
+stops all replicas, ends every session, refresh token and pending grant in one transaction (tried on a SurrealDB container with the full schema),
+changes the key and lists what to review. Four medium, in runbook and scripts: the old key stays in older Vault versions; a stale key file could
+make the old key sign again; the seeder passed secrets as command arguments (1.8.0 too), and so did the new Kubernetes command. All fixed; 114
+script tests. Server code: no finding above low. *Open, for the next server task:* a test that calls `resolve_keys` again where it claims "without
+a restart", a source test that misses other key constructors, a warning when a rollover field is missing in Vault but set in the environment.
+*Residual:* suspending a tenant leaves authorization codes, device and CIBA grants and hand-off codes in place; no operation ends every session of
+a deployment.
+
+Threat model 2.51.0: T-19, T-103 and T-111 are open and name ilpanich/axiam#1142; 25 threats are open instead of 22.

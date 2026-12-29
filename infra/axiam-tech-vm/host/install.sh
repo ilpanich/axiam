@@ -432,7 +432,8 @@ stage_verify() {
     # For you to read, not a failure: what the server itself warned about.
     printf '\n  Warnings and errors in the log since axiam-server started (what they mean: UPGRADE.md, step 5):\n'
     docker inspect --format '  (started {{.State.StartedAt}}, {{.RestartCount}} automatic restarts)' axiam-server
-    docker logs axiam-server 2>&1 | jq -rR 'fromjson? | select(.level == "WARN" or .level == "ERROR" or (.fields.message // "" | startswith("No deployment operator"))) | .level + "  " + .fields.message' \
+    # --since: a container that was stopped and started again keeps its earlier log.
+    docker logs --since "$(docker inspect --format '{{.State.StartedAt}}' axiam-server)" axiam-server 2>&1 | jq -rR 'fromjson? | select(.level == "WARN" or .level == "ERROR" or (.fields.message // "" | startswith("No deployment operator"))) | .level + "  " + .fields.message' \
         | cut -c1-230 | sort | uniq -c | sort -rn | head -20
     (( fail == 0 )) || die "Some checks failed (above). Fix, then: sudo $0 --only verify"
     cat <<NEXT

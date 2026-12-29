@@ -172,7 +172,7 @@ for a sentence as confirmation. Please do not use it on this VM.
    | `No deployment operator, so nobody can create an organization` | `DEPLOYMENT_OPERATORS` is empty |
    | `Storage engine could NOT be attested` | SurrealDB cannot tell AXIAM how it stores data. This VM stores it on disk |
    | `gRPC STRICT REVOCATION enabled` | Part of the high-security profile |
-   | `this credential was read from the environment` | The database and broker passwords come from `docker/.secrets`, as before |
+   | `this credential was read from the environment` | The broker's address with its password comes from `docker/.secrets`, as before. Who can read it there or in the container already controls this VM |
 
    A message that is not in this list deserves a look at the upgrade notes.
 6. From your PC: `./run.sh check-ports`.

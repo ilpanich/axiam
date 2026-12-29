@@ -1,0 +1,35 @@
+{
+  "_comment": [
+    "OIDF conformance-test-plan configuration: OpenID Connect, Back-Channel Logout Certification Profile, OP.",
+    "",
+    "Rendered by conformance/scripts/render-plan.sh, like the Basic OP template",
+    "(oidcc-basic-static.json), whose _comment explains the placeholders, the bare",
+    "discovery URL and why there is no `browser` block.",
+    "",
+    "Plan name to select in the suite UI or the API:",
+    "  oidcc-backchannel-rp-initiated-logout-certification-test-plan",
+    "with variant { client_registration: static_client, response_type: code }. The",
+    "plan fixes server_metadata, client_auth_type (client_secret_basic) and",
+    "response_mode itself, and refuses a plan that sets them.",
+    "",
+    "AXIAM itself dials the client's backchannel_logout_uri, through the SSRF",
+    "guard and with the public root certificates only. That works against the",
+    "hosted suite. The LOCAL suite answers on loopback with a certificate no",
+    "public CA issued, so there oidcc-backchannel-rp-initiated-logout can only",
+    "end WAITING; the discovery module still runs."
+  ],
+  "alias": "axiam-oidcc-backchannel-logout",
+  "description": "AXIAM — OpenID Connect Back-Channel Logout, OP",
+  "server": {
+    "discoveryUrl": "${AXIAM_ISSUER}/.well-known/openid-configuration"
+  },
+  "client": {
+    "client_id": "${CLIENT_BC_LOGOUT_ID}",
+    "client_secret": "${CLIENT_BC_LOGOUT_SECRET}",
+    "scope": "openid profile email"
+  },
+  "variant": {
+    "client_registration": "static_client",
+    "response_type": "code"
+  }
+}

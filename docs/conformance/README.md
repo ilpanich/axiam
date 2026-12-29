@@ -321,10 +321,12 @@ cargo build -p axiam-server --no-default-features
 just conformance-serve             # AXIAM on the mTLS listener, behind the front door
 just conformance-register          # the FAPI clients (mTLS, self-signed, private_key_jwt)
 just conformance-register-basic    # the Basic OP clients and the test user
+just conformance-register-logout   # the two logout clients
 # FIRST RUN ONLY: registration is what discovers the tenant, and the server
 # publishes it in the discovery document — so restart conformance-serve once.
 just conformance-run               # the FAPI plans
 just conformance-run-basic         # the OIDC Core Basic plan
+just conformance-run-logout        # Config, RP-initiated and back-channel logout
 CONFORMANCE_DATE=$(date +%F) just conformance-report
 CONFORMANCE_DATE=$(date +%F) just conformance-evidence   # the REVIEW modules' screenshots
 ```

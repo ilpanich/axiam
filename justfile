@@ -835,9 +835,11 @@ bootstrap-local:
 #                               # it in discovery, so restart conformance-serve
 #                               # once after the first registration.
 #   just conformance-register-basic  # the Basic OP clients + test user (W9)
+#   just conformance-register-logout # the two OpenID Connect logout clients
 #   just conformance-drive      # (second terminal) complete the sign-in hops
 #   just conformance-run        # drive the three FAPI plans, collect results
 #   just conformance-run-basic  # drive the OIDC Core Basic plan (W9)
+#   just conformance-run-logout # drive the Config, RP-initiated and back-channel logout plans
 #   just conformance-report     # render docs/conformance/*.md — failures first
 #   just conformance-evidence   # export the REVIEW modules' screenshots (T23.1.6)
 #   just conformance-down
@@ -988,6 +990,10 @@ conformance-run:
 conformance-register-basic:
     bash conformance/scripts/register-clients.sh basic
 
+# Register the two OpenID Connect logout clients (the Basic lane's user signs in).
+conformance-register-logout:
+    bash conformance/scripts/register-clients.sh logout
+
 # Run AXIAM as the system under test: TLS, a non-loopback bind, and an issuer
 # that matches the name the suite dials. See the script for why `just run-local`
 # cannot stand in for it.
@@ -1011,6 +1017,24 @@ conformance-run-basic:
     cfg="conformance/plans/oidcc-basic-static.json"
     bash conformance/scripts/render-plan.sh "$cfg" || exit 1
     bash conformance/scripts/run-plan.sh "conformance/.run/$(basename "$cfg")" "$PLAN_NAME"
+
+# Drive the other OpenID Connect plans: Config, RP-initiated and back-channel logout.
+conformance-run-logout:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    rc=0
+    for plan in \
+      oidcc-config:oidcc-config-certification-test-plan \
+      oidcc-rp-initiated-logout:oidcc-rp-initiated-logout-certification-test-plan \
+      oidcc-backchannel-logout:oidcc-backchannel-rp-initiated-logout-certification-test-plan
+    do
+      cfg="conformance/plans/${plan%%:*}.json"
+      echo
+      echo "=== ${plan%%:*} ==="
+      bash conformance/scripts/render-plan.sh "$cfg" || { rc=1; continue; }
+      bash conformance/scripts/run-plan.sh "conformance/.run/$(basename "$cfg")" "${plan#*:}" || rc=1
+    done
+    exit $rc
 
 # Render the collected results into docs/conformance/, failures first.
 conformance-report:

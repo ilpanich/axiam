@@ -1,0 +1,20 @@
+{
+  "_comment": [
+    "OIDF conformance-test-plan configuration: OpenID Connect, Config Certification Profile, OP.",
+    "",
+    "Rendered by conformance/scripts/render-plan.sh, like the Basic OP template",
+    "(oidcc-basic-static.json), whose _comment explains the placeholders, the bare",
+    "discovery URL and why there is no `browser` block.",
+    "",
+    "Plan name to select in the suite UI or the API:",
+    "  oidcc-config-certification-test-plan",
+    "with no variant: the plan fixes every one itself. It is one module that reads",
+    "the discovery document and the JWKS, so it needs no client and no browser."
+  ],
+  "alias": "axiam-oidcc-config",
+  "description": "AXIAM — OpenID Connect Core, Config Certification Profile, OP",
+  "server": {
+    "discoveryUrl": "${AXIAM_ISSUER}/.well-known/openid-configuration"
+  },
+  "variant": {}
+}

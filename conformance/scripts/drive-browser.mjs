@@ -279,7 +279,14 @@ async function fillPlaceholders(testId) {
     if (!placeholder || filled.has(placeholder)) continue;
     const src = String(entry.src ?? '');
     let png;
-    if (/ErrorPage/i.test(src)) {
+    if (/LogoutPage/i.test(src)) {
+      png = forTest.signedOut;
+    } else if (forTest.signedOut) {
+      // The other logout conditions accept an error page or the question
+      // whether to sign out. Where AXIAM asked, that is the answer; where it
+      // did not, the signed-out page says what was wrong with the request.
+      png = forTest.logoutQuestion ?? forTest.signedOut;
+    } else if (/ErrorPage/i.test(src)) {
       png = forTest.error;
       if (!png) {
         // Not marked `filled`: an error page may still be reached on a later
@@ -367,6 +374,13 @@ const DECLINE_SUFFIX = 'user-rejects-authentication';
  */
 const STOP_AT_LOGIN_SUFFIX = 'par-ensure-reused-request-uri-prior-to-auth-completion-succeeds';
 
+/**
+ * RP-initiated logout. The browser is sent here with nothing to sign in to:
+ * either AXIAM redirects back to the suite, or it shows a page of its own —
+ * the question whether to sign out, answered yes here, and the signed-out page.
+ */
+const END_SESSION_PATH = '/oauth2/end_session';
+
 /** How many URLs each test has been given, so "the first visit" is knowable. */
 const visitCounts = new Map();
 
@@ -374,6 +388,7 @@ async function visit(context, url, testId, testName = '') {
   const nth = (visitCounts.get(testId) ?? 0) + 1;
   visitCounts.set(testId, nth);
   const decline = testName.endsWith(DECLINE_SUFFIX);
+  const logout = new URL(url).pathname.endsWith(END_SESSION_PATH);
   const stopAtLogin = nth === 1 && testName.endsWith(STOP_AT_LOGIN_SUFFIX);
   const page = await context.newPage();
   // JPEG rather than PNG, and the viewport rather than the full page: the
@@ -386,6 +401,20 @@ async function visit(context, url, testId, testName = '') {
       .catch(() => undefined);
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+
+    if (logout && !atSuite(new URL(page.url()))) {
+      const confirm = page.getByRole('button', { name: 'Sign out' });
+      if (await confirm.isVisible()) {
+        remember(testId, 'logoutQuestion', await shot());
+        await confirm.click();
+        await page.getByText('You are signed out.').waitFor({ timeout: 20_000 });
+      }
+      remember(testId, 'signedOut', await shot());
+      await reportVisited(testId, url);
+      const body = await page.evaluate(() => document.body.innerText.slice(0, 200));
+      console.log(`[drive] the logout ended on AXIAM's page: ${body.replace(/\s+/g, ' ')}`);
+      return true;
+    }
 
     // Wait for whichever step the SPA settles on before asking which it is.
     //

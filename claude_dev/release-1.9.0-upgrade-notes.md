@@ -191,3 +191,54 @@ refused, and its holder has to refresh it.
 `jwks_uri` in `/.well-known/uma2-configuration` is now `{issuer}/oauth2/jwks`. Until now it was
 `{issuer}/.well-known/jwks.json`, which answers `404`. A client that worked around it with the OpenID document
 or a fixed address keeps working; a rewrite of the old path in a proxy is no longer needed.
+
+## Stored secrets have a second encrypted form, off by default (#1105)
+
+**What changes.** `AXIAM__AUTH__AT_REST_FORMAT` selects the form in which MFA secrets, passkeys, OPAQUE server
+setups, and CA, SAML and OpenPGP private keys are written: `compat_1_8` (the default, also for an empty value),
+`envelope`, or `envelope_only`, which also refuses stored values in the old form. Every setting reads the new
+form, and the first two read both. The server does not start on any other value.
+
+Optional previous keys (`AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS`, `…PKI_ENCRYPTION_KEY_PREVIOUS`,
+`…OPAQUE_SETUP_KEY_PREVIOUS`, `…OPAQUE_SESSION_KEY_PREVIOUS`; the same names in lower case in Vault) open values
+sealed with the other key while a key is being changed. They work with every format. The server does not start
+when one is malformed or set without its current key. It ignores one that equals the current key, with a
+warning. An empty one counts as unset.
+
+**Who is affected.** Nobody who sets none of these: everything is written as 1.8 writes it, and 1.8 can still
+read it.
+
+**What to do.** Nothing for the upgrade. Set `envelope` only when every replica runs 1.9 and you do not expect
+to go back: 1.8 cannot read the new form, and a passkey is rewritten at every sign-in with it, after which a 1.8
+replica silently hides that passkey. "Encryption at rest" in the deployment guide has the procedures for the
+format and for changing a key.
+
+**Look at the log.** A warning "a stored passkey cannot be decrypted and is not offered" means that
+`mfa_encryption_key` is not the key that passkey was stored with. 1.8 hid such passkeys silently. Set the old key as
+`AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS`, or let the user register the passkey again.
+
+## Vault: `scripts/vault-seed.sh` removed fields it did not know (#1104)
+
+**What changes.** A run of the seeder keeps every field of the secret. Until now each run wrote back only the
+fields it listed and so removed `directory_encryption_key`, `saml_pairwise_key` and every field of your own.
+
+**Effect.** After such a run, the next server start finds no key:
+
+- `directory_encryption_key`: the LDAP / Active Directory source is unavailable (directory sign-in and sync
+  fail, saving a bind secret answers 503). If a new key was set instead, stored bind secrets cannot be decrypted
+  and each must be entered again.
+- `saml_pairwise_key`: SAML sign-on to service providers using persistent NameIDs is refused (emailAddress ones
+  still work). A new key would give every user a new, unknown account at those providers; only the old value
+  avoids that.
+
+**Who is affected.** Deployments with `AXIAM__AUTH__SECRET_PROVIDER=vault`, one of the two keys (or a field of
+your own) stored in that secret, and the seeder run again after it was stored: `just vault-seed`,
+`scripts/vault-seed.sh`, or any repeated `just prod-up`. The axiam.tech VM seeds only on its first run.
+
+**How to check.** Server log at start: "directory encryption key not configured" or "SAML pairwise-identifier key
+not configured". In Vault, compare the field names of older versions with the current one
+(`docs/deployment/vault.md`, section 5.5).
+
+**How to recover.** Update the scripts first, then copy the field from an older KV v2 version and patch it in
+(same section), and restart. KV v2 keeps 10 versions by default and every seeder run adds one, so check before
+running it again. Beyond that, restore from a Vault backup.

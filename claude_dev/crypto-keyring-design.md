@@ -231,7 +231,19 @@ UUIDs as lower-case hyphenated text.
 | ca_certificate, saml_idp_credential | `private_key` | organization_id, id |
 | pgp_key | `private_key` | tenant_id, fingerprint |
 
-`CaKeyStore::store/load` gains a purpose (CA or SAML) so that the table name is right. Before coding, confirm that the binding ids are known before sealing for `scim_target`, `ssf_stream`, `ciba_request`, `export_job` **[unverified]**.
+`CaKeyStore::store/load` gains a purpose (CA or SAML) so that the table name is right.
+
+**Are the binding ids known before sealing?** Checked against the code while 4a to 4c were built (2026-12-29):
+
+| table | answer |
+|---|---|
+| ciba_request, export_job, email_config | Yes. `email_config`: the scope is the id |
+| scim_target, ssf_stream | Yes, after a reorder: `create` seals first and mints `new_id()` a few lines later in the same function. An update has both ids |
+| directory_config | Yes: `create` mints the id in the repository. Reads select by tenant (one row each), so the record id must be read with the row |
+| webhook | **No**: the handler seals, the repository mints. `CreateWebhook` needs an optional `id`, as planned |
+| federation_config | **No longer** (2.1 is outdated): since #1117 the handler seals *before* `create`. `CreateFederationConfig` needs an optional `id` too. The boot backfill `migrate_plaintext_federation_secrets` also seals |
+
+`saml_idp_credential` holds only a tenant id, and its binding is the organization: `rekey` has to look up the tenant's organization.
 
 **API**
 
@@ -241,6 +253,8 @@ pub enum WriteForm { Legacy, Envelope, EnvelopeOnly }
 fn seal_text / open_text; seal_split / open_split; seal_bytes / open_bytes   // all take &Aad
 fn is_current(&self, stored) -> bool
 ```
+
+As built: `AtRestFormat` (not `WriteForm`), `Location` (not `Aad`; one constructor per field, defined only there), one `open` for all three shapes, `state` and `is_current`, and `seal_in_transit`/`open_in_transit` for the two transit formats. `with_format(Compat18)` is the way back to the legacy form. The ring holds ciphers, not raw keys.
 
 Repositories keep `new(db, key)` and gain `with_keyring(..)`; about 77 test files build them from a raw key. Zeroize keys and plaintext. Errors carry the kid and the location, never a value.
 
@@ -276,7 +290,7 @@ This is why the new form should not be written while 1.8.0 replicas run (D4). Fo
 - **Crash-safe and idempotent:** no state is kept; progress is recomputed from the prefix, and two runs at once are safe. No progress table is needed.
 - Undecryptable rows are reported (table and id only) and never changed.
 - Skip `export_job` and `ciba_request`: they expire. Before removing a previous EMAIL key wait 24 h.
-- **Record caches:** the CLI bypasses the replicas' user caches, so a replica may hold old ciphertext until its TTL. Harmless while the previous key is set; the runbook must say to wait before removing it.
+- **Record caches:** checked: the user cache blanks `mfa_secret`, and no other cache holds a sealed value, so there is no TTL to wait for.
 - `--status` counts current, other-key and legacy values per table. "Drained" means only current ones are left.
 
 **Key rotation runbook:** (1) add the *new* key as `_previous` on all replicas and roll; (2) swap both in one write and roll; (3) run `rekey`; (4) `--status` shows drained; (5) wait for the cache TTL and 24 h for exports; (6) unset `_previous`. Backups made before still need the old key: say so.

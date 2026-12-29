@@ -85,6 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `POST /api/v1/auth/reset` does. Only an address with an unverified account caused that work, so with a
   slow broker the time of the answer told it from an unknown address. A database error while the link is
   minted is logged and no longer answered with `500`.
+- A log line or a panic message that prints the authentication configuration no longer shows the JWT private
+  key, the peppers and the encryption keys. No such line is known in AXIAM itself
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
 
 ### Added
 
@@ -94,6 +97,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` if that is set. `/oauth2/jwks` then lists several keys, the signing
   one first. Without the settings nothing changes, the bytes of `/oauth2/jwks` included. The deployment
   guide has the procedure ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
+- MFA secrets, passkeys, OPAQUE server setups, and CA, SAML and OpenPGP private keys can be stored in a new
+  encrypted form. It names its key, so that the key can be changed, and is bound to the row and column it
+  belongs to, so that a value copied elsewhere in the database does not open. AXIAM reads the old and the new
+  form and writes the old one unless `AXIAM__AUTH__AT_REST_FORMAT` is set to `envelope` or `envelope_only`;
+  1.8 cannot read the new form ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- A key that encrypts these values can be changed without losing them: `mfa_encryption_key_previous`,
+  `pki_encryption_key_previous`, `opaque_setup_key_previous` and `opaque_session_key_previous` name the other
+  key while a change lasts. A blank one counts as unset
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
 
 ### Fixed
 
@@ -148,6 +160,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entrypoint needs a capability the pod drops, and loaded the configuration twice. CI now starts the
   container as the manifest describes it. Applying the change replaces the pod, so Vault has to be
   unsealed again.
+- A stored passkey that cannot be decrypted is reported in the server log, with the tenant, the user and the
+  credential id. It still is not offered at sign-in, but until now it vanished without a trace
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- `scripts/vault-seed.sh` no longer deletes fields from the KV v2 secret. Each run wrote back only the fields it
+  listed, so `directory_encryption_key`, `saml_pairwise_key` and any field an operator added were removed from
+  the current version. Every field is now carried over, and the seeder refuses a write that would drop one.
+  `vault-status` knows both keys. If you use the seeder, see the upgrade notes
+  ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
 
 ## [1.8.0] - 2026-12-28
 

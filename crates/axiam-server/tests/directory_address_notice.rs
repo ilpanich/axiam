@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use actix_web::{App, test, web};
 use axiam_api_rest::authz::{AllowAllAuthzChecker, AuthzChecker};
 use axiam_api_rest::directory_address_notice::DirectoryAddressNotices;
+use axiam_api_rest::network_gate::NetworkWriteTasks;
 use axiam_api_rest::state::AppState;
 use axiam_api_rest::{RateLimitConfig, register_api_v1_routes};
 use axiam_auth::config::AuthConfig;
@@ -55,6 +56,8 @@ const ENTRY: &str = "00000000-0000-4000-8000-00000000a11c";
 struct RecordingMail {
     sent: Arc<Mutex<Vec<OutboundMailMessage>>>,
     stuck: bool,
+    /// How long a publish takes.
+    delay: Duration,
 }
 
 impl MailPublisher for RecordingMail {
@@ -62,6 +65,7 @@ impl MailPublisher for RecordingMail {
         if self.stuck {
             std::future::pending::<()>().await;
         }
+        tokio::time::sleep(self.delay).await;
         self.sent.lock().unwrap().push(msg);
         Ok(())
     }
@@ -189,6 +193,8 @@ async fn world(mail: RecordingMail) -> World {
     ));
 
     let mut state = AppState::for_test(db.clone(), auth_config());
+    // As `boot`: tracked on the server's runtime, so a stop can wait.
+    state.network_writes = NetworkWriteTasks::on(tokio::runtime::Handle::current());
     state.mail.mail_outbound_publisher = Arc::new(mail.clone());
     state.auth_service = state
         .auth_service
@@ -412,6 +418,48 @@ async fn a_stuck_mail_queue_does_not_hold_up_the_run() {
     assert!(started.elapsed() < Duration::from_secs(4));
     assert!(summary.failures.is_empty());
     assert_eq!(w.user().await.email, NEW);
+}
+
+/// A stop waits for the notices the run left behind, and no longer than its
+/// bound.
+#[actix_rt::test]
+async fn a_stop_waits_for_the_notices_of_the_run() {
+    let w = world(RecordingMail {
+        delay: Duration::from_millis(200),
+        ..RecordingMail::default()
+    })
+    .await;
+    let summary = w.jobs[0].run_due().await.unwrap();
+    assert!(summary.failures.is_empty());
+
+    assert!(
+        w.state
+            .network_writes
+            .wait_within(Duration::from_secs(10))
+            .await
+    );
+    assert_eq!(w.mails(MailType::EmailChangeNotice).len(), 1);
+    assert_eq!(w.mails(MailType::EmailVerification).len(), 1);
+}
+
+/// A mail queue that never answers does not hold the stop up.
+#[actix_rt::test]
+async fn a_stuck_mail_queue_does_not_hold_up_a_stop() {
+    let w = world(RecordingMail {
+        stuck: true,
+        ..RecordingMail::default()
+    })
+    .await;
+    w.jobs[0].run_due().await.unwrap();
+
+    let started = Instant::now();
+    assert!(
+        !w.state
+            .network_writes
+            .wait_within(Duration::from_millis(500))
+            .await
+    );
+    assert!(started.elapsed() < Duration::from_secs(4));
 }
 
 /// The link locks the account against its directory: the directory's password

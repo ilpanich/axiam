@@ -450,7 +450,8 @@ where
 /// The default (no runtime, [`AppState::for_test`]) spawns on the worker, as
 /// 1.1.2 W4.1 did, and still tracks the task.
 ///
-/// A SCIM group `PUT` runs its membership write and flush here too (#1119).
+/// A SCIM group `PUT` runs its membership write and flush here too (#1119), and
+/// the directory sync sends its address-change notices here.
 #[derive(Debug, Clone, Default)]
 pub struct NetworkWriteTasks {
     runtime: Option<tokio::runtime::Handle>,

@@ -153,6 +153,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `axiam-server healthcheck` uses AXIAM's TLS provider, so it offers the post-quantum key exchange, and it
   accepts TLS 1.3 only. It no longer panics in a build with debug assertions
   ([#1127](https://github.com/ilpanich/axiam/issues/1127)).
+- A server that stops waits, within the same stop budget, for the address-change notices a directory sync
+  has not sent yet. Until now they were dropped, and the next run had nothing to report.
 
 - A forced first-factor enrolment sends the SSF `credential-change` as soon as the factor is stored. Until now a
   TOTP setup whose sign-in then failed, and a passkey setup whose account could not be marked as requiring

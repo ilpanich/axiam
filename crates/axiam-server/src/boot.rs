@@ -4295,19 +4295,25 @@ where
     // on this runtime, which the workers' stop did not take with it. One whose
     // client had gone was not counted by the REST drain; it is waited for here,
     // so an orderly stop keeps a write and its row together. Past the bound it
-    // is dropped with the runtime when `serve` returns.
+    // is dropped with the runtime when `serve` returns. So are the directory
+    // sync's address-change notices (their mails and audit rows), tracked with
+    // them.
     let cleanup_deadline = tokio::time::Instant::now() + budget.cleanup;
-    let (_, writes_done) = tokio::join!(
-        join_cleanup(cleanup_handle, &cleanup_units, budget.cleanup),
-        network_writes.wait_within(budget.cleanup),
-    );
+    let writes_done = drain_background(
+        cleanup_handle,
+        &cleanup_units,
+        &network_writes,
+        budget.cleanup,
+    )
+    .await;
     if !writes_done {
         tracing::error!(
             deadline_secs = budget.cleanup.as_secs_f64(),
             in_flight = network_writes.in_flight(),
-            "a cleared network write or a SCIM group write did not finish in time — it is cut \
-             where it is, and a network write that committed may have no `network_role.*` row \
-             (see T-484)"
+            "a cleared network write, a SCIM group write or a directory address-change \
+             notice did not finish in time — it is cut where it is: a network write that \
+             committed may have no `network_role.*` row (see T-484), and a notice may not \
+             have been sent"
         );
     }
 
@@ -4385,7 +4391,8 @@ pub struct ShutdownBudget {
     /// its own (`cleanup::AuditedWork`, #655, #624): it is waited for until
     /// then, and cut at it. So do the cleared network writes still in flight
     /// (`network_gate::NetworkWriteTasks`, R112W4-02), waited for beside the
-    /// cleanup task, not after it. What is left of it goes to the cache
+    /// cleanup task, as are the directory sync's address-change notices. What
+    /// is left of it goes to the cache
     /// invalidations still to be broadcast (#1120).
     pub cleanup: Duration,
 }
@@ -4502,6 +4509,23 @@ async fn join_cleanup<T>(
     }
 }
 
+/// [`join_cleanup`] and the tracked tasks, within one `bound`; `false` when a
+/// tracked task was still running at it.
+async fn drain_background<T>(
+    cleanup: tokio::task::JoinHandle<T>,
+    units: &cleanup::AuditedWork,
+    tasks: &axiam_api_rest::network_gate::NetworkWriteTasks,
+    bound: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + bound;
+    // The tasks run whether or not anyone waits, so waiting for them second
+    // costs no time; it covers what a sweep still running spawns meanwhile.
+    join_cleanup(cleanup, units, bound).await;
+    tasks
+        .wait_within(deadline.saturating_duration_since(tokio::time::Instant::now()))
+        .await
+}
+
 /// The stop grace period the shipped Compose files and Kubernetes manifest give
 /// the server (#569). Not read by the code; it is here so the checks below can
 /// fail the build if the stop outgrows it.
@@ -4602,6 +4626,32 @@ mod tests {
             .build()
             .and_then(|c| c.try_deserialize::<super::AppConfig>());
         assert!(loaded.is_err(), "a typo must not load");
+    }
+
+    /// A directory sync still under way at the stop leaves its notices behind
+    /// after the stop has begun to wait; they are waited for too .
+    #[tokio::test]
+    async fn a_task_the_cleanup_leaves_behind_is_waited_for() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let tasks =
+            axiam_api_rest::network_gate::NetworkWriteTasks::on(tokio::runtime::Handle::current());
+        let sent = Arc::new(AtomicBool::new(false));
+        let (_stop, stopped) = tokio::sync::watch::channel(false);
+        let units = super::cleanup::AuditedWork::new(stopped);
+        let (spawner, flag) = (tasks.clone(), Arc::clone(&sent));
+        let cleanup = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            spawner.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                flag.store(true, Ordering::SeqCst);
+            });
+        });
+
+        assert!(super::drain_background(cleanup, &units, &tasks, Duration::from_secs(10)).await);
+        assert!(sent.load(Ordering::SeqCst));
     }
 
     /// A panic message or a log line that prints the configuration gives no key

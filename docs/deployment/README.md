@@ -1206,8 +1206,15 @@ token (`$TOKEN`) is the new one, and the key set still lists both.
 printf '%s' "$TOKEN" | cut -d. -f1 | tr '_-' '/+' | jq -rR '@base64d | fromjson | .kid'
 ```
 
-Destroy the old **private** key now, including file copies of it. Nothing needs
-it any more.
+**Keep the old private key for now**, as protected as the new one. It is what
+the way back needs, until [step 3](#step-3-retire-the-old-key) is done.
+
+To go back to the old key inside 1.9 (the new one does not sign, or does not
+match its public half), write this in one write and roll: the old pair as
+`jwt_private_key_pem` and `jwt_public_key_pem`, the new **public** key as
+`jwt_next_public_keys_pem` (tokens it already signed keep working), and
+`jwt_previous_public_keys_pem` empty. On the Compose stack of `just prod-up`,
+put the old pair back in `docker/.secrets/` too.
 
 #### Step 3: retire the old key
 
@@ -1222,9 +1229,14 @@ above the access-token lifetime, wait that long instead.
 Then empty `jwt_previous_public_keys_pem`, clear
 `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` (or renew it at the next rollover, before
 step 2), and roll. Alternatively, set `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` to a
-time that far ahead already in step 2; every replica drops the key at that
-moment, without a restart. The `max-age` of the published key set gets shorter
-as that moment approaches.
+time already in step 2; every replica drops the key at that moment, without a
+restart. Count that time from the expected **end** of the roll: end of the roll,
+plus the token lifetime above, plus 60 s, plus a margin. If the roll stalls past
+it, the new replicas refuse the tokens the old ones still sign, so move the time
+before it passes. The `max-age` of the published key set gets shorter as that
+moment approaches. A time in the past is no answer to a leaked key, because ID
+token hints are still read after it (below); only emptying
+`jwt_previous_public_keys_pem` is.
 
 Two things outlive the access-token lifetime:
 
@@ -1237,6 +1249,28 @@ Two things outlive the access-token lifetime:
   read after the token expired. A hint signed by the old key is read as long as
   the key is configured, even after the `UNTIL` time. Keep the key configured,
   with `UNTIL` set, for as long as your clients send old hints.
+
+**Then destroy the old private key**, once the new one has signed and verified
+everywhere and you will not go back. Delete the file copies. In Vault, writing a
+new value does not remove the old one: KV v2 keeps older versions (10 by
+default), and the server's token can read them. Those versions are also how a
+lost field is recovered, so first check that the current version is complete
+([`vault.md`](vault.md#getting-back-a-field-an-earlier-seeder-removed)). Then
+destroy every version that holds the old pair:
+
+```bash
+vault kv metadata get -mount=secret axiam        # current_version
+old=$(openssl pkey -pubin -in jwt_old.pub.pem -outform DER | sha256sum)
+for v in $(seq 1 12); do                         # 12: current_version
+    k=$(vault kv get -mount=secret -version="$v" -field=jwt_public_key_pem axiam 2>/dev/null \
+        | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum)
+    [ "$k" = "$old" ] && echo "$v"
+done
+vault kv destroy -mount=secret -versions=1,2,3 axiam    # the versions printed above
+```
+
+Backups of Vault, and the git history of a sealed or encrypted Secret, still
+hold the old key. Treat them as holding a key, or delete them.
 
 #### Where to write the values
 
@@ -1265,15 +1299,18 @@ a stale file would bring the old key back. Keep a copy of the old public key.
 **Kubernetes Secret, mounted as files** (`axiam-key-material`, the `file`
 provider). Each command writes once:
 
+The patch goes through a pipe, so that no key appears in a command line, which
+other processes on the machine can read:
+
 ```bash
 # Step 1
-kubectl patch secret axiam-key-material -n axiam --type=merge -p "$(jq -n \
-    --rawfile next jwt_new.pub.pem '{stringData: {jwt_next_public_keys_pem: $next}}')"
+jq -n --rawfile next jwt_new.pub.pem '{stringData: {jwt_next_public_keys_pem: $next}}' \
+    | kubectl patch secret axiam-key-material -n axiam --type=merge --patch-file /dev/stdin
 # Step 2
-kubectl patch secret axiam-key-material -n axiam --type=merge -p "$(jq -n \
-    --rawfile priv jwt_new.pem --rawfile pub jwt_new.pub.pem --rawfile old jwt_old.pub.pem \
+jq -n --rawfile priv jwt_new.pem --rawfile pub jwt_new.pub.pem --rawfile old jwt_old.pub.pem \
     '{stringData: {jwt_private_key_pem: $priv, jwt_public_key_pem: $pub,
-                   jwt_previous_public_keys_pem: $old, jwt_next_public_keys_pem: ""}}')"
+                   jwt_previous_public_keys_pem: $old, jwt_next_public_keys_pem: ""}}' \
+    | kubectl patch secret axiam-key-material -n axiam --type=merge --patch-file /dev/stdin
 # Step 3
 kubectl patch secret axiam-key-material -n axiam --type=merge \
     -p '{"stringData": {"jwt_previous_public_keys_pem": ""}}'
@@ -1297,17 +1334,108 @@ on those stacks, also replace the pair in `docker/.secrets/`.
 
 #### If the private key leaked
 
-Do **not** roll over: a "previous" key keeps everything the thief signed valid.
-Generate a new pair and do step 2 **without** `jwt_previous_public_keys_pem`
-(empty it, and empty `jwt_next_public_keys_pem`), then roll as fast as you can.
-Every access and ID token signed by the old key dies as each replica is
-replaced; an old replica that is still running accepts it until it is gone.
+**The key alone is enough to take over accounts**, not only to make tokens that
+expire in minutes. Whoever held it may have signed in as users or acted as
+service accounts, and what they obtained that way (sessions, refresh tokens,
+second factors, credentials) does not depend on the key and survives its change.
+So do not roll over, and do not stop at changing the key: replace it with no
+grace, end **every** session and refresh token, and review what was done.
+Expect an outage of a few minutes, and everybody signs in again.
 
-- Clients holding a refresh token get new tokens without signing in again:
-  refresh tokens are not signed with this key. If more than the key leaked,
-  revoke sessions too.
-- Services that verify tokens locally accept the old key until their cached key
-  set expires (see step 1). Tell them to restart or flush the cache.
+1. **Generate a new pair**, as in step 1.
+2. **Stop every replica.** A rolling update is not enough: an old replica accepts
+   the leaked key until it is gone.
+
+   ```bash
+   # Kubernetes
+   kubectl -n axiam scale deployment/axiam-server --replicas=0
+   kubectl -n axiam wait --for=delete pod -l app=axiam,component=server --timeout=5m
+   # Compose
+   docker stop axiam-server
+   ```
+
+3. **End every session, refresh token and sign-in in progress**, in all
+   organizations and tenants, in the datastore. No API call does this for the
+   whole deployment. Suspending a tenant ends that tenant's sessions and refresh
+   tokens, but the organization tenant cannot be suspended, and codes and grants
+   already issued stay.
+
+   ```bash
+   tr '\n' ' ' <<'SQL' | docker exec -i axiam-surrealdb /surreal sql \
+       --endpoint ws://127.0.0.1:8000 --ns axiam --db axiam --hide-welcome
+   BEGIN TRANSACTION;
+   DELETE session;
+   DELETE oauth2_refresh_token;
+   DELETE oauth2_auth_code;
+   DELETE device_grant;
+   DELETE ciba_request;
+   DELETE sso_handoff_code;
+   DELETE pushed_auth_request;
+   DELETE permission_ticket;
+   DELETE oauth2_login_hop;
+   DELETE saml_authn_request;
+   DELETE federation_login_state;
+   DELETE federation_link_invitation;
+   DELETE federation_link_offer;
+   DELETE federation_link_step_up;
+   DELETE password_reset_token;
+   DELETE email_verification_token;
+   COMMIT TRANSACTION;
+   SELECT count() FROM session GROUP ALL;
+   SELECT count() FROM oauth2_refresh_token GROUP ALL;
+   SQL
+   ```
+
+   The answer is one list that ends with two counts of 0. If it reports an
+   error or another number, do not start the server. The command takes the
+   datastore's user and password from the container's own environment. On the
+   minimal stack the containers are `axiam-minimal-server` and
+   `axiam-minimal-surrealdb`; on Kubernetes use
+   `kubectl -n axiam exec -i surrealdb-0 -- /surreal sql` with the same options.
+   Use your `AXIAM__DB__NAMESPACE` and `AXIAM__DB__DATABASE` if you changed them.
+   Invitations and reset or verification mails still unused are void afterwards.
+
+4. **Write the new key** ([where](#where-to-write-the-values)): the new pair,
+   `jwt_previous_public_keys_pem` **and** `jwt_next_public_keys_pem` empty, and
+   no `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL`. In Vault that is step 2's command
+   with `jwt_previous_public_keys_pem=`. **On the Compose stack of
+   `just prod-up`, replace the files in `docker/.secrets/` before you run it
+   again:** each run writes the pair on disk into Vault, so the old files would
+   make the leaked key the signing key again. Then start the server
+   (`kubectl -n axiam scale deployment/axiam-server --replicas=2`, or your
+   number).
+5. **Make verifiers drop the old key.** Services that verify tokens locally
+   accept it until their cached key set expires (see step 1); restart them or
+   flush the cache. Applications that keep their own session after signing a user
+   in through AXIAM: end those sessions too.
+6. **Review everything since the earliest moment the key could have leaked**, in
+   the audit log of every tenant and the system log, and undo what you cannot
+   account for:
+   - second factors and passkeys enrolled: remove them
+     (`/api/v1/users/{user_id}/mfa-methods`, `reset-mfa`);
+   - passwords and e-mail addresses changed, and federation links added;
+   - users, service accounts and OAuth2 clients created, and every client
+     secret, service-account secret, SCIM token and registration token created
+     or rotated: replace them;
+   - roles, permissions, group memberships and role assignments;
+   - certificates issued or bound: revoke them;
+   - webhooks, reactors, notification rules, SCIM targets, event streams,
+     identity providers, SAML service providers, directory and other settings.
+
+   Whoever held the key may also have read personal data; check whether you have
+   a breach to report. If they could also write to the datastore, the audit log
+   is not proof: audit entries are not signed automatically.
+
+If only the **next** private key leaked (between steps 1 and 2), it is as
+dangerous as the active one: every replica accepts what it signs, and
+`AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` does not end it. Empty
+`jwt_next_public_keys_pem`, start over with another pair, and do everything else
+in this section. For this reason, keep the new private key off shared machines
+while you wait after step 1.
+
+If more than the key leaked (the rest of the Vault secret, the datastore), this
+section is not enough: see [Encryption at rest](#encryption-at-rest-the-new-format-and-its-keys)
+and [Rotating `AXIAM__AUTH__PEPPER`](#-rotating-axiam__auth__pepper).
 
 #### Going back to 1.8
 
@@ -4907,7 +5035,7 @@ jq -r '(if has("entry") then .entry else . end) as $e
   + "metadata = $m; };"' \
     gdpr-audit-dlq.jsonl \
   | docker exec -i axiam-minimal-surrealdb /surreal sql --endpoint ws://127.0.0.1:8000 \
-      --user "$AXIAM__DB__USERNAME" --pass "$AXIAM__DB__PASSWORD" --ns axiam --db axiam --hide-welcome
+      --ns axiam --db axiam --hide-welcome
 ```
 
 On Kubernetes the pipeline is the same with two substitutions. Read the file from
@@ -4917,7 +5045,8 @@ the pod with an ephemeral container that shares the server's process namespace
 (the namespace enforces Pod Security `restricted`, so add `--profile=restricted` where
 your `kubectl` has it). And pipe the statements into
 `kubectl -n axiam exec -i surrealdb-0 -- /surreal sql …` with the datastore's
-credentials. Do this for **each replica's** file. This path was not exercised against a cluster;
+credentials. Those come from the container's own environment, so no password
+appears in a command line. Do this for **each replica's** file. This path was not exercised against a cluster;
 the statements are the same ones the test below checks.
 
 The format and the statement are checked by `gdpr_audit_dlq_test.rs`

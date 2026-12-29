@@ -674,7 +674,8 @@ neither.
 ### Rolling over the JWT signing key
 
 Three writes, each followed by a restart of every replica. The reasons, the
-checks, the leaked-key case and the way back to 1.8 are in
+checks, the leaked-key case (which also means ending every session), the
+destruction of old versions, the way back and the return to 1.8 are in
 [Rotating the JWT signing key](README.md#rotating-the-jwt-signing-key).
 
 | Step | One write (`vault kv patch -mount=secret axiam …`) | Then wait |

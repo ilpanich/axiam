@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a TOTP code instead of reporting a failed login.
 - The conformance registrars sign in with OPAQUE where the organization offers or requires it, and give the
   test user an OPAQUE record. They never send a password to an organization that requires OPAQUE.
+- `just conformance-register-basic` reports why AXIAM refused to save `sensitive_scopes_enabled`, and leaves the
+  settings alone when it is on already.
 - The conformance registrars trust a publicly issued certificate when `AXIAM_ADMIN_BASE_URL` names a deployed
   AXIAM rather than the local rig.
 - The conformance registrars create the clients and the test user in the tenant `AXIAM_TENANT_ID` names, instead

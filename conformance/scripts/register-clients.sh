@@ -175,16 +175,22 @@ if [[ "$PROFILE" = "basic" ]]; then
     '.items[] | select(.slug == $s) | .id')
   [[ -n "$ORG_ID" ]] || { echo "[register] no organization with slug $AXIAM_ADMIN_ORG_SLUG" >&2; exit 1; }
   ORG_SETTINGS=$(api GET "/api/v1/organizations/$ORG_ID/settings")
-  UPDATED=$(jq -c '([to_entries[] | select(.value | type == "object") | .value] | add)
-                   | .sensitive_scopes_enabled = true' <<<"$ORG_SETTINGS")
-  [[ -n "$UPDATED" ]] && [[ "$UPDATED" != "null" ]] || {
-    echo "[register] could not read the organization settings: $ORG_SETTINGS" >&2; exit 1; }
-  api PUT "/api/v1/organizations/$ORG_ID/settings" "$UPDATED" >/dev/null
-  CHECK=$(api GET "/api/v1/organizations/$ORG_ID/settings" | jq -r '.oidc.sensitive_scopes_enabled')
-  [[ "$CHECK" = "true" ]] || {
-    echo "[register] sensitive_scopes_enabled did not stick (got '$CHECK') — address/phone will be withheld" >&2
-    exit 1
-  }
+  # Skipped when it is on already: AXIAM validates the whole document on every
+  # write, so a save can be refused for a policy this script does not touch. Under
+  # `opaque_mode: required` one active user without an OPAQUE record is enough.
+  if ! jq -e '.oidc.sensitive_scopes_enabled' >/dev/null <<<"$ORG_SETTINGS"; then
+    UPDATED=$(jq -c '([to_entries[] | select(.value | type == "object") | .value] | add)
+                     | .sensitive_scopes_enabled = true' <<<"$ORG_SETTINGS")
+    [[ -n "$UPDATED" ]] && [[ "$UPDATED" != "null" ]] || {
+      echo "[register] could not read the organization settings: $ORG_SETTINGS" >&2; exit 1; }
+    SAVED=$(api PUT "/api/v1/organizations/$ORG_ID/settings" "$UPDATED")
+    CHECK=$(api GET "/api/v1/organizations/$ORG_ID/settings" | jq -r '.oidc.sensitive_scopes_enabled')
+    [[ "$CHECK" = "true" ]] || {
+      echo "[register] AXIAM did not save sensitive_scopes_enabled, without which address/phone are withheld." >&2
+      echo "[register] It answered: ${SAVED:0:1500}" >&2
+      exit 1
+    }
+  fi
   echo "[register]   organization $ORG_ID: sensitive_scopes_enabled=true"
 
   echo "[register] creating the client_secret_basic client"

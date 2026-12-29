@@ -97,8 +97,13 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/v1/permissions": return self.reply(200, {"items": [{"id": "p1", "action": "scim:provision"}]})
         if path == "/api/v1/scim-tokens": return self.reply(201, {"provisioning_token": "axiam_scim_1"})
         if self.command == "DELETE": return self.reply(204, {})
-        if path == "/api/v1/organizations": return self.reply(200, {"items": [{"slug": s, "id": "o1"} for s in ("acme", "strict")]})
-        if path.endswith("/settings"): return self.reply(200, {"oidc": {"sensitive_scopes_enabled": True}})
+        if path == "/api/v1/organizations": return self.reply(200, {"items": [{"slug": "acme", "id": "o1"}, {"slug": "strict", "id": "o1"},
+                                                                  {"slug": "mixed", "id": "o-gated"}]})
+        if path == "/api/v1/organizations/o-gated/settings" and self.command == "PUT":
+            return self.reply(400, {"message": "Uncovered users by tenant: production (2)"})
+        if path.endswith("/settings"):
+            if self.command == "PUT": store["scopes"] = body["sensitive_scopes_enabled"]
+            return self.reply(200, {"oidc": {"sensitive_scopes_enabled": store.get("scopes", False)}})
         if path == "/api/v1/oauth2-clients": return self.reply(201, {"client_id": "c", "client_secret": "s"})
         if self.command == "POST" and path == "/api/v1/users" and tenant == "t-strict":
             sent = body.get("opaque") or {}
@@ -191,6 +196,12 @@ ORG=mixed run plain "" "${LOGIN[@]}"; expect 0 "tenant t-1" "OPAQUE optional"
 grep -q 'POST /api/v1/auth/login$' "$WORK/log" && fail "OPAQUE optional: the password was sent" || ok
 ORG=mixed PW=wrong run plain "" "${LOGIN[@]}"; expect 1 "login failed with HTTP 401" "OPAQUE optional, wrong password"
 grep -q 'POST /api/v1/auth/login$' "$WORK/log" && ok || fail "OPAQUE optional: no fallback to the password"
+
+# A refused settings write is reported in the server's words, before any client exists.
+start_stub
+ORG=mixed run plain "" bash "$WORK/conformance/scripts/register-clients.sh" basic
+expect 1 "Uncovered users by tenant: production (2)" "settings write refused"
+grep -q 'POST /api/v1/oauth2-clients$' "$WORK/log" && fail "clients were created after a refused settings write" || ok
 
 echo "admin_login_test: $checks passed, $fails failed"
 [[ "$fails" = 0 ]]

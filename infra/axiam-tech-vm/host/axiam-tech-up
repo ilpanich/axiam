@@ -35,6 +35,13 @@ say() { printf '→ %s\n' "$*"; }
 ok()  { printf '✓ %s\n' "$*"; }
 die() { printf '✗ %s\n' "$*" >&2; exit 1; }
 
+# One at a time, with axiam-tech-data: a container that starts while its volume is
+# copied spoils the copy. The lock goes with the process, also when it is killed.
+only_one() {
+    exec 9>"$HOME/.axiam-tech.lock"
+    flock -n 9 || die "Another axiam-tech-up or axiam-tech-data is running on this VM. Wait for it to end. Nothing was changed."
+}
+
 vcurl() { curl -sS --cacert "$VAULT_CACERT" "$@"; }
 vjson() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {"d": d}))' "$1"; }
 vault_code() { vcurl -o /dev/null -w '%{http_code}' "$VAULT_ADDR/v1/sys/health" 2>/dev/null || true; }
@@ -66,8 +73,30 @@ compose_env() {
     export AXIAM_CERT_TENANT_ID="${AXIAM_CERT_TENANT_ID:-}"
 
     COMPOSE=(docker compose -f docker/docker-compose.prod.yml -f "$CONF_DIR/compose.override.yml")
+    stack_override
     [[ -f "$CONF_DIR/window.on" ]] && COMPOSE+=(-f "$CONF_DIR/window.override.yml")
     return 0
+}
+
+# The component versions `./run.sh upgrade-stack` chose (UPGRADE-STACK.md), kept in
+# stack.env. They win over the release's own; a component not named there keeps
+# the release's. Written anew each time, so that stack.env is the only record.
+stack_override() {
+    local file="$CONF_DIR/stack.override.yml" SURREALDB_IMAGE="" RABBITMQ_IMAGE="" RABBITMQ_HOSTNAME="" VAULT_IMAGE=""
+    rm -f "$file"
+    # shellcheck source=/dev/null
+    [[ ! -f "$CONF_DIR/stack.env" ]] || source "$CONF_DIR/stack.env"
+    [[ -n "$SURREALDB_IMAGE$RABBITMQ_IMAGE$VAULT_IMAGE" ]] || return 0
+    {
+        printf '# Written by axiam-tech-up from stack.env.\nservices:\n'
+        [[ -z "$SURREALDB_IMAGE" ]] || printf '  surrealdb:\n    image: "%s"\n' "$SURREALDB_IMAGE"
+        # RabbitMQ keeps its data under its host name, by default the container's
+        # random ID: without the old name, a new container starts EMPTY.
+        [[ -z "$RABBITMQ_IMAGE" ]] || printf '  rabbitmq:\n    image: "%s"\n    hostname: "%s"\n' "$RABBITMQ_IMAGE" "$RABBITMQ_HOSTNAME"
+        [[ -z "$VAULT_IMAGE" ]] || printf '  vault-data-perms:\n    image: "%s"\n  vault:\n    image: "%s"\n    mem_limit: 1g\n    memswap_limit: 1g\n    volumes:\n      - "%s:/vault/config:ro"\n' \
+            "$VAULT_IMAGE" "$VAULT_IMAGE" "$CONF_DIR/vault"
+    } > "$file"
+    COMPOSE+=(-f "$file")
 }
 
 first_run_material() {
@@ -277,6 +306,7 @@ open(path, "w").write("\n".join(lines) + "\n")
 PY
 }
 
+case "${1:-}" in ""|--window|--tenant|--reset-all-data) only_one ;; esac
 case "${1:-}" in
     "") bring_up ;;
     --window)

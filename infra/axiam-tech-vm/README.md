@@ -14,10 +14,13 @@ host/install.sh                runs ON the VM: base system → Docker → Caddy 
                                → Let's Encrypt → Caddyfile → stack + Vault → systemd → checks
 host/axiam-tech-up             runs ON the VM: bring-up, unseal, certification window, tenant
 host/axiam-tech-data           runs ON the VM: backup, its test, restore, rebuild, list of accounts
+host/stack-versions.env        the SurrealDB, RabbitMQ and Vault versions of upgrade-stack
+host/vault.hcl                 Vault's configuration from upgrade-stack on
 host/axiam-install-cert        runs ON the VM: certbot deploy hook (Caddy + server, SIGHUP)
 host/*.tmpl, window.override.yml   files install.sh renders onto the VM
 host/install.env.example       the installer's settings (no secrets)
 UPGRADE.md                     how to move the running VM to a new release, and back
+UPGRADE-STACK.md               how to replace SurrealDB, RabbitMQ or Vault without a new release, and back
 ```
 
 ## The whole sequence
@@ -65,6 +68,15 @@ What is left to you afterwards is what cannot be scripted without handing a scri
 ./run.sh rollback <archive>              # the old release with the backed-up database
 ./run.sh rollback --keep-data <version>  # the old release with the present database
 ./run.sh rebuild <archive>               # the VM is lost: fill a new, empty one
+```
+
+SurrealDB, RabbitMQ and Vault have their own guide, [UPGRADE-STACK.md](UPGRADE-STACK.md), and need no
+new AXIAM release:
+
+```bash
+./run.sh upgrade-stack --dry-run         # what it would replace; changes nothing
+./run.sh upgrade-stack [component...]    # surrealdb, rabbitmq, vault; default: all
+./run.sh rollback-stack [component...]   # the earlier version with its own data
 ```
 
 A backup needs three Vault shares and stops AXIAM for about as long as copying and testing takes.

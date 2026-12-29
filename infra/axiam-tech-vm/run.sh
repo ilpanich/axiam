@@ -11,6 +11,10 @@
 #   ./run.sh rollback <archive>                   go back: old release, database of the backup
 #   ./run.sh rollback --keep-data <version>       go back: old release, present database
 #   ./run.sh rebuild <archive>                    a lost VM: fill a new, empty one (runbook §13.3)
+#   ./run.sh upgrade-stack [--dry-run] [component...]
+#                                                 replace SurrealDB, RabbitMQ, Vault: versions of
+#                                                 host/stack-versions.env, same AXIAM (UPGRADE-STACK.md)
+#   ./run.sh rollback-stack [component...]        go back: data and version of before upgrade-stack
 #   ./run.sh accounts                             user IDs of the organization-level accounts
 #   ./run.sh up [args...]                         run axiam-tech-up on the VM (unseal, window, tenant)
 #   ./run.sh ssh [command...]                     SSH to the VM
@@ -33,7 +37,7 @@ SSH_USER="${AXIAM_TECH_VM_USER:-ubuntu}"
 say()  { printf '→ %s\n' "$*"; }
 ok()   { printf '✓ %s\n' "$*"; }
 die()  { printf '✗ %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
+usage() { sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
 
 if command -v tofu >/dev/null 2>&1; then TF=tofu
 elif command -v terraform >/dev/null 2>&1; then TF=terraform
@@ -132,7 +136,7 @@ vm_install() { # vm_install <install.sh args>
     command -v gpg >/dev/null || die "gpg is not installed on this machine."
     ip="$(vm_out ipv4)"
     STAGE_DIR="$(mktemp -d)"; trap 'rm -rf "$STAGE_DIR"' EXIT
-    cp "$HERE"/host/{install.sh,install.env,axiam-tech-up,axiam-tech-data,axiam-install-cert,Caddyfile.tmpl,compose.override.yml.tmpl,window.override.yml} "$STAGE_DIR/"
+    cp "$HERE"/host/{install.sh,install.env,axiam-tech-up,axiam-tech-data,axiam-install-cert,Caddyfile.tmpl,compose.override.yml.tmpl,window.override.yml,vault.hcl} "$STAGE_DIR/"
     gpg --batch --export --armor "$fpr" > "$STAGE_DIR/release-key.asc"
     [[ -s "$STAGE_DIR/release-key.asc" ]] || die "Your keyring has no public key $fpr."
     say "Copying the installer to $SSH_USER@$ip:~/axiam-tech-installer/"
@@ -145,7 +149,7 @@ vm_install() { # vm_install <install.sh args>
 vm_data() { # vm_data <axiam-tech-data args>
     local ip; ip="$(vm_out ipv4)"
     ssh "$SSH_USER@$ip" 'mkdir -p -m 700 ~/axiam-tech-installer'
-    scp -q "$HERE/host/axiam-tech-data" "$SSH_USER@$ip:axiam-tech-installer/"
+    scp -q "$HERE"/host/{axiam-tech-data,stack-versions.env} "$SSH_USER@$ip:axiam-tech-installer/"
     ssh -t "$SSH_USER@$ip" bash axiam-tech-installer/axiam-tech-data "$@"
 }
 
@@ -287,6 +291,54 @@ PLAN
         "$HERE/run.sh" install --from config \
             || die "The upgrade did not finish cleanly. Read the messages above, then UPGRADE.md, \"When something goes wrong\"."
         ok "The VM runs $ver. Now UPGRADE.md, step 5: the checks only you can do."
+        ;;
+    upgrade-stack)
+        dry="" parts=()
+        while (( $# )); do
+            case "$1" in
+                --dry-run) dry=1 ;;
+                -*) die "unknown argument: $1" ;;
+                *)  parts+=("$1") ;;
+            esac
+            shift
+        done
+        need_install_env
+        cur="$(vm_ssh "docker inspect --format '{{.Config.Image}}' axiam-server" | tr -d '\r')"; cur="${cur##*:}"
+        [[ "$cur" == "$(install_env AXIAM_IMAGE_TAG)" ]] \
+            || die "The VM runs AXIAM ${cur:-?}, and host/install.env names $(install_env AXIAM_IMAGE_TAG). Settle that first (UPGRADE.md)."
+        # shellcheck source=/dev/null
+        min="$( source "$HERE/host/stack-versions.env"; printf '%s' "$STACK_AXIAM_MIN" )"
+        ! older "$cur" "$min" || die "These versions were tested with AXIAM $min and later; the VM runs $cur. ./run.sh upgrade first."
+        printf '\n  AXIAM %s stays. To replace:\n' "$cur"
+        rc=0; vm_data stack-plan ${parts[@]+"${parts[@]}"} || rc=$?
+        (( rc != 3 )) || exit 0
+        (( rc == 0 )) || die "Nothing was changed."
+        cat <<'PLAN'
+
+    1. prepare: settings and images. AXIAM keeps running.
+    2. backup: asks for 3 Vault shares, STOPS AXIAM, copies, tries the copy with the
+       new versions as well, brings it here.
+    3. copy each component's volume, replace it, start (Vault: 3 shares again), check.
+PLAN
+        if [[ -n "$dry" ]]; then ok "Dry run: nothing was changed."; exit 0; fi
+        confirm "upgrade" "Type upgrade to go on: "
+        "$HERE/run.sh" install --only config
+        vm_data stack-pull ${parts[@]+"${parts[@]}"}
+        "$HERE/run.sh" backup --leave-stopped --next ${parts[@]+"${parts[@]}"} \
+            || die "No good backup, so no upgrade. No component was replaced. If AXIAM does not answer: ./run.sh up"
+        vm_data stack-apply ${parts[@]+"${parts[@]}"} \
+            || die "No component was replaced. ./run.sh up starts AXIAM again."
+        { "$HERE/run.sh" up && "$HERE/run.sh" install --only verify; } \
+            || die "The new components did not come up cleanly. Read the messages above, then UPGRADE-STACK.md, \"Going back\"."
+        ok "Done. Now UPGRADE-STACK.md, step 3: the checks only you can do."
+        ;;
+    rollback-stack)
+        need_install_env
+        rc=0; vm_data stack-undo "$@" || rc=$?
+        (( rc != 3 )) || exit 0
+        (( rc == 0 )) || die "The way back did not finish. Read the messages above before you start anything."
+        { "$HERE/run.sh" up && "$HERE/run.sh" install --only verify; } || die "The earlier stack did not come up cleanly: read the messages above."
+        ok "The earlier components run again."
         ;;
     rollback)
         need_install_env

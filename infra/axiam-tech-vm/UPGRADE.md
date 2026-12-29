@@ -278,7 +278,7 @@ The full list is in the upgrade notes (step 1). From it, for this VM:
 - *Vault*: no new secret and no new policy. Nothing has to be seeded again.
 - *Compose files*: one new temporary directory in memory for a list of public certificates.
   SurrealDB, RabbitMQ and Vault keep their versions and are not restarted by the upgrade itself.
-  The backup restarts SurrealDB.
+  The backup restarts SurrealDB. They have a command of their own: [UPGRADE-STACK.md](UPGRADE-STACK.md).
 - *Client certificates on port 8443*: the list in `client-ca.pem` is yours, and AXIAM does not
   write to it.
 - Notes about several servers side by side ("replicas", "rolling upgrade"): this VM has one.

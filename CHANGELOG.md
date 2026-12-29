@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `infra/axiam-tech-vm`: `./run.sh upgrade-stack` replaces SurrealDB, RabbitMQ and Vault on the running VM without a
+  new AXIAM release, and `rollback-stack` puts the earlier versions back with their data. See
+  [UPGRADE-STACK.md](infra/axiam-tech-vm/UPGRADE-STACK.md).
+
 ### Fixed
+
+- `infra/axiam-tech-vm`: `axiam-tech-up` and `axiam-tech-data` refuse to run at the same time on the VM.
 
 - `just conformance-register` and `conformance-register-basic` work for an administrator with MFA: they ask
   for a TOTP code instead of reporting a failed login.

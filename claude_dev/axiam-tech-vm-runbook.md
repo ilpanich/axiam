@@ -1229,6 +1229,21 @@ new digest (the re-certification commitment in the §X5.4 letter). The release a
 Docker and containerd upgrades, which unattended-upgrades skips (§8.1): in a window, `apt-get
 upgrade` them, then `./run.sh up` and three shares.
 
+#### SurrealDB, RabbitMQ and Vault
+
+They are third-party components and need no new AXIAM release:
+[`infra/axiam-tech-vm/UPGRADE-STACK.md`](../infra/axiam-tech-vm/UPGRADE-STACK.md) is the guide.
+
+```bash
+./run.sh upgrade-stack --dry-run
+./run.sh upgrade-stack [surrealdb|rabbitmq|vault ...]
+./run.sh rollback-stack [surrealdb|rabbitmq|vault ...]
+```
+
+The versions, with digests, are in `host/stack-versions.env`. The VM records what it runs in
+`~/axiam-tech/stack.env`, which wins over the versions a release names. The certified AXIAM image does not
+change, but its surroundings do: note the component versions with the conformance results.
+
 ### 13.3 Backups
 
 ```bash

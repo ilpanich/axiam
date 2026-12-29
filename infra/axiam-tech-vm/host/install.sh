@@ -282,6 +282,9 @@ stage_config() {
     install -d -o "$OPERATOR" -g "$OPERATOR" -m 0700 "$CONF_DIR"
     render "$HERE/compose.override.yml.tmpl" "$CONF_DIR/compose.override.yml"
     install -m 0644 "$HERE/window.override.yml" "$CONF_DIR/window.override.yml"
+    # Read by Vault (another uid) once upgrade-stack has replaced it.
+    install -d -o "$OPERATOR" -g "$OPERATOR" -m 0755 "$CONF_DIR/vault"
+    install -o "$OPERATOR" -g "$OPERATOR" -m 0644 "$HERE/vault.hcl" "$CONF_DIR/vault/vault.hcl"
     chown "$OPERATOR:" "$CONF_DIR"/*.yml
     local tenant=""
     [[ -f "$CONF_DIR/settings.env" ]] && tenant="$(sed -n 's/^AXIAM_CERT_TENANT_ID=//p' "$CONF_DIR/settings.env")"
@@ -397,14 +400,22 @@ stage_verify() {
             then flop ":$p must refuse TLS 1.2"; else pass ":$p refuses TLS 1.2"; fi
     done
     # After an upgrade: the containers run the release install.env names.
-    local c img
+    local c img want
     for c in axiam-server axiam-frontend; do
         img="$(docker inspect --format '{{.Config.Image}}' "$c" 2>/dev/null || true)"
         if [[ "$img" == *":$AXIAM_IMAGE_TAG" ]]; then pass "$c runs $AXIAM_IMAGE_TAG"; else flop "$c runs ${img:-nothing}, not $AXIAM_IMAGE_TAG"; fi
     done
+    # And the components upgrade-stack chose (UPGRADE-STACK.md), if any.
+    if [[ -f "$CONF_DIR/stack.env" ]]; then
+        while IFS='=' read -r c want; do
+            want="${want//\"/}"; c="axiam-$(tr '[:upper:]' '[:lower:]' <<<"${c%_IMAGE}")"
+            img="$(docker inspect --format '{{.Config.Image}}' "$c" 2>/dev/null || true)"
+            if [[ "$img" == "$want" ]]; then pass "$c runs the image of stack.env (${want:0:60}…)"; else flop "$c runs ${img:-nothing}, not $want"; fi
+        done < <(grep '_IMAGE=' "$CONF_DIR/stack.env")
+    fi
     # The database is at the last migration of the release's own code. A higher
     # number is possible after going back without restoring (UPGRADE.md).
-    local have want
+    local have
     have="$(sudo -u "$OPERATOR" -H axiam-tech-data schema 2>/dev/null || true)"
     want="$(grep -oE '^const SCHEMA_V[0-9]+' "$AXIAM_DIR/crates/axiam-db/src/schema.rs" | grep -oE '[0-9]+$' | sort -n | tail -1)"
     if [[ "$have" =~ ^[0-9]+$ ]] && (( have >= want ))

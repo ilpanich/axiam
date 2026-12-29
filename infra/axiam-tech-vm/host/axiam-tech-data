@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # axiam-tech-data: back up, check and restore the data of the axiam.tech VM.
 #
-#   axiam-tech-data backup [--leave-stopped] [--without-vault]
-#                                    write one archive to ~/axiam-tech-backups and prove it
+#   axiam-tech-data backup [--leave-stopped] [--without-vault] [--next <components>]
+#                                    write one archive to ~/axiam-tech-backups and prove it;
+#                                    --next: prove it with the versions to come as well
 #   axiam-tech-data check <archive>  restore the database copy into a throwaway container
 #   axiam-tech-data restore <archive>  REPLACE the database with the copy; asks first
 #   axiam-tech-data rebuild <archive>  fill a NEW, empty VM from an archive (runbook §13.3)
 #   axiam-tech-data latest           path and SHA-256 of the newest archive
 #   axiam-tech-data accounts         user IDs of the organization-level accounts
 #   axiam-tech-data schema           number of the newest schema migration in the database
+#   axiam-tech-data stack-plan|stack-pull|stack-apply|stack-undo [component...]
+#                                    replace SurrealDB, RabbitMQ or Vault (UPGRADE-STACK.md)
 #
-# From your PC: ./run.sh backup | upgrade | rollback | rebuild | accounts (UPGRADE.md).
+# From your PC: ./run.sh backup | upgrade | rollback | rebuild | accounts (UPGRADE.md)
+#               ./run.sh upgrade-stack | rollback-stack (UPGRADE-STACK.md)
 #
 # What `backup` does, in this order, so that a failure costs as little as possible:
 #   1. Vault, while everything runs. A snapshot needs a root token, and this VM
@@ -44,12 +48,20 @@ ok()   { printf '✓ %s\n' "$*"; }
 warn() { printf '! %s\n' "$*" >&2; }
 die()  { printf '✗ %s\n' "$*" >&2; exit 1; }
 
+# One at a time, with axiam-tech-up: a container that starts while its volume is
+# copied spoils the copy. The lock goes with the process, also when it is killed.
+only_one() {
+    exec 9>"$HOME/.axiam-tech.lock"
+    flock -n 9 || die "Another axiam-tech-up or axiam-tech-data is running on this VM. Wait for it to end. Nothing was changed."
+}
+
 vcurl() { curl -sS --cacert "$SECRETS_DIR/vault-tls/ca.pem" "$@"; }
 jget()  { python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], ""))' "$1"; }
 key_json() { python3 -c 'import json,sys; print(json.dumps(dict(a.split("=", 1) for a in sys.argv[1:])))' "$@"; }
 
 running() { [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" == true ]]; }
 image_of() { docker inspect -f '{{.Config.Image}}' "$1"; }
+older()    { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" == "$1" ]]; }
 volume_at() { # volume_at <container> <path>: the named volume mounted there
     docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$2\"}}{{.Name}}{{end}}{{end}}" "$1"
 }
@@ -95,15 +107,20 @@ db_wait() { # db_wait <container>
 
 pack_volume()   { docker run --rm --network none -v "$1:/v:ro" busybox tar -C /v -czf - . ; }
 unpack_volume() { docker run --rm -i --network none -v "$1:/v" busybox tar -C /v -xzpf - ; }
+replace_volume() { docker run --rm --network none -v "$1:/v" busybox find /v -mindepth 1 -delete && unpack_volume "$1"; }
 
 # ── cleanup: whatever happens, no throwaway container, no root token, and the
 # stack as it was found ─────────────────────────────────────────────────────
-WORK=""; ROOT_TOKEN=""; RESTART=(); NEW_VOLUMES=()
+WORK=""; ROOT_TOKEN=""; RESTART=(); NEW_VOLUMES=(); PUT_BACK=""
 cleanup() {
     local rc=$?
     trap - EXIT
     if [[ -n "$ROOT_TOKEN" ]]; then revoke_root || warn "The temporary root token was NOT revoked. Restart Vault's container or revoke it by hand (runbook §13.3)."; fi
-    docker rm -fv "$CHECK-db" "$CHECK-vault" >/dev/null 2>&1 || true
+    docker rm -fv "$CHECK-db" "$CHECK-vault" "$CHECK-rabbitmq" >/dev/null 2>&1 || true
+    if [[ -n "$PUT_BACK" ]]; then
+        say "Putting RabbitMQ's data back"
+        replace_volume "$(volume_at axiam-rabbitmq /var/lib/rabbitmq)" < "$PUT_BACK" || rc=1
+    fi
     docker volume rm "$CHECK-db" >/dev/null 2>&1 || true
     [[ -z "$WORK" ]] || rm -rf "$WORK"
     # A rebuild that did not finish leaves nothing half filled.
@@ -218,12 +235,12 @@ sys.exit("missing: %s" % sorted(need - have)) if need - have else print(len(have
         docker run --rm --network none --volumes-from "$CHECK-vault:ro" -v "$3:/new" busybox cp -a /vault/file/. /new/
     fi
     docker rm -fv "$CHECK-vault" >/dev/null
-    SHARES=()
-    ok "The Vault snapshot restores: your shares unseal it, and the server's token reads $names secrets from it"
+    ok "The Vault snapshot restores into ${2%%@*}: your shares unseal it, and the server's token reads $names secrets from it"
 }
 
 # ── check: the database copy, in a throwaway container ─────────────────────
-check_db() { # check_db <directory with database.tar.gz, counts.txt, schema.txt>
+check_db() { # check_db <directory with database.tar.gz, counts.txt, schema.txt> [image]
+    local image="${2:-$(cat "$1/database-image.txt")}"
     say "Restoring the database copy into a throwaway container"
     docker rm -fv "$CHECK-db" >/dev/null 2>&1 || true
     docker volume rm "$CHECK-db" >/dev/null 2>&1 || true
@@ -235,12 +252,12 @@ check_db() { # check_db <directory with database.tar.gz, counts.txt, schema.txt>
     ( source "$1/stack-credentials.env"
       export SURREAL_USER="$AXIAM__DB__USERNAME" SURREAL_PASS="$AXIAM__DB__PASSWORD"
       docker run -d --name "$CHECK-db" --network none -e SURREAL_USER -e SURREAL_PASS \
-          -v "$CHECK-db:/data" "$(cat "$1/database-image.txt")" start --log warn surrealkv:/data/axiam.db >/dev/null )
+          -v "$CHECK-db:/data" "$image" start --log warn surrealkv:/data/axiam.db >/dev/null )
     db_wait "$CHECK-db"
     [[ "$(db_schema "$CHECK-db")" == "$(cat "$1/schema.txt")" ]] || die "The copy has another schema version than the original."
     db_counts "$CHECK-db" | diff "$1/counts.txt" - >&2 || die "The copy does not hold the same rows as the original (differences above)."
     docker rm -fv "$CHECK-db" >/dev/null; docker volume rm "$CHECK-db" >/dev/null
-    ok "The database copy restores: schema v$(cat "$1/schema.txt"), $(awk '{n+=$2} END {print n}' "$1/counts.txt") rows in $(wc -l < "$1/counts.txt") tables, the same as the original"
+    ok "The database copy restores into ${image%%@*}: schema v$(cat "$1/schema.txt"), $(awk '{n+=$2} END {print n}' "$1/counts.txt") rows in $(wc -l < "$1/counts.txt") tables, the same as the original"
 }
 
 open_archive() { # open_archive <archive>: unpacked into WORK, checksums verified
@@ -254,11 +271,12 @@ open_archive() { # open_archive <archive>: unpacked into WORK, checksums verifie
 
 # ── backup ──────────────────────────────────────────────────────────────────
 backup() {
-    local leave="" vault=1
+    local leave="" vault=1 next=()
     while (( $# )); do
         case "$1" in
             --leave-stopped) leave=1 ;;
             --without-vault) vault="" ;;
+            --next) shift; stack_select "$@"; next=("${SELECTED[@]}"); break ;;
             *) die "unknown argument: $1" ;;
         esac
         shift
@@ -279,6 +297,8 @@ backup() {
     stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 
     if [[ -n "$vault" ]]; then snapshot_vault "$WORK/vault.snap"; check_vault "$WORK/vault.snap" "$(image_of axiam-vault)"
+        [[ " ${next[*]} " != *" vault "* ]] || check_vault "$WORK/vault.snap" "$VAULT_IMAGE"
+        SHARES=()
     else warn "No Vault snapshot, as you asked. If Vault's data is lost too, this archive does not bring it back."; fi
 
     if running axiam-server; then RESTART=(axiam-server); fi
@@ -306,6 +326,7 @@ backup() {
     tar -xzOf "$WORK/secrets.tar.gz" ./stack-credentials.env > "$WORK/stack-credentials.env"
 
     check_db "$WORK"
+    [[ " ${next[*]} " != *" surrealdb "* ]] || check_db "$WORK" "$SURREALDB_IMAGE"
     rm "$WORK/stack-credentials.env"
     {
         printf 'created=%s\nversion=%s\nschema=%s\nissuer=%s\n' "$stamp" "$tag" "$(cat "$WORK/schema.txt")" "$ISSUER_HOST"
@@ -334,6 +355,10 @@ restore() { # restore <archive>
     for c in axiam-server axiam-surrealdb; do docker inspect "$c" >/dev/null 2>&1 || die "There is no container $c."; done
     cmp -s "$WORK/stack-credentials.env" "$SECRETS_DIR/stack-credentials.env" \
         || die "The archive has other database credentials than this VM. That is a rebuild, not a way back: runbook §13.3."
+    # A database file an engine has moved to its format is not promised to open in an older one.
+    local ran runs
+    ran="$(tag_version "$(cat "$WORK/database-image.txt")")"; runs="$(tag_version "$(image_of axiam-surrealdb)")"
+    ! older "$runs" "$ran" || die "The archive was written by SurrealDB $ran, and this VM runs $runs: ./run.sh upgrade-stack surrealdb first."
     check_db "$WORK"
     cat <<WARN
 
@@ -405,12 +430,210 @@ rebuild() { # rebuild <archive>
     done
     unpack_volume docker_surrealdb-data < "$WORK/database.tar.gz"
     [[ ! -s "$WORK/audit-dlq.tar.gz" ]] || unpack_volume docker_gdpr-audit-dlq < "$WORK/audit-dlq.tar.gz"
-    image="$(grep -oE 'image: hashicorp/vault:\S+' "$AXIAM_DIR/docker/docker-compose.prod.yml" | head -1 | cut -d' ' -f2)"
+    # The component versions of the old VM, if upgrade-stack had chosen any.
+    tar -xzOf "$WORK/config.tar.gz" ./stack.env > "$WORK/stack.env" 2>/dev/null || true
+    [[ ! -s "$WORK/stack.env" ]] || cp "$WORK/stack.env" "$STACK_ENV"
+    image="$(stack_value VAULT_IMAGE)"
+    [[ -n "$image" ]] || image="$(grep -oE 'image: hashicorp/vault:\S+' "$AXIAM_DIR/docker/docker-compose.prod.yml" | head -1 | cut -d' ' -f2)"
     check_vault "$WORK/vault.snap" "$image" docker_vault-raft-data
+    SHARES=()
     ok "Database, Vault and secrets are those of $(sed -n 's/^created=//p' "$WORK/MANIFEST"). Next: axiam-tech-up, and three shares again."
 }
 
+# ── the components: SurrealDB, RabbitMQ, Vault (UPGRADE-STACK.md) ───────────
+# ~/axiam-tech/stack.env names the versions chosen here; axiam-tech-up turns it
+# into a Compose override. The AXIAM release and its checkout are not touched.
+STACK_ENV="$CONF_DIR/stack.env"
+COMPONENTS=(rabbitmq surrealdb vault)
+declare -A DATA_AT=([rabbitmq]=/var/lib/rabbitmq [surrealdb]=/data [vault]=/vault/data)
+KEEP_STACK=3                             # sets of volume copies kept on the VM
+SELECTED=()
+
+tag_version() { sed -nE 's/^[^@]*:v?([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p' <<<"$1"; }
+stack_value() { # stack_value <name>: from stack.env, or nothing
+    # shellcheck source=/dev/null
+    ( unset "$1"; [[ ! -f "$STACK_ENV" ]] || source "$STACK_ENV"; printf '%s' "${!1:-}" )
+}
+stack_set() { # stack_set <name> <value>
+    { [[ ! -f "$STACK_ENV" ]] || grep -v "^$1=" "$STACK_ENV" || true; printf '%s="%s"\n' "$1" "$2"; } > "$STACK_ENV.new"
+    mv "$STACK_ENV.new" "$STACK_ENV"
+}
+target_of() { local v="${1^^}_IMAGE"; printf '%s' "${!v}"; }
+runs_version() { # runs_version <component>: what the container's program says of itself
+    case "$1" in
+        rabbitmq)  docker exec axiam-rabbitmq rabbitmqctl version ;;
+        surrealdb) docker exec axiam-surrealdb /surreal version ;;
+        vault)     docker exec axiam-vault vault version ;;
+    esac 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1
+}
+check_components() {
+    local c
+    for c in "$@"; do [[ -n "${DATA_AT[$c]:-}" ]] || die "Unknown component: $c (${COMPONENTS[*]})"; done
+}
+stack_select() { # stack_select [component...]: SELECTED = those not on the version to install
+    local c
+    check_components "$@"
+    # shellcheck source=/dev/null
+    source "$(dirname "${BASH_SOURCE[0]}")/stack-versions.env"
+    (( $# )) || set -- "${COMPONENTS[@]}"
+    for c in "$@"; do
+        running "axiam-$c" || die "axiam-$c is not running: axiam-tech-up first. Nothing was changed."
+        [[ "$(image_of "axiam-$c")" == "$(target_of "$c")" ]] || SELECTED+=("$c")
+    done
+}
+rabbitmq_needs_step() { older "$1" 4.2 && ! older "$2" 4.3; } # <version now> <version to install>
+
+stack_plan() {
+    local c now next note
+    stack_select "$@"
+    (( ${#SELECTED[@]} )) || { ok "Nothing to do: the components already run the versions of stack-versions.env."; exit 3; }
+    for c in "${SELECTED[@]}"; do
+        now="$(runs_version "$c")"; next="$(tag_version "$(target_of "$c")")"; note=""
+        [[ -n "$now" ]] || die "Cannot tell which version axiam-$c runs."
+        ! older "$next" "$now" || die "$c runs $now, which is newer than $next. This command does not go back (./run.sh rollback-stack does)."
+        if [[ "$c" == rabbitmq ]] && rabbitmq_needs_step "$now" "$next"; then note=" (by way of $(tag_version "$RABBITMQ_STEP_IMAGE"))"; fi
+        [[ "$c" != vault ]] || note=" (comes back sealed: three shares)"
+        printf '    %-10s %s → %s%s\n' "$c" "$now" "$next" "$note"
+    done
+}
+
+stack_pull() {
+    local c image
+    stack_select "$@"
+    for c in "${SELECTED[@]}"; do
+        for image in "$(target_of "$c")" $([[ "$c" != rabbitmq ]] || echo "$RABBITMQ_STEP_IMAGE"); do
+            docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image" >/dev/null || die "Cannot pull $image. Nothing was changed."
+            ok "${image%%@*}"
+        done
+    done
+}
+
+rabbitmq_step() { # start the stopped broker's data once on the version in between
+    local name="$CHECK-rabbitmq" host="$1" volume="$2"
+    say "RabbitMQ: one start on $(tag_version "$RABBITMQ_STEP_IMAGE")"
+    docker run -d --name "$name" --network none --hostname "$host" -v "$volume:/var/lib/rabbitmq" "$RABBITMQ_STEP_IMAGE" >/dev/null
+    { rabbitmq_ready "$name" && docker exec "$name" rabbitmqctl -q enable_feature_flag all; } \
+        || { docker logs --tail 20 "$name" >&2; die "RabbitMQ does not start on the version in between."; }
+    docker stop -t 60 "$name" >/dev/null; docker rm -v "$name" >/dev/null
+}
+rabbitmq_ready() {
+    # The first command as root would create the cookie before the broker does: wait for its log.
+    for _ in $(seq 1 90); do
+        docker logs "$1" 2>&1 | grep -q 'Server startup complete' && return 0
+        running "$1" || return 1
+        sleep 1
+    done
+    return 1
+}
+
+stack_apply() {
+    local c dir size=0 free volume host now
+    stack_select "$@"
+    (( ${#SELECTED[@]} )) || die "Nothing to do."
+    for c in "${SELECTED[@]}"; do
+        docker image inspect "$(target_of "$c")" >/dev/null 2>&1 || die "The image of $c is not here: stack-pull first."
+        size=$((size + $(docker run --rm --network none -v "$(volume_at "axiam-$c" "${DATA_AT[$c]}"):/v:ro" busybox du -sk /v | cut -f1)))
+    done
+    free="$(df -Pk "$HOME" | awk 'NR==2{print $4}')"
+    (( free > 2 * size + 512000 )) || die "Not enough disk: $((free/1024)) MB free. Nothing was changed."
+    if running axiam-server; then RESTART=(axiam-server); docker stop -t 60 axiam-server >/dev/null; fi
+
+    install -d -m 0700 "$BACKUP_DIR"
+    WORK="$(mktemp -d "$BACKUP_DIR/.stack-XXXXXX")"
+    for c in "${SELECTED[@]}"; do
+        if [[ "$c" == rabbitmq ]]; then
+            now="$(runs_version rabbitmq)"
+            # A newer version refuses to start while a stable flag of the old one is off.
+            docker exec axiam-rabbitmq rabbitmqctl -q enable_feature_flag all || die "RabbitMQ does not enable its feature flags. Nothing was changed."
+        fi
+        say "Stopping axiam-$c and copying its volume"
+        # The exact image, not its tag: a tag may point elsewhere by the time you go back.
+        printf '%s="%s"\n' "${c^^}_IMAGE" "$(docker image inspect -f '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "$(docker inspect -f '{{.Image}}' "axiam-$c")")" >> "$WORK/previous.env"
+        RESTART=("axiam-$c" "${RESTART[@]}")
+        docker stop -t 60 "axiam-$c" >/dev/null
+        pack_volume "$(volume_at "axiam-$c" "${DATA_AT[$c]}")" > "$WORK/$c.tar.gz"
+        gzip -t "$WORK/$c.tar.gz"
+    done
+    ! grep -q '=""' "$WORK/previous.env" || die "Cannot tell which image a component runs."
+    echo "AXIAM_VERSION=\"$AXIAM_IMAGE_TAG\"" >> "$WORK/previous.env"
+
+    if [[ " ${SELECTED[*]} " == *" rabbitmq "* ]]; then
+        host="$(docker inspect -f '{{.Config.Hostname}}' axiam-rabbitmq)"; volume="$(volume_at axiam-rabbitmq /var/lib/rabbitmq)"
+        if rabbitmq_needs_step "$now" "$(tag_version "$RABBITMQ_IMAGE")"; then
+            PUT_BACK="$WORK/rabbitmq.tar.gz"; rabbitmq_step "$host" "$volume"; PUT_BACK=""
+        fi
+        stack_set RABBITMQ_HOSTNAME "$host"
+    fi
+    for c in "${SELECTED[@]}"; do stack_set "${c^^}_IMAGE" "$(target_of "$c")"; done
+    RESTART=()
+    dir="$BACKUP_DIR/stack-$(date -u +%Y%m%dT%H%M%SZ)"
+    mv "$WORK" "$dir"; WORK=""
+    # shellcheck disable=SC2012  # our own names, no surprises
+    ls -1dt "$BACKUP_DIR"/stack-* | tail -n +$((KEEP_STACK + 1)) | xargs -r rm -rf
+    ok "Volumes copied to $dir, and stack.env names the new versions. Next: axiam-tech-up"
+}
+
+stack_undo() {
+    local c dir newest list=() reply before previous image
+    check_components "$@"
+    # shellcheck disable=SC2012  # our own names, no surprises
+    newest="$(ls -1dt "$BACKUP_DIR"/stack-* 2>/dev/null | head -1)" || true
+    [[ -n "$newest" ]] || die "There is no copy of an earlier stack in $BACKUP_DIR. Nothing was changed."
+    if (( ! $# )); then for c in "${COMPONENTS[@]}"; do [[ ! -s "$newest/$c.tar.gz" ]] || set -- "$@" "$c"; done; fi
+    declare -A from=()
+    for c in "$@"; do
+        docker inspect "axiam-$c" >/dev/null 2>&1 || die "There is no container axiam-$c. Nothing was changed."
+        # Named by date, so the last one that has the component is the newest.
+        for dir in "$BACKUP_DIR"/stack-*; do [[ ! -s "$dir/$c.tar.gz" ]] || from[$c]="$dir"; done
+        [[ -n "${from[$c]:-}" ]] || die "There is no earlier copy of $c. Nothing was changed."
+        # Already back: a second time would only lose what it stored since the first.
+        # shellcheck source=/dev/null
+        image="$( source "${from[$c]}/previous.env"; v="${c^^}_IMAGE"; printf '%s' "${!v}" )"
+        if [[ "$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)" == "$(docker inspect -f '{{.Image}}' "axiam-$c")" ]]; then
+            warn "$c already runs the earlier version: left alone."; continue
+        fi
+        list+=("$c")
+        gzip -t "${from[$c]}/$c.tar.gz" || die "The copy of $c is damaged. Nothing was changed."
+        # shellcheck source=/dev/null
+        previous="$( source "${from[$c]}/previous.env"; printf '%s' "$AXIAM_VERSION" )"
+        [[ "$c" != surrealdb || "$previous" == "$AXIAM_IMAGE_TAG" ]] \
+            || die "That copy of the database is of AXIAM $previous; this VM runs $AXIAM_IMAGE_TAG. Use ./run.sh rollback <archive> (UPGRADE.md)."
+    done
+    (( ${#list[@]} )) || { ok "Nothing to put back."; exit 3; }
+    echo
+    for c in "${list[@]}"; do printf '    %-10s back to the data and the version of %s\n' "$c" "$(basename "${from[$c]}")"; done
+    printf '\n  LOST is what was stored since then:\n'
+    for c in "${list[@]}"; do
+        case "$c" in
+            surrealdb) echo "    surrealdb  accounts, passwords, second factors, clients, consents, audit records;"
+                       echo "               sessions started or refreshed since then end." ;;
+            rabbitmq)  echo "    rabbitmq   messages still waiting in a queue." ;;
+            vault)     echo "    vault      keys of certificate authorities created since then, and changed secrets." ;;
+        esac
+    done
+    echo "  The present data is kept beside the backups first."
+    [[ -t 0 ]] || die "stack-undo needs a terminal."
+    read -r -p "  Type the issuer host ($ISSUER_HOST) to confirm: " reply
+    [[ "$reply" == "$ISSUER_HOST" ]] || die "Not confirmed. Nothing was changed."
+    before="$BACKUP_DIR/replaced-$(date -u +%Y%m%dT%H%M%SZ)"
+    docker stop -t 60 axiam-server >/dev/null
+    for c in "${list[@]}"; do
+        say "$c"
+        docker stop -t 60 "axiam-$c" >/dev/null
+        pack_volume "$(volume_at "axiam-$c" "${DATA_AT[$c]}")" > "$before-$c.tar.gz"
+        replace_volume "$(volume_at "axiam-$c" "${DATA_AT[$c]}")" < "${from[$c]}/$c.tar.gz"
+        # shellcheck source=/dev/null
+        stack_set "${c^^}_IMAGE" "$( source "${from[$c]}/previous.env"; v="${c^^}_IMAGE"; printf '%s' "${!v}" )"
+    done
+    ok "The earlier data is in place, and stack.env names the earlier versions. Next: axiam-tech-up"
+}
+
+case "${1:-}" in backup|check|restore|rebuild|stack-apply|stack-undo) only_one ;; esac
 case "${1:-}" in
+    stack-plan)  shift; stack_plan "$@" ;;
+    stack-pull)  shift; stack_pull "$@" ;;
+    stack-apply) shift; stack_apply "$@" ;;
+    stack-undo)  shift; stack_undo "$@" ;;
     backup)  shift; backup "$@" ;;
     check)   open_archive "${2:?usage: axiam-tech-data check <archive>}"; cat "$WORK/MANIFEST"; check_db "$WORK"
              ok "Archive intact" ;;
@@ -433,5 +656,5 @@ for a in json.load(sys.stdin)[0]:
     print("%-36s  %-10s  %-8s  %s, %s%s" % (a["id"], a["created_at"][:10], a["status"], a["username"], a["email"], note))' \
             "$BOOTSTRAP_ADMIN_EMAIL" ;;
     -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) die "usage: axiam-tech-data backup|check|restore|rebuild|latest|accounts|schema (--help)" ;;
+    *) die "usage: axiam-tech-data backup|check|restore|rebuild|latest|accounts|schema|stack-plan|stack-pull|stack-apply|stack-undo (--help)" ;;
 esac

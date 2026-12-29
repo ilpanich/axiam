@@ -572,6 +572,13 @@ instead: when the error is redirected to the client's callback as `invalid_reque
 AXIAM does not do that by decision (B5: the `redirect_uri` arrived by the channel
 `require_par` forbids), and the module accepts the page. No change is proposed.
 
+**Since then (unreleased).** AXIAM does redirect it, when and only when the
+`redirect_uri` matches one the client registered: RFC 6749 §4.1.2.1 withholds the
+redirect from an *invalid* URI, and a registered one is not. What travels is
+`invalid_request`, `state` and `iss`. Any other URI is still refused in place. A run
+against a release that carries this should end `PASSED`; the entry above describes
+releases up to 1.8.0.
+
 **Open, for the maintainer.** (1) The wording divergence above. (2) *Fixed by
 #524 (P23W2-03).* An anonymous request from a `require_par` client is now refused
 before the login hop, as `response_type` and a dead `request_uri` already were,

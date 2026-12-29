@@ -84,7 +84,8 @@ export const OAUTH2_PAGES: DocPage[] = [
           { method: "PUT", path: "/oauth2/register/{client_id}", summary: "RFC 7592: replace the registration under the tenant's current policy; rotates the token.", public: true },
           { method: "DELETE", path: "/oauth2/register/{client_id}", summary: "RFC 7592: deregister the client and revoke its refresh tokens.", public: true },
           { method: "GET", path: "/oauth2/end_session", summary: "RP-initiated logout.", public: true },
-          { method: "GET", path: "/oauth2/authorize/logout", summary: "Where `end_session` sends a logout with no `id_token_hint` `sid`. The OP cookie reaches this path, so the session it names is ended here.", public: true },
+          { method: "GET", path: "/oauth2/authorize/logout", summary: "Where every `end_session` finishes. The OP cookie reaches this path, so this is where AXIAM asks \"Do you want to sign out?\" when no valid `id_token_hint` named the browser's session.", public: true },
+          { method: "POST", path: "/oauth2/authorize/logout", summary: "The person's answer to that question.", public: true },
         ],
       },
       {
@@ -301,7 +302,7 @@ export const OAUTH2_PAGES: DocPage[] = [
           "**A chain is bounded at two authorization requests and one sign-in page.** Every login redirect carries an `axiam_login_hop=1` marker, and a request that arrives with it is never redirected again; if it still has no principal the answer is `login_required`, naming the two candidates — a browser refusing the cookie, or a sign-in against a different tenant. The marker is not proof of a sign-in: on the `honour` lane a request with `prompt=login`, `prompt=consent`, `prompt=select_account` or `max_age=0` is recorded on the server for ten minutes, and gets a code only for a sign-in after that, in the same browser and once.",
           "**An anonymous request must name its tenant**, with the same `tenant_id` parameter `/oauth2/token` and `/oauth2/end_session` already take. It is ignored whenever a principal was resolved from an access token, and omitting it gives today's `401` — which is why adding the parameter changed nothing for any client registered today.",
           "**Per-tenant issuers have browser sign-on too** (T23.1.8). On a deployment serving `/t/{tenant_id}`, every sign-in also sets the cookie at `Path=/t/{tenant_id}/oauth2/authorize`, for the session's own tenant only. The value and attributes are the same; only the path differs. A relying party that discovered a tenant issuer therefore gets the same hop. The path names the tenant, so its requests carry no `tenant_id`. A copy presented on another tenant's path names no session there.",
-          "**Logging out clears every copy.** That covers the admin UI's logout and `end_session`, on either path. An `end_session` with no `id_token_hint` naming a session is redirected once more, to the `/logout` sub-path of the authorization endpoint, because only there does the browser send the cookie. That hop ends the session the cookie names, then continues to the allow-listed `post_logout_redirect_uri` exactly as `end_session` would have.",
+          "**Logging out clears every copy.** That covers the admin UI's logout and `end_session`, on either path. `end_session` always redirects once more, to the `/logout` sub-path of the authorization endpoint, because only there does the browser send the cookie. If the cookie still names a live session — no `id_token_hint`, or one that is invalid or for another session — the person is asked whether to sign out. The browser then continues to the allow-listed `post_logout_redirect_uri`.",
         ],
       },
       {

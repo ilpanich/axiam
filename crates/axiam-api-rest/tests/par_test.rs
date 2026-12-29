@@ -578,11 +578,13 @@ async fn a_require_par_client_cannot_authorize_directly() {
         f.client_id,
         enc(REDIRECT_URI)
     );
-    let status = authorize!(app, &f, query);
-    // 400 and NOT 302: redirecting would bounce the user agent to a
-    // redirect_uri that arrived by the very channel this setting forbids,
-    // before that URI had been validated.
-    assert_eq!(status, 400, "require_par refusal must not redirect");
+    // The refusal is the client's to handle, at the URI it registered; what
+    // the redirect carries is pinned in `oauth2_login_hop_test.rs`.
+    assert_eq!(authorize!(app, &f, query), 302);
+    // Any other URI arrived by the very channel this setting forbids and
+    // matches nothing: it is never redirected to.
+    let query = query.replace(&enc(REDIRECT_URI), &enc("https://evil.example/cb"));
+    assert_eq!(authorize!(app, &f, query), 400);
 }
 
 #[actix_web::test]

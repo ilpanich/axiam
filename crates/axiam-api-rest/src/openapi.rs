@@ -247,6 +247,7 @@ use crate::handlers;
         handlers::dcr::delete_registration,
         handlers::oauth2::end_session,
         handlers::oauth2::end_session_at_cookie_path,
+        handlers::oauth2::confirm_end_session_at_cookie_path,
         handlers::device::verify,
         handlers::device::decide,
         handlers::ciba_approval::list_requests,

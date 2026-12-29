@@ -2479,11 +2479,11 @@ fn oauth2_scope<C: surrealdb::Connection + Clone>(
         // T23.1.8 / P23W1-10 — the cookie-reading half of RP-initiated
         // logout. Under the authorization endpoint's path because that is
         // where RFC 6265 path-match sends the `axiam_op_session` copy, and
-        // nowhere else a logout is handled. `end_session` bounces here when
-        // no `id_token_hint` named a session. GET only: it is a navigation
-        // target. The `end_session` preset, under its own bucket name so a
-        // logout that takes the hop spends one unit of each rather than two
-        // of one.
+        // nowhere else a logout is handled. Every `end_session` finishes
+        // here: GET is the navigation target, and POST the answer to the
+        // question it asks when the browser still holds a live session. The
+        // `end_session` preset, under its own bucket name so a logout spends
+        // one unit of each rather than two of one.
         .service(
             web::resource("/authorize/logout")
                 .wrap(build_governor(rate_limit_cfg.end_session_per_min))
@@ -2491,7 +2491,8 @@ fn oauth2_scope<C: surrealdb::Connection + Clone>(
                     "oauth2_end_session_cookie",
                     rate_limit_cfg,
                 ))
-                .route(web::get().to(handlers::oauth2::end_session_at_cookie_path::<C>)),
+                .route(web::get().to(handlers::oauth2::end_session_at_cookie_path::<C>))
+                .route(web::post().to(handlers::oauth2::confirm_end_session_at_cookie_path::<C>)),
         )
         // T21.4 / RFC 7591 §3.1 — dynamic client registration.
         //

@@ -1907,10 +1907,7 @@ async fn p23w2_03_an_anonymous_unpushed_request_of_a_require_par_client_is_refus
     );
     assert_par_required_at_client(&anonymous_authorize(&app, &inline, None).await);
 
-    let inline = inline.replace(
-        &urlencoding_encode(REDIRECT_URI),
-        &urlencoding_encode("https://evil.example/cb"),
-    );
+    let inline = inline.replace(REDIRECT_URI, "https://evil.example/cb");
     assert!(inline.contains("evil.example"), "the target was replaced");
 
     // A browser: the page, not a sign-in.

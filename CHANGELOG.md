@@ -145,6 +145,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The server warns at start when a next or previous JWT public key is set in the environment only, while
   another secret provider is configured ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
 
+### Changed
+
+- `GET /api/v1/organizations` lists every organization to a deployment operator signed in to AXIAM itself
+  (the conditions of creating one); everyone else still gets their own only. It is a list: another
+  organization cannot be opened or changed. `search` now works, by name, slug or ID, and `total` counts the
+  matches. The admin console shows other organizations without a link or controls
+  ([#1116](https://github.com/ilpanich/axiam/issues/1116)).
+
 ### Fixed
 
 - Discovery lists `private_key_jwt`, and the signing algorithms of its assertions, only when the deployment

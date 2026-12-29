@@ -572,6 +572,36 @@ describe("Topbar — organization-level tenant selector", () => {
     expect(screen.queryByRole("menuitem", { name: /^Organization/ })).not.toBeInTheDocument();
   });
 
+  // #1116: an operator is listed every organization, so the own one is picked
+  // by id, never by its place in the list.
+  it("asks for the tenants of the caller's own organization among several", async () => {
+    useAuthStore.setState({
+      user: { ...orgUser, org_id: "o1" },
+      orgSlug: null,
+    });
+    mockLookups();
+    const answer = apiMock.get.getMockImplementation()!;
+    apiMock.get.mockImplementation((url: string) =>
+      url === "/api/v1/organizations"
+        ? res({
+            items: [
+              { id: "o9", name: "Acme", slug: "acme" },
+              { id: "o1", name: "AXIAM Corp", slug: "axiam-corp" },
+            ],
+            total: 2,
+          })
+        : answer(url),
+    );
+    renderTopbar();
+
+    await userEvent.click(screen.getByRole("button", { name: /Organization/ }));
+    expect(await screen.findByText("Research")).toBeInTheDocument();
+    expect(apiMock.get).not.toHaveBeenCalledWith(
+      "/api/v1/organizations/o9/tenants",
+      expect.anything(),
+    );
+  });
+
   it("keeps the menu, and says so, when no tenant is visible", async () => {
     useAuthStore.setState({ user: orgUser, orgSlug: "axiam-corp" });
     apiMock.get.mockResolvedValue(res({ items: [], total: 0 }));

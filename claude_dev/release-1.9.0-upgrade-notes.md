@@ -335,3 +335,14 @@ listener is TLS 1.3 already.
 (a proxy, for example) that stops at TLS 1.2: the probe reports unhealthy.
 
 **What to do.** Enable TLS 1.3 on that endpoint, or unset `AXIAM_HEALTHCHECK_URL`.
+
+## A deployment operator is listed every organization (#1116)
+
+**What changes.** `GET /api/v1/organizations` returns every organization to a deployment operator's own
+sign-in to AXIAM, paged and filtered by `search`. Everyone else gets their own one, now filtered by `search`
+too (it was ignored).
+
+**Who is affected.** Scripts run by an operator that take the first item of the list, or expect one item: pick
+the organization by `slug` or `id`. Other organizations in the list cannot be opened (`403`, as before).
+
+**What to do.** Check such scripts. Nothing else.

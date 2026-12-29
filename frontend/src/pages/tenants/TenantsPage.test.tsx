@@ -46,14 +46,12 @@ const tenantsByOrg: Record<string, unknown[]> = {
       organization_id: "o1",
       created_at: "2026-01-03T00:00:00Z",
     },
-  ],
-  o2: [
     {
       id: "t2",
       name: "Staging",
       slug: "staging",
       status: "Suspended",
-      organization_id: "o2",
+      organization_id: "o1",
       created_at: "2026-01-04T00:00:00Z",
     },
   ],
@@ -63,7 +61,8 @@ function mockDefaultGets() {
   apiMock.get.mockImplementation((url: string) => {
     if (url === "/api/v1/organizations") return Promise.resolve(res(orgs));
     const m = url.match(/^\/api\/v1\/organizations\/(o\d)\/tenants$/);
-    if (m) return Promise.resolve(res(tenantsByOrg[m[1]] ?? []));
+    // Another organization's tenants are refused.
+    if (m && m[1] === "o1") return Promise.resolve(res(tenantsByOrg.o1));
     return Promise.reject(new Error(`unexpected GET ${url}`));
   });
 }
@@ -105,13 +104,18 @@ beforeEach(() => {
 });
 
 describe("TenantsPage", () => {
-  it("renders tenants across all organizations with the org name column", async () => {
+  it("renders the own organization's tenants with the org name column", async () => {
     mockDefaultGets();
     renderWithProviders(<TenantsPage />);
     expect(await screen.findByText("Production")).toBeInTheDocument();
     expect(screen.getByText("Staging")).toBeInTheDocument();
-    expect(screen.getByText("Acme Corp")).toBeInTheDocument();
-    expect(screen.getByText("Beta LLC")).toBeInTheDocument();
+    expect(screen.getAllByText("Acme Corp")).toHaveLength(2);
+    // A listed organization that is not the caller's own is not asked.
+    expect(screen.queryByText("Beta LLC")).not.toBeInTheDocument();
+    expect(apiMock.get).not.toHaveBeenCalledWith(
+      "/api/v1/organizations/o2/tenants",
+      expect.anything(),
+    );
     expect(screen.getByText("Active")).toBeInTheDocument();
     expect(screen.getByText("Suspended")).toBeInTheDocument();
     expect(screen.getByText("2 tenants")).toBeInTheDocument();
@@ -121,7 +125,7 @@ describe("TenantsPage", () => {
     mockDefaultGets();
     renderWithProviders(<TenantsPage />);
     await screen.findByText("Production");
-    await userEvent.type(screen.getByPlaceholderText("Search tenants..."), "beta");
+    await userEvent.type(screen.getByPlaceholderText("Search tenants..."), "stag");
     await waitFor(() => expect(screen.queryByText("Production")).not.toBeInTheDocument());
     expect(screen.getByText("Staging")).toBeInTheDocument();
     expect(screen.getByText("1 tenant")).toBeInTheDocument();
@@ -141,7 +145,7 @@ describe("TenantsPage", () => {
     const dialog = screen.getByRole("dialog");
     const select = within(dialog).getByLabelText("Organization *");
     expect(within(select).getByText("Acme Corp")).toBeInTheDocument();
-    expect(within(select).getByText("Beta LLC")).toBeInTheDocument();
+    expect(within(select).queryByText("Beta LLC")).not.toBeInTheDocument();
   });
 
   it("requires an organization to be selected before creating", async () => {
@@ -286,10 +290,10 @@ describe("TenantsPage", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() =>
-      expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/organizations/o2/tenants/t2")
+      expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/organizations/o1/tenants/t2")
     );
     expect(apiMock.post).toHaveBeenCalledWith(
-      "/api/v1/organizations/o2/tenants/t2/audit-export",
+      "/api/v1/organizations/o1/tenants/t2/audit-export",
       undefined,
       { responseType: "text" }
     );

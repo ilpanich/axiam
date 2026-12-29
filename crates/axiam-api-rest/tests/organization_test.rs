@@ -760,6 +760,29 @@ async fn organization_account(
     (id, mint_token(auth, id, org_tenant, org_id))
 }
 
+/// `GET /api/v1/organizations{query}`: the status and the body.
+macro_rules! list_orgs {
+    ($app:expr, $token:expr, $query:expr) => {{
+        let req = test::TestRequest::get()
+            .uri(&format!("/api/v1/organizations{}", $query))
+            .insert_header(("Authorization", format!("Bearer {}", $token)))
+            .to_request();
+        let resp = test::call_service(&$app, req).await;
+        let status = resp.status().as_u16();
+        let body: serde_json::Value = test::read_body_json(resp).await;
+        (status, body)
+    }};
+}
+
+fn slugs(body: &serde_json::Value) -> Vec<&str> {
+    body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|o| o["slug"].as_str().expect("slug"))
+        .collect()
+}
+
 /// Whose organization the operator belongs to does not matter; which one of its
 /// tenants it has selected does not either.
 #[actix_rt::test]
@@ -809,14 +832,16 @@ async fn h105_a_listed_operator_of_any_organization_may_create() {
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 201);
 
-    // The list is as it was: the caller's own organization.
-    let req = test::TestRequest::get()
-        .uri("/api/v1/organizations")
-        .insert_header(("Authorization", format!("Bearer {token}")))
-        .to_request();
-    let listed: serde_json::Value = test::read_body_json(test::call_service(&app, req).await).await;
-    assert_eq!(listed["total"], 1, "{listed}");
-    assert_eq!(listed["items"][0]["id"], other.to_string());
+    // #1116: the operator is listed every organization, whichever it lives in;
+    // the other super-admin its own.
+    let (status, listed) = list_orgs!(app, token, "");
+    assert_eq!(status, 200);
+    assert_eq!(
+        slugs(&listed),
+        ["test-org", "other-org", "by-operator", "from-child"]
+    );
+    let (_, listed) = list_orgs!(app, stranger, "");
+    assert_eq!(slugs(&listed), ["test-org"]);
 }
 
 /// A listed account that is shut out is no operator, even with a live token.
@@ -1019,4 +1044,143 @@ async fn only_an_operators_own_sign_in_creates_an_organization() {
         .unwrap();
     let (status, body) = create_org!(app, sign_in, "by-sign-in");
     assert_eq!(status, 201, "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// #1116: the list. A deployment operator, signed in as for `create`, sees every
+// organization; everyone else sees their own. `search` narrows both.
+// ---------------------------------------------------------------------------
+
+async fn another_org(db: &Surreal<TestDb>, name: &str, slug: &str) -> Uuid {
+    SurrealOrganizationRepository::new(db.clone())
+        .create(CreateOrganization {
+            name: name.into(),
+            slug: slug.into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id
+}
+
+#[actix_rt::test]
+async fn an_operator_lists_every_organization_with_search_and_paging() {
+    let (db, org_id, _) = setup_db().await;
+    let auth = test_auth_config();
+    let scope = organization_scope_tenant(&db, org_id).await;
+    another_org(&db, "Acme Holdings", "acme").await;
+    another_org(&db, "Umbrella", "umbrella-corp").await;
+    let (operator, token) =
+        organization_account(&db, &auth, org_id, scope, "op", "super-admin").await;
+    let app = test_app!(db, auth, &[operator]);
+
+    let (status, body) = list_orgs!(app, token, "");
+    assert_eq!(status, 200);
+    assert_eq!(slugs(&body), ["test-org", "acme", "umbrella-corp"]);
+    assert_eq!(body["total"], 3);
+
+    // By name and by slug, either case; `total` counts the matches.
+    for (query, expected) in [("holdings", "acme"), ("UMBRELLA-C", "umbrella-corp")] {
+        let (_, body) = list_orgs!(app, token, format!("?search={query}"));
+        assert_eq!(slugs(&body), [expected], "{query}");
+        assert_eq!(body["total"], 1, "{query}");
+    }
+
+    let (_, body) = list_orgs!(app, token, "?offset=1&limit=1");
+    assert_eq!(slugs(&body), ["acme"]);
+    assert_eq!(body["total"], 3);
+    let (_, body) = list_orgs!(app, token, "?search=org&offset=1");
+    assert_eq!(body["items"].as_array().expect("items").len(), 0);
+    assert_eq!(body["total"], 1);
+}
+
+/// Each caller that may not create an organization sees its own one only: one
+/// that is no operator, one whose operator account lives in a tenant, and an
+/// operator's token that was issued to an OAuth2 client.
+#[actix_rt::test]
+async fn whoever_may_not_create_an_organization_lists_only_their_own() {
+    use axiam_auth::token::AccessTokenSpec;
+
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let scope = organization_scope_tenant(&db, org_id).await;
+    another_org(&db, "Acme Holdings", "acme").await;
+    let (operator, _) = organization_account(&db, &auth, org_id, scope, "op", "super-admin").await;
+    let (_, not_operator) =
+        organization_account(&db, &auth, org_id, scope, "admin", "super-admin").await;
+    let (in_tenant, in_tenant_token) =
+        organization_account(&db, &auth, org_id, tenant_id, "tenant", "super-admin").await;
+    let client_token = AccessTokenSpec::user(operator, scope, org_id, Uuid::new_v4().to_string())
+        .client_id(Some("oa_app"))
+        .issue(&auth)
+        .unwrap();
+    let app = test_app!(db, auth, &[operator, in_tenant]);
+
+    for (name, token) in [
+        ("not an operator", not_operator),
+        ("tenant account", in_tenant_token),
+        ("client token", client_token),
+    ] {
+        let (status, body) = list_orgs!(app, token, "");
+        assert_eq!(status, 200, "{name}");
+        assert_eq!(slugs(&body), ["test-org"], "{name}");
+        assert_eq!(body["total"], 1, "{name}");
+
+        // `search` narrows the own organization, and finds no other.
+        for (query, total) in [("test", 1), ("acme", 0)] {
+            let (_, body) = list_orgs!(app, token, format!("?search={query}"));
+            assert_eq!(body["total"], total, "{name} {query}");
+            assert_eq!(slugs(&body).len(), total as usize, "{name} {query}");
+        }
+    }
+}
+
+/// The wider list is a list only: a row of another organization cannot be
+/// opened, changed or deleted.
+#[actix_rt::test]
+async fn an_operator_cannot_open_or_change_a_listed_foreign_organization() {
+    let (db, org_id, _) = setup_db().await;
+    let auth = test_auth_config();
+    let scope = organization_scope_tenant(&db, org_id).await;
+    let foreign = another_org(&db, "Acme Holdings", "acme").await;
+    let (operator, token) =
+        organization_account(&db, &auth, org_id, scope, "op", "super-admin").await;
+    let app = test_app!(db, auth, &[operator]);
+
+    for (method, suffix) in [
+        (actix_web::http::Method::GET, ""),
+        (actix_web::http::Method::PUT, ""),
+        (actix_web::http::Method::DELETE, ""),
+        (actix_web::http::Method::GET, "/tenants"),
+    ] {
+        let req = test::TestRequest::default()
+            .method(method.clone())
+            .uri(&format!("/api/v1/organizations/{foreign}{suffix}"))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .set_json(serde_json::json!({ "name": "Taken over" }))
+            .to_request();
+        let status = test::call_service(&app, req).await.status().as_u16();
+        assert_eq!(status, 403, "{method} {suffix}");
+    }
+}
+
+/// When the operator status cannot be read, the answer is never the full list.
+#[actix_rt::test]
+async fn an_unreadable_operator_record_never_widens_the_list() {
+    let (db, org_id, _) = setup_db().await;
+    let auth = test_auth_config();
+    let scope = organization_scope_tenant(&db, org_id).await;
+    another_org(&db, "Acme Holdings", "acme").await;
+    let (_, token) = organization_account(&db, &auth, org_id, scope, "admin", "super-admin").await;
+    db.query("CREATE bootstrap_lock:global SET admin_user_id = 'not-a-uuid'")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let app = test_app!(db, auth);
+
+    let (status, body) = list_orgs!(app, token, "");
+    assert!(status == 500 || body["total"] == 1, "status {status}");
 }

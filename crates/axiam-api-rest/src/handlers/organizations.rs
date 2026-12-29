@@ -14,7 +14,7 @@ use serde::Deserialize;
 use surrealdb::Connection;
 use uuid::Uuid;
 
-use crate::authz::{AuthzData, RequirePermission};
+use crate::authz::{AuthzChecker, AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::handlers::gdpr::write_audit_with_dead_letter;
@@ -72,20 +72,7 @@ pub async fn create<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     body: web::Json<CreateOrganizationRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    RequirePermission::new("organizations:create", Uuid::nil())
-        .check(&user, authz.get_ref().as_ref())
-        .await?;
-    // Organization-level action: the caller must live in the organization
-    // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(
-        &user,
-        state.get_ref(),
-        authz.get_ref().as_ref(),
-        "organizations:create",
-    )
-    .await?;
-
-    require_deployment_operator(&state, &user).await?;
+    require_may_create_organization(&user, state.get_ref(), authz.get_ref().as_ref()).await?;
 
     let req = body.into_inner();
     let input = CreateOrganization {
@@ -95,6 +82,32 @@ pub async fn create<C: Connection + Clone>(
     };
     let org = state.org_repo.create(input).await?;
     Ok(HttpResponse::Created().json(org))
+}
+
+/// Everything it takes to create an organization.
+///
+/// `create` enforces it, and `list` asks it to decide who sees every
+/// organization (#1116), so the two cannot drift apart. A refusal is
+/// `AuthorizationDenied`; any other error means the answer is not known.
+async fn require_may_create_organization<C: Connection + Clone>(
+    user: &AuthenticatedUser,
+    state: &AppState<C>,
+    authz: &dyn AuthzChecker,
+) -> Result<(), AxiamApiError> {
+    user.require_console_sign_in()?;
+    RequirePermission::new("organizations:create", Uuid::nil())
+        .check(user, authz)
+        .await?;
+    // Organization-level action: the caller must live in the organization
+    // scope, not merely belong to the organization. See `handlers::org_scope`.
+    crate::handlers::org_scope::require_organization_principal(
+        user,
+        state,
+        authz,
+        "organizations:create",
+    )
+    .await?;
+    require_deployment_operator(state, user).await
 }
 
 /// H-105: refuses a caller that is not a deployment operator.
@@ -159,13 +172,23 @@ async fn caller_is_super_admin<C: Connection + Clone>(
 }
 
 /// `GET /api/v1/organizations`
+///
+/// Lists the caller's own organization. A caller that may create one (a
+/// deployment operator signed in to AXIAM itself, as `POST` requires) is listed
+/// every organization. It is a list only: another organization cannot be opened
+/// or changed. `search` narrows either list by name, slug or ID.
 #[utoipa::path(
     get,
     path = "/api/v1/organizations",
     tag = "organizations",
     params(Pagination),
     responses(
-        (status = 200, description = "List of organizations", body = inline(PaginatedResult<Organization>)),
+        (status = 200, description = "The caller's own organization; every organization for a \
+                                      deployment operator's own sign-in to AXIAM. `search` \
+                                      matches name, slug or ID, and `total` counts matches",
+         body = inline(PaginatedResult<Organization>)),
+        (status = 403, description = "`authorization_denied`: the caller lacks \
+                                      `organizations:list` or is not a super-admin"),
     ),
     security(("bearer" = []))
 )]
@@ -190,36 +213,61 @@ pub async fn list<C: Connection + Clone>(
         ));
     }
 
-    // The caller's OWN organization, and only it.
-    //
-    // This used to return `org_repo.list(..)` — every organization in the
-    // deployment — to any principal holding a `super-admin` role. That role is
-    // seeded per tenant, so the super-admin of one customer's tenant could
-    // enumerate the name and slug of every other customer in the same
-    // installation. It is also the one endpoint `GET .../{org_id}` is careful
-    // about, refusing any organization but the caller's own two functions below;
-    // the list simply did not apply the same rule.
-    //
-    // Cross-organization enumeration is a deployment-operator concern, not a
-    // tenant one, and nothing in the admin UI wants it: the certificates page
-    // calls this endpoint solely to turn the caller's org slug into its UUID.
+    // Every organization only for a caller that may create one. A `super-admin`
+    // role alone is seeded per tenant, so it must never widen this: one
+    // customer's administrator would enumerate the others.
+    let operator =
+        match require_may_create_organization(&user, state.get_ref(), authz.get_ref().as_ref())
+            .await
+        {
+            Ok(()) => true,
+            Err(AxiamApiError(AxiamError::AuthorizationDenied { .. })) => false,
+            // Unknown is never a yes: fail the request.
+            Err(error) => return Err(error),
+        };
     let pagination = query.into_inner();
-    let mut items = match state.org_repo.get_by_id(user.org_id).await {
-        Ok(org) => vec![org],
-        Err(_) => vec![],
+    let page = if operator {
+        state.org_repo.list(pagination).await?
+    } else {
+        own_organization_page(state.get_ref(), user.org_id, pagination).await
     };
+    Ok(HttpResponse::Ok().json(page))
+}
+
+/// The list as everyone but an operator sees it: their own organization, if
+/// `search` matches it.
+async fn own_organization_page<C: Connection + Clone>(
+    state: &AppState<C>,
+    org_id: Uuid,
+    pagination: Pagination,
+) -> PaginatedResult<Organization> {
+    let term = pagination.search_term();
+    let matches = |org: &Organization| {
+        term.as_deref().is_none_or(|term| {
+            org.name.to_lowercase().contains(term)
+                || org.slug.to_lowercase().contains(term)
+                || org.id.to_string().contains(term)
+        })
+    };
+    let mut items: Vec<Organization> = state
+        .org_repo
+        .get_by_id(org_id)
+        .await
+        .into_iter()
+        .filter(matches)
+        .collect();
     let total = items.len() as u64;
     // The one organization is on the first page. A client that pages until it
     // gets an empty page has to get one.
     if pagination.offset > 0 {
         items.clear();
     }
-    Ok(HttpResponse::Ok().json(PaginatedResult {
+    PaginatedResult {
         items,
         total,
         offset: pagination.offset,
         limit: pagination.limit,
-    }))
+    }
 }
 
 /// `GET /api/v1/organizations/{org_id}`

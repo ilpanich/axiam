@@ -450,7 +450,9 @@ It is a UI hint; the server enforces every action independently.
 
 `org_id` is there so a client never has to reach `GET /api/v1/organizations` to
 turn a slug into an id. That endpoint is restricted to `super-admin` and returns
-only the caller's own organization.
+only the caller's own organization, except to a
+[deployment operator](../deployment/README.md#deployment-operators), who is
+listed all of them.
 
 ## What tenants inherit from the organization
 

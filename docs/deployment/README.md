@@ -631,8 +631,11 @@ deployment, not one organization. Only a **deployment operator** can do it:
 No API, role or permission makes anyone an operator. Being one is not enough
 either: the account must also belong to an organization's own scope, hold
 `organizations:create` there (its `super-admin` role does) and not be disabled,
-locked by an administrator or deleted. An operator gets no other right, and
-sees no other organization.
+locked by an administrator or deleted. Besides creating one, an operator may
+**list** every organization (`GET /api/v1/organizations`, with `search` by name,
+slug or ID), under the same conditions: everyone else is listed their own only.
+That is a list and nothing more: an operator cannot open, change or delete
+another organization, and gets no other right.
 
 It also takes the operator's **own sign-in to AXIAM**: the admin console, or a
 script that signs in through `/api/v1/auth/login`. A token that an application

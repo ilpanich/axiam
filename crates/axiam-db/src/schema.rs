@@ -763,6 +763,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "service_account_tokens_valid_after",
         sql: SCHEMA_V146,
     },
+    Migration {
+        version: 147,
+        name: "required_columns_backfill",
+        sql: SCHEMA_V147,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6724,6 +6729,35 @@ const SCHEMA_V146: &str = "\
 DEFINE FIELD IF NOT EXISTS tokens_valid_after ON TABLE service_account TYPE option<datetime>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v147 — #1105: required columns that old rows do not have
+// -----------------------------------------------------------------------
+//
+// v23, v35, v36, v43, v44, v52 and v109 among others added these as required
+// columns with a DEFAULT, which the engine applies to new rows only. A row from
+// before is refused at its next UPDATE, whatever that changes, `axiam-server
+// rekey` included. Each gets what its readers take for a missing one, which is
+// the DEFAULT. One statement per table: every column of the row is checked.
+const SCHEMA_V147: &str = "\
+UPDATE user SET deletion_pending = false WHERE deletion_pending = NONE;
+UPDATE webauthn_credential SET attested = false WHERE attested = NONE;
+UPDATE email_config SET reply_to_overridden = false WHERE reply_to_overridden = NONE;
+UPDATE ca_certificate SET mtls_trust_anchor = false WHERE mtls_trust_anchor = NONE;
+UPDATE federation_config SET
+    allow_sha1_signatures = allow_sha1_signatures ?? false,
+    token_exchange_enabled = token_exchange_enabled ?? false,
+    token_exchange_accepted_audiences = token_exchange_accepted_audiences ?? [],
+    token_exchange_scope_map_json = token_exchange_scope_map_json ?? '{}',
+    allow_tenant_inheritance = allow_tenant_inheritance ?? false,
+    scopes = scopes ?? [],
+    allowed_issuer_tenants = allowed_issuer_tenants ?? [],
+    require_pkce = require_pkce ?? false
+    WHERE allow_sha1_signatures = NONE OR token_exchange_enabled = NONE
+        OR token_exchange_accepted_audiences = NONE OR token_exchange_scope_map_json = NONE
+        OR allow_tenant_inheritance = NONE OR scopes = NONE
+        OR allowed_issuer_tenants = NONE OR require_pkce = NONE;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9365,8 +9399,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&146),
-            "v146 is the newest migration (#1112: the optional \
+            Some(&147),
+            "v147 is the newest migration (#1105: fills required columns that \
+             old rows do not have, an `UPDATE` per table); \
+             v146 was (#1112: the optional \
              `service_account.tokens_valid_after`, additive, no backfill); \
              v145 was (S5g-M2: the optional \
              `user.no_password_version`, additive, no backfill); \
@@ -9768,10 +9804,13 @@ mod tests {
         // v131 is the second (RS-1): it backfills the key of v130's index and
         // removes the index that one replaces.
         // v132 is the third (H-137): it backfills one optional field.
+        // v147 is the fourth (#1105): it fills required columns where they are
+        // missing.
         let newer: Vec<&Migration> = MIGRATIONS
             .iter()
             .filter(|m| {
-                m.version > NEWEST_RELEASED_BEFORE_1_1_1 && ![122, 131, 132].contains(&m.version)
+                m.version > NEWEST_RELEASED_BEFORE_1_1_1
+                    && ![122, 131, 132, 147].contains(&m.version)
             })
             .collect();
         assert!(
@@ -9792,8 +9831,8 @@ mod tests {
     /// v1 … v14 plain `DEFINE`, the `UPDATE` backfills (24, 41 … 45, 53),
     /// v42's `REMOVE`, and every `OVERWRITE` (15, 16, 23, 46, 48, 52, 67, 81,
     /// 82, 102, 122) — the twice-overwritten fields among them — RS-1's v131,
-    /// an `UPDATE` and a `REMOVE`, and H-137's v132, an `UPDATE`. Old
-    /// migrations do not change, so this set does not either.
+    /// an `UPDATE` and a `REMOVE`, H-137's v132, an `UPDATE`, and #1105's v147,
+    /// `UPDATE`s. Old migrations do not change, so this set does not either.
     #[test]
     fn the_additive_rule_refuses_exactly_the_reviewed_migrations() {
         let refused: Vec<u32> = MIGRATIONS
@@ -9805,7 +9844,7 @@ mod tests {
             refused,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 35, 41, 42, 43, 44,
-                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132
+                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132, 147
             ]
         );
         // The #704 case stays applicable late.

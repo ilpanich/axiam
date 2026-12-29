@@ -413,3 +413,14 @@ stored, for TOTP and passkeys. *Tests:* new ones for all three failed before; th
 *Not verified:* v148 and v149 on a persistent datastore with old rows (upgrade rehearsal, wave 7). *Residuals:* `POST /users/{id}/unlock` announces no
 `account_enabled` for an inactive account it activates, unlike `PUT`; the unlock of a report mails the reset to the old or the new address of that report,
 also when neither is the owner's; the history is not part of a GDPR export, as reports are not.
+
+### C6, C11, C15, C3 (#1115, #1127, #1125): `a65a266`, `b6cb659`, `5c90aaa`, `d52a528`, `898c8dc`
+
+*#1115:* without an absolute issuer URL discovery lists `private_key_jwt` nowhere and leaves out its three algorithm lists, as the token endpoint refuses such
+assertions then. *#1127:* the health check runs on a thread of its own with AXIAM's TLS provider and a TLS 1.3 floor. *C15:* the notices of a directory sync are
+tracked tasks; the stop waits for them within its existing budget. *#1125:* the stored CA key is deleted only if the database rejected the write as a duplicate
+or a write conflict and a read then finds no row. *Narrower than planned:* a timeout and a rejection by the schema arrive as the same error, so after either the
+key is kept and named in the log with what to do; deleting the key of a CA that exists would destroy it. *Tests:* new ones for all four failed before; the
+affected suites, clippy and fmt pass. *Not verified:* a real Vault for #1125. *Residuals:* in the minimal profile the in-process mail queue stops before the
+notices are waited for; a failure between storing the key and writing the row, or a process that ends there, leaves a key without a log line; a registration
+with `private_key_jwt` is accepted without a usable issuer; the review date of RUSTSEC-2026-0387 in `deny.toml` (2026-12-23) has passed (T5).

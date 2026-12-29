@@ -1,6 +1,6 @@
 # Setting up the certification test plans on www.certification.openid.net
 
-How to create and run AXIAM's seven certification plans on the OpenID Foundation's **hosted**
+How to create and run AXIAM's six certification plans on the OpenID Foundation's **hosted**
 conformance suite, against the `axiam.tech` VM. It is the hands-on companion of
 [`axiam-tech-vm-runbook.md`](axiam-tech-vm-runbook.md) §11. Judging the results and submitting
 them is unchanged: [`fapi-conformance-runbook.md`](fapi-conformance-runbook.md) and
@@ -23,13 +23,16 @@ labels there may differ slightly.
 | 2 | `fapi2-security-profile-final-test-plan` | fapi_profile `plain_fapi`, client_auth_type `mtls`, sender_constrain `mtls`, openid `openid_connect` | `fapi2-security-profile-final-mtls.json` | `axiam-fapi2-mtls` |
 | 3 | same | same as 2 | `fapi2-security-profile-final-self-signed.json` | `axiam-fapi2-self-signed` |
 | 4 | same | client_auth_type `private_key_jwt`, sender_constrain `dpop`, the rest as 2 | `fapi2-security-profile-final-private-key-jwt.json` | `axiam-fapi2-private-key-jwt` |
-| 5 | `oidcc-config-certification-test-plan` | none | `oidcc-config.json` | `axiam-oidcc-config` |
-| 6 | `oidcc-rp-initiated-logout-certification-test-plan` | client_registration `static_client`, response_type `code` | `oidcc-rp-initiated-logout.json` | `axiam-oidcc-rp-logout` |
-| 7 | `oidcc-backchannel-rp-initiated-logout-certification-test-plan` | same as 6 | `oidcc-backchannel-logout.json` | `axiam-oidcc-backchannel-logout` |
+| 5 | `oidcc-rp-initiated-logout-certification-test-plan` | client_registration `static_client`, response_type `code` | `oidcc-rp-initiated-logout.json` | `axiam-oidcc-rp-logout` |
+| 6 | `oidcc-backchannel-rp-initiated-logout-certification-test-plan` | same as 5 | `oidcc-backchannel-logout.json` | `axiam-oidcc-backchannel-logout` |
 
-Plans 6 and 7 need an AXIAM release newer than 1.8.0. 1.8.0 signs the browser out without
+Plans 5 and 6 need an AXIAM release newer than 1.8.0. 1.8.0 signs the browser out without
 asking when the `id_token_hint` is missing or invalid, where RP-Initiated Logout 1.0 §2 says it
-must ask. **All seven plans must run against the same release** to be submitted together.
+must ask. **All six plans must run against the same release** to be submitted together.
+
+The Config OP plan (`oidcc-config-certification-test-plan`) is not here because AXIAM fails it:
+its one module requires `RS256` in `id_token_signing_alg_values_supported`, and AXIAM signs ID
+tokens with EdDSA only, by decision (`basic-op-gap-plan.md` §9).
 
 Give the module-level variants (`fapi_request_method`, `fapi_response_mode`) **no value**: the
 plan fixes them for each module, and the suite refuses a plan that sets them (the templates'
@@ -167,7 +170,7 @@ just conformance-run-basic
 just conformance-run-logout
 ```
 
-The last one runs plans 5, 6 and 7. In the back-channel module AXIAM calls the suite, so the VM
+The last one runs plans 5 and 6. In the back-channel module AXIAM calls the suite, so the VM
 needs outbound HTTPS to `www.certification.openid.net`.
 
 Each command creates the plan on the hosted suite, starts every non-interactive module and

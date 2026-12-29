@@ -12,8 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `infra/axiam-tech-vm`: `./run.sh upgrade-stack` replaces SurrealDB, RabbitMQ and Vault on the running VM without a
   new AXIAM release, and `rollback-stack` puts the earlier versions back with their data. See
   [UPGRADE-STACK.md](infra/axiam-tech-vm/UPGRADE-STACK.md).
-- `just conformance-register-logout` and `conformance-run-logout`: the OpenID Connect Config, RP-Initiated Logout
-  and Back-Channel Logout certification plans.
+- `just conformance-register-logout` and `conformance-run-logout`: the OpenID Connect RP-Initiated Logout and
+  Back-Channel Logout certification plans.
 
 ### Changed
 

@@ -209,6 +209,7 @@ const filled = new Set();
  * is the same fact the callback would have carried, reported by the only party
  * that knows it.
  */
+const reported = new Map();
 async function reportVisited(testId, url) {
   const res = await suiteFetch(
     `/api/runner/browser/${testId}/visit?url=${encodeURIComponent(url)}`,
@@ -216,7 +217,9 @@ async function reportVisited(testId, url) {
   ).catch(() => undefined);
   if (!res || !res.ok) {
     console.error(`[drive] could not report the visit to the suite: ${res ? res.status : 'no response'}`);
+    return;
   }
+  reported.set(testId, (reported.get(testId) ?? 0) + 1);
 }
 
 /**
@@ -627,9 +630,11 @@ async function main() {
   // the second silently: the browser never made the request the module exists
   // to make, the suite waited for a visit that never came, and the only
   // evidence the run could offer was a screenshot of the sign-in page from the
-  // FIRST visit. `/api/runner/browser/{id}` returns `urls` as an ordered,
-  // append-only list of everything handed out for that test, so "how many have
-  // I driven" is the question with an unambiguous answer.
+  // FIRST visit. `/api/runner/browser/{id}` returns `urls` as an ordered list
+  // that is appended to, and that loses an entry only when its visit is
+  // reported (`BrowserControl.urlVisited`). The next one to drive is therefore
+  // at "how many I have driven, less how many I have reported": without the
+  // second term, the authorization that follows a logout page is never made.
   //
   // Per test rather than global for the same reason the contexts are: two
   // tests may legitimately be given the same URL, and one must not consume the
@@ -673,6 +678,7 @@ async function main() {
             shots.delete(testId);
             visitCounts.delete(testId);
             driven.delete(testId);
+            reported.delete(testId);
             await finished.close().catch(() => {});
           }
           continue;
@@ -685,8 +691,9 @@ async function main() {
           continue;
         }
         const urls = info.urls ?? [];
-        for (let i = driven.get(testId) ?? 0; i < urls.length; i += 1) {
-          driven.set(testId, i + 1);
+        const next = (driven.get(testId) ?? 0) - (reported.get(testId) ?? 0);
+        for (let i = next; i < urls.length; i += 1) {
+          driven.set(testId, (driven.get(testId) ?? 0) + 1);
           // Reused across every authorization this test performs, and closed
           // only when the test leaves WAITING for good — see `contextFor`.
           const context = await contextFor(testId);

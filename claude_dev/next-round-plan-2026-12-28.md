@@ -363,3 +363,11 @@ status without old values. `--encrypt-old-format` is the way back, with its own 
 keeps a release before 1.9 away while new values may exist; a plain upgrade changes nothing. The first tests of these scripts
 (`infra/axiam-tech-vm/tests/encrypt_format_test.sh`, in CI) use stand-ins for docker, SSH and the server. *Open:* `remaining()` in `axiam-tech-data`
 must read what the real `rekey --status` prints (4e); a run with the real binary (wave 7); nothing was tried on the VM.
+
+### B2, first part (#1105, tasks 4a to 4c): `ef3be0a`, `620fdf8`, `59fea5f`, `c35338f`, `25dc5ca`
+
+One implementation of the stored form (`axiam-core/src/at_rest.rs`, feature `at-rest`), seven optional previous keys, the format setting, and its use
+for MFA secrets, passkeys, OPAQUE setups, and CA, SAML and OpenPGP keys. Fixed vectors were computed separately; values written by the 1.8.0 code
+are test fixtures. No migration, no contract change. A passkey that cannot be decrypted is now logged instead of hidden, and `Debug` of `AuthConfig`
+no longer prints keys. *Different from the design:* the id of a federation provider is not known when its secret is sealed. *Open:* the previous
+keys of the remaining tables have no effect before task 4d, so 1.9.0 needs 4d; no 1.8.0 binary has read data written by this version yet (wave 7).

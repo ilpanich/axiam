@@ -1266,6 +1266,96 @@ async fn an_unlock_returns_to_the_status_before_the_report() {
     }
 }
 
+/// #1111: the report of an account that was already `Locked` announces
+/// `account-disabled`, and its unlock leaves the lock. The later activation,
+/// through either route, announces `account-enabled`, and only once.
+#[actix_rt::test]
+async fn activating_an_account_locked_before_its_report_announces_it_once() {
+    for route in ["put", "unlock route", "both at once"] {
+        let f = setup(true).await;
+        let auth = test_auth_config();
+        let recorder = RecordingPublisher::default();
+        let outbox = Arc::new(RecordingOutbox::default());
+        account_event_receiver(&f).await;
+        let gate = axiam_core::models::reactor::noop_reactor_gate();
+        let app = test_app!(f.db, auth, recorder, gate, outbox);
+        let announced = || std::mem::take(&mut *outbox.submitted.lock().unwrap());
+        let users = SurrealUserRepository::new(f.db.clone());
+        let lock = UpdateUser {
+            status: Some(UserStatus::Locked),
+            ..Default::default()
+        };
+
+        change_own_email(&app, &f).await;
+        let (tenant, change, token) = notice_link(&recorder.sent);
+        users
+            .update(f.tenant_id, f.user_id, lock.clone())
+            .await
+            .unwrap();
+        test::call_service(&app, report_request(&tenant, &change, &token)).await;
+        assert_eq!(announced(), [SsfEventType::AccountDisabled.uri()]);
+        let admin = admin_session(&app, &f).await;
+        let report = the_report(&app, &admin).await;
+        let resp = unlock_with(
+            &app,
+            &admin,
+            report["id"].as_str().unwrap(),
+            json!({ "outcome": "restore_previous" }),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        assert!(announced().is_empty(), "{route}: still locked");
+
+        let unlock_route = || {
+            admin
+                .request(
+                    test::TestRequest::post().uri(&format!("/api/v1/users/{}/unlock", f.user_id)),
+                )
+                .to_request()
+        };
+        let activate = async |route: &str| match route {
+            "put" => admin_put(&app, &admin, &f, json!({ "status": "Active" })).await,
+            _ => test::call_service(&app, unlock_route())
+                .await
+                .status()
+                .as_u16(),
+        };
+        if route == "both at once" {
+            let (a, b) = tokio::join!(activate("put"), activate("unlock route"));
+            assert!(a == 200 || b == 200, "{route}: {a} {b}");
+        } else {
+            assert_eq!(activate(route).await, 200, "{route}");
+        }
+        assert_eq!(announced(), [SsfEventType::AccountEnabled.uri()], "{route}");
+
+        // The report's disabling is answered: nothing more is owed for it.
+        assert_eq!(activate("put").await, 200);
+        users.update(f.tenant_id, f.user_id, lock).await.unwrap();
+        assert_eq!(activate("put").await, 200);
+        assert!(announced().is_empty(), "{route}: once");
+    }
+}
+
+/// #1111: without a report there is nothing to answer.
+#[actix_rt::test]
+async fn activating_a_locked_account_without_a_report_announces_nothing() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let outbox = Arc::new(RecordingOutbox::default());
+    account_event_receiver(&f).await;
+    let gate = axiam_core::models::reactor::noop_reactor_gate();
+    let app = test_app!(f.db, auth, recorder, gate, outbox);
+    let admin = admin_session(&app, &f).await;
+    for status in ["Locked", "Active"] {
+        assert_eq!(
+            admin_put(&app, &admin, &f, json!({ "status": status })).await,
+            200
+        );
+    }
+    assert!(outbox.submitted.lock().unwrap().is_empty());
+}
+
 /// S5g2-R1: an erasure request parks the account without an `account-disabled`,
 /// so its cancel announces no `account-enabled`, a lock report resolved before
 /// the request or not. Nor does it when an administrator had activated the

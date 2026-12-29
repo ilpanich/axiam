@@ -7067,6 +7067,17 @@ pub trait AccountLockReportRepository: Send + Sync {
         user_id: Uuid,
     ) -> impl Future<Output = AxiamResult<bool>> + Send;
 
+    /// Take the `account-enabled` owed for `user_id` (#1111): the report of an
+    /// account that was already `Locked` announced `account-disabled`, and its
+    /// unlock left the lock. Stamps every such report of the account that has no
+    /// stamp yet, in one write, and answers whether there was one. Of two
+    /// concurrent callers one gets `true`.
+    fn claim_enabled_signal(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send;
+
     /// Set or clear the report's `lock_incomplete` flag (O-7b, L2).
     fn set_lock_incomplete(
         &self,

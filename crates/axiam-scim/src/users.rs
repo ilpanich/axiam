@@ -59,7 +59,9 @@ use uuid::Uuid;
 
 use axiam_api_rest::authz::AuthzData;
 use axiam_api_rest::extractors::client_info::{client_ip, user_agent};
-use axiam_api_rest::handlers::account_lock_reports::{AddressChangedBy, notify_previous_address};
+use axiam_api_rest::handlers::account_lock_reports::{
+    AddressChangedBy, announce_enabled, notify_previous_address,
+};
 use axiam_api_rest::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use axiam_api_rest::ssf_emitter::{
     ChangeType, CredentialDetail, CredentialType, InitiatingEntity, SsfSubject, with_cause,
@@ -1040,7 +1042,8 @@ async fn revoke_live_credentials<C: Connection + Clone>(
 /// G-5 (D-52): the RISC event a status written through SCIM amounts to —
 /// `active: false` disables an account that was not `Inactive`, `active: true`
 /// enables one that was. Anything else (a lock-out, a first activation of a
-/// pending account) is neither.
+/// pending account) is neither, unless an account-lock report still owes an
+/// enabling ([`announce_enabled`]).
 async fn emit_account_state<C: Connection + Clone>(
     state: &AppState<C>,
     before: &UserStatus,
@@ -1054,12 +1057,9 @@ async fn emit_account_state<C: Connection + Clone>(
                 .account_disabled(after.tenant_id, after)
                 .await;
         }
-        (UserStatus::Inactive, UserStatus::Active) => {
-            state
-                .ssf
-                .emitter
-                .account_enabled(after.tenant_id, after)
-                .await;
+        // Also an account a lock report announced as disabled (#1111).
+        (previous, UserStatus::Active) => {
+            announce_enabled(state, after, *previous == UserStatus::Inactive).await;
         }
         _ => {}
     }

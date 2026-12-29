@@ -303,3 +303,14 @@ days in the email-change notices are now also kept on a report for as long as th
 (until the account is erased or the tenant deleted).
 
 **What to do.** Nothing. Reports filed before the upgrade have an empty list.
+
+## `account-enabled` for an account locked before a report (#1111)
+
+**What changes.** Receivers that got `account-disabled` for a lock report on an account that was
+already `Locked` now get `account-enabled` when it is activated (schema v149 adds the once-only stamp;
+no data is rewritten).
+
+**Who is affected.** Tenants with SSF receivers. A report from an earlier release has no stamp: if its
+account was activated since, the next activating write (or SCIM write) sends the event then.
+
+**What to do.** Nothing.

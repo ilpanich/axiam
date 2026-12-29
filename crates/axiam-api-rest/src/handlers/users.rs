@@ -578,12 +578,14 @@ pub async fn update<C: Connection + Clone>(
                         .account_disabled(updated.tenant_id, &updated)
                         .await;
                 }
-                (UserStatus::Inactive, UserStatus::Active) => {
-                    state
-                        .ssf
-                        .emitter
-                        .account_enabled(updated.tenant_id, &updated)
-                        .await;
+                // Also an account a lock report announced as disabled (#1111).
+                (previous, UserStatus::Active) => {
+                    crate::handlers::account_lock_reports::announce_enabled(
+                        &state,
+                        &updated,
+                        previous == UserStatus::Inactive,
+                    )
+                    .await;
                 }
                 _ => {}
             }
@@ -869,6 +871,11 @@ pub async fn unlock<C: Connection + Clone>(
     // D7: a check reads the account's status (#1113), so the refusals cached
     // while it was locked end here.
     authz.invalidate_subject(tenant_id, user_id).await?;
+    // #1111: only what a lock report owes; this route announces nothing else.
+    with_cause(Some(InitiatingEntity::Admin), async {
+        crate::handlers::account_lock_reports::announce_enabled(&state, &user, false).await;
+    })
+    .await;
     Ok(HttpResponse::Ok().json(UserResponse::from(user)))
 }
 

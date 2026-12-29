@@ -577,6 +577,30 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
         Ok(!ids.is_empty())
     }
 
+    async fn claim_enabled_signal(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<bool> {
+        let stamped = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE account_lock_report SET enabled_signalled_at = time::now() \
+                     WHERE tenant_id = $tenant_id AND user_id = $user_id \
+                       AND previous_status = 'Locked' AND enabled_signalled_at = NONE \
+                     RETURN VALUE meta::id(id);",
+                )
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("user_id", user_id.to_string()))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e, "account_lock_report"))?;
+            let ids: Vec<String> = result.take(0).map_err(DbError::from)?;
+            Ok::<_, DbError>(!ids.is_empty())
+        })
+        .await?;
+        Ok(stamped)
+    }
+
     async fn set_lock_incomplete(
         &self,
         tenant_id: Uuid,

@@ -19,6 +19,9 @@ use axiam_api_rest::state::AppState;
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{AUD_USER, issue_access_token};
 use axiam_authz::AuthorizationEngine;
+use axiam_core::models::account_lock_report::{
+    CreateEmailChangeNotice, NoticeRedemption, UnlockOutcome,
+};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::role::AssignmentScope;
 use axiam_core::models::session::CreateSession;
@@ -30,14 +33,14 @@ use axiam_core::models::ssf::{
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
-    OrganizationRepository, Pagination, RoleRepository, SessionRepository, SettingsRepository,
-    SsfStreamRepository, TenantRepository, UserRepository,
+    AccountLockReportRepository, OrganizationRepository, Pagination, RoleRepository,
+    SessionRepository, SettingsRepository, SsfStreamRepository, TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
-    SurrealGroupRepository, SurrealOrganizationRepository, SurrealPermissionRepository,
-    SurrealResourceRepository, SurrealRoleRepository, SurrealScopeRepository,
-    SurrealSessionRepository, SurrealSettingsRepository, SurrealSsfStreamRepository,
-    SurrealTenantRepository, SurrealUserRepository,
+    SurrealAccountLockReportRepository, SurrealGroupRepository, SurrealOrganizationRepository,
+    SurrealPermissionRepository, SurrealResourceRepository, SurrealRoleRepository,
+    SurrealScopeRepository, SurrealSessionRepository, SurrealSettingsRepository,
+    SurrealSsfStreamRepository, SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_db::{seed_default_roles, seed_permissions};
 use serde_json::json;
@@ -333,6 +336,73 @@ async fn deactivating_and_reactivating_through_patch_are_account_disabled_and_en
     // Active again: re-asserting it is not a change either.
     test::call_service(&app, patch(target, &token, active(true))).await;
     assert_eq!(w.of(SsfEventType::AccountEnabled).len(), 1);
+}
+
+/// #1111: an account that was `Locked` before an account-lock report was
+/// filed is still owed an `account-enabled`. A SCIM write that finds it active
+/// pays it, once.
+#[actix_rt::test]
+async fn a_scim_activation_pays_the_enabled_owed_by_a_lock_report_once() {
+    let w = world().await;
+    let app = app!(w);
+    let provisioner = w.user("admin", UserStatus::Active).await;
+    let token = w.token(provisioner);
+    let active = json!({"op": "replace", "path": "active", "value": true});
+    let users = SurrealUserRepository::new(w.db.clone());
+    let reports = SurrealAccountLockReportRepository::new(w.db.clone());
+
+    // What the account is set to by an administrator before SCIM activates it,
+    // and how often receivers are then told it is enabled.
+    for between in [UserStatus::Active, UserStatus::Inactive] {
+        let target = w.user("viewer", UserStatus::Locked).await;
+        let hash = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let notice = reports
+            .create_notice(CreateEmailChangeNotice {
+                tenant_id: w.tenant_id,
+                user_id: target,
+                old_email: format!("{}@example.com", generated("old")),
+                new_email: format!("{}@example.com", generated("new")),
+                token_hash: hash.clone(),
+                expires_at: chrono::Utc::now() + chrono::Duration::days(7),
+            })
+            .await
+            .unwrap();
+        let filed = reports
+            .redeem_notice(w.tenant_id, notice.id, &hash)
+            .await
+            .unwrap();
+        let NoticeRedemption::Filed { report, .. } = filed else {
+            panic!("the report is filed");
+        };
+        reports
+            .resolve_report(
+                w.tenant_id,
+                report.id,
+                provisioner,
+                None,
+                UnlockOutcome::RejectReport,
+            )
+            .await
+            .unwrap();
+        users
+            .update(
+                w.tenant_id,
+                target,
+                UpdateUser {
+                    status: Some(between),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let before = w.of(SsfEventType::AccountEnabled).len();
+        for _ in 0..2 {
+            let resp = test::call_service(&app, patch(target, &token, active.clone())).await;
+            assert_eq!(resp.status().as_u16(), 200);
+        }
+        assert_eq!(w.of(SsfEventType::AccountEnabled).len(), before + 1);
+    }
 }
 
 #[actix_rt::test]

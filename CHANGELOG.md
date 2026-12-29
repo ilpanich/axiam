@@ -147,6 +147,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Activating an account that was already `Locked` when its account-lock report was filed now sends the SSF
+  `account-enabled` that answers the report's `account-disabled`, once, whether the user routes or SCIM
+  activate it (schema v149) ([#1111](https://github.com/ilpanich/axiam/issues/1111)).
 - `jwks_uri` in `/.well-known/uma2-configuration` names `/oauth2/jwks`, where the keys are, as the OpenID
   document does. It named `/.well-known/jwks.json`, which does not exist.
 - A message the broker could not route is no longer counted as sent. Publishes to AXIAM's queues are

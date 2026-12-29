@@ -773,6 +773,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "lock_report_address_history",
         sql: SCHEMA_V148,
     },
+    Migration {
+        version: 149,
+        name: "lock_report_enabled_signal",
+        sql: SCHEMA_V149,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6776,9 +6781,32 @@ DEFINE FIELD IF NOT EXISTS address_history ON TABLE account_lock_report \
     TYPE option<array<object>> FLEXIBLE;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v149 — #1111: `account-enabled` for an account locked before a report
+// -----------------------------------------------------------------------
+//
+// When the `account-enabled` that answers a report's `account-disabled` was
+// taken, for an account that was `Locked` before the report. Optional, no
+// backfill: such a report from an earlier release is still owed one.
+const SCHEMA_V149: &str = "\
+DEFINE FIELD IF NOT EXISTS enabled_signalled_at ON TABLE account_lock_report \
+    TYPE option<datetime>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1111 — v149 adds one optional field.
+    #[test]
+    fn v149_is_additive() {
+        assert!(is_additive(SCHEMA_V149));
+        assert_eq!(
+            SCHEMA_V149,
+            "DEFINE FIELD IF NOT EXISTS enabled_signalled_at ON TABLE account_lock_report \
+             TYPE option<datetime>;\n"
+        );
+    }
 
     /// #1102 — v148 adds one optional field.
     #[test]
@@ -9428,8 +9456,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&148),
-            "v148 is the newest migration (#1102: the optional \
+            Some(&149),
+            "v149 is the newest migration (#1111: the optional \
+             `account_lock_report.enabled_signalled_at`, additive, no backfill); \
+             v148 was (#1102: the optional \
              `account_lock_report.address_history`, additive, no backfill); \
              v147 was (#1105: fills required columns that \
              old rows do not have, an `UPDATE` per table); \

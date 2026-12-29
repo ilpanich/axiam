@@ -2284,6 +2284,7 @@ async fn login_mfa_enforced_local_password_of_federated_user_is_held_at_mfa_setu
     let fed_config_repo = SurrealFederationConfigRepository::new(db.clone());
     let fed_config = fed_config_repo
         .create(CreateFederationConfig {
+            id: None,
             encrypted_client_secret: None,
             tenant_id,
             provider: "Google".into(),

@@ -70,7 +70,7 @@ async fn setup() -> Surreal<Db> {
 }
 
 fn repo(db: &Surreal<Db>, key: Option<[u8; 32]>) -> SurrealDirectoryConfigRepository<Db> {
-    SurrealDirectoryConfigRepository::new(db.clone(), key)
+    SurrealDirectoryConfigRepository::new(db.clone(), key.map(Into::into))
 }
 
 /// A throwaway secret generated at run time, so no credential literal sits in

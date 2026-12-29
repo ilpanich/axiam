@@ -81,6 +81,57 @@ impl<'de> Deserialize<'de> for AtRestFormat {
     }
 }
 
+macro_rules! fields {
+    ($($field:ident: $table:literal, $label:literal;)*) => {
+        /// Every encrypted field. A [`Location`] can only be made from one of these,
+        /// and `rekey` has to handle each of them to compile.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[allow(missing_docs)] // named after its table and label
+        pub enum Field {
+            $($field,)*
+        }
+
+        impl Field {
+            /// All of them.
+            pub const ALL: &'static [Self] = &[$(Self::$field,)*];
+
+            /// The table and the label of the field.
+            const fn names(self) -> (&'static str, &'static str) {
+                match self {
+                    $(Self::$field => ($table, $label),)*
+                }
+            }
+        }
+    };
+}
+
+fields! {
+    MfaSecret: "user", "mfa_secret";
+    Passkey: "webauthn_credential", "passkey";
+    OpaqueSetup: "opaque_server_setup", "setup";
+    OpaqueDecoyKey: "opaque_server_setup", "decoy_key";
+    CaPrivateKey: "ca_certificate", "private_key";
+    SamlIdpPrivateKey: "saml_idp_credential", "private_key";
+    PgpPrivateKey: "pgp_key", "private_key";
+    WebhookSecret: "webhook", "secret";
+    FederationClientSecret: "federation_config", "client_secret";
+    EmailSmtpPassword: "email_config", "smtp_password";
+    EmailApiKey: "email_config", "api_key";
+    DirectoryBindSecret: "directory_config", "bind_secret";
+    ScimTargetCredential: "scim_target", "cred";
+    SsfStreamAuthHeader: "ssf_stream", "auth_header";
+    CibaPing: "ciba_request", "ping";
+    ExportBlob: "export_job", "blob";
+}
+
+impl Field {
+    /// The database table that holds the field.
+    #[must_use]
+    pub const fn table(self) -> &'static str {
+        self.names().0
+    }
+}
+
 /// Where a value belongs: what an envelope is bound to, and what an error names.
 ///
 /// Columns between which the datastore itself copies a ciphertext (a user's
@@ -104,36 +155,32 @@ impl Location {
     /// copies the ciphertext from the second to the first.
     #[must_use]
     pub fn mfa_secret(tenant_id: Uuid, user_id: Uuid) -> Self {
-        Self::new("user", "mfa_secret", &[&tenant_id, &user_id])
+        Self::new(Field::MfaSecret, &[&tenant_id, &user_id])
     }
 
     /// `webauthn_credential.passkey_json`. `credential_id` is the authenticator's
     /// own id as the row stores it, not the row's id.
     #[must_use]
     pub fn passkey(tenant_id: Uuid, user_id: Uuid, credential_id: &str) -> Self {
-        Self::new(
-            "webauthn_credential",
-            "passkey",
-            &[&tenant_id, &user_id, &credential_id],
-        )
+        Self::new(Field::Passkey, &[&tenant_id, &user_id, &credential_id])
     }
 
     /// `opaque_server_setup.sealed_setup`.
     #[must_use]
     pub fn opaque_setup(tenant_id: Uuid, suite: OpaqueSuite) -> Self {
-        Self::new("opaque_server_setup", "setup", &[&tenant_id, &suite])
+        Self::new(Field::OpaqueSetup, &[&tenant_id, &suite])
     }
 
     /// `opaque_server_setup.sealed_decoy_key`.
     #[must_use]
     pub fn opaque_decoy_key(tenant_id: Uuid, suite: OpaqueSuite) -> Self {
-        Self::new("opaque_server_setup", "decoy_key", &[&tenant_id, &suite])
+        Self::new(Field::OpaqueDecoyKey, &[&tenant_id, &suite])
     }
 
     /// `ca_certificate.encrypted_private_key`.
     #[must_use]
     pub fn ca_private_key(organization_id: Uuid, ca_id: Uuid) -> Self {
-        Self::new("ca_certificate", "private_key", &[&organization_id, &ca_id])
+        Self::new(Field::CaPrivateKey, &[&organization_id, &ca_id])
     }
 
     /// `saml_idp_credential.encrypted_private_key`. The row names its tenant;
@@ -141,8 +188,7 @@ impl Location {
     #[must_use]
     pub fn saml_idp_private_key(organization_id: Uuid, credential_id: Uuid) -> Self {
         Self::new(
-            "saml_idp_credential",
-            "private_key",
+            Field::SamlIdpPrivateKey,
             &[&organization_id, &credential_id],
         )
     }
@@ -150,10 +196,68 @@ impl Location {
     /// `pgp_key.encrypted_private_key`.
     #[must_use]
     pub fn pgp_private_key(tenant_id: Uuid, fingerprint: &str) -> Self {
-        Self::new("pgp_key", "private_key", &[&tenant_id, &fingerprint])
+        Self::new(Field::PgpPrivateKey, &[&tenant_id, &fingerprint])
     }
 
-    fn new(table: &'static str, label: &'static str, bindings: &[&dyn Display]) -> Self {
+    /// `webhook.secret` and `webhook.previous_secret`: a change of the secret
+    /// copies the ciphertext from the first to the second.
+    #[must_use]
+    pub fn webhook_secret(tenant_id: Uuid, webhook_id: Uuid) -> Self {
+        Self::new(Field::WebhookSecret, &[&tenant_id, &webhook_id])
+    }
+
+    /// `federation_config.client_secret_ciphertext`. `tenant_id` is the owner of
+    /// the configuration, not a tenant that inherits it.
+    #[must_use]
+    pub fn federation_client_secret(tenant_id: Uuid, config_id: Uuid) -> Self {
+        Self::new(Field::FederationClientSecret, &[&tenant_id, &config_id])
+    }
+
+    /// `email_config.smtp_password_ciphertext`. The scope is `org` or `tenant`,
+    /// `scope_id` the id of that organization or tenant.
+    #[must_use]
+    pub fn email_smtp_password(scope: &str, scope_id: Uuid) -> Self {
+        Self::new(Field::EmailSmtpPassword, &[&scope, &scope_id])
+    }
+
+    /// `email_config.api_key_ciphertext`, as [`Self::email_smtp_password`].
+    #[must_use]
+    pub fn email_api_key(scope: &str, scope_id: Uuid) -> Self {
+        Self::new(Field::EmailApiKey, &[&scope, &scope_id])
+    }
+
+    /// `directory_config.bind_secret_ciphertext`.
+    #[must_use]
+    pub fn directory_bind_secret(tenant_id: Uuid, config_id: Uuid) -> Self {
+        Self::new(Field::DirectoryBindSecret, &[&tenant_id, &config_id])
+    }
+
+    /// `scim_target.cred_ciphertext`.
+    #[must_use]
+    pub fn scim_target_credential(tenant_id: Uuid, target_id: Uuid) -> Self {
+        Self::new(Field::ScimTargetCredential, &[&tenant_id, &target_id])
+    }
+
+    /// `ssf_stream.auth_header_ciphertext`.
+    #[must_use]
+    pub fn ssf_stream_auth_header(tenant_id: Uuid, stream_id: Uuid) -> Self {
+        Self::new(Field::SsfStreamAuthHeader, &[&tenant_id, &stream_id])
+    }
+
+    /// `ciba_request.ping_ciphertext`.
+    #[must_use]
+    pub fn ciba_ping(tenant_id: Uuid, request_id: Uuid) -> Self {
+        Self::new(Field::CibaPing, &[&tenant_id, &request_id])
+    }
+
+    /// `export_job.encrypted_blob`.
+    #[must_use]
+    pub fn export_blob(tenant_id: Uuid, job_id: Uuid) -> Self {
+        Self::new(Field::ExportBlob, &[&tenant_id, &job_id])
+    }
+
+    fn new(field: Field, bindings: &[&dyn Display]) -> Self {
+        let (table, label) = field.names();
         Self {
             table,
             label,

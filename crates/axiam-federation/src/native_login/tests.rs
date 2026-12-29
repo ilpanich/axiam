@@ -303,7 +303,7 @@ impl Fx {
             SurrealUserRepository::new(db.clone()),
             reqwest::Client::new(),
             Arc::new(JwksCache::new_allow_private_networks()),
-            [0u8; 32], // gitleaks:allow
+            [0u8; 32].into(), // gitleaks:allow
         );
 
         let mut fx = Self {
@@ -334,6 +334,7 @@ impl Fx {
         tweak: impl FnOnce(&mut CreateFederationConfig),
     ) -> Uuid {
         let mut c = CreateFederationConfig {
+            id: None,
             encrypted_client_secret: None,
             tenant_id,
             provider: "Acme".into(),

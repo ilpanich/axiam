@@ -4,6 +4,7 @@
 
 use std::sync::Mutex;
 
+use axiam_core::at_rest::{AtRestFormat, AtRestKeyring, Location};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::audit::{AuditLogEntry, CreateAuditLogEntry};
 use axiam_core::models::federation::{
@@ -26,26 +27,51 @@ const KEY: [u8; 32] = [7u8; 32];
 // encrypt / decrypt
 // ---------------------------------------------------------------------------
 
+fn row() -> Location {
+    Location::federation_client_secret(Uuid::new_v4(), Uuid::new_v4())
+}
+
 #[test]
 fn encrypt_then_decrypt_roundtrips() {
-    let (nonce, ct) = encrypt_client_secret(&KEY, "super-secret").unwrap();
-    assert!(!nonce.is_empty());
-    assert!(!ct.is_empty());
-    let out = decrypt_client_secret(&KEY, &nonce, &ct).unwrap();
+    let at = row();
+    let sealed = encrypt_client_secret(&KEY.into(), &at, "super-secret").unwrap();
+    let nonce = sealed.nonce.as_deref();
+    assert!(nonce.is_some_and(|nonce| !nonce.is_empty()));
+    let out = decrypt_client_secret(&KEY.into(), &at, nonce, &sealed.ciphertext).unwrap();
     assert_eq!(out, "super-secret");
+}
+
+/// An envelope leaves the nonce column empty and is the secret all the same,
+/// also beside a plaintext that a crash left behind. It opens for its row only.
+#[test]
+fn an_envelope_is_found_without_a_nonce_and_only_in_its_row() {
+    let keyring = AtRestKeyring::new(&KEY, None, AtRestFormat::Envelope);
+    let at = row();
+    let sealed = encrypt_client_secret(&keyring, &at, "super-secret").unwrap();
+    assert_eq!(sealed.nonce, None);
+    let read = |at: &Location| {
+        decrypt_client_secret_or_legacy(&keyring, at, None, Some(&sealed.ciphertext), "plain")
+    };
+    assert_eq!(read(&at).unwrap(), "super-secret");
+    assert!(matches!(
+        read(&row()).unwrap_err(),
+        FederationError::CryptoError(_)
+    ));
 }
 
 #[test]
 fn decrypt_with_wrong_key_fails() {
-    let (nonce, ct) = encrypt_client_secret(&KEY, "secret").unwrap();
-    let wrong = [9u8; 32];
-    let err = decrypt_client_secret(&wrong, &nonce, &ct).unwrap_err();
+    let at = row();
+    let sealed = encrypt_client_secret(&KEY.into(), &at, "secret").unwrap();
+    let wrong = [9u8; 32].into();
+    let err = decrypt_client_secret(&wrong, &at, sealed.nonce.as_deref(), &sealed.ciphertext)
+        .unwrap_err();
     assert!(matches!(err, FederationError::CryptoError(_)));
 }
 
 #[test]
 fn decrypt_with_garbage_ciphertext_fails() {
-    let err = decrypt_client_secret(&KEY, "bad-nonce", "bad-ct").unwrap_err();
+    let err = decrypt_client_secret(&KEY.into(), &row(), Some("bad-nonce"), "bad-ct").unwrap_err();
     assert!(matches!(err, FederationError::CryptoError(_)));
 }
 
@@ -60,21 +86,29 @@ fn key_version_is_one() {
 
 #[test]
 fn or_legacy_prefers_encrypted_columns() {
-    let (nonce, ct) = encrypt_client_secret(&KEY, "encrypted-val").unwrap();
-    let out =
-        decrypt_client_secret_or_legacy(&KEY, Some(&nonce), Some(&ct), "legacy-plain").unwrap();
+    let at = row();
+    let sealed = encrypt_client_secret(&KEY.into(), &at, "encrypted-val").unwrap();
+    let out = decrypt_client_secret_or_legacy(
+        &KEY.into(),
+        &at,
+        sealed.nonce.as_deref(),
+        Some(&sealed.ciphertext),
+        "legacy-plain",
+    )
+    .unwrap();
     assert_eq!(out, "encrypted-val");
 }
 
 #[test]
 fn or_legacy_falls_back_to_plaintext() {
-    let out = decrypt_client_secret_or_legacy(&KEY, None, None, "legacy-plain").unwrap();
+    let out =
+        decrypt_client_secret_or_legacy(&KEY.into(), &row(), None, None, "legacy-plain").unwrap();
     assert_eq!(out, "legacy-plain");
 }
 
 #[test]
 fn or_legacy_config_incomplete_when_nothing_present() {
-    let err = decrypt_client_secret_or_legacy(&KEY, None, None, "").unwrap_err();
+    let err = decrypt_client_secret_or_legacy(&KEY.into(), &row(), None, None, "").unwrap_err();
     assert!(matches!(err, FederationError::ConfigIncomplete));
 }
 
@@ -268,7 +302,7 @@ impl FederationConfigRepository for MockFedRepo {
         &self,
         _t: Uuid,
         _c: Uuid,
-        _n: String,
+        _n: Option<String>,
         _ct: String,
         _v: i64,
     ) -> AxiamResult<()> {
@@ -347,7 +381,7 @@ async fn migrate_encrypts_plaintext_rows_and_audits() {
         appends: Mutex::new(0),
         fail_append: false,
     };
-    let migrated = migrate_plaintext_federation_secrets(&fed, &audit, &KEY)
+    let migrated = migrate_plaintext_federation_secrets(&fed, &audit, &KEY.into())
         .await
         .unwrap();
     assert_eq!(migrated, 2);
@@ -366,7 +400,7 @@ async fn migrate_skips_empty_plaintext_rows() {
         appends: Mutex::new(0),
         fail_append: false,
     };
-    let migrated = migrate_plaintext_federation_secrets(&fed, &audit, &KEY)
+    let migrated = migrate_plaintext_federation_secrets(&fed, &audit, &KEY.into())
         .await
         .unwrap();
     assert_eq!(migrated, 1);
@@ -385,7 +419,7 @@ async fn migrate_continues_when_db_write_fails() {
         fail_append: false,
     };
     // All set_encrypted_secret calls fail → 0 migrated, but no panic and both attempted.
-    let migrated = migrate_plaintext_federation_secrets(&fed, &audit, &KEY)
+    let migrated = migrate_plaintext_federation_secrets(&fed, &audit, &KEY.into())
         .await
         .unwrap();
     assert_eq!(migrated, 0);
@@ -405,7 +439,7 @@ async fn migrate_audit_failure_is_non_fatal() {
         fail_append: true,
     };
     // Audit append fails but the secret is already encrypted → still counts as migrated.
-    let migrated = migrate_plaintext_federation_secrets(&fed, &audit, &KEY)
+    let migrated = migrate_plaintext_federation_secrets(&fed, &audit, &KEY.into())
         .await
         .unwrap();
     assert_eq!(migrated, 1);
@@ -422,7 +456,7 @@ async fn migrate_empty_row_set_yields_zero() {
         appends: Mutex::new(0),
         fail_append: false,
     };
-    let migrated = migrate_plaintext_federation_secrets(&fed, &audit, &KEY)
+    let migrated = migrate_plaintext_federation_secrets(&fed, &audit, &KEY.into())
         .await
         .unwrap();
     assert_eq!(migrated, 0);

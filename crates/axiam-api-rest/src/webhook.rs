@@ -41,7 +41,7 @@
 //! formulas are in [`signature_header`]; every SDK verifies them, against the
 //! vectors of `sdks/webhook-signature-vectors.json`.
 
-use axiam_auth::crypto::{aes256gcm_decrypt, aes256gcm_encrypt};
+use axiam_core::at_rest::{AtRestKeyring, Location};
 use axiam_core::id::new_id;
 use axiam_core::models::webhook::Webhook;
 use axiam_core::outbound::{
@@ -169,13 +169,12 @@ impl From<SsrfError> for WebhookError {
 #[derive(Clone)]
 pub struct WebhookDeliveryService<W> {
     repo: W,
-    /// AES-256-GCM key used to encrypt/decrypt webhook secrets stored at
-    /// rest. Corresponds to `AXIAM__AUTH__PKI_ENCRYPTION_KEY` (SEC-031/SEC-059).
+    /// The keys that seal and open webhook secrets stored at rest. Corresponds to `AXIAM__AUTH__PKI_ENCRYPTION_KEY` (SEC-031/SEC-059).
     /// `None` when the env var is unset — the server still boots (this is
     /// an optional subsystem), but registration (`encrypt_secret`) and
     /// delivery (`deliver_once`) both refuse to operate rather than falling
     /// back to an all-zero/constant key.
-    encryption_key: Option<[u8; 32]>,
+    encryption_key: Option<AtRestKeyring>,
     /// The guarded fetch's `allow_private`. **Always `false`** except for the
     /// integration tests' loopback receiver, which turn it on through
     /// [`Self::admitting_private_networks_for_tests`] and nothing else — the
@@ -184,7 +183,7 @@ pub struct WebhookDeliveryService<W> {
 }
 
 impl<W: WebhookRepository + Clone + 'static> WebhookDeliveryService<W> {
-    pub fn new(repo: W, encryption_key: Option<[u8; 32]>) -> Self {
+    pub fn new(repo: W, encryption_key: Option<AtRestKeyring>) -> Self {
         // No `reqwest::Client` is stored here any more: `ssrf::guarded_fetch_no_redirect`
         // (D-01c) builds a fresh, single-use, IP-pinned client per delivery
         // attempt, so a long-lived pooled client here would sit unused for
@@ -214,30 +213,46 @@ impl<W: WebhookRepository + Clone + 'static> WebhookDeliveryService<W> {
     /// (SEC-031/D-02). Fail-closed: returns `WebhookError::EncryptionKeyMissing`
     /// when no encryption key is configured, rather than storing the secret
     /// in plaintext or falling back to a constant key.
-    pub fn encrypt_secret(&self, plaintext: &str) -> Result<String, WebhookError> {
-        let key = self
-            .encryption_key
-            .ok_or(WebhookError::EncryptionKeyMissing)?;
-        encrypt_webhook_secret(&key, plaintext)
+    ///
+    /// The result can be stored only in the webhook `webhook_id` of `tenant_id`.
+    pub fn encrypt_secret(
+        &self,
+        tenant_id: Uuid,
+        webhook_id: Uuid,
+        plaintext: &str,
+    ) -> Result<String, WebhookError> {
+        self.encryption_key
+            .as_ref()
+            .ok_or(WebhookError::EncryptionKeyMissing)?
+            .seal_text(
+                &Location::webhook_secret(tenant_id, webhook_id),
+                plaintext.as_bytes(),
+            )
             .map_err(|e| WebhookError::SecretEncrypt(e.to_string()))
     }
 
-    /// Whether `plaintext` is the secret that `stored` holds, compared in
+    /// Whether `plaintext` is the current secret of `webhook`, compared in
     /// constant time (CA-08). A value that cannot be decrypted is no known
     /// secret, so it is not equal to any.
-    pub fn is_stored_secret(&self, stored: &str, plaintext: &str) -> bool {
-        self.decrypt_secret(stored)
+    pub fn is_stored_secret(&self, webhook: &Webhook, plaintext: &str) -> bool {
+        self.decrypt_secret(webhook, &webhook.secret)
             .is_ok_and(|current| current.as_bytes().ct_eq(plaintext.as_bytes()).into())
     }
 
-    /// SEC-031: decrypt a stored secret for the HMAC computation.
-    fn decrypt_secret(&self, stored: &str) -> Result<String, WebhookError> {
-        let key = self
+    /// SEC-031: decrypt a stored secret of `webhook`, the current or the previous
+    /// one, for the HMAC computation.
+    fn decrypt_secret(&self, webhook: &Webhook, stored: &str) -> Result<String, WebhookError> {
+        let bytes = self
             .encryption_key
-            .ok_or(WebhookError::EncryptionKeyMissing)?;
-        let bytes = aes256gcm_decrypt(&key, stored)
+            .as_ref()
+            .ok_or(WebhookError::EncryptionKeyMissing)?
+            .open(
+                &Location::webhook_secret(webhook.tenant_id, webhook.id),
+                stored,
+            )
             .map_err(|e| WebhookError::SecretDecrypt(e.to_string()))?;
-        String::from_utf8(bytes)
+        std::str::from_utf8(&bytes)
+            .map(str::to_owned)
             .map_err(|e| WebhookError::SecretDecrypt(format!("secret not valid UTF-8: {e}")))
     }
 
@@ -249,9 +264,9 @@ impl<W: WebhookRepository + Clone + 'static> WebhookDeliveryService<W> {
         webhook: &Webhook,
         now: DateTime<Utc>,
     ) -> Result<Vec<String>, WebhookError> {
-        let mut secrets = vec![self.decrypt_secret(&webhook.secret)?];
+        let mut secrets = vec![self.decrypt_secret(webhook, &webhook.secret)?];
         if let Some((previous, _)) = webhook.active_previous_secret(now) {
-            match self.decrypt_secret(previous) {
+            match self.decrypt_secret(webhook, previous) {
                 Ok(secret) => secrets.push(secret),
                 Err(e) => tracing::error!(
                     webhook_id = %webhook.id,
@@ -535,14 +550,6 @@ fn signature_header(
         .chain(v2)
         .collect::<Vec<_>>()
         .join(",")
-}
-
-/// Encrypt a webhook secret with AES-256-GCM for storage (SEC-031).
-pub fn encrypt_webhook_secret(
-    key: &[u8; 32],
-    plaintext_secret: &str,
-) -> Result<String, axiam_auth::error::AuthError> {
-    aes256gcm_encrypt(key, plaintext_secret.as_bytes())
 }
 
 #[cfg(test)]
@@ -874,21 +881,5 @@ mod tests {
             let api_err: crate::error::AxiamApiError = err.into();
             assert_eq!(api_err.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
         }
-    }
-
-    // SEC-031: round-trip encrypt/decrypt of webhook secret
-    #[test]
-    fn webhook_secret_encrypt_decrypt_round_trip() {
-        let key = [0x42u8; 32];
-        let secret = "super-secret-hmac-key";
-        let encrypted = encrypt_webhook_secret(&key, secret).expect("encrypt");
-        assert_ne!(
-            encrypted, secret,
-            "encrypted value must differ from plaintext"
-        );
-
-        let decrypted_bytes = aes256gcm_decrypt(&key, &encrypted).expect("decrypt");
-        let decrypted = String::from_utf8(decrypted_bytes).expect("utf8");
-        assert_eq!(decrypted, secret);
     }
 }

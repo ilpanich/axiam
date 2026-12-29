@@ -54,6 +54,7 @@ use axiam_auth::{
     PasswordResetService, WebauthnService,
 };
 use axiam_authz::AuthzConfig;
+use axiam_core::at_rest::AtRestKeyring;
 use axiam_db::DbHandle;
 use axiam_db::attestation_metadata_source::MdsAttestationMetadataSource;
 use axiam_db::repository::SurrealPermissionTicketRepository;
@@ -584,7 +585,7 @@ impl<C: Connection + Clone> AppState<C> {
     /// plain field-mutation after calling this:
     /// ```ignore
     /// let mut state = AppState::for_test(db.clone(), auth_config.clone());
-    /// state.email_encryption_key = Some(TEST_KEY);
+    /// state.email_encryption_key = Some(TEST_KEY.into());
     /// ```
     pub fn for_test(db: impl Into<DbHandle<C>>, auth_config: AuthConfig) -> Self {
         let db: DbHandle<C> = db.into();

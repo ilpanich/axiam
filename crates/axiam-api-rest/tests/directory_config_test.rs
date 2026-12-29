@@ -470,7 +470,7 @@ impl World {
         state.directory = DirectoryState {
             config_repo: SurrealDirectoryConfigRepository::new(
                 self.db.clone(),
-                keyed.then(sealing_bytes),
+                keyed.then(|| sealing_bytes().into()),
             ),
             sync_state_repo: SurrealDirectorySyncStateRepository::new(self.db.clone()),
             client: Arc::new(
@@ -494,7 +494,10 @@ impl World {
     }
 
     fn config_repo(&self, keyed: bool) -> SurrealDirectoryConfigRepository<TestDb> {
-        SurrealDirectoryConfigRepository::new(self.db.clone(), keyed.then(sealing_bytes))
+        SurrealDirectoryConfigRepository::new(
+            self.db.clone(),
+            keyed.then(|| sealing_bytes().into()),
+        )
     }
 
     async fn audit_rows(&self, action: &str) -> Vec<axiam_core::models::audit::AuditLogEntry> {

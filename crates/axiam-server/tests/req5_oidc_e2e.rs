@@ -166,7 +166,7 @@ async fn make_oidc_svc(
         axiam_db::SurrealUserRepository::new(db.clone()),
         http_client,
         cache,
-        [0u8; 32], // gitleaks:allow
+        [0u8; 32].into(), // gitleaks:allow
     )
 }
 
@@ -693,7 +693,7 @@ async fn oidc_linking_ignores_client_supplied_nonce() {
                     state.user_repo.clone(),
                     state.http_client.clone(),
                     Arc::clone(&state.jwks_cache),
-                    TEST_FED_ENC_KEY,
+                    TEST_FED_ENC_KEY.into(),
                 ));
                 state
             }))

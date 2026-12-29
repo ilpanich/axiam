@@ -262,7 +262,8 @@ async fn harness_with(
     let users = SurrealUserRepository::new(db.clone());
     let groups = SurrealGroupRepository::new(db.clone());
     let audit = SurrealAuditLogRepository::new(db.clone());
-    let config_repo = SurrealDirectoryConfigRepository::new(db.clone(), Some(directory_key()));
+    let config_repo =
+        SurrealDirectoryConfigRepository::new(db.clone(), Some(directory_key().into()));
 
     let authenticator = Arc::new(RepositoryDirectoryAuthenticator::with_client(
         config_repo.clone(),

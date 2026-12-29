@@ -544,7 +544,7 @@ async fn a_mail_retry_survives_a_deleted_queue() {
         key.copy_from_slice(&master_key()[..32]);
         key
     };
-    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key);
+    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key.into());
     email_repo
         .set_org_config(
             org_id,

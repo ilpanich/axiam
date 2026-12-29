@@ -1001,11 +1001,11 @@ pub struct FederationConfig {
     /// PEM-encoded X.509 certificate used to verify this IdP's SAML assertions
     /// or fallback OIDC signatures (when JWKS is unavailable).
     pub idp_signing_cert_pem: Option<String>,
-    /// AES-256-GCM ciphertext of the OAuth2 client secret (base64, no nonce prefix).
-    /// Stored separately from `client_secret_nonce` — see `axiam_auth::crypto::encrypt_separate`.
+    /// The sealed OAuth2 client secret (`crate::at_rest`): an envelope, or the
+    /// ciphertext whose nonce is in `client_secret_nonce`.
     #[serde(skip_serializing)]
     pub client_secret_ciphertext: Option<String>,
-    /// Base64-encoded 12-byte AES-256-GCM nonce corresponding to `client_secret_ciphertext`.
+    /// The nonce of `client_secret_ciphertext` in base64; `None` beside an envelope.
     #[serde(skip_serializing)]
     pub client_secret_nonce: Option<String>,
     /// Key version used when encrypting `client_secret_ciphertext`.
@@ -1272,6 +1272,11 @@ impl std::fmt::Debug for FederationConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateFederationConfig {
+    /// The id to create it under, for a caller that already sealed
+    /// [`Self::encrypted_client_secret`] for it; `None` lets the repository
+    /// choose. Never read from a request.
+    #[serde(skip)]
+    pub id: Option<Uuid>,
     pub tenant_id: Uuid,
     pub provider: String,
     pub protocol: FederationProtocol,
@@ -1325,11 +1330,11 @@ pub struct CreateFederationConfig {
     pub idp_metadata_signing_cert_pem: Option<String>,
 }
 
-/// A client secret as it is stored: AES-256-GCM, nonce and ciphertext in
-/// base64 (SEC-045).
+/// A client secret as `crate::at_rest` sealed it for the two columns (SEC-045).
 #[derive(Clone)]
 pub struct EncryptedClientSecret {
-    pub nonce: String,
+    /// `None` beside an envelope, which holds its nonce.
+    pub nonce: Option<String>,
     pub ciphertext: String,
     pub key_version: i64,
 }

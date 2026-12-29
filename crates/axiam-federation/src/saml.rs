@@ -1958,7 +1958,7 @@ pub(crate) mod tests {
             &self,
             _: Uuid,
             _: Uuid,
-            _: String,
+            _: Option<String>,
             _: String,
             _: i64,
         ) -> axiam_core::error::AxiamResult<()> {
@@ -2441,7 +2441,7 @@ pub(crate) mod tests {
             &self,
             _: Uuid,
             _: Uuid,
-            _: String,
+            _: Option<String>,
             _: String,
             _: i64,
         ) -> axiam_core::error::AxiamResult<()> {

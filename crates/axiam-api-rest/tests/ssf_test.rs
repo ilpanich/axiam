@@ -403,7 +403,7 @@ impl World {
     }
 
     fn repo(&self) -> SurrealSsfStreamRepository<TestDb> {
-        SurrealSsfStreamRepository::new(self.db.clone(), Some(self.sealing))
+        SurrealSsfStreamRepository::new(self.db.clone(), Some(self.sealing.into()))
     }
 
     /// `AppState` with a sealing key and the recording outbox.

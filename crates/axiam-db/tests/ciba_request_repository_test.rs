@@ -53,7 +53,7 @@ async fn setup() -> Surreal<Db> {
 }
 
 fn repo(db: &Surreal<Db>) -> SurrealCibaRequestRepository<Db> {
-    SurrealCibaRequestRepository::new(db.clone(), Some(sealing()))
+    SurrealCibaRequestRepository::new(db.clone(), Some(sealing().into()))
 }
 
 /// A digest-shaped value (64 hex characters), unique per call.

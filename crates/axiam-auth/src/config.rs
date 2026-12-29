@@ -616,6 +616,16 @@ impl AuthConfig {
         )
     }
 
+    /// The keys of [`Self::federation_encryption_key`].
+    #[must_use]
+    pub fn federation_keyring(&self) -> Option<AtRestKeyring> {
+        AtRestKeyring::configured(
+            self.federation_encryption_key.as_ref(),
+            self.federation_encryption_key_previous.as_ref(),
+            self.at_rest_format,
+        )
+    }
+
     /// The keys of the OPAQUE server, **both** or none.
     ///
     /// A deployment with one key and not the other is a misconfiguration that

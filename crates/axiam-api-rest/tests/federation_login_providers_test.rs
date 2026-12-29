@@ -231,7 +231,7 @@ macro_rules! test_app {
                         state.user_repo.clone(),
                         state.http_client.clone(),
                         Arc::clone(&state.jwks_cache),
-                        TEST_FED_ENC_KEY,
+                        TEST_FED_ENC_KEY.into(),
                     ));
                     state.auth_service = state.auth_service.clone().with_reactor_gate($gate);
                     state

@@ -641,7 +641,7 @@ async fn main() -> std::io::Result<()> {
             axiam_db::SurrealFederationConfigRepository::new(pool.handle_for_repo());
         let boot_audit_repo = axiam_db::SurrealAuditLogRepository::new(pool.handle_for_repo())
             .with_minimisation(audit_minimisation);
-        if let Some(fed_key) = config.auth.federation_encryption_key {
+        if let Some(fed_key) = config.auth.federation_keyring() {
             match axiam_federation::secrets::migrate_plaintext_federation_secrets(
                 &boot_fed_repo,
                 &boot_audit_repo,
@@ -664,7 +664,7 @@ async fn main() -> std::io::Result<()> {
     // Idempotent — rows where ciphertext IS NOT NULL are skipped. Runs before HTTP bind
     // to avoid serving plaintext-secret rows after this deploy.
     {
-        if let Some(email_key) = config.email_encryption_key {
+        if let Some(email_key) = config.email_keyring() {
             let boot_email_repo =
                 SurrealEmailConfigRepository::new(pool.handle_for_repo(), email_key);
             match boot_email_repo.backfill_plaintext_secrets().await {

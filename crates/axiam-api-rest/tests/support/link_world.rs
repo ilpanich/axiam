@@ -404,7 +404,7 @@ macro_rules! app {
                             state.user_repo.clone(),
                             state.http_client.clone(),
                             Arc::clone(&state.jwks_cache),
-                            fed_enc_key(),
+                            fed_enc_key().into(),
                         )
                         .with_tenant_admission(Arc::new(state.tenant_repo.clone())),
                     );

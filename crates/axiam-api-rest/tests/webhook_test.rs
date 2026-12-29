@@ -9,8 +9,8 @@ use axiam_api_rest::register_api_v1_routes;
 use axiam_api_rest::state::AppState;
 use axiam_api_rest::webhook::WebhookDeliveryService;
 use axiam_auth::config::AuthConfig;
-use axiam_auth::crypto::aes256gcm_decrypt;
 use axiam_auth::token::issue_access_token;
+use axiam_core::at_rest::{AtRestFormat, AtRestKeyring, Location};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::CreateUser;
@@ -121,7 +121,7 @@ fn mint_token(auth: &AuthConfig, user_id: Uuid, tenant_id: Uuid, org_id: Uuid) -
 
 macro_rules! test_app {
     ($db:expr, $auth:expr) => {
-        test_app!($db, $auth, Some(TEST_WEBHOOK_ENC_KEY))
+        test_app!($db, $auth, Some(TEST_WEBHOOK_ENC_KEY.into()))
     };
     ($db:expr, $auth:expr, $enc_key:expr) => {{
         let authz: Arc<dyn AuthzChecker> = Arc::new(AllowAllAuthzChecker);
@@ -744,7 +744,7 @@ async fn create_webhook_fails_closed_without_encryption_key() {
     let user_id = create_admin_user(&db, tenant_id).await;
     let token = mint_token(&auth, user_id, tenant_id, org_id);
     // No encryption key configured — mirrors AXIAM__AUTH__PKI_ENCRYPTION_KEY unset.
-    let app = test_app!(db, auth, None::<[u8; 32]>);
+    let app = test_app!(db, auth, None);
 
     let req = test::TestRequest::post()
         .uri("/api/v1/webhooks")
@@ -808,9 +808,13 @@ async fn create_webhook_stores_ciphertext_not_plaintext() {
         "stored secret must be ciphertext, not the submitted plaintext"
     );
 
-    let decrypted_bytes = aes256gcm_decrypt(&TEST_WEBHOOK_ENC_KEY, &stored.secret)
+    let decrypted = AtRestKeyring::from(TEST_WEBHOOK_ENC_KEY)
+        .open(
+            &Location::webhook_secret(tenant_id, id),
+            stored.secret.as_str(),
+        )
         .expect("stored secret must decrypt with the configured key");
-    let decrypted = String::from_utf8(decrypted_bytes).expect("utf8");
+    let decrypted = std::str::from_utf8(&decrypted).expect("utf8");
     assert_eq!(
         decrypted, plaintext_secret,
         "decrypting the stored ciphertext must round-trip to the original plaintext"
@@ -989,7 +993,8 @@ async fn deliver_once_fails_without_encryption_key_configured() {
 async fn deliver_once_fails_for_unknown_webhook_id() {
     let (db, _org_id, tenant_id) = setup_db().await;
     let webhook_repo = SurrealWebhookRepository::new(db.clone());
-    let delivery_service = WebhookDeliveryService::new(webhook_repo, Some(TEST_WEBHOOK_ENC_KEY));
+    let delivery_service =
+        WebhookDeliveryService::new(webhook_repo, Some(TEST_WEBHOOK_ENC_KEY.into()));
 
     let result = delivery_service
         .deliver_once(
@@ -1017,14 +1022,16 @@ async fn deliver_once_blocks_ssrf_loopback_url() {
     let (db, _org_id, tenant_id) = setup_db().await;
     let webhook_repo = SurrealWebhookRepository::new(db.clone());
     let delivery_service =
-        WebhookDeliveryService::new(webhook_repo.clone(), Some(TEST_WEBHOOK_ENC_KEY));
+        WebhookDeliveryService::new(webhook_repo.clone(), Some(TEST_WEBHOOK_ENC_KEY.into()));
 
+    let id = Uuid::new_v4();
     let encrypted_secret = delivery_service
-        .encrypt_secret("test-secret")
+        .encrypt_secret(tenant_id, id, "test-secret")
         .expect("encrypt test secret");
 
     let webhook = webhook_repo
         .create(axiam_core::models::webhook::CreateWebhook {
+            id: Some(id),
             tenant_id,
             url: "https://127.0.0.1:9/webhook-delivery-test".into(),
             events: vec!["user.created".into()],
@@ -1097,14 +1104,19 @@ async fn a_307_from_the_receiver_is_never_followed_and_the_delivery_is_retried()
 
     let (db, _org_id, tenant_id) = setup_db().await;
     let webhook_repo = SurrealWebhookRepository::new(db.clone());
-    let service = WebhookDeliveryService::new(webhook_repo.clone(), Some(TEST_WEBHOOK_ENC_KEY))
-        .admitting_private_networks_for_tests();
+    let service =
+        WebhookDeliveryService::new(webhook_repo.clone(), Some(TEST_WEBHOOK_ENC_KEY.into()))
+            .admitting_private_networks_for_tests();
+    let id = Uuid::new_v4();
     let webhook = webhook_repo
         .create(axiam_core::models::webhook::CreateWebhook {
+            id: Some(id),
             tenant_id,
             url: format!("http://127.0.0.1:{receiver_port}/hook"),
             events: vec!["user.created".into()],
-            secret: service.encrypt_secret("test-secret").expect("encrypt"),
+            secret: service
+                .encrypt_secret(tenant_id, id, "test-secret")
+                .expect("encrypt"),
             retry_policy: None,
         })
         .await
@@ -1146,13 +1158,16 @@ async fn deliver_once_fails_secret_decrypt_with_wrong_key() {
     // Encrypt the stored secret under a DIFFERENT key than the one the
     // delivery service will be constructed with below.
     let wrong_key = [0x99u8; 32];
-    let wrong_key_service = WebhookDeliveryService::new(webhook_repo.clone(), Some(wrong_key));
+    let wrong_key_service =
+        WebhookDeliveryService::new(webhook_repo.clone(), Some(wrong_key.into()));
+    let id = Uuid::new_v4();
     let encrypted_secret = wrong_key_service
-        .encrypt_secret("test-secret")
+        .encrypt_secret(tenant_id, id, "test-secret")
         .expect("encrypt with wrong key");
 
     let webhook = webhook_repo
         .create(axiam_core::models::webhook::CreateWebhook {
+            id: Some(id),
             tenant_id,
             url: "https://127.0.0.1:9/webhook-delivery-test".into(),
             events: vec!["user.created".into()],
@@ -1165,7 +1180,8 @@ async fn deliver_once_fails_secret_decrypt_with_wrong_key() {
     // Now construct the service the delivery attempt actually uses, with the
     // ORIGINAL TEST_WEBHOOK_ENC_KEY — decrypting `wrong_key`-encrypted
     // ciphertext must fail.
-    let delivery_service = WebhookDeliveryService::new(webhook_repo, Some(TEST_WEBHOOK_ENC_KEY));
+    let delivery_service =
+        WebhookDeliveryService::new(webhook_repo, Some(TEST_WEBHOOK_ENC_KEY.into()));
     let result = delivery_service
         .deliver_once(
             tenant_id,
@@ -1188,7 +1204,7 @@ async fn encrypt_secret_fails_without_encryption_key_configured() {
     let webhook_repo = SurrealWebhookRepository::new(db.clone());
     let delivery_service = WebhookDeliveryService::new(webhook_repo, None);
 
-    let result = delivery_service.encrypt_secret("some-secret");
+    let result = delivery_service.encrypt_secret(Uuid::new_v4(), Uuid::new_v4(), "some-secret");
     assert!(
         result.is_err(),
         "encrypt_secret must fail when no encryption key is configured"
@@ -1237,14 +1253,19 @@ async fn attempt_on_webhook(
     let (port, hits) = counting_receiver().await;
     let (db, _org_id, tenant_id) = setup_db().await;
     let webhook_repo = SurrealWebhookRepository::new(db.clone());
-    let service = WebhookDeliveryService::new(webhook_repo.clone(), Some(TEST_WEBHOOK_ENC_KEY))
-        .admitting_private_networks_for_tests();
+    let service =
+        WebhookDeliveryService::new(webhook_repo.clone(), Some(TEST_WEBHOOK_ENC_KEY.into()))
+            .admitting_private_networks_for_tests();
+    let id = Uuid::new_v4();
     let webhook = webhook_repo
         .create(axiam_core::models::webhook::CreateWebhook {
+            id: Some(id),
             tenant_id,
             url: format!("http://127.0.0.1:{port}/hook"),
             events: vec!["user.created".into()],
-            secret: service.encrypt_secret("test-secret").expect("encrypt"),
+            secret: service
+                .encrypt_secret(tenant_id, id, "test-secret")
+                .expect("encrypt"),
             retry_policy: None,
         })
         .await
@@ -1362,20 +1383,22 @@ fn loopback_delivery(
 ) -> WebhookDeliveryService<SurrealWebhookRepository<TestDb>> {
     WebhookDeliveryService::new(
         SurrealWebhookRepository::new(db.clone()),
-        Some(TEST_WEBHOOK_ENC_KEY),
+        Some(TEST_WEBHOOK_ENC_KEY.into()),
     )
     .admitting_private_networks_for_tests()
 }
 
 /// A webhook signed with [`old_secret`], subscribed to `user.created`.
 async fn stored_webhook(db: &Surreal<TestDb>, tenant_id: Uuid, url: &str) -> Uuid {
+    let id = Uuid::new_v4();
     SurrealWebhookRepository::new(db.clone())
         .create(axiam_core::models::webhook::CreateWebhook {
+            id: Some(id),
             tenant_id,
             url: url.into(),
             events: vec!["user.created".into()],
             secret: loopback_delivery(db)
-                .encrypt_secret(old_secret())
+                .encrypt_secret(tenant_id, id, old_secret())
                 .expect("encrypt"),
             retry_policy: None,
         })
@@ -1667,6 +1690,70 @@ async fn ca08_the_same_secret_again_changes_nothing() {
     );
 }
 
+/// #1105: a webhook of 1.8, while its key is being changed and the new form is
+/// written. The secret is compared by what it opens to, both secrets sign, and
+/// neither of them opens for another webhook.
+#[actix_rt::test]
+async fn a_rotation_works_across_a_key_change_and_the_new_form() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let receiver = recording_receiver().await;
+    let id = stored_webhook(&db, tenant_id, &receiver.uri()).await;
+    let other = stored_webhook(&db, tenant_id, &receiver.uri()).await;
+
+    let mut key = [0u8; 32];
+    getrandom::fill(&mut key).unwrap();
+    let ring = AtRestKeyring::new(&key, Some(&TEST_WEBHOOK_ENC_KEY), AtRestFormat::Envelope);
+    let app = test_app!(db, auth, Some(ring.clone()));
+    let service = WebhookDeliveryService::new(
+        SurrealWebhookRepository::new(db.clone()),
+        Some(ring.clone()),
+    )
+    .admitting_private_networks_for_tests();
+    let payload = serde_json::json!({"event": "user.created"});
+    let deliver = |webhook| {
+        service.deliver_once(tenant_id, webhook, Uuid::new_v4(), "user.created", &payload)
+    };
+
+    let (status, same) = put_webhook!(
+        app,
+        token,
+        id,
+        serde_json::json!({ "secret": old_secret() })
+    );
+    assert_eq!(status, 200, "{same}");
+    assert!(same["previous_secret_expires_at"].is_null(), "{same}");
+
+    // The first change leaves a 1.8 value as the previous secret, the second an
+    // envelope: a copy of the current one.
+    for (secret, signers) in [
+        (new_secret(), [new_secret(), old_secret()]),
+        (newest_secret(), [newest_secret(), new_secret()]),
+    ] {
+        let (status, body) = put_webhook!(app, token, id, serde_json::json!({ "secret": secret }));
+        assert_eq!(status, 200, "{body}");
+        deliver(id).await.expect("delivered");
+        let req = receiver.received_requests().await.unwrap().pop().unwrap();
+        assert!(header(&req, "X-Axiam-Signature") == expected_signature(&req, &signers));
+    }
+
+    let stored = SurrealWebhookRepository::new(db.clone())
+        .get_by_id(tenant_id, id)
+        .await
+        .unwrap();
+    assert!(ring.is_current(stored.secret.as_str()));
+    db.query("UPDATE type::record('webhook', $id) SET secret = $secret")
+        .bind(("id", other.to_string()))
+        .bind(("secret", stored.secret))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    assert!(deliver(other).await.is_err(), "it belongs to the first one");
+}
+
 /// CA-08: `secret_grace_secs` without a `secret`, or beyond seven days, is
 /// refused and changes nothing.
 #[actix_rt::test]
@@ -1767,17 +1854,20 @@ async fn h131_an_event_type_that_cannot_be_signed_is_dead_lettered() {
     let (db, _org_id, tenant_id) = setup_db().await;
     let receiver = recording_receiver().await;
     for event_type in ["user\ncreated", "user created", &"e".repeat(256)] {
-        let id = SurrealWebhookRepository::new(db.clone())
+        let id = Uuid::new_v4();
+        SurrealWebhookRepository::new(db.clone())
             .create(axiam_core::models::webhook::CreateWebhook {
+                id: Some(id),
                 tenant_id,
                 url: receiver.uri(),
                 events: vec![event_type.to_owned()],
-                secret: loopback_delivery(&db).encrypt_secret(old_secret()).unwrap(),
+                secret: loopback_delivery(&db)
+                    .encrypt_secret(tenant_id, id, old_secret())
+                    .unwrap(),
                 retry_policy: None,
             })
             .await
-            .unwrap()
-            .id;
+            .unwrap();
         let outcome = loopback_delivery(&db)
             .deliver_attempt(&OutboundMessage {
                 kind: OutboundKind::Webhook,

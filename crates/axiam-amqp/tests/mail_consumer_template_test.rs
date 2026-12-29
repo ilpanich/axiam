@@ -90,7 +90,7 @@ fn email_key() -> [u8; 32] {
 /// Seed a minimal SMTP email config that points to a non-existent server
 /// (delivery will fail, which is the behavior we want for these tests).
 async fn seed_failing_email_config(db: &Surreal<Db>, org_id: Uuid, _tenant_id: Uuid) {
-    let repo = SurrealEmailConfigRepository::new(db.clone(), email_key());
+    let repo = SurrealEmailConfigRepository::new(db.clone(), email_key().into());
     let input = SetOrgEmailConfig {
         enabled: true,
         from_name: "Test".into(),
@@ -232,7 +232,7 @@ async fn custom_tenant_template_is_used_when_present() {
     let tenant_id = Uuid::new_v4();
     seed_failing_email_config(&db, org_id, tenant_id).await;
 
-    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key());
+    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key().into());
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
     let user_repo = SurrealUserRepository::new(db.clone());
     let template_repo = SurrealEmailTemplateRepository::new(db.clone());
@@ -311,7 +311,7 @@ async fn template_fetch_error_falls_back_to_builtin_and_still_attempts_delivery(
     let tenant_id = Uuid::new_v4();
     seed_failing_email_config(&db, org_id, tenant_id).await;
 
-    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key());
+    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key().into());
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
     let user_repo = SurrealUserRepository::new(db.clone());
     let template_repo = FailingTemplateRepo;

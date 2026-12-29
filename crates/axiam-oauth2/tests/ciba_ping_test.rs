@@ -303,7 +303,7 @@ async fn world_with(publisher: RecordingPublisher, endpoint: &str) -> World {
         .create(client_input(tenant.id, ping_to(endpoint)))
         .await
         .unwrap();
-    let requests = SurrealCibaRequestRepository::new(db.clone(), Some(sealing()));
+    let requests = SurrealCibaRequestRepository::new(db.clone(), Some(sealing().into()));
     let publisher = Arc::new(publisher);
     let service = CibaService::new(
         requests.clone(),

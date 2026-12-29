@@ -4,6 +4,9 @@
 //! and callback flow, and federation link management.
 
 use actix_web::{HttpRequest, HttpResponse, web};
+use axiam_auth::config::AuthConfig;
+use axiam_core::at_rest::Location;
+use axiam_core::id::new_id;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::federation::{
     CreateFederationConfig, EncryptedClientSecret, FederationConfig, FederationLink,
@@ -666,6 +669,30 @@ pub(crate) fn validation_err(msg: impl Into<String>) -> AxiamApiError {
     .into()
 }
 
+/// Seal a client secret for the provider `id` of `tenant_id` (SEC-045); refused
+/// while no federation encryption key is configured.
+fn seal_client_secret(
+    config: &AuthConfig,
+    tenant_id: Uuid,
+    id: Uuid,
+    plaintext: &str,
+) -> Result<EncryptedClientSecret, AxiamApiError> {
+    let keyring = config
+        .federation_keyring()
+        .ok_or_else(|| validation_err("federation encryption key not configured"))?;
+    let at = Location::federation_client_secret(tenant_id, id);
+    let sealed = encrypt_client_secret(&keyring, &at, plaintext).map_err(|e| {
+        AxiamApiError(AxiamError::Internal(format!(
+            "failed to encrypt federation secret: {e}"
+        )))
+    })?;
+    Ok(EncryptedClientSecret {
+        nonce: sealed.nonce,
+        ciphertext: sealed.ciphertext,
+        key_version: current_key_version(),
+    })
+}
+
 fn protocol_to_string(p: &FederationProtocol) -> &'static str {
     p.as_str()
 }
@@ -1278,20 +1305,11 @@ pub async fn create<C: Connection + Clone>(
             .map_err(|e| validation_err(format!("idp_signing_cert_pem is invalid: {e}")))?;
     }
 
-    let enc_key = state.auth_config.federation_encryption_key.ok_or_else(|| {
-        AxiamApiError(AxiamError::Validation {
-            message: "federation encryption key not configured".into(),
-        })
-    })?;
-
     // Encrypt the client_secret before any DB write (SEC-045).
     // Plaintext never reaches the DB layer.
-    let (nonce_b64, ciphertext_b64) =
-        encrypt_client_secret(&enc_key, &req.client_secret).map_err(|e| {
-            AxiamApiError(AxiamError::Internal(format!(
-                "failed to encrypt federation secret: {e}"
-            )))
-        })?;
+    let id = new_id();
+    let encrypted_client_secret =
+        seal_client_secret(&state.auth_config, user.tenant_id, id, &req.client_secret)?;
 
     // One write: the row is never there without its secret. The legacy
     // plaintext column is required by the schema and stays empty.
@@ -1299,17 +1317,14 @@ pub async fn create<C: Connection + Clone>(
         .federation
         .federation_config_repo
         .create(CreateFederationConfig {
+            id: Some(id),
             tenant_id: user.tenant_id,
             provider: req.provider,
             protocol,
             metadata_url: req.metadata_url,
             client_id: req.client_id,
             client_secret: String::new(), // plaintext never stored
-            encrypted_client_secret: Some(EncryptedClientSecret {
-                nonce: nonce_b64,
-                ciphertext: ciphertext_b64,
-                key_version: current_key_version(),
-            }),
+            encrypted_client_secret: Some(encrypted_client_secret),
             attribute_map: req.attribute_map,
             idp_signing_cert_pem: req.idp_signing_cert_pem,
             allowed_algorithms: req.allowed_algorithms,
@@ -1619,23 +1634,12 @@ pub async fn update<C: Connection + Clone>(
     // write as the fields it belongs to, so no failure leaves the old secret
     // beside a new endpoint.
     let encrypted_client_secret = match &req.client_secret {
-        Some(plaintext) => {
-            let enc_key = state.auth_config.federation_encryption_key.ok_or_else(|| {
-                AxiamApiError(AxiamError::Validation {
-                    message: "federation encryption key not configured".into(),
-                })
-            })?;
-            let (nonce, ciphertext) = encrypt_client_secret(&enc_key, plaintext).map_err(|e| {
-                AxiamApiError(AxiamError::Internal(format!(
-                    "failed to encrypt federation secret: {e}"
-                )))
-            })?;
-            Some(EncryptedClientSecret {
-                nonce,
-                ciphertext,
-                key_version: current_key_version(),
-            })
-        }
+        Some(plaintext) => Some(seal_client_secret(
+            &state.auth_config,
+            user.tenant_id,
+            id,
+            plaintext,
+        )?),
         None => None,
     };
 

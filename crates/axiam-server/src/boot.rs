@@ -35,6 +35,7 @@ use axiam_auth::{
     AttestationCaCache, AuthService, EmailVerificationService, MfaMethodService,
     PasswordResetService, WebauthnService,
 };
+use axiam_core::at_rest::AtRestKeyring;
 use axiam_core::models::deployment::DeploymentProfile;
 use axiam_core::outbound::OutboundKind;
 use axiam_core::repository::ServiceAccountRepository;
@@ -234,6 +235,44 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// The keys of [`Self::email_encryption_key`], for a service to keep. Every
+    /// store of encrypted values gets its ring from one of these, never from the
+    /// key alone, which would leave out the previous key and the format.
+    #[must_use]
+    pub fn email_keyring(&self) -> Option<AtRestKeyring> {
+        self.keyring_of(
+            &self.email_encryption_key,
+            &self.email_encryption_key_previous,
+        )
+    }
+
+    /// The keys of [`Self::directory_encryption_key`].
+    #[must_use]
+    pub fn directory_keyring(&self) -> Option<AtRestKeyring> {
+        self.keyring_of(
+            &self.directory_encryption_key,
+            &self.directory_encryption_key_previous,
+        )
+    }
+
+    /// The keys of [`Self::pki_encryption_key`].
+    #[must_use]
+    pub fn pki_keyring(&self) -> Option<AtRestKeyring> {
+        self.keyring_of(&self.pki_encryption_key, &self.pki_encryption_key_previous)
+    }
+
+    fn keyring_of(
+        &self,
+        current: &Option<[u8; 32]>,
+        previous: &Option<[u8; 32]>,
+    ) -> Option<AtRestKeyring> {
+        AtRestKeyring::configured(
+            current.as_ref(),
+            previous.as_ref(),
+            self.auth.at_rest_format,
+        )
+    }
+
     /// Read the previous encryption keys (#1105), after the current ones.
     ///
     /// # Errors
@@ -1098,7 +1137,7 @@ where
     // on the same bounded connection pool.
     let directory_config_repo = axiam_db::SurrealDirectoryConfigRepository::new(
         pool.handle_for_repo(),
-        config.directory_encryption_key,
+        config.directory_keyring(),
     );
     let directory_authenticator = Arc::new(
         axiam_directory::RepositoryDirectoryAuthenticator::with_client(
@@ -1415,9 +1454,10 @@ where
     // boots, but webhook registration and delivery are refused with an
     // explicit error + `warn!` until a real key is configured. NEVER an
     // all-zero/constant fallback key.
-    let webhook_enc_key: Option<[u8; 32]> = config.pki_encryption_key;
-    let webhook_delivery =
-        axiam_api_rest::webhook::WebhookDeliveryService::new(webhook_repo.clone(), webhook_enc_key);
+    let webhook_delivery = axiam_api_rest::webhook::WebhookDeliveryService::new(
+        webhook_repo.clone(),
+        config.pki_keyring(),
+    );
     let webhook_delivery = if opts.admit_private_networks_for_tests {
         webhook_delivery.admitting_private_networks_for_tests()
     } else {
@@ -1446,9 +1486,7 @@ where
     // app_data below, so the six email-config routes fail closed with actix's
     // "App data is not configured" 500 rather than silently encrypting with a
     // constant/zero key.
-    let email_config_repo: Option<SurrealEmailConfigRepository<C>> = match config
-        .email_encryption_key
-    {
+    let email_config_repo: Option<SurrealEmailConfigRepository<C>> = match config.email_keyring() {
         Some(email_key) => Some(SurrealEmailConfigRepository::new(
             pool.handle_for_repo(),
             email_key,
@@ -1707,7 +1745,7 @@ where
     // secrets use; without it a ping-mode request is refused and poll works.
     // The sweep below (`ciba_request` on `/health/jobs`) shares this store.
     let ciba_request_repo =
-        axiam_db::SurrealCibaRequestRepository::new(pool.handle_for_repo(), webhook_enc_key);
+        axiam_db::SurrealCibaRequestRepository::new(pool.handle_for_repo(), config.pki_keyring());
     // The ping kind's publisher (T23.7.2, D-65): one channel for the decision
     // path's enqueue and for the consumer's TTL-delayed retries, below. A
     // queued message is the request's record id and tenant — never the
@@ -1833,14 +1871,14 @@ where
     // absence of AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY is resolved ONCE
     // here (`None`) rather than per-request; the 4 OIDC handler call sites
     // return the identical fail-closed error as before.
-    let oidc_federation_service = config.auth.federation_encryption_key.map(|enc_key| {
+    let oidc_federation_service = config.auth.federation_keyring().map(|keyring| {
         OidcFederationService::new(
             federation_config_repo.clone(),
             federation_link_repo.clone(),
             user_repo.clone(),
             http_client.clone(),
             Arc::clone(&jwks_cache),
-            enc_key,
+            keyring,
         )
         // #877 (SA-13): a suspended tenant's callback is refused once the
         // provider's answer verifies, before a user or link is written.
@@ -1894,7 +1932,7 @@ where
     // under the key webhook secrets use (D-49); without it a stream with a push
     // header cannot be stored and everything else works.
     let ssf_stream_repo =
-        axiam_db::SurrealSsfStreamRepository::new(pool.handle_for_repo(), webhook_enc_key);
+        axiam_db::SurrealSsfStreamRepository::new(pool.handle_for_repo(), config.pki_keyring());
     // T23.5.3 — the poll/hold buffer and the one emitter every change site calls
     // (D-52). The emitter does nothing until the outbox is bound (below, once the
     // broker's publisher exists); the two ports are bound to it now.
@@ -2786,7 +2824,7 @@ where
         let scim_publisher = outbound.publisher(OutboundKind::ScimPush).await;
         let scim_retry = OutboundRetryConfig::from_env_for(OutboundKind::ScimPush);
         let scim_target_repo =
-            axiam_db::SurrealScimTargetRepository::new(db_handle.clone(), webhook_enc_key);
+            axiam_db::SurrealScimTargetRepository::new(db_handle.clone(), config.pki_keyring());
         let bound = provisioning_sink.bind(Arc::new(axiam_scim::outbound::ScimProvisioner::new(
             scim_target_repo.clone(),
             Arc::clone(&scim_publisher),
@@ -2872,7 +2910,7 @@ where
     // with the broker, the in-process worker without it (G-8, D-59).
     // Only spawned when AXIAM__AUTH__EMAIL_ENCRYPTION_KEY is present; otherwise
     // mail delivery is disabled and a warning was logged at startup (T-5-key-absent).
-    if let Some(email_key) = config.email_encryption_key {
+    if let Some(email_key) = config.email_keyring() {
         let mail_egress = email_outbound.clone();
         let mail_email_config_repo =
             SurrealEmailConfigRepository::new(db_handle.clone(), email_key);
@@ -3459,7 +3497,7 @@ where
         Arc::new(session_repo.clone()),
         cleanup_mail_publisher,
         config.gdpr_pseudonym_pepper,
-        config.email_encryption_key,
+        config.email_keyring(),
         Duration::from_secs(config.cleanup_interval_secs),
         audit_retention,
         revoked_session_repo,
@@ -3701,7 +3739,7 @@ where
             mail_outbound_publisher: Arc::new(mail_outbound_publisher.clone())
                 as Arc<dyn axiam_api_rest::state::DynMailPublisher>,
             email_config_repo: email_config_repo.clone(),
-            email_encryption_key: config.email_encryption_key,
+            email_encryption_key: config.email_keyring(),
             egress: email_outbound.clone(),
             email_verification_service: email_verification_service.clone(),
             password_reset_service: password_reset_service.clone(),
@@ -3817,7 +3855,7 @@ where
         scim_targets: bundles::ScimTargetsState {
             target_repo: axiam_db::SurrealScimTargetRepository::new(
                 db_handle.clone(),
-                webhook_enc_key,
+                config.pki_keyring(),
             ),
             state_repo: axiam_db::SurrealScimTargetStateRepository::new(db_handle.clone()),
             reconcile: Some(scim_reconcile_trigger),

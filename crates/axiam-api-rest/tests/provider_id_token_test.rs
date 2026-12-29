@@ -180,6 +180,7 @@ async fn setup() -> Fixture {
         .unwrap();
 
     let provider = |slug: &str, native_enabled: bool| CreateFederationConfig {
+        id: None,
         encrypted_client_secret: None,
         tenant_id: tenant.id,
         provider: format!("Acme ({slug})"),
@@ -315,7 +316,7 @@ macro_rules! test_app {
             state.user_repo.clone(),
             state.http_client.clone(),
             Arc::clone(&state.jwks_cache),
-            TEST_FED_ENC_KEY,
+            TEST_FED_ENC_KEY.into(),
         ));
         // X4 on as well, as production composes it, so the exchange's own
         // refusal of an ID token is what the invariant test below sees.

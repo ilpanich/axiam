@@ -65,6 +65,7 @@ fn webhook_serialize_skips_secret() {
 #[test]
 fn create_webhook_debug_redacts_secret() {
     let cw = CreateWebhook {
+        id: None,
         tenant_id: Uuid::new_v4(),
         url: "https://h/x".into(),
         events: vec!["a".into()],

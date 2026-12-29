@@ -19,6 +19,15 @@ fn uuids<const N: usize>() -> [Uuid; N] {
     std::array::from_fn(|_| Uuid::new_v4())
 }
 
+/// A location no field has.
+fn named(table: &'static str, label: &'static str, bindings: &[&str]) -> Location {
+    Location {
+        table,
+        label,
+        bindings: bindings.iter().map(ToString::to_string).collect(),
+    }
+}
+
 fn anywhere() -> Location {
     let [tenant, user] = uuids();
     Location::mfa_secret(tenant, user)
@@ -62,9 +71,23 @@ fn the_envelope_matches_vectors_computed_outside_axiam() {
         Location::ca_private_key(tenant, other),
         Location::saml_idp_private_key(tenant, other),
         Location::pgp_private_key(tenant, &fingerprint),
+        Location::webhook_secret(tenant, other),
+        Location::federation_client_secret(tenant, other),
+        Location::email_smtp_password("org", tenant),
+        Location::email_api_key("tenant", tenant),
+        Location::directory_bind_secret(tenant, other),
+        Location::scim_target_credential(tenant, other),
+        Location::ssf_stream_auth_header(tenant, other),
+        Location::ciba_ping(tenant, other),
+        Location::export_blob(tenant, other),
     ];
     let envelopes = vectors["envelopes"].as_array().unwrap();
     assert_eq!(envelopes.len(), locations.len());
+    assert_eq!(
+        Field::ALL.iter().map(|f| f.names()).collect::<Vec<_>>(),
+        locations.each_ref().map(|at| (at.table, at.label)),
+        "a field without a vector, or not in the order of the file"
+    );
 
     for (vector, at) in envelopes.iter().zip(locations) {
         assert_eq!(text(&vector["table"]), at.table);
@@ -188,11 +211,21 @@ fn an_envelope_opens_only_where_it_belongs() {
         Location::saml_idp_private_key(tenant, user),
         Location::pgp_private_key(tenant, "one"),
         Location::pgp_private_key(tenant, "two"),
+        Location::webhook_secret(tenant, user),
+        Location::federation_client_secret(tenant, user),
+        Location::email_smtp_password("org", tenant),
+        Location::email_smtp_password("tenant", tenant),
+        Location::email_api_key("org", tenant),
+        Location::directory_bind_secret(tenant, user),
+        Location::scim_target_credential(tenant, user),
+        Location::ssf_stream_auth_header(tenant, user),
+        Location::ciba_ping(tenant, user),
+        Location::export_blob(tenant, user),
         // Same text, cut elsewhere: the lengths keep these apart.
-        Location::new("t", "l", &[&"ab", &"c"]),
-        Location::new("t", "l", &[&"a", &"bc"]),
-        Location::new("t", "l", &[&"abc"]),
-        Location::new("t", "la", &[&"bc"]),
+        named("t", "l", &["ab", "c"]),
+        named("t", "l", &["a", "bc"]),
+        named("t", "l", &["abc"]),
+        named("t", "la", &["bc"]),
     ];
     let ring = ring(&random_key(), AtRestFormat::Envelope);
     for from in &places {

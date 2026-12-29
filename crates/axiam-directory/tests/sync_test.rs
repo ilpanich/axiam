@@ -243,7 +243,8 @@ async fn build(setup: Setup) -> Harness {
     let sessions = SurrealSessionRepository::new(db.clone());
     let refresh = SurrealRefreshTokenRepository::new(db.clone());
     let states = SurrealDirectorySyncStateRepository::new(db.clone());
-    let config_repo = SurrealDirectoryConfigRepository::new(db.clone(), Some(directory_key()));
+    let config_repo =
+        SurrealDirectoryConfigRepository::new(db.clone(), Some(directory_key().into()));
 
     let group = |name: &'static str| {
         let groups = groups.clone();

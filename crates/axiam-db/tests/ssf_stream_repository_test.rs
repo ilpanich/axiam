@@ -56,7 +56,7 @@ async fn setup() -> Surreal<Db> {
 }
 
 fn repo(db: &Surreal<Db>) -> SurrealSsfStreamRepository<Db> {
-    SurrealSsfStreamRepository::new(db.clone(), Some(sealing()))
+    SurrealSsfStreamRepository::new(db.clone(), Some(sealing().into()))
 }
 
 fn push_input(tenant_id: Uuid, audience: &str) -> NewSsfStream {

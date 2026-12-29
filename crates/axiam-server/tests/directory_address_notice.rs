@@ -159,7 +159,7 @@ async fn world(mail: RecordingMail) -> World {
     })
     .await;
     let kind = DirectoryKind::OpenLdap;
-    let configs = SurrealDirectoryConfigRepository::new(db.clone(), Some(random_key()));
+    let configs = SurrealDirectoryConfigRepository::new(db.clone(), Some(random_key().into()));
     configs
         .create(NewDirectoryConfig {
             tenant_id,

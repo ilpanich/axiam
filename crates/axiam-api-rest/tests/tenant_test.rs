@@ -1612,6 +1612,7 @@ async fn populate_tenant(db: &Surreal<TestDb>, tenant_id: Uuid) -> (String, Stri
 
     SurrealWebhookRepository::new(db.clone())
         .create(CreateWebhook {
+            id: None,
             tenant_id,
             url: "https://hooks.example.com/axiam".into(),
             events: vec!["user.created".into()],
@@ -2261,7 +2262,7 @@ macro_rules! real_authz_app {
                     state.mail.email_config_repo =
                         Some(axiam_db::SurrealEmailConfigRepository::new(
                             $db.clone(),
-                            [7u8; 32], // gitleaks:allow
+                            [7u8; 32].into(), // gitleaks:allow
                         ));
                     state
                 }))

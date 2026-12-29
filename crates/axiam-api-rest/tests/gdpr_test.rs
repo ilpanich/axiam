@@ -8,7 +8,8 @@
 //!
 //! All tests use an in-memory SurrealDB via `axiam_db::run_migrations`.
 
-use axiam_auth::crypto::{decrypt_separate, encrypt_separate, gdpr_pseudonym};
+use axiam_auth::crypto::gdpr_pseudonym;
+use axiam_core::at_rest::{AtRestKeyring, Location, SealedSplit, Stored};
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::gdpr::{
     AccountDeletionStatus, CreateAccountDeletion, CreateConsent, CreateErasureProof,
@@ -195,9 +196,10 @@ async fn export_completeness() {
     });
 
     // Step 2: Encrypt the export blob (D-12).
-    let key: [u8; 32] = [0xAB; 32];
+    let key = AtRestKeyring::from([0xAB; 32]);
     let export_bytes = export.to_string().into_bytes();
-    let (nonce_b64, ct_b64) = encrypt_separate(&key, &export_bytes).unwrap();
+    let at = Location::export_blob(tenant_id, job.id);
+    let SealedSplit { nonce, ciphertext } = key.seal_split(&at, &export_bytes).unwrap();
 
     // Step 3: Mark ready with a single-use token (D-13).
     let raw_token = Uuid::new_v4().to_string();
@@ -207,9 +209,9 @@ async fn export_completeness() {
         .set_ready(
             job.id,
             token_hash.clone(),
-            Some(ct_b64.clone()),
+            Some(ciphertext),
             None,
-            Some(nonce_b64.clone()),
+            nonce,
             expires_at,
         )
         .await
@@ -230,14 +232,13 @@ async fn export_completeness() {
         "encrypted blob must be set"
     );
 
-    let plaintext_bytes = decrypt_separate(
-        &key,
-        ready_job.blob_nonce.as_deref().unwrap(),
-        ready_job.encrypted_blob.as_deref().unwrap(),
-    )
-    .unwrap();
-    let plaintext = String::from_utf8(plaintext_bytes).unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&plaintext).unwrap();
+    let stored = Stored::Split {
+        nonce: ready_job.blob_nonce.as_deref(),
+        ciphertext: ready_job.encrypted_blob.as_deref().unwrap(),
+    };
+    let plaintext_bytes = key.open(&at, stored).unwrap();
+    let plaintext = std::str::from_utf8(&plaintext_bytes).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(plaintext).unwrap();
 
     // --- Assertions: every named Art. 15 section present and non-empty ---
     assert!(
@@ -386,9 +387,8 @@ async fn export_includes_real_session_metadata() {
 
     // Encrypt/decrypt round-trip through a real export_job row, exactly like
     // the production path, so this test exercises the same storage seam.
-    let key: [u8; 32] = [0xCD; 32];
+    let key = AtRestKeyring::from([0xCD; 32]);
     let export_bytes = export.to_string().into_bytes();
-    let (nonce_b64, ct_b64) = encrypt_separate(&key, &export_bytes).unwrap();
     let job = export_job_repo
         .create(CreateExportJob {
             tenant_id,
@@ -396,15 +396,17 @@ async fn export_includes_real_session_metadata() {
         })
         .await
         .unwrap();
+    let at = Location::export_blob(tenant_id, job.id);
+    let SealedSplit { nonce, ciphertext } = key.seal_split(&at, &export_bytes).unwrap();
     let raw_token = Uuid::new_v4().to_string();
     let token_hash = sha256_hex(&raw_token);
     export_job_repo
         .set_ready(
             job.id,
             token_hash.clone(),
-            Some(ct_b64),
+            Some(ciphertext),
             None,
-            Some(nonce_b64),
+            nonce,
             Utc::now() + chrono::Duration::hours(24),
         )
         .await
@@ -414,14 +416,13 @@ async fn export_includes_real_session_metadata() {
         .await
         .unwrap()
         .expect("export job not found by token hash");
-    let plaintext_bytes = decrypt_separate(
-        &key,
-        ready_job.blob_nonce.as_deref().unwrap(),
-        ready_job.encrypted_blob.as_deref().unwrap(),
-    )
-    .unwrap();
-    let plaintext = String::from_utf8(plaintext_bytes).unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&plaintext).unwrap();
+    let stored = Stored::Split {
+        nonce: ready_job.blob_nonce.as_deref(),
+        ciphertext: ready_job.encrypted_blob.as_deref().unwrap(),
+    };
+    let plaintext_bytes = key.open(&at, stored).unwrap();
+    let plaintext = std::str::from_utf8(&plaintext_bytes).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(plaintext).unwrap();
 
     // --- Assertions ---
     let sessions_arr = parsed["sessions"]

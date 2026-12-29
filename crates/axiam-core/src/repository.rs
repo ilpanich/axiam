@@ -3550,12 +3550,13 @@ pub trait FederationConfigRepository: Send + Sync {
     /// (D-11) and clear the legacy plaintext column.
     ///
     /// Writes `client_secret_nonce`, `client_secret_ciphertext`,
-    /// `client_secret_key_version`, and sets `client_secret = NONE`.
+    /// `client_secret_key_version`, and empties `client_secret`. The nonce is
+    /// `None` beside an envelope.
     fn set_encrypted_secret(
         &self,
         tenant_id: Uuid,
         config_id: Uuid,
-        nonce_b64: String,
+        nonce_b64: Option<String>,
         ciphertext_b64: String,
         key_version: i64,
     ) -> impl Future<Output = AxiamResult<()>> + Send;

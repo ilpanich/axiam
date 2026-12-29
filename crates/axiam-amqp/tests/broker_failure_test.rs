@@ -163,7 +163,7 @@ fn audit_consumer(channel: Channel, db: &Surreal<Db>) -> JoinHandle<()> {
 fn email_config(db: &Surreal<Db>) -> SurrealEmailConfigRepository<Db> {
     let mut key = [0u8; 32];
     key.copy_from_slice(&master_key()[..32]);
-    SurrealEmailConfigRepository::new(db.clone(), key)
+    SurrealEmailConfigRepository::new(db.clone(), key.into())
 }
 
 fn mail_consumer(amqp: &Arc<AmqpManager>, channel: Channel, db: &Surreal<Db>) -> JoinHandle<()> {

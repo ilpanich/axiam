@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use axiam_auth::new_account::NewAccountGate;
+use axiam_core::at_rest::{AtRestKeyring, Location};
 use axiam_core::error::AxiamError;
 use axiam_core::models::directory_profile::clean_display_name;
 use axiam_core::models::federation::{
@@ -259,8 +260,8 @@ pub struct OidcFederationService<FC, FL, UR> {
     /// consistently-configured discovery cache for free, without having to
     /// thread a second constructor argument through every caller.
     discovery_cache: Arc<DiscoveryCache>,
-    /// AES-256-GCM key for decrypting the federation client_secret at use-time (SEC-045).
-    encryption_key: [u8; 32],
+    /// Opens the federation client_secret at use-time (SEC-045).
+    encryption_key: AtRestKeyring,
     /// SA-13 / #877 — whether the requesting tenant admits its principals,
     /// asked by the browser callbacks once the provider's answer has verified
     /// and before the user and the federation link are written. Attached with
@@ -309,7 +310,7 @@ where
         user_repo: UR,
         http_client: reqwest::Client,
         cache: Arc<JwksCache>,
-        encryption_key: [u8; 32],
+        encryption_key: AtRestKeyring,
     ) -> Self {
         // Mirror the JWKS cache's SEC-054 allow-private-networks bit onto
         // the discovery cache so both caches honor the same test seam under
@@ -387,10 +388,8 @@ where
         self.cache.allow_private_networks()
     }
 
-    /// The AES-256-GCM key used to decrypt a stored client secret at use time
-    /// (SEC-045). Borrowed rather than copied so no call site can accidentally
-    /// keep one alive past the request that needed it.
-    pub(crate) fn encryption_key_ref(&self) -> &[u8; 32] {
+    /// The keys that open a stored client secret at use time (SEC-045).
+    pub(crate) fn encryption_key_ref(&self) -> &AtRestKeyring {
         &self.encryption_key
     }
 
@@ -698,6 +697,7 @@ where
         // rows (brief deploy window before backfill runs).
         let stored_secret = decrypt_client_secret_or_legacy(
             &self.encryption_key,
+            &Location::federation_client_secret(config.tenant_id, config.id),
             config.client_secret_nonce.as_deref(),
             config.client_secret_ciphertext.as_deref(),
             &config.client_secret,
@@ -1702,7 +1702,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             axiam_db::SurrealUserRepository::new(db.clone()),
             http_client,
             cache,
-            [0u8; 32], // gitleaks:allow
+            [0u8; 32].into(), // gitleaks:allow
         )
     }
 
@@ -1822,7 +1822,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             &self,
             _: Uuid,
             _: Uuid,
-            _: String,
+            _: Option<String>,
             _: String,
             _: i64,
         ) -> AxiamResult<()> {
@@ -2003,7 +2003,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             user,
             reqwest::Client::new(),
             cache,
-            [0u8; 32], // gitleaks:allow
+            [0u8; 32].into(), // gitleaks:allow
         )
     }
 
@@ -2099,7 +2099,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             axiam_db::SurrealUserRepository::new(db.clone()).with_provisioning_sink(sink.clone()),
             reqwest::Client::new(),
             Arc::new(JwksCache::new()),
-            key,
+            key.into(),
         );
         let tenant = Uuid::new_v4();
         let cfg = Uuid::new_v4();
@@ -2583,7 +2583,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             &self,
             _: Uuid,
             _: Uuid,
-            _: String,
+            _: Option<String>,
             _: String,
             _: i64,
         ) -> AxiamResult<()> {
@@ -2600,7 +2600,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             StubUserRepo::provisioning(),
             reqwest::Client::new(),
             cache,
-            [0u8; 32], // gitleaks:allow
+            [0u8; 32].into(), // gitleaks:allow
         )
     }
 
@@ -3111,7 +3111,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             StubUserRepo::provisioning(),
             reqwest::Client::new(),
             cache,
-            [0u8; 32], // gitleaks:allow
+            [0u8; 32].into(), // gitleaks:allow
         );
 
         let tenant_id = Uuid::new_v4();

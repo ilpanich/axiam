@@ -6,9 +6,7 @@
 //! `secret_key_version` columns; plaintext is only present in the returned
 //! in-memory domain structs.
 
-use aes_gcm::aead::consts::U12;
-use aes_gcm::aead::{Aead, Generate, KeyInit};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
+use axiam_core::at_rest::{AtRestKeyring, Location, SealedSplit};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::email::{
     ApiProviderConfig, EmailConfig, EmailConfigOverride, EmailProviderKind, ProviderConfig,
@@ -16,8 +14,6 @@ use axiam_core::models::email::{
 };
 use axiam_core::models::settings::SettingsScope;
 use axiam_core::repository::EmailConfigRepository;
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
 use surrealdb::Connection;
 use surrealdb_types::SurrealValue;
@@ -25,40 +21,7 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{CountRow, take_first_or_not_found};
-
-// ---------------------------------------------------------------------------
-// Crypto helpers (mirror of axiam-auth split-output variant — no circular dep)
-// ---------------------------------------------------------------------------
-
-fn encrypt_field(key: &[u8; 32], plaintext: &[u8]) -> Result<(String, String), AxiamError> {
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*key));
-    let nonce_bytes: [u8; 12] = Generate::generate();
-    let nonce = Nonce::<U12>::from(nonce_bytes);
-    let ct = cipher
-        .encrypt(&nonce, plaintext)
-        .map_err(|e| AxiamError::Internal(format!("email secret encrypt: {e}")))?;
-    Ok((STANDARD.encode(nonce_bytes), STANDARD.encode(ct)))
-}
-
-fn decrypt_field(key: &[u8; 32], nonce_b64: &str, ct_b64: &str) -> Result<String, AxiamError> {
-    let nonce_bytes = STANDARD
-        .decode(nonce_b64)
-        .map_err(|e| AxiamError::Internal(format!("nonce decode: {e}")))?;
-    let ct = STANDARD
-        .decode(ct_b64)
-        .map_err(|e| AxiamError::Internal(format!("ct decode: {e}")))?;
-    if nonce_bytes.len() != 12 {
-        return Err(AxiamError::Internal("nonce must be 12 bytes".into()));
-    }
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*key));
-    let nonce = Nonce::<U12>::try_from(nonce_bytes.as_slice())
-        .map_err(|_| AxiamError::Internal("nonce must be 12 bytes".into()))?;
-    let plaintext = cipher
-        .decrypt(&nonce, ct.as_slice())
-        .map_err(|e| AxiamError::Internal(format!("email secret decrypt: {e}")))?;
-    String::from_utf8(plaintext).map_err(|e| AxiamError::Internal(format!("utf8 decode: {e}")))
-}
+use crate::helpers::{CountRow, open_text, take_first_or_not_found};
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -183,22 +146,27 @@ struct ProviderRowFields {
 /// Decrypt and reconstruct `ProviderConfig` from row data.
 ///
 /// Returns a clear [`AxiamError::EmailConfig`] (D-08) when a row has a
-/// configured provider but NULL/missing secret ciphertext or nonce, instead
+/// configured provider but NULL/missing secret ciphertext, instead
 /// of silently reconstructing an empty-string secret. An empty in-memory
 /// secret would otherwise be indistinguishable from a deliberately-empty
 /// credential and only fail later, at send time, with a confusing
 /// provider-level error rather than a clear misconfiguration error here.
 fn row_to_provider(
     fields: ProviderRowFields,
-    key: &[u8; 32],
+    key: &AtRestKeyring,
+    scope: &str,
+    scope_id: Uuid,
 ) -> Result<ProviderConfig, AxiamError> {
     match parse_provider_kind(&fields.kind)? {
         EmailProviderKind::Smtp => {
-            let password = match (fields.smtp_password_ciphertext, fields.smtp_password_nonce) {
-                (Some(ct), Some(nonce)) => decrypt_field(key, &nonce, &ct)?,
-                _ => {
+            let password = match fields.smtp_password_ciphertext {
+                Some(ct) => {
+                    let at = Location::email_smtp_password(scope, scope_id);
+                    open_text(key, &at, fields.smtp_password_nonce.as_deref(), &ct)?.to_string()
+                }
+                None => {
                     return Err(AxiamError::EmailConfig(
-                        "email config has no usable credential: SMTP password ciphertext/nonce is missing"
+                        "email config has no usable credential: SMTP password ciphertext is missing"
                             .to_string(),
                     ));
                 }
@@ -212,11 +180,14 @@ fn row_to_provider(
             }))
         }
         kind => {
-            let api_key = match (fields.api_key_ciphertext, fields.api_key_nonce) {
-                (Some(ct), Some(nonce)) => decrypt_field(key, &nonce, &ct)?,
-                _ => {
+            let api_key = match fields.api_key_ciphertext {
+                Some(ct) => {
+                    let at = Location::email_api_key(scope, scope_id);
+                    open_text(key, &at, fields.api_key_nonce.as_deref(), &ct)?.to_string()
+                }
+                None => {
                     return Err(AxiamError::EmailConfig(
-                        "email config has no usable credential: API key ciphertext/nonce is missing"
+                        "email config has no usable credential: API key ciphertext is missing"
                             .to_string(),
                     ));
                 }
@@ -237,7 +208,7 @@ fn row_to_provider(
 }
 
 impl EmailConfigRowWithId {
-    fn try_into_domain(self, key: &[u8; 32]) -> Result<EmailConfig, AxiamError> {
+    fn try_into_domain(self, key: &AtRestKeyring) -> Result<EmailConfig, AxiamError> {
         let id = Uuid::parse_str(&self.record_id)
             .map_err(|e| DbError::Migration(format!("invalid UUID: {e}")))?;
         let scope_id = Uuid::parse_str(&self.scope_id)
@@ -256,6 +227,8 @@ impl EmailConfigRowWithId {
                 api_key_nonce: self.api_key_nonce,
             },
             key,
+            &self.scope,
+            scope_id,
         )?;
         Ok(EmailConfig {
             id,
@@ -315,20 +288,24 @@ struct EncryptedProviderBinds {
 
 fn encrypt_provider(
     provider: &ProviderConfig,
-    key: &[u8; 32],
+    key: &AtRestKeyring,
+    scope: &str,
+    scope_id: Uuid,
 ) -> Result<EncryptedProviderBinds, AxiamError> {
     let kind_str = provider_kind_str(&provider.kind()).to_string();
     match provider {
         ProviderConfig::Smtp(smtp) => {
-            let (nonce, ct) = encrypt_field(key, smtp.password.as_bytes())?;
+            let at = Location::email_smtp_password(scope, scope_id);
+            let SealedSplit { nonce, ciphertext } =
+                key.seal_split(&at, smtp.password.as_bytes())?;
             Ok(EncryptedProviderBinds {
                 provider_kind: kind_str,
                 smtp_host: Some(smtp.host.clone()),
                 smtp_port: Some(smtp.port as i64),
                 smtp_username: Some(smtp.username.clone()),
                 smtp_starttls: Some(smtp.starttls),
-                smtp_password_ciphertext: Some(ct),
-                smtp_password_nonce: Some(nonce),
+                smtp_password_ciphertext: Some(ciphertext),
+                smtp_password_nonce: nonce,
                 api_url: None,
                 api_key_ciphertext: None,
                 api_key_nonce: None,
@@ -339,7 +316,8 @@ fn encrypt_provider(
         | ProviderConfig::Postmark(api)
         | ProviderConfig::Resend(api)
         | ProviderConfig::Brevo(api) => {
-            let (nonce, ct) = encrypt_field(key, api.api_key.as_bytes())?;
+            let at = Location::email_api_key(scope, scope_id);
+            let SealedSplit { nonce, ciphertext } = key.seal_split(&at, api.api_key.as_bytes())?;
             Ok(EncryptedProviderBinds {
                 provider_kind: kind_str,
                 smtp_host: None,
@@ -349,8 +327,8 @@ fn encrypt_provider(
                 smtp_password_ciphertext: None,
                 smtp_password_nonce: None,
                 api_url: api.api_url.clone(),
-                api_key_ciphertext: Some(ct),
-                api_key_nonce: Some(nonce),
+                api_key_ciphertext: Some(ciphertext),
+                api_key_nonce: nonce,
                 secret_key_version: 1,
             })
         }
@@ -363,25 +341,25 @@ fn encrypt_provider(
 
 /// SurrealDB implementation of [`EmailConfigRepository`].
 ///
-/// The `key` field holds the 32-byte AES-256-GCM encryption key loaded from
-/// `AXIAM__AUTH__EMAIL_ENCRYPTION_KEY` at startup. Secrets are encrypted on write
+/// The `key` field holds the keys loaded from `AXIAM__AUTH__EMAIL_ENCRYPTION_KEY`
+/// (and `…_PREVIOUS`) at startup. Secrets are encrypted on write
 /// and decrypted on read — never stored plaintext (D-17).
 pub struct SurrealEmailConfigRepository<C: Connection> {
     db: DbHandle<C>,
-    key: [u8; 32],
+    key: AtRestKeyring,
 }
 
 impl<C: Connection> Clone for SurrealEmailConfigRepository<C> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
-            key: self.key,
+            key: self.key.clone(),
         }
     }
 }
 
 impl<C: Connection> SurrealEmailConfigRepository<C> {
-    pub fn new(db: impl Into<DbHandle<C>>, key: [u8; 32]) -> Self {
+    pub fn new(db: impl Into<DbHandle<C>>, key: AtRestKeyring) -> Self {
         let db = db.into();
         Self { db, key }
     }
@@ -543,6 +521,7 @@ impl<C: Connection> SurrealEmailConfigRepository<C> {
                         && existing.smtp_starttls == Some(smtp.starttls);
                     if !same_server
                         && !self.stored_secret_is_empty(
+                            &Location::email_smtp_password(scope, scope_id),
                             existing.smtp_password_nonce.as_deref(),
                             existing.smtp_password_ciphertext.as_deref(),
                         )
@@ -566,6 +545,7 @@ impl<C: Connection> SurrealEmailConfigRepository<C> {
                     let same_endpoint = api.api_url.is_none() || api.api_url == existing.api_url;
                     if !same_endpoint
                         && !self.stored_secret_is_empty(
+                            &Location::email_api_key(scope, scope_id),
                             existing.api_key_nonce.as_deref(),
                             existing.api_key_ciphertext.as_deref(),
                         )
@@ -587,13 +567,15 @@ impl<C: Connection> SurrealEmailConfigRepository<C> {
     /// Whether a stored secret decrypts to the empty string — the one stored
     /// secret that may follow a changed destination (#525). One that cannot be
     /// decrypted counts as a secret.
-    fn stored_secret_is_empty(&self, nonce: Option<&str>, ciphertext: Option<&str>) -> bool {
-        match (nonce, ciphertext) {
-            (Some(nonce), Some(ciphertext)) => {
-                decrypt_field(&self.key, nonce, ciphertext).is_ok_and(|s| s.is_empty())
-            }
-            _ => false,
-        }
+    fn stored_secret_is_empty(
+        &self,
+        at: &Location,
+        nonce: Option<&str>,
+        ciphertext: Option<&str>,
+    ) -> bool {
+        ciphertext.is_some_and(|ciphertext| {
+            open_text(&self.key, at, nonce, ciphertext).is_ok_and(|s| s.is_empty())
+        })
     }
 }
 
@@ -629,7 +611,7 @@ impl<C: Connection> EmailConfigRepository for SurrealEmailConfigRepository<C> {
         // D-02: an empty secret on the write path means "no new secret
         // supplied" — preserve whatever ciphertext is already stored rather
         // than persisting ciphertext of an empty value.
-        let mut encrypted = encrypt_provider(&input.provider, &self.key)?;
+        let mut encrypted = encrypt_provider(&input.provider, &self.key, "org", org_id)?;
         self.preserve_omitted_secret("org", org_id, &input.provider, &mut encrypted)
             .await?;
 
@@ -777,6 +759,8 @@ impl<C: Connection> EmailConfigRepository for SurrealEmailConfigRepository<C> {
                     api_key_nonce: row.api_key_nonce,
                 },
                 &self.key,
+                "tenant",
+                tenant_id,
             )?)
         };
 
@@ -806,7 +790,7 @@ impl<C: Connection> EmailConfigRepository for SurrealEmailConfigRepository<C> {
     ) -> AxiamResult<EmailConfigOverride> {
         let enc = match input.provider {
             Some(ref p) => {
-                let mut enc = encrypt_provider(p, &self.key)?;
+                let mut enc = encrypt_provider(p, &self.key, "tenant", tenant_id)?;
                 // D-02, same contract the org path has always honoured: an
                 // empty secret means "keep the stored one". Without this a
                 // tenant override saved from the admin panel — which sends a
@@ -956,8 +940,8 @@ mod tests {
         db
     }
 
-    fn test_key() -> [u8; 32] {
-        [0xABu8; 32]
+    fn test_key() -> AtRestKeyring {
+        [0xABu8; 32].into()
     }
 
     /// Runtime-generated throwaway fixture secret for SMTP/API-key test

@@ -87,6 +87,7 @@ async fn webhook_crud() {
 
     let wh = repo
         .create(CreateWebhook {
+            id: None,
             tenant_id,
             url: "https://hooks.example.com/a".into(),
             events: vec!["user.created".into()],
@@ -150,6 +151,7 @@ async fn webhook_get_by_event_filters_enabled_and_event_type() {
 
     let matching = repo
         .create(CreateWebhook {
+            id: None,
             tenant_id,
             url: "https://hooks.example.com/matching".into(),
             events: vec!["user.created".into(), "user.deleted".into()],
@@ -161,6 +163,7 @@ async fn webhook_get_by_event_filters_enabled_and_event_type() {
 
     let wrong_event = repo
         .create(CreateWebhook {
+            id: None,
             tenant_id,
             url: "https://hooks.example.com/wrong-event".into(),
             events: vec!["user.deleted".into()],
@@ -173,6 +176,7 @@ async fn webhook_get_by_event_filters_enabled_and_event_type() {
 
     let disabled = repo
         .create(CreateWebhook {
+            id: None,
             tenant_id,
             url: "https://hooks.example.com/disabled".into(),
             events: vec!["user.created".into()],
@@ -208,6 +212,7 @@ async fn webhook_update_rotates_secret() {
 
     let wh = repo
         .create(CreateWebhook {
+            id: None,
             tenant_id,
             url: "https://hooks.example.com/rotate".into(),
             events: vec!["user.created".into()],
@@ -247,6 +252,7 @@ async fn federation_config_update_with_none_options_succeeds() {
 
     let cfg = repo
         .create(CreateFederationConfig {
+            id: None,
             encrypted_client_secret: None,
             tenant_id,
             provider: "okta".into(),
@@ -305,6 +311,7 @@ async fn federation_config_crud_and_backfill() {
 
     let cfg = repo
         .create(CreateFederationConfig {
+            id: None,
             encrypted_client_secret: None,
             tenant_id,
             provider: "okta".into(),
@@ -357,7 +364,7 @@ async fn federation_config_crud_and_backfill() {
     assert!(legacy.iter().any(|c| c.id == cfg.id));
 
     // Persist encrypted secret + clear legacy.
-    repo.set_encrypted_secret(tenant_id, cfg.id, "nonce".into(), "cipher".into(), 1)
+    repo.set_encrypted_secret(tenant_id, cfg.id, Some("nonce".into()), "cipher".into(), 1)
         .await
         .unwrap();
     let after = repo.get_by_id(tenant_id, cfg.id).await.unwrap();
@@ -388,6 +395,7 @@ async fn a_provider_without_a_trust_block_reads_back_disabled() {
 
     let cfg = repo
         .create(CreateFederationConfig {
+            id: None,
             encrypted_client_secret: None,
             tenant_id,
             provider: "legacy-idp".into(),
@@ -458,6 +466,7 @@ async fn a_trust_block_round_trips_through_the_datastore() {
 
     let cfg = repo
         .create(CreateFederationConfig {
+            id: None,
             encrypted_client_secret: None,
             tenant_id,
             provider: "partner".into(),
@@ -542,6 +551,7 @@ async fn a_saml_provider_is_never_a_token_exchange_candidate() {
     let repo = SurrealFederationConfigRepository::new(db);
 
     repo.create(CreateFederationConfig {
+        id: None,
         encrypted_client_secret: None,
         tenant_id,
         provider: "saml-idp".into(),
@@ -595,6 +605,7 @@ async fn a_globally_disabled_provider_is_not_a_candidate() {
 
     let cfg = repo
         .create(CreateFederationConfig {
+            id: None,
             encrypted_client_secret: None,
             tenant_id,
             provider: "paused".into(),
@@ -664,6 +675,7 @@ fn oidc_config_with_native_login(
     native_login: Option<NativeLoginTrust>,
 ) -> CreateFederationConfig {
     CreateFederationConfig {
+        id: None,
         encrypted_client_secret: None,
         tenant_id,
         provider: provider.into(),
@@ -948,6 +960,7 @@ async fn federation_config_list_excludes_secret_columns() {
     let repo = SurrealFederationConfigRepository::new(db);
 
     repo.create(CreateFederationConfig {
+        id: None,
         encrypted_client_secret: None,
         tenant_id,
         provider: "generic".into(),
@@ -995,6 +1008,7 @@ async fn federation_config_legacy_plaintext_excludes_encrypted_rows() {
 
     let legacy = repo
         .create(CreateFederationConfig {
+            id: None,
             encrypted_client_secret: None,
             tenant_id,
             provider: "legacy".into(),
@@ -1028,6 +1042,7 @@ async fn federation_config_legacy_plaintext_excludes_encrypted_rows() {
 
     let encrypted = repo
         .create(CreateFederationConfig {
+            id: None,
             encrypted_client_secret: None,
             tenant_id,
             provider: "encrypted".into(),
@@ -1058,9 +1073,15 @@ async fn federation_config_legacy_plaintext_excludes_encrypted_rows() {
         })
         .await
         .unwrap();
-    repo.set_encrypted_secret(tenant_id, encrypted.id, "nonce".into(), "cipher".into(), 1)
-        .await
-        .unwrap();
+    repo.set_encrypted_secret(
+        tenant_id,
+        encrypted.id,
+        Some("nonce".into()),
+        "cipher".into(),
+        1,
+    )
+    .await
+    .unwrap();
 
     let pending = repo.list_with_legacy_plaintext_secret().await.unwrap();
     assert!(pending.iter().any(|c| c.id == legacy.id));

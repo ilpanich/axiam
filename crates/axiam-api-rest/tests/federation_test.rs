@@ -993,6 +993,7 @@ async fn seed_config_row(db: &Surreal<TestDb>, tenant_id: Uuid) -> Uuid {
     use axiam_core::models::federation::{CreateFederationConfig, FederationProtocol};
     SurrealFederationConfigRepository::new(db.clone())
         .create(CreateFederationConfig {
+            id: None,
             encrypted_client_secret: None,
             tenant_id,
             provider: "Seeded".into(),
@@ -1082,7 +1083,8 @@ async fn oidc_secret_stored_encrypted_and_round_trips() {
 
     // Decrypt must yield the original plaintext ("google-secret" from create_test_config).
     let decrypted = decrypt_client_secret_or_legacy(
-        &TEST_FED_ENC_KEY,
+        &TEST_FED_ENC_KEY.into(),
+        &axiam_core::at_rest::Location::federation_client_secret(row.tenant_id, row.id),
         row.client_secret_nonce.as_deref(),
         row.client_secret_ciphertext.as_deref(),
         &row.client_secret,
@@ -1175,7 +1177,8 @@ async fn oidc_secret_decrypt_survives_simulated_restart() {
     let reloaded = repo.get_by_id(row.tenant_id, row.id).await.unwrap();
 
     let decrypted = decrypt_client_secret_or_legacy(
-        &TEST_FED_ENC_KEY,
+        &TEST_FED_ENC_KEY.into(),
+        &axiam_core::at_rest::Location::federation_client_secret(reloaded.tenant_id, reloaded.id),
         reloaded.client_secret_nonce.as_deref(),
         reloaded.client_secret_ciphertext.as_deref(),
         &reloaded.client_secret,
@@ -1221,7 +1224,8 @@ async fn oidc_secret_update_rotates_encrypted_secret() {
         "legacy plaintext must be empty after secret rotation"
     );
     let decrypted = decrypt_client_secret_or_legacy(
-        &TEST_FED_ENC_KEY,
+        &TEST_FED_ENC_KEY.into(),
+        &axiam_core::at_rest::Location::federation_client_secret(row.tenant_id, row.id),
         row.client_secret_nonce.as_deref(),
         row.client_secret_ciphertext.as_deref(),
         &row.client_secret,
@@ -1232,6 +1236,59 @@ async fn oidc_secret_update_rotates_encrypted_secret() {
         decrypted, "new-rotated-secret",
         "post-rotation decrypted secret must match the new plaintext"
     );
+}
+
+/// #1105: a client secret of 1.8, replaced while the key is being changed and the
+/// new form is written, is stored as an envelope of its own row without the old
+/// nonce.
+#[actix_rt::test]
+async fn a_replaced_client_secret_follows_the_key_and_the_format() {
+    use axiam_core::at_rest::{AtRestFormat, Location};
+
+    let (db, org_id, tenant_id) = setup_db().await;
+    let mut auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db.clone(), auth);
+    let before = create_config_and_get_row(&db, &app, &token).await;
+    let at = Location::federation_client_secret(tenant_id, before.id);
+
+    let mut key = [0u8; 32];
+    getrandom::fill(&mut key).unwrap();
+    auth.federation_encryption_key_previous = auth.federation_encryption_key.replace(key);
+    auth.at_rest_format = AtRestFormat::Envelope;
+    let ring = auth.federation_keyring().expect("a key is configured");
+    let open = |row: &axiam_core::models::federation::FederationConfig, at: &Location| {
+        decrypt_client_secret_or_legacy(
+            &ring,
+            at,
+            row.client_secret_nonce.as_deref(),
+            row.client_secret_ciphertext.as_deref(),
+            &row.client_secret,
+        )
+    };
+    assert!(open(&before, &at).expect("the previous key opens it") == "google-secret");
+
+    let app = test_app!(db.clone(), auth);
+    let secret = Uuid::new_v4().to_string();
+    let req = test::TestRequest::put()
+        .uri(&format!("/api/v1/federation-configs/{}", before.id))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({ "client_secret": secret }))
+        .to_request();
+    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 200);
+
+    let created = create_config_and_get_row(&db, &app, &token).await;
+    let repo = SurrealFederationConfigRepository::new(db.clone());
+    let updated = repo.get_by_id(tenant_id, before.id).await.unwrap();
+    for row in [&created, &updated] {
+        assert!(row.client_secret_nonce.is_none());
+        assert!(ring.is_current(row.client_secret_ciphertext.as_deref().unwrap()));
+    }
+    assert!(open(&updated, &at).expect("its own row") == secret);
+    assert!(open(&created, &at).is_err(), "it belongs to another row");
 }
 
 // ---------------------------------------------------------------------------
@@ -3497,7 +3554,8 @@ async fn stored_secret(db: &Surreal<TestDb>, tenant_id: Uuid, id: &str) -> Strin
         .await
         .unwrap();
     decrypt_client_secret_or_legacy(
-        &TEST_FED_ENC_KEY,
+        &TEST_FED_ENC_KEY.into(),
+        &axiam_core::at_rest::Location::federation_client_secret(row.tenant_id, row.id),
         row.client_secret_nonce.as_deref(),
         row.client_secret_ciphertext.as_deref(),
         &row.client_secret,

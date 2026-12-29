@@ -286,7 +286,7 @@ fn state_with_gate(
             state.user_repo.clone(),
             state.http_client.clone(),
             Arc::clone(&state.jwks_cache),
-            TEST_FED_ENC_KEY,
+            TEST_FED_ENC_KEY.into(),
         )
         .with_tenant_admission(Arc::new(state.tenant_repo.clone())),
     );

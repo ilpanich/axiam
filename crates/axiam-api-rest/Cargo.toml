@@ -8,7 +8,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-axiam-core = { workspace = true }
+axiam-core = { workspace = true, features = ["at-rest"] }
 axiam-auth = { workspace = true }
 axiam-authz = { workspace = true }
 axiam-db = { workspace = true }

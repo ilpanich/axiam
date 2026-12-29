@@ -335,6 +335,7 @@ async fn webhook_update_retry_policy() {
 
     let wh = repo
         .create(CreateWebhook {
+            id: None,
             tenant_id,
             url: "https://hooks.example.com/retry".into(),
             events: vec!["user.created".into()],

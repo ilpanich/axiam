@@ -343,7 +343,7 @@ async fn world(endpoint: &str) -> World {
     // The request store holds the sealing key a deployment with
     // `pki_encryption_key` has; without it a ping-mode request is refused.
     let requests: Requests =
-        SurrealCibaRequestRepository::new(db.clone(), Some(run_time_sealing_key()));
+        SurrealCibaRequestRepository::new(db.clone(), Some(run_time_sealing_key().into()));
     let outcomes = Arc::new(Mutex::new(Vec::new()));
     let deliverer = Arc::new(
         CibaPingDeliverer::new(requests.clone(), clients).admitting_private_networks_for_tests(),

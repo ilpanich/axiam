@@ -55,7 +55,8 @@ async fn fixture() -> Fixture {
     db.use_ns("test").use_db("test").await.expect("use ns/db");
     run_migrations(&db).await.expect("migrations");
 
-    let config = SurrealDirectoryConfigRepository::new(db.clone(), Some(encryption_material()));
+    let config =
+        SurrealDirectoryConfigRepository::new(db.clone(), Some(encryption_material().into()));
     let authenticator = Arc::new(RepositoryDirectoryAuthenticator::with_client(
         config.clone(),
         Arc::new(

@@ -265,7 +265,7 @@ macro_rules! test_app {
                     let mut state = AppState::for_test($db.clone(), $auth.clone());
                     state.mail.email_config_repo = Some(SurrealEmailConfigRepository::new(
                         $db.clone(),
-                        test_email_key(),
+                        test_email_key().into(),
                     ));
                     state.mail.egress = $egress;
                     state
@@ -563,7 +563,7 @@ async fn org_email_config_omitted_secret_preserves_stored_password() {
 
     // Verify the preserved secret directly via the repository (D-02) — the
     // HTTP layer never re-exposes it (D-01).
-    let repo = SurrealEmailConfigRepository::new(db.clone(), test_email_key());
+    let repo = SurrealEmailConfigRepository::new(db.clone(), test_email_key().into());
     let stored = repo
         .get_org_config(org_id)
         .await
@@ -783,7 +783,7 @@ async fn each_refused_class_is_refused_when_a_tenant_saves_it() {
             }
         }
     }
-    let repo = SurrealEmailConfigRepository::new(db.clone(), test_email_key());
+    let repo = SurrealEmailConfigRepository::new(db.clone(), test_email_key().into());
     assert!(
         repo.get_tenant_override(tenant_id).await.unwrap().is_none(),
         "no refused provider was stored"
@@ -893,7 +893,7 @@ async fn the_test_endpoint_answers_generically_for_a_refused_or_unreachable_prov
     let authz = make_authz(&db);
     let admin_id = create_admin(&db, tenant_id).await;
     let token = mint_token(&auth, admin_id, tenant_id, org_id);
-    let repo = SurrealEmailConfigRepository::new(db.clone(), test_email_key());
+    let repo = SurrealEmailConfigRepository::new(db.clone(), test_email_key().into());
     let mut org_config: axiam_core::models::email::SetOrgEmailConfig =
         serde_json::from_value(sample_smtp_config_body(&test_secret())).unwrap();
     org_config.enabled = true;
@@ -995,7 +995,7 @@ async fn stored_smtp_password(
     org_id: Uuid,
     tenant_id: Uuid,
 ) -> String {
-    let repo = SurrealEmailConfigRepository::new(db.clone(), test_email_key());
+    let repo = SurrealEmailConfigRepository::new(db.clone(), test_email_key().into());
     let provider = if scope == "org" {
         repo.get_org_config(org_id).await.unwrap().unwrap().provider
     } else {
@@ -1163,7 +1163,7 @@ async fn p23w2_05_an_omitted_api_key_is_kept_only_for_the_same_endpoint() {
         serde_json::json!({ "provider": provider })
     };
     let stored_key = || async {
-        let repo = SurrealEmailConfigRepository::new(db.clone(), test_email_key());
+        let repo = SurrealEmailConfigRepository::new(db.clone(), test_email_key().into());
         match repo
             .get_tenant_override(tenant_id)
             .await

@@ -67,7 +67,7 @@ fn email_key() -> [u8; 32] {
 /// Seed a minimal SMTP email config that points to a non-existent server
 /// (delivery will fail, which is the behavior we want for failure-path tests).
 async fn seed_failing_email_config(db: &Surreal<Db>, org_id: Uuid, _tenant_id: Uuid) {
-    let repo = SurrealEmailConfigRepository::new(db.clone(), email_key());
+    let repo = SurrealEmailConfigRepository::new(db.clone(), email_key().into());
     let input = SetOrgEmailConfig {
         enabled: true,
         from_name: "Test".into(),
@@ -119,7 +119,7 @@ async fn delivery_failure_first_attempt_returns_retry_needed() {
     let tenant_id = Uuid::new_v4();
     seed_failing_email_config(&db, org_id, tenant_id).await;
 
-    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key());
+    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key().into());
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
     let user_repo = SurrealUserRepository::new(db.clone());
     let template_repo = SurrealEmailTemplateRepository::new(db.clone());
@@ -161,7 +161,7 @@ async fn exhausted_retries_writes_delivery_failed_audit_without_recipient() {
     let user_id = seed_user(&db, tenant_id).await;
     seed_failing_email_config(&db, org_id, tenant_id).await;
 
-    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key());
+    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key().into());
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
     let user_repo = SurrealUserRepository::new(db.clone());
     let template_repo = SurrealEmailTemplateRepository::new(db.clone());
@@ -245,7 +245,7 @@ async fn exhausted_retries_writes_delivery_failed_audit_without_recipient() {
 #[tokio::test]
 async fn missing_email_config_returns_send_error() {
     let db = setup_db().await;
-    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key());
+    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key().into());
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
     let user_repo = SurrealUserRepository::new(db.clone());
     let template_repo = SurrealEmailTemplateRepository::new(db.clone());
@@ -303,7 +303,7 @@ async fn export_ready_resolves_real_org_id() {
     // delivery fails transiently but rendering/config-resolution succeeds).
     seed_failing_email_config(&db, org_id, tenant_id).await;
 
-    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key());
+    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key().into());
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
     let user_repo = SurrealUserRepository::new(db.clone());
     let template_repo = SurrealEmailTemplateRepository::new(db.clone());

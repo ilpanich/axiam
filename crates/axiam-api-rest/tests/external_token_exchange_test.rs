@@ -349,6 +349,7 @@ async fn setup(spec: TrustSpec) -> Fixture {
     let fed_repo = SurrealFederationConfigRepository::new(db.clone());
     let config = fed_repo
         .create(CreateFederationConfig {
+            id: None,
             encrypted_client_secret: None,
             tenant_id: tenant.id,
             provider: "PartnerIdP".into(),
@@ -448,7 +449,7 @@ macro_rules! test_app {
                         state.user_repo.clone(),
                         state.http_client.clone(),
                         Arc::clone(&state.jwks_cache),
-                        TEST_FED_ENC_KEY,
+                        TEST_FED_ENC_KEY.into(),
                     ));
                     assert!(
                         state.enable_external_token_exchange(),

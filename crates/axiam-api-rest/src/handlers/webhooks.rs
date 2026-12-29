@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use axiam_audit::AuditRequestMetadata;
 use axiam_core::error::AxiamError;
+use axiam_core::id::new_id;
 use axiam_core::models::webhook::{CreateWebhook, RetryPolicy, UpdateWebhook, Webhook};
 use axiam_core::repository::{PaginatedResult, Pagination, WebhookRepository};
 use chrono::{DateTime, Utc};
@@ -137,12 +138,18 @@ pub async fn create<C: Connection + Clone>(
     // D-01/D-02: encrypt before persisting — fails closed with a 503 when
     // no encryption key is configured, rather than ever storing the
     // plaintext secret.
-    let encrypted_secret = state.events.webhook_delivery.encrypt_secret(&req.secret)?;
+    let id = new_id();
+    let encrypted_secret =
+        state
+            .events
+            .webhook_delivery
+            .encrypt_secret(principal.tenant_id, id, &req.secret)?;
 
     let webhook = state
         .events
         .webhook_repo
         .create(CreateWebhook {
+            id: Some(id),
             tenant_id: principal.tenant_id,
             url: req.url,
             events: req.events,
@@ -343,14 +350,17 @@ async fn update_with_secret<C: Connection + Clone>(
 ) -> Result<(Webhook, SecretChange), AxiamApiError> {
     let repo = &state.events.webhook_repo;
     // Fail-closed: nothing is written without an encryption key.
-    let encrypted = state.events.webhook_delivery.encrypt_secret(secret)?;
+    let encrypted = state
+        .events
+        .webhook_delivery
+        .encrypt_secret(tenant_id, id, secret)?;
     let mut attempt = 1;
     loop {
         let stored = repo.get_by_id(tenant_id, id).await?;
         let unchanged = state
             .events
             .webhook_delivery
-            .is_stored_secret(&stored.secret, secret);
+            .is_stored_secret(&stored, secret);
         let (what, change) = if !unchanged {
             let change = UpdateWebhook {
                 secret: Some(encrypted.clone()),

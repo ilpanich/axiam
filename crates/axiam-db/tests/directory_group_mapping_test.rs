@@ -51,7 +51,7 @@ async fn setup() -> Surreal<Db> {
 }
 
 fn config_repo(db: &Surreal<Db>) -> SurrealDirectoryConfigRepository<Db> {
-    SurrealDirectoryConfigRepository::new(db.clone(), Some(key()))
+    SurrealDirectoryConfigRepository::new(db.clone(), Some(key().into()))
 }
 
 fn input(tenant_id: Uuid, mappings: Vec<GroupMapping>) -> NewDirectoryConfig {

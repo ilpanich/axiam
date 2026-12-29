@@ -10,7 +10,7 @@
 use std::future::Future;
 
 use actix_web::{HttpResponse, web};
-use axiam_auth::crypto::decrypt_separate;
+use axiam_core::at_rest::{Location, Stored};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::audit::{ActorType, AuditLogEntry, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::gdpr::CreateExportJob;
@@ -473,19 +473,22 @@ pub async fn download_account_export<C: Connection + Clone>(
     }
 
     // Decrypt the blob.
-    let (nonce, ciphertext) = match (&job.blob_nonce, &job.encrypted_blob) {
-        (Some(n), Some(ct)) => (n.clone(), ct.clone()),
-        _ => {
-            return Err(AxiamError::Internal("export blob missing on ready job".into()).into());
-        }
-    };
+    let ciphertext = job
+        .encrypted_blob
+        .as_deref()
+        .ok_or_else(|| AxiamError::Internal("export blob missing on ready job".into()))?;
     let key = state
         .mail
         .email_encryption_key
         .as_ref()
         .ok_or_else(|| AxiamError::Internal("export encryption key not configured".into()))?;
 
-    let plaintext_bytes = decrypt_separate(key, &nonce, &ciphertext)
+    let stored = Stored::Split {
+        nonce: job.blob_nonce.as_deref(),
+        ciphertext,
+    };
+    let plaintext_bytes = key
+        .open(&Location::export_blob(job.tenant_id, job.id), stored)
         .map_err(|e| AxiamError::Internal(format!("export decrypt failed: {e}")))?;
 
     // Atomic single-use consume: UPDATE WHERE status = 'ready' + DELETE.
@@ -505,7 +508,7 @@ pub async fn download_account_export<C: Connection + Clone>(
         .into());
     }
 
-    let plaintext = String::from_utf8(plaintext_bytes)
+    let plaintext = String::from_utf8(plaintext_bytes.to_vec())
         .map_err(|e| AxiamError::Internal(format!("export UTF-8 decode: {e}")))?;
 
     Ok(HttpResponse::Ok()

@@ -268,7 +268,7 @@ This is why the new form should not be written while 1.8.0 replicas run (D4). Fo
 
 `axiam-server rekey [--dry-run | --status | --to-legacy] [--table T]`, in `axiam-server/src/cli.rs` next to `setup-token --remint`. That parser is deliberately not clap; an incomplete `rekey` command must give `Usage`, never `Serve`. Exit codes: 0 finished, 2 refused, 1 error or undecryptable rows left.
 
-- Uses the same config and secret loading as serve, extracted from `main.rs`. **Refuses to run in `compat_1_8`.**
+- Uses the same config and secret loading as serve, extracted from `main.rs`. The forward run refuses `compat_1_8`, `--to-legacy` requires it, `--status` and `--dry-run` run in any format.
 - Per table: page by record id (for example 200), select rows whose value is not `axe1:<current kid>:…`, open, seal, then
   `UPDATE … SET field = $new WHERE id = $id AND field = $old`
   under `retry_on_write_conflict`. Multi-field rows update all their fields in one statement. For CAs add `key_custody = 'database'`.

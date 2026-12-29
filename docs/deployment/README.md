@@ -1133,7 +1133,8 @@ settings. Empty means unset.
 
 Only **public** keys go into the first two: the server refuses to start with a
 private key there. It also refuses to start when the two halves of the active
-pair do not match.
+pair do not match. A key listed both as next and as previous counts as next:
+it has no end date, and the server logs a warning at start.
 
 **Before you start**, every replica runs a release that reads these settings
 (1.9 or later). A 1.8 replica ignores them and would reject the new key.
@@ -1181,6 +1182,11 @@ First save the outgoing **public** key, which the new configuration needs:
 openssl pkey -in jwt_old.pem -pubout -out jwt_old.pub.pem   # or copy jwt_public_key_pem
 ```
 
+**Check `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` first.** A date left over from
+an earlier change makes every replica refuse the old key as soon as it becomes
+"previous", so every token that key signed stops verifying at once. Unset it, or
+set it as [step 3](#step-3-retire-the-old-key) says.
+
 Then change all of this **in one write**, and roll:
 
 - `jwt_private_key_pem` and `jwt_public_key_pem`: the new pair;
@@ -1208,11 +1214,17 @@ it any more.
 **Wait** after the end of the roll for at least the access-token lifetime
 (`AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`, 900 s by default) plus 60 s of
 clock leeway, plus a margin: with the default, **20 minutes** or more. By then
-every access token and ID token the old key signed has expired (the other
-tokens it signs live 300 s at most). Then empty `jwt_previous_public_keys_pem`
-and roll. Alternatively, set `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` to a time
-that far ahead already in step 2; every replica drops the key at that moment,
-without a restart.
+every access token and ID token the old key signed has expired. The other
+tokens it signs live 300 s at most by default; the sign-in ones (MFA and passkey
+steps) follow `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS`, so if you raised that
+above the access-token lifetime, wait that long instead.
+
+Then empty `jwt_previous_public_keys_pem`, clear
+`AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` (or renew it at the next rollover, before
+step 2), and roll. Alternatively, set `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` to a
+time that far ahead already in step 2; every replica drops the key at that
+moment, without a restart. The `max-age` of the published key set gets shorter
+as that moment approaches.
 
 Two things outlive the access-token lifetime:
 
@@ -1349,8 +1361,9 @@ never changed.
 
 - **Only with 1.9 or later.** An older server ignores the arguments and starts
   serving.
-- It refuses to run while its own format is `compat_1_8`. Going back to 1.8
-  needs that one command to be given `envelope`, shown below.
+- Which format it must run in depends on the command. `rekey` needs
+  `AT_REST_FORMAT` to be `envelope` or `envelope_only`. `rekey --to-legacy` needs
+  `compat_1_8`. `--status` and `--dry-run` run in any format.
 - It leaves GDPR export files (`export_job`) and CIBA ping data (`ciba_request`)
   alone: they expire, after 24 hours and after minutes.
 - While it runs, a webhook secret change or an MFA enrolment that hits the same
@@ -1432,7 +1445,7 @@ it for every run; on the `just minimal-up` stack add the `export` line to
 #### Changing an encryption key
 
 This needs the new format (`envelope` or `envelope_only`): `rekey` is what moves
-the stored values, and it does not run in `compat_1_8`. Change one key at a time.
+the stored values, and in `compat_1_8` it refuses to. Change one key at a time.
 The steps use the MFA key; the others are the same with their names. Do not
 write a new value over a key without them: what was sealed with the old one
 becomes unreadable.
@@ -1502,21 +1515,20 @@ start 1.8 with the same keys. Otherwise:
 1. **Finish any key change first.** 1.8 knows only the current key.
 2. **Set `AXIAM__AUTH__AT_REST_FORMAT=compat_1_8` on every replica and roll**, so
    that no replica writes the new form any more.
-3. **Run `rekey --to-legacy`.** Give the command, and only the command,
-   `envelope`, because it refuses to run in `compat_1_8`:
+3. **Run `rekey --to-legacy`**, after the roll has finished, in that same
+   configuration: it needs `compat_1_8`, so do not override the format. Recreate
+   the Compose container first if you have not, or the command still sees the old
+   value:
 
    ```bash
    # Compose
-   docker exec -e AXIAM__AUTH__AT_REST_FORMAT=envelope axiam-server \
-       /usr/local/bin/axiam-server rekey --to-legacy
+   docker exec axiam-server /usr/local/bin/axiam-server rekey --to-legacy
    # Kubernetes (IMAGE as above)
    kubectl delete job axiam-rekey -n axiam --ignore-not-found
    sed -e "s#image: .*#image: $IMAGE#" -e 's#"--status"#"--to-legacy"#' \
        k8s/server/rekey-job.yml \
-     | kubectl set env --local -f - AXIAM__AUTH__AT_REST_FORMAT=envelope -o yaml \
      | kubectl apply -f -
-   # A plain host: add AXIAM__AUTH__AT_REST_FORMAT=envelope after `set +a`,
-   # in front of the command.
+   # A plain host: as for `--status` above, with `--to-legacy`.
    ```
 
 4. **Run `rekey --status`** the same way: every count of new-form values must be

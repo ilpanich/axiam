@@ -680,8 +680,8 @@ checks, the leaked-key case and the way back to 1.8 are in
 | Step | One write (`vault kv patch -mount=secret axiam …`) | Then wait |
 |---|---|---|
 | 1. Publish the new key | `jwt_next_public_keys_pem=@jwt_new.pub.pem` | 15 minutes; 24 hours with third-party verifiers. Their cached key sets must hold the new key before it signs. |
-| 2. Switch | `jwt_private_key_pem=@jwt_new.pem jwt_public_key_pem=@jwt_new.pub.pem jwt_previous_public_keys_pem=@jwt_old.pub.pem jwt_next_public_keys_pem=` | The access-token lifetime plus 60 s and a margin (20 minutes by default): until then, tokens of the old key are live. |
-| 3. Retire the old key | `jwt_previous_public_keys_pem=` | |
+| 2. Switch (first unset or renew `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL`: a date left from an earlier change refuses the old key at once) | `jwt_private_key_pem=@jwt_new.pem jwt_public_key_pem=@jwt_new.pub.pem jwt_previous_public_keys_pem=@jwt_old.pub.pem jwt_next_public_keys_pem=` | The access-token lifetime plus 60 s and a margin (20 minutes by default): until then, tokens of the old key are live. |
+| 3. Retire the old key | `jwt_previous_public_keys_pem=`, and clear `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` (not a Vault field) | |
 
 With the default mount and path; use `AXIAM__AUTH__VAULT_MOUNT` and
 `AXIAM__AUTH__VAULT_PATH` if you changed them. `scripts/vault-seed.sh` keeps

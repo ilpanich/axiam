@@ -155,6 +155,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#1127](https://github.com/ilpanich/axiam/issues/1127)).
 - A server that stops waits, within the same stop budget, for the address-change notices a directory sync
   has not sent yet. Until now they were dropped, and the next run had nothing to report.
+- A CA whose database row is refused no longer leaves its private key at Vault. The key is deleted only
+  when a read confirms there is no row; otherwise it is kept and named in the log
+  ([#1125](https://github.com/ilpanich/axiam/issues/1125)).
 
 - A forced first-factor enrolment sends the SSF `credential-change` as soon as the factor is stored. Until now a
   TOTP setup whose sign-in then failed, and a passkey setup whose account could not be marked as requiring

@@ -428,6 +428,16 @@ Three cases are refused rather than silently doing nothing:
 - the CA is under `vault_pki`, which never hands its key over. That is the
   stronger property, and migrating out of it would weaken the CA.
 
+### A CA whose row could not be written
+
+The custodian holds the key before AXIAM writes the CA's row. When the database
+refuses the row (the same CA imported twice, for example) and a read confirms
+that there is none, AXIAM deletes the key again, under `vault` and `vault_pki`.
+After any other failure (a timeout, a lost connection, a read that fails) the row
+may still exist, so the key is kept and a `WARN` names the CA id and the key's
+location. Look for the CA; if it does not exist, delete the key in Vault. A
+process that stops between the two writes leaves the key without a log line.
+
 ### What KV custody is not
 
 Under `vault` custody the key still reaches AXIAM's memory to sign with. Vault

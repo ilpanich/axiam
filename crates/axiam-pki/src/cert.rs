@@ -1561,10 +1561,12 @@ fn san_types(sans: &[RequestedName]) -> AxiamResult<Vec<SanType>> {
 /// delta-CRL pointer, wave-5 review F3(b)), authority information access and
 /// certificate policies.
 ///
-/// Strict on purpose (maintainer decision): the list is inferred from the code
-/// and from what Vault documents, not measured against Vault's output, so an
-/// extension outside it stops issuance under that CA rather than reaching a
-/// relying party.
+/// Strict on purpose (maintainer decision): an extension outside it stops
+/// issuance under that CA rather than reaching a relying party. Vault's own
+/// leaves were measured to fit it
+/// (`claude_dev/vault-sign-verbatim-measurement-2026-12-28.md`). It does not
+/// notice an extension on the list that was copied from the CSR; the CSR check
+/// in [`crate::ca`] is what refuses those.
 const LEAF_EXTENSION_ALLOW_LIST: &[&str] = &[
     "2.5.29.19",
     "2.5.29.15",

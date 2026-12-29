@@ -247,12 +247,78 @@ impl<R: CaCertificateRepository> CaService<R> {
             key_locator,
         };
 
-        let certificate = self.repo.create(record).await?;
+        let certificate = self.create_row(record).await?;
 
         Ok(GeneratedCaCertificate {
             certificate,
             private_key_pem: Some(private_key_pem),
         })
+    }
+
+    /// Write a CA's row. Every custodian has the key before this, so when the
+    /// write fails, a key kept outside the row is released again if no row can
+    /// ever name it (#1125). The error returned is the write's own.
+    async fn create_row(&self, record: StoreCaCertificate) -> AxiamResult<CaCertificate> {
+        let key_ref = record.key_locator.clone().map(|locator| CaKeyRef {
+            organization_id: record.organization_id,
+            ca_id: record.id,
+            purpose: KeyPurpose::Ca,
+            custody: record.key_custody,
+            locator,
+        });
+        let error = match self.repo.create(record).await {
+            Ok(certificate) => return Ok(certificate),
+            Err(error) => error,
+        };
+        if let Some(key_ref) = key_ref {
+            self.release_unrecorded_key(&key_ref, &error).await;
+        }
+        Err(error)
+    }
+
+    /// Delete the key of a CA whose row was not written.
+    ///
+    /// Only when the database rejected the write and a read then finds no row.
+    /// After any other failure (a timeout, a lost connection) the statement may
+    /// still commit after the read, and deleting the key of a CA that exists
+    /// destroys the CA: the key is kept and named in the log instead.
+    async fn release_unrecorded_key(&self, key_ref: &CaKeyRef, error: &AxiamError) {
+        let deadline = tokio::time::Instant::now() + CUSTODIAN_REVOKE_BUDGET;
+        let rejected = matches!(
+            error,
+            AxiamError::AlreadyExists { .. } | AxiamError::WriteContention
+        );
+        let absent = rejected
+            && matches!(
+                tokio::time::timeout_at(
+                    deadline,
+                    self.repo.get_by_id(key_ref.organization_id, key_ref.ca_id),
+                )
+                .await,
+                Ok(Err(AxiamError::NotFound { .. }))
+            );
+        let released = if !absent {
+            Err("the CA's row may exist".to_owned())
+        } else {
+            match self.custodians.store_for(key_ref.custody) {
+                Ok(store) => match tokio::time::timeout_at(deadline, store.delete(key_ref)).await {
+                    Ok(deleted) => deleted.map_err(|e| e.to_string()),
+                    Err(_) => Err("the custodian did not answer in time".to_owned()),
+                },
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        if let Err(reason) = released {
+            tracing::warn!(
+                ca_id = %key_ref.ca_id,
+                organization_id = %key_ref.organization_id,
+                custody = %key_ref.custody,
+                locator = %key_ref.locator,
+                %reason,
+                "a CA's row could not be written and its key was not deleted at the custodian; \
+                 if the CA does not exist, delete the key there"
+            );
+        }
     }
 
     /// The `vault_pki` path: Vault makes the key, the root and the intermediate.
@@ -337,7 +403,7 @@ impl<R: CaCertificateRepository> CaService<R> {
             key_locator: Some(generated.locator),
         };
 
-        let certificate = self.repo.create(record).await?;
+        let certificate = self.create_row(record).await?;
         Ok(GeneratedCaCertificate {
             certificate,
             // There is nothing to return, and that is the point of this
@@ -422,7 +488,7 @@ impl<R: CaCertificateRepository> CaService<R> {
             key_locator,
         };
 
-        self.repo.create(record).await
+        self.create_row(record).await
     }
 
     /// Create a tenant signing CA beneath one of the organization's CAs.
@@ -498,8 +564,7 @@ impl<R: CaCertificateRepository> CaService<R> {
             // without failing the call.
             let parsed = parse_ca_certificate(&created.certificate_pem)?;
             let certificate = self
-                .repo
-                .create(StoreCaCertificate {
+                .create_row(StoreCaCertificate {
                     id: ca_id,
                     organization_id: input.organization_id,
                     tenant_id: Some(input.tenant_id),
@@ -590,8 +655,7 @@ impl<R: CaCertificateRepository> CaService<R> {
         let (encrypted_private_key, key_locator) = split_stored(stored);
 
         let certificate = self
-            .repo
-            .create(StoreCaCertificate {
+            .create_row(StoreCaCertificate {
                 id: ca_id,
                 organization_id: input.organization_id,
                 tenant_id: Some(input.tenant_id),
@@ -691,8 +755,7 @@ impl<R: CaCertificateRepository> CaService<R> {
 
             let parsed = parse_ca_certificate(&signed.certificate_pem)?;
             return self
-                .repo
-                .create(StoreCaCertificate {
+                .create_row(StoreCaCertificate {
                     id: ca_id,
                     organization_id: input.organization_id,
                     tenant_id: Some(input.tenant_id),
@@ -771,24 +834,23 @@ impl<R: CaCertificateRepository> CaService<R> {
         // what the certificate says.
         let parsed = parse_ca_certificate(&public_cert_pem)?;
 
-        self.repo
-            .create(StoreCaCertificate {
-                id: ca_id,
-                organization_id: input.organization_id,
-                tenant_id: Some(input.tenant_id),
-                parent_ca_id: Some(parent.id),
-                subject: parsed.subject,
-                public_cert_pem,
-                chain_pem: Some(chain_below(&parent)?),
-                fingerprint,
-                key_algorithm: parsed.key_algorithm,
-                not_before: parsed.not_before,
-                not_after: parsed.not_after,
-                encrypted_private_key: None,
-                key_custody: CaKeyCustody::External,
-                key_locator: None,
-            })
-            .await
+        self.create_row(StoreCaCertificate {
+            id: ca_id,
+            organization_id: input.organization_id,
+            tenant_id: Some(input.tenant_id),
+            parent_ca_id: Some(parent.id),
+            subject: parsed.subject,
+            public_cert_pem,
+            chain_pem: Some(chain_below(&parent)?),
+            fingerprint,
+            key_algorithm: parsed.key_algorithm,
+            not_before: parsed.not_before,
+            not_after: parsed.not_after,
+            encrypted_private_key: None,
+            key_custody: CaKeyCustody::External,
+            key_locator: None,
+        })
+        .await
     }
 
     /// Load the CA that is about to sign, refusing every state it cannot sign in.
@@ -1875,10 +1937,11 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
     //   OpenSSL, Windows `certreq` and most BYOK tools add by default — but
     //   only when its value is the key's own identifier
     //   ([`is_key_identifier_of`]). The in-process signer discards the CSR's
-    //   extensions and computes its own; `sign-verbatim` may copy the CSR's
-    //   into the leaf (unmeasured against a real Vault), and binding the value
-    //   to the key means a copied one is still the key's identifier rather
-    //   than one the caller chose.
+    //   extensions and computes its own; `sign-verbatim` copies the CSR's
+    //   into the leaf (measured,
+    //   `claude_dev/vault-sign-verbatim-measurement-2026-12-28.md`), and binding
+    //   the value to the key means a copied one is still the key's identifier
+    //   rather than one the caller chose.
     //
     // Every extensionRequest attribute is read, not only the first: PKCS#9
     // allows several and the Go X.509 parser Vault uses collects them all.

@@ -41,19 +41,26 @@ case "$cmd" in
     "sudo bash axiam-tech-installer/install.sh"*) exec fake-install ${cmd#*install.sh} ;;
     *"axiam-tech-data backup"*)
         echo "backup" >> "$T/log"
+        echo "${cmd#*axiam-tech-data backup}" >> "$T/backup_args"
         [[ ! -f "$T/state/backup_fails" ]] || { echo "✗ Vault refused the shares." >&2; exit 1; }
         [[ "$cmd" != *--leave-stopped* ]] || echo false > "$T/state/running"
         mkdir -p axiam-tech-backups
         v="$(cat "$T/state/image")"
         printf 'version=%s\n' "$v" > MANIFEST
-        tar -cf "axiam-tech-backups/axiam-$v-x.tar" ./MANIFEST ;;
+        cp "$T/state/values" values
+        tar -C axiam-tech -czf config.tar.gz .
+        tar -cf "axiam-tech-backups/axiam-$v-x.tar" ./MANIFEST ./values ./config.tar.gz ;;
     *"axiam-tech-data latest")
         f="$(ls -1t "$HOME"/axiam-tech-backups/*.tar | head -1)"
         echo "$(sha256sum "$f" | cut -d' ' -f1) $f" ;;
     *"axiam-tech-data restore"*)
         echo "restore" >> "$T/log"
-        rm -f axiam-tech/at-rest-new
-        echo "0 0 5" > "$T/state/values" ;;
+        [[ ! -f "$T/state/restore_fails" ]] || { echo "✗ The database could not be kept." >&2; exit 1; }
+        WORK="$(mktemp -d "$T/work.XXXXXX")" NEW_FORMAT_MARK="$HOME/axiam-tech/at-rest-new"
+        tar -C "$WORK" -xf "${cmd##* }"
+        eval "$(sed -n '/^format_of_archive() {/,/^}/p' "$SRC_DIR/host/axiam-tech-data")"
+        format_of_archive
+        cp "$WORK/values" "$T/state/values" ;;
     *"axiam-tech-data format marker") [[ ! -f "$T/state/no_answer" ]] || exit 255; exec bash -c "$cmd" ;;
     *) exec bash -c "$cmd" ;;
 esac
@@ -69,6 +76,7 @@ source "$HERE/at-rest.sh"
 source "$HERE/install.env"
 AT_REST_FORMAT="${AT_REST_FORMAT:-$(at_rest_configured "$CONF_DIR/compose.override.yml")}"
 at_rest_check "$AT_REST_FORMAT" "$AXIAM_IMAGE_TAG"
+[[ "$*" == "--from config" || ! -f "$T/state/prepare_fails" ]] || { echo "✗ Cannot pull." >&2; exit 1; }
 [[ "$*" == "--from config" ]] || exit 0
 at_rest_guard "$CONF_DIR" "$AXIAM_IMAGE_TAG"
 ISSUER_HOST=x APEX_HOST=x REDIRECT_APEX_TO=x MTLS_PORT=1 AXIAM_DIR=x DEPLOYMENT_OPERATORS=""
@@ -122,7 +130,7 @@ fault=""
 if [[ -n "$fault" && "$fop" == "$op" ]]; then rm "$T/state/fault"; else fault=""; fi
 case "$op" in
     --status)
-        [[ "$fault" != garbled ]] || { echo "status: fine"; exit 0; }
+        [[ ! -f "$T/state/garbled" ]] || { echo "status: fine"; exit 0; }
         printf 'table                current  other  legacy\n'
         printf 'user                 %s  %s  %s\n' "$cur" "$oth" "$old"
         printf 'export_job           1  0  3\n'
@@ -190,7 +198,7 @@ is()        { [[ "$(cat "$1" 2>/dev/null)" == "$2" ]]; }
 setting()   { grep -qx "AT_REST_FORMAT=\"$1\"" "$PC/host/install.env"; }
 marked()    { [[ -f "$T/vm/axiam-tech/at-rest-new" ]]; }
 # The steps that change something or look at values, in order.
-steps()     { grep -E '^(backup|started|rekey)' "$T/last" | tr '\n' ';'; }
+steps()     { grep -E '^(backup|restore|started|rekey)' "$T/last" | tr '\n' ';'; }
 steps_are() { [[ "$(steps)" == "$1" ]] || { echo "steps: $(steps)" >> "$T/out"; return 1; }; }
 
 CASE="upgrade without the option"
@@ -279,19 +287,69 @@ rm "$T/state/no_answer"
 CASE="way back, interrupted and repeated"
 sed -i 's/^AXIAM_IMAGE_TAG=.*/AXIAM_IMAGE_TAG="1.9.2"/; s/^AXIAM_TAG=.*/AXIAM_TAG="v1.9.2"/' "$PC/host/install.env"
 echo "--to-legacy 130" > "$T/state/fault"
+run "" upgrade --encrypt-old-format --dry-run
+check "dry run changes nothing" steps_are ""
+run "old format" upgrade --encrypt-old-format --without-backup
+check "needs a backup" says "does not run without a backup"
+check "nothing done" steps_are ""
+echo 999999999999 > "$T/state/db_kb"
 run "old format" upgrade --encrypt-old-format
+check "no disk" says "Not enough disk"
+check "nothing done without disk" steps_are ""
+echo 100 > "$T/state/db_kb"
+touch "$T/state/backup_fails"
+run "old format" upgrade --encrypt-old-format
+check "no backup, no way back" test "$RC" != 0
+check "nothing rewritten" steps_are "backup;"
+check "setting untouched" not grep -q "^AT_REST_FORMAT=" "$PC/host/install.env"
+rm "$T/state/backup_fails"
+echo "--to-legacy 130" > "$T/state/fault"
+run "old format" upgrade --encrypt-old-format --without-vault
 check "fails" test "$RC" != 0
 check "says run again" says "continues where it stopped"
 check "still marked" marked
+check "passes --without-vault on" grep -q -- "--without-vault" "$T/backup_args"
 run "old format" upgrade --encrypt-old-format
 check "succeeds" test "$RC" = 0
-check "order" steps_are "started compat_1_8 1.9.2;rekey --to-legacy;rekey --status;"
+check "order" steps_are "rekey --status;backup;started compat_1_8 1.9.2;rekey --to-legacy;rekey --status;"
 check "old form" is "$T/state/values" "0 0 5"
 check "install.env" setting compat_1_8
 check "mark gone" not marked
+touch "$T/vm/axiam-tech/at-rest-new"
+run "" upgrade --encrypt-old-format
+check "nothing left succeeds" test "$RC" = 0
+check "without a backup or restart" steps_are "rekey --status;rekey --status;"
+check "and clears the mark" not marked
 run rollback rollback --keep-data 1.8.0
 check "1.8 is now allowed" test "$RC" = 0
 check "runs 1.8" is "$T/state/image" 1.8.0
+
+CASE="rollback to a 1.8 archive on a switched VM"
+vm 1.8.0
+run upgrade upgrade --encrypt-new-format 1.9.0
+archive="$T/backups/axiam-1.8.0-x.tar"
+check "switched" marked
+touch "$T/state/restore_fails"
+run rollback rollback "$archive"
+check "a failed restore fails" test "$RC" != 0
+check "version as before" grep -qx 'AXIAM_IMAGE_TAG="1.9.0"' "$PC/host/install.env"
+check "format as before" setting envelope
+check "nothing started" steps_are "restore;"
+sed -i '/^AT_REST_FORMAT=/d' "$PC/host/install.env"
+run rollback rollback "$archive"
+check "unset stays unset after a failed restore" setting ""
+rm "$T/state/restore_fails"
+touch "$T/state/prepare_fails"
+sed -i '/^AT_REST_FORMAT=/d' "$PC/host/install.env"
+run rollback rollback "$archive"
+check "a failed preparation fails" test "$RC" != 0
+check "unset stays unset after a failed preparation" setting ""
+rm "$T/state/prepare_fails"
+run rollback rollback "$archive"
+check "goes through" test "$RC" = 0
+check "order" steps_are "restore;started compat_1_8 1.8.0;"
+check "mark gone" not marked
+check "old values" is "$T/state/values" "0 0 5"
 
 CASE="health failure after the switch"
 vm 1.8.0
@@ -351,7 +409,7 @@ check "upgraded, not switched" steps_are "backup;started compat_1_8 1.9.0;rekey 
 
 CASE="unreadable status"
 vm 1.9.0
-echo "--status garbled" > "$T/state/fault"
+touch "$T/state/garbled"
 echo compat_1_8 > "$T/state/format"
 run "old format" upgrade --encrypt-old-format
 check "fails closed" test "$RC" != 0

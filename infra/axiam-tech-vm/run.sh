@@ -9,7 +9,7 @@
 #   ./run.sh backup                               back up the VM's data, prove it, copy it here
 #   ./run.sh upgrade [--dry-run] <version>        back up, then move the VM to a release (UPGRADE.md)
 #   ./run.sh upgrade --encrypt-new-format [<version>]   the same, then switch to the 1.9 encryption format
-#   ./run.sh upgrade --encrypt-old-format         back to the 1.8 encryption format (before a rollback)
+#   ./run.sh upgrade --encrypt-old-format         back up, then back to the 1.8 encryption format
 #   ./run.sh rollback <archive>                   go back: old release, database of the backup
 #   ./run.sh rollback --keep-data <version>       go back: old release, present database
 #   ./run.sh rebuild <archive>                    a lost VM: fill a new, empty one (runbook §13.3)
@@ -168,23 +168,39 @@ encrypt_remains() {
     - Going back to 1.8 now needs ./run.sh upgrade --encrypt-old-format first.
 REMAINS
 }
-# The way back: compat_1_8, restart, rewrite, prove it (UPGRADE.md).
-encrypt_old_format() { # encrypt_old_format <running version> <dry>
-    local cur="$1" again="Run ./run.sh upgrade --encrypt-old-format again: it continues where it stopped."
+# What a failed rollback puts back. Empty is "unset": install.sh then keeps the VM's.
+restore_format() { # restore_format <target version> <AT_REST_FORMAT before>
+    ! before_19 "$1" || set_format "$2"
+}
+# The way back: back up, compat_1_8, restart, rewrite, prove it (UPGRADE.md).
+encrypt_old_format() { # encrypt_old_format <running version> <dry> <backup> [backup args]
+    local cur="$1" dry="$2" backup="$3" again="Run ./run.sh upgrade --encrypt-old-format again: it continues where it stopped."
+    shift 3
     if before_19 "$cur"; then
         local mark; mark="$(format_mark)"
         [[ "$mark" == old ]] || die "The VM runs $cur, but it was switched to the new format and never back. Do not start anything; restore the backup (./run.sh rollback <archive>)."
         ok "The VM runs $cur, which knows the old format only. Nothing to do."
         return 0
     fi
+    [[ -n "$backup" ]] || die "--encrypt-old-format does not run without a backup. Nothing was changed."
     cat <<PLAN
 
   Back to the 1.8 encryption format, on $cur
-    1. AT_REST_FORMAT=compat_1_8, restart AXIAM, checks.
-    2. axiam-server rekey --to-legacy, then --status: nothing new may be left.
+    1. backup: asks for 3 Vault shares, STOPS AXIAM, copies, checks, brings the copy here.
+    2. AT_REST_FORMAT=compat_1_8, start AXIAM, checks.
+    3. axiam-server rekey --to-legacy, then --status: nothing new may be left.
 PLAN
-    if [[ -n "$2" ]]; then ok "Dry run: nothing was changed."; return 0; fi
+    if [[ -n "$dry" ]]; then ok "Dry run: nothing was changed."; return 0; fi
+    if vm_query format left old >/dev/null 2>&1; then
+        "$HERE/run.sh" data format verify old || die "The status changed while it was read. $again"
+        set_format compat_1_8
+        ok "AXIAM runs in compat_1_8 and no value in the new format is left. Nothing to do."
+        return 0
+    fi
+    vm_query room || die "Nothing was changed."
     confirm "old format" "Type old format to go on: "
+    "$HERE/run.sh" backup --leave-stopped "$@" \
+        || die "No good backup, so nothing was rewritten. If AXIAM does not answer: ./run.sh up"
     set_version "$cur"
     set_format compat_1_8
     "$HERE/run.sh" install --from config \
@@ -324,7 +340,7 @@ case "$CMD" in
         ver="${ver:-$cur}"
         if [[ "$format" == old ]]; then
             [[ "$ver" == "$cur" ]] || die "--encrypt-old-format works on the release that runs ($cur): give no version."
-            encrypt_old_format "$cur" "$dry"
+            encrypt_old_format "$cur" "$dry" "$backup" ${vault[@]+"${vault[@]}"}
             exit
         fi
         older "$ver" "$cur" && die "The VM runs $cur, which is newer than $ver. Going back is ./run.sh rollback (UPGRADE.md)."
@@ -501,12 +517,13 @@ PLAN
         if before_19 "$ver"; then set_format compat_1_8; fi
         set_version "$ver"
         "$HERE/run.sh" install --from checkout --until edge \
-            || { set_version "$cur"; [[ -z "$was_format" ]] || set_format "$was_format"
+            || { set_version "$cur"; restore_format "$ver" "$was_format"
                  die "The preparation failed. Nothing was replaced; host/install.env names $cur again."; }
         if [[ -n "$archive" ]]; then
             send_archive "$archive"
             "$HERE/run.sh" data restore "axiam-tech-backups/$(basename "$archive")" \
-                || { set_version "$cur"; die "The restore did not finish; host/install.env names $cur again. Read the messages above before you start anything."; }
+                || { set_version "$cur"; restore_format "$ver" "$was_format"
+                     die "The restore did not finish; host/install.env names $cur again. Read the messages above before you start anything."; }
         fi
         "$HERE/run.sh" install --from config || die "$ver did not come up cleanly: read the messages above."
         ok "The VM runs $ver again."

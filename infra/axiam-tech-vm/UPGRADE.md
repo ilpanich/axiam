@@ -279,9 +279,13 @@ says when `envelope_only` is possible. Later upgrades stay on the new format.
 **The way back** to 1.8 starts on 1.9:
 
 ```bash
-./run.sh upgrade --encrypt-old-format      # compat_1_8, restart, rekey --to-legacy, status
+./run.sh upgrade --encrypt-old-format      # backup, compat_1_8, rekey --to-legacy, status
 ./run.sh rollback --keep-data <1.8 version>
 ```
+
+It takes the same backup as an upgrade first (three shares; `--without-vault` is allowed,
+`--without-backup` is not), because it rewrites every stored secret. With nothing left to rewrite
+it takes none and changes nothing on the running server.
 
 `rollback --keep-data` and `install` refuse a release before 1.9 until the first command has proven
 that no value in the new form is left. If 1.9 is too broken for it, restore a backup

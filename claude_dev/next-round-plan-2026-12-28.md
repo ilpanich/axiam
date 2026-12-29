@@ -355,3 +355,11 @@ a restart", a source test that misses other key constructors, a warning when a r
 a deployment.
 
 Threat model 2.51.0: T-19, T-103 and T-111 are open and name ilpanich/axiam#1142; 25 threats are open instead of 22.
+
+### B3 (#1105, VM scripts): `cd43dfc`, `b2434d0`
+
+`./run.sh upgrade --encrypt-new-format [<version>]` checks, backs up, upgrades in the 1.8 form, switches to `envelope`, runs `rekey` and requires a
+status without old values. `--encrypt-old-format` is the way back, with its own backup. Both can be repeated after an interruption. A mark on the VM
+keeps a release before 1.9 away while new values may exist; a plain upgrade changes nothing. The first tests of these scripts
+(`infra/axiam-tech-vm/tests/encrypt_format_test.sh`, in CI) use stand-ins for docker, SSH and the server. *Open:* `remaining()` in `axiam-tech-data`
+must read what the real `rekey --status` prints (4e); a run with the real binary (wave 7); nothing was tried on the VM.

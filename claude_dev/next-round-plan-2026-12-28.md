@@ -369,5 +369,16 @@ must read what the real `rekey --status` prints (4e); a run with the real binary
 One implementation of the stored form (`axiam-core/src/at_rest.rs`, feature `at-rest`), seven optional previous keys, the format setting, and its use
 for MFA secrets, passkeys, OPAQUE setups, and CA, SAML and OpenPGP keys. Fixed vectors were computed separately; values written by the 1.8.0 code
 are test fixtures. No migration, no contract change. A passkey that cannot be decrypted is now logged instead of hidden, and `Debug` of `AuthConfig`
-no longer prints keys. *Different from the design:* the id of a federation provider is not known when its secret is sealed. *Open:* the previous
-keys of the remaining tables have no effect before task 4d, so 1.9.0 needs 4d; no 1.8.0 binary has read data written by this version yet (wave 7).
+no longer prints keys. *Different from the design:* the id of a federation provider is not known when its secret is sealed. *Open:* no 1.8.0 binary
+has read data written by this version yet (wave 7). The remaining tables follow in the next entry.
+
+### B2, second part (#1105, tasks 4d and 4e): `9bbbd6d`, `2a57fd3`, `446e9f5`, `60d591b`, `3a8a874`, `afa4170`, `765dc77`
+
+Webhook, federation, mail, directory, SCIM, SSF, CIBA and export values use the same implementation, so the seven previous keys and the format now work
+for every encrypted field. `axiam-server rekey` counts, rewrites, tries out and goes back to the 1.8 form. It replaces a value only if it still is the one that
+was read, so it can run beside servers and be repeated. One list of fields drives it; a field without an entry does not compile, and a test compares the list
+with the schema. *Different from the design:* a row changed meanwhile is counted and left to the next run; the command uses its own database connection, because
+the ordinary one redefines the root user and would sign out running servers. *Also:* `Debug` of `AppConfig` shows no key; a JWT rollover key that comes only
+from the environment is reported at start; three tests of the audit replay recipe that `f2e6133` had broken pass again. *Tests:* about 4,000 in the
+affected crates, `rekey_test` also with the built binary against SurrealDB 4.0.0. *Open:* `rekey` beside a serving server, with Vault, and as a
+Kubernetes Job (wave 7); the CI variable for these tests has not run in CI yet.

@@ -346,3 +346,14 @@ too (it was ignored).
 the organization by `slug` or `id`. Other organizations in the list cannot be opened (`403`, as before).
 
 **What to do.** Check such scripts. Nothing else.
+
+## The consent screen names the application (#1114)
+
+**What changes.** The consent screen shows the registered name of the application and where the sign-in
+returns to. A self-registered application (dynamic registration, client metadata URL) chose its name itself,
+and the screen says that nobody checked it.
+
+**Who is affected.** Deployments whose users see the consent screen. A browser automation that reads the
+screen finds more text on it; the two buttons and their ids are unchanged.
+
+**What to do.** Nothing. Tell users to check the address, not the name, if you allow self-registration.

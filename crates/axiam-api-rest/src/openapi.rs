@@ -205,6 +205,7 @@ use crate::handlers;
         // GDPR Art. 7 consent (X7 G8 / W7) — the self-service list, and the
         // grant and withdrawal the consent screen drives.
         handlers::gdpr::list_own_consents,
+        handlers::gdpr::get_oidc_consent_client,
         handlers::gdpr::grant_oidc_scope_consent,
         handlers::gdpr::withdraw_oidc_scope_consent,
         handlers::scim_tokens::create,
@@ -730,6 +731,7 @@ use crate::handlers;
         axiam_core::models::user::Address,
         handlers::gdpr::ConsentView,
         handlers::gdpr::GrantScopeConsent,
+        handlers::gdpr::ConsentClientInfo,
         // Settings
         axiam_core::models::settings::SecuritySettings,
         axiam_core::models::settings::SetOrgSettings,

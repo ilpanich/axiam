@@ -634,7 +634,8 @@ impl actix_web::FromRequest for AuthenticatedUser {
 /// **not** mint for an OAuth2 client (T-447, #681).
 ///
 /// For an approval surface — the device verification page, the OIDC
-/// scope-consent grant and withdraw (`/account/consents/oidc-scopes`, S-3),
+/// scope-consent grant and withdraw (`/account/consents/oidc-scopes`, S-3), the
+/// consent screen's client lookup (`/account/consents/oidc-client`, #1114),
 /// and the GDPR export request, export download and erasure request
 /// (`/account/export`, `/account/export/{token}`, `/account/delete`, S-3b), and
 /// the credential-management routes (WebAuthn registration start and finish,

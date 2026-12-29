@@ -2333,3 +2333,186 @@ async fn s2r3_a_pushed_request_survives_the_consent_page() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// #1114: what the consent screen may show about a client
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/account/consents/oidc-client`: the status and the body.
+async fn client_info(
+    app: &impl TestApp,
+    token: &str,
+    client_id: &str,
+    redirect_uri: Option<&str>,
+) -> (u16, serde_json::Value) {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("client_id", client_id);
+    if let Some(uri) = redirect_uri {
+        query.append_pair("redirect_uri", uri);
+    }
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/api/v1/account/consents/oidc-client?{}",
+            query.finish()
+        ))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .to_request();
+    let resp = test::call_service(app, req).await;
+    let status = resp.status().as_u16();
+    let body = test::read_body(resp).await;
+    (
+        status,
+        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+async fn set_client_column(fx: &Fixture, client_id: &str, set: &str, value: String) {
+    fx.db
+        .query(format!(
+            "UPDATE oauth2_client SET {set} = $value WHERE client_id = $client_id"
+        ))
+        .bind(("value", value))
+        .bind(("client_id", client_id.to_owned()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+}
+
+#[actix_rt::test]
+async fn the_consent_screen_is_told_the_clients_name_origin_and_standing() {
+    let fx = setup().await;
+    let auth = test_auth_config();
+    let app = test_app!(fx.db, auth);
+    let admin = admin_jwt(&auth, &fx);
+    let client_id = create_client(
+        &app,
+        &admin,
+        serde_json::json!({
+            "name": "Shop",
+            "redirect_uris": [
+                "https://shop.example/oauth/callback",
+                "https://shop.example/other",
+                "http://127.0.0.1/cb",
+            ],
+            "grant_types": ["authorization_code"],
+            "scopes": ["openid"],
+        }),
+    )
+    .await;
+
+    // The registered URI the request names decides the origin.
+    let (status, body) = client_info(
+        &app,
+        &admin,
+        &client_id,
+        Some("https://shop.example/oauth/callback"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "client_id": client_id,
+            "name": "Shop",
+            "redirect_origins": ["https://shop.example"],
+            "verified": true,
+        })
+    );
+
+    // RFC 8252: a loopback request may carry any port; the origin shown is the
+    // registered one.
+    let (_, body) = client_info(&app, &admin, &client_id, Some("http://127.0.0.1:5000/cb")).await;
+    assert_eq!(
+        body["redirect_origins"],
+        serde_json::json!(["http://127.0.0.1"])
+    );
+
+    // No redirect URI (PAR), or one that is not registered: every registered
+    // origin, once each, and never the presented value.
+    for presented in [None, Some("https://evil.example/oauth/callback")] {
+        let (_, body) = client_info(&app, &admin, &client_id, presented).await;
+        assert_eq!(
+            body["redirect_origins"],
+            serde_json::json!(["https://shop.example", "http://127.0.0.1"]),
+            "{presented:?}"
+        );
+    }
+
+    // A client nobody vetted is not verified.
+    for managed_by in ["dcr", "cimd"] {
+        set_client_column(&fx, &client_id, "managed_by", managed_by.into()).await;
+        let (_, body) = client_info(&app, &admin, &client_id, None).await;
+        assert_eq!(body["verified"], false, "{managed_by}");
+        assert_eq!(body["name"], "Shop", "{managed_by}");
+    }
+
+    // Its name is its own choice: no control or direction characters, bounded.
+    let hostile = format!("  Ba\u{202e}nk\u{2066}\n\u{200b}{}", "x".repeat(300));
+    set_client_column(&fx, &client_id, "name", hostile).await;
+    let (_, body) = client_info(&app, &admin, &client_id, None).await;
+    let name = body["name"].as_str().expect("name");
+    assert_eq!(name, format!("Bank{}…", "x".repeat(96)));
+}
+
+#[actix_rt::test]
+async fn another_tenants_client_is_answered_like_an_unknown_one() {
+    let fx = setup().await;
+    let auth = test_auth_config();
+    let app = test_app!(fx.db, auth);
+    let admin = admin_jwt(&auth, &fx);
+    let client_id = create_client(
+        &app,
+        &admin,
+        serde_json::json!({
+            "name": "Elsewhere",
+            "redirect_uris": [REDIRECT_URI],
+            "grant_types": ["authorization_code"],
+            "scopes": ["openid"],
+        }),
+    )
+    .await;
+    set_client_column(&fx, &client_id, "tenant_id", Uuid::new_v4().to_string()).await;
+
+    let (foreign_status, foreign) = client_info(&app, &admin, &client_id, None).await;
+    let unknown_id = format!("oa_{}", Uuid::new_v4().simple());
+    let (unknown_status, unknown) = client_info(&app, &admin, &unknown_id, None).await;
+    assert_eq!((foreign_status, unknown_status), (404, 404));
+    assert_eq!(foreign["error"], unknown["error"]);
+    // The same message but for the id the caller itself sent.
+    assert_eq!(
+        foreign["message"]
+            .as_str()
+            .map(|m| m.replace(&client_id, "ID")),
+        unknown["message"]
+            .as_str()
+            .map(|m| m.replace(&unknown_id, "ID")),
+    );
+    assert!(!foreign.to_string().contains("Elsewhere"));
+}
+
+/// A console sign-in's, like the grant and withdraw routes beside it.
+#[actix_rt::test]
+async fn a_clients_token_cannot_read_what_the_consent_screen_shows() {
+    let fx = setup().await;
+    let auth = test_auth_config();
+    let app = test_app!(fx.db, auth);
+    let admin = admin_jwt(&auth, &fx);
+    let client_id = create_client(
+        &app,
+        &admin,
+        serde_json::json!({
+            "name": "Shop",
+            "redirect_uris": [REDIRECT_URI],
+            "grant_types": ["authorization_code"],
+            "scopes": ["openid"],
+        }),
+    )
+    .await;
+    let token = userinfo_token(&auth, &fx, &["openid"], Some(&client_id));
+
+    let (status, body) = client_info(&app, &token, &client_id, None).await;
+    assert_eq!(status, 403);
+    assert_eq!(body["error"], "authorization_denied");
+}

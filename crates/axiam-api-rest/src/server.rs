@@ -2082,6 +2082,10 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                 .route(web::get().to(handlers::gdpr::list_own_consents::<C>)),
         )
         .service(
+            web::resource("/account/consents/oidc-client")
+                .route(web::get().to(handlers::gdpr::get_oidc_consent_client::<C>)),
+        )
+        .service(
             web::resource("/account/consents/oidc-scopes")
                 .route(web::post().to(handlers::gdpr::grant_oidc_scope_consent::<C>)),
         )

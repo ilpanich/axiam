@@ -147,6 +147,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The consent screen shows the application's name and the origin the sign-in returns to, beside its
+  `client_id`. The name of a self-registered application is marked as unchecked. Both come from the
+  registration, through the new `GET /api/v1/account/consents/oidc-client`
+  ([#1114](https://github.com/ilpanich/axiam/issues/1114)).
 - `GET /api/v1/organizations` lists every organization to a deployment operator signed in to AXIAM itself
   (the conditions of creating one); everyone else still gets their own only. It is a list: another
   organization cannot be opened or changed. `search` now works, by name, slug or ID, and `total` counts the

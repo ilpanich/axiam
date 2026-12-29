@@ -48,6 +48,11 @@ export interface ConsentRequest {
   /** The relying party, verbatim from the authorization request. */
   clientId: string;
   /**
+   * The request's `redirect_uri`, absent for a pushed request. Only ever sent
+   * to the server, which matches it against the registration; never shown.
+   */
+  redirectUri?: string;
+  /**
    * What the answer covers. For `client`, every scope the request names, once
    * each: the server names that record by the whole set. For `release`, the
    * sensitive scopes, in the canonical order `SENSITIVE_SCOPES` declares — not
@@ -83,9 +88,25 @@ export function parseConsentRequest(
     (params.get("scope") ?? "").split(/\s+/).filter((s) => s !== ""),
   );
   const sensitive = SENSITIVE_SCOPES.filter((s) => asked.has(s));
+  const redirectUri = params.get("redirect_uri") || undefined;
   return sensitive.length > 0
-    ? { kind: "release", clientId, scopes: sensitive }
-    : { kind: "client", clientId, scopes: [...asked] };
+    ? { kind: "release", clientId, redirectUri, scopes: sensitive }
+    : { kind: "client", clientId, redirectUri, scopes: [...asked] };
+}
+
+/** How many characters of a client's name the consent screen shows. */
+const MAX_CLIENT_NAME = 100;
+
+/**
+ * A client's name, as text safe to show: the client chose it, so control and
+ * format characters (bidirectional overrides among them) are removed and the
+ * length is bounded. The server does the same; this does not rely on it.
+ */
+export function displayClientName(raw: string): string {
+  const chars = [...raw.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim()];
+  return chars.length > MAX_CLIENT_NAME
+    ? `${chars.slice(0, MAX_CLIENT_NAME).join("")}…`
+    : chars.join("");
 }
 
 /**

@@ -810,6 +810,97 @@ pub struct GrantScopeConsent {
     pub scopes: Vec<String>,
 }
 
+/// The client a consent screen asks about.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ConsentClientQuery {
+    /// The `client_id` of the authorization request.
+    pub client_id: String,
+    /// The request's `redirect_uri`, if it carries one. Only matched against
+    /// the registration; never echoed.
+    pub redirect_uri: Option<String>,
+}
+
+/// What a consent screen may show about a client.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ConsentClientInfo {
+    pub client_id: String,
+    /// The registered name, without control or direction characters and at
+    /// most 100 characters. A self-registered client chose it itself.
+    pub name: String,
+    /// The origin of the registered redirect URI matching `redirect_uri`, or
+    /// every registered origin when none matches or none was given.
+    pub redirect_origins: Vec<String>,
+    /// `true` only for a client an administrator registered.
+    pub verified: bool,
+}
+
+/// How many characters of a client's name are returned.
+const MAX_CLIENT_NAME: usize = 100;
+
+/// A client's name as a person may be shown it. The client may have chosen it,
+/// so nothing in it may reorder or hide the text around it.
+fn display_client_name(name: &str) -> String {
+    let visible: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c,
+                    '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{feff}'
+                    | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}' | '\u{fff9}'..='\u{fffb}'
+                    | '\u{e0000}'..='\u{e007f}')
+        })
+        .collect();
+    let visible = visible.trim();
+    match visible.char_indices().nth(MAX_CLIENT_NAME) {
+        Some((end, _)) => format!("{}…", &visible[..end]),
+        None => visible.to_owned(),
+    }
+}
+
+/// `GET /api/v1/account/consents/oidc-client` — what the consent screen shows.
+///
+/// The client is looked up in the caller's own tenant, so another tenant's
+/// client is answered exactly like an unknown one. A [`ConsoleSignIn`], like the
+/// grant the screen goes on to record.
+#[utoipa::path(
+    get,
+    path = "/api/v1/account/consents/oidc-client",
+    tag = "gdpr",
+    params(ConsentClientQuery),
+    responses(
+        (status = 200, description = "The client's name, origins and standing",
+         body = ConsentClientInfo),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "The token is not a console sign-in's: AXIAM minted it for an OAuth2 client"),
+        (status = 404, description = "No such client in the caller's tenant"),
+    ),
+    security(("bearer" = []))
+)]
+pub async fn get_oidc_consent_client<C: Connection + Clone>(
+    ConsoleSignIn(user): ConsoleSignIn,
+    state: web::Data<AppState<C>>,
+    query: web::Query<ConsentClientQuery>,
+) -> Result<HttpResponse, AxiamApiError> {
+    let query = query.into_inner();
+    let client = axiam_core::repository::OAuth2ClientRepository::get_by_client_id(
+        &state.oauth2_client_repo,
+        user.principal_tenant_id,
+        &query.client_id,
+    )
+    .await?;
+    Ok(HttpResponse::Ok().json(ConsentClientInfo {
+        name: display_client_name(&client.name),
+        redirect_origins: axiam_oauth2::redirect_uri::registered_origins(
+            &client.redirect_uris,
+            query.redirect_uri.as_deref(),
+        ),
+        verified: !client.managed_by.is_external(),
+        client_id: client.client_id,
+    }))
+}
+
 /// `GET /api/v1/account/consents` — the caller's own consent records.
 ///
 /// Art. 7(1) says a controller must be able to demonstrate that consent was

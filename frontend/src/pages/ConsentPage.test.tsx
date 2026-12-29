@@ -264,6 +264,89 @@ describe("a client that registered itself", () => {
   });
 });
 
+/** #1114. What the server, not the URL, says about the client asking. */
+describe("who is asking", () => {
+  const request = (extra = "") =>
+    `?return_to=${encodeURIComponent(
+      `/oauth2/authorize?response_type=code&client_id=oa_mcp&scope=openid${extra}`,
+    )}`;
+  const redirect = "&redirect_uri=https%3A%2F%2Fapp.example%2Fcb";
+  const answer = (over: Record<string, unknown> = {}) =>
+    apiMock.get.mockResolvedValue({
+      data: {
+        client_id: "oa_mcp",
+        name: "Shop",
+        redirect_origins: ["https://app.example"],
+        verified: false,
+        ...over,
+      },
+    });
+  const m = MESSAGES.en;
+
+  it("shows the name and origin, and says nobody checked an unverified name", async () => {
+    answer();
+    renderConsent(request(redirect));
+
+    expect((await screen.findByText("Shop")).tagName).toBe("BDI");
+    expect(screen.getByText("https://app.example")).toBeInTheDocument();
+    expect(screen.getByText("oa_mcp")).toBeInTheDocument();
+    expect(screen.getByText(m.consentNameUnchecked)).toBeInTheDocument();
+    expect(screen.getByText(m.consentClientUnverified)).toBeInTheDocument();
+    expect(apiMock.get).toHaveBeenCalledWith(
+      "/api/v1/account/consents/oidc-client",
+      { params: { client_id: "oa_mcp", redirect_uri: "https://app.example/cb" } },
+    );
+  });
+
+  it("gives no warning for a client an administrator registered", async () => {
+    answer({ verified: true });
+    renderConsent(
+      `?return_to=${encodeURIComponent("/oauth2/authorize?client_id=oa_mcp&scope=openid+phone")}`,
+    );
+
+    expect(await screen.findByText("Shop")).toBeInTheDocument();
+    expect(screen.queryByText(m.consentNameUnchecked)).toBeNull();
+    expect(screen.queryByText(m.consentClientUnverified)).toBeNull();
+    expect(screen.queryByText(m.consentNameUnavailable)).toBeNull();
+  });
+
+  it("lists every registered origin when the server cannot pick one", async () => {
+    answer({ redirect_origins: ["https://app.example", "http://127.0.0.1"] });
+    renderConsent(request("&request_uri=urn%3Ax"));
+
+    expect(await screen.findByText("https://app.example")).toBeInTheDocument();
+    expect(screen.getByText("http://127.0.0.1")).toBeInTheDocument();
+    expect(screen.getByText(m.consentReturnsToOneOf)).toBeInTheDocument();
+    expect(apiMock.get).toHaveBeenCalledWith(
+      "/api/v1/account/consents/oidc-client",
+      { params: { client_id: "oa_mcp" } },
+    );
+  });
+
+  it("still asks, with the id and no claim of verification, when the lookup fails", async () => {
+    apiMock.get.mockRejectedValue(new Error("nope"));
+    renderConsent(request(redirect));
+
+    expect(await screen.findByText(m.consentNameUnavailable)).toBeInTheDocument();
+    expect(screen.getByText("oa_mcp")).toBeInTheDocument();
+    expect(screen.getByText(m.consentClientUnverified)).toBeInTheDocument();
+    // The value from the URL is not shown as where the sign-in returns to.
+    expect(screen.queryByText(/app\.example/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: m.consentAllowAction }),
+    ).toBeEnabled();
+  });
+
+  it("strips direction and control characters from the name and bounds it", async () => {
+    answer({ name: `Ba\u202enk\u2066\n\u200b<img src=x>${"y".repeat(300)}` });
+    renderConsent(request(redirect));
+
+    const shown = `Bank<img src=x>${"y".repeat(85)}…`;
+    expect((await screen.findByText(shown)).tagName).toBe("BDI");
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+});
+
 describe("nothing to decide", () => {
   /**
    * An off-origin `return_to` never becomes a consent question. Otherwise the

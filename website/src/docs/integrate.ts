@@ -133,6 +133,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
           { method: "POST", path: "/oauth2/userinfo", summary: "The OIDC claims, with the token in a header or (POST only) an access_token form field.", public: true },
           { method: "GET", path: "/oauth2/revocations", summary: "Hashed ids of sessions revoked within the last access-token lifetime. Optional, off by default, public by argument.", public: true },
           { method: "GET", path: "/api/v1/account/consents", summary: "The signed-in subject's own OIDC scope consents." },
+          { method: "GET", path: "/api/v1/account/consents/oidc-client", summary: "The name, return origin and verification standing of a client asking for consent." },
           { method: "POST", path: "/api/v1/account/consents/oidc-scopes", summary: "Consent to a client and an exact scope set." },
           { method: "DELETE", path: "/api/v1/account/consents/oidc-scopes", summary: "Withdraw every OIDC scope consent." },
           { method: "DELETE", path: "/api/v1/account/consents/oidc-scopes/{client_id}", summary: "Withdraw it for one client." },
@@ -152,7 +153,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
       },
       {
         type: "note",
-        text: "The three consent endpoints take **no** `user_id`: consent is the data subject's own (GDPR Art. 4(11)), so there is nothing for an administrator to give on somebody's behalf. `GET /api/v1/users/{user_id}/sessions` carries the `refresh_replay_verdict`, `refresh_replay_grace_accepted`, `refresh_replay_refused` and `refresh_replay_at` fields the admin UI's **Sessions** badges are drawn from — see [Authentication & sessions](#/docs/auth).",
+        text: "The consent endpoints take **no** `user_id`: consent is the data subject's own (GDPR Art. 4(11)), so there is nothing for an administrator to give on somebody's behalf. `GET /api/v1/users/{user_id}/sessions` carries the `refresh_replay_verdict`, `refresh_replay_grace_accepted`, `refresh_replay_refused` and `refresh_replay_at` fields the admin UI's **Sessions** badges are drawn from — see [Authentication & sessions](#/docs/auth).",
       },
       { type: "h", id: "acting-tenant", text: "Acting on another tenant" },
       {

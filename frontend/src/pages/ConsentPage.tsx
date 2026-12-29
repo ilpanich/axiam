@@ -40,11 +40,13 @@
 
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
+import { useQuery } from "@tanstack/react-query";
 
 import { Button } from "@/components/ui/button";
 import { format, resolveLocale, sanitizeDisplay, useMessages } from "@/i18n";
 import {
   type ConsentRequest,
+  displayClientName,
   parseConsentRequest,
 } from "@/lib/consentRequest";
 import { sanitizeReturnTo } from "@/lib/returnTo";
@@ -70,6 +72,16 @@ export function ConsentPage() {
 
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+
+  // #1114: the client's name and origin come from the server, never from the
+  // URL. The page works without them: a failed lookup leaves the id and a note.
+  const lookup = useQuery({
+    queryKey: ["consent-client", request?.clientId, request?.redirectUri],
+    queryFn: () =>
+      gdprService.consentClient(request!.clientId, request!.redirectUri),
+    enabled: request !== null,
+    retry: false,
+  });
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -122,6 +134,11 @@ export function ConsentPage() {
       ? scopeLabels[scope]
       : format(m.consentScopeOther, { scope });
   const forClient = request.kind === "client";
+  const client = lookup.isError ? undefined : lookup.data;
+  const name = client ? displayClientName(client.name) : "";
+  const origins = client?.redirect_origins ?? [];
+  // Unknown counts as unverified.
+  const verified = client?.verified === true;
 
   return (
     <main className="mx-auto max-w-md p-8" data-display={displayMode}>
@@ -130,32 +147,78 @@ export function ConsentPage() {
       </h1>
 
       {/*
-        The client id and the scopes reach the DOM through React value binding,
+        The client's name, the id and the scopes reach the DOM through React value binding,
         never `dangerouslySetInnerHTML` and never an attribute built by
         concatenation — the same rule `login_hint` follows on the sign-in
         page, and for the same reason: this page does not get to assume a
         registered identifier is tame. A client that registered itself chose
-        its own, possibly a URL, so it stands apart from the page's words
-        (`bdi`: its text direction stays its own) and is never a link. The
-        server tells this page no name for it.
+        its own, possibly a URL, and its own name, so both stand apart from the
+        page's words (`bdi`: their text direction stays their own) and are
+        never links.
       */}
       {forClient ? (
         <>
           <p className="mt-4">{m.consentClientIntro}</p>
-          <p className="mt-4 break-all font-mono text-sm">
-            <bdi>{request.clientId}</bdi>
-          </p>
-          <p className="mt-4 text-sm font-medium">{m.consentClientUnverified}</p>
+        </>
+      ) : (
+        <p className="mt-4">
+          {format(m.consentIntro, { client: request.clientId })}
+        </p>
+      )}
+
+      <dl className="mt-4 space-y-2 text-sm">
+        {name && (
+          <div>
+            <dt className="text-muted-foreground">{m.consentAppName}</dt>
+            <dd className="break-words text-base font-semibold">
+              <bdi>{name}</bdi>
+            </dd>
+            {!verified && <dd>{m.consentNameUnchecked}</dd>}
+          </div>
+        )}
+        {(forClient || name) && (
+          <div>
+            <dt className="text-muted-foreground">{m.consentAppId}</dt>
+            <dd className="break-all font-mono">
+              <bdi>{request.clientId}</bdi>
+            </dd>
+          </div>
+        )}
+        {origins.length > 0 && (
+          <div>
+            <dt className="text-muted-foreground">
+              {origins.length > 1
+                ? m.consentReturnsToOneOf
+                : m.consentReturnsTo}
+            </dt>
+            {origins.map((origin) => (
+              <dd key={origin} className="break-all font-mono">
+                <bdi>{origin}</bdi>
+              </dd>
+            ))}
+          </div>
+        )}
+      </dl>
+
+      {lookup.isError && (
+        <p className="mt-4 text-sm font-medium" role="status">
+          {m.consentNameUnavailable}
+        </p>
+      )}
+
+      {forClient && (
+        <>
+          {!verified && (
+            <p className="mt-4 text-sm font-medium">
+              {m.consentClientUnverified}
+            </p>
+          )}
           <p className="mt-4">
             {request.scopes.length > 0
               ? m.consentClientScopes
               : m.consentClientNoScopes}
           </p>
         </>
-      ) : (
-        <p className="mt-4">
-          {format(m.consentIntro, { client: request.clientId })}
-        </p>
       )}
 
       <ul className="mt-4 list-disc pl-6 break-words">

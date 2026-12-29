@@ -117,6 +117,7 @@ const AUTHENTICATED_SELF_SERVICE_PATHS: &[&str] = &[
     // a route-level permission could gate — the caller acts on their own
     // record or not at all.
     "/api/v1/account/consents",
+    "/api/v1/account/consents/oidc-client",
     "/api/v1/account/consents/oidc-scopes",
     "/api/v1/account/consents/oidc-scopes/{client_id}",
     // UMA 2.0 Protection API (X2). Authenticated by the `ProtectionApiToken`

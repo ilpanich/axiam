@@ -124,9 +124,75 @@ pub fn any_redirect_uri_matches(registered: &[String], presented: &str) -> bool 
         .any(|candidate| redirect_uri_matches(candidate, presented))
 }
 
+/// The origin of a redirect URI as a person may be shown it: scheme, host and
+/// port, never userinfo, path or query. A native app's private scheme has no web
+/// origin; its scheme and any host stand for it.
+fn redirect_origin(uri: &str) -> Option<String> {
+    let url = Url::parse(uri).ok()?;
+    let origin = url.origin();
+    if origin.is_tuple() {
+        return Some(origin.ascii_serialization());
+    }
+    Some(match url.host_str() {
+        Some(host) => format!("{}://{host}", url.scheme()),
+        None => format!("{}:", url.scheme()),
+    })
+}
+
+/// Where a sign-in for a client with these `registered` URIs can return to.
+///
+/// The origin of the registered URI that `presented` matches; without a match
+/// (or without a `presented` value), every registered origin once. The result
+/// comes from the registration only, never from `presented` itself.
+pub fn registered_origins(registered: &[String], presented: Option<&str>) -> Vec<String> {
+    // An exact registration first: two may differ by a loopback port only.
+    let matched = presented.and_then(|presented| {
+        registered.iter().find(|uri| *uri == presented).or_else(|| {
+            registered
+                .iter()
+                .find(|uri| redirect_uri_matches(uri, presented))
+        })
+    });
+    let uris = match matched {
+        Some(uri) => std::slice::from_ref(uri),
+        None => registered,
+    };
+    let mut origins: Vec<String> = Vec::new();
+    for origin in uris.iter().filter_map(|uri| redirect_origin(uri)) {
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    origins
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origins_come_from_the_registration_and_carry_no_userinfo_or_path() {
+        let registered = [
+            "https://user@app.example:8443/cb?x=1".to_owned(),
+            "https://app.example:8443/other".to_owned(),
+            "com.example.app:/cb".to_owned(),
+            "myapp://callback/path".to_owned(),
+        ];
+        let all = [
+            "https://app.example:8443",
+            "com.example.app:",
+            "myapp://callback",
+        ];
+        assert_eq!(registered_origins(&registered, None), all);
+        assert_eq!(
+            registered_origins(&registered, Some("https://evil.example/cb")),
+            all
+        );
+        assert_eq!(
+            registered_origins(&registered, Some("com.example.app:/cb")),
+            ["com.example.app:"]
+        );
+    }
 
     #[test]
     fn a_registered_loopback_uri_accepts_any_port() {

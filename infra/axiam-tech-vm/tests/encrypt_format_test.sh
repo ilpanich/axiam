@@ -1,21 +1,27 @@
 #!/usr/bin/env bash
 # Tests of the encryption-format switch: ./run.sh upgrade --encrypt-new-format,
-# its way back, and what keeps a release before 1.9 away from new values.
+# its way back, rollback and rebuild across it, and what keeps a release before
+# 1.9 away from new values.
 #
 #     bash infra/axiam-tech-vm/tests/encrypt_format_test.sh
 #
-# Real: run.sh, axiam-tech-data's format commands, at-rest.sh, the override
-# template and install.sh's render function. Faked on PATH, so that nothing leaves
-# this machine: tofu, ssh, scp, gpg, curl, docker and axiam-server. The fake VM
-# is a directory; the fake ssh stands in for install.sh and for the backup.
+# Real: run.sh, install.sh with its stage `config` and its order of stages,
+# at-rest.sh, axiam-tech-data with its backup, restore and rebuild.
+# Faked, so that nothing leaves this machine and nothing needs root: the other
+# stages of install.sh, Vault's part of the backup, and on PATH tofu, ssh, scp,
+# gpg, curl, sudo, getent, chown, install, sleep, docker and axiam-server. The
+# fake VM is a directory, a docker volume is a directory, and the database is one
+# file with three counts.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d)"
-trap 'rm -rf "$T"' EXIT
+trap 'rm -rf "${T:?}"' EXIT
 export T
 BIN="$T/bin"
 mkdir -p "$BIN"
+VALUES="$T/volumes/docker_surrealdb-data/values"
+export VALUES
 
 fake() { # fake <name>: an executable on PATH, its body from stdin
     { printf '#!/usr/bin/env bash\n'; cat; } > "$BIN/$1"
@@ -31,68 +37,25 @@ EOF
 fake curl <<'EOF'
 case "$*" in *token?scope*) echo '{"token":"t"}' ;; *) echo '{}' ;; esac
 EOF
-fake ssh <<'EOF'
-while [[ "$1" == -* ]]; do shift; done
-shift
-cmd="$*"
-export HOME="$T/vm"
-cd "$HOME"
-case "$cmd" in
-    "sudo bash axiam-tech-installer/install.sh"*) exec fake-install ${cmd#*install.sh} ;;
-    *"axiam-tech-data backup"*)
-        echo "backup" >> "$T/log"
-        echo "${cmd#*axiam-tech-data backup}" >> "$T/backup_args"
-        [[ ! -f "$T/state/backup_fails" ]] || { echo "✗ Vault refused the shares." >&2; exit 1; }
-        [[ "$cmd" != *--leave-stopped* ]] || echo false > "$T/state/running"
-        mkdir -p axiam-tech-backups
-        v="$(cat "$T/state/image")"
-        printf 'version=%s\n' "$v" > MANIFEST
-        cp "$T/state/values" values
-        tar -C axiam-tech -czf config.tar.gz .
-        tar -cf "axiam-tech-backups/axiam-$v-x.tar" ./MANIFEST ./values ./config.tar.gz ;;
-    *"axiam-tech-data latest")
-        f="$(ls -1t "$HOME"/axiam-tech-backups/*.tar | head -1)"
-        echo "$(sha256sum "$f" | cut -d' ' -f1) $f" ;;
-    *"axiam-tech-data restore"*)
-        echo "restore" >> "$T/log"
-        [[ ! -f "$T/state/restore_fails" ]] || { echo "✗ The database could not be kept." >&2; exit 1; }
-        WORK="$(mktemp -d "$T/work.XXXXXX")" NEW_FORMAT_MARK="$HOME/axiam-tech/at-rest-new"
-        tar -C "$WORK" -xf "${cmd##* }"
-        eval "$(sed -n '/^format_of_archive() {/,/^}/p' "$SRC_DIR/host/axiam-tech-data")"
-        format_of_archive
-        cp "$WORK/values" "$T/state/values" ;;
-    *"axiam-tech-data format marker") [[ ! -f "$T/state/no_answer" ]] || exit 255; exec bash -c "$cmd" ;;
-    *) exec bash -c "$cmd" ;;
-esac
+fake getent <<'EOF'
+echo "tester:x:1000:1000::$T/vm:/bin/bash"
 EOF
-# What install.sh does to the encryption format: its own checks and its own
-# rendering of the override, then the container that compose would create.
-fake fake-install <<'EOF'
-set -euo pipefail
-echo "install $*" >> "$T/log"
-HERE="$HOME/axiam-tech-installer"
-CONF_DIR="$HOME/axiam-tech"
-source "$HERE/at-rest.sh"
-source "$HERE/install.env"
-AT_REST_FORMAT="${AT_REST_FORMAT:-$(at_rest_configured "$CONF_DIR/compose.override.yml")}"
-at_rest_check "$AT_REST_FORMAT" "$AXIAM_IMAGE_TAG"
-[[ "$*" == "--from config" || ! -f "$T/state/prepare_fails" ]] || { echo "✗ Cannot pull." >&2; exit 1; }
-[[ "$*" == "--from config" ]] || exit 0
-at_rest_guard "$CONF_DIR" "$AXIAM_IMAGE_TAG"
-ISSUER_HOST=x APEX_HOST=x REDIRECT_APEX_TO=x MTLS_PORT=1 AXIAM_DIR=x DEPLOYMENT_OPERATORS=""
-PASSWORD_HASH_1_7_COMPAT="" AMQP_AUTHZ_REPLY_QUEUES="" JWT_PREVIOUS_KEYS_UNTIL=""
-eval "$(sed -n '/^render() {/,/^}/p' "$SRC_DIR/host/install.sh")"
-render "$HERE/compose.override.yml.tmpl" "$CONF_DIR/compose.override.yml"
-at_rest_mark "$CONF_DIR" "$AT_REST_FORMAT"
-echo "$AXIAM_IMAGE_TAG" > "$T/state/image"
-f="$(at_rest_configured "$CONF_DIR/compose.override.yml")"
-echo "${f:-compat_1_8}" > "$T/state/format"
-echo true > "$T/state/running"
-echo "started ${f:-compat_1_8} $AXIAM_IMAGE_TAG" >> "$T/log"
-if [[ -f "$T/state/unhealthy" && "${f:-compat_1_8}" == "$(cat "$T/state/unhealthy")" ]]; then
-    echo "✗ axiam-server is not healthy after 3 minutes" >&2
-    exit 1
-fi
+fake sudo <<'EOF'
+while [[ "$1" == -* ]]; do [[ "$1" != -u ]] || shift; shift; done
+exec "$@"
+EOF
+fake chown </dev/null
+fake sleep </dev/null
+# Without owners, and with /usr/local/bin inside the fake VM.
+fake install <<'EOF'
+args=()
+while (( $# )); do
+    case "$1" in
+        -o|-g) shift 2 ;;
+        *) args+=("${1/#\/usr\/local\/bin\//$T/vm-bin/}"); shift ;;
+    esac
+done
+exec /usr/bin/install "${args[@]}"
 EOF
 fake scp <<'EOF'
 [[ "$1" != -q ]] || shift
@@ -101,21 +64,137 @@ for src in "${@:1:$#-1}"; do
     if [[ "$src" == *@*:* ]]; then cp "${src#*:}" "$dest"; else cp "$src" "$T/vm/${dest#*:}"; fi
 done
 EOF
+fake ssh <<'EOF'
+while [[ "$1" == -* ]]; do shift; done
+shift
+cmd="$*"
+export HOME="$T/vm"
+cd "$HOME"
+case "$cmd" in
+    "sudo bash axiam-tech-installer/install.sh"*) exec fake-install ${cmd#*install.sh} ;;
+    "bash axiam-tech-installer/axiam-tech-data "*) exec fake-data ${cmd#*axiam-tech-data } ;;
+    axiam-tech-up*) exec fake-up ;;
+    *) exec bash -c "$cmd" ;;
+esac
+EOF
+
+# The real script, with a file sourced before its first line that begins with $2.
+fake with <<'EOF'
+awk -v f="$3" -v p="$2" '!done && index($0, p) == 1 { print "source \"" f "\""; done = 1 }
+    /^\[\[ \$EUID -eq 0 \]\]/ { next } { print } END { exit !done }' "$1" > "$1.test" \
+    || { echo "the test cannot change $1" >&2; exit 1; }
+EOF
+fake fake-install <<'EOF'
+script="$HOME/axiam-tech-installer/install.sh"
+with "$script" 'FROM=""; ONLY=' "$T/stages.sh" && SUDO_USER=tester exec bash "$script.test" "$@"
+EOF
+cat > "$T/stages.sh" <<'EOF'
+stage_preflight() {
+    [[ "$FROM" != config || ! -f "$T/state/config_fails" ]] || die "DNS: not this VM."
+    check_optional_settings
+}
+for s in base docker caddy checkout cert edge units verify; do eval "stage_$s() { :; }"; done
+stage_images() { [[ ! -f "$T/state/prepare_fails" ]] || die "Cannot pull."; }
+stage_stack() { [[ ! -f "$T/state/stack_fails" ]] || die "Vault is sealed."; fake-up; }
+EOF
+fake fake-data <<'EOF'
+[[ ! -f "$T/state/no_answer" ]] || exit 255
+case "$1" in
+    backup) echo backup >> "$T/log"; echo "$*" >> "$T/backup_args" ;;
+    restore|rebuild) echo "$1" >> "$T/log" ;;
+esac
+script="$HOME/axiam-tech-installer/axiam-tech-data"
+with "$script" 'case "${1:-}" in' "$T/data.sh" && exec bash "$script.test" "$@"
+EOF
+cat > "$T/data.sh" <<'EOF'
+snapshot_vault() { [[ ! -f "$T/state/backup_fails" ]] || die "Vault refused the shares."; echo snapshot > "$1"; }
+check_vault() { [[ -s "$1" ]]; }
+EOF
+# What compose does with the files install.sh wrote. 1.8 cannot read a new value,
+# and envelope_only refuses an old one.
+fake fake-up <<'EOF'
+source "$HOME/axiam-tech/settings.env"
+format="$(sed -n 's/^ *AXIAM__AUTH__AT_REST_FORMAT: "\(.*\)".*/\1/p' "$HOME/axiam-tech/compose.override.yml")"
+echo "$AXIAM_IMAGE_TAG" > "$T/state/image"
+echo "$format" > "$T/state/format"
+echo true > "$T/state/running"
+echo "started ${format:-compat_1_8} $AXIAM_IMAGE_TAG" >> "$T/log"
+read -r cur oth old < "$VALUES"
+if [[ "$AXIAM_IMAGE_TAG" == 1.[0-8].* ]] && (( cur > 0 )); then echo "CANNOT READ $cur new values" >> "$T/log"; fi
+if [[ "$format" == envelope_only ]] && (( old > 0 )); then echo "CANNOT READ $old old values" >> "$T/log"; fi
+if [[ -f "$T/state/unhealthy" && "${format:-compat_1_8}" == "$(cat "$T/state/unhealthy")" ]]; then
+    echo "✗ axiam-server is not healthy after 3 minutes" >&2
+    exit 1
+fi
+EOF
 fake docker <<'EOF'
+last="${!#}"
+running="$T/state/running"
+[[ "$last" == axiam-server ]] || running="$T/state/running-$last"
 case "$1" in
     inspect)
         case "$*" in
             *Config.Image*) echo "ghcr.io/ilpanich/axiam/server:$(cat "$T/state/image")" ;;
-            *State.Running*) cat "$T/state/running" ;;
-            *Config.Env*) echo "AXIAM__AUTH__AT_REST_FORMAT=$(cat "$T/state/format")" ;;
-            *Mounts*) echo db-volume ;;
+            *State.Running*) cat "$running" 2>/dev/null || echo true ;;
+            *Config.Env*) f="$(cat "$T/state/format")"; [[ -z "$f" ]] || echo "AXIAM__AUTH__AT_REST_FORMAT=$f" ;;
+            *'"/data"'*) echo docker_surrealdb-data ;;
         esac ;;
-    run) printf '%s\t/v\n' "$(cat "$T/state/db_kb")" ;;
-    exec) [[ "$(cat "$T/state/running")" == true ]] || exit 1; shift 3; exec axiam-server "$@" ;;
+    stop)
+        [[ "$last" != axiam-surrealdb || ! -f "$T/state/restore_fails" ]] || exit 1
+        echo false > "$running" ;;
+    start) echo true > "$running" ;;
+    run)
+        shift
+        dir="" detached=""
+        while [[ "$1" == -* ]]; do
+            case "$1" in
+                -v) dir="${2%%:*}"; [[ "$dir" == /* ]] || dir="$T/volumes/$dir"; shift 2 ;;
+                -d) detached=1; shift ;;
+                --rm|-i) shift ;;
+                *) shift 2 ;;
+            esac
+        done
+        shift
+        [[ -z "$detached" ]] || exit 0
+        [[ "$1" != du ]] || { printf '%s\t/v\n' "$(cat "$T/state/db_kb")"; exit 0; }
+        [[ -d "$dir" ]] || exit 1
+        exec "${@/#\/v/$dir}" ;;
+    volume)
+        case "$2" in
+            ls) ls "$T/volumes" ;;
+            create) mkdir -p "$T/volumes/$last" ;;
+            rm) shift 2; for v in "$@"; do rm -rf "${T:?}/volumes/${v:?}"; done ;;
+            inspect) test -d "$T/volumes/$last" ;;
+        esac ;;
+    exec)
+        shift
+        [[ "$1" != -i ]] || shift
+        name="$1" program="$2"
+        shift 2
+        # The throwaway container has a volume of its own name.
+        [[ "$name" != *-check-* ]] || VALUES="$T/volumes/$name/values"
+        case "$name $program" in
+            "axiam-server /usr/local/bin/axiam-server")
+                [[ "$(cat "$T/state/running")" == true ]] || exit 1
+                exec axiam-server "$@" ;;
+            *" /surreal")
+                case "$1" in
+                    export) echo "-- TABLE DATA: user" ;;
+                    sql)
+                        read -r query
+                        case "$query" in
+                            *_migration*) echo '[[145]]' ;;
+                            "INFO FOR DB") echo '[{"tables":{"user":""}}]' ;;
+                            *) read -r cur oth old < "$VALUES"; echo "[[$((cur + oth + old))]]" ;;
+                        esac ;;
+                esac ;;
+            *) echo "no such container or file: $name $program" >&2; exit 126 ;;
+        esac ;;
+    rm|logs) ;;
     *) exit 1 ;;
 esac
 EOF
-# state/values: "<current key> <other key> <1.8 form>" rows of one table.
+# $VALUES: "<current key> <other key> <1.8 form>" rows of one table.
 fake axiam-server <<'EOF'
 image="$(cat "$T/state/image")"
 if [[ "$image" == 1.[0-8].* ]]; then echo "OLD SERVER STARTED" >> "$T/log"; exit 0; fi
@@ -124,61 +203,79 @@ shift
 op="${1:-run}"
 echo "rekey $op" >> "$T/log"
 format="$(cat "$T/state/format")"
-read -r cur oth old < "$T/state/values"
+read -r cur oth old < "$VALUES"
+# fault: "<operation> <exit code or skip> [times]"
 fault=""
-[[ ! -f "$T/state/fault" ]] || read -r fop fault < "$T/state/fault"
-if [[ -n "$fault" && "$fop" == "$op" ]]; then rm "$T/state/fault"; else fault=""; fi
+if [[ -f "$T/state/fault" ]]; then
+    read -r fop fault times < "$T/state/fault"
+    if [[ "$fop" != "$op" ]]; then fault=""
+    elif (( ${times:-1} > 1 )); then echo "$fop $fault $((times - 1))" > "$T/state/fault"
+    else rm "$T/state/fault"; fi
+fi
+unopenable=0
+[[ ! -f "$T/state/unopenable" ]] || unopenable=1
 case "$op" in
     --status)
         [[ ! -f "$T/state/garbled" ]] || { echo "status: fine"; exit 0; }
-        printf 'table                current  other  legacy\n'
-        printf 'user                 %s  %s  %s\n' "$cur" "$oth" "$old"
-        printf 'export_job           1  0  3\n'
-        [[ ! -f "$T/state/unopenable" ]] || { echo "no key opens: user abc"; exit 1; } ;;
+        printf 'table                  current     other    legacy\n'
+        printf 'user                 %9s %9s %9s\n' "$cur" "$((oth + unopenable))" "$old"
+        printf 'export_job           1  0  3\n' ;;
     run)
         [[ "$format" == envelope* ]] || exit 2
         case "$fault" in
-            "") echo "$((cur + oth + old)) 0 0" > "$T/state/values" ;;
-            skip) echo "$((cur + oth + old - 1)) 0 1" > "$T/state/values" ;;
-            *) echo "$((cur + 1)) $oth $((old - 1))" > "$T/state/values"; exit "$fault" ;;
+            "") echo "$((cur + oth + old)) 0 0" > "$VALUES" ;;
+            skip) echo "$((cur + oth + old - 1)) 0 1" > "$VALUES" ;;
+            *) echo "$((cur + 1)) $oth $((old - 1))" > "$VALUES"; exit "$fault" ;;
         esac ;;
     --to-legacy)
         [[ "$format" == compat_1_8 ]] || exit 2
         case "$fault" in
-            "") echo "0 0 $((cur + oth + old))" > "$T/state/values" ;;
-            *) echo "$((cur - 1)) $oth $((old + 1))" > "$T/state/values"; exit "$fault" ;;
+            "") echo "0 0 $((cur + oth + old))" > "$VALUES" ;;
+            skip) echo "1 0 $((cur + oth + old - 1))" > "$VALUES" ;;
+            *) echo "$((cur - 1)) $oth $((old + 1))" > "$VALUES"; exit "$fault" ;;
         esac ;;
 esac
+(( ! unopenable )) || { echo "cannot be opened, not changed: user abc: no configured key opens it" >&2; exit 1; }
 EOF
 
-export PATH="$BIN:$PATH" SRC_DIR="$SRC"
+export PATH="$BIN:$PATH"
 export AXIAM_TOFU_STATE_DIR="$T/tofu" AXIAM_TECH_BACKUP_DIR="$T/backups"
 PC="$T/pc"
 
 vm() { # vm <release>: a new fake VM on it, and a PC that matches
-    rm -rf "$T/vm" "$T/state" "$T/pc" "$T/backups" "$T/log"
-    mkdir -p "$T/vm/axiam-tech" "$T/state" "$PC/tofu/vm" "$PC/tofu/dns"
+    rm -rf "${T:?}"/{vm,vm-bin,state,volumes,pc,backups,log}
+    mkdir -p "$T/vm/axiam-tech" "$T/vm-bin" "$T/state" "$PC/tofu/vm" "$PC/tofu/dns"
+    mkdir -p "$T/vm/axiam/docker/.secrets/server-tls" "$(dirname "$VALUES")"
+    cp "$SRC/../../docker/docker-compose.prod.yml" "$T/vm/axiam/docker/"
+    printf 'AXIAM__DB__USERNAME=u\nAXIAM__DB__PASSWORD=p\n' > "$T/vm/axiam/docker/.secrets/stack-credentials.env"
+    echo ca > "$T/vm/axiam/docker/.secrets/server-tls/client-ca.pem"
     cp -r "$SRC/run.sh" "$SRC/host" "$PC/"
     sed -e "s/^AXIAM_TAG=.*/AXIAM_TAG=\"v$1\"/" -e "s/^AXIAM_IMAGE_TAG=.*/AXIAM_IMAGE_TAG=\"$1\"/" \
         -e 's/^TAG_SIGNING_KEY_FPR=.*/TAG_SIGNING_KEY_FPR="0000"/' \
         -e '$a PASSWORD_HASH_1_7_COMPAT="true"' "$SRC/host/install.env.example" > "$PC/host/install.env"
-    printf 'AXIAM_DIR=%q\nAXIAM_IMAGE_TAG=%q\nISSUER_HOST=x\nBOOTSTRAP_ADMIN_EMAIL=x\n' "$T/vm/axiam" "$1" > "$T/vm/axiam-tech/settings.env"
+    printf 'AXIAM_DIR=%q\nAXIAM_IMAGE_TAG=%q\nISSUER_HOST=id.axiam.tech\nBOOTSTRAP_ADMIN_EMAIL=x\n' "$T/vm/axiam" "$1" > "$T/vm/axiam-tech/settings.env"
+    echo "services:" > "$T/vm/axiam-tech/compose.override.yml"
     echo "$1" > "$T/state/image"
-    echo compat_1_8 > "$T/state/format"
+    echo > "$T/state/format"
     echo true > "$T/state/running"
-    echo "0 0 5" > "$T/state/values"
+    echo "0 0 5" > "$VALUES"
     echo 100 > "$T/state/db_kb"
     : > "$T/log"
 }
+lose_vm() { # what `tofu apply` gives after the old VM is gone
+    rm -rf "${T:?}"/vm/{axiam-tech,axiam-tech-backups} "${T:?}/volumes" "${T:?}"/state/{image,format}
+    mkdir "$T/volumes"
+    echo false > "$T/state/running"
+}
 
 RC=0
-run() { # run <confirmation> <run.sh args>: in a terminal, as confirm() wants one
+run() { # run <typed lines> <run.sh args>: in a terminal, as confirm() wants one
     local answer="$1"; shift
     RC=0
     printf '%s\n' "$answer" | script -qec "bash $PC/run.sh $*" /dev/null > "$T/out" 2>&1 || RC=$?
-    : > "$T/last"
     cp "$T/log" "$T/last"
     : > "$T/log"
+    check "$*: no server starts on values it cannot read" not grep "CANNOT READ" "$T/last"
 }
 
 FAILED=0
@@ -191,21 +288,38 @@ check() { # check <what> <command...>
         sed 's/^/    | /' "$T/out" | tail -15
     fi
 }
-says()      { grep -qF -- "$1" "$T/out"; }
+says()      { [[ "$(tr -s ' \r\n' ' ' < "$T/out")" == *"$1"* ]]; }
 logged()    { grep -qx -- "$1" "$T/last"; }
 not()       { ! "$@"; }
 is()        { [[ "$(cat "$1" 2>/dev/null)" == "$2" ]]; }
+values()    { is "$VALUES" "$1"; }
+runs()      { [[ "$(cat "$T/state/format")" == "$1" || ( "$1" == compat_1_8 && -z "$(cat "$T/state/format")" ) ]]; }
 setting()   { grep -qx "AT_REST_FORMAT=\"$1\"" "$PC/host/install.env"; }
-marked()    { [[ -f "$T/vm/axiam-tech/at-rest-new" ]]; }
+unset_env() { sed -i "/^$1=/d" "$PC/host/install.env"; }
+set_env()   { unset_env "$1"; echo "$1=\"$2\"" >> "$PC/host/install.env"; }
+names()     { set_env AXIAM_TAG "v$1"; set_env AXIAM_IMAGE_TAG "$1"; }
+# May this VM hold new values? As run.sh asks it.
+marked()    { [[ "$(HOME="$T/vm" bash "$PC/host/axiam-tech-data" format marker)" == new ]]; }
+archive()   { local a=("$T/backups/axiam-$1-"*.tar); printf '%s' "${a[0]}"; }
+# A user signs in with a passkey: the server writes that row again, in its form.
+sign_in() {
+    local cur oth old
+    read -r cur oth old < "$VALUES"
+    if [[ "$(cat "$T/state/format")" == envelope* ]]; then
+        (( old == 0 )) || echo "$((cur + 1)) $oth $((old - 1))" > "$VALUES"
+    else
+        (( cur == 0 )) || echo "$((cur - 1)) $oth $((old + 1))" > "$VALUES"
+    fi
+}
 # The steps that change something or look at values, in order.
-steps()     { grep -E '^(backup|restore|started|rekey)' "$T/last" | tr '\n' ';'; }
+steps()     { grep -E '^(backup|restore|rebuild|started|rekey)' "$T/last" | tr '\n' ';'; }
 steps_are() { [[ "$(steps)" == "$1" ]] || { echo "steps: $(steps)" >> "$T/out"; return 1; }; }
 
 CASE="upgrade without the option"
 vm 1.8.0
 run upgrade upgrade 1.9.0
 check "succeeds" test "$RC" = 0
-check "keeps the 1.8 form" is "$T/state/format" compat_1_8
+check "keeps the 1.8 form" runs compat_1_8
 check "no rekey" not grep -q '^rekey' "$T/last"
 check "names the option" says "--encrypt-new-format"
 check "not marked" not marked
@@ -249,7 +363,7 @@ check "succeeds" test "$RC" = 0
 check "order" steps_are "backup;started compat_1_8 1.9.0;rekey --status;started envelope 1.9.0;rekey run;rekey --status;"
 check "install.env" setting envelope
 check "marked" marked
-check "values rewritten" is "$T/state/values" "5 0 0"
+check "values rewritten" values "5 0 0"
 check "says what remains" says "envelope_only"
 check "never asked a 1.8 server" not grep -q "OLD SERVER" "$T/last"
 run "" upgrade --encrypt-new-format
@@ -260,20 +374,22 @@ check "without a backup or restart" steps_are "rekey --status;rekey --status;"
 CASE="next upgrade stays"
 run upgrade upgrade 1.9.1
 check "succeeds" test "$RC" = 0
-check "envelope" is "$T/state/format" envelope
+check "envelope" runs envelope
 check "no hint" not says "--encrypt-new-format switches"
-sed -i '/^AT_REST_FORMAT=/d' "$PC/host/install.env"
+unset_env AT_REST_FORMAT
 run upgrade upgrade 1.9.2
-check "envelope even if install.env lost the line" is "$T/state/format" envelope
+check "envelope even if install.env lost the line" runs envelope
 
 CASE="1.8 is refused while new values are left"
 run rollback rollback --keep-data 1.8.0
 check "fails" test "$RC" != 0
 check "says the way" says "--encrypt-old-format"
 check "nothing done" steps_are ""
-sed -i 's/^AXIAM_IMAGE_TAG=.*/AXIAM_IMAGE_TAG="1.8.0"/; s/^AXIAM_TAG=.*/AXIAM_TAG="v1.8.0"/' "$PC/host/install.env"
+names 1.8.0
+set_env AT_REST_FORMAT compat_1_8
 run "" install --from config
 check "install refuses too" test "$RC" != 0
+check "and says why" says "Stored values are in the new encryption format"
 check "nothing started" steps_are ""
 
 CASE="1.8 is refused while the VM cannot be asked"
@@ -285,7 +401,8 @@ check "stops at the question" not says "Type rollback"
 rm "$T/state/no_answer"
 
 CASE="way back, interrupted and repeated"
-sed -i 's/^AXIAM_IMAGE_TAG=.*/AXIAM_IMAGE_TAG="1.9.2"/; s/^AXIAM_TAG=.*/AXIAM_TAG="v1.9.2"/' "$PC/host/install.env"
+names 1.9.2
+unset_env AT_REST_FORMAT
 echo "--to-legacy 130" > "$T/state/fault"
 run "" upgrade --encrypt-old-format --dry-run
 check "dry run changes nothing" steps_are ""
@@ -312,7 +429,7 @@ check "passes --without-vault on" grep -q -- "--without-vault" "$T/backup_args"
 run "old format" upgrade --encrypt-old-format
 check "succeeds" test "$RC" = 0
 check "order" steps_are "rekey --status;backup;started compat_1_8 1.9.2;rekey --to-legacy;rekey --status;"
-check "old form" is "$T/state/values" "0 0 5"
+check "old form" values "0 0 5"
 check "install.env" setting compat_1_8
 check "mark gone" not marked
 touch "$T/vm/axiam-tech/at-rest-new"
@@ -324,32 +441,33 @@ run rollback rollback --keep-data 1.8.0
 check "1.8 is now allowed" test "$RC" = 0
 check "runs 1.8" is "$T/state/image" 1.8.0
 
+confirm=$'rollback\nid.axiam.tech'   # the second line confirms the restore
 CASE="rollback to a 1.8 archive on a switched VM"
 vm 1.8.0
 run upgrade upgrade --encrypt-new-format 1.9.0
-archive="$T/backups/axiam-1.8.0-x.tar"
+archive="$(archive 1.8.0)"
 check "switched" marked
 touch "$T/state/restore_fails"
-run rollback rollback "$archive"
+run "$confirm" rollback "$archive"
 check "a failed restore fails" test "$RC" != 0
 check "version as before" grep -qx 'AXIAM_IMAGE_TAG="1.9.0"' "$PC/host/install.env"
 check "format as before" setting envelope
 check "nothing started" steps_are "restore;"
-sed -i '/^AT_REST_FORMAT=/d' "$PC/host/install.env"
-run rollback rollback "$archive"
+unset_env AT_REST_FORMAT
+run "$confirm" rollback "$archive"
 check "unset stays unset after a failed restore" setting ""
 rm "$T/state/restore_fails"
 touch "$T/state/prepare_fails"
-sed -i '/^AT_REST_FORMAT=/d' "$PC/host/install.env"
-run rollback rollback "$archive"
+unset_env AT_REST_FORMAT
+run "$confirm" rollback "$archive"
 check "a failed preparation fails" test "$RC" != 0
 check "unset stays unset after a failed preparation" setting ""
 rm "$T/state/prepare_fails"
-run rollback rollback "$archive"
+run "$confirm" rollback "$archive"
 check "goes through" test "$RC" = 0
 check "order" steps_are "restore;started compat_1_8 1.8.0;"
 check "mark gone" not marked
-check "old values" is "$T/state/values" "0 0 5"
+check "old values" values "0 0 5"
 
 CASE="health failure after the switch"
 vm 1.8.0
@@ -362,7 +480,7 @@ check "marked, so 1.8 is refused" marked
 rm "$T/state/unhealthy"
 run upgrade upgrade --encrypt-new-format 1.9.0
 check "second run succeeds" test "$RC" = 0
-check "rewritten" is "$T/state/values" "5 0 0"
+check "rewritten" values "5 0 0"
 
 CASE="health failure of the upgrade itself"
 vm 1.8.0
@@ -383,7 +501,7 @@ for rc in 1 2 130; do
     check "no success text" not says "no value in the old form is left"
     run upgrade upgrade --encrypt-new-format
     check "second run succeeds" test "$RC" = 0
-    check "rewritten" is "$T/state/values" "5 0 0"
+    check "rewritten" values "5 0 0"
 done
 
 CASE="a row left behind by rekey"
@@ -410,7 +528,6 @@ check "upgraded, not switched" steps_are "backup;started compat_1_8 1.9.0;rekey 
 CASE="unreadable status"
 vm 1.9.0
 touch "$T/state/garbled"
-echo compat_1_8 > "$T/state/format"
 run "old format" upgrade --encrypt-old-format
 check "fails closed" test "$RC" != 0
 check "says so" says "Cannot read the output"
@@ -422,18 +539,49 @@ check "none left" test "$RC" = 0
 RC=0; echo "user: current=2, other_key=0, legacy=1" | remaining new > "$T/out" 2>&1 || RC=$?
 check "one left" test "$RC" != 0
 
-CASE="a restored database brings its mark"
-eval "$(sed -n '/^format_of_archive() {/,/^}/p' "$SRC/host/axiam-tech-data")"
-WORK="$T/work" NEW_FORMAT_MARK="$T/work/mark"
-mkdir -p "$WORK/conf"
-: > "$WORK/conf/at-rest-new"
-tar -C "$WORK/conf" -czf "$WORK/config.tar.gz" .
-format_of_archive
-check "set from an archive that has it" test -f "$NEW_FORMAT_MARK"
-rm "$WORK/conf/at-rest-new"
-tar -C "$WORK/conf" -czf "$WORK/config.tar.gz" .
-format_of_archive
-check "removed by an archive without it" test ! -e "$NEW_FORMAT_MARK"
+CASE="install.sh checks the setting itself"
+vm 1.9.0
+set_env AT_REST_FORMAT "yes"
+run "" install --from config
+check "refuses a wrong value" says "is not compat_1_8"
+names 1.8.0
+set_env AT_REST_FORMAT envelope
+run "" install --from config
+check "refuses envelope for 1.8" says "needs release 1.9.0"
+check "nothing started" steps_are ""
+check "nothing configured" not grep -q AT_REST_FORMAT "$T/vm/axiam-tech/compose.override.yml"
+
+CASE="rollback to an archive with new values"
+vm 1.8.0
+run upgrade upgrade --encrypt-new-format 1.9.0
+run "" backup
+run "old format" upgrade --encrypt-old-format
+run "rollback" rollback --keep-data 1.8.0
+check "on 1.8, with no new value" not marked
+run "$confirm" rollback "$(archive 1.9.0)"
+check "goes through" test "$RC" = 0
+check "new values are back" values "5 0 0"
+check "marked" marked
+run "rollback" rollback --keep-data 1.8.0
+check "so 1.8 is refused" test "$RC" != 0
+
+CASE="rebuild"
+share=$'rebuild\none\ntwo\nthree'
+vm 1.8.0
+run upgrade upgrade --encrypt-new-format 1.9.0
+run "" backup
+lose_vm
+run "$share" rebuild "$(archive 1.9.0)"
+check "goes through" test "$RC" = 0
+check "order" steps_are "rebuild;started envelope 1.9.0;"
+check "new values" values "5 0 0"
+check "marked" marked
+lose_vm
+run "$share" rebuild "$(archive 1.8.0)"
+check "the archive of 1.8 goes through" test "$RC" = 0
+check "in the 1.8 form" steps_are "rebuild;started compat_1_8 1.8.0;"
+check "with its values" values "0 0 5"
+check "not marked" not marked
 
 (( FAILED == 0 )) || { printf '✗ %d checks failed\n' "$FAILED"; exit 1; }
 echo "✓ encryption-format switch: all checks passed"

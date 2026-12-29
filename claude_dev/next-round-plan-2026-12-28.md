@@ -402,3 +402,14 @@ pauses until it is; from 1,000 pending events a subject's becomes its tenant's. 
 (9 failed before), 4 new for SCIM that failed before. *Remaining:* after an ambiguous datastore error, a retry that reaches another replica does not flush
 the tenant; the cache lifetime (5 seconds by default) bounds it. *Not verified:* a real broker outage with two replicas (wave 7). *Residual:* SCIM `POST`,
 `PATCH` and `/Users` and the native group and user routes flush in the request itself, so a client that disconnects between write and flush leaves the cached decision until its lifetime ends.
+
+### C2 and C7 (#1102, #1111, #1122): `96a86aa`, `d386482`, `a45a9a8`
+
+*#1102:* filing a report copies the address changes of the last seven days onto it (at most 50, oldest first; migration v148, additive), and the console lists
+them. They are read from the change notices, which exist only for a change away from a verified address. So after A → B (never verified) → C only A → B is
+listed; interface and documentation say so. *#1111:* the report of an account that was already locked owes one `account_enabled`, taken once by whichever
+write activates the account (migration v149, additive); this includes reports from before the upgrade. *#1122:* the event is sent as soon as the factor is
+stored, for TOTP and passkeys. *Tests:* new ones for all three failed before; the affected suites, Vitest for the report pages, clippy and fmt pass.
+*Not verified:* v148 and v149 on a persistent datastore with old rows (upgrade rehearsal, wave 7). *Residuals:* `POST /users/{id}/unlock` announces no
+`account_enabled` for an inactive account it activates, unlike `PUT`; the unlock of a report mails the reset to the old or the new address of that report,
+also when neither is the owner's; the history is not part of a GDPR export, as reports are not.

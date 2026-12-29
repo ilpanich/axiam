@@ -4,10 +4,12 @@
 //! `client_secret_ciphertext` (D-11), sealed by [`AtRestKeyring`] for the row it
 //! belongs to.
 
-use axiam_core::at_rest::{AtRestKeyring, Location, SealedSplit, Stored};
+use axiam_core::at_rest::{
+    AT_REST_FORMAT_VAR, AtRestFormat, AtRestKeyring, Location, SealedSplit, Stored,
+};
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::repository::{AuditLogRepository, FederationConfigRepository};
-use tracing::error;
+use tracing::{error, warn};
 use uuid::Uuid;
 
 use crate::error::FederationError;
@@ -64,7 +66,9 @@ pub fn decrypt_client_secret(
 /// 1. If `client_secret_ciphertext` is present → decrypt and return. The nonce
 ///    column does not decide: beside an envelope it is empty.
 /// 2. If only the legacy plaintext `client_secret` is present (pre-backfill
-///    row still in flight) → return as-is (fallback for deploy window).
+///    row still in flight) → return as-is (fallback for deploy window), except
+///    under `envelope_only`: anybody who can write to the database can write
+///    such a secret, without any key.
 /// 3. Otherwise → `Err(FederationError::ConfigIncomplete)`.
 pub fn decrypt_client_secret_or_legacy(
     keyring: &AtRestKeyring,
@@ -75,6 +79,11 @@ pub fn decrypt_client_secret_or_legacy(
 ) -> Result<String, FederationError> {
     match ciphertext {
         Some(ciphertext) => decrypt_client_secret(keyring, at, nonce, ciphertext),
+        None if !legacy_plaintext.is_empty() && keyring.format() == AtRestFormat::EnvelopeOnly => {
+            Err(FederationError::CryptoError(format!(
+                "{at}: an unencrypted value, refused by {AT_REST_FORMAT_VAR}=envelope_only"
+            )))
+        }
         None if !legacy_plaintext.is_empty() => {
             // Decrypt-or-legacy fallback: backfill has not run yet for this row.
             // This code path is only active during the brief boot window between
@@ -99,6 +108,9 @@ pub fn decrypt_client_secret_or_legacy(
 /// Per-row errors are logged and skipped — the loop continues to the next row.
 /// The failed rows will be retried on the next boot.
 ///
+/// Under `envelope_only` no row is migrated: an encrypted value would be
+/// accepted from then on, whoever wrote it. The rows are named in a warning.
+///
 /// Returns the number of rows successfully migrated.
 pub async fn migrate_plaintext_federation_secrets<FR, AR>(
     fed_repo: &FR,
@@ -115,6 +127,18 @@ where
     for config in rows {
         let plaintext = &config.client_secret;
         if plaintext.is_empty() {
+            continue;
+        }
+
+        if keyring.format() == AtRestFormat::EnvelopeOnly {
+            warn!(
+                config_id = %config.id,
+                tenant_id = %config.tenant_id,
+                "this federation configuration has an unencrypted client secret, which \
+                 {AT_REST_FORMAT_VAR}=envelope_only refuses. Enter the secret again. If the \
+                 stored one is genuine, start the server once with \
+                 {AT_REST_FORMAT_VAR}=envelope instead, which encrypts it"
+            );
             continue;
         }
 

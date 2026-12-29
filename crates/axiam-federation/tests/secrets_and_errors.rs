@@ -106,6 +106,26 @@ fn or_legacy_falls_back_to_plaintext() {
     assert_eq!(out, "legacy-plain");
 }
 
+/// Whoever can write to the database could otherwise set a secret of their own
+/// without any key.
+#[test]
+fn a_plaintext_secret_is_refused_under_envelope_only() {
+    let at = row();
+    let plaintext = Uuid::new_v4().to_string();
+    let read = |format| {
+        let keyring = AtRestKeyring::new(&KEY, None, format);
+        decrypt_client_secret_or_legacy(&keyring, &at, None, None, &plaintext)
+    };
+    for format in [AtRestFormat::Compat18, AtRestFormat::Envelope] {
+        assert!(read(format).is_ok_and(|secret| secret == plaintext));
+    }
+    let Err(refused) = read(AtRestFormat::EnvelopeOnly) else {
+        panic!("the plain text was accepted");
+    };
+    assert!(matches!(refused, FederationError::CryptoError(_)));
+    assert!(!refused.to_string().contains(&plaintext));
+}
+
 #[test]
 fn or_legacy_config_incomplete_when_nothing_present() {
     let err = decrypt_client_secret_or_legacy(&KEY.into(), &row(), None, None, "").unwrap_err();
@@ -387,6 +407,26 @@ async fn migrate_encrypts_plaintext_rows_and_audits() {
     assert_eq!(migrated, 2);
     assert_eq!(*fed.set_calls.lock().unwrap(), 2);
     assert_eq!(*audit.appends.lock().unwrap(), 2);
+}
+
+/// Sealing it would make the servers accept what they refuse.
+#[tokio::test]
+async fn migrate_leaves_plaintext_rows_alone_under_envelope_only() {
+    let fed = MockFedRepo {
+        rows: vec![make_config("secret-a")],
+        set_calls: Mutex::new(0),
+        fail_set: false,
+    };
+    let audit = MockAuditRepo {
+        appends: Mutex::new(0),
+        fail_append: false,
+    };
+    let keyring = AtRestKeyring::new(&KEY, None, AtRestFormat::EnvelopeOnly);
+    let migrated = migrate_plaintext_federation_secrets(&fed, &audit, &keyring)
+        .await
+        .unwrap();
+    assert_eq!(migrated, 0);
+    assert_eq!(*fed.set_calls.lock().unwrap(), 0);
 }
 
 #[tokio::test]

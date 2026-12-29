@@ -319,6 +319,13 @@ CONFORMANCE_DATE=$(date +%F) just conformance-report
 CONFORMANCE_DATE=$(date +%F) just conformance-evidence   # the REVIEW modules' screenshots
 ```
 
+### Registering with an administrator that has MFA
+
+Both registrars sign in as `AXIAM_ADMIN_USER`. When that account has MFA they ask for a TOTP
+code after the password. A code is accepted once, so each command needs a fresh one. A passkey
+needs a browser: an administrator with only a passkey must enrol TOTP as well, or provision with
+a bearer in `AXIAM_ADMIN_TOKEN`.
+
 ### The CIBA hint cap, and a CIBA run
 
 A run that drives CIBA — a FAPI-CIBA plan (none is in `conformance/plans/` yet;

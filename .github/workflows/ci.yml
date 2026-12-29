@@ -202,6 +202,11 @@ jobs:
       - name: Conformance scripts talk to the suite safely
         run: bash conformance/scripts/tests/suite_client_test.sh
 
+      # An administrator with MFA gets a 202 challenge, not a session; the
+      # registrars must complete it with a TOTP code, and only once per run.
+      - name: Conformance registrars sign in with MFA
+        run: bash conformance/scripts/tests/admin_login_test.sh
+
   build:
     name: Build
     runs-on: ubuntu-latest

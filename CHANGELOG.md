@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `just conformance-register` and `conformance-register-basic` work for an administrator with MFA: they ask
+  for a TOTP code instead of reporting a failed login.
+
 ## [1.8.0] - 2026-12-28
 
 The items marked **Breaking** can turn a request or a configuration that works on 1.7.1 into a refusal.

@@ -13,6 +13,10 @@
 # with an error about the token rather than about the credential, which sends
 # you looking in the wrong place.
 #
+# An administrator with MFA gets no session from that first call: AXIAM answers
+# 202 with a challenge token, and the session comes from POST
+# /api/v1/auth/mfa/verify with a TOTP code, which is prompted for here.
+#
 # A bearer is still honoured when AXIAM_ADMIN_TOKEN is set, for a deployment
 # that provisions with a service account's client_credentials token.
 #
@@ -40,6 +44,12 @@ axiam_ca_bundle() {
   case "$ca" in /*) echo "$ca" ;; *) echo "$HERE/$ca" ;; esac
 }
 
+# _admin_post <path> <json-body> <header-file> <body-file> — prints the status.
+_admin_post() {
+  curl -sS -o "$4" -w '%{http_code}' -D "$3" -c "$_ADMIN_JAR" \
+    -H 'Content-Type: application/json' -d "$2" "$(axiam_admin_base)$1" || true
+}
+
 admin_login() {
   : "${AXIAM_ISSUER:?set AXIAM_ISSUER in conformance/suite.env}"
   export CURL_CA_BUNDLE="${CURL_CA_BUNDLE:-$(axiam_ca_bundle)}"
@@ -57,18 +67,38 @@ admin_login() {
     read -r -s -p "[admin] password for $user in org $slug: " pass; echo
   fi
 
-  _ADMIN_JAR="$(mktemp)"; local hdr; hdr="$(mktemp)"
+  local hdr resp
+  _ADMIN_JAR="$(mktemp)"; hdr="$(mktemp)"; resp="$(mktemp)"
   # shellcheck disable=SC2064
-  trap "rm -f '$_ADMIN_JAR' '$hdr'" EXIT
+  trap "rm -f '$_ADMIN_JAR' '$hdr' '$resp'" EXIT
 
   local code
-  code=$(curl -sS -o /dev/null -w '%{http_code}' -D "$hdr" -c "$_ADMIN_JAR" \
-    -H 'Content-Type: application/json' \
-    -d "$(jq -n --arg s "$slug" --arg u "$user" --arg p "$pass" \
-          '{org_slug:$s, username_or_email:$u, password:$p}')" \
-    "$(axiam_admin_base)/api/v1/auth/login") || true
+  code=$(_admin_post /api/v1/auth/login \
+    "$(jq -n --arg s "$slug" --arg u "$user" --arg p "$pass" \
+        '{org_slug:$s, username_or_email:$u, password:$p}')" "$hdr" "$resp")
 
-  if [ "$code" != "200" ]; then
+  if [ "$code" = "202" ]; then
+    # The password was right; the account has a second factor.
+    if ! jq -e '.available_methods | index("totp")' "$resp" >/dev/null; then
+      echo "[admin] $user has no TOTP factor (methods: $(jq -c '.available_methods' "$resp"))." >&2
+      echo "[admin] A passkey needs a browser: enrol TOTP as well, or set AXIAM_ADMIN_TOKEN." >&2
+      exit 1
+    fi
+    local totp=""
+    read -r -p "[admin] TOTP code for $user (single-use: not one you already used): " totp || true
+    totp="${totp//[[:space:]]/}"
+    [ -n "$totp" ] || { echo "[admin] MFA is enabled for $user and no TOTP code was given" >&2; exit 1; }
+    code=$(_admin_post /api/v1/auth/mfa/verify \
+      "$(jq --arg c "$totp" '{challenge_token, totp_code:$c}' "$resp")" "$hdr" "$resp")
+    if [ "$code" != "200" ]; then
+      echo "[admin] TOTP code refused with HTTP $code for $user." >&2
+      echo "[admin] A code works once: wait for the next one, then retry. Failures count towards the lockout." >&2
+      exit 1
+    fi
+  elif [ "$code" = "403" ] && jq -e '.mfa_setup_required' "$resp" >/dev/null 2>&1; then
+    echo "[admin] MFA is mandatory and $user has not enrolled: sign in to the console once to set it up" >&2
+    exit 1
+  elif [ "$code" != "200" ]; then
     echo "[admin] login failed with HTTP $code for $user in org $slug" >&2
     echo "[admin] check AXIAM_ADMIN_ORG_SLUG / AXIAM_ADMIN_USER / AXIAM_ADMIN_PASSWORD" >&2
     exit 1

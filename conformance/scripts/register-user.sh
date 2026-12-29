@@ -28,11 +28,16 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
 
-# shellcheck disable=SC1091
-. "$SCRIPTS/lib-env.sh"
-conf_load
-# shellcheck disable=SC1091
-. "$SCRIPTS/lib-admin.sh"
+# Sourced from register-clients.sh, the libraries are loaded and the admin is
+# signed in already. Loading them again would drop that session and ask for a
+# second TOTP code, which AXIAM refuses if it is the one just used.
+if [[ -z "${_ADMIN_MODE:-}" ]]; then
+  # shellcheck disable=SC1091
+  . "$SCRIPTS/lib-env.sh"
+  conf_load
+  # shellcheck disable=SC1091
+  . "$SCRIPTS/lib-admin.sh"
+fi
 
 : "${AXIAM_ISSUER:?set AXIAM_ISSUER in conformance/suite.env}"
 : "${AXIAM_TENANT_ID:?set AXIAM_TENANT_ID in conformance/suite.env}"
@@ -48,8 +53,6 @@ if [[ -z "$USER_PASS" ]]; then
   USER_PASS="Conf-$(openssl rand -hex 12)!aA1"
 fi
 
-# lib-admin may already be initialised when sourced from register-clients.sh;
-# calling it again would prompt a second time.
 if [[ -z "${_ADMIN_MODE:-}" ]]; then admin_login; fi
 
 TENANT_QS="?tenant_id=${AXIAM_TENANT_ID}"

@@ -91,11 +91,19 @@ infra/axiam-tech-vm/run.sh up --window on
 ```
 
 Register the clients and the test user against the VM. The scripts sign in as
-`AXIAM_ADMIN_USER` and prompt for the password with input hidden; do not export it:
+`AXIAM_ADMIN_USER` and prompt for the password with input hidden; do not export it. With MFA
+enabled they also ask for a TOTP code (a passkey alone does not work in a terminal). A code is
+accepted once, so wait for a new one before answering the second command:
 
 ```bash
-just conformance-register && just conformance-register-basic && conformance/scripts/register-user.sh
+just conformance-register
 ```
+
+```bash
+just conformance-register-basic
+```
+
+The second command also creates the test user.
 
 Check that each client's `redirect_uris` start with `https://www.certification.openid.net/test/a/`.
 

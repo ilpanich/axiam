@@ -216,7 +216,9 @@ if [[ "$PROFILE" = "basic" ]]; then
     "CLIENT_BASIC_POST_ID=$CLIENT_BASIC_POST_ID" \
     "CLIENT_BASIC_POST_SECRET=$CLIENT_BASIC_POST_SECRET"
 
-  bash "$SCRIPTS/register-user.sh"
+  # Sourced, not run: it reuses this admin session (see its header).
+  # shellcheck disable=SC1091
+  . "$SCRIPTS/register-user.sh"
   echo "[register] suite.env updated. Next: just conformance-run-basic"
   exit 0
 fi

@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
-use axiam_core::at_rest::AtRestFormat;
+use axiam_core::at_rest::{AtRestFormat, AtRestKeyring};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
 use crate::keyring::JwtKeyring;
+use crate::opaque::OpaqueServerKeys;
 
 fn default_true() -> bool {
     true
@@ -605,6 +606,38 @@ impl std::fmt::Debug for AuthConfig {
 }
 
 impl AuthConfig {
+    /// The keys of [`Self::mfa_encryption_key`], for a service to keep.
+    #[must_use]
+    pub fn mfa_keyring(&self) -> Option<AtRestKeyring> {
+        AtRestKeyring::configured(
+            self.mfa_encryption_key.as_ref(),
+            self.mfa_encryption_key_previous.as_ref(),
+            self.at_rest_format,
+        )
+    }
+
+    /// The keys of the OPAQUE server, **both** or none.
+    ///
+    /// A deployment with one key and not the other is a misconfiguration that
+    /// would otherwise fail deep inside a login, so it resolves to `None` here
+    /// and the endpoints answer `503` — the same posture as having neither key,
+    /// which is the one an operator can actually diagnose.
+    #[must_use]
+    pub fn opaque_server_keys(&self) -> Option<OpaqueServerKeys> {
+        Some(OpaqueServerKeys {
+            session: AtRestKeyring::configured(
+                self.opaque_session_key.as_ref(),
+                self.opaque_session_key_previous.as_ref(),
+                self.at_rest_format,
+            )?,
+            setup: AtRestKeyring::configured(
+                self.opaque_setup_key.as_ref(),
+                self.opaque_setup_key_previous.as_ref(),
+                self.at_rest_format,
+            )?,
+        })
+    }
+
     /// The peppers a password is hashed and verified with.
     #[must_use]
     pub fn peppers(&self) -> crate::password::Peppers {

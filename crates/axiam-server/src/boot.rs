@@ -3658,15 +3658,10 @@ where
         // `None` unless *both* OPAQUE keys are set, which makes the OPAQUE
         // endpoints answer 503 rather than silently leaving clients on
         // password login — see `AuthConfig::opaque_session_key`.
-        opaque_server: match (config.auth.opaque_session_key, config.auth.opaque_setup_key) {
-            (Some(session_key), Some(setup_key)) => Some(axiam_auth::OpaqueServer::new(
-                axiam_auth::OpaqueServerKeys {
-                    session_key,
-                    setup_key,
-                },
-            )),
-            _ => None,
-        },
+        opaque_server: config
+            .auth
+            .opaque_server_keys()
+            .map(axiam_auth::OpaqueServer::new),
         http_client: http_client.clone(),
         jwks_cache: jwks_cache.clone(),
         crypto_semaphore: Arc::clone(&crypto_semaphore),

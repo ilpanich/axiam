@@ -125,6 +125,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use opaque_ke::rand::rngs::OsRng;
 use opaque_ke::{
@@ -132,12 +133,12 @@ use opaque_ke::{
     ServerLogin, ServerLoginParameters, ServerRegistration, ServerSetup,
 };
 
+use axiam_core::at_rest::{AtRestKeyring, Location};
 use axiam_core::models::opaque::{
     OpaqueCredential, OpaqueKsfParams, OpaqueLoginStartResponse, OpaqueMode,
     OpaqueRegisterStartResponse, OpaqueServerSetup, OpaqueSuite, ksf_wire_fields, normalize_hex,
 };
 
-use crate::crypto::{aes256gcm_decrypt, aes256gcm_encrypt};
 use crate::error::AuthError;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -374,22 +375,24 @@ pub struct OpaqueVerified {
 /// They differ in the only way that matters operationally — what rotating them
 /// costs:
 ///
-/// - `session_key` seals 120 seconds of in-flight state. Rotating it
+/// - `session` seals 120 seconds of in-flight state. Rotating it
 ///   invalidates exchanges in flight and nothing else. It can be rotated on
 ///   any schedule an operator likes.
-/// - `setup_key` encrypts each tenant's [`OpaqueServerSetup`] at rest.
+/// - `setup` encrypts each tenant's [`OpaqueServerSetup`] at rest.
 ///   Rotating it means re-encrypting those rows; **losing** it means every
 ///   registration record in every tenant becomes unopenable and the entire
 ///   estate needs a password reset.
 ///
+/// Each comes with the previous key while it is being changed (#1105).
+///
 /// Sharing one key would put the cheap rotation and the catastrophic one on
 /// the same schedule, which is how an operator ends up doing neither.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct OpaqueServerKeys {
     /// Seals in-flight exchange state.
-    pub session_key: [u8; 32],
+    pub session: AtRestKeyring,
     /// Encrypts per-tenant server key material at rest.
-    pub setup_key: [u8; 32],
+    pub setup: AtRestKeyring,
 }
 
 impl std::fmt::Debug for OpaqueServerKeys {
@@ -442,15 +445,21 @@ impl OpaqueServer {
         let mut rng = OsRng;
 
         let setup = ServerSetup::<Ristretto255Sha512>::new(&mut rng);
-        let sealed_setup = self.seal_at_rest(&setup.serialize())?;
+        let sealed_setup = self.keys.setup.seal_text(
+            &Location::opaque_setup(tenant_id, suite),
+            &Zeroizing::new(setup.serialize()),
+        )?;
 
         // A separate 32-byte key, stored beside the setup, drives the stable
         // decoy identifiers. It is per tenant so that one tenant's decoys
         // cannot be correlated with another's.
-        let mut decoy = [0u8; 32];
+        let mut decoy = Zeroizing::new([0u8; 32]);
         use opaque_ke::rand::RngCore;
-        rng.fill_bytes(&mut decoy);
-        let sealed_decoy_key = self.seal_at_rest(&decoy)?;
+        rng.fill_bytes(&mut *decoy);
+        let sealed_decoy_key = self
+            .keys
+            .setup
+            .seal_text(&Location::opaque_decoy_key(tenant_id, suite), &*decoy)?;
 
         Ok(OpaqueServerSetup {
             tenant_id,
@@ -823,13 +832,12 @@ impl OpaqueServer {
         &self,
         server_setup: &OpaqueServerSetup,
     ) -> Result<ServerSetup<Ristretto255Sha512>, AuthError> {
-        let plaintext = self.open_at_rest(&server_setup.sealed_setup)?;
-        ServerSetup::<Ristretto255Sha512>::deserialize(&plaintext).map_err(|_| {
-            AuthError::Crypto(
-                "stored OPAQUE server setup is malformed or was sealed under a different key"
-                    .into(),
-            )
-        })
+        let plaintext = self.keys.setup.open(
+            &Location::opaque_setup(server_setup.tenant_id, server_setup.suite),
+            server_setup.sealed_setup.as_str(),
+        )?;
+        ServerSetup::<Ristretto255Sha512>::deserialize(&plaintext)
+            .map_err(|_| AuthError::Crypto("stored OPAQUE server setup is malformed".into()))
     }
 
     /// `HMAC(decoy_key, tenant_id || lowercased identity)`, truncated to the
@@ -840,7 +848,10 @@ impl OpaqueServer {
         tenant_id: Uuid,
         identity: &str,
     ) -> Result<Vec<u8>, AuthError> {
-        let key = self.open_at_rest(&server_setup.sealed_decoy_key)?;
+        let key = self.keys.setup.open(
+            &Location::opaque_decoy_key(server_setup.tenant_id, server_setup.suite),
+            server_setup.sealed_decoy_key.as_str(),
+        )?;
         let mut mac = <HmacSha256 as KeyInit>::new_from_slice(&key)
             .map_err(|_| AuthError::Crypto("OPAQUE decoy key is the wrong length".into()))?;
         mac.update(tenant_id.as_bytes());
@@ -849,15 +860,7 @@ impl OpaqueServer {
         Ok(mac.finalize().into_bytes().to_vec())
     }
 
-    fn seal_at_rest(&self, plaintext: &[u8]) -> Result<String, AuthError> {
-        aes256gcm_encrypt(&self.keys.setup_key, plaintext)
-    }
-
-    fn open_at_rest(&self, sealed: &str) -> Result<Vec<u8>, AuthError> {
-        aes256gcm_decrypt(&self.keys.setup_key, sealed)
-    }
-
-    /// Seal exchange state and re-encode URL-safe, so the token survives being
+    /// Seal exchange state, encoded URL-safe, so the token survives being
     /// put in a header, a query string, or a JSON body without escaping.
     ///
     /// Padded first (OPAQUE-LEN): AES-GCM keeps the length of what it seals, and
@@ -868,10 +871,10 @@ impl OpaqueServer {
             serde_json::to_vec(sealed).map_err(|e| AuthError::Crypto(format!("seal: {e}")))?;
         let padded = plaintext.len().next_multiple_of(SEALED_SESSION_BLOCK);
         plaintext.resize(padded, b' ');
-        let standard_b64 = aes256gcm_encrypt(&self.keys.session_key, &plaintext)?;
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(&standard_b64)
-            .map_err(|e| AuthError::Crypto(format!("seal re-encode: {e}")))?;
+        let raw = self
+            .keys
+            .session
+            .seal_in_transit(&Zeroizing::new(plaintext))?;
         Ok(URL_SAFE_NO_PAD.encode(raw))
     }
 
@@ -886,11 +889,7 @@ impl OpaqueServer {
         expected_kind: &str,
     ) -> Option<T> {
         let raw = URL_SAFE_NO_PAD.decode(token).ok()?;
-        let plaintext = aes256gcm_decrypt(
-            &self.keys.session_key,
-            &base64::engine::general_purpose::STANDARD.encode(&raw),
-        )
-        .ok()?;
+        let plaintext = self.keys.session.open_in_transit(&raw).ok()?;
         let value: T = serde_json::from_slice(&plaintext).ok()?;
         if value.version() != SEALED_VERSION
             || value.kind() != expected_kind
@@ -964,6 +963,7 @@ fn decode_stored_hex(value: &str, label: &str) -> Result<Vec<u8>, AuthError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axiam_core::at_rest::AtRestFormat;
     use axiam_core::models::opaque::OpaqueKsf;
     use opaque_ke::generic_array::{ArrayLength, GenericArray};
     use opaque_ke::{CipherSuite, CredentialResponse, ksf::Ksf};
@@ -1020,8 +1020,8 @@ mod tests {
     /// depends on the values — every assertion is about what the engine does
     /// with them — and minting them per run additionally means a test that
     /// accidentally hard-coded an expectation about a key fails immediately.
-    fn keys() -> OpaqueServerKeys {
-        static KEYS: OnceLock<OpaqueServerKeys> = OnceLock::new();
+    fn raw_keys() -> ([u8; 32], [u8; 32]) {
+        static KEYS: OnceLock<([u8; 32], [u8; 32])> = OnceLock::new();
         *KEYS.get_or_init(|| {
             use opaque_ke::rand::RngCore;
             let mut rng = OsRng;
@@ -1029,11 +1029,20 @@ mod tests {
             let mut setup_key = [0u8; 32];
             rng.fill_bytes(&mut session_key);
             rng.fill_bytes(&mut setup_key);
-            OpaqueServerKeys {
-                session_key,
-                setup_key,
-            }
+            (session_key, setup_key)
         })
+    }
+
+    /// The server's keys: the current ones, and the previous ones of a change.
+    fn keys_of(
+        (session, setup): ([u8; 32], [u8; 32]),
+        previous: Option<([u8; 32], [u8; 32])>,
+        format: AtRestFormat,
+    ) -> OpaqueServerKeys {
+        OpaqueServerKeys {
+            session: AtRestKeyring::new(&session, previous.as_ref().map(|p| &p.0), format),
+            setup: AtRestKeyring::new(&setup, previous.as_ref().map(|p| &p.1), format),
+        }
     }
 
     /// A distinct key, for the "sealed under another key" cases.
@@ -1066,6 +1075,10 @@ mod tests {
 
     fn server() -> OpaqueServer {
         OpaqueServer::new(keys())
+    }
+
+    fn keys() -> OpaqueServerKeys {
+        keys_of(raw_keys(), None, AtRestFormat::default())
     }
 
     fn params() -> OpaqueKsfParams {
@@ -1677,8 +1690,8 @@ mod tests {
     fn a_session_sealed_under_another_key_is_unusable() {
         let srv = server();
         let other = OpaqueServer::new(OpaqueServerKeys {
-            session_key: other_key(),
-            setup_key: keys().setup_key,
+            session: AtRestKeyring::new(&other_key(), None, AtRestFormat::default()),
+            setup: keys().setup,
         });
         let tenant = Uuid::new_v4();
         let org = Uuid::new_v4();
@@ -1770,8 +1783,8 @@ mod tests {
             .unwrap();
 
         let other = OpaqueServer::new(OpaqueServerKeys {
-            session_key: keys().session_key,
-            setup_key: other_key(),
+            session: keys().session,
+            setup: AtRestKeyring::new(&other_key(), None, AtRestFormat::default()),
         });
         let mut rng = OsRng;
         let start = ClientRegistration::<FastClient>::start(&mut rng, password("pw")).unwrap();
@@ -1780,6 +1793,79 @@ mod tests {
                 .register_start(&setup, params(), &hex::encode(start.message.serialize()))
                 .is_err()
         );
+    }
+
+    /// #1105: a key change under way, in each form. What the old keys sealed is
+    /// used by the server that has them as the previous ones: the tenant's setup,
+    /// its decoy key, and an exchange that began before the change.
+    #[test]
+    fn a_change_of_both_keys_keeps_records_decoys_and_exchanges() {
+        let user = Uuid::new_v4();
+        let (tenant, org) = (Uuid::new_v4(), Uuid::new_v4());
+        for format in [AtRestFormat::Compat18, AtRestFormat::Envelope] {
+            let old = OpaqueServer::new(keys_of(raw_keys(), None, format));
+            let new = OpaqueServer::new(keys_of(
+                (other_key(), other_key()),
+                Some(raw_keys()),
+                format,
+            ));
+            let setup = old
+                .create_server_setup(tenant, OpaqueSuite::Ristretto255Sha512)
+                .unwrap();
+            assert_eq!(
+                setup.sealed_setup.starts_with("axe1:"),
+                format == AtRestFormat::Envelope
+            );
+            let credential = enrol(&old, &setup, user, password("pw"));
+            assert_eq!(
+                old.decoy_identifier(&setup, tenant, "ghost").unwrap(),
+                new.decoy_identifier(&setup, tenant, "ghost").unwrap(),
+            );
+
+            let mut rng = OsRng;
+            let start = ClientLogin::<FastClient>::start(&mut rng, password("pw")).unwrap();
+            let ke1 = hex::encode(start.message.serialize());
+            let started = old
+                .login_start(&setup, &credential, org, &ke1, 0, None)
+                .unwrap();
+            let (opened, verdict) = client_and_finish(&new, start, &started, password("pw"));
+            assert!(opened);
+            assert_eq!(verdict.unwrap().user_id, user);
+
+            let (_, verdict) = login(
+                &new,
+                &setup,
+                Some(&credential),
+                "alice",
+                tenant,
+                org,
+                password("pw"),
+            );
+            assert_eq!(verdict.unwrap().user_id, user);
+        }
+    }
+
+    /// #1105: in the envelope, neither the setup of another tenant nor the decoy
+    /// key in the place of the setup opens.
+    #[test]
+    fn a_setup_opens_for_its_tenant_and_its_column_only() {
+        let srv = OpaqueServer::new(keys_of(raw_keys(), None, AtRestFormat::Envelope));
+        let suite = OpaqueSuite::Ristretto255Sha512;
+        let ours = srv.create_server_setup(Uuid::new_v4(), suite).unwrap();
+        let theirs = srv.create_server_setup(Uuid::new_v4(), suite).unwrap();
+        assert!(srv.open_setup(&ours).is_ok());
+
+        for sealed_setup in [&theirs.sealed_setup, &ours.sealed_decoy_key] {
+            let mut moved = ours.clone();
+            moved.sealed_setup = sealed_setup.clone();
+            assert!(matches!(srv.open_setup(&moved), Err(AuthError::Crypto(_))));
+        }
+        for sealed_decoy_key in [&theirs.sealed_decoy_key, &ours.sealed_setup] {
+            let mut moved = ours.clone();
+            moved.sealed_decoy_key = sealed_decoy_key.clone();
+            let identifier = srv.decoy_identifier(&moved, ours.tenant_id, "ghost");
+            assert!(matches!(identifier, Err(AuthError::Crypto(_))));
+        }
     }
 
     #[test]
@@ -2020,7 +2106,7 @@ mod tests {
         // digit, so the test still means something now that the keys are
         // minted per run.
         let srv = server();
-        let hexed = hex::encode(keys().session_key);
+        let hexed = hex::encode(raw_keys().0);
         for rendered in [format!("{srv:?}"), format!("{:?}", keys())] {
             assert!(!rendered.contains(&hexed), "{rendered}");
             assert!(!rendered.contains("32"), "no length either: {rendered}");

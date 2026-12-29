@@ -1,5 +1,6 @@
 //! Authentication service — login, logout, token refresh, and MFA.
 
+use axiam_core::at_rest::{AtRestKeyring, Location};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::directory::{
     DirectoryAuthError, SharedDirectoryAuditSink, SharedDirectoryAuthenticator,
@@ -317,6 +318,8 @@ pub struct AuthService<
     session_repo: S,
     federation_repo: F,
     refresh_token_repo: T,
+    /// Encrypts TOTP secrets; `None` without an MFA key.
+    mfa_keyring: Option<AtRestKeyring>,
     config: AuthConfig,
     /// Bounding semaphore (CQ-B02): limits concurrent Argon2 operations to prevent
     /// CPU-bound crypto from starving the Tokio async runtime under login bursts.
@@ -398,6 +401,7 @@ impl<
             session_repo,
             federation_repo,
             refresh_token_repo,
+            mfa_keyring: config.mfa_keyring(),
             config,
             crypto_semaphore,
             reactor_gate: noop_reactor_gate(),
@@ -1476,13 +1480,11 @@ impl<
             .mfa_secret
             .as_deref()
             .ok_or(AuthError::MfaNotEnrolled)?;
-        let encryption_key = self
-            .config
-            .mfa_encryption_key
-            .as_ref()
-            .ok_or_else(|| AuthError::Crypto("MFA encryption key not configured".into()))?;
+        let keyring = self.mfa_keyring()?;
 
-        let secret_bytes = totp::decrypt_secret(encryption_key, encrypted_secret)?;
+        let secret_bytes = keyring
+            .open(&Location::mfa_secret(tenant_id, user_id), encrypted_secret)
+            .map_err(AuthError::from)?;
         let (valid, used_step) = totp::verify_code_with_replay_check(
             &secret_bytes,
             &input.totp_code,
@@ -1707,6 +1709,12 @@ impl<
         Ok((user_id, org_id, credential_version))
     }
 
+    fn mfa_keyring(&self) -> Result<&AtRestKeyring, AuthError> {
+        self.mfa_keyring
+            .as_ref()
+            .ok_or_else(|| AuthError::Crypto("MFA encryption key not configured".into()))
+    }
+
     /// Start MFA enrollment for a user (step 1 of 2).
     ///
     /// Generates a TOTP secret, encrypts it, and stages it as the user's
@@ -1716,11 +1724,7 @@ impl<
     /// re-enrolment is in progress (or abandoned), and a passkey-only account
     /// does not acquire a TOTP factor nobody confirmed.
     pub async fn enroll_mfa(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<EnrollMfaOutput> {
-        let encryption_key = self
-            .config
-            .mfa_encryption_key
-            .as_ref()
-            .ok_or_else(|| AuthError::Crypto("MFA encryption key not configured".into()))?;
+        let keyring = self.mfa_keyring()?;
 
         let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
 
@@ -1733,8 +1737,9 @@ impl<
         // result cannot fail.
         let secret = totp_rs::Secret::try_from_base32(&base32_secret)
             .map_err(|e| AuthError::Crypto(format!("secret decode: {e}")))?;
-        let secret_bytes = secret.as_bytes().to_vec();
-        let encrypted = totp::encrypt_secret(encryption_key, &secret_bytes)?;
+        let encrypted = keyring
+            .seal_text(&Location::mfa_secret(tenant_id, user_id), secret.as_bytes())
+            .map_err(AuthError::from)?;
 
         // SA-43: the pending column only; `mfa_secret` and `mfa_enabled` are
         // swapped in by `confirm_mfa`.
@@ -1776,11 +1781,7 @@ impl<
         user_id: Uuid,
         totp_code: &str,
     ) -> AxiamResult<VerifiedEnrolment> {
-        let encryption_key = self
-            .config
-            .mfa_encryption_key
-            .as_ref()
-            .ok_or_else(|| AuthError::Crypto("MFA encryption key not configured".into()))?;
+        let keyring = self.mfa_keyring()?;
 
         let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
         // SA-43: the secret being confirmed is the pending one. An enrolment
@@ -1798,7 +1799,9 @@ impl<
             _ => return Err(AuthError::MfaNotEnrolled.into()),
         };
 
-        let secret_bytes = totp::decrypt_secret(encryption_key, encrypted_secret)?;
+        let secret_bytes = keyring
+            .open(&Location::mfa_secret(tenant_id, user_id), encrypted_secret)
+            .map_err(AuthError::from)?;
         // SECHRD-01/T-24-03: reuse the same matched-step verification and
         // atomic CAS as `verify_mfa` so replay tracking begins at
         // enrollment-confirm time rather than at first login. A

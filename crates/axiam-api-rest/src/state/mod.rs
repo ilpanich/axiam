@@ -51,7 +51,7 @@ use std::sync::Arc;
 use axiam_auth::config::AuthConfig;
 use axiam_auth::{
     AttestationCaCache, AuthService, EmailVerificationService, MfaMethodService, OpaqueServer,
-    OpaqueServerKeys, PasswordResetService, WebauthnService,
+    PasswordResetService, WebauthnService,
 };
 use axiam_authz::AuthzConfig;
 use axiam_db::DbHandle;
@@ -466,22 +466,6 @@ pub struct AppState<C: Connection + Clone> {
     pub scim_targets: bundles::ScimTargetsState<C>,
 }
 
-/// Assemble the OPAQUE server keys, requiring **both** or neither.
-///
-/// A deployment with one key and not the other is a misconfiguration that
-/// would otherwise fail deep inside a login, so it resolves to `None` here and
-/// the endpoints answer `503` — the same posture as having neither key, which
-/// is the one an operator can actually diagnose.
-pub(crate) fn opaque_keys_from(auth_config: &AuthConfig) -> Option<OpaqueServerKeys> {
-    match (auth_config.opaque_session_key, auth_config.opaque_setup_key) {
-        (Some(session_key), Some(setup_key)) => Some(OpaqueServerKeys {
-            session_key,
-            setup_key,
-        }),
-        _ => None,
-    }
-}
-
 impl<C: Connection + Clone> AppState<C> {
     /// Switch on X4's external token-exchange path.
     ///
@@ -604,9 +588,7 @@ impl<C: Connection + Clone> AppState<C> {
     /// ```
     pub fn for_test(db: impl Into<DbHandle<C>>, auth_config: AuthConfig) -> Self {
         let db: DbHandle<C> = db.into();
-        // `Option<[u8; 32]>` is `Copy`, so read it out before `auth_config` is
-        // moved into the struct literal below.
-        let opaque_keys = opaque_keys_from(&auth_config);
+        let opaque_server = auth_config.opaque_server_keys().map(OpaqueServer::new);
         let auth_config_for_ssf = auth_config.clone();
         // B1: resolve the hash-gate permit count from config (0 = auto → min(cores, 4)).
         let crypto_semaphore =
@@ -948,7 +930,7 @@ impl<C: Connection + Clone> AppState<C> {
             settings_repo: SurrealSettingsRepository::new(db.clone()),
             opaque_credential_repo: SurrealOpaqueCredentialRepository::new(db.clone()),
             opaque_setup_repo: SurrealOpaqueServerSetupRepository::new(db.clone()),
-            opaque_server: opaque_keys.map(OpaqueServer::new),
+            opaque_server,
             http_client: reqwest::Client::new(),
             jwks_cache,
             crypto_semaphore: Arc::clone(&crypto_semaphore),

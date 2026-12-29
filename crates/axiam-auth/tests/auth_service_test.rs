@@ -2552,9 +2552,14 @@ async fn reset_mfa_clears_state_and_revokes_sessions() {
     // We need the raw secret — re-enroll is not possible since MFA is
     // already enabled, so we use the service's MFA infrastructure:
     // decode the encryption key, decrypt the stored secret.
-    let encryption_key = test_config().mfa_encryption_key.unwrap();
-    let encrypted = user.mfa_secret.as_ref().unwrap();
-    let secret_bytes = axiam_auth::totp::decrypt_secret(&encryption_key, encrypted).unwrap();
+    let encrypted = user.mfa_secret.as_deref().unwrap();
+    let at = axiam_core::at_rest::Location::mfa_secret(tenant_id, user_id);
+    let secret_bytes = test_config()
+        .mfa_keyring()
+        .unwrap()
+        .open(&at, encrypted)
+        .unwrap()
+        .to_vec();
     let totp = totp_rs::Builder::new()
         .with_algorithm(totp_rs::Algorithm::SHA1)
         .with_digits(6)

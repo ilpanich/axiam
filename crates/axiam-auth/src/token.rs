@@ -4699,22 +4699,25 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
         }
     }
 
-    /// The end date holds on the request path too, without a restart.
+    /// The end date holds on the request path too, without a restart: the keys
+    /// are resolved once, before it, and the same configuration refuses the
+    /// token once it has passed.
     #[test]
     fn a_retired_key_past_its_end_date_is_refused() {
         let (old, new) = (fresh_pair(), fresh_pair());
         let token = access_token(&config_with(&old, "", ""));
-        for (offset, accepted) in [(60, true), (-1, false)] {
-            let mut config = config_with(&new, "", &old.1);
-            config.jwt_previous_keys_until =
-                (Utc::now() + chrono::Duration::seconds(offset)).to_rfc3339();
-            config.resolve_keys().unwrap();
-            assert_eq!(decode_access_token(&token, &config).is_ok(), accepted);
-            assert_eq!(
-                decode_access_token_any_audience(&token, &config).is_ok(),
-                accepted
-            );
+        let mut config = config_with(&new, "", &old.1);
+        let until = Utc::now() + chrono::Duration::seconds(3);
+        config.jwt_previous_keys_until = until.to_rfc3339();
+        config.resolve_keys().unwrap();
+        assert!(decode_access_token(&token, &config).is_ok());
+        assert!(decode_access_token_any_audience(&token, &config).is_ok());
+
+        while Utc::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        assert!(decode_access_token(&token, &config).is_err());
+        assert!(decode_access_token_any_audience(&token, &config).is_err());
     }
 
     /// A key change with several replicas: those before the switch and those

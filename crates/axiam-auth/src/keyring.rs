@@ -878,9 +878,51 @@ mod tests {
 
     /// The deployment's keys are read here and nowhere else: a second reader
     /// would sign without the pair check, or verify with the active key alone.
-    /// Test modules, which forge tokens, are left out.
+    /// The other files that make a key or verify a token are listed: none of them
+    /// handles AXIAM's own keys. Test modules, which forge tokens, are left out.
     #[test]
     fn no_other_code_reads_a_jwt_key() {
+        const OTHERS_KEYS: [&str; 7] = [
+            // An identity provider's ID token, a partner's token (JWKS).
+            "axiam-federation/src/oidc.rs",
+            "axiam-federation/src/token_exchange.rs",
+            // A client's own key: DPoP proofs, signed requests, assertions.
+            "axiam-oauth2/src/ciba_signed_request.rs",
+            "axiam-oauth2/src/dpop.rs",
+            "axiam-oauth2/src/jose.rs",
+            "axiam-oauth2/src/private_key_jwt.rs",
+            // The FIDO metadata statement.
+            "axiam-pki/src/mds/blob.rs",
+        ];
+        fn handles_keys(shipped: &str) -> bool {
+            let code: String = shipped
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .flat_map(|line| [line, "\n"])
+                .collect();
+            let imports_decode = code.split("use jsonwebtoken::").skip(1).any(|import| {
+                let names = import.split(';').next().unwrap();
+                names
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|name| name == "decode")
+            });
+            // `from_ed_pem`, `from_ed_der`, `from_jwk` and all the others.
+            code.contains("codingKey::from_")
+                || code.contains("jsonwebtoken::decode(")
+                || code.contains("jsonwebtoken::decode::<")
+                || code.contains("jsonwebtoken::crypto::")
+                || imports_decode
+        }
+        for reader in [
+            "let k = DecodingKey::from_ed_der(raw);",
+            "let k = jsonwebtoken::DecodingKey::from_jwk(&jwk)?;",
+            "jsonwebtoken::decode::<Claims>(token, &key, &v)",
+            "use jsonwebtoken::{\n    Algorithm, decode,\n};",
+        ] {
+            assert!(handles_keys(reader), "{reader}");
+        }
+        assert!(!handles_keys("use jsonwebtoken::{Header, decode_header};"));
+
         fn walk(dir: &std::path::Path, found: &mut Vec<String>, seen: &mut usize) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -893,7 +935,7 @@ mod tests {
                     *seen += 1;
                     let text = std::fs::read_to_string(&path).unwrap();
                     let shipped = text.split("#[cfg(test)]\nmod ").next().unwrap();
-                    if shipped.contains("codingKey::from_ed_pem") {
+                    if handles_keys(shipped) {
                         found.push(path.display().to_string());
                     }
                 }
@@ -910,6 +952,7 @@ mod tests {
             }
         }
         assert!(seen > 100, "the scan must reach the other crates");
+        found.retain(|path| !OTHERS_KEYS.iter().any(|known| path.ends_with(known)));
         assert!(found.is_empty(), "{found:?}");
     }
 }

@@ -34,7 +34,7 @@ else here.
 | `opaque_session_key` | 32-byte hex | In-flight OPAQUE exchanges (120 s) are invalidated. Cheap to rotate — deliberately separate from the setup key for exactly this reason. |
 | `mfa_encryption_key` | 32-byte hex | Stored TOTP secrets become undecryptable. |
 | `federation_encryption_key` | 32-byte hex | Stored IdP client secrets become undecryptable. |
-| `email_encryption_key` | 32-byte hex | Stored email addresses become undecryptable. |
+| `email_encryption_key` | 32-byte hex | Stored SMTP and mail API credentials and GDPR export files become undecryptable. |
 | `directory_encryption_key` | 32-byte hex | **Optional** — only needed for the LDAP / Active Directory identity source. Stored directory bind secrets become undecryptable and must be re-entered (the directory itself is untouched). Absent, the directory feature is unavailable and the server still starts. |
 | `<key>_previous` | 32-byte hex | **Optional**, for the `*_encryption_key` fields, `opaque_setup_key` and `opaque_session_key`, only while [that key is being changed](README.md#changing-an-encryption-key). Removed too early, what was still sealed with it can no longer be opened. Never minted; `just vault-seed` keeps it. |
 | `gdpr_pseudonym_pepper` | 32-byte hex | Existing audit pseudonyms stop linking to new ones; the audit trail breaks. |

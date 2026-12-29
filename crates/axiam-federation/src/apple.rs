@@ -28,8 +28,9 @@
 //!
 //! This is the one place AXIAM performs an ECDSA *secret-key* operation, and an
 //! unauthenticated caller can make it happen: every OIDC callback for an Apple
-//! config mints a secret before the code exchange. `jsonwebtoken`'s
-//! `rust_crypto` backend signs ES256 with `p256` 0.13, whose scalar arithmetic
+//! config mints a secret before the code exchange. When this was written,
+//! `jsonwebtoken`'s `rust_crypto` backend signed ES256 with `p256` 0.13 (version
+//! 12, used now, is on 0.14), whose scalar arithmetic
 //! (`add_mod`, `sub_mod`, `sbb`, `mul_wide`) is `crypto-bigint` 0.5.5 —
 //! RUSTSEC-2026-0387, timing variability in operations meant to be constant
 //! time, fixed only in 0.7.6, which no `p256` 0.13 release can take. So the JWS
@@ -259,7 +260,7 @@ mod tests {
     }
 
     /// Pins the RUSTSEC-2026-0387 mitigation. `jsonwebtoken`'s `rust_crypto`
-    /// backend (`p256` on `crypto-bigint` 0.5.5) signs ES256 deterministically
+    /// backend signs ES256 deterministically
     /// per RFC 6979, so the same message under the same key always yields the
     /// same bytes; `ring` mixes fresh randomness into every nonce. Two distinct
     /// signatures that both verify therefore show the secret key is not being

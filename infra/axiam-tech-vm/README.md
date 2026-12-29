@@ -106,7 +106,8 @@ State is local and outside the repository: `~/axiam-infra/state/axiam-tech/{vm,d
 ./run.sh vm test && ./run.sh dns test && bash tests/encrypt_format_test.sh
 ```
 
-Offline (mocked providers): 8 runs for the VM stage, 5 for DNS. `shellcheck` covers
+Offline (mocked providers): 8 runs for the VM stage, 5 for DNS. The third runs the real scripts
+against stand-ins for the VM, docker and the server. `shellcheck` covers
 `run.sh`, `host/*` and `tests/*` with no findings. Backup, upgrade, both ways back and the rebuild were rehearsed in a
 closed test system; [UPGRADE.md](UPGRADE.md#what-was-rehearsed-and-what-was-not) lists what was
 tried and what was not. `host/axiam-tech-up` was run against the real v1.5.6

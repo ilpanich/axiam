@@ -19,8 +19,9 @@ metadata:
     app: axiam
     component: rekey
 spec:
-  # A refusal (exit 2) or rows left undecryptable (exit 1) do not change by
-  # running again. Read the log instead.
+  # A refusal (exit 2) or rows that cannot be rewritten (exit 1) do not change by
+  # running again: read the log. After exit 3 (rows changed meanwhile) apply the
+  # Job again.
   backoffLimit: 0
   template:
     metadata:

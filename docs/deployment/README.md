@@ -1255,8 +1255,10 @@ everywhere and you will not go back. Delete the file copies. In Vault, writing a
 new value does not remove the old one: KV v2 keeps older versions (10 by
 default), and the server's token can read them. Those versions are also how a
 lost field is recovered, so first check that the current version is complete
-([`vault.md`](vault.md#getting-back-a-field-an-earlier-seeder-removed)). Then
-destroy every version that holds the old pair:
+([`vault.md`](vault.md#getting-back-a-field-an-earlier-seeder-removed)). **They
+may also hold the only copy of a retired encryption key that old backups need**
+([below](#backups-and-old-keys)): store it elsewhere first. Then destroy every
+version that holds the old pair:
 
 ```bash
 vault kv metadata get -mount=secret axiam        # current_version
@@ -1562,10 +1564,17 @@ of the upgrade itself.
    replica still on `compat_1_8` writes old values behind it.
 5. **Check `rekey --status`**: no value in the old form and none under another
    key. `export_job` and `ciba_request` may still show some until they expire.
-6. **Wait 24 hours from step 3**, so that the last export file written in the old
-   form has expired. Check `--status` again.
+6. **Wait 24 hours from the end of the roll in step 3**, so that the last export
+   file written in the old form has expired. Check `--status` again.
 7. **Set `envelope_only` and roll.** Do not set it while `--status` still counts
    old values: each of them would stop working.
+
+**Old values under `envelope_only`**, for example after restoring a backup from
+before the switch, are refused, by `rekey` too. If you know where they come from,
+set `envelope`, roll, run `rekey`, check `--status`, and set `envelope_only`
+again. If you do not, find out first: in `envelope`, `rekey` accepts every
+old-form value that is stored at that moment, also one that somebody moved
+there.
 
 **Only `envelope_only` gives the full protection against moved values.** Until
 then, somebody who can write to the database can still put an old-form value of
@@ -1612,8 +1621,9 @@ vault kv get -mount=secret -field=mfa_encryption_key axiam > mfa_old.hex
 3. **Run `rekey`**, after the roll has finished: a replica still on the old
    current key would write values under it behind the command.
 4. **Run `rekey --status`** until no value is under another key or in the old
-   form. Run `rekey` again if some are left: a row that was being written at the
-   same moment is skipped.
+   form. Run `rekey` again if some are left. Two tables are exceptions, because
+   `rekey` leaves them alone: `export_job` (email key) still counts values under
+   the old key for up to 24 hours, `ciba_request` (PKI key) for minutes.
 5. **Wait before you remove the old key.** At least the record cache's lifetime
    (`AXIAM__DB__RECORD_CACHE_TTL_SECS`, 5 seconds by default), because `rekey`
    does not clear the replicas' caches and a replica can still hold the old
@@ -1627,11 +1637,37 @@ vault kv get -mount=secret -field=mfa_encryption_key axiam > mfa_old.hex
    vault kv patch -mount=secret axiam mfa_encryption_key_previous=
    ```
 
-Then delete `mfa_new.hex` and `mfa_old.hex`, once the old key is stored wherever
-you keep keys for old backups (below).
+7. **Store the old key** where you keep keys for [old
+   backups](#backups-and-old-keys), if a backup needs it. Do this first: step 8
+   may destroy its last copy.
+8. **Remove the old key from where the server reads it.** In Vault, step 6 did
+   not do that: KV v2 keeps older versions (10 by default), and the server's
+   token can read them. Check that the current version is complete
+   ([`vault.md`](vault.md#getting-back-a-field-an-earlier-seeder-removed)) and
+   that no older version holds the only copy of another key you still need. Then
+   destroy those that hold the old key:
+
+   ```bash
+   vault kv metadata get -mount=secret axiam        # current_version
+   old=$(tr -d '[:space:]' < mfa_old.hex | sha256sum)
+   for v in $(seq 1 12); do                         # 12: current_version
+       for f in mfa_encryption_key mfa_encryption_key_previous; do
+           k=$(vault kv get -mount=secret -version="$v" -field="$f" axiam 2>/dev/null \
+               | tr -d '[:space:]' | sha256sum)
+           [ "$k" = "$old" ] && echo "$v"
+       done
+   done | sort -nu
+   vault kv destroy -mount=secret -versions=1,2,3 axiam    # the versions printed above
+   ```
+
+   If the current version is among them, step 6 is not done: do not destroy it.
+   Elsewhere: delete old copies of the environment file, and treat backups of
+   Vault or etcd and the git history of a sealed or encrypted Secret as holding
+   the key.
+9. **Delete `mfa_new.hex` and `mfa_old.hex`.**
 
 `opaque_session_key` seals only exchanges in flight, so it needs no `rekey`: do
-steps 1 and 2, wait two minutes, do step 6.
+steps 1 and 2, wait two minutes, do steps 6, 8 and 9.
 
 **Where to write the values** otherwise:
 
@@ -1643,6 +1679,53 @@ steps 1 and 2, wait two minutes, do step 6.
   `docker/.secrets/minimal-credentials.env`, which overrides your shell.
 - **`just prod-up`**: Vault, as above. `scripts/vault-seed.sh` keeps the
   `_previous` fields and never creates one.
+
+#### Rows that rekey cannot rewrite
+
+`rekey` ends with exit code 1 and lists each such row by table and ID. The listed
+rows are the cause, all others are done. After a database error, run it again.
+For a value that no key opens, running it again changes nothing. AXIAM cannot
+use that value either, so go through this in order:
+
+1. **Is its key lost or retired?** Look where you keep old keys. If you find it,
+   set it as `<name>_previous`, roll and run `rekey` again. Nothing is lost.
+   Many rows of the same kind point to this.
+2. **Otherwise replace the value** through AXIAM. The ID in the paths is the
+   listed row ID, unless the table says otherwise.
+
+   | Table | What to do | What it costs |
+   |---|---|---|
+   | `user` | `POST /api/v1/users/{user_id}/reset-mfa` | The user's second factors, **all** passkeys and all sessions. They enrol again |
+   | `webauthn_credential` | `DELETE /api/v1/users/{user_id}/mfa-methods/{id}`. If AXIAM refuses because it is the last method: `reset-mfa` | That passkey |
+   | `webhook` | `PUT /api/v1/webhooks/{id}` with a new `secret` **and** `"secret_grace_secs": 0`. Without the `0`, the damaged value is kept as the previous secret | The receiver needs the new secret |
+   | `federation_config` | `PUT /api/v1/federation-configs/{id}` with `client_secret` | Nothing, if you enter the same secret again |
+   | `email_config` | `PUT /api/v1/organizations/{org_id}/email-config` or `/api/v1/tenants/{tenant_id}/email-config`, with the password or API key. Left empty, the damaged one stays | Nothing, as above |
+   | `directory_config` | `PATCH /api/v1/tenants/{tenant_id}/directory` with `bind_secret` | Nothing, as above |
+   | `scim_target` | `PUT /api/v1/scim-targets/{id}` with `credential` | Nothing, as above |
+   | `ssf_stream` | `PUT /api/v1/tenants/{tenant_id}/ssf/streams/{id}` with `authorization_header` | Nothing, as above |
+   | `saml_idp_credential` | Create a new one, then `POST /api/v1/tenants/{tenant_id}/saml/idp-credentials/{id}/retire` | Service providers need the new certificate |
+
+3. **Three kinds have no such way**: the key of a CA, of an OpenPGP key and the
+   OPAQUE setup of a tenant. Nor has a `saml_idp_credential` whose tenant no
+   longer exists. **Take a backup of the database first and check that it
+   restores.** Then:
+
+   | Table | First | Statement | What is lost for good |
+   |---|---|---|---|
+   | `ca_certificate` | Create a new CA and revoke this one | `UPDATE type::record('ca_certificate', '<id>') SET encrypted_private_key = NONE;` | The CA can never sign again. Certificates it issued must be replaced |
+   | `pgp_key` | Create a new key and revoke this one | `UPDATE type::record('pgp_key', '<id>') SET encrypted_private_key = NONE;` | Nothing more can be signed or decrypted with it |
+   | `opaque_server_setup` | Tell the tenant's users | `DELETE type::record('opaque_server_setup', '<id>');` | **Every OPAQUE registration of that tenant.** AXIAM makes a new setup; users who sign in with OPAQUE need a password reset |
+   | `saml_idp_credential` without a tenant | Check that the tenant is gone | `DELETE type::record('saml_idp_credential', '<id>');` | Nothing that is still in use |
+
+   ```bash
+   echo "<statement>" | docker exec -i axiam-surrealdb /surreal sql \
+       --endpoint ws://127.0.0.1:8000 --ns axiam --db axiam --hide-welcome
+   ```
+
+   Names on the minimal stack and on Kubernetes: as
+   [for a leaked signing key](#if-the-private-key-leaked), step 3.
+4. **Run `rekey` again** (or `rekey --to-legacy`, if that listed the row), then
+   `--status`.
 
 #### Going back to the 1.8 format
 
@@ -1694,7 +1777,8 @@ and SAML and OpenPGP keys and change webhook, SCIM and SSF credentials; email,
 federation and directory keys, change those passwords, client secrets and API
 keys at the other end; OPAQUE setup key, treat the tenants' OPAQUE setups as
 exposed and have users set new passwords. Until `_previous` is empty, the old key
-is still accepted.
+is still accepted, and until step 8 the server's Vault token can read it. Do not
+skip that step.
 
 #### Backups and old keys
 

@@ -265,7 +265,8 @@ It does this and stops at the first failure:
    `rekey --status` (every value opens).
 2. The upgrade as in step 4, in the old form, with its backup (not with `--without-backup`) and checks.
 3. `rekey --status` again, then `AT_REST_FORMAT=envelope` in `host/install.env`, restart, checks.
-4. `rekey`, which rewrites the stored values beside the running server.
+4. `rekey`, which rewrites the stored values beside the running server. If rows changed meanwhile, it
+   runs again, three times at most.
 5. `rekey --status`: no value in the old form may be left. `export_job` and `ciba_request` expire by
    themselves and do not count.
 
@@ -273,8 +274,21 @@ It does this and stops at the first failure:
 (three shares) unless nothing is left to do. AXIAM reads both forms, so it keeps working in
 between. If the script says AXIAM is not running, `./run.sh up` first.
 
-**Afterwards**, keep the encryption keys in Vault: older backups open only with them. The script
-says when `envelope_only` is possible. Later upgrades stay on the new format.
+**If it lists rows by table and ID**, only those rows are the cause, and the same command stops there
+again until they are cleared:
+[Rows that rekey cannot rewrite](../../docs/deployment/README.md#rows-that-rekey-cannot-rewrite).
+
+**Afterwards**, keep the encryption keys in Vault: older backups open only with them. Later upgrades
+stay on the new format.
+
+**`envelope_only`** also refuses the old values, which is what stops somebody from moving a stored
+value to another row. Wait 24 hours after the switch, set `AT_REST_FORMAT="envelope_only"` in
+`host/install.env` and run `./run.sh install --from config`. It refuses while old values are left, and
+needs AXIAM running for that check.
+
+**After `rollback <archive>` or `rebuild <archive>` with a backup from before the switch**, the old
+values are back. The scripts therefore start AXIAM with `envelope` instead of `envelope_only`. Run
+`./run.sh upgrade --encrypt-new-format`, then set `envelope_only` again.
 
 **The way back** to 1.8 starts on 1.9:
 
@@ -290,6 +304,9 @@ it takes none and changes nothing on the running server.
 `rollback --keep-data` and `install` refuse a release before 1.9 until the first command has proven
 that no value in the new form is left. If 1.9 is too broken for it, restore a backup
 (`rollback <archive>`): the database of an archive made before the switch holds no new values.
+
+Files of personal data exports made in the new form cannot be opened by 1.8. Wait 24 hours before the
+rollback, until they have expired, or those users ask for their export again.
 
 ---
 

@@ -204,7 +204,9 @@ jobs:
 
       # An administrator with MFA gets a 202 challenge, not a session; the
       # registrars must complete it with a TOTP code, and only once per run.
-      - name: Conformance registrars sign in with MFA
+      # Where OPAQUE is required they must use it and never send the password;
+      # the test builds axiam-opaque's examples with the runner's own cargo.
+      - name: Conformance registrars sign in with MFA and OPAQUE
         run: bash conformance/scripts/tests/admin_login_test.sh
 
   build:

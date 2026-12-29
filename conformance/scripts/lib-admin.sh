@@ -17,6 +17,9 @@
 # 202 with a challenge token, and the session comes from POST
 # /api/v1/auth/mfa/verify with a TOTP code, which is prompted for here.
 #
+# Where OPAQUE is enabled the first call is its two-step exchange instead, as in
+# the console: the password itself is then never sent.
+#
 # A bearer is still honoured when AXIAM_ADMIN_TOKEN is set, for a deployment
 # that provisions with a service account's client_credentials token.
 #
@@ -28,6 +31,8 @@
 _ADMIN_JAR=""
 _ADMIN_CSRF=""
 _ADMIN_MODE=""
+# The tenant the admin's own account lives in; AXIAM_TENANT_ID is the one acted on.
+_ADMIN_HOME_TENANT=""
 
 # The base URL the HARNESS uses. Distinct from AXIAM_ISSUER, which is the name
 # the suite's CONTAINER uses; see suite.env.
@@ -50,6 +55,68 @@ axiam_ca_bundle() {
 _admin_post() {
   curl -sS -o "$4" -w '%{http_code}' -D "$3" -c "$_ADMIN_JAR" \
     -H 'Content-Type: application/json' -d "$2" "$(axiam_admin_base)$1" || true
+}
+
+# _opaque <login|register> <password> <start-function>
+#
+# Runs the client half of an OPAQUE exchange with the repository's own client
+# (crates/axiam-opaque/examples/client.rs) and prints its final message. The
+# start function gets the client's first message and prints the server's answer.
+# AXIAM_OPAQUE_CLIENT names a client built beforehand; otherwise cargo builds it.
+_opaque() {
+  local message in out client=("${AXIAM_OPAQUE_CLIENT:-}")
+  if [ -z "${client[0]}" ]; then
+    command -v cargo >/dev/null || {
+      echo "[admin] this organization uses OPAQUE, and its client needs cargo (a Rust toolchain)" >&2
+      return 1
+    }
+    client=(cargo run --quiet --locked --manifest-path "$HERE/../Cargo.toml" -p axiam-opaque --example client --)
+  fi
+  # Its messages, cargo's warnings included, matter only when it fails.
+  local log; log="$(mktemp)"
+  coproc OPAQUE_CLIENT { "${client[@]}" "$1" 2>"$log"; }
+  # Own descriptors: bash closes the coproc's when the client exits, which can
+  # be before its last line is read.
+  exec {out}<&"${OPAQUE_CLIENT[0]}" {in}>&"${OPAQUE_CLIENT[1]}"
+  printf '%s\n' "$2" >&"$in"
+  if read -r message <&"$out" && "$3" "$message" | jq -c . >&"$in" && read -r message <&"$out"; then
+    rm -f "$log"
+    printf '%s\n' "$message"
+  else
+    tail -n 5 "$log" >&2
+    rm -f "$log"
+    return 1
+  fi
+}
+
+# Reads slug, user, hdr and resp of admin_login.
+_opaque_login_start() {
+  _admin_post /api/v1/auth/opaque/login/start \
+    "$(jq -n --arg s "$slug" --arg u "$user" --arg k "$1" '{org_slug:$s, username_or_email:$u, ke1:$k}')" \
+    "$hdr" "$resp" >/dev/null
+  cat "$resp"
+}
+
+_opaque_register_start() {
+  axiam_api POST /api/v1/auth/opaque/register/start \
+    "$(jq -n --arg t "$AXIAM_TENANT_ID" --arg r "$1" '{tenant_id:$t, registration_request:$r}')" | tee "$_OPAQUE_START"
+}
+
+# opaque_enrollment <password> — the `opaque` member of a user-creation request
+# in this session's tenant, or `null` when that tenant does not use OPAQUE.
+opaque_enrollment() {
+  local record answer
+  answer="$(axiam_api POST /api/v1/auth/opaque/register/start \
+    "$(jq -n --arg t "$AXIAM_TENANT_ID" '{tenant_id:$t, registration_request:""}')" -w '\n%{http_code}' | tail -1)"
+  [ "$answer" = "404" ] && { echo null; return 0; }
+  local _OPAQUE_START; _OPAQUE_START="$(mktemp)"
+  record="$(_opaque register "$1" _opaque_register_start)" || {
+    echo "[admin] could not build the OPAQUE record: $(cat "$_OPAQUE_START")" >&2
+    rm -f "$_OPAQUE_START"
+    return 1
+  }
+  jq -c --arg r "$record" '{opaque_session, registration_record:$r}' "$_OPAQUE_START"
+  rm -f "$_OPAQUE_START"
 }
 
 admin_login() {
@@ -76,10 +143,35 @@ admin_login() {
   # shellcheck disable=SC2064
   trap "rm -f '$_ADMIN_JAR' '$hdr' '$resp'" EXIT
 
-  local code
-  code=$(_admin_post /api/v1/auth/login \
-    "$(jq -n --arg s "$slug" --arg u "$user" --arg p "$pass" \
-        '{org_slug:$s, username_or_email:$u, password:$p}')" "$hdr" "$resp")
+  # Is OPAQUE in use? Asked with an empty registration request, which names no
+  # user: 404 when it is disabled, 400 when it is not (401: no such
+  # organization, which the login below reports). Asked first, so that a password
+  # never travels to a server that wants OPAQUE.
+  local code ke3="" password_login=1
+  code=$(_admin_post /api/v1/auth/opaque/register/start \
+    "$(jq -n --arg s "$slug" '{org_slug:$s, registration_request:""}')" "$hdr" "$resp")
+  case "$code" in
+    400|401|404) ;;
+    *) echo "[admin] could not start the sign-in: HTTP $code $(head -c 500 "$resp")" >&2; exit 1 ;;
+  esac
+  if [ "$code" = "400" ]; then
+    if ke3="$(_opaque login "$pass" _opaque_login_start)"; then
+      password_login=0
+      code=$(_admin_post /api/v1/auth/opaque/login/finish \
+        "$(jq --arg k "$ke3" '{opaque_session, ke3:$k}' "$resp")" "$hdr" "$resp")
+    elif ! jq -e '.mode == "optional"' "$resp" >/dev/null 2>&1; then
+      echo "[admin] OPAQUE sign-in failed for $user in org $slug" >&2
+      jq -e '.ke2' "$resp" >/dev/null 2>&1 \
+        && echo "[admin] wrong password, or the account is unknown, locked or without an OPAQUE record" >&2 \
+        || echo "[admin] the server answered: $(head -c 500 "$resp")" >&2
+      exit 1
+    fi
+  fi
+  if [ "$password_login" = 1 ]; then
+    code=$(_admin_post /api/v1/auth/login \
+      "$(jq -n --arg s "$slug" --arg u "$user" --arg p "$pass" \
+          '{org_slug:$s, username_or_email:$u, password:$p}')" "$hdr" "$resp")
+  fi
 
   if [ "$code" = "202" ]; then
     # The password was right; the account has a second factor.
@@ -101,9 +193,6 @@ admin_login() {
     fi
   elif [ "$code" = "403" ] && jq -e '.mfa_setup_required' "$resp" >/dev/null 2>&1; then
     echo "[admin] MFA is mandatory and $user has not enrolled: sign in to the console once to set it up" >&2
-    exit 1
-  elif [ "$code" = "403" ] && jq -e '.error == "opaque_required"' "$resp" >/dev/null 2>&1; then
-    echo "[admin] org $slug requires OPAQUE, so AXIAM refuses every plain password login (the password was not checked)" >&2
     exit 1
   elif [ "$code" != "200" ]; then
     echo "[admin] login failed with HTTP $code for $user in org $slug: $(head -c 500 "$resp")" >&2
@@ -137,6 +226,7 @@ admin_login() {
     echo "[admin] organization-level admin. Remove it from suite.local.env to use the tenant of the admin itself." >&2
     exit 1
   fi
+  _ADMIN_HOME_TENANT=$(jq -r '.user.principal_tenant_id // empty' <<<"$me")
   AXIAM_TENANT_ID="$tid"
   AXIAM_TENANT_SLUG="$tslug"
   export AXIAM_TENANT_ID AXIAM_TENANT_SLUG
@@ -144,7 +234,7 @@ admin_login() {
   echo "[admin] tenant $tid ($tslug)"
 }
 
-# axiam_api <METHOD> <path> [json-body]
+# axiam_api <METHOD> <path> [json-body [curl-option...]]
 axiam_api() {
   local method="$1" path="$2" body="${3:-}"
   local args=(-sS -X "$method" "$(axiam_admin_base)$path" -H "Content-Type: application/json")
@@ -155,5 +245,5 @@ axiam_api() {
   esac
   [ -n "${AXIAM_TENANT_ID:-}" ] && args+=(-H "X-Axiam-Tenant: $AXIAM_TENANT_ID")
   [ -n "$body" ] && args+=(-d "$body")
-  curl "${args[@]}"
+  curl "${args[@]}" "${@:4}"
 }

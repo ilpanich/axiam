@@ -320,7 +320,11 @@ CONFORMANCE_DATE=$(date +%F) just conformance-report
 CONFORMANCE_DATE=$(date +%F) just conformance-evidence   # the REVIEW modules' screenshots
 ```
 
-### Registering with an administrator that has MFA
+### Registering where OPAQUE or MFA is on
+
+Where the organization offers or requires OPAQUE, the registrars sign in with it and give the test
+user an OPAQUE record. They build a small client from this repository for that, so they need `cargo`,
+or `AXIAM_OPAQUE_CLIENT` naming a client built beforehand.
 
 Both registrars sign in as `AXIAM_ADMIN_USER`. When that account has MFA they ask for a TOTP
 code after the password. A code is accepted once, so each command needs a fresh one. A passkey

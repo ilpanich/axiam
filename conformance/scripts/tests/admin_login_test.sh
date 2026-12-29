@@ -4,7 +4,8 @@
 # Run:  bash conformance/scripts/tests/admin_login_test.sh
 #
 # Drives the real functions and register-clients.sh against a stub that answers
-# as AXIAM's login, mfa/verify and me handlers do; a TOTP code works once.
+# as AXIAM's login, mfa/verify and me handlers do; a TOTP code works once. OPAQUE
+# runs for real: the harness's client against axiam-opaque's server half.
 # shellcheck disable=SC2015
 set -u
 
@@ -13,15 +14,31 @@ WORK="$(mktemp -d)"
 STUB_PID=""
 trap '[[ -n "$STUB_PID" ]] && kill "$STUB_PID"; rm -rf "$WORK"' EXIT
 
+REPO="$(cd "$SCRIPTS/../.." && pwd)"
+(cd "$REPO" && cargo build --quiet --locked -p axiam-opaque --examples) || exit 1
+EXAMPLES="$(cd "$REPO" && cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/examples"
+
 cat > "$WORK/stub.py" <<'PY'
-import json, sys
+import json, subprocess, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 used = set()
 SESSION = {"X-CSRF-Token": "csrf-1", "Set-Cookie": "axiam_access=ok; Path=/; HttpOnly"}
 USER = {"id": "u1", "email": "conformance-user@axiam.dev",
         "name": {"formatted": "C T"}, "phoneNumbers": [{"value": "1"}], "addresses": [{"formatted": "a"}]}
-SLUGS = {"t-1": "organization", "t-cert": "certification"}
+SLUGS = {"t-1": "organization", "t-cert": "certification", "t-strict": "strict"}
+CLIENT, INTEROP = f"{sys.argv[3]}/client", f"{sys.argv[3]}/interop"
+KSF = {"suite": "ristretto255_sha512", "ksf": "argon2id", "memory_kib": 8192, "iterations": 1, "parallelism": 1}
+
+def interop(*args): return subprocess.check_output([INTEROP, *args], text=True).split()
+def enroll(password):
+    """(server setup, registration record) of a user with this password."""
+    p = subprocess.Popen([CLIENT, "register"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    print(password, file=p.stdin, flush=True)
+    setup, response = interop("reg-start", p.stdout.readline().strip())
+    record = p.communicate(json.dumps({"registration_response": response, **KSF}) + "\n")[0].strip()
+    return setup, record
+SETUP, RECORD = enroll("pw")
 store = {"metadata": {"scim": {"formatted": "C T"}}}
 
 class H(BaseHTTPRequestHandler):
@@ -36,10 +53,25 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(raw) if raw else {}
         path = self.path.split("?")[0]
         with open(sys.argv[2], "a") as log: log.write(f"{self.command} {path}\n")
+        # Organizations: acme has no OPAQUE; strict requires it, mixed offers it.
+        org = body.get("org_slug") or ("strict" if body.get("tenant_id") == "t-strict" else "acme")
+        if path == "/api/v1/auth/opaque/register/start":
+            if org == "acme": return self.reply(404, {})
+            if not body["registration_request"]: return self.reply(400, {"error": "validation_error"})
+            return self.reply(200, {"opaque_session": "reg-1", **KSF,
+                                    "registration_response": interop("reg-start", body["registration_request"])[1]})
+        if path == "/api/v1/auth/opaque/login/start":
+            return self.reply(200, {"opaque_session": body["username_or_email"], **KSF,
+                                    "mode": "required" if org == "strict" else "optional",
+                                    "ke2": interop("login-start", SETUP, RECORD, body["ke1"])[0]})
+        if path == "/api/v1/auth/opaque/login/finish":
+            if len(body["ke3"]) != 128: return self.reply(401, {})
+            if body["opaque_session"] == "plain": return self.reply(200, {}, SESSION)
+            return self.reply(202, {"mfa_required": True, "challenge_token": "ch-1", "available_methods": ["totp"]})
+        if path == "/api/v1/auth/login" and org == "strict": return self.reply(403, {"error": "opaque_required"})
         if path == "/api/v1/auth/login":
             user = body["username_or_email"]
             if body["password"] != "pw": return self.reply(401, {})
-            if user == "opaque": return self.reply(403, {"error": "opaque_required"})
             if user == "plain": return self.reply(200, {}, SESSION)
             if user == "unenrolled": return self.reply(403, {"mfa_setup_required": True, "setup_token": "s"})
             methods = ["webauthn"] if user == "passkey" else ["totp"]
@@ -50,19 +82,30 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(401, {})
             used.add(code)
             return self.reply(200, {}, SESSION)
+        if path.startswith("/scim/") and self.headers.get("Authorization") == "Bearer axiam_scim_1":
+            return self.reply(200, USER)
         if "axiam_access=ok" not in self.headers.get("Cookie", ""): return self.reply(401, {})
         if self.command != "GET" and self.headers.get("X-CSRF-Token") != "csrf-1": return self.reply(403, {})
         tenant = self.headers.get("X-Axiam-Tenant", "t-1")
         with open(sys.argv[2], "a") as log: log.write(f"tenant {tenant} {self.command} {path}\n")
         if tenant not in SLUGS: return self.reply(403, {"error": "authorization_denied"})
         if path == "/api/v1/auth/me":
-            return self.reply(200, {"user": {**USER, "tenant_id": tenant, "tenant_slug": SLUGS[tenant]}})
-        if path == "/api/v1/organizations": return self.reply(200, {"items": [{"slug": "acme", "id": "o1"}]})
+            return self.reply(200, {"user": {**USER, "tenant_id": tenant, "tenant_slug": SLUGS[tenant],
+                                             "principal_tenant_id": "t-1"}})
+        # As AXIAM does: an admin's session has no SCIM rights outside its own tenant.
+        if path.startswith("/scim/") and tenant != "t-1": return self.reply(403, {"detail": "no roles assigned"})
+        if path == "/api/v1/permissions": return self.reply(200, {"items": [{"id": "p1", "action": "scim:provision"}]})
+        if path == "/api/v1/scim-tokens": return self.reply(201, {"provisioning_token": "axiam_scim_1"})
+        if self.command == "DELETE": return self.reply(204, {})
+        if path == "/api/v1/organizations": return self.reply(200, {"items": [{"slug": s, "id": "o1"} for s in ("acme", "strict")]})
         if path.endswith("/settings"): return self.reply(200, {"oidc": {"sensitive_scopes_enabled": True}})
         if path == "/api/v1/oauth2-clients": return self.reply(201, {"client_id": "c", "client_secret": "s"})
+        if self.command == "POST" and path == "/api/v1/users" and tenant == "t-strict":
+            sent = body.get("opaque") or {}
+            if sent.get("opaque_session") != "reg-1" or not sent.get("registration_record"): return self.reply(400, {})
         store["metadata"].update(body.get("metadata") or {})
         self.reply(200, {**USER, **store})
-    do_GET = do_POST = do_PUT = do_PATCH = handle_any
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
 
 server = HTTPServer(("127.0.0.1", 0), H)
 open(sys.argv[1], "w").write(str(server.server_port))
@@ -81,7 +124,7 @@ cp -R "$SCRIPTS" "$SCRIPTS/../suite.env" "$WORK/conformance/"
 start_stub() { # a fresh stub: no TOTP code used yet
   [[ -n "$STUB_PID" ]] && kill "$STUB_PID"
   rm -f "$WORK/port" "$WORK/log"
-  python3 "$WORK/stub.py" "$WORK/port" "$WORK/log" &
+  python3 "$WORK/stub.py" "$WORK/port" "$WORK/log" "$EXAMPLES" &
   STUB_PID=$!
   for _ in $(seq 50); do [[ -s "$WORK/port" ]] && break; sleep 0.1; done
   BASE="http://127.0.0.1:$(cat "$WORK/port")"
@@ -91,7 +134,7 @@ run() { # run <user> <stdin> <command...>: sets OUT and RC
   local user="$1" input="$2"; shift 2
   OUT="$(printf '%s' "$input" | env NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 \
     AXIAM_ISSUER="$BASE" AXIAM_ADMIN_BASE_URL="$BASE" AXIAM_ADMIN_TOKEN='' \
-    AXIAM_ADMIN_ORG_SLUG=acme AXIAM_ADMIN_USER="$user" AXIAM_ADMIN_PASSWORD="${PW-pw}" \
+    AXIAM_ADMIN_ORG_SLUG="${ORG-acme}" AXIAM_OPAQUE_CLIENT="$EXAMPLES/client" AXIAM_ADMIN_USER="$user" AXIAM_ADMIN_PASSWORD="${PW-pw}" \
     AXIAM_TENANT_ID="${TENANT-}" \
     CURL_CA_BUNDLE=/dev/null "$@" 2>&1)"
   RC=$?
@@ -109,7 +152,6 @@ run mfa $'123456\n' "${LOGIN[@]}";        expect 1 "TOTP code refused with HTTP 
 run mfa "" "${LOGIN[@]}";                 expect 1 "no TOTP code was given" "MFA, no code"
 run passkey "" "${LOGIN[@]}";             expect 1 "has no TOTP factor" "passkey only"
 run unenrolled "" "${LOGIN[@]}";          expect 1 "has not enrolled" "MFA setup required"
-run opaque "" "${LOGIN[@]}";              expect 1 "requires OPAQUE" "OPAQUE required"
 PW=wrong run plain "" "${LOGIN[@]}";      expect 1 "login failed with HTTP 401" "wrong password"
 unset PW
 
@@ -135,6 +177,20 @@ expect 0 "conformance-user@axiam.dev is Active" "register-clients.sh basic with 
 [[ "$(grep -c '/auth/login$' "$WORK/log")" = 1 ]] && ok || fail "basic lane signed in more than once"
 grep -q '^tenant t-cert POST /api/v1/oauth2-clients$' "$WORK/log" && ! grep -q '^tenant t-1 ' "$WORK/log" && ok \
   || fail "basic lane wrote outside the configured tenant"
+grep -q ' DELETE /api/v1/users/u1$' "$WORK/log" && grep -q ' DELETE /api/v1/roles/u1$' "$WORK/log" && ok \
+  || fail "the temporary SCIM user and role were not deleted"
+
+# OPAQUE: the password itself is never sent where it is required.
+start_stub
+ORG=strict TENANT=t-strict run mfa $'123456\n' bash "$WORK/conformance/scripts/register-clients.sh" basic
+expect 0 "conformance-user@axiam.dev is Active" "register-clients.sh basic with OPAQUE and MFA"
+ORG=strict PW=wrong run plain "" "${LOGIN[@]}"; expect 1 "wrong password, or" "OPAQUE required, wrong password"
+grep -q 'POST /api/v1/auth/login$' "$WORK/log" && fail "a password was sent although OPAQUE is required" || ok
+# Optional: an account whose exchange fails may have no record, so its password is tried.
+ORG=mixed run plain "" "${LOGIN[@]}"; expect 0 "tenant t-1" "OPAQUE optional"
+grep -q 'POST /api/v1/auth/login$' "$WORK/log" && fail "OPAQUE optional: the password was sent" || ok
+ORG=mixed PW=wrong run plain "" "${LOGIN[@]}"; expect 1 "login failed with HTTP 401" "OPAQUE optional, wrong password"
+grep -q 'POST /api/v1/auth/login$' "$WORK/log" && ok || fail "OPAQUE optional: no fallback to the password"
 
 echo "admin_login_test: $checks passed, $fails failed"
 [[ "$fails" = 0 ]]

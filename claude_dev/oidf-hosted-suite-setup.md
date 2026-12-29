@@ -95,7 +95,8 @@ infra/axiam-tech-vm/run.sh up --window on
 ```
 
 Register the clients and the test user against the VM. The scripts sign in as
-`AXIAM_ADMIN_USER` and prompt for the password with input hidden; do not export it. With MFA
+`AXIAM_ADMIN_USER` and prompt for the password with input hidden; do not export it. If the
+organization uses OPAQUE they sign in with it, which needs `cargo` on your PC. With MFA
 enabled they also ask for a TOTP code (a passkey alone does not work in a terminal). A code is
 accepted once, so wait for a new one before answering the second command:
 
@@ -107,7 +108,8 @@ just conformance-register
 just conformance-register-basic
 ```
 
-The second command also creates the test user, and turns on `sensitive_scopes_enabled` for the
+The second command also creates the test user (through a temporary SCIM user and role named
+`conformance-scim-…`, which it deletes again), and turns on `sensitive_scopes_enabled` for the
 **whole organization**, which the `address` and `phone` modules need.
 
 Both commands must print `[admin] tenant <UUID> (certification)`. If they stop with

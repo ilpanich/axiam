@@ -59,9 +59,11 @@ if [[ -z "${_ADMIN_MODE:-}" ]]; then admin_login; fi
 TENANT_QS="?tenant_id=${AXIAM_TENANT_ID}"
 
 echo "[register-user] creating $USER_EMAIL"
+# Where OPAQUE is required, a user created without a record could never sign in.
+OPAQUE_RECORD="$(opaque_enrollment "$USER_PASS")"
 RESP=$(axiam_api POST "/api/v1/users$TENANT_QS" "$(jq -n \
-  --arg u "$USER_NAME" --arg e "$USER_EMAIL" --arg p "$USER_PASS" \
-  '{username: $u, email: $e, password: $p}')")
+  --arg u "$USER_NAME" --arg e "$USER_EMAIL" --arg p "$USER_PASS" --argjson o "$OPAQUE_RECORD" \
+  '{username: $u, email: $e, password: $p} + (if $o then {opaque: $o} else {} end)')")
 USER_ID=$(jq -r '.id // empty' <<<"$RESP")
 
 if [[ -z "$USER_ID" ]]; then
@@ -78,8 +80,58 @@ fi
 echo "[register-user] activating (a REST-created user is PendingVerification)"
 axiam_api PUT "/api/v1/users/$USER_ID$TENANT_QS" '{"status":"Active"}' >/dev/null
 
+# --- SCIM in a tenant that is not the admin's own ---------------------------
+#
+# /scim/v2 does not apply an organization-level admin's grants in another tenant
+# (`403 no roles assigned`), so there a throwaway principal of that tenant does
+# it, as docs/api/scim-provisioning.md prescribes: a user whose only role holds
+# only `scim:provision`, with a one-day provisioning token. scim_end deletes the
+# user, and the token with it, and the role.
+SCIM_TOKEN="" SCIM_USER="" SCIM_ROLE=""
+
+scim_begin() {
+  [[ -n "$_ADMIN_HOME_TENANT" ]] && [[ "$_ADMIN_HOME_TENANT" != "$AXIAM_TENANT_ID" ]] || return 0
+  local name permission password record resp
+  name="conformance-scim-$(openssl rand -hex 4)"
+  password="Scim-$(openssl rand -hex 12)!aA1"
+  record="$(opaque_enrollment "$password")" || return 1
+  resp=$(axiam_api POST /api/v1/users "$(jq -n --arg n "$name" --arg p "$password" --argjson o "$record" \
+    '{username: $n, email: "\($n)@axiam.dev", password: $p} + (if $o then {opaque: $o} else {} end)')")
+  SCIM_USER=$(jq -r '.id // empty' <<<"$resp")
+  [[ -n "$SCIM_USER" ]] || { echo "[register-user] no provisioning user: $resp" >&2; return 1; }
+  axiam_api PUT "/api/v1/users/$SCIM_USER" '{"status":"Active"}' >/dev/null
+  resp=$(axiam_api POST /api/v1/roles "$(jq -n --arg n "$name" \
+    '{name: $n, description: "conformance registrar, temporary", is_global: true}')")
+  SCIM_ROLE=$(jq -r '.id // empty' <<<"$resp")
+  [[ -n "$SCIM_ROLE" ]] || { echo "[register-user] no provisioning role: $resp" >&2; return 1; }
+  permission=$(axiam_api GET "/api/v1/permissions?offset=0&limit=200&search=scim:provision" \
+    | jq -r '.items[] | select(.action == "scim:provision") | .id')
+  axiam_api POST "/api/v1/roles/$SCIM_ROLE/permissions" "$(jq -n --arg p "$permission" '{permission_id: $p}')"
+  axiam_api POST "/api/v1/roles/$SCIM_ROLE/users" "$(jq -n --arg u "$SCIM_USER" '{user_id: $u}')"
+  resp=$(axiam_api POST /api/v1/scim-tokens "$(jq -n --arg n "$name" --arg u "$SCIM_USER" \
+    '{name: $n, user_id: $u, expires_in_days: 1}')")
+  SCIM_TOKEN=$(jq -r '.provisioning_token // empty' <<<"$resp")
+  [[ -n "$SCIM_TOKEN" ]] || { echo "[register-user] no provisioning token: $resp" >&2; return 1; }
+}
+
+scim_end() {
+  local path
+  for path in ${SCIM_USER:+"users/$SCIM_USER"} ${SCIM_ROLE:+"roles/$SCIM_ROLE"}; do
+    [[ "$(axiam_api DELETE "/api/v1/$path" "" -o /dev/null -w '%{http_code}')" = 204 ]] \
+      || echo "[register-user] WARNING: could not delete the temporary $path; delete it in the console" >&2
+  done
+}
+
+# scim_api <METHOD> <path> [json-body] — the token goes through a pipe, not argv.
+scim_api() {
+  [[ -n "$SCIM_TOKEN" ]] || { axiam_api "$@"; return; }
+  curl -sS -X "$1" "$(axiam_admin_base)$2" -H 'Content-Type: application/json' \
+    -H @<(printf 'Authorization: Bearer %s\n' "$SCIM_TOKEN") ${3:+-d "$3"}
+}
+
 echo "[register-user] setting name, phone and address over SCIM"
-SCIM=$(axiam_api PATCH "/scim/v2/Users/$USER_ID$TENANT_QS" "$(jq -n '{
+scim_begin || { scim_end; exit 1; }
+SCIM=$(scim_api PATCH "/scim/v2/Users/$USER_ID$TENANT_QS" "$(jq -n '{
   schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
   Operations: [
     { op: "replace", path: "name.givenName", value: "Conformance" },
@@ -99,8 +151,10 @@ SCIM=$(axiam_api PATCH "/scim/v2/Users/$USER_ID$TENANT_QS" "$(jq -n '{
         primary: true
       } ] }
   ]
-}')")
-if ! jq -e '.id // .schemas' >/dev/null 2>&1 <<<"$SCIM"; then
+}')") || true
+VERIFY=$(scim_api GET "/scim/v2/Users/$USER_ID$TENANT_QS") || true
+scim_end
+if ! jq -e '.id' >/dev/null 2>&1 <<<"$SCIM"; then
   echo "[register-user] SCIM patch did not return a user resource:" >&2
   echo "$SCIM" >&2
   exit 1
@@ -109,9 +163,7 @@ fi
 # Read the values back, because the check above cannot tell success from
 # failure and the line below claims success.
 #
-# `.id // .schemas` matches a SCIM *error* too — an error document carries
-# `schemas: ["urn:ietf:params:scim:api:messages:2.0:Error"]` — and it matched
-# something worse than an error: a `200 OK` echoing the unchanged user, which
+# It once matched a `200 OK` echoing the unchanged user, which
 # is what AXIAM returned while `user_patch_is_noop` treated a phone-and-address
 # PATCH as a no-op. The script printed "is Active with a phone number and an
 # address" for a user who had neither, and the conformance modules that
@@ -120,7 +172,6 @@ fi
 # A separate GET rather than reading the PATCH response: it is the stored state
 # these tests actually depend on, and only a read-back can distinguish "written"
 # from "echoed".
-VERIFY=$(axiam_api GET "/scim/v2/Users/$USER_ID$TENANT_QS")
 GOT_PHONE=$(jq -r '.phoneNumbers[0].value // empty' <<<"$VERIFY")
 GOT_ADDRESS=$(jq -r '.addresses[0].formatted // .addresses[0].streetAddress // empty' <<<"$VERIFY")
 GOT_NAME=$(jq -r '.name.formatted // empty' <<<"$VERIFY")

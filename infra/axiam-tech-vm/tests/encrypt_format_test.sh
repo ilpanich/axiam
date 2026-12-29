@@ -204,7 +204,7 @@ op="${1:-run}"
 echo "rekey $op" >> "$T/log"
 format="$(cat "$T/state/format")"
 read -r cur oth old < "$VALUES"
-# fault: "<operation> <exit code or skip> [times]"
+# fault: "<operation> <exit code> [times]"
 fault=""
 if [[ -f "$T/state/fault" ]]; then
     read -r fop fault times < "$T/state/fault"
@@ -222,18 +222,17 @@ case "$op" in
         printf 'export_job           1  0  3\n' ;;
     run)
         [[ "$format" == envelope* ]] || exit 2
-        case "$fault" in
-            "") echo "$((cur + oth + old)) 0 0" > "$VALUES" ;;
-            skip) echo "$((cur + oth + old - 1)) 0 1" > "$VALUES" ;;
-            *) echo "$((cur + 1)) $oth $((old - 1))" > "$VALUES"; exit "$fault" ;;
-        esac ;;
+        if [[ "$format" == envelope_only ]] && (( old > 0 )); then
+            echo "not changed: user abc: a value in the 1.8 form" >&2
+            exit 1
+        fi
+        if [[ -n "$fault" ]]; then echo "$((cur + oth + old - 1)) 0 1" > "$VALUES"; exit "$fault"; fi
+        echo "$((cur + oth + old)) 0 0" > "$VALUES" ;;
     --to-legacy)
         [[ "$format" == compat_1_8 ]] || exit 2
-        case "$fault" in
-            "") echo "0 0 $((cur + oth + old))" > "$VALUES" ;;
-            skip) echo "1 0 $((cur + oth + old - 1))" > "$VALUES" ;;
-            *) echo "$((cur - 1)) $oth $((old + 1))" > "$VALUES"; exit "$fault" ;;
-        esac ;;
+        if [[ -n "$fault" ]]; then echo "1 0 $((cur + oth + old - 1))" > "$VALUES"; exit "$fault"; fi
+        echo "0 0 $((cur + oth + old))" > "$VALUES" ;;
+    *) exit 2 ;;
 esac
 (( ! unopenable )) || { echo "cannot be opened, not changed: user abc: no configured key opens it" >&2; exit 1; }
 EOF
@@ -389,7 +388,7 @@ names 1.8.0
 set_env AT_REST_FORMAT compat_1_8
 run "" install --from config
 check "install refuses too" test "$RC" != 0
-check "and says why" says "Stored values are in the new encryption format"
+check "and says why" says "Stored values may be in the new encryption format"
 check "nothing started" steps_are ""
 
 CASE="1.8 is refused while the VM cannot be asked"
@@ -412,12 +411,12 @@ check "nothing done" steps_are ""
 echo 999999999999 > "$T/state/db_kb"
 run "old format" upgrade --encrypt-old-format
 check "no disk" says "Not enough disk"
-check "nothing done without disk" steps_are ""
+check "only looks without disk" steps_are "rekey --status;"
 echo 100 > "$T/state/db_kb"
 touch "$T/state/backup_fails"
 run "old format" upgrade --encrypt-old-format
 check "no backup, no way back" test "$RC" != 0
-check "nothing rewritten" steps_are "backup;"
+check "nothing rewritten" steps_are "rekey --status;backup;"
 check "setting untouched" not grep -q "^AT_REST_FORMAT=" "$PC/host/install.env"
 rm "$T/state/backup_fails"
 echo "--to-legacy 130" > "$T/state/fault"
@@ -428,7 +427,7 @@ check "still marked" marked
 check "passes --without-vault on" grep -q -- "--without-vault" "$T/backup_args"
 run "old format" upgrade --encrypt-old-format
 check "succeeds" test "$RC" = 0
-check "order" steps_are "rekey --status;backup;started compat_1_8 1.9.2;rekey --to-legacy;rekey --status;"
+check "order" steps_are "rekey --status;rekey --status;backup;started compat_1_8 1.9.2;rekey --to-legacy;rekey --status;"
 check "old form" values "0 0 5"
 check "install.env" setting compat_1_8
 check "mark gone" not marked
@@ -504,12 +503,22 @@ for rc in 1 2 130; do
     check "rewritten" values "5 0 0"
 done
 
-CASE="a row left behind by rekey"
+CASE="rows that changed while rekey ran"
 vm 1.9.0
-echo "run skip" > "$T/state/fault"
+echo "run 3" > "$T/state/fault"
 run upgrade upgrade --encrypt-new-format
-check "fails" test "$RC" != 0
-check "names it" says "Not yet in the new format: user: 1"
+check "succeeds in one go" test "$RC" = 0
+check "repeats rekey, nothing else" steps_are "rekey --status;backup;started compat_1_8 1.9.0;rekey --status;started envelope 1.9.0;rekey run;rekey run;rekey --status;"
+echo "--to-legacy 3 2" > "$T/state/fault"
+run "old format" upgrade --encrypt-old-format
+check "the way back too" test "$RC" = 0
+check "old form" values "0 0 5"
+vm 1.9.0
+echo "run 3 9" > "$T/state/fault"
+run upgrade upgrade --encrypt-new-format
+check "gives up" test "$RC" != 0
+check "after three runs" test "$(grep -c "^rekey run" "$T/last")" = 3
+check "says run again" says "continues where it stopped"
 
 CASE="a value no key opens, on 1.9"
 vm 1.9.0
@@ -517,6 +526,15 @@ touch "$T/state/unopenable"
 run upgrade upgrade --encrypt-new-format
 check "fails" test "$RC" != 0
 check "before the backup and the switch" steps_are "rekey --status;"
+check "names the cause" says "rows are listed above"
+check "and the way on" says "Rows that rekey cannot rewrite"
+set_env AT_REST_FORMAT envelope
+run "" install --from config
+sign_in
+run "old format" upgrade --encrypt-old-format
+check "the way back stops too" test "$RC" != 0
+check "before the shares and the outage" steps_are "rekey --status;"
+check "with the way on" says "Rows that rekey cannot rewrite"
 
 CASE="a value no key opens, from 1.8"
 vm 1.8.0
@@ -582,6 +600,169 @@ check "the archive of 1.8 goes through" test "$RC" = 0
 check "in the 1.8 form" steps_are "rebuild;started compat_1_8 1.8.0;"
 check "with its values" values "0 0 5"
 check "not marked" not marked
+
+# On 1.9, switched, with the archive that the switch made: all old values.
+switched_with_envelope_only() {
+    vm 1.9.0
+    run upgrade upgrade --encrypt-new-format
+    set_env AT_REST_FORMAT envelope_only
+    run "" install --from config
+    check "envelope_only is allowed once nothing old is left" runs envelope_only
+}
+
+CASE="rollback to a 1.9 archive from before the switch"
+switched_with_envelope_only
+run "$confirm" rollback "$(archive 1.9.0)"
+check "goes through" test "$RC" = 0
+check "in envelope, which reads the old values" steps_are "restore;started envelope 1.9.0;"
+check "install.env" setting envelope
+check "asks for the switch" says "./run.sh upgrade --encrypt-new-format"
+run upgrade upgrade --encrypt-new-format
+check "which works" values "5 0 0"
+
+CASE="the same, with install.env silent"
+switched_with_envelope_only
+unset_env AT_REST_FORMAT
+run "$confirm" rollback "$(archive 1.9.0)"
+check "goes through" test "$RC" = 0
+check "in a format that reads the old values" not runs envelope_only
+
+CASE="rebuild from a 1.9 archive from before the switch"
+switched_with_envelope_only
+lose_vm
+run "$share" rebuild "$(archive 1.9.0)"
+check "goes through" test "$RC" = 0
+check "in envelope" steps_are "rebuild;started envelope 1.9.0;"
+check "asks for the switch" says "./run.sh upgrade --encrypt-new-format"
+sign_in
+run "rollback" rollback --keep-data 1.8.0
+check "1.8 is refused" test "$RC" != 0
+names 1.8.0
+set_env AT_REST_FORMAT compat_1_8
+run "" install --from config
+check "by install too" test "$RC" != 0
+
+CASE="envelope_only is refused while old values are left"
+vm 1.9.0
+set_env AT_REST_FORMAT envelope
+run "" install --from config
+set_env AT_REST_FORMAT envelope_only
+run "" install --from config
+check "refused" test "$RC" != 0
+check "nothing restarted" steps_are "rekey --status;"
+check "says the way on" says "./run.sh upgrade --encrypt-new-format"
+echo false > "$T/state/running"
+run "" install --from config
+check "refused on a stopped server" test "$RC" != 0
+check "which says how to start it" says "./run.sh up, then try again"
+run "" up
+check "and that starts as before" steps_are "started envelope 1.9.0;"
+run upgrade upgrade 1.9.1
+check "an upgrade refuses it before anything" steps_are ""
+check "and says why" says "envelope_only"
+run upgrade upgrade --encrypt-new-format
+check "the switch goes by envelope" test "$RC" = 0
+check "and rewrites" values "5 0 0"
+set_env AT_REST_FORMAT envelope_only
+run "" install --from config
+check "then it is allowed" runs envelope_only
+echo false > "$T/state/running"
+run "" install --from config
+check "and not asked again, so a stopped server starts" test "$RC" = 0
+
+CASE="leftovers under envelope_only"
+echo "4 0 1" > "$VALUES"
+run upgrade upgrade --encrypt-new-format
+check "succeeds" test "$RC" = 0
+check "by envelope" runs envelope
+check "nothing old is left" values "5 0 0"
+check "says how to return" says 'AT_REST_FORMAT="envelope_only"'
+
+CASE="envelope_only on a first installation"
+vm 1.9.0
+lose_vm
+set_env AT_REST_FORMAT envelope_only
+run "" install
+check "is not blocked" test "$RC" = 0
+check "starts" logged "started envelope_only 1.9.0"
+
+CASE="a rebuild forgets nothing the server will write"
+vm 1.9.0
+run upgrade upgrade --encrypt-new-format
+lose_vm
+run "$share" rebuild "$(archive 1.9.0)"
+check "envelope" runs envelope
+check "marked before the first new value" marked
+
+CASE="restore done, then the connection is lost"
+vm 1.8.0
+run upgrade upgrade --encrypt-new-format 1.9.0
+touch "$T/state/config_fails"
+run "$confirm" rollback "$(archive 1.8.0)"
+check "fails" test "$RC" != 0
+check "restored" values "0 0 5"
+rm "$T/state/config_fails"
+run "" up
+sign_in
+run "rollback" rollback --keep-data 1.8.0
+check "1.8 never gets a new value" values "0 0 5"
+
+CASE="connection lost between the settings and the start"
+vm 1.9.0
+touch "$T/state/stack_fails"
+set_env AT_REST_FORMAT envelope
+run "" install --from config
+check "marked before the server can write" test -f "$T/vm/axiam-tech/at-rest-new"
+rm "$T/state/stack_fails"
+run "old format" upgrade --encrypt-old-format
+check "the way back" test "$RC" = 0
+run "" up
+sign_in
+check "ends in the old form" values "0 0 5"
+check "for a restart too" not marked
+
+CASE="the setting alone counts too"
+vm 1.9.0
+set_env AT_REST_FORMAT envelope
+run "" install --from config
+rm "$T/vm/axiam-tech/at-rest-new"
+check "new without the mark" marked
+run "rollback" rollback --keep-data 1.8.0
+check "1.8 is refused" test "$RC" != 0
+names 1.8.0
+set_env AT_REST_FORMAT compat_1_8
+run "" install --from config
+check "by install too" test "$RC" != 0
+
+CASE="undecided between the two formats"
+vm 1.9.0
+run upgrade upgrade --encrypt-new-format
+touch "$T/state/config_fails"
+run "old format" upgrade --encrypt-old-format
+check "the way back fails" test "$RC" != 0
+rm "$T/state/config_fails"
+run "" up
+run "" upgrade --encrypt-new-format
+check "staying takes one command" says "Nothing to do"
+check "install.env stays on the new format" setting envelope
+run upgrade upgrade 1.9.1
+check "and so does the next upgrade" runs envelope
+run upgrade upgrade 1.9.2
+check "without a hint" not says "between the two formats"
+set_env AT_REST_FORMAT compat_1_8
+run upgrade upgrade 1.9.3
+check "a VM set to the old form with new values says so" says "between the two formats"
+
+CASE="an archive whose settings cannot be read"
+vm 1.9.0
+run "" backup
+mkdir "$T/repack"
+tar -C "$T/repack" -xf "$(archive 1.9.0)"
+echo damaged > "$T/repack/config.tar.gz"
+(cd "$T/repack" && rm SHA256SUMS && sha256sum -- * > SHA256SUMS && tar -cf "$T/backups/unreadable.tar" .)
+run "$confirm" rollback "$T/backups/unreadable.tar"
+check "is refused" says "its settings cannot be read"
+check "before anything is replaced" steps_are "restore;"
 
 (( FAILED == 0 )) || { printf '✗ %d checks failed\n' "$FAILED"; exit 1; }
 echo "✓ encryption-format switch: all checks passed"

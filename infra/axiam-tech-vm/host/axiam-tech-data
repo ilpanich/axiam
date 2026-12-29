@@ -37,6 +37,8 @@
 set -euo pipefail
 umask 077
 
+# shellcheck source-path=SCRIPTDIR source=at-rest.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/at-rest.sh"
 CONF_DIR="$HOME/axiam-tech"
 # shellcheck source=/dev/null
 source "$CONF_DIR/settings.env"          # written by install.sh
@@ -270,6 +272,8 @@ open_archive() { # open_archive <archive>: unpacked into WORK, checksums verifie
     [[ -s "$WORK/MANIFEST" ]] || die "$1 is not an archive of axiam-tech-data."
     (cd "$WORK" && sha256sum --quiet -c SHA256SUMS) || die "$1 is damaged: a checksum does not match."
     tar -xzOf "$WORK/secrets.tar.gz" ./stack-credentials.env > "$WORK/stack-credentials.env"
+    mkdir "$WORK/conf"
+    tar -xzf "$WORK/config.tar.gz" -C "$WORK/conf" || die "$1 is damaged: its settings cannot be read."
 }
 
 # The copy, its archive and the throwaway restore, at worst uncompressed.
@@ -288,25 +292,38 @@ server_format() {
     docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' axiam-server \
         | sed -n 's/^AXIAM__AUTH__AT_REST_FORMAT=//p'
 }
-rekey() { # rekey <args>: in the server's container, which has its keys and settings
-    local tag capable=""
+need_rekey() {
+    local tag
     running axiam-server || die "axiam-server is not running: ./run.sh up, then try again."
     # A server before 1.9 ignores the arguments and starts a second server.
     tag="$(image_of axiam-server)"; tag="${tag##*:}"
-    if [[ "$tag" =~ ^([0-9]+)\.([0-9]+)\. ]]; then
-        if (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 9) )); then capable=1; fi
-    fi
-    [[ -n "$capable" ]] || die "axiam-server runs '$tag', which has no rekey (1.9.0 or later)."
+    at_rest_capable "$tag" || die "axiam-server runs '$tag', which has no rekey (1.9.0 or later)."
+}
+rekey() { # rekey <args>: in the server's container, which has its keys and settings
     docker exec axiam-server /usr/local/bin/axiam-server rekey "$@"
 }
 explain() { # explain <exit code of rekey>
     case "$1" in
         0) return 0 ;;
-        1) warn "rekey failed, or some values open with no configured key (listed above by table and row; they were not changed)." ;;
+        1) warn "rekey failed. If rows are listed above by table and id, they are the cause, and only they: they were not changed, all others are in order.
+  Running it again helps after a database error. A value that no key opens must be cleared first:
+  docs/deployment/README.md, \"Rows that rekey cannot rewrite\".
+  If no row is listed, the configuration or the database failed." ;;
         2) warn "rekey refused: the server's AT_REST_FORMAT ($(server_format)) does not allow this. Nothing was changed." ;;
+        3) warn "rekey is not finished: some rows changed each time it came to them. Nothing is wrong with them; run the command again." ;;
         *) warn "rekey did not finish (exit $1). It keeps no state: run the command again." ;;
     esac
     return 1
+}
+rewrite() { # rewrite [--to-legacy]: once more, twice at most, if rows changed while it ran
+    local rc try
+    for try in 1 2 3; do
+        rc=0
+        rekey "$@" || rc=$?
+        (( rc == 3 && try < 3 )) || break
+        say "Some rows changed meanwhile. Once more."
+    done
+    explain "$rc"
 }
 # Reads `rekey --status` from stdin and fails while it counts values that are not
 # in the wanted form: new = the 1.9 form under the current key, old = the 1.8
@@ -348,11 +365,11 @@ if left:
 ' "$1"
 }
 left() { # left new|old: fails while values in the other form remain
-    local out rc=0
-    case "$1:$(server_format)" in
-        new:envelope|new:envelope_only|old:compat_1_8|old:) ;;
-        *) warn "The running server is not set to the $1 format."; return 1 ;;
-    esac
+    local out rc=0 form both
+    # Both: a server that is started again takes what is configured.
+    both="$(for form in "$(server_format)" "$(at_rest_configured "$CONF_DIR")"; do
+        if [[ "$form" == envelope* ]]; then echo -n new; else echo -n old; fi; done)"
+    [[ "$both" == "$1$1" ]] || { warn "The server is not running, or not configured to run, in the $1 format."; return 1; }
     out="$(rekey --status)" || rc=$?
     printf '%s\n' "$out"
     explain "$rc" || return 1
@@ -360,8 +377,9 @@ left() { # left new|old: fails while values in the other form remain
 }
 format() {
     local rc=0
+    case "${1:-}" in check|rekey|to-legacy|left|verify) need_rekey ;; esac
     case "${1:-}" in
-        marker) [[ -f "$NEW_FORMAT_MARK" ]] && echo new || echo old ;;
+        marker) if at_rest_new "$CONF_DIR"; then echo new; else echo old; fi ;;
         check)
             say "Every stored value must open with a configured key (rekey --status)"
             rekey --status || rc=$?
@@ -369,12 +387,10 @@ format() {
         rekey)
             say "Re-encrypting the stored values (rekey)"
             [[ "$(server_format)" == envelope* ]] || die "axiam-server does not run with the new format: nothing was changed."
-            rekey || rc=$?
-            explain "$rc" ;;
+            rewrite ;;
         to-legacy)
             say "Rewriting the stored values into the 1.8 form (rekey --to-legacy)"
-            rekey --to-legacy || rc=$?
-            explain "$rc" ;;
+            rewrite --to-legacy ;;
         left) left "${2:?usage: format left new|old}" ;;
         verify)
             left "${2:?usage: format verify new|old}" || die "The status above is not what the $2 format needs."
@@ -383,13 +399,11 @@ format() {
         *) die "usage: axiam-tech-data format marker|check|rekey|to-legacy|left|verify" ;;
     esac
 }
-# A restored database is in the form it had when the archive was made.
-format_of_archive() {
-    if tar -tzf "$WORK/config.tar.gz" 2>/dev/null | grep -qx '\./at-rest-new'; then
-        touch "$NEW_FORMAT_MARK"
-    else
-        rm -f "$NEW_FORMAT_MARK"
-    fi
+# A database is replaced by that of an archive: the mark is set before new values
+# arrive, and goes after they are gone, unless the VM is set to write new ones.
+mark_before_archive() { ! at_rest_new "$WORK/conf" || touch "$NEW_FORMAT_MARK"; }
+unmark_after_archive() {
+    at_rest_new "$WORK/conf" || [[ "$(at_rest_configured "$CONF_DIR")" == envelope* ]] || rm -f "$NEW_FORMAT_MARK"
 }
 
 # ── backup ──────────────────────────────────────────────────────────────────
@@ -468,7 +482,7 @@ backup() {
 
 # ── restore ─────────────────────────────────────────────────────────────────
 restore() { # restore <archive>
-    local reply db_volume dlq_volume before
+    local reply db_volume dlq_volume before format
     open_archive "$1"
     local then_version then_created
     then_version="$(sed -n 's/^version=//p' "$WORK/MANIFEST")"; then_created="$(sed -n 's/^created=//p' "$WORK/MANIFEST")"
@@ -503,6 +517,9 @@ WARN
     [[ -s "$before-database.tar.gz" ]] || die "The present database could not be kept. Nothing was replaced."
 
     say "Replacing the database"
+    mark_before_archive
+    # Whatever stops this script: envelope reads old and new values.
+    [[ "$(at_rest_configured "$CONF_DIR")" != envelope_only ]] || at_rest_configure "$CONF_DIR" envelope
     docker run --rm --network none -v "$db_volume:/v" busybox find /v -mindepth 1 -delete
     unpack_volume "$db_volume" < "$WORK/database.tar.gz"
     if [[ -n "$dlq_volume" && -s "$WORK/audit-dlq.tar.gz" ]]; then
@@ -511,7 +528,10 @@ WARN
     fi
     docker start axiam-surrealdb >/dev/null; db_wait axiam-surrealdb
     db_counts axiam-surrealdb | diff "$WORK/counts.txt" - >&2 || die "The database does not hold the rows of the backup (differences above)."
-    format_of_archive
+    # Until install.sh writes its settings again, the VM writes what the database had.
+    format="$(at_rest_configured "$WORK/conf")"
+    at_rest_configure "$CONF_DIR" "${format:-compat_1_8}"
+    unmark_after_archive
     ok "The database is the one of $then_created again (schema v$(db_schema axiam-surrealdb))"
     warn "axiam-server is stopped. Start it with AXIAM $then_version only: a newer one would migrate the database again."
 }
@@ -549,6 +569,7 @@ rebuild() { # rebuild <archive>
         docker volume create --label com.docker.compose.project=docker --label "com.docker.compose.volume=$v" "docker_$v" >/dev/null
         NEW_VOLUMES+=("docker_$v")
     done
+    mark_before_archive
     unpack_volume docker_surrealdb-data < "$WORK/database.tar.gz"
     [[ ! -s "$WORK/audit-dlq.tar.gz" ]] || unpack_volume docker_gdpr-audit-dlq < "$WORK/audit-dlq.tar.gz"
     # The component versions of the old VM, if upgrade-stack had chosen any.
@@ -558,7 +579,7 @@ rebuild() { # rebuild <archive>
     [[ -n "$image" ]] || image="$(grep -oE 'image: hashicorp/vault:\S+' "$AXIAM_DIR/docker/docker-compose.prod.yml" | head -1 | cut -d' ' -f2)"
     check_vault "$WORK/vault.snap" "$image" docker_vault-raft-data
     SHARES=()
-    format_of_archive
+    unmark_after_archive
     ok "Database, Vault and secrets are those of $(sed -n 's/^created=//p' "$WORK/MANIFEST"). Next: axiam-tech-up, and three shares again."
 }
 

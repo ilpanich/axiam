@@ -53,7 +53,7 @@ CONF_DIR="$OP_HOME/axiam-tech"
 source "$HERE/at-rest.sh"
 # The form of the values AXIAM encrypts itself. Empty keeps what the VM has: a
 # line lost from install.env must not switch a VM back.
-AT_REST_FORMAT="${AT_REST_FORMAT:-$(at_rest_configured "$CONF_DIR/compose.override.yml")}"
+AT_REST_FORMAT="${AT_REST_FORMAT:-$(at_rest_configured "$CONF_DIR")}"
 HOSTS=("$ISSUER_HOST" "$APEX_HOST" "www.$APEX_HOST")
 export DEBIAN_FRONTEND=noninteractive
 
@@ -67,6 +67,19 @@ render() { # render <template> <dest>: replace @VAR@ placeholders
         -e "s|@JWT_PREVIOUS_KEYS_UNTIL@|$JWT_PREVIOUS_KEYS_UNTIL|g" \
         -e "s|@AT_REST_FORMAT@|$AT_REST_FORMAT|g" \
         -e '/: ""  # optional$/d' "$1" > "$2"
+}
+
+# envelope_only refuses every value in the 1.8 form, so a VM moves to it only
+# when none is left. One without a database has none.
+check_envelope_only() {
+    [[ "$AT_REST_FORMAT" == envelope_only && "$(at_rest_configured "$CONF_DIR")" != envelope_only ]] || return 0
+    local volumes
+    volumes="$(docker volume ls -q)" || die "Docker does not answer. Nothing was changed."
+    grep -qx docker_surrealdb-data <<<"$volumes" || return 0
+    as_op bash "$HERE/axiam-tech-data" format left new \
+        || die "AT_REST_FORMAT=envelope_only: the VM may still hold values in the 1.8 form (above), which would stop working. Nothing was changed.
+  Set AT_REST_FORMAT=\"envelope\" in host/install.env and run ./run.sh upgrade --encrypt-new-format.
+  When it reports that none is left, set envelope_only again."
 }
 
 # A value the server refuses would stop it at start, after the database has been
@@ -297,15 +310,16 @@ stage_images() {
 stage_config() {
     say "Stack configuration"
     at_rest_guard "$CONF_DIR" "$AXIAM_IMAGE_TAG" || die "Nothing was changed."
+    check_envelope_only
     install -d -o "$OPERATOR" -g "$OPERATOR" -m 0700 "$CONF_DIR"
+    at_rest_mark "$CONF_DIR" "$AT_REST_FORMAT"   # before the setting that writes new values
+    [[ ! -f "$CONF_DIR/at-rest-new" ]] || chown "$OPERATOR:" "$CONF_DIR/at-rest-new"
     render "$HERE/compose.override.yml.tmpl" "$CONF_DIR/compose.override.yml"
     install -m 0644 "$HERE/window.override.yml" "$CONF_DIR/window.override.yml"
     # Read by Vault (another uid) once upgrade-stack has replaced it.
     install -d -o "$OPERATOR" -g "$OPERATOR" -m 0755 "$CONF_DIR/vault"
     install -o "$OPERATOR" -g "$OPERATOR" -m 0644 "$HERE/vault.hcl" "$CONF_DIR/vault/vault.hcl"
     chown "$OPERATOR:" "$CONF_DIR"/*.yml
-    at_rest_mark "$CONF_DIR" "$AT_REST_FORMAT"
-    [[ ! -f "$CONF_DIR/at-rest-new" ]] || chown "$OPERATOR:" "$CONF_DIR/at-rest-new"
     local tenant=""
     [[ -f "$CONF_DIR/settings.env" ]] && tenant="$(sed -n 's/^AXIAM_CERT_TENANT_ID=//p' "$CONF_DIR/settings.env")"
     {
@@ -318,6 +332,7 @@ stage_config() {
     chown "$OPERATOR:" "$CONF_DIR/settings.env"; chmod 0600 "$CONF_DIR/settings.env"
     install -m 0755 "$HERE/axiam-tech-up" /usr/local/bin/axiam-tech-up
     install -m 0755 "$HERE/axiam-tech-data" /usr/local/bin/axiam-tech-data
+    install -m 0644 "$HERE/at-rest.sh" /usr/local/bin/at-rest.sh   # sourced by axiam-tech-data
 
     # client-ca.pem must exist and parse while client certificates are accepted.
     # Until the conformance CA arrives (runbook §11.2), it names a CA whose key

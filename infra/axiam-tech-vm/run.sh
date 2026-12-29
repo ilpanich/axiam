@@ -140,7 +140,7 @@ set_format() { # set_format <AT_REST_FORMAT>
 }
 # Releases before 1.9 cannot read the new encryption format.
 before_19() { older "${1%%-*}" 1.9.0; }
-# "new" once the VM was switched and until it is proven to be back.
+# "new" while the VM may hold new values (host/at-rest.sh).
 format_mark() {
     local m
     m="$(vm_query format marker | tr -d '\r')" || die "Cannot ask the VM which encryption format it uses."
@@ -161,20 +161,37 @@ encrypt_remains() {
     - KEEP the encryption keys in Vault. Backups taken before the switch hold
       the old form and open with these keys only; so do the new values.
     - envelope_only refuses every old value, which alone stops values being moved
-      between rows. Possible 24 hours after the switch (the last old export file
-      has expired): run this command again, and if it reports nothing left, set
-      AT_REST_FORMAT="envelope_only" in host/install.env and run
+      between rows. Set it 24 hours after the switch, when the last old export
+      file has expired: AT_REST_FORMAT="envelope_only" in host/install.env, then
       ./run.sh install --from config
+      which refuses while old values are left.
+    - After restoring a backup from before the switch, run this command again.
     - Going back to 1.8 now needs ./run.sh upgrade --encrypt-old-format first.
 REMAINS
 }
 # What a failed rollback puts back. Empty is "unset": install.sh then keeps the VM's.
-restore_format() { # restore_format <target version> <AT_REST_FORMAT before>
-    ! before_19 "$1" || set_format "$2"
+restore_format() { # restore_format <AT_REST_FORMAT before>
+    [[ "$(install_env AT_REST_FORMAT)" == "$1" ]] || set_format "$1"
+}
+# Before the database of an archive is started: 1.8 knows the old form only, and
+# envelope_only would refuse the old values the archive may hold.
+format_for_archive() { # format_for_archive <version of the archive>
+    if before_19 "$1"; then set_format compat_1_8
+    elif [[ "$(install_env AT_REST_FORMAT)" == envelope_only ]]; then set_format envelope; fi
+}
+format_hint() { # format_hint [restored]: what is left to do, on 1.9 or later
+    local mark; mark="$(format_mark)"
+    if [[ "$mark" == old ]]; then
+        say "Stored secrets are still written in the 1.8 form. ./run.sh upgrade --encrypt-new-format switches when you are ready."
+    elif [[ "${1:-}" == restored ]]; then
+        say "The backup may hold values in the 1.8 form. Run ./run.sh upgrade --encrypt-new-format: it rewrites them, or says that none is left. Only then AT_REST_FORMAT=\"envelope_only\" is possible (again)."
+    elif [[ "$(install_env AT_REST_FORMAT)" == compat_1_8 ]]; then
+        say "The VM is between the two formats: it writes the 1.8 form and still holds new values. Finish with ./run.sh upgrade --encrypt-new-format or --encrypt-old-format."
+    fi
 }
 # The way back: back up, compat_1_8, restart, rewrite, prove it (UPGRADE.md).
 encrypt_old_format() { # encrypt_old_format <running version> <dry> <backup> [backup args]
-    local cur="$1" dry="$2" backup="$3" again="Run ./run.sh upgrade --encrypt-old-format again: it continues where it stopped."
+    local cur="$1" dry="$2" backup="$3" again="Once the cause above is solved, run ./run.sh upgrade --encrypt-old-format again: it continues where it stopped."
     shift 3
     if before_19 "$cur"; then
         local mark; mark="$(format_mark)"
@@ -192,11 +209,13 @@ encrypt_old_format() { # encrypt_old_format <running version> <dry> <backup> [ba
 PLAN
     if [[ -n "$dry" ]]; then ok "Dry run: nothing was changed."; return 0; fi
     if vm_query format left old >/dev/null 2>&1; then
-        "$HERE/run.sh" data format verify old || die "The status changed while it was read. $again"
+        "$HERE/run.sh" data format verify old || die "The status changed while it was read. Try again."
         set_format compat_1_8
         ok "AXIAM runs in compat_1_8 and no value in the new format is left. Nothing to do."
         return 0
     fi
+    # Rows that rekey cannot rewrite would stop the last step, after the shares and the outage.
+    "$HERE/run.sh" data format check || die "Not every stored value can be checked or opened (above). Nothing was changed."
     vm_query room || die "Nothing was changed."
     confirm "old format" "Type old format to go on: "
     "$HERE/run.sh" backup --leave-stopped "$@" \
@@ -209,7 +228,8 @@ PLAN
         || die "Not every value was rewritten (above). AXIAM reads both forms, so it keeps working. $again"
     "$HERE/run.sh" data format verify old \
         || die "Values in the new format are left, so do NOT go back to 1.8 yet. $again"
-    ok "Every value is in the 1.8 form again. You can now ./run.sh rollback --keep-data <1.8 version>."
+    ok "Every value is in the 1.8 form again. You can now ./run.sh rollback --keep-data <1.8 version>.
+  Personal data exports made before this cannot be opened by 1.8. They expire within 24 hours: wait that long, or have those users ask again."
 }
 
 vm_install() { # vm_install <install.sh args>
@@ -228,11 +248,11 @@ vm_install() { # vm_install <install.sh args>
     ssh -t "$SSH_USER@$ip" sudo bash axiam-tech-installer/install.sh "$@"
 }
 
-# axiam-tech-data is copied for every use: a VM installed before it existed has none.
+# axiam-tech-data and what it sources are copied for every use: a VM installed before it existed has none.
 vm_push() {
     local ip; ip="$(vm_out ipv4)"
     ssh -n "$SSH_USER@$ip" 'mkdir -p -m 700 ~/axiam-tech-installer'
-    scp -q "$HERE"/host/{axiam-tech-data,stack-versions.env} "$SSH_USER@$ip:axiam-tech-installer/"
+    scp -q "$HERE"/host/{axiam-tech-data,at-rest.sh,stack-versions.env} "$SSH_USER@$ip:axiam-tech-installer/"
 }
 vm_data() { # vm_data <axiam-tech-data args>
     vm_push
@@ -351,6 +371,11 @@ case "$CMD" in
                 ""|compat_1_8|envelope|envelope_only) ;;
                 *) die "host/install.env: AT_REST_FORMAT is not compat_1_8, envelope or envelope_only." ;;
             esac
+        elif [[ "$(install_env AT_REST_FORMAT)" == envelope_only ]] \
+                && ! vm_ssh "grep -q 'AT_REST_FORMAT: \"envelope_only\"' axiam-tech/compose.override.yml" </dev/null; then
+            # install.sh asks the running server, which the backup of an upgrade has stopped.
+            die "AT_REST_FORMAT=envelope_only is not in effect on the VM. Apply it first, on the release that runs: ./run.sh install --from config
+      It checks that no old value is left. From 1.8: empty the setting and use --encrypt-new-format. Nothing was changed."
         fi
         # 1.7 cannot read the password hashes that 1.8 writes, so this is decided
         # before the first start, not after it.
@@ -399,6 +424,8 @@ PLAN
                     || die "Not every stored value can be checked or opened (above). Nothing was changed."
                 if [[ "$cur" == "$ver" && "$mark" == new ]] && vm_query format left new >/dev/null 2>&1; then
                     ok "The VM runs $ver with the new format and no old value is left. Nothing to do."
+                    # Left there by a way back that did not get far.
+                    [[ "$(install_env AT_REST_FORMAT)" != compat_1_8 ]] || set_format envelope
                     encrypt_remains
                     exit 0
                 fi
@@ -407,7 +434,10 @@ PLAN
         confirm "upgrade" "Type upgrade to go on: "
         [[ -n "$backup" ]] || confirm "I ACCEPT NO WAY BACK" "Without a backup, a failed upgrade can cost every account. Type I ACCEPT NO WAY BACK: "
         # The upgrade itself runs in the old form, unless the VM is past the switch.
-        [[ "$format" != new || "$mark" == new ]] || set_format compat_1_8
+        # Never in envelope_only: rekey rewrites no old value there.
+        if [[ "$format" == new ]]; then
+            if [[ "$mark" == new ]]; then set_format envelope; else set_format compat_1_8; fi
+        fi
         set_version "$ver"
         # Each step is a call of run.sh and not a function call: `set -e` does not act
         # inside `function || ...`, so a failed backup would go unnoticed.
@@ -421,11 +451,11 @@ PLAN
         "$HERE/run.sh" install --from config \
             || die "The upgrade did not finish cleanly. Read the messages above, then UPGRADE.md, \"When something goes wrong\"."
         if [[ "$format" == new ]]; then
-            again="Run ./run.sh upgrade --encrypt-new-format again: it continues where it stopped."
+            again="Once the cause above is solved, run ./run.sh upgrade --encrypt-new-format again: it continues where it stopped."
             back="The way back to the old form: ./run.sh upgrade --encrypt-old-format"
             "$HERE/run.sh" data format check \
                 || die "$ver runs, but not every stored value opens (above). The format was NOT switched by this step."
-            [[ "$(install_env AT_REST_FORMAT)" == envelope_only ]] || set_format envelope
+            set_format envelope
             "$HERE/run.sh" install --from config \
                 || die "AXIAM did not come up cleanly after the switch. $again
       $back"
@@ -435,8 +465,8 @@ PLAN
             "$HERE/run.sh" data format verify new \
                 || die "Values in the old form are left (above). AXIAM keeps working. $again"
             encrypt_remains
-        elif ! before_19 "$ver" && [[ "$(format_mark)" == old ]]; then
-            say "Stored secrets are still written in the 1.8 form. ./run.sh upgrade --encrypt-new-format switches when you are ready."
+        elif ! before_19 "$ver"; then
+            format_hint
         fi
         ok "The VM runs $ver. Now UPGRADE.md, step 5: the checks only you can do."
         ;;
@@ -514,18 +544,19 @@ PLAN
       First: ./run.sh upgrade --encrypt-old-format"
         fi
         confirm "rollback" "Type rollback to go on: "
-        if before_19 "$ver"; then set_format compat_1_8; fi
+        if [[ -n "$archive" ]] || before_19 "$ver"; then format_for_archive "$ver"; fi
         set_version "$ver"
         "$HERE/run.sh" install --from checkout --until edge \
-            || { set_version "$cur"; restore_format "$ver" "$was_format"
+            || { set_version "$cur"; restore_format "$was_format"
                  die "The preparation failed. Nothing was replaced; host/install.env names $cur again."; }
         if [[ -n "$archive" ]]; then
             send_archive "$archive"
             "$HERE/run.sh" data restore "axiam-tech-backups/$(basename "$archive")" \
-                || { set_version "$cur"; restore_format "$ver" "$was_format"
+                || { set_version "$cur"; restore_format "$was_format"
                      die "The restore did not finish; host/install.env names $cur again. Read the messages above before you start anything."; }
         fi
-        "$HERE/run.sh" install --from config || die "$ver did not come up cleanly: read the messages above."
+        "$HERE/run.sh" install --from config || die "$ver did not come up cleanly: read the messages above. When that is solved: ./run.sh install --from config"
+        if [[ -n "$archive" ]] && ! before_19 "$ver"; then format_hint restored; fi
         ok "The VM runs $ver again."
         ;;
     rebuild)
@@ -535,12 +566,13 @@ PLAN
         ver="$(archive_version "$archive")"
         say "Building AXIAM $ver on a new VM, with the data of $(basename "$archive")"
         confirm "rebuild" "Type rebuild to go on: "
-        if before_19 "$ver"; then set_format compat_1_8; fi
+        format_for_archive "$ver"
         set_version "$ver"
         "$HERE/run.sh" install --until config
         send_archive "$archive"
         "$HERE/run.sh" data rebuild "axiam-tech-backups/$(basename "$archive")"
         "$HERE/run.sh" install --from stack
+        before_19 "$ver" || format_hint restored
         ;;
     up)
         exec ssh -t "$SSH_USER@$(vm_out ipv4)" axiam-tech-up "$@"

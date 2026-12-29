@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `just conformance-register` and `conformance-register-basic` work for an administrator with MFA: they ask
   for a TOTP code instead of reporting a failed login.
+- The conformance registrars trust a publicly issued certificate when `AXIAM_ADMIN_BASE_URL` names a deployed
+  AXIAM rather than the local rig.
 
 ## [1.8.0] - 2026-12-28
 

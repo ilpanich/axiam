@@ -38,7 +38,9 @@ axiam_admin_base() {
 # TLS: verify against the conformance CA rather than disabling verification.
 # The harness mints AXIAM's certificate from that CA (gen-certs.sh), so there is
 # a correct answer available and no reason to accept any certificate — this
-# connection carries an administrator's password.
+# connection carries an administrator's password. A deployed AXIAM (the hosted
+# suite's target) has a publicly trusted certificate instead, so there admin_login
+# leaves curl its system trust store.
 axiam_ca_bundle() {
   local ca="${AXIAM_CA:-certs/ca.crt}"
   case "$ca" in /*) echo "$ca" ;; *) echo "$HERE/$ca" ;; esac
@@ -52,7 +54,9 @@ _admin_post() {
 
 admin_login() {
   : "${AXIAM_ISSUER:?set AXIAM_ISSUER in conformance/suite.env}"
-  export CURL_CA_BUNDLE="${CURL_CA_BUNDLE:-$(axiam_ca_bundle)}"
+  if [ -z "${CURL_CA_BUNDLE:-}" ] && suite_is_local "$(axiam_admin_base)"; then
+    CURL_CA_BUNDLE="$(axiam_ca_bundle)"; export CURL_CA_BUNDLE
+  fi
 
   if [ -n "${AXIAM_ADMIN_TOKEN:-}" ]; then
     _ADMIN_MODE="bearer"

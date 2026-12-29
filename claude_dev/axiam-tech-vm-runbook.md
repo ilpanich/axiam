@@ -1010,6 +1010,7 @@ The plans, the client registration and the judgement rules stay exactly as in
 |---|---|---|
 | Suite | pinned image (`conformance/suite.env`) on the same host | `www.certification.openid.net`, the version the hosted suite runs **on the day**, recorded from its UI |
 | `AXIAM_ISSUER` | `https://host.docker.internal:<front door>` | `https://id.axiam.tech` |
+| `AXIAM_ADMIN_BASE_URL` | `https://localhost:8444` | `https://id.axiam.tech` |
 | `AXIAM_MTLS_BASE_URL` | `https://host.docker.internal:8445` | `https://id.axiam.tech:8443` |
 | Front door | `conformance/nginx-axiam.conf` | Caddy (§8.4) |
 | Server certificate | `gen-certs.sh`'s private CA | the public leaf of §7 |
@@ -1047,6 +1048,7 @@ On your PC, in an AXIAM checkout at the **same tag** as the VM:
    configuration (§11.4); that is how the suite authenticates, and it is the reason those
    certificates are test-only and issued by a test-only CA.
 3. In `conformance/suite.local.env` (never committed): `AXIAM_ISSUER=https://id.axiam.tech`,
+   `AXIAM_ADMIN_BASE_URL=https://id.axiam.tech`,
    `AXIAM_MTLS_BASE_URL=https://id.axiam.tech:8443`, `AXIAM_TENANT_ID`, `AXIAM_ORG_SLUG`,
    `AXIAM_TENANT_SLUG`, `SUITE_BASE_URL=https://www.certification.openid.net` and
    `SUITE_API_TOKEN`.

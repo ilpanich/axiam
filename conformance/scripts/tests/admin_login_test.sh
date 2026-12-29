@@ -70,7 +70,7 @@ fail() { fails=$((fails + 1)); printf 'FAIL: %s\n' "$*"; }
 
 # A copy, so suite.local.env is written in the sandbox and not in the checkout.
 mkdir "$WORK/conformance"
-cp -r "$SCRIPTS" "$SCRIPTS/../suite.env" "$WORK/conformance/"
+cp -R "$SCRIPTS" "$SCRIPTS/../suite.env" "$WORK/conformance/"
 
 start_stub() { # a fresh stub: no TOTP code used yet
   [[ -n "$STUB_PID" ]] && kill "$STUB_PID"
@@ -104,6 +104,16 @@ run passkey "" "${LOGIN[@]}";             expect 1 "has no TOTP factor" "passkey
 run unenrolled "" "${LOGIN[@]}";          expect 1 "has not enrolled" "MFA setup required"
 PW=wrong run plain "" "${LOGIN[@]}";      expect 1 "login failed with HTTP 401" "wrong password"
 unset PW
+
+# Which CA curl gets: the harness's for the local rig, the system's elsewhere.
+ca_for() { # ca_for <admin base url>
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  env -u CURL_CA_BUNDLE AXIAM_ADMIN_BASE_URL="$1" AXIAM_ADMIN_TOKEN=t bash -c \
+    'HERE="$1"; . "$1/scripts/lib-env.sh"; conf_load; . "$1/scripts/lib-admin.sh"
+     admin_login >/dev/null; echo "${CURL_CA_BUNDLE:-system}"' _ "$WORK/conformance"
+}
+[[ "$(ca_for https://localhost:8444)" = "$WORK/conformance/certs/ca.crt" ]] && ok || fail "local rig: expected the harness CA"
+[[ "$(ca_for https://id.example.com)" = system ]] && ok || fail "deployed AXIAM: expected the system trust store"
 
 # The Basic lane creates clients AND the user with one sign-in, so one code.
 start_stub

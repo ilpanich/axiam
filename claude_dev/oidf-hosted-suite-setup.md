@@ -55,6 +55,7 @@ The file is gitignored and is never committed:
 cat >> conformance/suite.local.env <<'EOF'
 SUITE_BASE_URL=https://www.certification.openid.net
 AXIAM_ISSUER=https://id.axiam.tech
+AXIAM_ADMIN_BASE_URL=https://id.axiam.tech
 AXIAM_MTLS_BASE_URL=https://id.axiam.tech:8443
 AXIAM_TENANT_ID=<certification tenant UUID>
 AXIAM_ORG_SLUG=oidf
@@ -64,7 +65,8 @@ AXIAM_ADMIN_USER=<super-admin username>
 EOF
 ```
 
-`SUITE_BASE_URL` is what makes `register-clients.sh` register the hosted suite's redirect
+`AXIAM_ADMIN_BASE_URL` is where the registrars sign in; without it they call the local rig,
+`https://localhost:8444`. `SUITE_BASE_URL` is what makes `register-clients.sh` register the hosted suite's redirect
 URIs, `https://www.certification.openid.net/test/a/<alias>/callback` *(OIDF)*, in place of the
 local suite's.
 

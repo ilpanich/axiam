@@ -39,6 +39,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/v1/auth/login":
             user = body["username_or_email"]
             if body["password"] != "pw": return self.reply(401, {})
+            if user == "opaque": return self.reply(403, {"error": "opaque_required"})
             if user == "plain": return self.reply(200, {}, SESSION)
             if user == "unenrolled": return self.reply(403, {"mfa_setup_required": True, "setup_token": "s"})
             methods = ["webauthn"] if user == "passkey" else ["totp"]
@@ -108,6 +109,7 @@ run mfa $'123456\n' "${LOGIN[@]}";        expect 1 "TOTP code refused with HTTP 
 run mfa "" "${LOGIN[@]}";                 expect 1 "no TOTP code was given" "MFA, no code"
 run passkey "" "${LOGIN[@]}";             expect 1 "has no TOTP factor" "passkey only"
 run unenrolled "" "${LOGIN[@]}";          expect 1 "has not enrolled" "MFA setup required"
+run opaque "" "${LOGIN[@]}";              expect 1 "requires OPAQUE" "OPAQUE required"
 PW=wrong run plain "" "${LOGIN[@]}";      expect 1 "login failed with HTTP 401" "wrong password"
 unset PW
 

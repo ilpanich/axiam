@@ -102,8 +102,11 @@ admin_login() {
   elif [ "$code" = "403" ] && jq -e '.mfa_setup_required' "$resp" >/dev/null 2>&1; then
     echo "[admin] MFA is mandatory and $user has not enrolled: sign in to the console once to set it up" >&2
     exit 1
+  elif [ "$code" = "403" ] && jq -e '.error == "opaque_required"' "$resp" >/dev/null 2>&1; then
+    echo "[admin] org $slug requires OPAQUE, so AXIAM refuses every plain password login (the password was not checked)" >&2
+    exit 1
   elif [ "$code" != "200" ]; then
-    echo "[admin] login failed with HTTP $code for $user in org $slug" >&2
+    echo "[admin] login failed with HTTP $code for $user in org $slug: $(head -c 500 "$resp")" >&2
     echo "[admin] check AXIAM_ADMIN_ORG_SLUG / AXIAM_ADMIN_USER / AXIAM_ADMIN_PASSWORD" >&2
     exit 1
   fi

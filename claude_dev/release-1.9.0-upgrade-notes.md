@@ -186,6 +186,17 @@ signing key" in the deployment guide describes.
 after it once the old key's tokens have expired. In between, a token of the other key is
 refused, and its holder has to refresh it.
 
+**With the repository's scripts.**
+
+- A caller of `vault-seed.sh` that set only one half of the JWT pair must set both or neither.
+- After a signing-key rollover, update `docker/.secrets/jwt_ed25519.pem` and `.pub.pem` with the switch; a stale
+  pair is refused while the old public key is listed as previous.
+- Destroy the Vault KV versions that still hold a retired private key ("Step 3" of the runbook).
+- If a signing key ever leaked and was only replaced, sessions and refresh tokens obtained with it may still be
+  live: follow "If the private key leaked".
+- "this setting was not read from the configured secret provider" in the log names a next or previous public key
+  that only the environment sets. It works; move it to the store that holds the pair.
+
 ## The UMA document names the right address for the keys
 
 `jwks_uri` in `/.well-known/uma2-configuration` is now `{issuer}/oauth2/jwks`. Until now it was
@@ -194,12 +205,17 @@ or a fixed address keeps working; a rewrite of the old path in a proxy is no lon
 
 ## Stored secrets have a second encrypted form, off by default (#1105)
 
-**What changes.** `AXIAM__AUTH__AT_REST_FORMAT` selects the form in which MFA secrets, passkeys, OPAQUE server
-setups, and CA, SAML and OpenPGP private keys are written: `compat_1_8` (the default, also for an empty value),
+**What changes.** `AXIAM__AUTH__AT_REST_FORMAT` selects the form in which every encrypted value is written (MFA
+secrets, passkeys, OPAQUE server setups, CA, SAML and OpenPGP private keys, webhook, federation, mail, directory,
+SCIM and SSF credentials, CIBA ping data, data exports): `compat_1_8` (the default, also for an empty value),
 `envelope`, or `envelope_only`, which also refuses stored values in the old form. Every setting reads the new
 form, and the first two read both. The server does not start on any other value.
 
+`axiam-server rekey` rewrites what is stored, beside the running servers, into the new form under the current key
+or with `--to-legacy` into the 1.8 form; `--status` only counts.
+
 Optional previous keys (`AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS`, `…PKI_ENCRYPTION_KEY_PREVIOUS`,
+`…FEDERATION_ENCRYPTION_KEY_PREVIOUS`, `…EMAIL_ENCRYPTION_KEY_PREVIOUS`, `…DIRECTORY_ENCRYPTION_KEY_PREVIOUS`,
 `…OPAQUE_SETUP_KEY_PREVIOUS`, `…OPAQUE_SESSION_KEY_PREVIOUS`; the same names in lower case in Vault) open values
 sealed with the other key while a key is being changed. They work with every format. The server does not start
 when one is malformed or set without its current key. It ignores one that equals the current key, with a
@@ -211,7 +227,13 @@ read it.
 **What to do.** Nothing for the upgrade. Set `envelope` only when every replica runs 1.9 and you do not expect
 to go back: 1.8 cannot read the new form, and a passkey is rewritten at every sign-in with it, after which a 1.8
 replica silently hides that passkey. "Encryption at rest" in the deployment guide has the procedures for the
-format and for changing a key.
+format, for changing a key and for going back to 1.8 (`compat_1_8` on every replica, then `rekey --to-legacy`).
+Do not call `axiam-server rekey` with a 1.8 binary: it ignores the argument and starts serving.
+
+**The axiam.tech VM scripts can switch the format.** This concerns whoever runs `infra/axiam-tech-vm`. To stay on
+the 1.8 form, do nothing. To switch: `./run.sh upgrade --encrypt-new-format 1.9.0`. Before going back to 1.8
+afterwards: `./run.sh upgrade --encrypt-old-format`, then `./run.sh rollback --keep-data <1.8 version>`
+(`infra/axiam-tech-vm/UPGRADE.md`, "The new encryption format").
 
 **Look at the log.** A warning "a stored passkey cannot be decrypted and is not offered" means that
 `mfa_encryption_key` is not the key that passkey was stored with. 1.8 hid such passkeys silently. Set the old key as

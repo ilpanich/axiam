@@ -85,9 +85,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `POST /api/v1/auth/reset` does. Only an address with an unverified account caused that work, so with a
   slow broker the time of the answer told it from an unknown address. A database error while the link is
   minted is logged and no longer answered with `500`.
-- A log line or a panic message that prints the authentication configuration no longer shows the JWT private
-  key, the peppers and the encryption keys. No such line is known in AXIAM itself
+- A log line or a panic message that prints the server's or the authentication configuration no longer shows
+  the JWT private key, the peppers and the encryption keys. No such line is known in AXIAM itself
   ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- The Vault seeder (`scripts/vault-seed.sh`, so also `just prod-up`) writes nothing when only one of
+  `JWT_PRIVATE_KEY_PEM` and `JWT_PUBLIC_KEY_PEM` is set, or when the supplied public key is listed in
+  `jwt_previous_public_keys_pem`; it prints both key ids when it replaces the stored pair
+  ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
+- Deployment scripts no longer pass Vault tokens, unseal keys, secret bodies or passwords as command
+  arguments, and the seeder keeps no temporary file.
+- Documentation: a leaked JWT signing key is enough to take over accounts. The runbook now ends every
+  session, refresh token and pending grant and lists what to review.
+- Documentation: audit entries are signed only on request and no signature is stored; threat model 2.51.0
+  reopens T-19, T-103 and T-111 ([#1142](https://github.com/ilpanich/axiam/issues/1142)).
+- Documentation: corrected the JWT key rollover steps and the format each `axiam-server rekey` mode needs.
 
 ### Added
 
@@ -97,15 +108,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` if that is set. `/oauth2/jwks` then lists several keys, the signing
   one first. Without the settings nothing changes, the bytes of `/oauth2/jwks` included. The deployment
   guide has the procedure ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
-- MFA secrets, passkeys, OPAQUE server setups, and CA, SAML and OpenPGP private keys can be stored in a new
-  encrypted form. It names its key, so that the key can be changed, and is bound to the row and column it
-  belongs to, so that a value copied elsewhere in the database does not open. AXIAM reads the old and the new
-  form and writes the old one unless `AXIAM__AUTH__AT_REST_FORMAT` is set to `envelope` or `envelope_only`;
-  1.8 cannot read the new form ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
-- A key that encrypts these values can be changed without losing them: `mfa_encryption_key_previous`,
-  `pki_encryption_key_previous`, `opaque_setup_key_previous` and `opaque_session_key_previous` name the other
-  key while a change lasts. A blank one counts as unset
+- Every secret AXIAM encrypts in the database can be stored in a new encrypted form: MFA secrets, passkeys,
+  OPAQUE server setups, CA, SAML and OpenPGP private keys, webhook, federation, mail, directory, SCIM and SSF
+  credentials, CIBA ping data and data exports. It names its key, so that the key can be changed, and is bound
+  to the row and column it belongs to, so that a value copied elsewhere in the database does not open. AXIAM
+  reads the old and the new form and writes the old one unless `AXIAM__AUTH__AT_REST_FORMAT` is set to
+  `envelope` or `envelope_only`; 1.8 cannot read the new form
   ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- A key that encrypts these values can be changed without losing them: `mfa_encryption_key_previous`,
+  `pki_encryption_key_previous`, `federation_encryption_key_previous`, `email_encryption_key_previous`,
+  `directory_encryption_key_previous`, `opaque_setup_key_previous` and `opaque_session_key_previous` name the
+  other key while a change lasts. A blank one counts as unset
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- `axiam-server rekey` re-encrypts the stored values beside a running server: into the new form under the
+  current key, or with `--to-legacy` back into the form 1.8 reads. `--status` counts the values per table and
+  names the rows that no configured key opens; `--dry-run` writes nothing; `--table` limits it to one table
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- `infra/axiam-tech-vm`: `./run.sh upgrade --encrypt-new-format [<version>]` switches the VM to the new at-rest
+  encryption format during an upgrade or later (checks, backup, upgrade, switch, `rekey`, status);
+  `./run.sh upgrade --encrypt-old-format` (which takes a backup first) is the way back. A plain upgrade leaves
+  the format as it is. `rollback --keep-data` and `install` refuse a release before 1.9 while values in the new
+  format may be left. New `install.env` setting `AT_REST_FORMAT`
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- The server warns at start when a next or previous JWT public key is set in the environment only, while
+  another secret provider is configured ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
 
 ### Fixed
 

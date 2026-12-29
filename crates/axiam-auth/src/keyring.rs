@@ -369,17 +369,52 @@ impl AuthConfig {
     /// them. They come from the store that holds the active pair, so that a key
     /// change is one write. A blank entry means unset, as a blank variable does.
     ///
+    /// A setting the provider has no entry for keeps the value of the
+    /// environment, with a warning: the active pair may then change in the store
+    /// while the keys around it stay behind.
+    ///
     /// # Errors
     ///
     /// The provider's, when an entry exists and cannot be read.
     pub fn read_rollover_keys(&mut self, provider: &dyn keys::SecretProvider) -> AxiamResult<()> {
-        if let Some(pem) = provider.get_secret(keys::JWT_NEXT_PUBLIC_KEYS_PEM)? {
-            self.jwt_next_public_keys_pem = (*pem).clone();
-        }
-        if let Some(pem) = provider.get_secret(keys::JWT_PREVIOUS_PUBLIC_KEYS_PEM)? {
-            self.jwt_previous_public_keys_pem = (*pem).clone();
+        for field in self.take_rollover_keys(provider)? {
+            tracing::warn!(
+                provider = provider.describe(),
+                field,
+                variable = keys::env_var_name(field),
+                "this setting was not read from the configured secret provider, which has no \
+                 entry for it, but from the environment; put it where the JWT key pair is"
+            );
         }
         Ok(())
+    }
+
+    /// [`Self::read_rollover_keys`]; the fields that another provider than the
+    /// environment lacks and the environment sets.
+    fn take_rollover_keys(
+        &mut self,
+        provider: &dyn keys::SecretProvider,
+    ) -> AxiamResult<Vec<&'static str>> {
+        let mut from_environment = Vec::new();
+        for (field, target) in [
+            (
+                keys::JWT_NEXT_PUBLIC_KEYS_PEM,
+                &mut self.jwt_next_public_keys_pem,
+            ),
+            (
+                keys::JWT_PREVIOUS_PUBLIC_KEYS_PEM,
+                &mut self.jwt_previous_public_keys_pem,
+            ),
+        ] {
+            match provider.get_secret(field)? {
+                Some(pem) => *target = (*pem).clone(),
+                None if provider.describe() != "env" && !target.trim().is_empty() => {
+                    from_environment.push(field);
+                }
+                None => {}
+            }
+        }
+        Ok(from_environment)
     }
 
     /// The deployment's JWT keys: the ring [`Self::resolve_keys`] built, or one
@@ -578,6 +613,37 @@ mod tests {
                 assert!(warnings.is_empty());
             }
         }
+    }
+
+    /// A field that only the environment sets is used, and named: the store
+    /// holds the pair, and a key change there would not carry it along.
+    #[test]
+    fn a_rollover_key_the_store_lacks_is_named() {
+        use crate::secrets::{EnvSecretProvider, FileSecretProvider};
+        let (next, previous) = (pair().1, pair().1);
+        let read = |provider: &dyn keys::SecretProvider| {
+            let mut cfg = config(&pair(), &next, &previous, "");
+            let named = cfg.take_rollover_keys(provider).unwrap();
+            assert!(cfg.jwt_previous_public_keys_pem.trim() == previous.trim());
+            named
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let file = FileSecretProvider::new(dir.path());
+        assert_eq!(
+            read(&file),
+            [
+                keys::JWT_NEXT_PUBLIC_KEYS_PEM,
+                keys::JWT_PREVIOUS_PUBLIC_KEYS_PEM
+            ]
+        );
+        let stored = dir.path().join(keys::JWT_PREVIOUS_PUBLIC_KEYS_PEM);
+        std::fs::write(stored, &previous).unwrap();
+        assert_eq!(read(&file), [keys::JWT_NEXT_PUBLIC_KEYS_PEM]);
+        assert!(read(&EnvSecretProvider).is_empty());
+
+        let mut unset = config(&pair(), "", " ", "");
+        std::fs::remove_file(dir.path().join(keys::JWT_PREVIOUS_PUBLIC_KEYS_PEM)).unwrap();
+        assert!(unset.take_rollover_keys(&file).unwrap().is_empty());
     }
 
     #[test]

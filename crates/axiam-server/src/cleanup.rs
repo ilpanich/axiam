@@ -460,7 +460,8 @@ pub async fn erase_oauth2_refresh_tokens<RT: axiam_core::repository::RefreshToke
 /// Flushes one subject's cached authorization decisions, locally and, when the
 /// broadcast is on, on every replica (D7): the composition root's
 /// `AuthzChecker::invalidate_subject`, which logs a broadcast it cannot
-/// confirm. The erasure's role pass calls it (#802).
+/// confirm; the broadcaster retries it (#1120). The erasure's role pass calls
+/// it (#802).
 pub type SubjectFlush = Arc<
     dyn Fn(Uuid, Uuid) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
         + Send

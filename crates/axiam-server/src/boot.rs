@@ -2539,7 +2539,13 @@ where
     // `replica_id` is fresh per process: it names this replica's own fanout
     // queue and is stamped into every broadcast so the publisher recognises
     // (and ignores) its own echo.
-    let invalidation_broadcaster: Option<Arc<dyn axiam_authz::InvalidationBroadcaster>> = match (
+    //
+    // #1120: the engines publish through the layer that keeps what the broker
+    // did not confirm. The teardown stops its task.
+    let (invalidation_broadcaster, invalidation_retries): (
+        Option<Arc<dyn axiam_authz::InvalidationBroadcaster>>,
+        Option<axiam_authz::RetryTask>,
+    ) = match (
         config.authz.cross_replica_invalidation_enabled(),
         decision_cache.as_ref(),
         amqp.as_ref(),
@@ -2648,12 +2654,14 @@ where
                 skew_secs = config.authz.decision_cache_broadcast_skew_secs,
                 heartbeat_secs = config.authz.decision_cache_broadcast_heartbeat_secs,
                 "Cross-replica AuthZ decision-cache invalidation ENABLED (§4.2, fanout) — a \
-                 mutation whose broadcast the broker does not confirm now returns 503, and this \
-                 replica will not serve from cache while its invalidation consumer is down"
+                 mutation whose broadcast the broker does not confirm returns 503 and its \
+                 broadcast is retried, and this replica will not serve from cache while its \
+                 invalidation consumer is down"
             );
-            Some(publisher as Arc<dyn axiam_authz::InvalidationBroadcaster>)
+            let (broadcaster, retries) = axiam_authz::RetryingBroadcaster::spawn(publisher);
+            (Some(broadcaster), Some(retries))
         }
-        _ => None,
+        _ => (None, None),
     };
 
     // Build REST-facing authorization checker (D-01, D-02).
@@ -2683,8 +2691,8 @@ where
     // flushes that one subject's cached decisions locally and on every replica
     // (the same call the group-membership routes make), so a role that arrived
     // through a group the directory has since removed does not outlive the
-    // sign-in that noticed. A failed broadcast is logged: the local cache is
-    // already flushed and the TTL bounds the other replicas.
+    // sign-in that noticed. A failed broadcast is logged here and retried by
+    // the broadcaster (#1120); the local cache is already flushed.
     {
         let authz = Arc::clone(&rest_authz);
         directory_membership_slot.set(Arc::new(move |tenant_id, user_id| {
@@ -2697,7 +2705,7 @@ where
                         %user_id,
                         %error,
                         "the decision-cache flush after a directory change of an account \
-                         could not be broadcast to the other replicas"
+                         could not be broadcast to the other replicas yet; it is retried"
                     );
                 }
             })
@@ -3636,8 +3644,8 @@ where
     )
     // D7 (#802): the erasure's role pass flushes the erased account's cached
     // decisions, locally and on every replica, as the role routes do. A failed
-    // broadcast is logged: the local cache is already flushed, the account is
-    // inactive and its sessions revoked, and the TTL bounds the other replicas.
+    // broadcast is logged here and retried by the broadcaster (#1120): the local
+    // cache is already flushed, the account inactive and its sessions revoked.
     .with_subject_flush({
         let authz = Arc::clone(&rest_authz);
         Arc::new(move |tenant_id, user_id| {
@@ -3649,7 +3657,7 @@ where
                         %user_id,
                         %error,
                         "the decision-cache flush after an erasure's role pass could not be \
-                         broadcast to the other replicas"
+                         broadcast to the other replicas yet; it is retried"
                     );
                 }
             })
@@ -4288,6 +4296,7 @@ where
     // client had gone was not counted by the REST drain; it is waited for here,
     // so an orderly stop keeps a write and its row together. Past the bound it
     // is dropped with the runtime when `serve` returns.
+    let cleanup_deadline = tokio::time::Instant::now() + budget.cleanup;
     let (_, writes_done) = tokio::join!(
         join_cleanup(cleanup_handle, &cleanup_units, budget.cleanup),
         network_writes.wait_within(budget.cleanup),
@@ -4299,6 +4308,20 @@ where
             "a cleared network write did not finish in time — it is cut where it is, and a \
              write that committed may have no `network_role.*` row (see T-484)"
         );
+    }
+
+    // Last, in what is left of that bound: the cache invalidations the broker has
+    // not confirmed (#1120), which the work above may have added to.
+    if let Some(retries) = invalidation_retries {
+        let bound = cleanup_deadline.saturating_duration_since(tokio::time::Instant::now());
+        let lost = retries.stop(bound).await;
+        if lost > 0 {
+            tracing::error!(
+                lost,
+                "cache invalidations the broker never confirmed end with this process; other \
+                 replicas may serve the decisions they were to drop until the decision-cache TTL"
+            );
+        }
     }
 
     // The teardown is done: disarm the backstops.
@@ -4361,7 +4384,8 @@ pub struct ShutdownBudget {
     /// its own (`cleanup::AuditedWork`, #655, #624): it is waited for until
     /// then, and cut at it. So do the cleared network writes still in flight
     /// (`network_gate::NetworkWriteTasks`, R112W4-02), waited for beside the
-    /// cleanup task, not after it.
+    /// cleanup task, not after it. What is left of it goes to the cache
+    /// invalidations still to be broadcast (#1120).
     pub cleanup: Duration,
 }
 

@@ -451,7 +451,9 @@ where
     /// invalidation did **not** reach the other replicas — so it is reported as
     /// a failure rather than silently degrading to the TTL-bounded window the
     /// operator opted out of by enabling this channel. Retrying the mutation is
-    /// safe (all of these handlers are idempotent in the narrowing direction).
+    /// safe (all of these handlers are idempotent in the narrowing direction),
+    /// and the broadcaster `axiam-server` attaches retries the event on its own
+    /// ([`RetryingBroadcaster`](crate::RetryingBroadcaster)).
     async fn broadcast(&self, event: InvalidationEvent) -> AxiamResult<()> {
         match self.invalidation_broadcaster.as_ref() {
             Some(b) => b.broadcast(event).await,

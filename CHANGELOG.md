@@ -186,6 +186,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider, and a change of roles or permissions waited without a limit
   ([#1124](https://github.com/ilpanich/axiam/issues/1124)). An authorization answer to a requester's own
   queue that never confirms no longer stops authorization over AMQP for everybody.
+- A cache invalidation the broker does not confirm is kept and sent again until it does. After a directory
+  sync or an account erasure a failed one was only logged, so the other replicas could answer from their
+  decision cache until its time to live ended. A change that answered `503` still does. This concerns
+  deployments with `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED=true` only
+  ([#1120](https://github.com/ilpanich/axiam/issues/1120)).
 - Broker outages no longer use up channel numbers, and one reactor queue the server may not declare no
   longer fails the round trips of other reactors.
 - The Kubernetes Vault StatefulSet (`k8s/vault/statefulset.yml`) starts

@@ -1013,9 +1013,9 @@ impl InvalidationBroadcaster for CacheInvalidationPublisher {
                 error!(
                     error = %e,
                     tenant_id = %event.tenant_id(),
-                    "Cross-replica cache invalidation could NOT be broadcast — failing the \
-                     mutation; the database write is durable but other replicas were not told, \
-                     so the revocation has not fully taken effect. Retry is safe."
+                    "Cross-replica cache invalidation could NOT be broadcast: the database \
+                     write is durable but other replicas were not told, so the revocation has \
+                     not fully taken effect. The mutation answers 503; the broadcast is retried."
                 );
                 AxiamError::ServiceUnavailable(format!(
                     "authorization cache invalidation could not be broadcast to other replicas: \

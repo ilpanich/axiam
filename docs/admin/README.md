@@ -906,7 +906,12 @@ key.
    revocation has not fully taken effect and the API says so rather than
    reporting success. The response body contains *"could not be broadcast to
    other replicas"*. Every such mutation is idempotent in the narrowing
-   direction — **retry it**.
+   direction — **retry it**. AXIAM also keeps the broadcast and repeats it on its
+   own, waiting at most 10 seconds in between, until the broker confirms it; this includes the
+   changes nobody sees a 503 for, such as a directory sync or an erasure. When
+   very many are waiting, those of a tenant are replaced by one flush of the whole
+   tenant. The waiting ones are held in memory: if the process ends first, the TTL
+   bounds the other replicas, and the server logs how many were lost.
 2. **A replica whose invalidation consumer is disconnected stops using its
    cache.** It falls back to full database evaluation — correct, just slower —
    rather than serving allows it can no longer invalidate. This also covers the
@@ -942,6 +947,9 @@ alert conditions:**
 | `AuthZ decision cache UNTRUSTED …` at **ERROR** | The moment it lost the invalidation stream. | As above. |
 | `AuthZ decision cache TRUSTED again …` at INFO | Recovered; the cache restarts from empty. | None. |
 | 503 with *"could not be broadcast to other replicas"* on a mutation | The broker, not the database, refused. The write landed; the fan-out did not. | Retry the mutation until it no longer answers 503. A retried removal broadcasts again before it answers, so a 404 (or, for an addition, a 409 that the row exists) means the fan-out is confirmed. |
+| `a cache invalidation was not confirmed by the broker; it is kept …` at WARN | The first broadcast that failed after a time without failures. The server repeats it. | Check the broker. |
+| `the pending cache invalidations are confirmed` at INFO | Every kept broadcast went out. | None. |
+| `cache invalidations the broker never confirmed end with this process` at ERROR | The server stopped with that many (`lost`) still waiting. | None after the TTL: the other replicas' entries have expired by then. |
 
 ### Bounded-staleness backstop
 

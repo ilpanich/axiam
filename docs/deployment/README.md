@@ -3908,7 +3908,7 @@ first group still gets another one.
 - **What does not.** AXIAM's REST and gRPC listeners: there the client's order
   decides, so a client that lists SecP384r1MLKEM1024 first gets it without any
   setting. `axiam-server healthcheck` ignores the setting too, and offers
-  classical groups only; it probes the server on the same host. The frontend's
+  X25519MLKEM768 first; it probes the server on the same host. The frontend's
   nginx and your TLS edge have settings of their own.
 - **When it matters.** Without it, a server on OpenSSL 3.5 that has
   SecP384r1MLKEM1024 and X25519, but not X25519MLKEM768, can choose X25519, which
@@ -4029,7 +4029,8 @@ healthcheck:
   test: ["CMD", "/usr/local/bin/axiam-server", "healthcheck"]
 ```
 
-It requests `/health` and exits `0` on a 2xx, `1` otherwise. **The scheme
+It requests `/health` and exits `0` on a 2xx, `1` otherwise. Over `https` it
+accepts TLS 1.3 only. **The scheme
 follows the listener**: `https` when the server terminates TLS itself
 (`AXIAM__SERVER__TLS__ENABLED=true` *and* a certificate path set), `http`
 otherwise, on `AXIAM__SERVER__PORT` (default `8090`). A proxy-terminated

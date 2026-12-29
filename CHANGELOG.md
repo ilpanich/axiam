@@ -150,6 +150,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Discovery lists `private_key_jwt`, and the signing algorithms of its assertions, only when the deployment
   has an absolute `http(s)` issuer URL. Without one every such assertion was already refused
   ([#1115](https://github.com/ilpanich/axiam/issues/1115)).
+- `axiam-server healthcheck` uses AXIAM's TLS provider, so it offers the post-quantum key exchange, and it
+  accepts TLS 1.3 only. It no longer panics in a build with debug assertions
+  ([#1127](https://github.com/ilpanich/axiam/issues/1127)).
 
 - A forced first-factor enrolment sends the SSF `credential-change` as soon as the factor is stored. Until now a
   TOTP setup whose sign-in then failed, and a passkey setup whose account could not be marked as requiring

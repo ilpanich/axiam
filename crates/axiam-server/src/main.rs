@@ -53,7 +53,14 @@ async fn main() -> std::io::Result<()> {
         // skips verification.
         axiam_server::cli::Command::Healthcheck => {
             let probe = axiam_server::healthcheck::resolve(|name| std::env::var(name).ok());
-            std::process::exit(i32::from(!axiam_server::healthcheck::run(&probe)));
+            // #1127: AXIAM's TLS provider, so the probe offers what every
+            // other outbound connection offers; and a thread of its own,
+            // because the blocking client may not be used on a runtime thread.
+            axiam_core::tls::install_outbound_default(false);
+            let healthy = std::thread::spawn(move || axiam_server::healthcheck::run(&probe))
+                .join()
+                .unwrap_or(false);
+            std::process::exit(i32::from(!healthy));
         }
 
         // FND-01: print the OpenAPI JSON spec to stdout and exit 0. Generate

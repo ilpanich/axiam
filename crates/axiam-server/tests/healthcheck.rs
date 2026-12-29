@@ -131,21 +131,32 @@ fn ensure_crypto_provider() {
 
 /// Serve exactly one TLS connection, answering `200 OK`, and return the address.
 fn spawn_tls_listener(chain_pem: &str, key_pem: &str) -> std::net::SocketAddr {
+    ensure_crypto_provider();
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .expect("process default provider installed above")
+        .as_ref()
+        .clone();
+    spawn_tls_listener_with(chain_pem, key_pem, provider, rustls::DEFAULT_VERSIONS)
+}
+
+/// [`spawn_tls_listener`] with the key-exchange groups and protocol versions
+/// the listener accepts.
+fn spawn_tls_listener_with(
+    chain_pem: &str,
+    key_pem: &str,
+    provider: rustls::crypto::CryptoProvider,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> std::net::SocketAddr {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-
-    ensure_crypto_provider();
 
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(chain_pem.as_bytes())
         .collect::<Result<_, _>>()
         .expect("chain");
     let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).expect("key");
 
-    let provider = rustls::crypto::CryptoProvider::get_default()
-        .expect("process default provider installed above")
-        .clone();
-    let config = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(versions)
         .expect("protocol versions")
         .with_no_client_auth()
         .with_single_cert(certs, key)
@@ -285,5 +296,97 @@ fn an_empty_anchor_file_is_not_healthy() {
     assert!(!run(&Probe {
         url: format!("https://{addr}/health"),
         trust_anchors: Some(empty),
+    }));
+}
+
+// ---------------------------------------------------------------------------
+// The subcommand itself (#1127): what `main.rs` does around `run`
+// ---------------------------------------------------------------------------
+
+/// Run `axiam-server healthcheck` with `vars` as its whole environment.
+fn healthcheck_subcommand(vars: &[(&str, &str)]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_axiam-server"))
+        .arg("healthcheck")
+        .env_clear()
+        .envs(vars.iter().copied())
+        .output()
+        .expect("run axiam-server healthcheck")
+}
+
+/// The test binary has debug assertions, where the blocking HTTP client panics
+/// if it is used inside an async runtime.
+#[test]
+fn the_subcommand_exits_0_for_a_healthy_server_and_1_otherwise() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(RESPONSE);
+        }
+    });
+    let url = format!("http://{addr}/health");
+    let healthy = healthcheck_subcommand(&[("AXIAM_HEALTHCHECK_URL", &url)]);
+    assert_eq!(
+        healthy.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&healthy.stderr)
+    );
+
+    // The listener served its one connection and is gone.
+    let unhealthy = healthcheck_subcommand(&[("AXIAM_HEALTHCHECK_URL", &url)]);
+    assert_eq!(unhealthy.status.code(), Some(1));
+}
+
+/// The subcommand installs AXIAM's provider: a listener that accepts nothing
+/// but the post-quantum group is reachable.
+#[test]
+fn the_subcommand_offers_the_post_quantum_group() {
+    let pki = gen_test_pki();
+    let mut provider = axiam_core::tls::crypto_provider();
+    provider
+        .kx_groups
+        .retain(|g| g.name() == axiam_core::tls::POST_QUANTUM_KX_GROUP);
+    let addr = spawn_tls_listener_with(
+        &pki.server_chain_pem,
+        &pki.server_key_pem,
+        provider,
+        rustls::DEFAULT_VERSIONS,
+    );
+    let url = format!("https://{addr}/health");
+    let ca = write_tmp("pq-ca", &pki.ca_pem);
+
+    let output = healthcheck_subcommand(&[
+        ("AXIAM_HEALTHCHECK_URL", &url),
+        (
+            "AXIAM_HEALTHCHECK_CA_FILE",
+            ca.to_str().expect("utf-8 path"),
+        ),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// TLS 1.3 is the floor for the probe as for every other connection.
+#[test]
+fn a_listener_that_speaks_only_tls_1_2_is_not_healthy() {
+    let pki = gen_test_pki();
+    let addr = spawn_tls_listener_with(
+        &pki.server_chain_pem,
+        &pki.server_key_pem,
+        axiam_core::tls::crypto_provider(),
+        &[&rustls::version::TLS12],
+    );
+    let ca = write_tmp("tls12-ca", &pki.ca_pem);
+
+    assert!(!run(&Probe {
+        url: format!("https://{addr}/health"),
+        trust_anchors: Some(ca),
     }));
 }

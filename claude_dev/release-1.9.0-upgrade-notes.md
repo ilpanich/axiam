@@ -324,3 +324,13 @@ account was activated since, the next activating write (or SCIM write) sends the
 assertion was refused already.
 
 **What to do.** To use the method, set the issuer URL.
+
+## The healthcheck speaks TLS 1.3 only (#1127)
+
+**What changes.** `axiam-server healthcheck` refuses an endpoint that offers no TLS 1.3. The server's own
+listener is TLS 1.3 already.
+
+**Who is affected.** Only deployments that point `AXIAM_HEALTHCHECK_URL` at an `https` endpoint of their own
+(a proxy, for example) that stops at TLS 1.2: the probe reports unhealthy.
+
+**What to do.** Enable TLS 1.3 on that endpoint, or unset `AXIAM_HEALTHCHECK_URL`.

@@ -575,9 +575,9 @@ AXIAM does not do that by decision (B5: the `redirect_uri` arrived by the channe
 **Since then (unreleased).** AXIAM does redirect it, when and only when the
 `redirect_uri` matches one the client registered: RFC 6749 §4.1.2.1 withholds the
 redirect from an *invalid* URI, and a registered one is not. What travels is
-`invalid_request`, `state` and `iss`. Any other URI is still refused in place. A run
-against a release that carries this should end `PASSED`; the entry above describes
-releases up to 1.8.0.
+`invalid_request`, `state` and `iss`. Any other URI is still refused in place. The
+module ended `PASSED` in all three variants on a local run of suite 5.3.6 against
+this code (2026-12-29, not published); the entry above describes releases up to 1.8.0.
 
 **Open, for the maintainer.** (1) The wording divergence above. (2) *Fixed by
 #524 (P23W2-03).* An anonymous request from a `require_par` client is now refused
@@ -845,6 +845,35 @@ The alternative is to publish the warning as a documented, accepted `WARNING`,
 with this entry as its account. Either way the maintainer decides, after the
 log. Until then the proposed judgement is only: **a `WARNING` on every
 variant, reason unread, not the "not supported" deviation.**
+
+---
+
+# RP-Initiated Logout (after 1.8.0)
+
+No published run yet: these entries are from a local run of suite 5.3.6 against the
+unreleased code (2026-12-29) and are to be completed with log ids and images from the
+hosted one. Three of the plan's eleven modules ended `PASSED`; the other eight always end
+`REVIEW`, because their condition is a screenshot.
+
+| Module (`oidcc-rp-initiated-logout-…`) | The condition asks for | AXIAM shows |
+|---|---|---|
+| `no-id-token-hint` | an error page saying the hint is missing | "Do you want to sign out?" |
+| `modified-id-token-hint`, `bad-id-token-hint` | an error page saying the hint is not valid | "Do you want to sign out?" |
+| `bad-post-logout-redirect-uri`, `query-added-to-post-logout-redirect-uri` | an error page saying the `post_logout_redirect_uri` is not registered | "You are signed out.", and that the request was invalid because the URI is not registered |
+| `no-params`, `no-post-logout-redirect-uri`, `only-state` | the successful logout page | "You are signed out." |
+
+**The question in place of an error page.** The upload prompt of the first three modules
+names only an error page, but each module's own summary accepts either: "must either show
+an error screen or confirm with the user if they want to logout". AXIAM confirms, and the
+page says that the hint is missing, not valid, or for another session. None of the three
+is redirected back afterwards.
+
+**Why conformant.** RP-Initiated Logout 1.0 §2 has the OP ask when no `id_token_hint`
+was given or it is not for the current session, and §3 forbids redirecting to an
+unregistered URI. Pinned by `end_session_test.rs` and `oauth2_tenant_path_sso_test.rs`.
+
+**For the reviewer.** `no-params` and `only-state` also carry no hint, so AXIAM asks first
+there too; the image to upload is the page after "Sign out".
 
 ---
 

@@ -93,6 +93,12 @@ const CSRF_EXEMPT_PATHS: &[&str] = &[
     // as /login). Without these, a forgotten-password reset is CSRF-blocked (403).
     "/api/v1/auth/reset",
     "/api/v1/auth/reset/confirm",
+    // The activation link and the request for another one are followed by
+    // someone who has no session. Both handlers read the body alone, no cookie,
+    // and set none: the credential is the link's single-use token, and the
+    // request for a new link answers the same whatever address it names.
+    "/api/v1/auth/verify-email",
+    "/api/v1/auth/resend-verification",
     // O-7: the email-change notice's "this wasn't me" confirmation. Its caller
     // is the owner of the account's PREVIOUS address, who holds no session; the
     // credential is the link's single-use secret, carried in the body.
@@ -770,6 +776,77 @@ mod tests {
             assert!(
                 crate::permissions::PUBLIC_PATHS.contains(path),
                 "{path} is CSRF-exempt but not in PUBLIC_PATHS"
+            );
+        }
+    }
+
+    /// Public routes that change something and still need the CSRF token, each
+    /// with its reason. Every other one must be exempt: see the test below.
+    const PUBLIC_BUT_CSRF_PROTECTED: &[(&str, &str)] = &[
+        (
+            "/api/v1/auth/refresh",
+            "acts on the refresh cookie, which the browser sends by itself; whoever has it has \
+             the CSRF cookie too",
+        ),
+        (
+            "/api/v1/auth/webauthn/register/start",
+            "the handler requires a console sign-in: enrols a passkey on its account",
+        ),
+        (
+            "/api/v1/auth/webauthn/register/finish",
+            "the handler requires a console sign-in: enrols a passkey on its account",
+        ),
+        (
+            "/api/v1/federation/oidc/callback",
+            "the handler requires a console sign-in: links an identity to its account",
+        ),
+        (
+            "/api/v1/federation/saml/acs",
+            "the handler requires a console sign-in: links an identity to its account",
+        ),
+    ];
+
+    /// `permissions::PUBLIC_PATHS` and the exempt list are separate, and a route
+    /// missing from the second answers `403` to a browser without a session.
+    /// A route the OpenAPI document does not know counts as state-changing.
+    #[test]
+    fn every_public_state_changing_route_is_csrf_exempt_or_says_why_not() {
+        use crate::middleware::authz::is_public_path;
+
+        let doc = crate::openapi::api_doc();
+        let changes_state = |item: &utoipa::openapi::PathItem| {
+            item.post.is_some()
+                || item.put.is_some()
+                || item.patch.is_some()
+                || item.delete.is_some()
+        };
+        let documented = doc
+            .paths
+            .paths
+            .iter()
+            .filter(|(path, item)| is_public_path(path) && changes_state(item))
+            .map(|(path, _)| path.as_str());
+        let undocumented = crate::permissions::PUBLIC_PATHS
+            .iter()
+            .copied()
+            .filter(|path| !path.ends_with('*') && !doc.paths.paths.contains_key(*path));
+        let routes: Vec<&str> = documented.chain(undocumented).collect();
+        assert!(routes.len() > 30, "only {} routes compared", routes.len());
+
+        let protected: Vec<&str> = PUBLIC_BUT_CSRF_PROTECTED.iter().map(|(p, _)| *p).collect();
+        let forgotten: Vec<&str> = routes
+            .iter()
+            .copied()
+            .filter(|path| !is_csrf_exempt(path) && !protected.contains(path))
+            .collect();
+        assert!(
+            forgotten.is_empty(),
+            "public, state-changing and neither CSRF-exempt nor listed with a reason: {forgotten:?}"
+        );
+        for path in protected {
+            assert!(
+                routes.contains(&path) && !is_csrf_exempt(path),
+                "{path} needs no entry in PUBLIC_BUT_CSRF_PROTECTED"
             );
         }
     }

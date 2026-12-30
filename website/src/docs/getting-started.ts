@@ -204,7 +204,7 @@ export const GETTING_STARTED_PAGES: DocPage[] = [
       { type: "h", id: "curl", text: "The same thing over plain HTTP" },
       {
         type: "p",
-        text: "No SDK required — every capability is reachable with an HTTP client. Two things to know before you start: **login returns no token in its body**. It sets three cookies — `axiam_access`, `axiam_refresh` and a non-`httpOnly` `axiam_csrf` — so a raw HTTP client needs a cookie jar. And every state-changing request must echo the CSRF cookie back in an `X-CSRF-Token` header; `/auth/login`, the OPAQUE start endpoints and everything under `/oauth2/` are exempt, because their callers have no CSRF cookie yet.",
+        text: "No SDK required — every capability is reachable with an HTTP client. Two things to know before you start: **login returns no token in its body**. It sets three cookies — `axiam_access`, `axiam_refresh` and a non-`httpOnly` `axiam_csrf` — so a raw HTTP client needs a cookie jar. And every state-changing request must echo the CSRF cookie back in an `X-CSRF-Token` header; `/auth/login`, the OPAQUE start endpoints, the activation and password-reset links and everything under `/oauth2/` are exempt, because their callers have no CSRF cookie yet.",
       },
       {
         type: "code",

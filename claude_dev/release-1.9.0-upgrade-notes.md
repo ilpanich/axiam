@@ -437,3 +437,11 @@ During a rolling upgrade, while 1.8 replicas remain, a logout that reaches one o
 its `redirect_uri` is registered, AXIAM returns `error=invalid_request` there. Until 1.8 it showed its own error page.
 
 **What to do.** Nothing, if the application handles an `error` at its redirect address, as OAuth requires.
+
+## The activation link works without a session
+
+**What changes.** `POST /api/v1/auth/verify-email` and `POST /api/v1/auth/resend-verification` need no CSRF token.
+Until 1.8 a browser that was not signed in got `403`, so a new user could not confirm the address.
+
+**Who is affected.** Nobody has to act; clients that send the token still work. A link that failed before works
+until it expires. During a rolling upgrade it can still fail on a 1.8 replica; opening it again helps.

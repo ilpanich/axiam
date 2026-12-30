@@ -4,6 +4,9 @@
 //! `#[cfg(test)]` module in the handler file only simulates the logic;
 //! there was previously no full HTTP-level test file for this handler at
 //! all.
+//!
+//! No request here carries a cookie: the person who follows the link of an
+//! activation mail has no session, and so no CSRF cookie to repeat.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -41,17 +44,6 @@ use after_answer::{settle, wait_until};
 
 const TEST_PEER: &str = "127.0.0.1:12345";
 const TEST_PASSWORD: &str = "test-only-placeholder-not-a-real-password"; // gitleaks:allow
-/// Arbitrary CSRF token for the double-submit check (SEC-046). Neither
-/// `/auth/verify-email` nor `/auth/resend-verification` is in the CSRF
-/// exempt-suffix list, so every POST here needs a matching cookie + header.
-const CSRF_TOKEN: &str = "test-csrf-token";
-
-/// Attach a matching CSRF cookie + header to a POST/PUT/DELETE request.
-fn with_csrf(rb: test::TestRequest) -> test::TestRequest {
-    rb.insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
-        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
-}
-
 type TestDb = surrealdb::engine::local::Db;
 
 /// Generates a fresh Ed25519 JWT signing keypair at test runtime (no literal
@@ -167,7 +159,7 @@ async fn verify_email_invalid_token_returns_400() {
     let auth = test_auth_config();
     let app = test_app!(f.db, auth);
 
-    let req = with_csrf(test::TestRequest::post())
+    let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/verify-email")
         .set_json(json!({
@@ -199,7 +191,7 @@ async fn verify_email_success_then_replay_is_rejected() {
         .unwrap();
 
     let make_req = || {
-        with_csrf(test::TestRequest::post())
+        test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
             .uri("/api/v1/auth/verify-email")
             .set_json(json!({
@@ -261,7 +253,7 @@ async fn verify_email_already_verified_user_returns_400() {
         .await
         .unwrap();
 
-    let req = with_csrf(test::TestRequest::post())
+    let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/verify-email")
         .set_json(json!({
@@ -283,7 +275,7 @@ async fn resend_verification_unknown_email_returns_sent_true() {
     let auth = test_auth_config();
     let app = test_app!(f.db, auth);
 
-    let req = with_csrf(test::TestRequest::post())
+    let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/resend-verification")
         .set_json(json!({
@@ -319,7 +311,7 @@ async fn resend_verification_pending_user_enqueues_mail() {
     )
     .await;
 
-    let req = with_csrf(test::TestRequest::post())
+    let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/resend-verification")
         .set_json(json!({
@@ -371,7 +363,7 @@ async fn each_resent_mail_carries_the_one_capped_token_it_minted() {
     .await;
 
     let resend = || {
-        with_csrf(test::TestRequest::post())
+        test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
             .uri("/api/v1/auth/resend-verification")
             .set_json(json!({
@@ -411,7 +403,7 @@ async fn each_resent_mail_carries_the_one_capped_token_it_minted() {
     }
 
     // And the mailed token verifies.
-    let verify = with_csrf(test::TestRequest::post())
+    let verify = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/verify-email")
         .set_json(json!({ "tenant_id": f.tenant_id, "token": mailed[1] }))
@@ -455,7 +447,7 @@ async fn resend_verification_already_active_user_sends_without_enqueue() {
     )
     .await;
 
-    let req = with_csrf(test::TestRequest::post())
+    let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/resend-verification")
         .set_json(json!({
@@ -511,7 +503,7 @@ async fn resend_verification_does_not_wait_for_the_broker() {
     .await;
 
     for email in ["no-such-address@example.com", "pending-user@example.com"] {
-        let req = with_csrf(test::TestRequest::post())
+        let req = test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
             .uri("/api/v1/auth/resend-verification")
             .set_json(json!({ "tenant_id": f.tenant_id, "email": email }))

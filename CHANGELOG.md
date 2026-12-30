@@ -183,6 +183,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The activation link and the request for a new one (`POST /api/v1/auth/verify-email`,
+  `POST /api/v1/auth/resend-verification`) work in a browser that is not signed in. The server answered `403` for
+  want of a CSRF token, which only a session has.
 - The OpenAPI document declares the bodies of `GET /api/v1/account/export/{token}` (JSON) and
   `POST /api/v1/organizations/{org_id}/tenants/{tenant_id}/audit-export` (NDJSON) as binary. It named none, so the
   SDKs' `privacy.download_export` and `tenants.export_audit` returned nothing, and a personal export was lost

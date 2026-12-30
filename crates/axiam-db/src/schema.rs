@@ -788,6 +788,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "webauthn_credential_algorithm",
         sql: SCHEMA_V151,
     },
+    Migration {
+        version: 152,
+        name: "email_template_all_kinds",
+        sql: SCHEMA_V152,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -2883,7 +2888,7 @@ impl Default for MigrationLease {
 /// version, rather than apply a non-additive migration below the highest
 /// recorded one; an operator resolves that gap by hand. A released build
 /// never leaves such a gap — every migration added since 1.1.0 is additive but
-/// v122, v131 and v132, which a unit test over [`MIGRATIONS`] holds — so the
+/// v122, v131, v132, v147 and v152, which a unit test over [`MIGRATIONS`] holds — so the
 /// refusal is reached only by a datastore that ran a branch build. Each pending
 /// migration is applied atomically: the schema DDL and the version-record
 /// `CREATE` are wrapped in a single `BEGIN TRANSACTION … COMMIT TRANSACTION`
@@ -6827,9 +6832,38 @@ const SCHEMA_V151: &str = "\
 DEFINE FIELD IF NOT EXISTS algorithm ON TABLE webauthn_credential TYPE option<string>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v152 — #1110: every template kind can be stored
+// -----------------------------------------------------------------------
+//
+// v82's list held seven of the twelve `TemplateKind`s. `OVERWRITE` because an
+// assertion cannot be widened by `IF NOT EXISTS`, so like v122 this is not
+// additive and the gap refusal applies. Every stored row satisfies the wider
+// list; nothing is rewritten.
+const SCHEMA_V152: &str = "\
+DEFINE FIELD OVERWRITE kind ON TABLE email_template TYPE string
+    ASSERT $value IN ['activation', 'password_reset', 'mfa_setup_reminder',
+                      'admin_notification', 'deletion_scheduled', 'export_ready',
+                      'ciba_approval', 'email_change_notice', 'federation_linked',
+                      'federation_link_invitation', 'federation_unlinked',
+                      'password_changed'];
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1110 — v152 restates the template-kind assertion with every kind, and
+    /// does nothing else.
+    #[test]
+    fn v152_admits_every_template_kind_and_does_nothing_else() {
+        use axiam_core::models::email_template::TemplateKind;
+        for kind in TemplateKind::ALL {
+            assert!(SCHEMA_V152.contains(&format!("'{kind}'")), "{kind}");
+        }
+        assert_eq!(SCHEMA_V152.matches(';').count(), 1);
+        assert!(SCHEMA_V152.starts_with("DEFINE FIELD OVERWRITE kind ON TABLE email_template "));
+    }
 
     /// #1106 — v151 adds one optional field.
     #[test]
@@ -9509,8 +9543,9 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&151),
-            "v151 is the newest migration (#1106: the optional \
+            Some(&152),
+            "v152 is the newest migration (#1110: the `email_template.kind` \
+             ASSERT admits every template kind); v151 was (#1106: the optional \
              `webauthn_credential.algorithm`, additive, filled by the server at start); \
              v150 was (#1121: the optional \
              `directory_config.link_deletion_grace_days` and `user.directory_missing_since`, \
@@ -9924,11 +9959,12 @@ mod tests {
         // v132 is the third (H-137): it backfills one optional field.
         // v147 is the fourth (#1105): it fills required columns where they are
         // missing.
+        // v152 is the fifth (#1110): it widens an assertion, as v122 did.
         let newer: Vec<&Migration> = MIGRATIONS
             .iter()
             .filter(|m| {
                 m.version > NEWEST_RELEASED_BEFORE_1_1_1
-                    && ![122, 131, 132, 147].contains(&m.version)
+                    && ![122, 131, 132, 147, 152].contains(&m.version)
             })
             .collect();
         assert!(
@@ -9949,8 +9985,8 @@ mod tests {
     /// v1 … v14 plain `DEFINE`, the `UPDATE` backfills (24, 41 … 45, 53),
     /// v42's `REMOVE`, and every `OVERWRITE` (15, 16, 23, 46, 48, 52, 67, 81,
     /// 82, 102, 122) — the twice-overwritten fields among them — RS-1's v131,
-    /// an `UPDATE` and a `REMOVE`, H-137's v132, an `UPDATE`, and #1105's v147,
-    /// `UPDATE`s. Old migrations do not change, so this set does not either.
+    /// an `UPDATE` and a `REMOVE`, H-137's v132, an `UPDATE`, #1105's v147,
+    /// `UPDATE`s, and #1110's v152, an `OVERWRITE`. Old migrations do not change, so this set does not either.
     #[test]
     fn the_additive_rule_refuses_exactly_the_reviewed_migrations() {
         let refused: Vec<u32> = MIGRATIONS
@@ -9962,7 +9998,7 @@ mod tests {
             refused,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 35, 41, 42, 43, 44,
-                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132, 147
+                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132, 147, 152
             ]
         );
         // The #704 case stays applicable late.

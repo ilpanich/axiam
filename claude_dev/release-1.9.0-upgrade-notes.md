@@ -378,3 +378,15 @@ background, reading the sealed passkeys with the MFA key and the previous one; r
 **Who is affected.** Nobody has to act. A credential that cannot be decrypted stays empty, and each start logs
 a warning naming it. Credentials registered by a 1.8 replica during a rolling upgrade are filled at the next
 start of a 1.9 server.
+
+## Mail templates can be replaced (#1110)
+
+**What changes.** New routes and an admin panel for the mail templates of an organization and of a tenant.
+Migration v152 lets all twelve kinds be stored.
+
+**Who is affected.** Nobody has to act: without a stored template every mail is as before. Whoever holds
+`email_config:write` can now change the text of mails, security notices included.
+
+**What to do.** If you wrote rows into the `email_template` table yourself, review them: they are used as they
+are and were never checked. Saving such a text again through the API applies the checks. During a rolling
+upgrade a 1.8 replica uses stored templates the same way.

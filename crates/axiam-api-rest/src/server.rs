@@ -1016,6 +1016,17 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                 .route(web::post().to(handlers::email_config::test_org_email_config::<C>)),
         )
         .service(
+            web::resource("/organizations/{org_id}/email-templates")
+                .route(web::get().to(handlers::email_templates::list_org_email_templates::<C>)),
+        )
+        .service(
+            web::resource("/organizations/{org_id}/email-templates/{kind}")
+                .app_data(handlers::email_templates::json_config())
+                .route(web::get().to(handlers::email_templates::get_org_email_template::<C>))
+                .route(web::put().to(handlers::email_templates::set_org_email_template::<C>))
+                .route(web::delete().to(handlers::email_templates::delete_org_email_template::<C>)),
+        )
+        .service(
             web::resource("/organizations/{org_id}/tenants")
                 .route(web::post().to(handlers::tenants::create::<C>))
                 .route(web::get().to(handlers::tenants::list::<C>)),
@@ -1642,6 +1653,19 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                     rate_limit_cfg.email_test_per_min,
                 ))
                 .route(web::post().to(handlers::email_config::test_tenant_email_config::<C>)),
+        )
+        .service(
+            web::resource("/tenants/{tenant_id}/email-templates")
+                .route(web::get().to(handlers::email_templates::list_tenant_email_templates::<C>)),
+        )
+        .service(
+            web::resource("/tenants/{tenant_id}/email-templates/{kind}")
+                .app_data(handlers::email_templates::json_config())
+                .route(web::get().to(handlers::email_templates::get_tenant_email_template::<C>))
+                .route(web::put().to(handlers::email_templates::set_tenant_email_template::<C>))
+                .route(
+                    web::delete().to(handlers::email_templates::delete_tenant_email_template::<C>),
+                ),
         )
         // --- Tenant directory (LDAP / Active Directory, G-3, T23.3.8,
         // CONTRACT §30). Reads are unlimited; the four writes — `PUT`,

@@ -15,7 +15,7 @@ webhook vs. listener Reactor, failure-policy implications),
 change sends to the previous address, the lock its link applies, and the
 reviewer's unlock under `users:review_lock_reports`),
 [Email delivery](email-delivery.md) (org/tenant inheritance, the delivery
-self-test, per-provider sender-domain requirements),
+self-test, per-provider sender-domain requirements, mail templates),
 [Federation providers](federation-providers.md) (the redirect / callback URL
 to register at each identity provider, and the answer for an email that
 already belongs to a local account),

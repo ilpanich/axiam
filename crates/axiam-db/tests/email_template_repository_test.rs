@@ -234,3 +234,30 @@ async fn the_ciba_approval_kind_can_be_stored_at_both_scopes() {
             .is_some()
     );
 }
+
+/// #1110 — every kind can be replaced at both scopes. Walks
+/// `TemplateKind::ALL`, so a kind added without widening the
+/// `email_template.kind` assertion fails here.
+#[tokio::test]
+async fn every_template_kind_can_be_stored_at_both_scopes() {
+    let (db, org_id, tenant_id) = setup().await;
+    let repo = SurrealEmailTemplateRepository::new(db);
+
+    let mut refused = Vec::new();
+    for &kind in TemplateKind::ALL {
+        let org = repo.set_org_template(org_id, input(kind)).await;
+        let tenant = repo.set_tenant_template(tenant_id, input(kind)).await;
+        if org.is_err() || tenant.is_err() {
+            refused.push(kind.to_string());
+        }
+    }
+    assert!(refused.is_empty(), "refused kinds: {refused:?}");
+    assert_eq!(
+        repo.list_org_templates(org_id).await.unwrap().len(),
+        TemplateKind::ALL.len()
+    );
+    assert_eq!(
+        repo.list_tenant_templates(tenant_id).await.unwrap().len(),
+        TemplateKind::ALL.len()
+    );
+}

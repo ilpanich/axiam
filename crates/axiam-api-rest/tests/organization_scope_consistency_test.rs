@@ -663,6 +663,30 @@ const ORGANIZATION_ROUTES: &[(&str, &str, &str, Guard)] = &[
         "ca_certificates::sign_intermediate_csr",
         Guard::OrganizationForTenant,
     ),
+    (
+        "GET",
+        "/organizations/{org_id}/email-templates",
+        "email_templates::list_org_email_templates",
+        Guard::Organization,
+    ),
+    (
+        "GET",
+        "/organizations/{org_id}/email-templates/{kind}",
+        "email_templates::get_org_email_template",
+        Guard::Organization,
+    ),
+    (
+        "PUT",
+        "/organizations/{org_id}/email-templates/{kind}",
+        "email_templates::set_org_email_template",
+        Guard::Organization,
+    ),
+    (
+        "DELETE",
+        "/organizations/{org_id}/email-templates/{kind}",
+        "email_templates::delete_org_email_template",
+        Guard::Organization,
+    ),
 ];
 
 /// The `(method, path, handler)` of every route `server.rs` registers under

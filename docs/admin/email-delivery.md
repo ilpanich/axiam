@@ -108,6 +108,77 @@ address (`AXIAM__RATE_LIMIT__EMAIL_TEST_PER_MIN`, ten a minute by default): a
 
 ---
 
+## Mail templates
+
+The subject, HTML body and text body of each mail can be replaced, by an organization and by a tenant
+(#1110). The **Mail Templates** panel sits below the mail configuration in the admin UI.
+
+```
+GET           /api/v1/organizations/{org_id}/email-templates
+GET PUT DELETE /api/v1/organizations/{org_id}/email-templates/{kind}
+GET           /api/v1/tenants/{tenant_id}/email-templates
+GET PUT DELETE /api/v1/tenants/{tenant_id}/email-templates/{kind}
+```
+
+**Inheritance.** A mail uses the tenant's template, else the organization's, else the built-in one. A read
+returns the effective texts and their `source` (`tenant`, `organization` or `builtin`). A `PUT` replaces all
+three texts; `DELETE` returns to the inherited ones.
+
+**Who may change them.** As for the mail configuration: `email_config:read` and `email_config:write`, an
+organization-level principal with an unrestricted reach for the organization's routes, the caller's own
+tenant for the tenant's. There is no separate permission, because whoever sets the mail server already sees
+every mail sent through it. An organization's template also applies to tenants that have their own mail
+server and no template of their own.
+
+### Kinds and placeholders
+
+Every mail is given `{{username}}`, `{{email}}`, `{{tenant_name}}` and `{{org_name}}`. A value that cannot be
+read is rendered as `unknown`. For an administrator notification, `username` and `email` are the actor's.
+
+| Kind | Further placeholders | Link required |
+| --- | --- | --- |
+| `activation` | `action_url`, `expiry_time` | yes |
+| `password_reset` | `action_url`, `expiry_time` | yes |
+| `mfa_setup_reminder` (nothing sends this mail today) | `action_url` | yes |
+| `admin_notification` | `event`, `action`, `outcome`, `details`, `suppressed_count`, `window_note` | no |
+| `deletion_scheduled` | `action_url`, `expiry_time` | yes |
+| `export_ready` | `action_url`, `expiry_time` | yes |
+| `ciba_approval` | `client_name`, `binding_message`, `action_url`, `expiry_time` | yes |
+| `email_change_notice` | `new_email`, `changed_at`, `password_note`, `change_id`, `action_url`, `expiry_time` | yes |
+| `federation_linked` | `provider_name`, `linked_at`, `external_account` | no |
+| `federation_link_invitation` | `provider_name`, `action_url`, `expiry_time` | yes |
+| `federation_unlinked` | `provider_name`, `unlinked_at` | no |
+| `password_changed` | `changed_at`, `changed_by`, `linked_providers` | no |
+
+Values are HTML-escaped in the HTML body. The raw `token` is not a placeholder: use `action_url`.
+
+### What is refused at the save (`400`)
+
+The message names each field and rule and never repeats the text.
+
+- A placeholder the mail is not given, or a `{{` that is never closed.
+- An empty subject or body, a subject over 255 bytes or with control characters, `{{action_url}}` in the
+  subject, a body over 64 KiB.
+- For a kind with a link: a text body without `{{action_url}}`, or an HTML body without
+  `<a href="{{action_url}}">`.
+
+The link carries a single-use secret, so nothing in the mail may send it elsewhere when the mail is merely
+opened. For a kind with a link:
+
+- `{{action_url}}` may be the whole `href` of an `<a>`, or text standing on its own (after white space or a
+  tag). It may not be inside another attribute, a longer address, a comment, `<style>` or `<title>`.
+- The HTML must be simple enough to check without a full parser: attribute values quoted, comments and tags
+  closed, a `<` in text written `&lt;`.
+- `script`, `svg`, `math`, `iframe`, `frame`, `object`, `embed`, `template`, `textarea`, `link`, `base` and
+  a few other elements, the `ping` attribute and a repeated attribute are refused.
+- A `<style>` block may not use attribute selectors, backslashes or `@import`.
+
+What is **not** checked: the wording, other links you add, and images that load from your own servers. Such an
+image can tell that server who opened the mail. A template written straight into the database is used as it
+is.
+
+---
+
 ## Where a provider may be
 
 The provider's address is chosen by an organization or tenant administrator,

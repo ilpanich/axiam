@@ -826,6 +826,16 @@ mod tests {
         assert_eq!(lock(&cache.unresolved).entries.len(), MAX_ENTRIES);
     }
 
+    /// Make every unresolved entry, and the last sweep, `by` older.
+    fn age(cache: &SystemAuditOrgCache, by: Duration) {
+        let older = |at: Instant| at.checked_sub(by).expect("the clock reaches back that far");
+        let mut guard = lock(&cache.unresolved);
+        for entry in guard.entries.values_mut() {
+            entry.inserted_at = older(entry.inserted_at);
+        }
+        guard.last_sweep = guard.last_sweep.map(older);
+    }
+
     /// QR3-4: with the map full of live entries, a stream of new invented ids
     /// must not sweep the whole map under the global lock on every insert. A
     /// sweep that freed nothing is not repeated until half the TTL has passed,
@@ -852,7 +862,9 @@ mod tests {
     /// swept again, so expired entries still make room for new ones.
     #[test]
     fn a_full_map_is_swept_again_once_half_the_ttl_has_passed() {
-        let ttl = Duration::from_millis(200);
+        // A TTL no runner outlasts: the test ages the entries itself, so its result
+        // does not depend on how long filling the map takes.
+        let ttl = Duration::from_secs(600);
         let cache = SystemAuditOrgCache::new(ttl, ttl);
         fill_unresolved(&cache);
         // A sweep while every entry is live frees nothing; the id is dropped.
@@ -860,7 +872,7 @@ mod tests {
         cache.insert(early, None);
         assert_eq!(cache.get(early), None);
 
-        std::thread::sleep(ttl + Duration::from_millis(20));
+        age(&cache, ttl);
         let late = PathScope::Organization(Uuid::new_v4());
         cache.insert(late, None);
 

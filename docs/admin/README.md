@@ -155,7 +155,7 @@ configuration, unreachable datastore).
 
 If the deployment *has* been bootstrapped and you have lost the admin
 credentials too, this is a password-reset problem, not a bootstrap one: use
-`POST /api/v1/auth/password-reset/request`, or restore from a backup.
+`POST /api/v1/auth/reset`, or restore from a backup.
 
 There is deliberately no `--print`: the plaintext is not stored, and storing it
 so that it could be printed would be the wrong fix.

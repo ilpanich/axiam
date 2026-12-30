@@ -521,3 +521,15 @@ held by the gate only; the gate sees places, not which algorithm of a library is
 *Found with it:* D4. And x509-parser accepts RSA signatures with SHA-1 for a device certificate against its CA, for the FIDO metadata chain and as proof of
 possession. AXIAM signs nothing with SHA-1, a device certificate must also be registered by its SHA-256 fingerprint, and the FIDO chain ends in a
 pinned root. It is recorded as deprecated in the registry; refusing it changes what is accepted and is a residual for the next round.
+
+### D3: runbook for a broken algorithm (#1108), `3ea357b`
+
+`docs/security/algorithm-break.md`: is AXIAM affected, a table of algorithm families over all 50 registry entries, 14 procedures with check, way back and who
+is affected, what cannot be repaired, and a rehearsal. It says plainly where only a new release helps. Every setting and route named was looked up in the code.
+*Not verified:* no procedure was tried against a running server, and the two queries for old client-secret rows were not run (both in wave 7).
+*Found while writing:* six settings of an organization or tenant are stored, merged and shown, but nothing reads them: `access_token_lifetime_secs`,
+`refresh_token_lifetime_secs`, `mfa_challenge_lifetime_secs`, `email_verification_required`, `email_verification_grace_period_hours` and
+`admin_notifications_enabled`. The deployment's configuration applies instead. The two `*_cert_validity_days` are in the same position, which the website already
+says. Put to the maintainer. A wrong route in `docs/admin/README.md` is corrected. *Residual:* the text on revocation lists says every replica produces the same
+bytes; for ECDSA CAs, whose signatures are random, this does not hold.
+

@@ -271,6 +271,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `vault-status` knows both keys. If you use the seeder, see the upgrade notes
   ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
 - `infra/axiam-tech-vm`: `axiam-tech-up` and `axiam-tech-data` refuse to run at the same time on the VM.
+- `infra/axiam-tech-vm`: `rollback-stack surrealdb` respects the encryption format of the copy it puts back: AXIAM can read
+  its values, and 1.8 is not started on new ones.
 - `infra/axiam-tech-vm`: the checks count the server's warnings since its last start only, as they say.
 - `just conformance-register` and `conformance-register-basic` work for an administrator with MFA: they ask
   for a TOTP code instead of reporting a failed login.

@@ -118,6 +118,7 @@ format="$(sed -n 's/^ *AXIAM__AUTH__AT_REST_FORMAT: "\(.*\)".*/\1/p' "$HOME/axia
 echo "$AXIAM_IMAGE_TAG" > "$T/state/image"
 echo "$format" > "$T/state/format"
 echo true > "$T/state/running"
+rm -f "$T"/state/running-*  # compose starts the other containers too
 echo "started ${format:-compat_1_8} $AXIAM_IMAGE_TAG" >> "$T/log"
 read -r cur oth old < "$VALUES"
 if [[ "$AXIAM_IMAGE_TAG" == 1.[0-8].* ]] && (( cur > 0 )); then echo "CANNOT READ $cur new values" >> "$T/log"; fi
@@ -134,7 +135,9 @@ running="$T/state/running"
 case "$1" in
     inspect)
         case "$*" in
+            *Config.Image*axiam-surrealdb) echo surrealdb/surrealdb:v4.0.0 ;;
             *Config.Image*) echo "ghcr.io/ilpanich/axiam/server:$(cat "$T/state/image")" ;;
+            *'{{.Image}}'*) echo sha256:running ;;
             *State.Running*) cat "$running" 2>/dev/null || echo true ;;
             *Config.Env*) f="$(cat "$T/state/format")"; [[ -z "$f" ]] || echo "AXIAM__AUTH__AT_REST_FORMAT=$f" ;;
             *'"/data"'*) echo docker_surrealdb-data ;;
@@ -752,6 +755,41 @@ check "without a hint" not says "between the two formats"
 set_env AT_REST_FORMAT compat_1_8
 run upgrade upgrade 1.9.3
 check "a VM set to the old form with new values says so" says "between the two formats"
+
+# What `upgrade-stack surrealdb` leaves on the VM: the volume, and the versions then.
+stack_copy() {
+    local dir="$T/vm/axiam-tech-backups/stack-20260101T000000Z"
+    mkdir -p "$dir"
+    tar -C "$T/volumes/docker_surrealdb-data" -czf "$dir/surrealdb.tar.gz" .
+    printf 'SURREALDB_IMAGE="surrealdb/surrealdb:v4.0.0"\nAXIAM_VERSION="1.9.0"\n' > "$dir/previous.env"
+    ! marked || touch "$dir/at-rest-new"
+}
+
+CASE="rollback-stack to a database from before the switch"
+vm 1.9.0
+stack_copy
+run upgrade upgrade --encrypt-new-format
+set_env AT_REST_FORMAT envelope_only
+run "" install --from config
+run "id.axiam.tech" rollback-stack surrealdb
+check "goes through" test "$RC" = 0
+check "the old values are back" values "0 0 5"
+check "in envelope, which reads them" steps_are "started envelope 1.9.0;"
+check "says the way on" says "./run.sh upgrade --encrypt-new-format"
+run upgrade upgrade --encrypt-new-format
+check "which works" values "5 0 0"
+
+CASE="rollback-stack to a database with new values"
+vm 1.9.0
+run upgrade upgrade --encrypt-new-format
+stack_copy
+run "old format" upgrade --encrypt-old-format
+check "no new value is left" not marked
+run "id.axiam.tech" rollback-stack surrealdb
+check "the new values are back" values "5 0 0"
+check "marked" marked
+run "rollback" rollback --keep-data 1.8.0
+check "so 1.8 is refused" test "$RC" != 0
 
 CASE="an archive whose settings cannot be read"
 vm 1.9.0

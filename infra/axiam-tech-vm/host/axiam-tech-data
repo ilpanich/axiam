@@ -683,6 +683,7 @@ stack_apply() {
 
     install -d -m 0700 "$BACKUP_DIR"
     WORK="$(mktemp -d "$BACKUP_DIR/.stack-XXXXXX")"
+    ! at_rest_new "$CONF_DIR" || touch "$WORK/at-rest-new"  # for stack_undo
     for c in "${SELECTED[@]}"; do
         if [[ "$c" == rabbitmq ]]; then
             now="$(runs_version rabbitmq)"
@@ -764,6 +765,15 @@ stack_undo() {
         say "$c"
         docker stop -t 60 "axiam-$c" >/dev/null
         pack_volume "$(volume_at "axiam-$c" "${DATA_AT[$c]}")" > "$before-$c.tar.gz"
+        if [[ "$c" == surrealdb ]]; then
+            # The copy may be from before or after a switch of the encryption format:
+            # mark new values before they arrive, and let the server read old ones.
+            [[ ! -f "${from[$c]}/at-rest-new" ]] || touch "$NEW_FORMAT_MARK"
+            if [[ "$(at_rest_configured "$CONF_DIR")" == envelope_only ]]; then
+                at_rest_configure "$CONF_DIR" envelope
+                warn "The copy may hold values in the 1.8 form: AXIAM starts with AT_REST_FORMAT=envelope. Then run ./run.sh upgrade --encrypt-new-format."
+            fi
+        fi
         replace_volume "$(volume_at "axiam-$c" "${DATA_AT[$c]}")" < "${from[$c]}/$c.tar.gz"
         # shellcheck source=/dev/null
         stack_set "${c^^}_IMAGE" "$( source "${from[$c]}/previous.env"; v="${c^^}_IMAGE"; printf '%s' "${!v}" )"

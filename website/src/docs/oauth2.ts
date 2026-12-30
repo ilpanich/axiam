@@ -379,7 +379,7 @@ export const OAUTH2_PAGES: DocPage[] = [
         items: [
           "the **organization** must enable them (`sensitive_scopes_enabled`; a tenant may only *disable*, never enable — see [Settings](#/docs/settings));",
           "the **operator** must register them on the client;",
-          "the **end user** must consent, per client and per exact scope set, at the consent screen served at `/consent` in the five shipped languages;",
+          "the **end user** must consent, per client and per exact scope set, at the consent screen served at `/consent` in the five shipped languages. Since 1.9.0 it names the application and the address the sign-in returns to, and says when the application registered itself and nobody checked its name;",
           "the client must **not** be on the FAPI profile, which collects no consent.",
         ],
       },

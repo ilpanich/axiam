@@ -10833,12 +10833,13 @@ for a strong method: it is refused with `invalid_client`, not ignored.
    the pushed parameters and the exchange parameters separately has created two
    places for them to disagree.
 
-7. **A `require_par` client that sends no `request_uri` is refused in place (contract 1.60,
-   informative).** The authorization endpoint answers such a request `invalid_request`
-   directly (`400`, never a redirect), before any sign-in page and whether or not the browser
-   is signed in. An SDK that builds the authorization URL for such a client MUST push the
-   request first and send only `client_id` and `request_uri` (rule 2); one that already does
-   needs no change.
+7. **A `require_par` client that sends no `request_uri` is refused (contract 1.60; amended 1.76;
+   informative).** The authorization endpoint refuses such a request with `invalid_request` before any
+   sign-in page and whether or not the browser is signed in. From AXIAM 1.9.0 the refusal goes to the
+   request's `redirect_uri`, with `state` and `iss`, when that is one the client registered; otherwise,
+   and always from an earlier server, it is answered in place (`400`). An SDK that builds the
+   authorization URL for such a client MUST push the request first and send only `client_id` and
+   `request_uri` (rule 2); one that already does needs no change.
 
 8. **`axiam_idp_hint` rides the pushed body and never the redirect (contract 1.65; normative; all
    eleven SDKs that ship `oidc_par`; #817, D-N23).** The optional `idp_hint` of

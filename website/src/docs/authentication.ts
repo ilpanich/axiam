@@ -52,6 +52,10 @@ export const AUTHENTICATION_PAGES: DocPage[] = [
       },
       {
         type: "p",
+        text: "The owner of an account can also report a change they did not make, from the mail about it, and the account is locked until somebody decides. Since 1.9.0 that report shows the reviewer the address changes of the seven days before it. See [account-lock reports](https://github.com/ilpanich/axiam/blob/main/docs/admin/account-lock-reports.md).",
+      },
+      {
+        type: "p",
         text: "Failures are counted only for an account that has a password. An account a provider sign-in created has none until one is set for it, so wrong guesses are refused with the same answer but lock nobody out. A directory account's password is its directory's, and is counted.",
       },
       {
@@ -916,6 +920,10 @@ const responseJson = assertion.toJSON();   // → back to the SDK, unchanged`,
           { method: "GET", path: "/api/v1/mds/status", summary: "The ingested FIDO metadata snapshot: serial, `next_update`, entry count, `stale`." },
           { method: "POST", path: "/api/v1/mds/refresh", summary: "Ingest a new snapshot now. Refuses to run when metadata is disabled." },
         ],
+      },
+      {
+        type: "p",
+        text: "Since 1.9.0 each registered credential also names its signature algorithm (`algorithm`, for example `ES256`), in the API and in the admin console, so an administrator can find the credentials an algorithm change would affect. The server fills it in for existing credentials after the upgrade.",
       },
       {
         type: "warn",

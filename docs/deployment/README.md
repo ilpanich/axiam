@@ -1938,9 +1938,11 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 
 ## Upgrading from 1.8.0 to 1.9.0
 
-1.9.0 has no schema migration, no new setting and no contract change; the SDKs
-need no update. Take the usual backup, then replace the replicas. From an older
-release, read [Upgrading from 1.7.1 to 1.8.0](#upgrading-from-171-to-180) first.
+1.9.0 migrates the schema (v146 to v152) at its first start, adds optional
+settings and implements contract 1.76. Take the usual backup, then read the
+[upgrade notes](../../claude_dev/release-1.9.0-upgrade-notes.md): they say for each
+change who is affected and what to do. From an older release, read
+[Upgrading from 1.7.1 to 1.8.0](#upgrading-from-171-to-180) first.
 
 Two answers of the OAuth2 endpoints changed:
 

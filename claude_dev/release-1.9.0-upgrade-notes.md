@@ -445,3 +445,12 @@ Until 1.8 a browser that was not signed in got `403`, so a new user could not co
 
 **Who is affected.** Nobody has to act; clients that send the token still work. A link that failed before works
 until it expires. During a rolling upgrade it can still fail on a 1.8 replica; opening it again helps.
+
+## The decision cache comes back after a broker restart
+
+**What changes.** With `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED=true`, a replica that lost the broker uses its
+decision cache again up to about a minute after the broker is back. Until 1.8 it did so only after a restart of AXIAM.
+
+**Who is affected.** Nobody has to act. A runbook that restarts AXIAM after the broker for this reason no longer
+needs to. The log line for a lost consumer now reads "AuthZ cache-invalidation consumer ended" with the reason; an
+alert on the old text ("consumer exited") needs the new one. `AuthZ decision cache UNTRUSTED` is unchanged.

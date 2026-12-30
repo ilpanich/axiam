@@ -6,7 +6,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axiam_amqp::{AmqpConfig, AmqpManager, AmqpTlsConfig};
+use axiam_amqp::cache_invalidation::invalidation_queue_name;
+use axiam_amqp::{
+    AmqpConfig, AmqpManager, AmqpTlsConfig, CacheInvalidationPublisher, InvalidationLiveness,
+    keep_cache_invalidation_consumer, keep_cache_invalidation_heartbeat,
+};
+use axiam_authz::decision_cache::{DecisionCache, DecisionCacheConfig};
+use axiam_authz::invalidation::InvalidationEvent;
+use axiam_authz::types::{AccessDecision, AccessRequest, SubjectScope};
 use lapin::options::{BasicGetOptions, QueueDeclareOptions, QueueDeleteOptions};
 use lapin::types::FieldTable;
 use surrealdb::Surreal;
@@ -375,4 +382,121 @@ pub async fn eventually(what: &str, mut done: impl AsyncFnMut() -> bool) {
         assert!(started.elapsed() < PATIENCE, "not in time: {what}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// One replica's decision cache with what the server runs for it: the consumer
+/// of the invalidations and the heartbeat, here every second.
+pub struct Replica {
+    pub cache: Arc<DecisionCache>,
+    id: Uuid,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Replica {
+    pub fn start(amqp: &Arc<AmqpManager>) -> Self {
+        let id = Uuid::new_v4();
+        let cache = Arc::new(DecisionCache::new(DecisionCacheConfig {
+            ttl: Duration::from_secs(3600), // only an invalidation empties it
+            ..DecisionCacheConfig::default()
+        }));
+        cache.set_trusted(false);
+        let liveness = Arc::new(InvalidationLiveness::new());
+        let consumer = keep_cache_invalidation_consumer(
+            amqp.clone(),
+            Arc::clone(&cache),
+            master_key(),
+            id,
+            chrono::Duration::seconds(300),
+            Some(Arc::clone(&liveness)),
+        );
+        let heartbeat = keep_cache_invalidation_heartbeat(
+            Arc::new(CacheInvalidationPublisher::new(
+                amqp.clone(),
+                master_key(),
+                id,
+            )),
+            Arc::clone(&cache),
+            liveness,
+            Duration::from_secs(1),
+        );
+        Self {
+            cache,
+            id,
+            tasks: vec![tokio::spawn(consumer), tokio::spawn(heartbeat)],
+        }
+    }
+
+    pub async fn trusted(&self, within: Duration) {
+        let started = std::time::Instant::now();
+        while !self.cache.is_trusted() {
+            assert!(started.elapsed() < within, "the cache is not trusted again");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Cache an allow of a new tenant.
+    pub fn cache_an_allow(&self) -> AccessRequest {
+        let request = AccessRequest {
+            tenant_id: Uuid::new_v4(),
+            subject_scope: SubjectScope::Tenant,
+            subject_id: Uuid::new_v4(),
+            action: "read".into(),
+            resource_id: Uuid::new_v4(),
+            scope: None,
+        };
+        self.cache.insert(&request, AccessDecision::Allow);
+        assert!(self.has(&request), "the cache takes entries");
+        request
+    }
+
+    pub fn has(&self, request: &AccessRequest) -> bool {
+        self.cache.get(request).is_some()
+    }
+
+    /// The invalidations of another replica arrive, every one: a second
+    /// consumer on the queue would take its share of them.
+    pub async fn hears_the_others(&self, others: &Arc<AmqpManager>) {
+        let publisher =
+            CacheInvalidationPublisher::new(others.clone(), master_key(), Uuid::new_v4());
+        for _ in 0..6 {
+            let request = self.cache_an_allow();
+            publisher
+                .publish_event(InvalidationEvent::Tenant {
+                    tenant_id: request.tenant_id,
+                })
+                .await
+                .expect("confirmed");
+            eventually("the invalidation is applied", async || !self.has(&request)).await;
+        }
+        assert!(self.cache.is_trusted(), "an invalidation costs no trust");
+        // The broker counts them every few seconds.
+        let queue = invalidation_queue_name(self.id);
+        eventually("one consumer is left", async || {
+            consumers_of(&queue).await == 1
+        })
+        .await;
+    }
+}
+
+impl Drop for Replica {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+/// How many consumers the broker counts on `queue`, an exclusive one included.
+async fn consumers_of(queue: &str) -> usize {
+    let all: serde_json::Value = Management::new()
+        .send(reqwest::Method::GET, "/api/consumers", None)
+        .await
+        .json()
+        .await
+        .expect("a list of consumers");
+    all.as_array()
+        .expect("a list of consumers")
+        .iter()
+        .filter(|c| c["queue"]["name"] == queue)
+        .count()
 }

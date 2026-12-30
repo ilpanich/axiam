@@ -2586,7 +2586,7 @@ where
             // The consumer grants the cache its trust, and takes it back on every
             // exit; this keeps it running.
             tokio::spawn(axiam_amqp::keep_cache_invalidation_consumer(
-                Arc::clone(amqp) as Arc<dyn axiam_amqp::PublisherChannelFactory>,
+                Arc::clone(amqp),
                 Arc::clone(cache),
                 amqp_signing_key.clone(),
                 replica_id,
@@ -2594,56 +2594,18 @@ where
                 Some(Arc::clone(&liveness)),
             ));
 
-            // §13.4 observation 1 — liveness watchdog. Publishes a
-            // self-addressed heartbeat on an interval and revokes cache trust if
-            // our own heartbeats stop coming back, which is what a `queue.unbind`
-            // looks like from in here.
-            //
-            // It is a ONE-WAY revoker by construction: it calls
-            // `set_trusted(false)` and never `set_trusted(true)`. Trust is
-            // granted in exactly one place — the consumer, on a successful
-            // subscribe — so this watchdog can never resurrect trust on a
-            // replica whose consumer has died.
+            // §13.4 observation 1 — the liveness watchdog. It can take the
+            // cache's trust and have the consumer subscribe again, never
+            // give trust.
             if let Some(interval) = config.authz.decision_cache_broadcast_heartbeat() {
-                let hb_publisher = Arc::clone(&publisher);
-                let hb_liveness = Arc::clone(&liveness);
-                let hb_cache = Arc::clone(cache);
-                let period = interval
-                    .to_std()
-                    .expect("heartbeat interval is a small positive duration");
-                tokio::spawn(async move {
-                    loop {
-                        tokio::time::sleep(period).await;
-
-                        // A publish failure is NOT itself a reason to distrust:
-                        // the staleness check below is the single decision point,
-                        // and a failed publish simply means no heartbeat was sent,
-                        // which that check will notice on its own if it persists.
-                        if let Err(e) = hb_publisher.publish_heartbeat(&hb_liveness).await {
-                            tracing::warn!(
-                                error = %e,
-                                "AuthZ cache-invalidation heartbeat could not be published"
-                            );
-                        }
-
-                        if hb_liveness.is_stale(chrono::Utc::now(), interval)
-                            && hb_cache.set_trusted(false)
-                        {
-                            // `set_trusted` returns the PREVIOUS value, so this
-                            // logs once on the transition rather than every tick.
-                            tracing::error!(
-                                replica_id = %replica_id,
-                                interval_secs = interval.num_seconds(),
-                                misses = axiam_amqp::HEARTBEAT_MISS_THRESHOLD,
-                                "AuthZ cache-invalidation heartbeats stopped returning — this \
-                                 replica's queue is subscribed but appears no longer bound to the \
-                                 fanout exchange, so invalidations would be silently dropped. The \
-                                 decision cache is now UNTRUSTED here (uncached evaluation: \
-                                 correct, slower). Check the broker bindings for the exchange."
-                            );
-                        }
-                    }
-                });
+                tokio::spawn(axiam_amqp::keep_cache_invalidation_heartbeat(
+                    Arc::clone(&publisher),
+                    Arc::clone(cache),
+                    Arc::clone(&liveness),
+                    interval
+                        .to_std()
+                        .expect("heartbeat interval is a small positive duration"),
+                ));
             }
             // No `else`: `decision_cache_broadcast_heartbeat()` returns `Some`
             // whenever broadcast is on (§15.2). Heartbeats are not disableable —

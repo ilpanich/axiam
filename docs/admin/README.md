@@ -962,7 +962,7 @@ alert conditions:**
 
 | Signal | Meaning | Action |
 | --- | --- | --- |
-| `trusted=false`, or `bypassed` rising | This replica cannot hear invalidations and is evaluating every check against the database. Correct, but at uncached latency. | Check broker connectivity from that pod. It recovers on its own once the consumer reconnects. |
+| `trusted=false`, or `bypassed` rising | This replica cannot hear invalidations and is evaluating every check against the database. Correct, but at uncached latency. | Check broker connectivity from that pod. It recovers on its own, up to about a minute after the broker is back. |
 | `AuthZ decision cache UNTRUSTED …` at **ERROR** | The moment it lost the invalidation stream. | As above. |
 | `AuthZ decision cache TRUSTED again …` at INFO | Recovered; the cache restarts from empty. | None. |
 | 503 with *"could not be broadcast to other replicas"* on a mutation | The broker, not the database, refused. The write landed; the fan-out did not. | Retry the mutation until it no longer answers 503. A retried removal broadcasts again before it answers, so a 404 (or, for an addition, a 409 that the row exists) means the fan-out is confirmed. A repeated SCIM group `PUT` finds nothing left to change and answers 200 without a broadcast of its own; the server is repeating the first one. |

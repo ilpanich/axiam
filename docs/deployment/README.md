@@ -3307,12 +3307,15 @@ permission.)
 | When | What happens | Why |
 |---|---|---|
 | The broker does not confirm an invalidation broadcast | The **mutation returns 503** (`service_unavailable`) | The database write is durable, but the other replicas were not told. Reporting success would be a lie, and would silently hand back the TTL window you enabled this to remove. These mutations are idempotent in the narrowing direction — **retry is safe**; a retry that finds the row already gone broadcasts again before it answers `404`. AXIAM also repeats the broadcast itself until the broker confirms it, so a SCIM group `PUT` sent again can answer `200` without a broadcast of its own. What is still unconfirmed when the process ends is lost; the cache lifetime then bounds it. |
-| A replica's invalidation consumer is not connected (startup, broker outage, network partition) | That replica **stops serving from its cache** and evaluates every check against the database — correct, just slower — until it reconnects | Serving allows it can no longer invalidate is the security hole; hard-failing every authorization check would be a worse availability regression than the slowdown. |
+| A replica's invalidation consumer is not connected (startup, broker outage, network partition) | That replica **stops serving from its cache** and evaluates every check against the database — correct, just slower — until it has subscribed again, and then starts from an empty cache. After a broker outage AXIAM does this by itself, up to about a minute after the broker is back | Serving allows it can no longer invalidate is the security hole; hard-failing every authorization check would be a worse availability regression than the slowdown. |
 
-A replica does not see a lost broker at the moment of the disconnect. Its
-heartbeat notices after about 30 s (three missed intervals of 10 s), and until
-then it can serve a cached allow, for no longer than the cache lifetime
-(`AXIAM__AUTHZ__DECISION_CACHE_TTL_SECS`, 5 s by default).
+A replica sees a closed broker connection within a second, however short the
+interruption was. A connection that only goes silent, or a queue that is no longer
+bound to the exchange, is noticed by its heartbeat after about 30 s (three missed
+intervals of 10 s); until then it can serve a cached allow, for no longer than the
+cache lifetime (`AXIAM__AUTHZ__DECISION_CACHE_TTL_SECS`, 5 s by default). After
+such a silence the replica subscribes again and uses its cache once a heartbeat
+has come back.
 
 **Both degraded modes are loud, not silent:**
 

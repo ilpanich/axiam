@@ -183,6 +183,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- After a broker restart the authorization decision cache is used again. With
+  `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED` it stayed off until AXIAM itself was restarted: decisions were
+  correct, but each went to the database. A replica now subscribes again after a lost connection or missing
+  heartbeats and starts from an empty cache. An interruption too short for the heartbeat empties the cache as
+  well; until now it kept entries whose invalidation it may have missed.
 - The activation link and the request for a new one (`POST /api/v1/auth/verify-email`,
   `POST /api/v1/auth/resend-verification`) work in a browser that is not signed in. The server answered `403` for
   want of a CSRF token, which only a session has.

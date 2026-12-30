@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use axiam_amqp::audit_consumer::start_audit_consumer;
 use axiam_amqp::authz_consumer::start_authz_consumer;
-use axiam_amqp::cache_invalidation::declare_cache_invalidation_topology;
+use axiam_amqp::cache_invalidation::{
+    CacheReplica, ConnectionWatch, TrustGate, declare_cache_invalidation_topology,
+};
 use axiam_amqp::connection::queues;
 use axiam_amqp::mail_consumer::default_retry_delay;
 use axiam_amqp::messages::{
@@ -75,8 +77,8 @@ use wiremock::matchers::method;
 use wiremock::{Mock, ResponseTemplate};
 
 use broker::{
-    Account, Outage, PATIENCE, connect, connect_as, delete, eventually, exists, master_key,
-    messages, next_on, setup_db, wait_for_consumers, wait_for_queue,
+    Account, Outage, PATIENCE, Replica, connect, connect_as, delete, eventually, exists,
+    master_key, messages, next_on, setup_db, wait_for_consumers, wait_for_queue,
 };
 
 // ---------------------------------------------------------------------------
@@ -465,6 +467,7 @@ async fn a_consumer_whose_channel_is_closed_ends() {
         }),
     ));
 
+    let mut watch = ConnectionWatch::new(amqp.connection());
     let c = channel().await;
     let own = c.clone();
     let cache = Arc::new(DecisionCache::new(DecisionCacheConfig::default()));
@@ -476,12 +479,16 @@ async fn a_consumer_whose_channel_is_closed_ends() {
         c,
         tokio::spawn(async move {
             run_cache_invalidation_consumer(
-                own,
-                cache,
-                master_key(),
-                Uuid::new_v4(),
-                skew(),
-                None,
+                &own,
+                &mut watch,
+                &mut TrustGate::default(),
+                &CacheReplica {
+                    cache,
+                    master_key: master_key(),
+                    replica_id: Uuid::new_v4(),
+                    skew: skew(),
+                    liveness: None,
+                },
                 || on_subscribed.notify_one(),
             )
             .await
@@ -1574,4 +1581,76 @@ async fn a_refused_reactor_queue_does_not_fail_other_tenants() {
     assert!(answered, "the round trip failed");
     delete(&admin, &queue).await;
     account.remove().await;
+}
+
+/// lapin restores the connection and the consumer by itself. The invalidations
+/// of the gap are lost all the same, so the cache starts again, empty.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn the_decision_cache_is_trusted_again_after_an_outage() {
+    let others = connect().await;
+    let outage = Outage::proxy().await;
+    let replica = Replica::start(&connect_as(None, Some(outage.port)).await);
+    replica.trusted(PATIENCE).await;
+    let before = replica.cache_an_allow();
+
+    outage.down();
+    eventually("trust ends with the connection", async || {
+        !replica.cache.is_trusted()
+    })
+    .await;
+    outage.up();
+
+    replica.trusted(PATIENCE * 2).await;
+    assert!(!replica.has(&before), "an allow from before the outage");
+    replica.hears_the_others(&others).await;
+}
+
+/// Too short for the heartbeat to notice.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_short_cut_empties_the_decision_cache() {
+    let others = connect().await;
+    let outage = Outage::proxy().await;
+    let replica = Replica::start(&connect_as(None, Some(outage.port)).await);
+    replica.trusted(PATIENCE).await;
+
+    for _ in 0..3 {
+        let before = replica.cache_an_allow();
+        outage.down();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        outage.up();
+        eventually("the cache is emptied", async || !replica.has(&before)).await;
+        replica.trusted(PATIENCE * 2).await;
+    }
+    replica.hears_the_others(&others).await;
+}
+
+/// Nothing is routed to the queue any more, and the connection stays up.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn the_decision_cache_is_trusted_again_after_its_binding_was_removed() {
+    let others = connect().await;
+    let replica = Replica::start(&connect().await);
+    replica.trusted(PATIENCE).await;
+    let before = replica.cache_an_allow();
+
+    others
+        .create_channel()
+        .await
+        .expect("channel")
+        .exchange_delete(
+            axiam_amqp::exchanges::AUTHZ_CACHE_INVALIDATE.into(),
+            ExchangeDeleteOptions::default(),
+        )
+        .await
+        .expect("delete the exchange, and the bindings with it");
+    eventually("trust ends without heartbeats", async || {
+        !replica.cache.is_trusted()
+    })
+    .await;
+
+    replica.trusted(PATIENCE * 2).await;
+    assert!(!replica.has(&before), "an allow from before the gap");
+    replica.hears_the_others(&others).await;
 }

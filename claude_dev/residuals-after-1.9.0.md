@@ -118,6 +118,9 @@ that changes an answer, a default or a public type and therefore needs the maint
   assign that times out can be followed by a 409 to the restore that is reported as "holds NEITHER".
 - Swift raises an `AuthError` where a management call lacks the organization or tenant id; CONTRACT
   §27.4 rule 3 asks for a `NetworkError`. **Decision** (callers may catch it).
+- TypeScript and PHP (and, where ids are plain strings, Swift, C and C++) send an id that is not a UUID
+  on management routes; CONTRACT §27.4 rule 2 asks for a refusal without a call. Best emitted by the
+  generators, for every path value except the three text ones. **Decision** (new refusal).
 - The guards accept more than one spelling of a UUID in Python (FastAPI, Django), C#
   (`AxiamPolicyHandler`), Rust (`authz.rs`) and the Java and Kotlin reactor protocol.
 - base64url decoding is stricter in some SDKs (C, C++, Python, Swift differ).

@@ -193,6 +193,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Benchmarks: `grpc_admin_validate.js` measured a refusal. It signed in as a user, which
+  `ValidateCredentials` does not answer. It now calls as a seeded service account holding
+  `users:validate_credentials` and requires `valid: true`; the gRPC `CheckAccess` and
+  `BatchCheckAccess` cells require an allow decision. Earlier figures of the
+  `grpc_admin_validate` cell are not comparable ([#1128](https://github.com/ilpanich/axiam/issues/1128)).
 - A device whose certificate was issued by an `EcdsaP521` CA can sign in. Every such sign-in was refused with
   "certificate chain verify failed", behind a proxy and on the native mTLS listener, because the library used
   for the check knows no P-521. The same holds for a certificate a P-384 CA signed with SHA-512.

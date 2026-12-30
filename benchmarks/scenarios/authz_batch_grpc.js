@@ -74,6 +74,8 @@ export default function (data) {
     'grpc status OK': (r) => r && r.status === grpc.StatusOK,
     'results length matches batch size': (r) =>
       r && r.message && Array.isArray(r.message.results) && r.message.results.length === BATCH_SIZE,
+    // A denial also answers OK, and takes a shorter path than the one measured.
+    'every decision is allow': (r) => !!(r && r.message && r.message.results.every((x) => x.allowed === true)),
   });
   // D11: record the raw gRPC status code so the summary alone can show which
   // code dominates on a failing run (mirrors zitadel_userinfo_grpc.js).

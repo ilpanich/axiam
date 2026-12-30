@@ -62,7 +62,11 @@ export default function (data) {
     },
     { metadata: { authorization: `Bearer ${data.access_token}` } },
   );
-  const ok = check(res, { 'grpc status OK': (r) => r && r.status === grpc.StatusOK });
+  const ok = check(res, {
+    'grpc status OK': (r) => r && r.status === grpc.StatusOK,
+    // A denial also answers OK, and takes a shorter path than the one measured.
+    'decision is allow': (r) => !!(r && r.message && r.message.allowed === true),
+  });
   // D11: record the raw gRPC status code so the summary alone can show which
   // code dominates on a failing run (mirrors zitadel_userinfo_grpc.js).
   // Number() is required: k6 hands `res.status` to JS as a wrapped Go value

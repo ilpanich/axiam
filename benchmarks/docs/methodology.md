@@ -66,7 +66,7 @@ Each cell produces one **result record** (JSON) under `results/`.
 | `uma2_perm.js`                  | UMA 2.0 permission ticket                      | HTTP/REST     | AXIAM-only*  |
 | `uma_ticket_grant.js`           | UMA 2.0 `uma-ticket` grant                     | HTTP/OAuth2   | AXIAM-only*  |
 | `userinfo_grpc.js`              | Identity read (`UserInfoService/GetUserInfo`)  | gRPC          | AXIAM-only*  |
-| `grpc_admin_validate.js`        | `UserService/ValidateCredentials` (Argon2id)   | gRPC          | AXIAM-only*  |
+| `grpc_admin_validate.js`        | `UserService/ValidateCredentials`, `valid: true` (Argon2id)¶ | gRPC | AXIAM-only*  |
 | `grpc_infra.js`                 | Reflection + health (unauthenticated surface)  | gRPC          | AXIAM-only*  |
 | `authz_nested_rest.js`          | Nested-resource decision at depth N            | HTTP/REST     | Sweep rung‡  |
 | `authz_nested_grpc.js`          | Nested-resource decision at depth N            | gRPC          | Sweep rung‡  |
@@ -88,6 +88,11 @@ as AXIAM capability metrics, not head-to-head numbers. The REST authz scenarios
 also serve as the wire baseline for SDK `check_access`/`batch_check` overhead
 (see `sdk/HARNESS-SPEC.md`). All four require a seeded resource + role grant and a
 logged-in user token; the authz scenarios log in as the bench user in `setup()`.
+
+¶ The caller is a seeded service account holding `users:validate_credentials`,
+and an iteration counts only if the RPC answers `valid: true`. Figures of this
+cell taken before 1.9.0 measured a refusal (`PERMISSION_DENIED`, a wrong
+password or the lockout path) and are not comparable.
 
 † Zitadel's primary API surface is gRPC (maintainer requirement to benchmark
 it — see `claude_dev/benchmark-improvement-plan.md` D4), so

@@ -5,7 +5,8 @@
 #
 #   .seed/<target>.seed.env   (BENCH_ORG_ID, BENCH_TENANT_ID, BENCH_CLIENT_ID,
 #                              BENCH_CLIENT_SECRET, BENCH_USERNAME, BENCH_PASSWORD,
-#                              and for axiam BENCH_MCP_CLIENT_ID/BENCH_MCP_RESOURCE)
+#                              and for axiam BENCH_MCP_CLIENT_ID/BENCH_MCP_RESOURCE
+#                              and BENCH_VALIDATOR_CLIENT_ID/SECRET)
 #
 # `.seed/` (NOT `results/`) holds this file because it contains client secrets
 # and the bench user's password — `results/` is the tree we publish/share, and
@@ -118,6 +119,9 @@ export BENCH_CLIENT_SECRET='${CLIENT_SECRET:-}'
 # server refused to register it — that scenario's setup() then says so.
 export BENCH_MCP_CLIENT_ID=${MCP_CLIENT_ID:-}
 export BENCH_MCP_RESOURCE='${MCP_RESOURCE:-}'
+# AXIAM-only: the service account grpc_admin_validate.js calls ValidateCredentials as.
+export BENCH_VALIDATOR_CLIENT_ID=${VALIDATOR_CLIENT_ID:-}
+export BENCH_VALIDATOR_CLIENT_SECRET='${VALIDATOR_CLIENT_SECRET:-}'
 export BENCH_SUBJECT_ID=${BENCH_SUBJECT_ID:-}
 export BENCH_RESOURCE_ID=${BENCH_RESOURCE_ID:-}
 # Zitadel-only: token audience (project id) + a separate resource-server (API
@@ -201,6 +205,42 @@ seed_axiam_mcp_client() {
     echo "[seed/axiam] WARN: bench-mcp-client read-back is incomplete — oauth2_code_pkce.js will fail its setup(). Response: $resp" >&2
     MCP_CLIENT_ID=""; MCP_RESOURCE=""
   fi
+}
+
+# The caller of UserService/ValidateCredentials (scenarios/grpc_admin_validate.js):
+# the RPC answers only a service account holding `users:validate_credentials`,
+# which no default role carries. So: one service account, one global role (the
+# permission is checked against no resource) with exactly that permission.
+# Called from seed_axiam, whose api_checked/find_id/create_or_find it uses.
+# A secret is only readable when issued, so a re-seed rotates it.
+seed_axiam_validator() {
+  local name="bench-validator" sa_id resp role_id perm_id
+  echo "[seed/axiam] creating service account $name (users:validate_credentials)"
+  sa_id=$(find_id /api/v1/service-accounts name "$name")
+  if [[ -z "$sa_id" ]]; then
+    resp=$(api_checked POST /api/v1/service-accounts "{\"name\":\"$name\"}")
+    sa_id=$(jq -r '.id // empty' <<<"$resp")
+    VALIDATOR_CLIENT_ID=$(jq -r '.client_id // empty' <<<"$resp")
+  else
+    resp=$(api_checked POST "/api/v1/service-accounts/$sa_id/rotate-secret" '{}')
+    VALIDATOR_CLIENT_ID=$(api GET "/api/v1/service-accounts/$sa_id" | jq -r '.client_id // empty')
+  fi
+  VALIDATOR_CLIENT_SECRET=$(jq -r '.client_secret // empty' <<<"$resp")
+  mask_for_ci "$VALIDATOR_CLIENT_SECRET"
+  # The response is not printed: it carries the secret.
+  [[ -n "$sa_id" && -n "$VALIDATOR_CLIENT_ID" && -n "$VALIDATOR_CLIENT_SECRET" ]] || {
+    echo "[seed/axiam] could not create/rotate service account $name"; exit 1; }
+
+  role_id=$(create_or_find /api/v1/roles \
+    '{"name":"bench-credential-validator","description":"Bench ValidateCredentials caller","is_global":true}' \
+    name "bench-credential-validator")
+  [[ -n "$role_id" ]] || { echo "[seed/axiam] could not create/find validator role"; exit 1; }
+  perm_id=$(create_or_find /api/v1/permissions \
+    '{"action":"users:validate_credentials","description":"Validate user credentials over gRPC"}' \
+    action "users:validate_credentials")
+  [[ -n "$perm_id" ]] || { echo "[seed/axiam] could not create/find users:validate_credentials"; exit 1; }
+  api_checked POST "/api/v1/roles/$role_id/permissions" "{\"permission_id\":\"$perm_id\"}" >/dev/null
+  api_checked POST "/api/v1/roles/$role_id/service-accounts" "{\"service_account_id\":\"$sa_id\"}" >/dev/null
 }
 
 # Read one cookie value out of a curl Netscape cookie jar. Field 6 is the name,
@@ -485,9 +525,9 @@ seed_axiam() {
   # settings row still carries the shipped default of 5, so the env var never
   # reached the code that locks the account and the neutralization was a no-op.
   #
-  # What that costs, concretely: `scenarios/grpc_admin_validate.js` drives
-  # ValidateCredentials with a deliberately WRONG password thousands of times,
-  # so the seeded user locks ~5 iterations in, and every cell after it that logs
+  # What that cost, concretely: `scenarios/grpc_admin_validate.js` used to drive
+  # ValidateCredentials with a deliberately WRONG password thousands of times
+  # (it sends the right one now), so the seeded user locked ~5 iterations in, and every cell after it that logs
   # in as the user (loginSession / mintUserToken) fails 401 "invalid
   # credentials" in ~3ms — the lockout short-circuit, ahead of Argon2id. In the
   # beta06 dry run that was five FAIL cells (oauth2_password_login,
@@ -597,15 +637,9 @@ seed_axiam() {
   # therefore have changed nothing: the scope would ride on the token and the
   # check would still deny.
   #
-  # It also cannot be a client_credentials token. That grant mints a
-  # `sub_kind: ServiceAccount` subject (axiam-auth's
-  # `issue_service_account_client_credentials_token_enriched`), and AXIAM's
-  # role-assignment edge is hard-scoped to the `user` table today, so a
-  # service_account subject can hold no RBAC permission at all —
-  # `scim:provision` included. `crates/axiam-scim/src/auth.rs` documents this
-  # and docs/api/scim-provisioning.md's setup steps say the same: the SCIM
-  # principal must be a tenant user. The scenario mints a user token
-  # accordingly.
+  # It is also not the client's client_credentials token: the SCIM principal
+  # here is a tenant user (docs/api/scim-provisioning.md), and the scenario
+  # mints a user token accordingly.
   #
   # The role is GLOBAL and the assignment carries no `resource_id`, because
   # the permission is checked against `Uuid::nil()` (no resource). A
@@ -665,6 +699,7 @@ seed_axiam() {
   fi
 
   seed_axiam_mcp_client
+  seed_axiam_validator
 
   # Export the authz fixtures the scenarios/SDK benches need.
   BENCH_SUBJECT_ID="$USER_ID"
@@ -1217,6 +1252,10 @@ smoke_axiam() {
     "grant_type=client_credentials&client_id=$CLIENT_ID&client_secret=$CLIENT_SECRET&scope=openid")
   cc_token=$(echo "$cc_body" | jq -r '.access_token // empty')
   [[ -n "$cc_token" ]] || smoke_fail axiam-client-credentials-no-token "$cc_body"
+
+  echo "[seed/smoke/axiam] client_credentials (validator service account)"
+  smoke_form axiam-validator-client-credentials "$BASE/oauth2/token?tenant_id=$TENANT_ID" \
+    "grant_type=client_credentials&client_id=$VALIDATOR_CLIENT_ID&client_secret=$VALIDATOR_CLIENT_SECRET" >/dev/null
 
   echo "[seed/smoke/axiam] introspect (of the just-minted token)"
   smoke_form axiam-introspect "$BASE/oauth2/introspect?tenant_id=$TENANT_ID" \

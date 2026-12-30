@@ -566,3 +566,22 @@ which AXIAM then refuses, or new values without the mark that keeps 1.8 from sta
 
 Compared with today's code on 2026-12-30: 2 are resolved (H-004, H-108), 2 partly (H-012, H-130), 29 open. None is clearly worse than low, but H-088 and
 H-112 come first in the next round. The list: [residuals-after-1.9.0.md](residuals-after-1.9.0.md).
+
+### K8: the nine audit entries of the SDKs
+
+| Entry | Result |
+|---|---|
+| H-048 | C `d053290`: a nonce that cannot be recorded is refused. C++ and Swift end with an exception or the process instead, so nothing to fix. The entries live long enough in all three |
+| H-050 | C++ `3601349`; C had it too, `4577fdc`. Wrong padding is refused, and any padding in a token or key |
+| H-061 | PHP `37a5471` |
+| H-076 | Missing in all seven SDKs with AMQP, not in four. Go `729aa9d`, Python `5525dac`, TypeScript `3871eb9`, Java `69b4e68`, C# `942be28`, PHP `14aac67`; Rust with the contract update. New rule in contract 1.76, section 8 |
+| H-077 | Rust, with the contract update |
+| H-081 | Java `d671a7f`; Kotlin had it too, `62ec8e1` |
+| H-095 | C++ `33c33e3`; the shared OPAQUE library is still to be done |
+| H-096 | Already fixed before this round |
+| H-115 | The signature header was strict already. Python was lenient in the separate timestamp header, `3c7847d` |
+
+*Tests:* each fix has a test that failed before. C 104 test programs and C++ 1,916 cases, both also with memory checks; Go AMQP package; Python 241 and 111;
+TypeScript 3,119; Java 2,141; Kotlin 1,775; C# 2,303; PHP 3,328. *Not verified:* a real broker, .NET 11, the full Python suite.
+*Upgrade note in the changelogs:* a consumer whose configured tenant is not a UUID does not start.
+

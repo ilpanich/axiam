@@ -691,9 +691,9 @@ const GRANTS_FOR: &str = "SELECT meta::id(in) AS role_id, meta::id(out.id) AS re
 /// How an edge table is reached from the records in a variable.
 #[derive(Clone, Copy, PartialEq)]
 enum EdgeRead {
-    /// `FROM edge WHERE in IN $from` — what the repositories issue.
+    /// `FROM edge WHERE in IN $from` — what the repositories issued up to 1.8.0.
     Index,
-    /// `FROM $from->edge` — the graph traversal.
+    /// `FROM $from->edge` — the graph traversal, what they issue since.
     Arrow,
 }
 
@@ -718,7 +718,7 @@ const PROTO_GRANT_COLUMNS: &str = "meta::id(in) AS role_id, meta::id(out.id) AS 
      out.tenant_id AS tenant_id, out.action AS action, out.description AS description, \
      out.created_at AS created_at, out.updated_at AS updated_at, scope_ids, effect";
 
-/// `authorization_inputs`' statements as the product issues them (result slots
+/// `authorization_inputs`' statements (result slots
 /// 4 = direct, 5 = inherited, 6 = ancestors, 8 = grants), with every edge
 /// lookup read the way `edges` says. Only the `FROM … WHERE` parts differ.
 fn proto_authz_sql(edges: EdgeRead) -> String {

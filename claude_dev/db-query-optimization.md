@@ -582,12 +582,12 @@ captured per cell:
 Against 4.0.1 (what a supported deployment runs) and, for comparability with
 run 6c, 3.3.5.
 
-## 10. Index lookup versus graph arrow (prototype)
+## 10. Index lookup versus graph arrow
 
-An uncached check reads `has_role`, `member_of` and `grants` with
+Up to 1.8.0 an uncached check read `has_role`, `member_of` and `grants` with
 `FROM edge WHERE in IN $from`, served by each edge table's unique index. The
 graph form is `FROM $from->edge`, which follows the edge pointers stored under
-the source record. Only the ancestor walk uses the graph today.
+the source record. Only the ancestor walk used the graph.
 
 `proto_authz.index` and `proto_authz.arrow` issue the statements of
 `authorization_inputs` and differ only in those `FROM … WHERE` parts.
@@ -630,21 +630,18 @@ and flushes them at about 90 MB. A small, freshly seeded database reads from
 memory even though it was started with `surrealkv:`; check that
 `sstables/` holds the data before calling a figure an on-disk one.
 
-### 10.3 What adopting it would involve
+### 10.3 Adopted
 
-Tried in a throwaway worktree, in `get_user_role_assignments`,
-`authorization_inputs` and `GRANTS_FOR_ROLES_SQL`; not merged.
-`authorization_inputs_test`, `authz_query_plan_test` and every `axiam-authz`
-suite passed.
+`get_user_role_assignments`, `authorization_inputs` and `GRANTS_FOR_ROLES_SQL`
+follow the arrows. The rows are the same; three things go with the change:
 
-- **Row order changes.** The index returns a subject's assignments by role id
-  (UUIDv7, so creation order); the arrow returns them by edge id, which is
-  random. A decision does not depend on it (`evaluate_grants` scans for any
-  deny), but callers that list assignments would need an `ORDER BY`. Changing
-  only one of the two assignment reads fails `authorization_inputs_test` for
-  this reason.
-- **The plan tests must follow.** They hold their own copies of the statements,
-  so they stay green while pinning a form no longer issued.
+- **Row order.** The index returned a subject's assignments by role id (UUIDv7,
+  so creation order); the arrow returns them by edge id, which is random.
+  `ordered_assignments` sorts them in Rust, direct before inherited. Grants stay
+  unordered: no caller depends on their order.
+- **Plans.** `authz_query_plan_test` pins the traversals, and keeps the index
+  pins for the reads that still look `in` up (`get_user_role_assignments_by_source`,
+  `get_role_permission_grants`).
 - **The unique indexes stay.** They are what refuses a duplicate edge.
 
 ## Appendix A. Upstream reproduction

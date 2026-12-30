@@ -135,6 +135,31 @@ impl RoleAssignmentRow {
     }
 }
 
+/// The direct assignments, then the group-inherited ones, each half ordered by
+/// role (ids are UUIDv7, so oldest role first) and then by resource, tenant
+/// scope and inheritance. A graph traversal returns edges in the order of their
+/// random ids; callers that list assignments need the same answer every time.
+fn ordered_assignments(
+    direct: Vec<RoleAssignmentRow>,
+    inherited: Vec<RoleAssignmentRow>,
+) -> Result<Vec<RoleAssignment>, DbError> {
+    let mut assignments = Vec::with_capacity(direct.len() + inherited.len());
+    for half in [direct, inherited] {
+        let start = assignments.len();
+        for row in half {
+            assignments.push(row.try_into_assignment()?);
+        }
+        assignments[start..].sort_by(|a: &RoleAssignment, b| {
+            let key = |x: &RoleAssignment| (x.role.id, x.resource_id);
+            key(a)
+                .cmp(&key(b))
+                .then_with(|| a.tenant_scope.cmp(&b.tenant_scope))
+                .then_with(|| a.inherit.cmp(&b.inherit))
+        });
+    }
+    Ok(assignments)
+}
+
 /// A group-inherited [`RoleAssignmentRow`] with the group it reaches the user
 /// through (`meta::id(in)` of the `has_role` edge).
 #[derive(Debug, SurrealValue)]
@@ -432,7 +457,8 @@ impl<C: Connection> SurrealRoleRepository<C> {
     /// review L1).
     ///
     /// The same two edge reads as [`RoleRepository::get_user_role_assignments`]
-    /// (the same `LET`-hoisted membership set, the same tenant predicates), kept
+    /// (the same `LET`-hoisted membership set, the same tenant predicates, read
+    /// through the edge tables' indexes: this is not a hot path), kept
     /// apart instead of chained, and the group half projecting `meta::id(in)`.
     /// The user's role list used to recover the split by subtracting each
     /// group's assignments from the combined list one for one, matching on
@@ -1400,20 +1426,16 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
         // Query has_role edges (direct + via groups) and join with role data.
         // Each result row contains role fields + the resource_id from the edge.
         //
-        // I7(a) — the group-inherited half MUST hoist the membership sub-select
-        // into a `LET` binding.
+        // Both halves follow the edges stored under the source record
+        // (`$from->has_role`) instead of looking `in` up in an index: cheaper,
+        // and more so the more roles a subject holds
+        // (claude_dev/db-query-optimization.md §10). The membership set is
+        // bound to `$group_records` first, so neither read filters an edge
+        // table, which would walk every assignment of every tenant (I7(a)).
+        // Pinned by `crates/axiam-db/tests/authz_query_plan_test.rs`.
         //
-        // Written inline as `WHERE in IN (SELECT VALUE out FROM member_of …)`
-        // the planner cannot see a constant on the right-hand side; it reports
-        // `TableScan { predicate: "in INSIDE (ProjectValue) …",
-        // pre_decode_filter: "no (unsupported predicate)" }` and walks **every**
-        // `has_role` edge in the database — every role assignment of every user
-        // of every tenant — on every authorization check. Evaluating the
-        // membership set first and binding it to `$group_records` turns the same
-        // predicate into an `IndexScan` over the `(in, out, scope_key)` composite
-        // index `idx_has_role_scope_unique` (schema v130). Rows returned are identical; only
-        // the plan changes. Pinned by
-        // `crates/axiam-db/tests/authz_query_plan_test.rs`.
+        // The edges come back in the order of their random ids, so
+        // `ordered_assignments` puts them in a stable one.
         //
         // Defence in depth (security re-verification 2026-08-03, residual 1):
         // the `member_of` traversal carries its own `out.tenant_id =
@@ -1423,10 +1445,7 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
         // the resulting role to the tenant — but without it this was the one
         // authorization edge with no read-time tenant check, so a migration or
         // bulk import writing `member_of` directly would have bypassed it.
-        // `out` is a `group` record and `idx_member_of_unique` still serves the
-        // `in =` half, so the added predicate is a post-filter on an already
-        // index-selected row set: no plan change (pinned by
-        // `authz_query_plan_test::group_membership_lookup_is_index_satisfied`).
+        // It filters only the edges the traversal already selected.
         //
         // A subject id is looked up in BOTH principal tables. `AccessRequest`
         // carries no principal kind on purpose — `RequirePermission::check_subject`
@@ -1445,17 +1464,14 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
                      type::record('user', $user_id), \
                      type::record('service_account', $user_id)\
                  ]; \
-                 SELECT {ASSIGNMENT_COLUMNS} FROM has_role \
-                 WHERE in IN $subject_records \
-                 AND out.tenant_id = $tenant_id; \
+                 SELECT {ASSIGNMENT_COLUMNS} FROM $subject_records->has_role \
+                 WHERE out.tenant_id = $tenant_id; \
                  LET $group_records = (\
-                     SELECT VALUE out FROM member_of \
-                     WHERE in IN $subject_records \
-                     AND out.tenant_id = $tenant_id\
+                     SELECT VALUE out FROM $subject_records->member_of \
+                     WHERE out.tenant_id = $tenant_id\
                  ); \
-                 SELECT {ASSIGNMENT_COLUMNS} FROM has_role \
-                 WHERE in IN $group_records \
-                 AND out.tenant_id = $tenant_id;"
+                 SELECT {ASSIGNMENT_COLUMNS} FROM $group_records->has_role \
+                 WHERE out.tenant_id = $tenant_id;"
             ))
             .bind(("tenant_id", tenant_id_str))
             .bind(("user_id", user_id_str))
@@ -1467,12 +1483,7 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
         let direct: Vec<RoleAssignmentRow> = result.take(1).map_err(DbError::from)?;
         let inherited: Vec<RoleAssignmentRow> = result.take(3).map_err(DbError::from)?;
 
-        let mut assignments = Vec::new();
-        for row in direct.into_iter().chain(inherited) {
-            assignments.push(row.try_into_assignment()?);
-        }
-
-        Ok(assignments)
+        Ok(ordered_assignments(direct, inherited)?)
     }
 
     async fn authorization_inputs(
@@ -1510,12 +1521,12 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
                  type::record('user', $user_id), \
                  type::record('service_account', $user_id)\
              ]; \
-             LET $direct = (SELECT {ASSIGNMENT_COLUMNS} FROM has_role \
-                 WHERE in IN $subject_records AND out.tenant_id = $tenant_id); \
-             LET $group_records = (SELECT VALUE out FROM member_of \
-                 WHERE in IN $subject_records AND out.tenant_id = $tenant_id); \
-             LET $inherited = (SELECT {ASSIGNMENT_COLUMNS} FROM has_role \
-                 WHERE in IN $group_records AND out.tenant_id = $tenant_id); \
+             LET $direct = (SELECT {ASSIGNMENT_COLUMNS} FROM $subject_records->has_role \
+                 WHERE out.tenant_id = $tenant_id); \
+             LET $group_records = (SELECT VALUE out FROM $subject_records->member_of \
+                 WHERE out.tenant_id = $tenant_id); \
+             LET $inherited = (SELECT {ASSIGNMENT_COLUMNS} FROM $group_records->has_role \
+                 WHERE out.tenant_id = $tenant_id); \
              RETURN $direct; \
              RETURN $inherited; \
              {ancestors} \
@@ -1540,10 +1551,7 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
         // 6 = ancestors, 8 = grants.
         let direct: Vec<RoleAssignmentRow> = result.take(4).map_err(DbError::from)?;
         let inherited: Vec<RoleAssignmentRow> = result.take(5).map_err(DbError::from)?;
-        let mut assignments = Vec::with_capacity(direct.len() + inherited.len());
-        for row in direct.into_iter().chain(inherited) {
-            assignments.push(row.try_into_assignment()?);
-        }
+        let assignments = ordered_assignments(direct, inherited)?;
 
         let ancestors = result
             .take::<Vec<ResourceRowWithId>>(6)

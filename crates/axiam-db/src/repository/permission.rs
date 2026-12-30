@@ -92,7 +92,9 @@ pub(crate) struct RolePermissionGrantRow {
 /// `get_role_permission_grants_for_roles`' statement, over the role records in
 /// `$role_records` and the tenant in `$tenant_id` — shared with the
 /// one-round-trip authorization read (`SurrealRoleRepository::authorization_inputs`)
-/// so the two cannot drift. See that method for why `in` is compared raw.
+/// so the two cannot drift. It follows the edges stored under each role record
+/// rather than looking `in` up in an index; see
+/// claude_dev/db-query-optimization.md §10. The rows come in no useful order.
 pub(crate) const GRANTS_FOR_ROLES_SQL: &str = "SELECT \
          meta::id(in) AS role_id, \
          meta::id(out.id) AS record_id, \
@@ -103,9 +105,8 @@ pub(crate) const GRANTS_FOR_ROLES_SQL: &str = "SELECT \
          out.updated_at AS updated_at, \
          scope_ids, \
          effect \
-     FROM grants \
-     WHERE in IN $role_records \
-     AND out.tenant_id = $tenant_id";
+     FROM $role_records->grants \
+     WHERE out.tenant_id = $tenant_id";
 
 /// The grant rows of several roles, grouped per role, each role keeping its own
 /// outcome: a row that cannot be read fails its role and no other.
@@ -898,16 +899,10 @@ impl<C: Connection> PermissionRepository for SurrealPermissionRepository<C> {
 
         let tenant_id_str = tenant_id.to_string();
 
-        // I7(a) — the predicate MUST compare the raw `in` field against record
-        // ids, never `meta::id(in)`.
-        //
-        // Wrapping the indexed field in a function call makes the predicate
-        // opaque to the planner: SurrealDB reports
-        // `TableScan { pre_decode_filter: "no (unsupported predicate)" }` and
-        // walks **every** `grants` edge in the database — i.e. every
-        // role→permission grant of every tenant — on every authorization check.
-        // Comparing `in` directly lets the `(in, out)` composite index
-        // `idx_grants_unique` (schema v19) serve it as an `IndexScan`.
+        // I7(a) — the read MUST start from the role records themselves
+        // (`$role_records->grants`), never filter `grants` on `meta::id(in)`:
+        // that predicate is opaque to the planner and walks **every** grant of
+        // every tenant on every authorization check.
         // `crates/axiam-db/tests/authz_query_plan_test.rs` pins both plans.
         let role_records: Vec<RecordId> = role_ids
             .iter()

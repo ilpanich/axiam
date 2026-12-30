@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The shipped Compose files, the Kubernetes StatefulSet and CI run SurrealDB 4.1.5 instead of 4.0.0. See the
+  [upgrade notes](docs/deployment/README.md#upgrading-from-180-to-190).
+- An uncached authorization check follows graph edges to a subject's roles, groups and grants instead of looking
+  them up in an index. On SurrealDB 4.1.5 with a warm `surrealkv` datastore it took 9–14% less time for a subject
+  with 8 roles and 26–37% less with 41. Decisions are the same.
 - `/oauth2/end_session` asks "Do you want to sign out?" when the `id_token_hint` is missing, invalid or for another
   session and the browser still holds a live one, as RP-Initiated Logout 1.0 §2 requires. It used to sign the
   browser out without asking. Send a valid `id_token_hint` for a logout with no question. See

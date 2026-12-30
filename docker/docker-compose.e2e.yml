@@ -22,9 +22,9 @@ services:
   # the price of testing the engine we ship.
   surrealdb:
     # Pinned, not the floating `v4`: 1.1.0's race fixes rely on SurrealDB's
-    # write-write conflict detection, measured on 4.0.0 in
-    # tools/surreal-race-probe/RESULTS.md. Stay on 4.0.x if you override it.
-    image: surrealdb/surrealdb:v4.0.0
+    # write-write conflict detection, measured on 4.1.5 in
+    # tools/surreal-race-probe/RESULTS.md. Stay on 4.1.x if you override it.
+    image: surrealdb/surrealdb:v4.1.5
     container_name: axiam-e2e-surrealdb
     depends_on:
       surrealdb-init:

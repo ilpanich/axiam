@@ -1400,3 +1400,38 @@ async fn the_backfill_passes_over_a_passkey_that_does_not_open() {
     let done = w.webauthn.backfill_algorithms(2, || false).await.unwrap();
     assert_eq!((done.filled, done.skipped), (0, 0));
 }
+
+/// Rows that cannot be decoded are passed over and counted, wherever they sort
+/// and even when they fill a page: the passkeys after them are still reached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_backfill_passes_over_rows_it_cannot_decode() {
+    let w = world().await;
+    forget_algorithm(&w).await;
+    let columns = "tenant_id = $tenant, credential_id = rand::uuid::v4().to_string(), \
+                   credential_type = 'Passkey', passkey_json = 'x', name = 'a'";
+    w.db.query(format!(
+        "DEFINE FIELD OVERWRITE name ON TABLE webauthn_credential TYPE option<string>; \
+         CREATE webauthn_credential:7 SET user_id = $user, {columns}; \
+         CREATE type::record('webauthn_credential', '0') SET user_id = $user, {columns}; \
+         CREATE type::record('webauthn_credential', 'zzz') SET user_id = $user, {columns}; \
+         CREATE type::record('webauthn_credential', $first) SET user_id = 'nobody', {columns}; \
+         CREATE type::record('webauthn_credential', $last) SET user_id = $user, {columns}, \
+             name = NONE;",
+    ))
+    .bind(("tenant", w.tenant_id.to_string()))
+    .bind(("user", Uuid::new_v4().to_string()))
+    .bind(("first", Uuid::nil().to_string()))
+    .bind(("last", Uuid::max().to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let done = w.webauthn.backfill_algorithms(1, || false).await.unwrap();
+    assert_eq!((done.filled, done.skipped), (1, 5));
+    assert_eq!(algorithm(&w).await.as_deref(), Some("ES256"));
+
+    // The next start: nothing left but those.
+    let done = w.webauthn.backfill_algorithms(2, || false).await.unwrap();
+    assert_eq!((done.filled, done.skipped), (0, 5));
+}

@@ -377,7 +377,8 @@ configuration (`PATCH`, or the Directory page).
 background, reading the sealed passkeys with the MFA key and the previous one; readiness does not wait.
 
 **Who is affected.** Nobody has to act. A credential that cannot be decrypted stays empty, and each start logs
-a warning naming it. Credentials registered by a 1.8 replica during a rolling upgrade are filled at the next
+a warning naming it. A row the database cannot read as a credential is passed over too; the warning gives the
+number of such rows. Credentials registered by a 1.8 replica during a rolling upgrade are filled at the next
 start of a 1.9 server.
 
 ## Mail templates can be replaced (#1110)

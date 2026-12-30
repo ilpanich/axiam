@@ -190,7 +190,7 @@ pub struct StateIssue {
 pub struct AlgorithmBackfill {
     /// Credentials whose algorithm was recorded.
     pub filled: u64,
-    /// Credentials whose passkey did not open.
+    /// Credentials whose row could not be decoded or whose passkey did not open.
     pub skipped: u64,
 }
 
@@ -366,7 +366,8 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
 
     /// Record the algorithm of every credential that has none, `batch` at a
     /// time, reading each from its sealed passkey. A passkey that does not open
-    /// is counted and passed over; the next start tries it again.
+    /// is counted and passed over, and so is a row that cannot be decoded; the
+    /// next start tries them again.
     ///
     /// Only the new column is written, and only where it is empty, so replicas
     /// and `rekey` may run beside it. `stop` is asked between two rows.
@@ -380,16 +381,20 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             return Ok(done);
         }
         let mut after = None;
-        while !stop() {
+        let mut undecodable = 0;
+        'pages: while !stop() {
             let page = self
                 .credential_repo
                 .list_without_algorithm(after, batch)
                 .await?;
-            let Some(last) = page.last() else { break };
-            after = Some(last.id);
-            for credential in &page {
+            undecodable += page.undecodable;
+            if page.next.is_none() {
+                break;
+            }
+            after = page.next;
+            for credential in &page.credentials {
                 if stop() {
-                    return Ok(done);
+                    break 'pages;
                 }
                 match self.open_passkey(credential.tenant_id, credential.user_id, credential) {
                     Ok(passkey) => {
@@ -413,6 +418,14 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
                     }
                 }
             }
+        }
+        if undecodable > 0 {
+            done.skipped += undecodable;
+            tracing::warn!(
+                rows = undecodable,
+                "stored passkeys whose database rows cannot be decoded were passed over; \
+                 their algorithm stays empty"
+            );
         }
         Ok(done)
     }

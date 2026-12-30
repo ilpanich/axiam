@@ -3,7 +3,7 @@
 use axiam_core::error::AxiamResult;
 use axiam_core::id::new_id;
 use axiam_core::models::webauthn_credential::{
-    CreateWebauthnCredential, WebauthnCredential, WebauthnCredentialType,
+    CreateWebauthnCredential, WebauthnCredential, WebauthnCredentialPage, WebauthnCredentialType,
 };
 use axiam_core::repository::{ProofKind, ProofReplayRepository, WebauthnCredentialRepository};
 use chrono::{DateTime, Utc};
@@ -281,29 +281,41 @@ impl<C: Connection> WebauthnCredentialRepository for SurrealWebauthnCredentialRe
 
     async fn list_without_algorithm(
         &self,
-        after: Option<Uuid>,
+        after: Option<String>,
         limit: u32,
-    ) -> AxiamResult<Vec<WebauthnCredential>> {
+    ) -> AxiamResult<WebauthnCredentialPage> {
         let mut result = self
             .db
             .current()
             .query(
-                "SELECT meta::id(id) AS record_id, * \
+                "SELECT <string> meta::id(id) AS record_id, * \
                  FROM webauthn_credential \
                  WHERE algorithm = NONE \
-                 AND ($after = NONE OR meta::id(id) > $after) \
+                 AND ($after = NONE OR <string> meta::id(id) > $after) \
                  ORDER BY record_id LIMIT $limit",
             )
-            .bind(("after", after.map(|id| id.to_string())))
+            .bind(("after", after))
             .bind(("limit", i64::from(limit)))
             .await
             .map_err(DbError::from)?
             .check()
             .map_err(DbError::from)?;
-        let rows: Vec<WebauthnCredentialRowWithId> = result.take(0).map_err(DbError::from)?;
-        rows.into_iter()
-            .map(|r| r.try_into_credential().map_err(Into::into))
-            .collect()
+        let rows: Vec<surrealdb_types::Value> = result.take(0).map_err(DbError::from)?;
+        let mut page = WebauthnCredentialPage::default();
+        for row in rows {
+            // The cursor moves over every row, decoded or not.
+            if let surrealdb_types::Value::String(id) = row.get("record_id") {
+                page.next = Some(id.clone());
+            }
+            match WebauthnCredentialRowWithId::from_value(row)
+                .ok()
+                .and_then(|row| row.try_into_credential().ok())
+            {
+                Some(credential) => page.credentials.push(credential),
+                None => page.undecodable += 1,
+            }
+        }
+        Ok(page)
     }
 
     async fn set_algorithm(&self, tenant_id: Uuid, id: Uuid, algorithm: &str) -> AxiamResult<bool> {

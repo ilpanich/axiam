@@ -74,7 +74,7 @@ use crate::models::{
     user::{
         CreateDirectoryAccount, CreateUser, IdentityCollision, ReplacedAddress, UpdateUser, User,
     },
-    webauthn_credential::{CreateWebauthnCredential, WebauthnCredential},
+    webauthn_credential::{CreateWebauthnCredential, WebauthnCredential, WebauthnCredentialPage},
     webauthn_policy::WebauthnAttestationPolicy,
     webhook::{CreateWebhook, UpdateWebhook, Webhook},
 };
@@ -6744,15 +6744,17 @@ pub trait WebauthnCredentialRepository: Send + Sync {
         async { Ok(Vec::new()) }
     }
 
-    /// Credentials of every tenant that record no algorithm, in id order,
-    /// starting after `after` (#1106). For the server's one-time backfill only.
+    /// Credentials of every tenant that record no algorithm, at most `limit` in
+    /// id order, starting after `after`, the `next` of the page before (#1106).
+    /// A row that cannot be decoded is counted and keeps no other from being
+    /// read. For the server's one-time backfill only.
     ///
     /// The default implementation refuses.
     fn list_without_algorithm(
         &self,
-        _after: Option<Uuid>,
+        _after: Option<String>,
         _limit: u32,
-    ) -> impl Future<Output = AxiamResult<Vec<WebauthnCredential>>> + Send {
+    ) -> impl Future<Output = AxiamResult<WebauthnCredentialPage>> + Send {
         async {
             Err(AxiamError::Internal(
                 "this credential repository does not record algorithms".into(),

@@ -106,6 +106,17 @@ pub struct CreateWebauthnCredential {
     pub algorithm: Option<String>,
 }
 
+/// One page of `WebauthnCredentialRepository::list_without_algorithm`.
+#[derive(Debug, Clone, Default)]
+pub struct WebauthnCredentialPage {
+    /// The credentials that could be decoded.
+    pub credentials: Vec<WebauthnCredential>,
+    /// How many further rows could not.
+    pub undecodable: u64,
+    /// Where the next page starts; `None` when this one held no row.
+    pub next: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

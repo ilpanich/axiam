@@ -416,13 +416,23 @@ async fn credentials_without_an_algorithm_are_paged_and_written_once() {
     assert_eq!(recorded.algorithm.as_deref(), Some("EdDSA"));
 
     let first = repo.list_without_algorithm(None, 2).await.unwrap();
-    assert_eq!(first.len(), 2);
+    assert_eq!((first.credentials.len(), first.undecodable), (2, 0));
     let rest = repo
-        .list_without_algorithm(Some(first[1].id), 2)
+        .list_without_algorithm(first.next.clone(), 2)
         .await
         .unwrap();
-    assert_eq!(rest.len(), 1);
-    let mut seen: Vec<Uuid> = first.iter().chain(&rest).map(|c| c.id).collect();
+    assert_eq!(rest.credentials.len(), 1);
+    let end = repo
+        .list_without_algorithm(rest.next.clone(), 2)
+        .await
+        .unwrap();
+    assert!(end.credentials.is_empty() && end.next.is_none());
+    let mut seen: Vec<Uuid> = first
+        .credentials
+        .iter()
+        .chain(&rest.credentials)
+        .map(|c| c.id)
+        .collect();
     seen.sort();
     let mut expected: Vec<Uuid> = ids.iter().map(|c| c.id).collect();
     expected.sort();

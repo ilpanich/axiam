@@ -11297,6 +11297,14 @@ synchronous and asynchronous twins ships them for all 162 operations (202 since 
    work before the caller knows any UUID. An SDK MUST reject a non-UUID identifier
    client-side (§2 `NetworkError`, "SDK programming error"), with no wire call.
 
+   **Three are text (corrected in contract 1.76, normative).** `openapi.json` declares them `string`
+   without `format: uuid`, and an SDK takes them as text: the `{client_id}` of
+   `privacy.withdraw_scope_consent` (a client may be named by a URL), the `{method_id}` of
+   `users.delete_mfa_method` (`totp`, or a credential's UUID) and the `{token}` of
+   `privacy.download_export`. An SDK that released a UUID parameter for one of them adds a variant that
+   takes text, and may keep the old one, marked as deprecated. **Required test:** `totp` and a URL as
+   client id reach the wire, the URL as one encoded path segment.
+
 3. **Implicit path context.** `{org_id}` and `{tenant_id}` appear in 34 of the 162 routes (56 of 202 since contract 1.62),
    and in almost every call they are the client's own. An SDK MUST default them from the
    client's configured `org_id`/`tenant_id`, and MUST accept an explicit argument that

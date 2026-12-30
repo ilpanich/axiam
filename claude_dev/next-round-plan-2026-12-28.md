@@ -78,6 +78,7 @@ All taken by the maintainer on 2026-12-28, with the multiple-choice tool. No def
 | Audit entries marked LATER | (2026-12-30, during execution) The nine that concern SDKs (H-048, H-050, H-061, H-076, H-077, H-081, H-095, H-096, H-115) are fixed in wave 6. The 33 that concern the server are checked against today's code; what is still open is tracked for the next round |
 | Parallel work on main | (2026-12-30, during execution) Rebase before the SDK work and before the pull requests |
 | Failed role restore (K4) | Additive fields in Java, Swift and Kotlin; in C the public structure grows and the SOVERSION goes from 5 to 6 |
+| UUID-typed text parameters in C# and Kotlin (2026-12-30) | Add variants that take text and mark the UUID ones as deprecated; the contract sentence is corrected (§27.4 rule 2) |
 
 ## 4. Work list
 

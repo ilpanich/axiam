@@ -12137,12 +12137,14 @@ personal export is gone after one download, and an audit export opens the way to
 - The body never appears in an error, a log line, telemetry or the debug form of a client type: it holds
   personal data.
 - A transfer that breaks off is an error (`NetworkError`), never a short value.
-- Status mapping, refresh and retry are those of any other operation of that method. The download link is
-  spent once the server has answered: the documentation of `download_export` says so, and that a new export
+- Status mapping and refresh are those of any other operation; the error of a failed call may carry the
+  server's error message as everywhere else. `download_export` is **never retried** by §16, although it is
+  a `GET`: the link is spent once the server has answered, and a retry after a broken transfer would report
+  a `404` in place of the real cause. Its documentation says that the link works once, and that a new export
   has to be requested when the answer was lost.
 - **Required tests:** a body with a UTF-8 character and a trailing newline arrives byte for byte; a truncated
   body (shorter than its `Content-Length`) is an error where the HTTP stack lets the SDK see it; a `404`
-  maps as usual and its error carries no part of a body.
+  maps as usual; `download_export` sends one request when the answer is a `503` or breaks off.
 
 Hand-written, once, per SDK:
 - the namespace handles and their §27.3 naming;

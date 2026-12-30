@@ -434,3 +434,14 @@ direction characters, the origin of the **registered** redirect URI that matches
 created the client. *#1115:* the algorithms of signed CIBA requests are left out as well without a usable issuer. *Tests:* new ones failed before; the
 test that expected the operator to see one organization was changed to the decision. *Not verified:* a browser. *For wave 6:* `get_oidc_consent_client` must
 be added to `scripts/gen-management-registry.py`. Two website pages listed a route that does not exist (`DELETE …/oidc-scopes` without a client); removed.
+
+### C8, C9 (#1121, #1106): `db79012`, `2bf4866`
+
+*#1121:* the first full directory run that does not find an entry records the time on the account; its sign-in links go once that is
+`link_deletion_grace_days` ago (0 to 365, default 7, per directory; migration v150, additive). Any run that sees the entry again forgets the time. A run that
+fails while reading, finds nobody or trips the safety valve records nothing, and the deletion checks the time again in its own transaction. Accounts
+deactivated by an earlier release start their period at the first new run. *#1106:* the algorithm is a column (migration v151, additive), written at
+registration, filled for older passkeys in the background at each start, and shown as optional `algorithm` in the MFA method list, the registration response,
+the compliance report and the admin UI. *Tests:* new ones for both failed before; affected suites, 2,103 Vitest tests, clippy and fmt pass. *Not verified:*
+the attested registration path end to end (no fixture); the fill with two replicas or beside a `rekey`; 1.8.0 on the new schema (wave 7). *Residuals:* a
+passkey that a 1.8 replica registers during a rolling upgrade is filled at the next start only; the fill scans the table at each start (no index).

@@ -62,6 +62,8 @@ pub enum SsrfError {
     Blocked,
     #[error("failed to build HTTP client")]
     ClientBuildFailed,
+    /// Holds the kind of the failure in fixed words, never the transport's own
+    /// text, which names the URL and its query (see [`request_failed`]).
     #[error("HTTP request failed: {0}")]
     RequestFailed(String),
     #[error("too many redirects")]
@@ -70,6 +72,39 @@ pub enum SsrfError {
     InsecureScheme,
     #[error("SSRF blocked: response body exceeds the {0}-byte cap")]
     ResponseTooLarge(usize),
+}
+
+/// The kind of a transport failure. Callers log it, so it is chosen from fixed
+/// words: no URL, and nothing the peer sent.
+fn request_failed(error: &reqwest::Error) -> SsrfError {
+    let kind = if error.is_timeout() {
+        "timed out"
+    } else if caused_by_tls(error) {
+        if error.is_connect() {
+            "TLS handshake failed"
+        } else {
+            "TLS error"
+        }
+    } else if error.is_connect() {
+        "connection failed"
+    } else {
+        "the request could not be sent or the answer not read"
+    };
+    SsrfError::RequestFailed(kind.to_owned())
+}
+
+/// Whether TLS is among the causes. `tokio-rustls` reports a TLS failure as an
+/// `io::Error` of kind `InvalidData`, which a refused or reset connection is not.
+/// The connector may wrap that in another `io::Error`, whose `source` skips the
+/// wrapped value itself, so its content is followed too.
+fn caused_by_tls(error: &(dyn std::error::Error + 'static)) -> bool {
+    match error.downcast_ref::<std::io::Error>() {
+        Some(io) => {
+            io.kind() == std::io::ErrorKind::InvalidData
+                || io.get_ref().is_some_and(|inner| caused_by_tls(inner))
+        }
+        None => error.source().is_some_and(caused_by_tls),
+    }
 }
 
 /// Maximum acceptable `Content-Length` for a guarded IdP response (SEC-069).
@@ -345,7 +380,7 @@ pub async fn guarded_fetch_with_cap(
         let resp = build_request(&client, &current)
             .send()
             .await
-            .map_err(|e| SsrfError::RequestFailed(e.to_string()))?;
+            .map_err(|e| request_failed(&e))?;
 
         if resp.status().is_redirection() {
             let location = resp
@@ -408,7 +443,7 @@ pub async fn guarded_fetch_no_redirect(
     let resp = build_request(&client, url)
         .send()
         .await
-        .map_err(|e| SsrfError::RequestFailed(e.to_string()))?;
+        .map_err(|e| request_failed(&e))?;
 
     if let Some(len) = resp.content_length()
         && len > MAX_RESPONSE_BYTES as u64
@@ -439,11 +474,7 @@ pub async fn read_capped_body(
     cap: usize,
 ) -> Result<Vec<u8>, SsrfError> {
     let mut buf = Vec::with_capacity(cap.min(64 * 1024));
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| SsrfError::RequestFailed(e.to_string()))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|e| request_failed(&e))? {
         buf.extend_from_slice(&chunk);
         if buf.len() > cap {
             return Err(SsrfError::ResponseTooLarge(cap));
@@ -459,6 +490,58 @@ pub async fn read_capped_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The failure of one request to `url`, which carries a secret in its query.
+    async fn send_failure(scheme: &str, port: u16) -> String {
+        let secret = uuid::Uuid::new_v4().simple().to_string();
+        let url = format!("{scheme}://127.0.0.1:{port}/hook?token={secret}");
+        let error =
+            guarded_fetch_no_redirect(&url, true, |c, u| c.post(u).timeout(Duration::from_secs(2)))
+                .await
+                .expect_err("the request cannot succeed");
+        let text = error.to_string();
+        assert!(!text.contains(&secret), "the URL is in the error");
+        text
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_named_and_the_url_left_out() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert_eq!(
+            send_failure("http", port).await,
+            "HTTP request failed: connection failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_tls_handshake_is_named_and_the_url_left_out() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hello = [0; 1024];
+            let _ = stream.read(&mut hello).await;
+            // Plain text where a TLS record is due.
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+        });
+        assert_eq!(
+            send_failure("https", port).await,
+            "HTTP request failed: TLS handshake failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_silent_receiver_is_a_timeout_and_the_url_left_out() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(
+            send_failure("http", port).await,
+            "HTTP request failed: timed out"
+        );
+    }
 
     /// SA-42 — `allow_private` is a loopback test seam; it must never reach a
     /// cloud metadata endpoint.

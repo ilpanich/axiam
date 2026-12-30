@@ -183,6 +183,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A webhook delivery that failed after the host had resolved (refused connection, TLS, timeout) is logged as
+  "the request failed" with that kind, not as "failed to resolve host".
+- The text of a failed outbound request no longer holds the URL. The back-channel logout log printed it, query
+  included.
 - Benchmarks: `grpc_admin_validate.js` measured a refusal. It signed in as a user, which
   `ValidateCredentials` does not answer. It now calls as a seeded service account holding
   `users:validate_credentials` and requires `valid: true`; the gRPC `CheckAccess` and

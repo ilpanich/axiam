@@ -70,6 +70,10 @@ pub enum WebhookError {
     InvalidUrl,
     #[error("failed to resolve host")]
     ResolveFailed,
+    /// The host resolved to an address AXIAM may send to, and the attempt
+    /// failed afterwards. The text is the kind of failure and holds no URL.
+    #[error("the request failed: {0}")]
+    RequestFailed(String),
     #[error("SSRF blocked: resolved IP is private/loopback/link-local")]
     SsrfBlocked,
     #[error("secret decrypt failed: {0}")]
@@ -150,12 +154,11 @@ impl From<SsrfError> for WebhookError {
             // fail-closed rejection.
             SsrfError::InsecureScheme => WebhookError::SsrfBlocked,
             // A request/client-build/redirect/oversize failure at send time is
-            // not itself an SSRF verdict — surface it as a resolve failure so it
-            // still fails closed rather than panicking or leaking internals.
-            SsrfError::ClientBuildFailed
-            | SsrfError::RequestFailed(_)
+            // not itself an SSRF verdict, and not a failed lookup either.
+            SsrfError::RequestFailed(kind) => WebhookError::RequestFailed(kind),
+            e @ (SsrfError::ClientBuildFailed
             | SsrfError::TooManyRedirects
-            | SsrfError::ResponseTooLarge(_) => WebhookError::ResolveFailed,
+            | SsrfError::ResponseTooLarge(_)) => WebhookError::RequestFailed(e.to_string()),
         }
     }
 }
@@ -817,28 +820,30 @@ mod tests {
         assert!(matches!(err, WebhookError::SsrfBlocked));
     }
 
+    /// The receiver may well have been reached, so the log must not blame the
+    /// name lookup.
     #[test]
-    fn ssrf_error_client_build_failed_maps_to_webhook_error_resolve_failed() {
-        let err: WebhookError = SsrfError::ClientBuildFailed.into();
-        assert!(matches!(err, WebhookError::ResolveFailed));
-    }
-
-    #[test]
-    fn ssrf_error_request_failed_maps_to_webhook_error_resolve_failed() {
-        let err: WebhookError = SsrfError::RequestFailed("connection reset".into()).into();
-        assert!(matches!(err, WebhookError::ResolveFailed));
-    }
-
-    #[test]
-    fn ssrf_error_too_many_redirects_maps_to_webhook_error_resolve_failed() {
-        let err: WebhookError = SsrfError::TooManyRedirects.into();
-        assert!(matches!(err, WebhookError::ResolveFailed));
-    }
-
-    #[test]
-    fn ssrf_error_response_too_large_maps_to_webhook_error_resolve_failed() {
-        let err: WebhookError = SsrfError::ResponseTooLarge(65536).into();
-        assert!(matches!(err, WebhookError::ResolveFailed));
+    fn a_send_that_failed_is_not_reported_as_a_resolution_failure() {
+        for (guard, text) in [
+            (
+                SsrfError::RequestFailed("TLS handshake failed".into()),
+                "the request failed: TLS handshake failed",
+            ),
+            (
+                SsrfError::ClientBuildFailed,
+                "the request failed: failed to build HTTP client",
+            ),
+            (
+                SsrfError::TooManyRedirects,
+                "the request failed: too many redirects",
+            ),
+            (
+                SsrfError::ResponseTooLarge(1),
+                "the request failed: SSRF blocked: response body exceeds the 1-byte cap",
+            ),
+        ] {
+            assert_eq!(WebhookError::from(guard).to_string(), text);
+        }
     }
 
     // ---- `From<WebhookError> for AxiamApiError` status-code mapping ----

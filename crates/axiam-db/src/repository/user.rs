@@ -182,13 +182,6 @@ struct PreviousAddressRow {
     verified: bool,
 }
 
-/// DB-side row struct that includes the record ID via `meta::id(id)`.
-///
-/// Used by the list path only — `mfa_secret` and `totp_last_used_step` are
-/// intentionally absent (SEC-043: explicit column projection in the list query
-/// excludes these fields so they are never hydrated into list responses).
-/// NOTE: `Debug` is manually implemented below to prevent future accidental
-/// re-addition of those fields from leaking ciphertext into logs.
 /// One row of [`UserRepository::list_missing_directory_accounts`].
 #[derive(Debug, SurrealValue)]
 struct MissingRow {
@@ -196,6 +189,13 @@ struct MissingRow {
     directory_missing_since: DateTime<Utc>,
 }
 
+/// DB-side row struct that includes the record ID via `meta::id(id)`.
+///
+/// Used by the list path only — `mfa_secret` and `totp_last_used_step` are
+/// intentionally absent (SEC-043: explicit column projection in the list query
+/// excludes these fields so they are never hydrated into list responses).
+/// NOTE: `Debug` is manually implemented below to prevent future accidental
+/// re-addition of those fields from leaking ciphertext into logs.
 #[derive(SurrealValue)]
 struct UserRowWithId {
     record_id: String,

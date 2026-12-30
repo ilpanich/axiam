@@ -1,6 +1,6 @@
 # AXIAM next development round: plan of 2026-12-28
 
-Status: APPROVED on 2026-12-28, in execution. Target: **AXIAM 1.9.0**, **contract 1.76**, the eleven SDKs 1.9.0.
+Status: development and end gate finished on 2026-12-30, pull requests in review. Target: **AXIAM 1.9.0**, **contract 1.76**, the eleven SDKs 1.9.0.
 Base: 1.8.0, contract 1.75, `main` at `3785ee0`; the eleven SDKs at their 1.8.0 release commits.
 Previous round: [`security-next-round-plan.md`](security-next-round-plan.md); its section 10 is the starting list,
 its section 2.1 decisions stay valid. Design of the crypto items: [`crypto-keyring-design.md`](crypto-keyring-design.md).
@@ -649,3 +649,19 @@ deletion, webhook signatures v1 and v2, gRPC and AMQP where the SDK has them. Th
 
 The defects found during the round have issues: axiam #1146 to #1177 and in the SDK repositories (Rust 186, TypeScript 211, Python 137, Java 169 to 172,
 Kotlin 133 to 135, C# 146 and 147, Go 142, Swift 113 and 114, C 120). Still open after the round: #1163 to #1167, #1175, #1176 and the Java issue 172.
+
+### Wave 7, end gate (2026-12-30)
+
+| Check | Result |
+|---|---|
+| Server tests, whole workspace, 389 integration targets | 9,477 passed, 0 failed, 77 ignored |
+| Real broker (`--ignored` tests CI runs) | 46 passed |
+| fmt, clippy `--all-targets -D warnings` (Rust 1.101.0) | clean |
+| Build without SAML, federation suite in it | builds, 73 passed |
+| `--dump-openapi` against `sdks/openapi.json` | identical |
+| Vitest, lint, type check | 2,887 passed, clean |
+| Playwright against the production bundle and the final server | 238 passed, 1 skipped |
+| Upgrade rehearsal 1.8.0 to the new state | full run before the three late server fixes; upgrade, rolling operation and `rekey` repeated with the final server: 23 of 23 checks, nothing lost |
+
+Not run: `amqp_recovery_test` with a broker restart (it hung before, probably #1167), the "Account locked" notification with a real
+broker and mail server, the two Keycloak suites (CI runs them), and anything on the real axiam.tech.

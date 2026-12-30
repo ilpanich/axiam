@@ -450,10 +450,13 @@ const READS_AT_ONCE: &[(&str, &[&str])] = &[
     ),
     // OAuth2 clients, who authenticate in the form. `userinfo_post` takes the
     // token of a form or of the header, and ignores a form it cannot read.
+    // The answer to the sign-out question has no permission to check: the cookie
+    // names the one session it ends, and the form proves the page was AXIAM's.
     ("ciba.rs", &["bc_authorize"]),
     (
         "oauth2.rs",
         &[
+            "confirm_end_session_at_cookie_path",
             "device_authorization",
             "introspect",
             "pushed_authorization_request",

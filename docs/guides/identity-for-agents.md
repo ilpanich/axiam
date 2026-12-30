@@ -80,8 +80,9 @@ curl -X POST https://id.example.com/api/v1/service-accounts \
 
 The secret is returned once. Rotate it with
 `POST /api/v1/service-accounts/{sa_id}/rotate-secret`; there is no recovery. A
-rotation also ends the access tokens the account holds: an agent that rotates its
-own secret signs in again with the new one before its next call.
+rotation also ends the access tokens the account holds (other replicas accept
+them for up to `AXIAM__DB__RECORD_CACHE_TTL_SECS`, 5 s by default): an agent that
+rotates its own secret signs in again with the new one before its next call.
 Where a secret is the wrong credential, bind an X.509 certificate with
 `POST /api/v1/service-accounts/{sa_id}/bind-certificate` and authenticate by
 mutual TLS instead, so the credential is a key that never leaves the machine

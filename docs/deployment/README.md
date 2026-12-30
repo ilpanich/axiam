@@ -3309,6 +3309,11 @@ permission.)
 | The broker does not confirm an invalidation broadcast | The **mutation returns 503** (`service_unavailable`) | The database write is durable, but the other replicas were not told. Reporting success would be a lie, and would silently hand back the TTL window you enabled this to remove. These mutations are idempotent in the narrowing direction — **retry is safe**; a retry that finds the row already gone broadcasts again before it answers `404`. AXIAM also repeats the broadcast itself until the broker confirms it, so a SCIM group `PUT` sent again can answer `200` without a broadcast of its own. What is still unconfirmed when the process ends is lost; the cache lifetime then bounds it. |
 | A replica's invalidation consumer is not connected (startup, broker outage, network partition) | That replica **stops serving from its cache** and evaluates every check against the database — correct, just slower — until it reconnects | Serving allows it can no longer invalidate is the security hole; hard-failing every authorization check would be a worse availability regression than the slowdown. |
 
+A replica does not see a lost broker at the moment of the disconnect. Its
+heartbeat notices after about 30 s (three missed intervals of 10 s), and until
+then it can serve a cached allow, for no longer than the cache lifetime
+(`AXIAM__AUTHZ__DECISION_CACHE_TTL_SECS`, 5 s by default).
+
 **Both degraded modes are loud, not silent:**
 
 * Losing the consumer logs `AuthZ decision cache UNTRUSTED …` at **ERROR**, and
@@ -4464,6 +4469,25 @@ plugin's `scope` grammar in a token is a *possible* third option, and it means
 minting a second, RabbitMQ-shaped token; it is not what these variables
 configure and it is not covered here.
 
+### The rights of the broker account
+
+On AXIAM's vhost these are enough:
+
+| Right | Pattern |
+|---|---|
+| configure | `^(axiam\..*\|amq\.gen-.*)$` |
+| write | `^(axiam\..*\|amq\.default)$` |
+| read | `^(axiam\..*\|amq\.gen-.*)$` |
+
+```sh
+rabbitmqctl set_permissions -p axiam <user> '^(axiam\..*|amq\.gen-.*)$' '^(axiam\..*|amq\.default)$' '^(axiam\..*|amq\.gen-.*)$'
+```
+
+`axiam` is the vhost of the Kubernetes manifests; name yours. Without write on
+`amq.default`, the default exchange through which every queue is reached, the
+server does not start. Without configure and read on `amq.gen-.*`, the queues
+the broker names, the reactor transport fails again and again.
+
 ### A queue deleted while the server runs
 
 Every publish to a queue is `mandatory`: a message that no queue takes is an
@@ -4511,17 +4535,19 @@ Two cases to know about:
 have **no limit**: they grow until an operator empties them. Watch their length,
 and set a limit with a broker policy, which needs no change of the queue. Limit
 the size too: a message is as large as its sender made it. With a limit the
-oldest messages are dropped first.
+oldest messages are dropped first. `-p` names AXIAM's vhost (`axiam` in the
+Kubernetes manifests); without it the policy lands on `/` and does nothing for
+another vhost.
 
 ```sh
-rabbitmqctl set_policy axiam-refused '^axiam\.(audit\.events|authz\.request)\.dlq$' \
+rabbitmqctl set_policy -p axiam axiam-refused '^axiam\.(audit\.events|authz\.request)\.dlq$' \
   '{"message-ttl": 604800000, "max-length": 100000, "max-length-bytes": 268435456}' \
   --apply-to queues
-rabbitmqctl purge_queue axiam.audit.events.dlq   # empties it at once
+rabbitmqctl purge_queue -p axiam axiam.audit.events.dlq   # empties it at once
 ```
 
 Set an alert on the length and the size of both queues (`rabbitmqctl list_queues
-name messages message_bytes`), with or without a policy: a full disk stops every
+-p axiam name messages message_bytes`), with or without a policy: a full disk stops every
 publish to the broker, and a queue that grows means that something sends messages
 the server refuses.
 

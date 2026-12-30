@@ -290,7 +290,9 @@ without credentials is a legitimate deployment — but an empty **host** is
 refused, and so is a relay on `localhost`: run it as its own service and have
 the operator list its network (see [Where a provider may be](#where-a-provider-may-be)).
 The connection is always TLS — implicit (port 465) or STARTTLS (port 587) — and
-the relay's certificate must be valid for the host name you configured.
+the relay's certificate must be valid for the host name you configured and chain
+to a public root. A private CA is not accepted, and `SSL_CERT_FILE` does not
+change that.
 
 ---
 

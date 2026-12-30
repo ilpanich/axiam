@@ -225,7 +225,8 @@ derived from the pepper. Rows from before that form are plain SHA-256.
 
    Such a row is rewritten the next time the client authenticates.
 2. **Service account:** `POST /api/v1/service-accounts/{sa_id}/rotate-secret`.
-   It ends every access token the account holds.
+   It ends every access token the account holds; other replicas accept them for up
+   to `AXIAM__DB__RECORD_CACHE_TTL_SECS` (5 s by default).
 3. **OAuth2 client:** there is no rotation route. Register a new client, move the
    application to it, then delete the old one
    (`DELETE /api/v1/oauth2-clients/{id}`), which ends the tokens that name it.

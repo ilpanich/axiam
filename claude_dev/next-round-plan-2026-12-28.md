@@ -75,6 +75,8 @@ All taken by the maintainer on 2026-12-28, with the multiple-choice tool. No def
 | axiam-rust-sdk#180 | Works for origins on the CORS list too: the server allows credentials and exposes the CSRF header for listed origins only. The list stays empty by default. Upgrade note |
 | axiam-rust-sdk#180, after a reload | (same day, during execution) `GET /api/v1/auth/me` also returns `X-CSRF-Token`, so that a page on another listed origin keeps its session after a reload. Additive, contract 1.76 |
 | Migration v147 (B2) | (2026-12-29, during execution) Approved, although it is not purely additive: it fills required fields that old rows lack with the default the server already assumes, and overwrites nothing |
+| Audit entries marked LATER | (2026-12-30, during execution) The nine that concern SDKs (H-048, H-050, H-061, H-076, H-077, H-081, H-095, H-096, H-115) are fixed in wave 6. The 33 that concern the server are checked against today's code; what is still open is tracked for the next round |
+| Parallel work on main | (2026-12-30, during execution) Rebase before the SDK work and before the pull requests |
 | Failed role restore (K4) | Additive fields in Java, Swift and Kotlin; in C the public structure grows and the SOVERSION goes from 5 to 6 |
 
 ## 4. Work list
@@ -154,6 +156,7 @@ Rust is the reference: it carries A8 as well.
 | K4 | The error of a failed role restore is thrown away; CONTRACT §27.6.1 wants it reported | C, Java, Swift, Kotlin | S, Q |
 | K5 | gRPC clients do not take the CA and client certificate of the client they belong to (§6.1) | TypeScript | S |
 | K6 | Run against a real server built from the branch, Swift and the webhook verifiers included | all | S |
+| K8 | The nine audit entries of the SDKs: H-048 (C, C++, Swift), H-050 (C++), H-061 (PHP), H-076 (Go, Rust, Python, TypeScript), H-077 (Rust), H-081 (Java), H-095 (C++; the server's FFI crate), H-096 (C), H-115 (Python) | see left | S |
 | K7 | A coroutine cancelled during a role rebind also cancels the restore and reports it as failed: run the restore uncancellable, as Swift does; check the others | Kotlin, all | S |
 
 ### Wave 7: end gate
@@ -179,47 +182,47 @@ Accepted by the maintainer on 2026-12-28, each documented or without a sound fix
 
 One block per task: what shipped, the tests, what turned out differently.
 
-### A7 Vault StatefulSet (#1133), `d41f54a`
+### A7 Vault StatefulSet (#1133), `127c401`
 
 `command: vault server ...` replaces the image's entrypoint. Reproduced in Docker: the entrypoint first fails on `setcap`, and with
 `SKIP_SETCAP` alone on a second listener, so the issue's first suggestion was not enough. `scripts/check-vault-manifest-start.py` reads the
 manifest, starts it, initialises, unseals, restarts and reads a value back; in CI, and it fails on the old manifest. Not tried on a cluster.
 
-### T4, Vault part (#957), `bec251f`
+### T4, Vault part (#957), `c3717c2`
 
 Measured on Vault 1.20.4 and 1.18.3: every AXIAM leaf fits the allow-list. `sign-verbatim` copies every requested extension except
 `basicConstraints`; AXIAM's check before signing refuses all of them, so #957 is closed by this round.
 [Measurement](vault-sign-verbatim-measurement-2026-12-28.md). *Differently than expected:* the check after signing would miss a copied CRLDP,
 AIA, policy, SAN, key usage, SKI and AKI. Not a hole, a second line of defence; proposal for the next round in the measurement.
 
-### A8 browser package (axiam-rust-sdk#180), SDK half `a3fdaa5`, `fea0392`
+### A8 browser package (axiam-rust-sdk#180), SDK half `8efe290`, `f3464ea`
 
 Sign-in, renewal, checks and logout work without a readable token. 51 tests in Chromium against a stub; 32 of the first 34 failed before. Native suite:
 1,565 passed. Independent review: 4 medium and 7 low findings, all fixed; one of them is contract text for 1.76. *Not anticipated:* the server's CORS list must also allow `X-Tenant-ID`, or every preflight fails; retries used a timer that
 does not exist in a browser. Open: the run against a real server (K6).
 
-### K3 logout skew test (C#), `237dc00`
+### K3 logout skew test (C#), `e23bce1`
 
 The code was right. Seven values (unset, zero, negative, too large) on `exp`, `iat` and `nbf`; six fail with the clamp removed. .NET 11 not run.
 
-### K5 gRPC identity (TypeScript), `3fd598a`
+### K5 gRPC identity (TypeScript), `7ee4be0`
 
 The three gRPC clients take CA and client certificate from their session. Certificate and key always come from one source. Six of nine new tests
 failed before; whole suite 3,115 passed on Node 22. *Residual:* a `customCa` passed directly to a gRPC client replaces the default roots, while
 CONTRACT §6 says it adds one. Stricter than the contract, so not a hole; changing it alters a default and is not part of this round.
 
-### K4 failed role restore (C, Swift), C `41fdb16`, Swift `ad621df`
+### K4 failed role restore (C, Swift), C `d20fdb4`, Swift `a1c47eb`
 
 The restore's own error is reported as data. C holds it by value at the end of the apply report: SOVERSION 6, recompile. In Swift the restore's
 error had also replaced the original one; both are reported now. C 104 tests, also under ASan, UBSan and valgrind; Swift 1,816. C++ already did it.
 
-### A1 subject's status (#1113), `3e22fa6`, `bddef00`
+### A1 subject's status (#1113), `2725872`, `65575ce`
 
 Status and assignments are read in one request, single and batch; every write of a status drops the cached decisions. *Differently than
 expected:* SurrealDB already removes the edges of a deleted record, so the leftover `member_of` edges do not exist; the delete is explicit now.
 One server test cached its allow for an account that was no longer active; it now caches it before, with the same assertions.
 
-### A2 tokens end with client and secret (#1112), `98b5312`
+### A2 tokens end with client and secret (#1112), `a0427aa`
 
 One admission rule for REST, gRPC, introspection, exchange and the UMA `claim_token`. Migration v146 adds `tokens_valid_after`. *Not
 anticipated:* `iat` is a whole second, so a sign-in within two seconds after a rotation waits; a metadata-document client registered again
@@ -227,7 +230,7 @@ under its URL must not revive old tokens; a rotation also ends tokens obtained w
 token lives until its own `exp`. `axiam-server` 469 tests, `axiam-api-rest` 2,675 with one mistake in a new test, fixed and run alone.
 Not verified: several replicas with differing clocks.
 
-### K2 logout skew and K4 restore error (Java, Kotlin), Java `23588eb`, `43867fe`, Kotlin `af3daec`
+### K2 logout skew and K4 restore error (Java, Kotlin), Java `fd031f4`, `5998379`, Kotlin `dfce5f6`
 
 Java resolves the logout skew as for ID tokens: unset 60 seconds, negative 0. The restore error is a new record component in Java (a record
 pattern over all components must name it) and a property outside the constructor in Kotlin, so `copy` drops it. Java 2,131 tests, Kotlin 1,771,
@@ -238,10 +241,10 @@ on JDK 21 only. *Found on the way:* K7.
 No high or medium finding, seven low. To fix: two protected APIs ignore an exchanged token's client; a rotation cut-off can move backwards.
 To document: clock requirement in both directions, the five-second leeway of metadata-document clients, and (residual) a token exchanged
 before the original client was deleted lives until its `exp`. By decision, UMA permission tokens also name their client.
-Fixed in `346d751` and `2501180`, five tests failed before. The cut-off also got a gap closed for a slow database write. *Consequence:* after a
+Fixed in `55e35bb` and `4df8478`, five tests failed before. The cut-off also got a gap closed for a slow database write. *Consequence:* after a
 rotation on a replica whose clock is far ahead, the account cannot sign in until that time; in the upgrade notes.
 
-### A3 unroutable messages, `6e35511`, and A4 deleted queues (#1124), `02b8ef6`
+### A3 unroutable messages, `2afaf58`, and A4 deleted queues (#1124), `3e2d5d8`
 
 Every publish to a queue of AXIAM is `mandatory`, and a returned message is an error; five more publish paths had the same loss. Outbound, mail,
 response and reactor queues are declared again when they are gone. *Not anticipated:* lapin attaches a returned message to whichever confirm
@@ -256,7 +259,7 @@ No high finding, three medium, nine low, all in failure cases without a test: a 
 channels leak at every broker outage; a dead letter is lost if its queue cannot be restored. Two are older: the broker password in two error
 messages, and redelivered audit events refused as replays. Moved from S to D, because it is about concurrency and recovery. The time limit of C13 is done with it.
 
-### Fixes for the queue review, A9 and C13: `ccdadb6`, `3ab761b`, `f687897`, `6fdc5d7`
+### Fixes for the queue review, A9 and C13: `fced1f5`, `3810273`, `2f0d424`, `57bd4e8`
 
 All findings were confirmed and fixed, L4 and L6 documented. Consumers end on a closed channel (five loops waited forever), a publish keeps its
 channel until the broker answers, a delivery without its dead-letter queue comes again, and a redelivery is no replay. Every publish has a limit of
@@ -265,7 +268,7 @@ cancelled publishes. `authz_reply_queue_broker_test` ran in no workflow; it does
 *Residuals:* a mail that cannot be attempted at all (no usable configuration) is only in the server log, not in the audit log; both dead-letter
 queues grow until an operator empties them (documented, with a broker policy). Not verified: a real memory alarm, a broker upgraded from 1.8.
 
-### A5 providers (#1117, #1118), `0e7e654`, `8bbb438`; A6 `listen` rule (#1123), `e6ad279`; A8 server half, `083ad3e`
+### A5 providers (#1117, #1118), `48e0783`, `6e1daaa`; A6 `listen` rule (#1123), `c9e7266`; A8 server half, `7218ce8`
 
 A provider and its encrypted secret are one write. Metadata of an inherited SAML provider follows the rule of sign-in. REST and gRPC share the
 rule that refuses an enabled `listen` reactor. Listed CORS origins get credentials, the tenant headers and the CSRF token; `/auth/me` returns
@@ -277,7 +280,7 @@ create 500 with a provider left behind, metadata 404, gRPC accepted the listener
 Every medium finding is closed. Nine new points, one medium (a test that could pass without its defect), eight low; one was fixed already, the
 others are being fixed or documented. Among them an older one: resending a verification mail could tell an outsider that an account exists.
 
-### Fixes for the second queue review, `961e952`, `c18cd84`, `9c658ed`
+### Fixes for the second queue review, `4c44102`, `94305c2`, `d1953e4`
 
 Consumers wait for a late confirm, so retry copies no longer multiply; the limit of 10 seconds stays for publishes on behalf of a request and for
 answers to a requester's own queue, which are sent once and have channels of their own. The public resend of a verification mail answers before
@@ -289,7 +292,7 @@ that never confirm, no requester's queue gets answers until one does (the shared
 No high finding, one medium, seven low. Medium: an `http://` origin on the list would get the session; only `https` and loopback will. C14 is done
 with the fixes, because the origin lists are checked at the same place.
 
-### Fixes for the CORS review and C14, `1f421f6`, `550bfba`, `4829160`, `35e3f50`; browser package README `2731222`
+### Fixes for the CORS review and C14, `a1870a8`, `77f04e5`, `974a10f`, `f26055e`; browser package README `721dfb8`
 
 Only `https` origins, and `http` ones on the loopback, get the browser session; any other listed `http` origin keeps the answer of 1.8, except
 that preflights are kept for five minutes instead of an hour. Both origin lists are checked right after the configuration is loaded: `*` or an
@@ -299,12 +302,12 @@ unparsable CORS entry stops the start there, an entry that cannot work is named 
 **Wave 1 is complete.** Every review finding is fixed or documented. The last fixes were checked by reading the diff, not by another review; they
 are part of the review at the end of the server work.
 
-### B1, task 3d: deployment side of the JWT key rollover (#1104), `f2e6133`
+### B1, task 3d: deployment side of the JWT key rollover (#1104), `e8907e2`
 
 Vault scripts, Compose, Kubernetes, VM settings, runbook and website. Security event tokens are signed at delivery, so an undelivered one gets the
 new key. The runbook's commands were tried with openssl and a development Vault, not yet with a server.
 
-### New: a repeated seed removed keys from Vault, `1bb7aeb`
+### New: a repeated seed removed keys from Vault, `0daeb68`
 
 `vault-seed.sh` (and so every repeated `just prod-up`) wrote the secret from a fixed list: `directory_encryption_key`, `saml_pairwise_key` and an
 operator's own fields were lost. Directory sign-in failed after the next start; a new pairwise key would give users new identities at service
@@ -318,13 +321,13 @@ Decision of 2026-12-28: `jwks_uri` becomes `/oauth2/jwks`, in this round, contra
 
 ### K7: a cancelled caller no longer costs an account its role
 
-Affected and fixed: Kotlin `47bcd39`, Python (async) `290e778`, Go `54ccc4c`, Java `7b57c34`, Rust `cf53a2e`. The restore runs whatever happens to the
+Affected and fixed: Kotlin `96f7a0a`, Python (async) `6127cba`, Go `7fe2894`, Java `58784ad`, Rust `317bc76`. The restore runs whatever happens to the
 caller, for at most the client's request deadline; in Rust the whole change runs in a task of its own. A cancelled `apply` in Kotlin now throws
 instead of returning a report. C# was protected already; TypeScript, PHP, C and C++ offer no way to cancel. Swift had a gap while the removal
-was on the wire: `4ff9d2d`. Java `a37cea6`: an interrupt no longer leaves `apply` as an undeclared exception; `plan` still does that (residual). *Residual, all eleven:* a removal that times out although the server did it gets no restore; §27.6.1 does not say what to
+was on the wire: `1f3cc95`. Java `bd2fee0`: an interrupt no longer leaves `apply` as an undeclared exception; `plan` still does that (residual). *Residual, all eleven:* a removal that times out although the server did it gets no restore; §27.6.1 does not say what to
 do with an unknown outcome. Proposal for the next round: read the assignment again, then decide.
 
-### B1, tasks 3a to 3c: JWT key ring (#1104), `2225193`, `5f2dc08`, `e1708a1`; UMA key address, `f1211fa`
+### B1, tasks 3a to 3c: JWT key ring (#1104), `7d1e976`, `dc7fe63`, `8a60d24`; UMA key address, `4e75daa`
 
 One active key signs; the public halves of the next and the previous key are published and accepted, the previous one until an optional date. The
 algorithm comes from the key, never from the token; a token that names a key is checked with that key only. The server refuses to start with
@@ -332,12 +335,12 @@ halves that do not match, a private key in a public setting or an unreadable dat
 configurations before and after a switch accept each other's tokens; without the announcing step they do not (tested). The UMA document names
 `/oauth2/jwks`; the old address answered 404. *Not verified:* a rolling restart of the real server, the SDKs with two published keys.
 
-### B2, task 4f: deployment side of the encryption format (#1105), `9dec3c3`
+### B2, task 4f: deployment side of the encryption format (#1105), `e42b2e0`
 
 Settings, status report, Compose, a Kubernetes job and network policy for `rekey`, runbooks. Rule for its modes, decided while building it: the
 forward run needs the new format switched on, `--to-legacy` needs `compat_1_8`, `--status` and `--dry-run` run in any format.
 
-### T5, first half: coverage tables, `2a34628`
+### T5, first half: coverage tables, `83c233c`
 
 Counts corrected to the model (578 threats), missing controls added. Finding: the public texts say audit batches are signed; nothing is signed
 unless somebody asks, and no signature is stored. Decision of 2026-12-29: correct the texts, reopen T-19 and T-111, build automatic signing in the
@@ -345,7 +348,7 @@ next round (ilpanich/axiam#1142).
 
 The container restarted in the night of 2026-12-29 while a question was open; about eight hours passed without work. Nothing was lost.
 
-### Review of B1, and what followed: `988492d`, `ebd160e`; audit texts `62e26c0`; runbook corrections `f87ba4b`
+### Review of B1, and what followed: `ce37e51`, `d088e1d`; audit texts `06eefbd`; runbook corrections `bfe0f98`
 
 One high finding, in the runbook only: it called a leaked signing key harmless for sessions. The key alone allows account takeover. The section now
 stops all replicas, ends every session, refresh token and pending grant in one transaction (tried on a SurrealDB container with the full schema),
@@ -358,7 +361,7 @@ a deployment.
 
 Threat model 2.51.0: T-19, T-103 and T-111 are open and name ilpanich/axiam#1142; 25 threats are open instead of 22.
 
-### B3 (#1105, VM scripts): `cd43dfc`, `b2434d0`
+### B3 (#1105, VM scripts): `8c55762`, `b562a8d`
 
 `./run.sh upgrade --encrypt-new-format [<version>]` checks, backs up, upgrades in the 1.8 form, switches to `envelope`, runs `rekey` and requires a
 status without old values. `--encrypt-old-format` is the way back, with its own backup. Both can be repeated after an interruption. A mark on the VM
@@ -366,7 +369,7 @@ keeps a release before 1.9 away while new values may exist; a plain upgrade chan
 (`infra/axiam-tech-vm/tests/encrypt_format_test.sh`, in CI) use stand-ins for docker, SSH and the server. *Open:* `remaining()` in `axiam-tech-data`
 must read what the real `rekey --status` prints (4e); a run with the real binary (wave 7); nothing was tried on the VM.
 
-### B2, first part (#1105, tasks 4a to 4c): `ef3be0a`, `620fdf8`, `59fea5f`, `c35338f`, `25dc5ca`
+### B2, first part (#1105, tasks 4a to 4c): `e3bd8af`, `d7d491d`, `22efa31`, `6192106`, `999623d`
 
 One implementation of the stored form (`axiam-core/src/at_rest.rs`, feature `at-rest`), seven optional previous keys, the format setting, and its use
 for MFA secrets, passkeys, OPAQUE setups, and CA, SAML and OpenPGP keys. Fixed vectors were computed separately; values written by the 1.8.0 code
@@ -374,18 +377,18 @@ are test fixtures. No migration, no contract change. A passkey that cannot be de
 no longer prints keys. *Different from the design:* the id of a federation provider is not known when its secret is sealed. *Open:* no 1.8.0 binary
 has read data written by this version yet (wave 7). The remaining tables follow in the next entry.
 
-### B2, second part (#1105, tasks 4d and 4e): `9bbbd6d`, `2a57fd3`, `446e9f5`, `60d591b`, `3a8a874`, `afa4170`, `765dc77`
+### B2, second part (#1105, tasks 4d and 4e): `9988a9a`, `9d35f41`, `7e899c7`, `8c39708`, `c550f6a`, `4106758`, `bf3f7d0`
 
 Webhook, federation, mail, directory, SCIM, SSF, CIBA and export values use the same implementation, so the seven previous keys and the format now work
 for every encrypted field. `axiam-server rekey` counts, rewrites, tries out and goes back to the 1.8 form. It replaces a value only if it still is the one that
 was read, so it can run beside servers and be repeated. One list of fields drives it; a field without an entry does not compile, and a test compares the list
 with the schema. *Different from the design:* a row changed meanwhile is counted and left to the next run; the command uses its own database connection, because
 the ordinary one redefines the root user and would sign out running servers. *Also:* `Debug` of `AppConfig` shows no key; a JWT rollover key that comes only
-from the environment is reported at start; three tests of the audit replay recipe that `f2e6133` had broken pass again. *Tests:* about 4,000 in the
+from the environment is reported at start; three tests of the audit replay recipe that `e8907e2` had broken pass again. *Tests:* about 4,000 in the
 affected crates, `rekey_test` also with the built binary against SurrealDB 4.0.0. *Open:* `rekey` beside a serving server, with Vault, and as a
 Kubernetes Job (wave 7); the CI variable for these tests has not run in CI yet.
 
-### Fixes after the reviews of wave 2 (#1105): `2cc1111`, `5c78d7f`, `293eb80`, `fe9291a`, `0504d34`, `ca46e82`, `c954350`, `4468dd1`, `8acdea7`, `2ea4d5a`
+### Fixes after the reviews of wave 2 (#1105): `1ea58b5`, `dc9fc46`, `7fdadee`, `21a432e`, `902f32c`, `5fe0343`, `ad057d8`, `7202054`, `032bd24`, `4cf57b9`
 
 Two independent reviews: scripts and guides (1 high, 5 medium, 6 low), server and `rekey` (2 medium, 7 low, 3 gaps in tests). All are fixed.
 *Scripts:* a rollback in strict mode starts in the mode that reads both forms; 1.8.0 is refused on new data also after an interrupted restore; the tests
@@ -395,7 +398,7 @@ one damaged value no longer blocks the others of its row; warnings go to standar
 the built binary against SurrealDB 4.0.0; the races are stepped statement by statement instead of with sleeps; `encrypt_format_test.sh` 171 checks.
 *Not verified:* a connection lost in the middle of a run (read only); two transactions that overlap inside the server.
 
-### C1 (#1120, #1119): `c4eccd2`, `34810e0`
+### C1 (#1120, #1119): `8ac1539`, `32c6b86`
 
 One retry layer around the cache broadcast that every engine uses: an event the broker did not confirm is kept, equal ones once, and sent again with growing
 pauses until it is; from 1,000 pending events a subject's becomes its tenant's. Callers still get their error, so changes still answer `503`. A SCIM group
@@ -404,7 +407,7 @@ pauses until it is; from 1,000 pending events a subject's becomes its tenant's. 
 the tenant; the cache lifetime (5 seconds by default) bounds it. *Not verified:* a real broker outage with two replicas (wave 7). *Residual:* SCIM `POST`,
 `PATCH` and `/Users` and the native group and user routes flush in the request itself, so a client that disconnects between write and flush leaves the cached decision until its lifetime ends.
 
-### C2 and C7 (#1102, #1111, #1122): `96a86aa`, `d386482`, `a45a9a8`
+### C2 and C7 (#1102, #1111, #1122): `6f9108a`, `afad09c`, `0296967`
 
 *#1102:* filing a report copies the address changes of the last seven days onto it (at most 50, oldest first; migration v148, additive), and the console lists
 them. They are read from the change notices, which exist only for a change away from a verified address. So after A → B (never verified) → C only A → B is
@@ -415,7 +418,7 @@ stored, for TOTP and passkeys. *Tests:* new ones for all three failed before; th
 `account_enabled` for an inactive account it activates, unlike `PUT`; the unlock of a report mails the reset to the old or the new address of that report,
 also when neither is the owner's; the history is not part of a GDPR export, as reports are not.
 
-### C6, C11, C15, C3 (#1115, #1127, #1125): `a65a266`, `b6cb659`, `5c90aaa`, `d52a528`, `898c8dc`
+### C6, C11, C15, C3 (#1115, #1127, #1125): `f25869f`, `74e9a71`, `ba3752e`, `11d6d7e`, `7064ccf`
 
 *#1115:* without an absolute issuer URL discovery lists `private_key_jwt` nowhere and leaves out its three algorithm lists, as the token endpoint refuses such
 assertions then. *#1127:* the health check runs on a thread of its own with AXIAM's TLS provider and a TLS 1.3 floor. *C15:* the notices of a directory sync are
@@ -426,7 +429,7 @@ affected suites, clippy and fmt pass. *Not verified:* a real Vault for #1125. *R
 notices are waited for; a failure between storing the key and writing the row, or a process that ends there, leaves a key without a log line; a registration
 with `private_key_jwt` is accepted without a usable issuer; the review date of RUSTSEC-2026-0387 in `deny.toml` (2026-12-23) has passed (T5).
 
-### C5, C4 and the rest of C6 (#1116, #1114, #1115): `97d053d`, `bb27bb0`, `e63b43f`
+### C5, C4 and the rest of C6 (#1116, #1114, #1115): `f9f2ad3`, `186cc16`, `23b2830`
 
 *#1116:* creating an organization and seeing the full list share one gate; a refusal means the own organization only, any other error fails the request.
 `search` works on name, slug and id. The organizations page shows other organizations without controls; the tenants page and the top bar, which the longer list
@@ -436,7 +439,7 @@ created the client. *#1115:* the algorithms of signed CIBA requests are left out
 test that expected the operator to see one organization was changed to the decision. *Not verified:* a browser. *For wave 6:* `get_oidc_consent_client` must
 be added to `scripts/gen-management-registry.py`. Two website pages listed a route that does not exist (`DELETE …/oidc-scopes` without a client); removed.
 
-### C8, C9 (#1121, #1106): `db79012`, `2bf4866`
+### C8, C9 (#1121, #1106): `93a6e3d`, `34a89e4`
 
 *#1121:* the first full directory run that does not find an entry records the time on the account; its sign-in links go once that is
 `link_deletion_grace_days` ago (0 to 365, default 7, per directory; migration v150, additive). Any run that sees the entry again forgets the time. A run that
@@ -447,7 +450,7 @@ the compliance report and the admin UI. *Tests:* new ones for both failed before
 the attested registration path end to end (no fixture); the fill with two replicas or beside a `rekey`; 1.8.0 on the new schema (wave 7). *Residuals:* a
 passkey that a 1.8 replica registers during a rolling upgrade is filled at the next start only; the fill scans the table at each start (no index).
 
-### C10 (#1110): `13553bf`, `66eccc4`
+### C10 (#1110): `eff1f05`, `478f9f0`
 
 Eight routes under `/organizations/{org_id}/email-templates` and `/tenants/{tenant_id}/email-templates` (list, and `GET`, `PUT`, `DELETE` per kind), with the
 guards and permissions of the mail configuration, because whoever sets the mail server already sees every mail. A read returns the effective text and its
@@ -461,7 +464,7 @@ well (for example `new_email` in the address notice, `client_name` and `binding_
 `mfa_setup_reminder` is never sent by anything; `TemplateKind::builtin_template` in `axiam-core` is a stale second copy; rows written into the table by hand
 are not checked. *For wave 6:* the eight operations must be added to `scripts/gen-management-registry.py`.
 
-### C16 (accepted residual, "fix the error order"): `a8331aa`
+### C16 (accepted residual, "fix the error order"): `601831d`
 
 112 handlers (106 REST, 6 SCIM) take the body through `Deferred<E>` (`extractors/body.rs`), which holds the ordinary extractor back until the handler has
 run its guards; a permitted caller gets byte-identical answers. *More than planned:* a session that is over lost to a bad body in the same way (`400` instead
@@ -482,34 +485,34 @@ server) asks for a legal judgement and is the maintainer's to review.
 
 ### Security review of wave 3
 
-Two independent reviews of `e7d45bb..b57a358`, one of the server's request path, one of mails, consent and passkeys. Nothing critical or high; three medium
+Two independent reviews of `9e22c53..3332039`, one of the server's request path, one of mails, consent and passkeys. Nothing critical or high; three medium
 and five low findings, all fixed.
 
-- **Held-back body (medium, `0f08b8f`).** After C16 a caller could keep the body back without limit and so keep the permission it had at the start. Reading a
+- **Held-back body (medium, `c540266`).** After C16 a caller could keep the body back without limit and so keep the permission it had at the start. Reading a
   body now has 30 seconds, then `408` and the end of the connection; `/scim/v2` answers in its own error form.
-- **Pushed request on the consent page (medium, `d019b93`).** Beside a `request_uri` the page took the return address from the query. It now ignores that
+- **Pushed request on the consent page (medium, `5f8f741`).** Beside a `request_uri` the page took the return address from the query. It now ignores that
   copy, and the server replaces it with the pushed address. It is replaced and not dropped, because the authorization endpoint sends a refusal of a dead
   `request_uri` there. Allow waits for the lookup.
-- **Mail templates (medium and low, `073ee1a`).** Styles that load something, form elements, unchecked conditional comments and characters directly after the
+- **Mail templates (medium and low, `843f33c`).** Styles that load something, form elements, unchecked conditional comments and characters directly after the
   link are refused. Stricter than asked: placeholders in styles are refused too, and so is a full stop directly after the link.
-- **CA custody migration (low, `69997dd`; the defect is in 1.8.0 too).** After an ambiguous database error the migration could delete the only copy the row
+- **CA custody migration (low, `4be2a06`; the defect is in 1.8.0 too).** After an ambiguous database error the migration could delete the only copy the row
   would name a moment later. The copy is now deleted only when the write was certainly refused; otherwise it stays and a `WARN` says what to do. One existing
   test asserted the old behaviour and was changed.
-- **Passkey fill (low, `5a72145`).** One row that cannot be decoded no longer stops the fill for all others.
+- **Passkey fill (low, `39ad9dd`).** One row that cannot be decoded no longer stops the fill for all others.
 - **Two follow-ups.** The consent page could also ask about a `scope` that a self-registered client wrote beside the `request_uri` but did not push, and
-  would have recorded an answer for it; the server now drops it (`0c96d87`). Mails with a link accept `http-equiv` for `Content-Type` only, so no
-  automatic redirect (`d637860`).
+  would have recorded an answer for it; the server now drops it (`363050f`). Mails with a link accept `http-equiv` for `Content-Type` only, so no
+  automatic redirect (`3873b61`).
 
 *Tests:* each fix has a test that failed on the unfixed code. The affected test files of api-rest, scim, pki, oauth2, email, auth and db pass, and 44 Vitest
 tests. *Not verified:* real mail clients, a real Vault or database fault, a held body over HTTP/2 or behind nginx, several replicas.
 
 ### Contract 1.76, text
 
-`e0163cc` describes all client-visible changes of this round in one contract version: section 34.20 has the clause table, section 27.18 the management
+`1780dc2` describes all client-visible changes of this round in one contract version: section 34.20 has the clause table, section 27.18 the management
 notes. The registry generator knows nine more operations (216 in 30 namespaces). `openapi.json` and `management-registry.json` are regenerated in wave 6,
 until then `gen-management-registry.py --check` fails on this branch.
 
-### D1, part 5a: registry of algorithms and its gate (#1107), `771c051`
+### D1, part 5a: registry of algorithms and its gate (#1107), `8141808`
 
 `crates/axiam-core/src/crypto_policy.rs` has 50 entries (data only, nothing in a server path reads it). `scripts/check-crypto-primitives.py` runs in the
 job Architecture Invariants and compares the registry with the source in both directions: 118 uses in 79 files, all covered.
@@ -522,7 +525,7 @@ held by the gate only; the gate sees places, not which algorithm of a library is
 possession. AXIAM signs nothing with SHA-1, a device certificate must also be registered by its SHA-256 fingerprint, and the FIDO chain ends in a
 pinned root. It is recorded as deprecated in the registry; refusing it changes what is accepted and is a residual for the next round.
 
-### D3: runbook for a broken algorithm (#1108), `3ea357b`
+### D3: runbook for a broken algorithm (#1108), `7baf51c`
 
 `docs/security/algorithm-break.md`: is AXIAM affected, a table of algorithm families over all 50 registry entries, 14 procedures with check, way back and who
 is affected, what cannot be repaired, and a rehearsal. It says plainly where only a new release helps. Every setting and route named was looked up in the code.
@@ -533,10 +536,28 @@ is affected, what cannot be repaired, and a rehearsal. It says plainly where onl
 says. Put to the maintainer. A wrong route in `docs/admin/README.md` is corrected. *Residual:* the text on revocation lists says every replica produces the same
 bytes; for ECDSA CAs, whose signatures are random, this does not hold.
 
-### D4: device sign-in under a P-521 CA (H-106), `b525a59`
+### D4: device sign-in under a P-521 CA (H-106), `8ed9524`
 
 x509-parser still decides first. Only what it calls unsupported is verified with aws-lc, and only for an issuing CA key on P-384 or P-521; so nothing that was
 refused for another reason is accepted now. It also covers P-384 with SHA-512. The registry entry is now called `x509-ec-signature`.
 *Tests:* two device sign-ins under a P-521 CA, seen failing with "certificate chain verify failed"; a certificate signed by another P-521 key and a changed
 certificate stay refused. axiam-pki: 162 library tests, 17 + 7 + 5 + 44 in the four related files. *Not verified:* a sign-in against a running server.
 
+### D1, part 5b: cryptographic bill of materials (#1107), `32751e3`
+
+`axiam-server --dump-crypto-registry` prints the registry; `scripts/gen-cbom.py` makes a CycloneDX 1.6 document of it, and the release publishes it.
+*Tests:* 8 of the command line, 21 cases of the script's self-test; two runs on the real registry (50 uses, 42 algorithms, 31 libraries) are identical and
+valid against the schema. A damaged document and an unknown algorithm fail. *Not verified:* the changed CI and release workflows have not run on GitHub.
+
+### T2: `ValidateCredentials` benchmark (#1128), `2621d27`
+
+The benchmark now has the permission it needs and counts only a successful answer. *Tests:* run against a real server with SurrealDB and RabbitMQ (TLS):
+758 of 758 checks for this call, 23,550 for the single and 35,658 for the batch check. With a wrong password the preparation fails, so a refusal no longer
+passes as a result. These are smoke figures of a shared machine, not published results.
+
+### Rebase onto main (2026-12-30)
+
+Main had gained 38 commits: pgp 0.23, SurrealDB 4.1.5, the conformance work, the sign-out question of RP-initiated logout, and `upgrade-stack` for the VM.
+The hashes in this record are those after the rebase. Conflicts were in seven files; both sides are kept. In the SDKs only the changelogs conflicted.
+*Found while merging:* `rollback-stack surrealdb` did not know the encryption format. After a switch it could bring back old values under `envelope_only`,
+which AXIAM then refuses, or new values without the mark that keeps 1.8 from starting on them. Fixed, with a test case for each, seen failing before.

@@ -412,3 +412,23 @@ error, for example to probe the schema of a route.
 
 **What to do.** Nothing for a client that treats `401` and `403` as usual. A monitoring rule that counts
 `400` on management routes sees some of them as `403`.
+
+## A logout without a matching `id_token_hint` asks first
+
+**What changes.** `/oauth2/end_session` shows "Do you want to sign out?" when the `id_token_hint` is
+missing, invalid or for another session and the browser still holds a live session. Until 1.8 it signed the
+browser out without asking. Every accepted request is now answered with a `302` to
+`/oauth2/authorize/logout`, which finishes the logout and then goes on to the application.
+
+**Who is affected.** Applications that send people to the logout address without an `id_token_hint`, and
+scripts or proxies that expect the redirect to the application, or a page, as the first answer.
+
+**What to do.** Send the ID token as `id_token_hint`. A proxy with a list of allowed paths must also let `GET` and
+`POST` on `/oauth2/authorize/logout` through (and on `/t/<tenant>/oauth2/authorize/logout`).
+
+## A request that had to be pushed is refused at the application
+
+**What changes.** When a client that must use pushed authorization requests (`require_par`) sends an ordinary one, and
+its `redirect_uri` is registered, AXIAM returns `error=invalid_request` there. Until 1.8 it showed its own error page.
+
+**What to do.** Nothing, if the application handles an `error` at its redirect address, as OAuth requires.

@@ -7,46 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- `infra/axiam-tech-vm`: `./run.sh upgrade-stack` replaces SurrealDB, RabbitMQ and Vault on the running VM without a
-  new AXIAM release, and `rollback-stack` puts the earlier versions back with their data. See
-  [UPGRADE-STACK.md](infra/axiam-tech-vm/UPGRADE-STACK.md).
-- `just conformance-register-logout` and `conformance-run-logout`: the OpenID Connect RP-Initiated Logout and
-  Back-Channel Logout certification plans.
-
-### Changed
-
-- `/oauth2/end_session` asks "Do you want to sign out?" when the `id_token_hint` is missing, invalid or for another
-  session and the browser still holds a live one, as RP-Initiated Logout 1.0 §2 requires. It used to sign the
-  browser out without asking. Send a valid `id_token_hint` for a logout with no question. See
-  [logout.md](docs/api/logout.md#when-the-person-is-asked).
-- `/oauth2/end_session` always answers an accepted request with a `302` to `/oauth2/authorize/logout`, also with a
-  valid `id_token_hint`; the redirect to the application, or the signed-out page, comes from there.
-- The signed-out page says when the `post_logout_redirect_uri` was not registered.
-- An authorization request that a `require_par` client did not push is refused at the client's own `redirect_uri`
-  (`error=invalid_request`), if that URI is registered. Any other URI still gets the error page.
-
-### Fixed
-
-- `infra/axiam-tech-vm`: `axiam-tech-up` and `axiam-tech-data` refuse to run at the same time on the VM.
-- `infra/axiam-tech-vm`: the checks count the server's warnings since its last start only, as they say.
-
-- `just conformance-register` and `conformance-register-basic` work for an administrator with MFA: they ask
-  for a TOTP code instead of reporting a failed login.
-- The conformance registrars sign in with OPAQUE where the organization offers or requires it, and give the
-  test user an OPAQUE record. They never send a password to an organization that requires OPAQUE.
-- `just conformance-register-basic` reports why AXIAM refused to save `sensitive_scopes_enabled`, and leaves the
-  settings alone when it is on already.
-- Expired conformance client certificates are renewed: `gen-certs.sh` kept them for good, and AXIAM refused them
-  with `certificate_expired`. `just conformance-renew-certs` also updates the registered thumbprint.
-- `run-plan.sh` says when a module is waiting for `just conformance-drive`.
-- The conformance registrars trust a publicly issued certificate when `AXIAM_ADMIN_BASE_URL` names a deployed
-  AXIAM rather than the local rig.
-- The conformance registrars create the clients and the test user in the tenant `AXIAM_TENANT_ID` names, instead
-  of replacing it with the administrator's own.
-- The conformance `private_key_jwt` clients are registered with PS256 keys instead of ES256, so the suite runs
-  its RS256 refusal module instead of skipping it. Run `just conformance-register` again to get them.
 ### Security
 
 - **Breaking.** The server refuses to start when `AXIAM__AUTH__JWT_PRIVATE_KEY_PEM` and
@@ -129,7 +89,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   given, or drops or misplaces the link its mail needs. A mail with a link may not contain forms, or styles
   that load something (`url()`, `@font-face`)
   ([#1110](https://github.com/ilpanich/axiam/issues/1110)).
-
 - The signature algorithm of each passkey and security key is recorded and shown: an optional `algorithm`
   (`ES256`, `EdDSA`, `RS256`, …) on the MFA method list, the registration response and the attestation
   compliance report, and in the admin UI. Existing credentials are filled in the background at start. Schema
@@ -176,6 +135,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
 - The server warns at start when a next or previous JWT public key is set in the environment only, while
   another secret provider is configured ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
+- `infra/axiam-tech-vm`: `./run.sh upgrade-stack` replaces SurrealDB, RabbitMQ and Vault on the running VM without a
+  new AXIAM release, and `rollback-stack` puts the earlier versions back with their data. See
+  [UPGRADE-STACK.md](infra/axiam-tech-vm/UPGRADE-STACK.md).
+- `just conformance-register-logout` and `conformance-run-logout`: the OpenID Connect RP-Initiated Logout and
+  Back-Channel Logout certification plans.
 
 ### Changed
 
@@ -195,6 +159,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   organization cannot be opened or changed. `search` now works, by name, slug or ID, and `total` counts the
   matches. The admin console shows other organizations without a link or controls
   ([#1116](https://github.com/ilpanich/axiam/issues/1116)).
+- `/oauth2/end_session` asks "Do you want to sign out?" when the `id_token_hint` is missing, invalid or for another
+  session and the browser still holds a live one, as RP-Initiated Logout 1.0 §2 requires. It used to sign the
+  browser out without asking. Send a valid `id_token_hint` for a logout with no question. See
+  [logout.md](docs/api/logout.md#when-the-person-is-asked).
+- `/oauth2/end_session` always answers an accepted request with a `302` to `/oauth2/authorize/logout`, also with a
+  valid `id_token_hint`; the redirect to the application, or the signed-out page, comes from there.
+- The signed-out page says when the `post_logout_redirect_uri` was not registered.
+- An authorization request that a `require_par` client did not push is refused at the client's own `redirect_uri`
+  (`error=invalid_request`), if that URI is registered. Any other URI still gets the error page.
 
 ### Fixed
 
@@ -221,7 +194,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A CA whose database row is refused no longer leaves its private key at Vault. The key is deleted only
   when a read confirms there is no row; otherwise it is kept and named in the log
   ([#1125](https://github.com/ilpanich/axiam/issues/1125)).
-
 - A forced first-factor enrolment sends the SSF `credential-change` as soon as the factor is stored. Until now a
   TOTP setup whose sign-in then failed, and a passkey setup whose account could not be marked as requiring
   MFA, stored the factor and told no receiver ([#1122](https://github.com/ilpanich/axiam/issues/1122)).
@@ -298,6 +270,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the current version. Every field is now carried over, and the seeder refuses a write that would drop one.
   `vault-status` knows both keys. If you use the seeder, see the upgrade notes
   ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
+- `infra/axiam-tech-vm`: `axiam-tech-up` and `axiam-tech-data` refuse to run at the same time on the VM.
+- `infra/axiam-tech-vm`: the checks count the server's warnings since its last start only, as they say.
+- `just conformance-register` and `conformance-register-basic` work for an administrator with MFA: they ask
+  for a TOTP code instead of reporting a failed login.
+- The conformance registrars sign in with OPAQUE where the organization offers or requires it, and give the
+  test user an OPAQUE record. They never send a password to an organization that requires OPAQUE.
+- `just conformance-register-basic` reports why AXIAM refused to save `sensitive_scopes_enabled`, and leaves the
+  settings alone when it is on already.
+- Expired conformance client certificates are renewed: `gen-certs.sh` kept them for good, and AXIAM refused them
+  with `certificate_expired`. `just conformance-renew-certs` also updates the registered thumbprint.
+- `run-plan.sh` says when a module is waiting for `just conformance-drive`.
+- The conformance registrars trust a publicly issued certificate when `AXIAM_ADMIN_BASE_URL` names a deployed
+  AXIAM rather than the local rig.
+- The conformance registrars create the clients and the test user in the tenant `AXIAM_TENANT_ID` names, instead
+  of replacing it with the administrator's own.
+- The conformance `private_key_jwt` clients are registered with PS256 keys instead of ES256, so the suite runs
+  its RS256 refusal module instead of skipping it. Run `just conformance-register` again to get them.
 
 ## [1.8.0] - 2026-12-28
 

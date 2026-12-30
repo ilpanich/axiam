@@ -177,6 +177,9 @@ that changes an answer, a default or a public type and therefore needs the maint
 - Two e2e scripts look for the organization on the first page only; some pass test passwords as
   arguments.
 - `release.yml` does not check the CBOM against its schema.
+- `coverage.yml` starts a broker, but does not run the `#[ignore]`d broker tests that `ci.yml` runs. The
+  measured coverage of `axiam-amqp` is therefore far below the real one (`confirm.rs` 6 %,
+  `cache_invalidation.rs` 53 %).
 - Counts in section 3 of the design document are stale; `oidc-conformance.md` row 173 is pending.
 - The guide advises to run 1.9 "until you are satisfied" before the at-rest format is switched, while
   the VM script switches right after its health checks when asked to.

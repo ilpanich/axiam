@@ -317,12 +317,14 @@ account was activated since, the next activating write (or SCIM write) sends the
 
 ## Discovery without an issuer URL no longer lists `private_key_jwt` (#1115)
 
-**What changes.** Without an absolute `http(s)` issuer URL, the discovery documents leave out
+**What changes.** When the issuer is a URL but not an absolute `http(s)` one, the discovery documents leave out
 `private_key_jwt`, the three `…_endpoint_auth_signing_alg_values_supported` members and
 `backchannel_authentication_request_signing_alg_values_supported`.
 
-**Who is affected.** Only deployments with `AXIAM__AUTH__OAUTH2_ISSUER_URL` unset or not a URL, where every
-assertion and every signed CIBA request was refused already.
+**Who is affected.** Only deployments with `AXIAM__AUTH__OAUTH2_ISSUER_URL` unset and an
+`AXIAM__AUTH__JWT_ISSUER` that is a URL of another scheme (`urn:axiam`, `localhost:8090`), where every
+assertion and every signed CIBA request was refused already. With an issuer that is no URL at all, such as
+the default `axiam`, the discovery documents answer `500`, as before.
 
 **What to do.** To use the method, set the issuer URL.
 
@@ -425,6 +427,9 @@ scripts or proxies that expect the redirect to the application, or a page, as th
 
 **What to do.** Send the ID token as `id_token_hint`. A proxy with a list of allowed paths must also let `GET` and
 `POST` on `/oauth2/authorize/logout` through (and on `/t/<tenant>/oauth2/authorize/logout`).
+
+During a rolling upgrade, while 1.8 replicas remain, a logout that reaches one of them on
+`/oauth2/authorize/logout` still ends the session without asking.
 
 ## A request that had to be pushed is refused at the application
 

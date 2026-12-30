@@ -1483,7 +1483,7 @@ export const OPERATE_PAGES: DocPage[] = [
           },
           {
             label: "SDK contract §36 — the network namespace",
-            href: `${GH_BLOB}/sdks/CONTRACT.md#§36-network-segments-reply-profiles-and-the-radius-decision-contract-162`,
+            href: `${GH_BLOB}/sdks/CONTRACT.md#36-network-segments-reply-profiles-and-the-radius-decision-contract-162`,
             note: "The twelve management operations every SDK implements, their shapes, conflict codes and errors, and why the decision route is not SDK surface.",
           },
           {

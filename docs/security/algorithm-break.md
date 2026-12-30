@@ -71,7 +71,7 @@ must do it, and often new SDK versions too.
 | Family | Registry ids | What an attacker gains | By configuration today | Needs a release | Still exposed afterwards |
 |---|---|---|---|---|---|
 | Ed25519 | `jwt-signing`, `client-jws`, `federation-id-token`, `tls-peer-signature`, `x509-issuance`, `x509-chain-signature`, `pgp-signature` | Tokens for any principal; client assertions; certificates | Cut off access ([3.1](#31-jwt-signing)); clients and CAs move to another algorithm | AXIAM's own tokens (there is no second JWT algorithm, [#1109](https://github.com/ilpanich/axiam/issues/1109) is postponed) | Anything a resource server accepted on the strength of a forged token |
-| RSA (PKCS#1 v1.5, PSS) | `client-jws`, `federation-id-token`, `fido-metadata`, `webauthn`, `saml-signature-in`, `saml-signature-out`, `x509-issuance`, `x509-chain-signature`, `tls-peer-signature`, `tls-cipher-suites`, `pgp-signature`, `pgp-session-key` | Forged SAML assertions, ID tokens, certificates; reading OpenPGP exports | Move clients, CAs and OpenPGP keys off RSA; narrow or disable providers; turn the SAML identity provider off | SAML signing (RSA only), incoming SAML algorithms, the metadata signature | Signatures already relied on; exported files |
+| RSA (PKCS#1 v1.5, PSS) | `client-jws`, `federation-id-token`, `fido-metadata`, `webauthn`, `saml-signature-in`, `saml-signature-out`, `x509-issuance`, `x509-chain-signature`, `tls-peer-signature`, `tls-cipher-suites`, `pgp-signature`, `pgp-session-key` | Forged SAML assertions, ID tokens, certificates; reading OpenPGP exports | Move clients, CAs and OpenPGP signing keys off RSA; stop encrypted exports; narrow or disable providers; turn the SAML identity provider off | SAML signing (RSA only), incoming SAML algorithms, the metadata signature | Signatures already relied on; exported files |
 | ECDSA | `client-jws`, `federation-id-token`, `apple-client-secret`, `webauthn`, `saml-signature-in`, `x509-issuance`, `x509-ec-signature`, `x509-chain-signature`, `tls-peer-signature` | As above, for ECDSA keys; passkey sign-in as the user | Move clients and CAs; remove passkeys | Which passkey algorithms are offered; Sign in with Apple | Passkeys registered again with the same algorithm |
 | SHA-256 as a plain digest | `jwt-key-id`, `native-login-nonce`, `pkce`, `jwk-thumbprint`, `dpop-access-token-hash`, `stored-token-digest`, `revocation-feed`, `content-digest`, `erased-email-placeholder`, `certificate-fingerprint`, `x509-key-identifier`, `client-secret-hash` (old rows) | With preimages: certificate or key substitution, use of copied token digests | Protect the database; end sessions | All of it | Copies of the database |
 | SHA-1 | `breached-password-lookup`, `totp`, `saml-signature-in` (opt-in), `x509-chain-signature`, `x509-key-identifier`, `pgp-encryption` (integrity), `saml-test-support` | Collisions: forged SAML or certificate signatures made with SHA-1 | Keep `allow_sha1_signatures` off; turn off the breached-password check | SHA-1 certificate chains, TOTP, OpenPGP exports | Old exports |
@@ -91,10 +91,14 @@ API paths assume an administrator token with the matching permission.
 **Changing a setting (3.3, 3.8, 3.9).** `PUT /api/v1/organizations/{org_id}/settings`
 and `PUT /api/v1/tenants/{tenant_id}/settings` **replace the whole object**. A
 field you leave out goes back to its default, or a tenant loses its stricter
-value for it, `mfa_enforced` included. So `GET` it first, keep that answer for
-the way back, change the one field, and send all of the settings back; for a
-tenant, send its own overrides only, not the values it inherits. `DELETE` on the
-tenant's settings removes **every** override; use it only if there is no other.
+value for it, `mfa_enforced` included. The organization's `GET` answer groups the
+fields (`password`, `lockout`, `mfa`, ...); its `PUT` takes them without the
+groups. So `GET` it first, keep the answer for the way back, and send every field
+of every group at the top level, with the one change. For a tenant, send its own
+overrides only, not the values it inherits. `GET` on the tenant's settings answers
+`404` when it has none: the way back is then `DELETE`. In the answer, a field that
+is `null` or missing is inherited. `DELETE` removes **every** override; use it
+only if there is no other.
 The tenant routes work only for the tenant you are signed in to: repeat the step
 in each tenant that has overrides.
 
@@ -367,7 +371,7 @@ RSA-4096 key. If RSA or SHA-256 is broken, this needs a new release; set
 
 **Signing key exposed:** issue a credential into the `next` slot
 (`POST /api/v1/tenants/{tenant_id}/saml/idp-credentials`), give service providers
-its certificate, `promote` it, and `retire` the old one.
+its certificate, then `promote` it, which retires the old one.
 
 `saml_pairwise_key` derives the persistent NameID. **Do not change it** unless
 you accept that every user gets a new account at every service provider.
@@ -464,7 +468,9 @@ send those events again from their source.
 ### 3.13 OpenPGP
 
 `pgp-signature`, `pgp-encryption`, `pgp-session-key`. Keys are `Ed25519` or
-`Rsa4096`, per tenant.
+`Rsa4096`, per tenant. `Ed25519` keys sign only; encrypted exports need
+`Rsa4096`, so if RSA is broken there is no sound choice for exports until a new
+release.
 
 1. `GET /api/v1/pgp-keys`; create a key of a sound type (`POST /api/v1/pgp-keys`);
    give its public key to whoever verifies or decrypts.

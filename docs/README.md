@@ -135,11 +135,11 @@ is restated here.
   [8i, CIBA](../claude_dev/design-document.md#8i-ciba-client-initiated-backchannel-authentication) and
   [8j, The Minimal Deployment Profile](../claude_dev/design-document.md#8j-the-minimal-deployment-profile-no-broker)
 - Contract — [`../sdks/CONTRACT.md`](../sdks/CONTRACT.md):
-  [§29 SAML service provider registration](../sdks/CONTRACT.md#§29-saml-service-provider-registration-management-api-contract-155),
-  [§30 Directory configuration](../sdks/CONTRACT.md#§30-directory-configuration-management-api-contract-154),
-  [§31 Outbound SCIM targets](../sdks/CONTRACT.md#§31-outbound-scim-targets-management-api-contract-157),
-  [§32 SSF stream registration and the receiver helper](../sdks/CONTRACT.md#§32-ssf-stream-registration-and-the-receiver-helper-contract-156),
-  [§33 CIBA](../sdks/CONTRACT.md#§33-ciba--client-initiated-backchannel-authentication-contract-158)
+  [§29 SAML service provider registration](../sdks/CONTRACT.md#29-saml-service-provider-registration-management-api-contract-155),
+  [§30 Directory configuration](../sdks/CONTRACT.md#30-directory-configuration-management-api-contract-154),
+  [§31 Outbound SCIM targets](../sdks/CONTRACT.md#31-outbound-scim-targets-management-api-contract-157),
+  [§32 SSF stream registration and the receiver helper](../sdks/CONTRACT.md#32-ssf-stream-registration-and-the-receiver-helper-contract-156),
+  [§33 CIBA](../sdks/CONTRACT.md#33-ciba--client-initiated-backchannel-authentication-contract-158)
 - Website guides —
   [LDAP and Active Directory](https://ilpanich.github.io/axiam/#/docs/directory),
   [AXIAM as a SAML identity provider](https://ilpanich.github.io/axiam/#/docs/saml-idp),

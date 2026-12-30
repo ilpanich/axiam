@@ -543,7 +543,7 @@ export const OAUTH2_PAGES: DocPage[] = [
         links: [
           { label: "Dynamic client registration", href: "https://github.com/ilpanich/axiam/blob/main/docs/admin/dynamic-client-registration.md", note: "every policy field, the error codes, the sweeper and its second clock, MCP Inspector translated from Keycloak's guide" },
           { label: "The client configuration endpoint (RFC 7592)", href: "https://github.com/ilpanich/axiam/blob/main/docs/admin/dynamic-client-registration.md#the-client-configuration-endpoint-rfc-7592", note: "read, update and delete with the registration access token; rotation, refusals, what deletion revokes" },
-          { label: "SDK contract §28.12", href: "https://github.com/ilpanich/axiam/blob/main/sdks/CONTRACT.md#§2812-rfc-7592-client-configuration-operations-contract-153", note: "the three SDK operations and why the token is Sensitive" },
+          { label: "SDK contract §28.12", href: "https://github.com/ilpanich/axiam/blob/main/sdks/CONTRACT.md#2812-rfc-7592-client-configuration-operations-contract-153", note: "the three SDK operations and why the token is Sensitive" },
         ],
       },
       { type: "h", id: "client-id-metadata", text: "Client ID metadata documents" },

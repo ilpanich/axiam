@@ -1728,9 +1728,9 @@ use that value either, so go through this in order:
    | `federation_config` | `PUT /api/v1/federation-configs/{id}` with `client_secret` | Nothing, if you enter the same secret again |
    | `email_config` | `PUT /api/v1/organizations/{org_id}/email-config` or `/api/v1/tenants/{tenant_id}/email-config`, with the password or API key. Left empty, the damaged one stays | Nothing, as above |
    | `directory_config` | `PATCH /api/v1/tenants/{tenant_id}/directory` with `bind_secret` | Nothing, as above |
-   | `scim_target` | `PUT /api/v1/scim-targets/{id}` with `credential` | Nothing, as above |
-   | `ssf_stream` | `PUT /api/v1/tenants/{tenant_id}/ssf/streams/{id}` with `authorization_header` | Nothing, as above |
-   | `saml_idp_credential` | Create a new one, then `POST /api/v1/tenants/{tenant_id}/saml/idp-credentials/{id}/retire` | Service providers need the new certificate |
+   | `scim_target` | `PUT /api/v1/scim-targets/{id}` with the whole object from `GET`, plus `credential` (the `PUT` replaces the object) | Nothing, as above |
+   | `ssf_stream` | `PUT /api/v1/tenants/{tenant_id}/ssf/streams/{id}` with the whole object from `GET`, plus `authorization_header` (the `PUT` replaces the object) | Nothing, as above |
+   | `saml_idp_credential` | If the row is `active`: create a credential in the `next` slot, then `POST /api/v1/tenants/{tenant_id}/saml/idp-credentials/{new id}/promote`, which retires the damaged one. If it is `next`: `POST .../{id}/retire` | Service providers need the new certificate |
 
 3. **Three kinds have no such way**: the key of a CA, of an OpenPGP key and the
    OPAQUE setup of a tenant. Nor has a `saml_idp_credential` whose tenant no
@@ -2787,7 +2787,7 @@ producers and consumers together (SA-14), keep
 `AXIAM__AUTH__REQUIRE_ACCESS_TOKEN_TYP=false` for the length of a mixed-version
 rollout only (SA-03), and re-sync the SDKs afterwards: the SDK contract is
 1.69 (1.68 plus the logout-token `kid` and the AMQP requester rules of
-[§34.13](../../sdks/CONTRACT.md#§3413-contract-169--the-logout-token-kid-and-the-authz-requester-rules))
+[§34.13](../../sdks/CONTRACT.md#3413-contract-169--the-logout-token-kid-and-the-authz-requester-rules))
 and every SDK ships it as 1.4.0.
 
 ### SA-01 — bootstrap needs the setup token on every path
@@ -5430,6 +5430,10 @@ The exception applies to the first hop only; redirect targets are always
 validated strictly, and cloud metadata endpoints stay unreachable even for an
 allowlisted host. Every use is logged.
 
+The exception is about the address only. The certificate of such a host must
+chain to a public CA: a private CA is not accepted for webhooks, SCIM, SSF,
+federation or mail, and `SSL_CERT_FILE` does not change that.
+
 **Guarded fetches do not use an egress proxy.** These fetches ignore
 `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (and their lowercase forms) even
 when the server process has them set. The guard validates one resolved address
@@ -5561,7 +5565,7 @@ across every organization), SSF is inactive for every tenant, exactly as if
 `ssf_enabled` were off, and turning `ssf_enabled` on is refused with `400`. The
 tenant count is re-read at least once a minute, and at once on the instance that
 creates a tenant. A single-tenant deployment keeps the root issuer. See
-[contract §32.3 rule 13](../../sdks/CONTRACT.md#§323-server-rules-every-sdk-can-observe-normative).
+[contract §32.3 rule 13](../../sdks/CONTRACT.md#323-server-rules-every-sdk-can-observe-normative).
 
 ### The three discovery forms
 

@@ -384,6 +384,12 @@ pub async fn request_account_export<C: Connection + Clone>(
     Ok(HttpResponse::Ok().json(QueuedResponse { queued: true }))
 }
 
+/// The body of a personal data export as the OpenAPI document names it: raw
+/// bytes, so that a generated client hands the file over as it was sent.
+#[derive(utoipa::ToSchema)]
+#[schema(value_type = String, format = Binary)]
+pub struct AccountExportFile(pub Vec<u8>);
+
 /// `GET /api/v1/account/export/{token}`
 ///
 /// Single-use download of the GDPR export blob (D-13).  Looks up the job by
@@ -401,7 +407,9 @@ pub async fn request_account_export<C: Connection + Clone>(
     tag = "gdpr",
     params(("token" = String, Path, description = "Single-use download token")),
     responses(
-        (status = 200, description = "Export JSON"),
+        (status = 200, description = "The personal data export, a JSON document. The link is \
+             spent once this answer is sent", content_type = "application/json",
+             body = AccountExportFile),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Forbidden: the token is not a console sign-in's (AXIAM minted it for an OAuth2 client), the caller may not download another user's export, or the export was already used or has expired"),
         (status = 404, description = "Token not found or expired"),

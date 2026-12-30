@@ -183,6 +183,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The OpenAPI document declares the bodies of `GET /api/v1/account/export/{token}` (JSON) and
+  `POST /api/v1/organizations/{org_id}/tenants/{tenant_id}/audit-export` (NDJSON) as binary. It named none, so the
+  SDKs' `privacy.download_export` and `tenants.export_audit` returned nothing, and a personal export was lost
+  with its single-use link. In `sdks/management-registry.json` both have the new response kind `bytes`; the
+  generator now stops at a success body it cannot classify. The server's answers are unchanged.
 - A webhook delivery that failed after the host had resolved (refused connection, TLS, timeout) is logged as
   "the request failed" with that kind, not as "failed to resolve host".
 - The server warns at start when `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` is set and no previous JWT key is

@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.8.0",
-    "x-axiam-spec-digest": "sha256:0f3d6fe7da5a9cff1ebc6f8cdc503c14b6de02d053cbcd65a9b5cf6d35db90ee"
+    "x-axiam-spec-digest": "sha256:74f49ef66e73d3058e4a68c92a41ecfc264f4d6175aa42aeb4d65bd16c0565e4"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -855,7 +855,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Export JSON"
+            "description": "The personal data export, a JSON document. The link is spent once this answer is sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountExportFile"
+                }
+              }
+            }
           },
           "401": {
             "description": "Not authenticated"
@@ -8581,7 +8588,11 @@
           "200": {
             "description": "Newline-delimited audit entries, then a manifest line",
             "content": {
-              "application/x-ndjson": {}
+              "application/x-ndjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditExportFile"
+                }
+              }
             }
           },
           "403": {
@@ -18520,6 +18531,11 @@
   },
   "components": {
     "schemas": {
+      "AccountExportFile": {
+        "type": "string",
+        "format": "binary",
+        "description": "The body of a personal data export as the OpenAPI document names it: raw\nbytes, so that a generated client hands the file over as it was sent."
+      },
       "AccountLockReport": {
         "type": "object",
         "description": "A report filed by the owner of an old address through an email-change\nnotice: \"this change was not me, lock the account\".",
@@ -18974,6 +18990,11 @@
           "groups",
           "roles"
         ]
+      },
+      "AuditExportFile": {
+        "type": "string",
+        "format": "binary",
+        "description": "The body of an audit export as the OpenAPI document names it: raw bytes,\nbecause the manifest line vouches for the exact bytes before it."
       },
       "AuditLogEntry": {
         "type": "object",

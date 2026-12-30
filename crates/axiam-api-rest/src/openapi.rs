@@ -550,6 +550,8 @@ use crate::handlers;
         crate::handlers::ca_certificates::MtlsTrustAnchorResponse,
         crate::handlers::ca_certificates::MigrateCustodyResponse,
         crate::handlers::crl::DerCrl,
+        crate::handlers::gdpr::AccountExportFile,
+        crate::handlers::tenants::AuditExportFile,
         crate::handlers::permissions::GrantedScope,
         handlers::permissions::CreatePermissionRequest,
         handlers::permissions::GrantPermissionRequest,

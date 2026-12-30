@@ -935,19 +935,34 @@ def _shape(
 def _response_shape(
     spec: dict[str, Any], op: dict[str, Any], index: dict[str, str]
 ) -> dict[str, Any]:
-    """Classify the success response: none / object / array / paginated envelope."""
+    """Classify the success response: none / bytes / object / array / paginated envelope.
+
+    ``bytes`` is a body whose schema is a binary string, whatever its media type
+    (CONTRACT §27.8, "Raw bodies"). A declared body of any other shape that is not
+    JSON is an error: calling it ``none`` would make every SDK discard it.
+    """
     for status in ("200", "201", "202", "204"):
         resp = op.get("responses", {}).get(status)
         if resp is None:
             continue
-        content = resp.get("content", {}).get("application/json")
-        if content is None:
+        content = resp.get("content", {})
+        if not content:
             return {"status": int(status), "kind": "none", "schema": None}
-        schema = content["schema"]
+        media_type, body = next(iter(content.items()))
+        schema = body.get("schema") or {}
         if "$ref" in schema:
             resolved = _resolve_ref(spec, schema["$ref"])
         else:
             resolved = schema
+        raw = resolved.get("type") == "string" and resolved.get("format") == "binary"
+        if len(content) > 1 or not schema or not (raw or media_type == "application/json"):
+            raise SystemExit(
+                f"cannot classify the success body of {op.get('operationId')!r}: "
+                f"{', '.join(content)}. Declare one media type, application/json or a "
+                f"binary-string schema (see DerCrl in handlers/crl.rs)"
+            )
+        if raw:
+            return {"status": int(status), "kind": "bytes", "schema": None}
         if resolved.get("type") == "array":
             return _shape(int(status), "array", resolved.get("items"), index)
         props = resolved.get("properties", {})
@@ -1262,13 +1277,44 @@ def _self_test() -> int:
     if reg is not None and "projected_fields" in reg["namespaces"]["things"]["operations"]["list"]["response"]:
         failures.append("projected_fields emitted on a response that projects nothing")
 
+    # 7. A binary-string body is `bytes`, whatever its media type and whether the
+    #    schema is named or inline. Both exports were `none` until contract 1.76,
+    #    and every SDK threw the only copy of a personal export away.
+    raw = {"type": "string", "format": "binary"}
+    for media, schema in (
+        ("application/json", {"$ref": "#/components/schemas/RawBody"}),
+        ("application/x-ndjson", raw),
+    ):
+        spec = copy.deepcopy(_FIXTURE_BASE)
+        spec["components"]["schemas"]["RawBody"] = raw
+        spec["paths"]["/api/v1/things"]["get"]["responses"]["200"]["content"] = {
+            media: {"schema": schema}
+        }
+        reg = expect_ok(f"raw {media} body", spec)
+        if reg is not None:
+            resp = reg["namespaces"]["things"]["operations"]["list"]["response"]
+            if resp != {"status": 200, "kind": "bytes", "schema": None}:
+                failures.append(f"raw {media} body not classified as bytes: {resp}")
+
+    # 8. A success body this script cannot classify stops the build; it must
+    #    not become `none`, which tells eleven SDKs to drop it.
+    thing = {"schema": {"$ref": "#/components/schemas/Thing"}}
+    for label, content in (
+        ("unknown media type", {"application/x-ndjson": thing}),
+        ("body without a schema", {"application/x-ndjson": {}}),
+        ("two media types", {"application/json": thing, "text/csv": {"schema": raw}}),
+    ):
+        spec = copy.deepcopy(_FIXTURE_BASE)
+        spec["paths"]["/api/v1/things"]["get"]["responses"]["200"]["content"] = content
+        expect_fail(label, spec, "cannot classify the success body")
+
     use(saved)
     SENSITIVE_FIELDS = saved_sensitive
     if failures:
         for f in failures:
             print(f"FAIL: {f}", file=sys.stderr)
         return 1
-    print("OK: self-test passed (8 cases)")
+    print("OK: self-test passed (13 cases)")
     return 0
 
 

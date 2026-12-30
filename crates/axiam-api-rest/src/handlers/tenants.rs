@@ -943,6 +943,12 @@ pub async fn delete<C: Connection + Clone>(
     Ok(HttpResponse::NoContent().finish())
 }
 
+/// The body of an audit export as the OpenAPI document names it: raw bytes,
+/// because the manifest line vouches for the exact bytes before it.
+#[derive(utoipa::ToSchema)]
+#[schema(value_type = String, format = Binary)]
+pub struct AuditExportFile(pub Vec<u8>);
+
 /// `POST /api/v1/organizations/{org_id}/tenants/{tenant_id}/audit-export`
 ///
 /// Streams the tenant's complete audit trail as newline-delimited JSON, one
@@ -968,7 +974,7 @@ pub async fn delete<C: Connection + Clone>(
     ),
     responses(
         (status = 200, description = "Newline-delimited audit entries, then a \
-             manifest line", content_type = "application/x-ndjson"),
+             manifest line", content_type = "application/x-ndjson", body = AuditExportFile),
         (status = 403, description = "The caller is not an organization-level principal, or \
                                       one whose reach does not cover the tenant, or lacks \
                                       `tenants:export_audit`"),

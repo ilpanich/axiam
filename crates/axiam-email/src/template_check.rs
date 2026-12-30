@@ -31,21 +31,31 @@ const ACTION_URL: &str = "action_url";
 const ACTION_URL_TOKEN: &str = "{{action_url}}";
 
 /// Elements whose content a client reads by other rules than ordinary markup,
-/// or which load another document. Refused where the link must be protected.
+/// which load another document, or which send what they hold to a server of the
+/// author's choice. Refused where the link must be protected.
 const REFUSED_ELEMENTS: &[&str] = &[
     "base",
+    "button",
+    "datalist",
     "embed",
+    "form",
     "frame",
     "frameset",
     "iframe",
+    "input",
+    "isindex",
+    "keygen",
     "link",
     "math",
     "noembed",
     "noframes",
     "noscript",
     "object",
+    "optgroup",
+    "option",
     "plaintext",
     "script",
+    "select",
     "svg",
     "template",
     "textarea",
@@ -174,10 +184,10 @@ pub fn check_template(
     if linked && !text_body.trim().is_empty() && text_body.len() <= MAX_BODY_BYTES {
         if !text_body.contains(ACTION_URL_TOKEN) {
             violations.push("text_body: must contain {{action_url}}".to_owned());
-        } else if !stands_alone(text_body, &['<']) {
+        } else if !stands_alone(text_body, true) {
             violations.push(
-                "text_body: {{action_url}} must stand on its own, after a space or a line \
-                 break, not inside a longer address"
+                "text_body: {{action_url}} must stand on its own, with a space or a line break \
+                 before and after it, not inside a longer address"
                     .to_owned(),
             );
         }
@@ -211,46 +221,126 @@ fn placeholder_violation(text: &str, allowed: &[&str]) -> Option<String> {
     None
 }
 
-/// Whether every `{{action_url}}` in `text` starts the text, follows white
-/// space, or follows one of `also_after`: anything else could make it the tail
-/// of a longer address, which a client would turn into a link of its own.
-fn stands_alone(text: &str, also_after: &[char]) -> bool {
-    text.match_indices(ACTION_URL_TOKEN).all(|(at, _)| {
-        text[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|c| c.is_ascii_whitespace() || also_after.contains(&c))
+/// Whether every `{{action_url}}` in `text` has white space or an end of the
+/// text on both sides, or a `<` after it: anything else could join it to a
+/// longer address, which a client would turn into a link of its own. With
+/// `angle`, `<{{action_url}}>` and a `<` before it are accepted too.
+fn stands_alone(text: &str, angle: bool) -> bool {
+    text.match_indices(ACTION_URL_TOKEN).all(|(at, token)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + token.len()..].chars().next();
+        let opened = angle && before == Some('<');
+        (opened || before.is_none_or(|c| c.is_ascii_whitespace()))
+            && after.is_none_or(|c| c.is_ascii_whitespace() || c == '<' || (opened && c == '>'))
     })
+}
+
+/// Whether `css` can load something, or cannot be told not to: what it loads may
+/// depend on what the mail shows (a font per character), and so on the link.
+///
+/// Escapes are refused outright, and so are placeholders, whose values are not
+/// checked. A comment may split a word for one client and not for another, so
+/// the text is read with its comments and without them.
+fn css_loads(css: &str) -> bool {
+    if css.contains('\\') || css.contains("{{") {
+        return true;
+    }
+    let css: String = css
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let mut bare = String::with_capacity(css.len());
+    let mut rest = css.as_str();
+    while let Some((before, comment)) = rest.split_once("/*") {
+        bare.push_str(before);
+        rest = comment.split_once("*/").map_or("", |(_, after)| after);
+    }
+    bare.push_str(rest);
+    [
+        "@font-face",
+        "@import",
+        "url(",
+        "image-set(",
+        "src(",
+        "src:",
+    ]
+    .iter()
+    .any(|loads| css.contains(loads) || bare.contains(loads))
+}
+
+/// [`css_loads`] for a `style` attribute, where a character may also be written
+/// as a character reference. Only the quotes and `&amp;` are accepted as such.
+fn style_attribute_loads(value: &str) -> bool {
+    css_loads(value)
+        || value.match_indices('&').any(|(at, _)| {
+            !["&quot;", "&apos;", "&#34;", "&#39;", "&amp;"]
+                .iter()
+                .any(|known| value[at..].starts_with(known))
+        })
+}
+
+/// The markup inside a conditional comment (`<!--[if mso]>…<![endif]-->`), which
+/// Outlook reads although it stands in a comment. `Ok(None)` for an ordinary
+/// comment, and for the one that opens a part for every other client
+/// (`<!--[if !mso]><!-->`), which holds no markup.
+fn conditional_markup(comment: &str) -> Result<Option<&str>, &'static str> {
+    const RULE: &str = "has a conditional comment that cannot be checked: write \
+                        <!--[if mso]>…<![endif]-->, with every tag inside it closed by its >";
+    let condensed: String = comment
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if !condensed.starts_with("[if") && !condensed.contains("<![if") {
+        return Ok(None);
+    }
+    let (condition, content) = comment
+        .strip_prefix('[')
+        .and_then(|c| c.split_once("]>"))
+        .ok_or(RULE)?;
+    if !condition
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '(' | ')' | '!' | '&' | '|' | '.'))
+    {
+        return Err(RULE);
+    }
+    if matches!(content.trim_ascii(), "<!" | "<!--") {
+        return Ok(None);
+    }
+    const END: &str = "<![endif]";
+    content
+        .len()
+        .checked_sub(END.len())
+        .filter(|&at| content.is_char_boundary(at) && content[at..].eq_ignore_ascii_case(END))
+        .map(|at| Some(&content[..at]))
+        .ok_or(RULE)
 }
 
 const UNREADABLE: &str = "has markup that cannot be checked: write a `<` in text as &lt;, quote \
                           every attribute value, and close every comment and tag";
+
+const STYLE_RULE: &str = "a <style> block or style attribute must not load anything (url(), \
+                          image-set(), src, @font-face, @import), nor use a placeholder, a \
+                          backslash or, in a block, an attribute selector; in an attribute only \
+                          quotes and & may be written as character references";
 
 /// Walks the HTML of a mail that carries a link. `Ok(true)` when some `<a>`
 /// has `{{action_url}}` as its whole `href`.
 fn scan_html(html: &str) -> Result<bool, &'static str> {
     let mut rest = html;
     let mut linked = false;
-    // The character before the current text run: a tag ends with `>`.
-    let mut after_tag = false;
     loop {
         let (text, markup) = rest.split_at(rest.find('<').unwrap_or(rest.len()));
-        let starts_text = after_tag && text.starts_with(ACTION_URL_TOKEN);
-        let checked = if starts_text {
-            &text[ACTION_URL_TOKEN.len()..]
-        } else {
-            text
-        };
-        if !stands_alone(checked, &[]) || (starts_text && checked.starts_with(ACTION_URL_TOKEN)) {
+        if !stands_alone(text, false) {
             return Err(
-                "{{action_url}} in text must stand on its own, after a space or a tag, \
-                        not inside a longer address",
+                "{{action_url}} in text must stand on its own, with a space or a tag before \
+                 and after it, not inside a longer address",
             );
         }
         if markup.is_empty() {
             return Ok(linked);
         }
-        after_tag = true;
 
         if let Some(comment) = markup.strip_prefix("<!--") {
             let end = comment.find("-->").ok_or(UNREADABLE)?;
@@ -261,6 +351,9 @@ fn scan_html(html: &str) -> Result<bool, &'static str> {
             }
             if body.contains(ACTION_URL_TOKEN) {
                 return Err("{{action_url}} must not be inside a comment");
+            }
+            if let Some(markup) = conditional_markup(body)? {
+                scan_html(markup)?;
             }
             rest = &comment[end + 3..];
         } else if let Some(declaration) = markup.strip_prefix("<!") {
@@ -283,8 +376,8 @@ fn scan_html(html: &str) -> Result<bool, &'static str> {
             let (name, tail) = take_name(&markup[1..]).ok_or(UNREADABLE)?;
             if REFUSED_ELEMENTS.contains(&name.as_str()) {
                 return Err(
-                    "must not use script, svg, math, iframe, object, embed, template, textarea, \
-                     link, base or similar elements",
+                    "must not use script, svg, math, iframe, object, embed, template, link, \
+                     base, form, input, button, select, option, textarea or similar elements",
                 );
             }
             let (attributes, tail) = take_attributes(tail)?;
@@ -295,6 +388,9 @@ fn scan_html(html: &str) -> Result<bool, &'static str> {
                 }
                 if attribute == "ping" {
                     return Err("must not use the ping attribute");
+                }
+                if attribute == "style" && style_attribute_loads(value) {
+                    return Err(STYLE_RULE);
                 }
                 if value.contains(ACTION_URL_TOKEN) {
                     if name != "a" || attribute != "href" || *value != ACTION_URL_TOKEN {
@@ -311,20 +407,12 @@ fn scan_html(html: &str) -> Result<bool, &'static str> {
                 if body.contains(ACTION_URL_TOKEN) {
                     return Err("{{action_url}} must not be inside <style> or <title>");
                 }
-                // A style sheet can select a link by its address and fetch
-                // something for it, which would send the secret on opening.
-                if name == "style"
-                    && (body.contains('[')
-                        || body.contains('\\')
-                        || body.to_ascii_lowercase().contains("@import"))
-                {
-                    return Err(
-                        "a <style> block must not use attribute selectors, backslashes or \
-                         @import",
-                    );
+                // A style sheet can also select a link by its address and
+                // fetch something for it, which sends the secret on opening.
+                if name == "style" && (body.contains('[') || css_loads(body)) {
+                    return Err(STYLE_RULE);
                 }
                 rest = &rest[end..];
-                after_tag = false;
             }
         }
     }
@@ -520,6 +608,147 @@ mod tests {
         ] {
             // The good link is there, so only the offence can refuse it.
             refused(html(&format!("{LINK}{bad}")), "html_body");
+        }
+    }
+
+    /// A style sheet that loads something can tell the server what the mail
+    /// shows, the link included, when the mail is merely opened.
+    #[test]
+    fn a_style_that_loads_something_is_refused() {
+        for ok in [
+            "<style>/* wide */ td { color: red; background-image: none }</style>",
+            "<p style=\"font-family: &quot;Segoe UI&quot;, &#39;Arial&#39;; color: #333\">x</p>",
+            "<img src=\"https://x.test/logo.png\" style='border: 0'>",
+            "<td background=\"https://x.test/bg.png\">x</td>",
+        ] {
+            assert_eq!(html(&format!("{LINK}{ok}")), Ok(()), "{ok}");
+        }
+        for css in [
+            "@font-face { font-family: a }",
+            "@FONT-FACE{font-family:a;src:local(b)}",
+            "p { background: url(https://x.test/a) }",
+            "p { background: URL ( 'https://x.test/a' ) }",
+            "p { background: u/**/rl(https://x.test/a) }",
+            "p { background: /* url(x) */ red }",
+            "p { background: /* a url(https://x.test/a) }",
+            "p { background: -webkit-image-set('https://x.test/a' 1x) }",
+            "p { background: Image-Set('https://x.test/a' 1x) }",
+            "p { background: src('https://x.test/a') }",
+            "p { src : local(a) }",
+            "p { background: u\\72l(https://x.test/a) }",
+            "@im/**/port 'https://x.test/a';",
+            "p { content: '{{username}}' }",
+        ] {
+            refused(html(&format!("{LINK}<style>{css}</style>")), "html_body");
+        }
+        for css in [
+            "background:url(https://x.test/a)",
+            "background:URL(https://x.test/a)",
+            "background:u/* */rl(https://x.test/a)",
+            "background:u\\72l(https://x.test/a)",
+            "background:u\\000072 l(https://x.test/a)",
+            "background:u&#114;l(https://x.test/a)",
+            "background:u&#x72l(https://x.test/a)",
+            "background:url&lpar;https://x.test/a)",
+            "background:u&bsol;72l(https://x.test/a)",
+            "background:u&sol;**&sol;rl(https://x.test/a)",
+            "background:image-set('https://x.test/a' 1x)",
+            "color:{{username}}",
+        ] {
+            refused(
+                html(&format!("{LINK}<p style=\"{css}\">x</p>")),
+                "html_body",
+            );
+        }
+    }
+
+    /// A form sends what its fields hold, and a field may hold the link.
+    #[test]
+    fn form_elements_are_refused() {
+        for bad in [
+            "<form action=\"https://x.test/\"></form>",
+            "<select name=\"a\"><option>{{action_url}}</option></select>",
+            "<OPTION>a</OPTION>",
+            "<optgroup label=\"a\"></optgroup>",
+            "<datalist id=\"a\"></datalist>",
+            "<input name=\"a\">",
+            "<button name=\"a\">go</button>",
+            "<isindex>",
+            "<keygen name=\"a\">",
+        ] {
+            refused(html(&format!("{LINK}{bad}")), "html_body");
+        }
+    }
+
+    /// Outlook reads a conditional comment as markup, so it is held to the
+    /// rules of the rest and leaves nothing open.
+    #[test]
+    fn a_conditional_comment_is_checked_as_markup() {
+        for ok in [
+            "<!-- a note about [if] and tables: a < b -->",
+            "<!--[if mso]><table role=\"presentation\"><tr><td><![endif]--><p>x</p>\
+             <!--[if mso]></td></tr></table><![endif]-->",
+            "<!--[if (gte mso 9)|(IE)]><v:rect fill=\"true\"></v:rect><![endif]-->",
+            "<!--[IF MSO]><style>td { color: red }</style><![ENDIF]-->",
+            "<!--[if !mso]><!--><p>x</p><!--<![endif]-->",
+            "<!--[if !mso]><!-- --><p>x</p><!--<![endif]-->",
+        ] {
+            assert_eq!(html(&format!("{ok}{LINK}")), Ok(()), "{ok}");
+        }
+        for bad in [
+            "<!--[if mso]><img src=\"https://x.test/?u=<![endif]-->",
+            "<!--[if mso]><img alt='<![endif]-->",
+            "<!--[if mso]><p <![endif]-->",
+            "<!--[if mso]><style><![endif]-->",
+            "<!--[if mso]><style>p{background:url(https://x.test/a)}</style><![endif]-->",
+            "<!--[if mso]><script>x</script><![endif]-->",
+            "<!--[if mso]><!-- <![endif]-->",
+            "<!--[if mso]><![endif]><img alt='<![endif]-->",
+            "<!--[if mso]><p>x</p>-->",
+            "<!--[if mso]-->",
+            "<!-- [if mso]><img alt='<![endif]-->",
+            "<!--[ if mso]><img alt='<![endif]-->",
+            "<!--[if mso>]><img alt='<![endif]-->",
+            "<!-- <![if mso]><img alt='<![endif]> -->",
+            "<![if mso]><p>x</p><![endif]>",
+        ] {
+            refused(html(&format!("{bad}{LINK}")), "html_body");
+        }
+    }
+
+    /// A client that makes a link of an address takes what follows into it.
+    #[test]
+    fn the_link_in_text_ends_at_a_space_a_tag_or_the_end() {
+        for ok in [
+            "<p>{{action_url}}</p>",
+            "<p>{{action_url}} now</p>",
+            "{{action_url}}",
+        ] {
+            assert_eq!(html(&format!("{LINK}{ok}")), Ok(()), "{ok}");
+        }
+        for bad in [
+            "<p>{{action_url}}.example</p>",
+            "<p>{{action_url}}.</p>",
+            "<p>see {{action_url}}&amp;a=b</p>",
+            "<p>{{action_url}}{{username}}</p>",
+        ] {
+            refused(html(&format!("{LINK}{bad}")), "html_body");
+        }
+        let text = |body| check_template(TemplateKind::PasswordReset, "s", LINK, body);
+        for ok in [
+            "{{action_url}}",
+            "{{action_url}}\nend",
+            "a {{action_url}}<b",
+        ] {
+            assert_eq!(text(ok), Ok(()), "{ok}");
+        }
+        for bad in [
+            "{{action_url}}.example",
+            "{{action_url}}, please",
+            "{{action_url}}>",
+            "<{{action_url}}.example>",
+        ] {
+            refused(text(bad), "text_body");
         }
     }
 

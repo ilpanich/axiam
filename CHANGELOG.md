@@ -115,7 +115,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`/api/v1/organizations/{org_id}/email-templates`, `/api/v1/tenants/{tenant_id}/email-templates`) and in the
   admin UI, under `email_config:read` and `email_config:write`. All twelve kinds can be stored; the database
   refused five of them (schema migration v152). A save is refused when it uses a placeholder its mail is not
-  given, or drops or misplaces the link its mail needs
+  given, or drops or misplaces the link its mail needs. A mail with a link may not contain forms, or styles
+  that load something (`url()`, `@font-face`)
   ([#1110](https://github.com/ilpanich/axiam/issues/1110)).
 
 - The signature algorithm of each passkey and security key is recorded and shown: an optional `algorithm`

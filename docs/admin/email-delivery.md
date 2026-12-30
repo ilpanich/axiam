@@ -165,16 +165,26 @@ The message names each field and rule and never repeats the text.
 The link carries a single-use secret, so nothing in the mail may send it elsewhere when the mail is merely
 opened. For a kind with a link:
 
-- `{{action_url}}` may be the whole `href` of an `<a>`, or text standing on its own (after white space or a
-  tag). It may not be inside another attribute, a longer address, a comment, `<style>` or `<title>`.
+- `{{action_url}}` may be the whole `href` of an `<a>`, or text standing on its own: white space, a tag or the
+  end of the text on both sides, so no full stop directly after it. The text body follows the same rule and
+  also accepts `<{{action_url}}>`. It may not be inside another attribute, a longer address, a comment,
+  `<style>` or `<title>`.
 - The HTML must be simple enough to check without a full parser: attribute values quoted, comments and tags
   closed, a `<` in text written `&lt;`.
-- `script`, `svg`, `math`, `iframe`, `frame`, `object`, `embed`, `template`, `textarea`, `link`, `base` and
-  a few other elements, the `ping` attribute and a repeated attribute are refused.
-- A `<style>` block may not use attribute selectors, backslashes or `@import`.
+- `script`, `svg`, `math`, `iframe`, `frame`, `object`, `embed`, `template`, `link`, `base` and a few other
+  elements, the `ping` attribute and a repeated attribute are refused. So are forms and what belongs to them:
+  `form`, `input`, `button`, `select`, `option`, `optgroup`, `datalist`, `textarea`, `keygen`, `isindex`.
+- A `<style>` block or a `style` attribute may not load anything, because what it loads can depend on what the
+  mail shows: `url()`, `image-set()`, `src`, `@font-face` and `@import` are refused, and so are placeholders and
+  backslashes. A block may not use attribute selectors. In an attribute only quotes and `&` may be written as
+  character references (`&quot;`, `&#39;`, `&amp;`). For a picture use `<img src="https://…">`.
+- An ordinary comment is ignored. A conditional comment is read as markup by Outlook, so its content must keep
+  the same rules and close every tag it opens with `>`: `<!--[if mso]>…<![endif]-->` and
+  `<!--[if !mso]><!-->…<!--<![endif]-->` are accepted, other forms are refused.
 
 What is **not** checked: the wording, other links you add, and images that load from your own servers. Such an
-image can tell that server who opened the mail. A template written straight into the database is used as it
+image can tell that server who opened the mail. The check proves that the link is in the mail, not that the
+reader can see it: CSS can hide it. A template written straight into the database is used as it
 is.
 
 ---

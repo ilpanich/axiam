@@ -4977,8 +4977,10 @@ rule 1 is the same discipline for the relying party.
    and its `error` is read before the binding is checked. The answer therefore repeats nothing of the
    query except an `error` that is one of the codes of RFC 6749 §4.1.2.1 or §5.2, compared exactly; any
    other value, and every `error_description`, is replaced by a fixed text. The status and the `error`
-   member of the body stay as they are. The glue MAY log what it received, with control characters
-   removed or escaped. **Required test:** `error=x&error_description=<text>` answers `401`, and the body
+   member of the body stay as they are. An answer to a later failure (the exchange, the checks of the ID
+   token, the transport) likewise carries no text of the token endpoint and none of an exception. The glue
+   MAY log what it received, with control characters removed or escaped. Codes of OpenID Connect such as
+   `login_required` are not on the list; the SDK's own glue never asks for `prompt=none`. **Required test:** `error=x&error_description=<text>` answers `401`, and the body
    contains neither value; `error=access_denied` may be named.
 
 This section obliges the seven SDKs that ship login glue — TypeScript, Python, Java, Kotlin, C#,
@@ -11303,7 +11305,8 @@ synchronous and asynchronous twins ships them for all 162 operations (202 since 
 2. **Identifiers are UUIDs.** Every `{…_id}` path parameter on this surface is a UUID.
    Slugs are **not** accepted — unlike `login`, which takes a tenant slug because it must
    work before the caller knows any UUID. An SDK MUST reject a non-UUID identifier
-   client-side (§2 `NetworkError`, "SDK programming error"), with no wire call.
+   client-side (§2 `NetworkError`, "SDK programming error"; in C++ the `std::invalid_argument` of
+   [§34](#§34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)'s B5), with no wire call.
 
    **Three are text (corrected in contract 1.76, normative).** `openapi.json` declares them `string`
    without `format: uuid`, and an SDK takes them as text: the `{client_id}` of
@@ -11840,9 +11843,14 @@ was an `Update`.)*
   - Nothing is restored after a `404` on the unassign (above), nor for a `Remove`.
   - The rule cannot outlive the process or the language's runtime; the README sentence above still
     stands.
-  - Where a cancelled `apply` returns **before** the pair has ended (it runs on by itself), the next `plan`
-    or `apply` of the same client waits for the pair first. Otherwise it reads the gap, plans a `Create`
-    without the binding's `tenant_scope` and widens the role. **Required test:** the mock holds the
+  - **Two runs on one client.** Where a cancelled `apply` returns **before** the pair has ended (it runs on
+    by itself), the next `plan` or `apply` of the same client MUST wait for the pair first. Otherwise it reads
+    the gap, plans a `Create` without the binding's `tenant_scope` and widens the role. The same happens
+    when the caller only stops waiting for an `apply` that is still running, or runs two at once: an SDK
+    SHOULD therefore let `plan` and `apply` of one client wait for each other, and one that does not says in
+    its README that an application cancels an `apply` instead of abandoning it and never runs two at once.
+    The wait is bounded by the deadlines of the requests it waits for and can itself be cancelled. Another
+    client or another process is not protected. **Required test** (for the MUST): the mock holds the
     unassign, the caller is cancelled and applies again at once; the binding ends with its `tenant_scope`.
   - A **definite** refusal of the unassign (an answer that says the binding was not removed, or a refusal
     by the SDK itself) needs no restore, cancelled or not: nothing was removed, and a restore could grant
@@ -11861,7 +11869,7 @@ was an `Update`.)*
   then hold no such binding until the next `apply`, whose plan shows it as a `Create`. That `Create`
   carries no `tenant_scope` when the subject no longer holds the role anywhere (below). The same holds after
   an `Update` whose assign and restore both failed. After such a failure, run `plan` and look before running
-  `apply` again; the README says so. This version sets no rule for the case.
+  `apply` again; the README SHOULD say so. This version sets no other rule for the case.
 - **`tenant_scope` is not part of a manifest binding**, and a stated binding is silent about it
   (rule 3). *(Contract 1.75, replaces 1.51's single-assignment wording.)* Being silent MUST
   NOT widen anybody's reach (§5.2.3), so:

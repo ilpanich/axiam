@@ -6,6 +6,7 @@ import { apiMock, res } from "@/test/apiMock";
 vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { SettingsPage } from "./SettingsPage";
+import { NOT_IN_EFFECT } from "@/pages/settings/policyText";
 import { renderWithProviders } from "@/test/renderWithProviders";
 import type { SecuritySettings, TenantSettingsOverride } from "@/services/settings";
 import { useAuthStore } from "@/stores/auth";
@@ -1283,5 +1284,42 @@ describe("SettingsPage — SAML IdP and SSF switches", () => {
       expect(await screen.findByText(/Failed to load system settings/)).toBeInTheDocument();
       expect(screen.queryByText(HELD)).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("SettingsPage — settings that are not in effect yet", () => {
+  const texts = [
+    NOT_IN_EFFECT.accessTokenLifetime,
+    NOT_IN_EFFECT.refreshTokenLifetime,
+    NOT_IN_EFFECT.mfaChallengeLifetime,
+    NOT_IN_EFFECT.emailVerificationRequired,
+    NOT_IN_EFFECT.adminNotifications,
+  ];
+
+  it("says so next to each value in the read view", async () => {
+    apiMock.get.mockResolvedValue(res(settings));
+    renderWithProviders(<SettingsPage />);
+    await screen.findByText("12 characters");
+    for (const text of texts) {
+      expect(screen.getByText(text)).toBeInTheDocument();
+    }
+  });
+
+  it("describes each field with the text and keeps it editable", async () => {
+    apiMock.get.mockResolvedValue(res(settings));
+    renderWithProviders(<SettingsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
+    const fields: [RegExp, string][] = [
+      [/^Access token lifetime/, NOT_IN_EFFECT.accessTokenLifetime],
+      [/^Refresh token lifetime/, NOT_IN_EFFECT.refreshTokenLifetime],
+      [/^MFA challenge lifetime/, NOT_IN_EFFECT.mfaChallengeLifetime],
+      [/^Require email verification/, NOT_IN_EFFECT.emailVerificationRequired],
+      [/^Admin notifications/, NOT_IN_EFFECT.adminNotifications],
+    ];
+    for (const [label, text] of fields) {
+      const field = screen.getByLabelText(label);
+      expect(field).toHaveAccessibleDescription(text);
+      expect(field).toBeEnabled();
+    }
   });
 });

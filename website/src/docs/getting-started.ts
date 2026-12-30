@@ -582,7 +582,7 @@ export const GETTING_STARTED_PAGES: DocPage[] = [
           },
           {
             title: "Review the settings baseline",
-            body: "Password policy, lockout, token lifetimes, MFA enforcement and the OPAQUE mode all default at the organization and are tightened per tenant.",
+            body: "Password policy, lockout, MFA enforcement and the OPAQUE mode all default at the organization and are tightened per tenant. Token lifetimes are stored there too, but not read yet: the deployment's `AXIAM__AUTH__*_LIFETIME_SECS` settings apply.",
             code: "GET /api/v1/organizations/{org_id}/settings",
           },
           {

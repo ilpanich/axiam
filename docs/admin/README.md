@@ -671,6 +671,24 @@ assignment specifically, not every assignment of that role.
 In the admin UI: **Roles → (a role) → Assignments → Service accounts**, and
 **Groups → (a group) → Service Accounts**.
 
+## Settings that are stored but not in effect yet
+
+The organization and tenant settings API stores, merges and returns the fields
+below, and the console shows them, but the server does not read them. Setting
+them changes nothing. What applies today:
+
+| Setting | What applies instead |
+|---|---|
+| `access_token_lifetime_secs` | `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` (default 900) |
+| `refresh_token_lifetime_secs` | `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` (default 2592000) |
+| `mfa_challenge_lifetime_secs` | `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` (default 300) |
+| `email_verification_required` | Nothing turns it off: an unverified account is refused at password sign-in after the grace period below |
+| `email_verification_grace_period_hours` | `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` (default 24; `0` means no grace) |
+| `admin_notifications_enabled` | The tenant's notification rules decide what is mailed |
+
+The `AXIAM__AUTH__*` settings are process-wide: they hold for every tenant of the
+deployment.
+
 ## Lockout while OPAQUE is optional
 
 Under `opaque_mode: optional`, **one mistyped password counts as two failed

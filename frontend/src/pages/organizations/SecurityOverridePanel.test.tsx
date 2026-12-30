@@ -6,6 +6,7 @@ import { apiMock, res } from "@/test/apiMock";
 vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { TenantSecurityOverridePanel } from "./SecurityOverridePanel";
+import { NOT_IN_EFFECT } from "@/pages/settings/policyText";
 import { renderWithProviders } from "@/test/renderWithProviders";
 import { useAuthStore, type AuthUser } from "@/stores/auth";
 
@@ -993,5 +994,33 @@ describe("TenantSecurityOverridePanel — SAML IdP and SSF switches (P23W4-07)",
     expect(
       screen.getByLabelText(/SAML 2.0 identity provider/, { exact: false })
     ).toBeDisabled();
+  });
+});
+
+describe("TenantSecurityOverridePanel — settings that are not in effect yet", () => {
+  it("describes each of the six fields with the text and keeps it editable", async () => {
+    mockGets({ notFound: true });
+    renderWithProviders(<TenantSecurityOverridePanel tenantId="t1" />);
+    for (const name of [
+      /Override multi-factor authentication/,
+      /Override token lifetimes/,
+      /Override email verification/,
+      /Override admin notifications/,
+    ]) {
+      await userEvent.click(await screen.findByRole("checkbox", { name }));
+    }
+    const fields: [string, string][] = [
+      ["Challenge lifetime (seconds)", NOT_IN_EFFECT.mfaChallengeLifetime],
+      ["Access token lifetime (seconds)", NOT_IN_EFFECT.accessTokenLifetime],
+      ["Refresh token lifetime (seconds)", NOT_IN_EFFECT.refreshTokenLifetime],
+      ["Require a verified email address", NOT_IN_EFFECT.emailVerificationRequired],
+      ["Verification grace period (hours)", NOT_IN_EFFECT.emailVerificationGracePeriod],
+      ["Send admin notifications for this tenant", NOT_IN_EFFECT.adminNotifications],
+    ];
+    for (const [label, text] of fields) {
+      const field = screen.getByLabelText(label);
+      expect(field).toHaveAccessibleDescription(text);
+      expect(field).toBeEnabled();
+    }
   });
 });

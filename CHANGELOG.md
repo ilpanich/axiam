@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- The organization and tenant settings `access_token_lifetime_secs`, `refresh_token_lifetime_secs`,
+  `mfa_challenge_lifetime_secs`, `email_verification_required`,
+  `email_verification_grace_period_hours` and `admin_notifications_enabled` are stored and returned
+  but not read by the server. The admin console, the website, the admin guide and the schema
+  descriptions now say so and name what applies instead: the deployment's `AXIAM__AUTH__*`
+  settings, and for mail the tenant's notification rules. No behaviour changes.
+
 ### Security
 
 - **Breaking.** The server refuses to start when `AXIAM__AUTH__JWT_PRIVATE_KEY_PEM` and

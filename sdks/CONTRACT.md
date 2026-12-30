@@ -11819,9 +11819,16 @@ was an `Update`.)*
   there is bounded by the client's request deadline (a finite default where the client has none), so that a
   server that never answers does not hold the caller for ever. Afterwards the cancellation reaches the
   caller in the language's usual way; a cancelled `apply` need not return a report.
-  - When the cancellation comes before the answer to the **unassign** is known, the server may have carried
-    it out. The SDK then attempts the restore too. A refusal of that restore (`409 already_exists`) means
-    that the binding was never removed, and is not reported as a failure.
+  - **The cancellation does not abort an unassign that has been sent.** The SDK waits for its answer,
+    where the cancellation does not reach and for at most the request deadline, and then goes on as for any
+    other answer. An aborted request is not a request undone: the server goes on with it, and a restore sent
+    meanwhile overtakes it. That restore is answered `409 already_exists`, the removal follows, and the
+    subject is left without the role.
+  - Only when that answer stays unknown (the deadline passed, the connection broke, `408`, `5xx`) does the
+    SDK attempt the restore without knowing. A `409 already_exists` to **this** restore says that the binding
+    was there at that moment, not that it stays: it counts as "without knowing" below. **Required test:** the
+    mock holds the unassign, the caller is cancelled, no other request is sent until the unassign is answered
+    `204`, and then the assign or the restore follows.
   - Nothing is restored after a `404` on the unassign (above), nor for a `Remove`.
   - The rule cannot outlive the process or the language's runtime; the README sentence above still
     stands.

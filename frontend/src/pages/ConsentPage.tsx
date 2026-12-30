@@ -74,7 +74,8 @@ export function ConsentPage() {
   const [failed, setFailed] = useState(false);
 
   // #1114: the client's name and origin come from the server, never from the
-  // URL. The page works without them: a failed lookup leaves the id and a note.
+  // URL. Nobody can allow before they have arrived or failed; after a failed
+  // lookup the page works on with the id and a note.
   const lookup = useQuery({
     queryKey: ["consent-client", request?.clientId, request?.redirectUri],
     queryFn: () =>
@@ -244,7 +245,12 @@ export function ConsentPage() {
           localised (W5 shipped five locales), so text-matching would bind the
           conformance rig to whichever locale the run happened to pick. */}
       <div className="mt-6 flex gap-3">
-        <Button id="consent-allow" type="button" onClick={allow} disabled={saving}>
+        <Button
+          id="consent-allow"
+          type="button"
+          onClick={allow}
+          disabled={saving || lookup.isPending}
+        >
           {saving ? m.consentSaving : m.consentAllowAction}
         </Button>
         <Button

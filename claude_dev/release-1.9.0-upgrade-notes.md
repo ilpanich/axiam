@@ -354,7 +354,8 @@ returns to. A self-registered application (dynamic registration, client metadata
 and the screen says that nobody checked it.
 
 **Who is affected.** Deployments whose users see the consent screen. A browser automation that reads the
-screen finds more text on it; the two buttons and their ids are unchanged.
+screen finds more text on it; the two buttons and their ids are unchanged, but **Allow** is disabled for the
+moment it takes to load the name.
 
 **What to do.** Nothing. Tell users to check the address, not the name, if you allow self-registration.
 

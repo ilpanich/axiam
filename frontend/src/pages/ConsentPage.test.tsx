@@ -323,6 +323,33 @@ describe("who is asking", () => {
     );
   });
 
+  it("names no address of the URL beside a request_uri, and Allow waits for the lookup", async () => {
+    let arrive: (value: unknown) => void = () => {};
+    apiMock.get.mockReturnValue(new Promise((resolve) => (arrive = resolve)));
+    renderConsent(request(`${redirect}&request_uri=urn%3Ax`));
+
+    const allow = screen.getByRole("button", { name: m.consentAllowAction });
+    expect(allow).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: m.consentDenyAction }),
+    ).toBeEnabled();
+
+    arrive({
+      data: {
+        client_id: "oa_mcp",
+        name: "Shop",
+        redirect_origins: ["https://app.example", "https://other.example"],
+        verified: false,
+      },
+    });
+    expect(await screen.findByText("https://other.example")).toBeInTheDocument();
+    expect(allow).toBeEnabled();
+    expect(apiMock.get).toHaveBeenCalledWith(
+      "/api/v1/account/consents/oidc-client",
+      { params: { client_id: "oa_mcp" } },
+    );
+  });
+
   it("still asks, with the id and no claim of verification, when the lookup fails", async () => {
     apiMock.get.mockRejectedValue(new Error("nope"));
     renderConsent(request(redirect));

@@ -48,8 +48,10 @@ export interface ConsentRequest {
   /** The relying party, verbatim from the authorization request. */
   clientId: string;
   /**
-   * The request's `redirect_uri`, absent for a pushed request. Only ever sent
-   * to the server, which matches it against the registration; never shown.
+   * The request's `redirect_uri`. Absent for a pushed request: the server uses
+   * the pushed address and ignores a copy in the query, so one found there must
+   * not decide which origin is shown. Only ever sent to the server, which
+   * matches it against the registration; never shown.
    */
   redirectUri?: string;
   /**
@@ -88,7 +90,9 @@ export function parseConsentRequest(
     (params.get("scope") ?? "").split(/\s+/).filter((s) => s !== ""),
   );
   const sensitive = SENSITIVE_SCOPES.filter((s) => asked.has(s));
-  const redirectUri = params.get("redirect_uri") || undefined;
+  const redirectUri = params.has("request_uri")
+    ? undefined
+    : params.get("redirect_uri") || undefined;
   return sensitive.length > 0
     ? { kind: "release", clientId, redirectUri, scopes: sensitive }
     : { kind: "client", clientId, redirectUri, scopes: [...asked] };

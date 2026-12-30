@@ -2225,6 +2225,9 @@ async fn t23_1_5_the_user_update_endpoint_is_not_a_writer_of_the_sensitive_colum
 // S2-R3 — the consent question put to a pushed request
 // ---------------------------------------------------------------------------
 
+/// Registered too, but not what the request pushes.
+const OTHER_REDIRECT_URI: &str = "https://other.example.com/callback";
+
 async fn run(fx: &Fixture, statement: &str) {
     fx.db.query(statement).await.unwrap().check().unwrap();
 }
@@ -2232,7 +2235,8 @@ async fn run(fx: &Fixture, statement: &str) {
 /// A pushed request that needs consent goes to the consent page and is
 /// finished there: with a live session, and after an anonymous first leg whose
 /// `prompt=login` was answered by a sign-in. The consent page reads the scopes
-/// it asks about from `return_to`, so they are the pushed ones. When the record
+/// it asks about from `return_to`, so they are the pushed ones, and so is the
+/// address the sign-in returns to, whatever the query says. When the record
 /// of that sign-in cannot be moved to the new `request_uri`, the browser is not
 /// sent on.
 #[actix_web::test]
@@ -2244,7 +2248,9 @@ async fn s2r3_a_pushed_request_survives_the_consent_page() {
     enable_sensitive_scopes(&fx).await;
 
     for (anonymous, unwritable) in [(false, false), (true, false), (true, true)] {
-        let (client_id, secret) = create_client_with_secret(&app, &admin, sensitive_client()).await;
+        let mut client = sensitive_client();
+        client["redirect_uris"] = serde_json::json!([REDIRECT_URI, OTHER_REDIRECT_URI]);
+        let (client_id, secret) = create_client_with_secret(&app, &admin, client).await;
         let prompt = if anonymous { "&prompt=login" } else { "" };
         let req = test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
@@ -2259,7 +2265,7 @@ async fn s2r3_a_pushed_request_survives_the_consent_page() {
         assert_eq!(resp.status().as_u16(), 201);
         let pushed: serde_json::Value = test::read_body_json(resp).await;
         let mut query = format!(
-            "client_id={client_id}&request_uri={}&tenant_id={}",
+            "client_id={client_id}&redirect_uri={OTHER_REDIRECT_URI}&request_uri={}&tenant_id={}",
             pushed["request_uri"].as_str().unwrap(),
             fx.tenant_id
         );
@@ -2319,6 +2325,11 @@ async fn s2r3_a_pushed_request_survives_the_consent_page() {
             query_param(&return_to, "scope").as_deref(),
             Some("openid address"),
             "what the page asks about: {return_to}"
+        );
+        assert_eq!(
+            query_param(&return_to, "redirect_uri").as_deref(),
+            Some(REDIRECT_URI),
+            "where the sign-in returns to: {return_to}"
         );
 
         assert_eq!(

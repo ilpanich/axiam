@@ -529,10 +529,12 @@ records nothing, and the application receives `access_denied`.
 (`GET /api/v1/account/consents/oidc-client`, the signed-in user's own console
 session, own tenant only). The name is the one the client registered, without
 control or text-direction characters and at most 100 characters. The address is
-the origin of the **registered** redirect URI that the request names; when the
-page cannot see one (a pushed request) or it matches none, every registered
-origin is listed. Nothing from the page's own URL is shown as either. If the
-lookup fails, the page shows the `client_id` alone and says so.
+the origin of the **registered** redirect URI that the request names; for a
+pushed request, and when it matches none, every registered origin is listed. A
+`redirect_uri` beside a `request_uri` is not looked at: the sign-in returns to
+the pushed one. Nothing from the page's own URL is shown as either. **Allow** is
+disabled until the server has answered. If the lookup fails, the page shows the
+`client_id` alone and says so.
 
 A name is the application's own claim: anyone can register one called like a
 product your users trust. The address the sign-in returns to is what to check.

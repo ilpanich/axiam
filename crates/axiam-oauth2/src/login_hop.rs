@@ -384,13 +384,34 @@ pub fn request_digest(query: &str) -> String {
 /// `scope` is the pushed one, for the consent page, which reads what it asks
 /// about from the `return_to`; the authorization endpoint ignores it beside a
 /// `request_uri`.
+///
+/// A `redirect_uri` in the query is replaced by the pushed one. Beside a
+/// `request_uri` it only says where a refusal of that `request_uri` is sent, so
+/// a client may name another of its addresses there, and the consent page must
+/// not take that one for the place the sign-in returns to. One the client did
+/// not send is not added.
 #[must_use]
-pub fn resume_query(query: &str, request_uri: &str, scope: Option<&str>) -> String {
+pub fn resume_query(
+    query: &str,
+    request_uri: &str,
+    redirect_uri: &str,
+    scope: Option<&str>,
+) -> String {
     let mut resumed = url::form_urlencoded::Serializer::new(String::new());
-    resumed.extend_pairs(
-        url::form_urlencoded::parse(query.as_bytes())
-            .filter(|(name, _)| name != "request_uri" && !(name == "scope" && scope.is_some())),
-    );
+    let mut names_redirect = false;
+    for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match name.as_ref() {
+            "request_uri" => {}
+            "scope" if scope.is_some() => {}
+            "redirect_uri" => names_redirect = true,
+            _ => {
+                resumed.append_pair(&name, &value);
+            }
+        }
+    }
+    if names_redirect {
+        resumed.append_pair("redirect_uri", redirect_uri);
+    }
     resumed.append_pair("request_uri", request_uri);
     if let Some(scope) = scope {
         resumed.append_pair("scope", scope);
@@ -833,15 +854,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_resumed_query_replaces_the_request_uri_and_the_scope_only() {
+    fn a_resumed_query_replaces_the_request_uri_the_redirect_uri_and_the_scope_only() {
+        let pushed = "https://a.example/cb";
         let query = "client_id=a&request_uri=urn%3Aold&scope=x&tenant_id=t&axiam_login_hop=h";
         assert_eq!(
-            resume_query(query, "urn:new", None),
+            resume_query(query, "urn:new", pushed, None),
             "client_id=a&scope=x&tenant_id=t&axiam_login_hop=h&request_uri=urn%3Anew"
         );
         assert_eq!(
-            resume_query(query, "urn:new", Some("openid email")),
+            resume_query(query, "urn:new", pushed, Some("openid email")),
             "client_id=a&tenant_id=t&axiam_login_hop=h&request_uri=urn%3Anew&scope=openid+email"
+        );
+        assert_eq!(
+            resume_query(
+                "client_id=a&redirect%5Furi=https%3A%2F%2Fb.example&request_uri=urn%3Aold",
+                "urn:new",
+                pushed,
+                None
+            ),
+            "client_id=a&redirect_uri=https%3A%2F%2Fa.example%2Fcb&request_uri=urn%3Anew"
         );
     }
 

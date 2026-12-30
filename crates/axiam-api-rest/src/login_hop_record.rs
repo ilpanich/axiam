@@ -153,13 +153,14 @@ pub(crate) async fn resume_pushed<C: Connection + Clone>(
         (None, None, Some(bound)) => bound.clone(),
         (None, None, None) => sha256_hex(fresh.insert(random_token())),
     };
+    let redirect_uri = spent.params.redirect_uri.clone();
     let request_uri = state
         .oauth2
         .par_service
         .resume(sent.tenant_id, sent.client_id, spent, binding_hash)
         .await
         .map_err(|e| not_recorded(&e))?;
-    let query = resume_query(sent.query, &request_uri, consent_scope);
+    let query = resume_query(sent.query, &request_uri, &redirect_uri, consent_scope);
     if let (None, Some(found)) = (new, found) {
         let kept = state
             .oauth2

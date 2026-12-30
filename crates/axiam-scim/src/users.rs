@@ -58,9 +58,13 @@ use surrealdb::Connection;
 use uuid::Uuid;
 
 use axiam_api_rest::authz::AuthzData;
+use axiam_api_rest::extractors::body::DeferredJson;
 use axiam_api_rest::extractors::client_info::{client_ip, user_agent};
-use axiam_api_rest::handlers::account_lock_reports::{AddressChangedBy, notify_previous_address};
+use axiam_api_rest::handlers::account_lock_reports::{
+    AddressChangedBy, announce_enabled, notify_previous_address,
+};
 use axiam_api_rest::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
+use axiam_api_rest::read_or_return;
 use axiam_api_rest::ssf_emitter::{
     ChangeType, CredentialDetail, CredentialType, InitiatingEntity, SsfSubject, with_cause,
 };
@@ -630,10 +634,10 @@ pub async fn create<C: Connection + Clone>(
     user: ScimPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<ScimUserWrite>,
+    body: DeferredJson<ScimUserWrite>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     let email = primary_email(&req.emails).ok_or_else(|| {
         ScimError::invalid_value(
@@ -809,11 +813,12 @@ pub async fn replace<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<ScimUserWrite>,
+    body: DeferredJson<ScimUserWrite>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let id = path.into_inner();
     require_first_party_for_own_record(&user, id)?;
+    let body = read_or_return!(body);
     let current = state.user_repo.get_by_id(user.tenant_id(), id).await?;
     let req = body.into_inner();
     if req.active {
@@ -1040,7 +1045,8 @@ async fn revoke_live_credentials<C: Connection + Clone>(
 /// G-5 (D-52): the RISC event a status written through SCIM amounts to —
 /// `active: false` disables an account that was not `Inactive`, `active: true`
 /// enables one that was. Anything else (a lock-out, a first activation of a
-/// pending account) is neither.
+/// pending account) is neither, unless an account-lock report still owes an
+/// enabling ([`announce_enabled`]).
 async fn emit_account_state<C: Connection + Clone>(
     state: &AppState<C>,
     before: &UserStatus,
@@ -1054,12 +1060,9 @@ async fn emit_account_state<C: Connection + Clone>(
                 .account_disabled(after.tenant_id, after)
                 .await;
         }
-        (UserStatus::Inactive, UserStatus::Active) => {
-            state
-                .ssf
-                .emitter
-                .account_enabled(after.tenant_id, after)
-                .await;
+        // Also an account a lock report announced as disabled (#1111).
+        (previous, UserStatus::Active) => {
+            announce_enabled(state, after, *previous == UserStatus::Inactive).await;
         }
         _ => {}
     }
@@ -1137,11 +1140,12 @@ pub async fn patch<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<PatchRequest>,
+    body: DeferredJson<PatchRequest>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let id = path.into_inner();
     require_first_party_for_own_record(&user, id)?;
+    let body = read_or_return!(body);
     let current = state.user_repo.get_by_id(user.tenant_id(), id).await?;
     let delta = parse_user_patch(&body.into_inner())?;
     if delta.active == Some(true) {

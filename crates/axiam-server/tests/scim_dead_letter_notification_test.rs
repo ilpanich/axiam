@@ -84,7 +84,7 @@ fn sealing() -> [u8; 32] {
 
 /// A SCIM target of `tenant_id`, with its delivery-state row.
 async fn target(db: &Surreal<Db>, tenant_id: Uuid) -> Uuid {
-    SurrealScimTargetRepository::new(db.clone(), Some(sealing()))
+    SurrealScimTargetRepository::new(db.clone(), Some(sealing().into()))
         .create(NewScimTarget {
             tenant_id,
             name: format!("Downstream {}", Uuid::new_v4().simple()),

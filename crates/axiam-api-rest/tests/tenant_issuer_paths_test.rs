@@ -953,7 +953,7 @@ async fn the_logout_token_iss_is_the_tenant_issuer() {
     // non-redirecting hop (R101W2-04) that refuses it unless this test seam is
     // on. Nothing but test code calls it.
     axiam_api_rest::backchannel_logout::admit_private_networks_for_tests();
-    let rp = wiremock::MockServer::start().await;
+    let rp = axiam_test_support::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .and(wiremock::matchers::path("/backchannel"))
         .respond_with(wiremock::ResponseTemplate::new(200))

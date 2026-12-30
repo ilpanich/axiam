@@ -119,6 +119,7 @@ impl WebauthnCredentialRepository for MockCredRepo {
             attestation_format: input.attestation_format,
             attested: input.attested,
             authenticator_name: input.authenticator_name,
+            algorithm: input.algorithm,
         })
     }
     async fn get_by_id(&self, _t: Uuid, _i: Uuid) -> AxiamResult<WebauthnCredential> {

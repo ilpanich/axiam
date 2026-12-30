@@ -2,7 +2,7 @@
 
 use axiam_auth::config::AuthConfig;
 use axiam_auth::error::AuthError;
-use axiam_auth::machine::MachineAdmission;
+use axiam_auth::machine::{MachineAdmission, TokenPrincipal};
 use axiam_auth::token::validate_access_token;
 use axiam_core::error::AxiamError;
 use axiam_core::repository::UserRepository;
@@ -118,27 +118,32 @@ impl<U: UserRepository> TokenServiceImpl<U> {
     /// P23W1-12) — `axiam_auth::service::account_may_act`, the rule REST
     /// introspection, UserInfo, every OAuth2 grant and `/oauth2/authorize`
     /// apply. A machine token names a service account or an OAuth2 client
-    /// instead, which is asked by the rule every door that admits such a token
-    /// applies (H-026, `axiam_auth::machine`). A subject that no longer exists
-    /// may not act; any other read failure is INTERNAL rather than a guess in
-    /// either direction.
+    /// instead, and a user's token may name the client it was issued through:
+    /// both are asked by the rule every door that admits a token applies (H-026,
+    /// #1112, `axiam_auth::machine`). A subject that no longer exists may not
+    /// act; any other read failure is INTERNAL rather than a guess in either
+    /// direction.
     async fn subject_may_act(
         &self,
         claims: &axiam_auth::token::AccessTokenClaims,
     ) -> Result<bool, Status> {
-        if claims.sub_kind != axiam_auth::token::SubjectKind::User {
+        let is_user = claims.sub_kind == axiam_auth::token::SubjectKind::User;
+        if !is_user || claims.client_id.is_some() {
             let Ok(tenant_id) = claims.tenant_id.parse::<Uuid>() else {
                 return Ok(false);
             };
-            return match self
+            match self
                 .machine_admission
-                .admit(tenant_id, claims.sub_kind, &claims.sub)
+                .admit(tenant_id, TokenPrincipal::of(claims))
                 .await
             {
-                Ok(()) => Ok(true),
-                Err(AxiamError::AuthenticationFailed { .. }) => Ok(false),
-                Err(_) => Err(Status::internal("failed to read the token's subject")),
-            };
+                Ok(()) => {}
+                Err(AxiamError::AuthenticationFailed { .. }) => return Ok(false),
+                Err(_) => return Err(Status::internal("failed to read the token's subject")),
+            }
+        }
+        if !is_user {
+            return Ok(true);
         }
         let (Ok(tenant_id), Ok(user_id)) =
             (claims.tenant_id.parse::<Uuid>(), claims.sub.parse::<Uuid>())

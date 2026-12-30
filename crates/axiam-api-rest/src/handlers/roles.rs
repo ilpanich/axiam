@@ -20,7 +20,9 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::extractors::body::DeferredJson;
 use crate::network_gate;
+use crate::read_or_return;
 use crate::state::AppState;
 use axiam_authz::network_gate::{Grantee, NetworkWrite};
 
@@ -274,12 +276,12 @@ pub async fn create<C: Connection + Clone>(
     principal: AuthenticatedPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateRoleRequest>,
+    body: DeferredJson<CreateRoleRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("roles:create", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let input = CreateRole {
         tenant_id: principal.tenant_id,
         name: req.name,
@@ -364,13 +366,13 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<UpdateRole>,
+    body: DeferredJson<UpdateRole>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("roles:update", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
     let role_id = path.into_inner();
-    let update = body.into_inner();
+    let update = read_or_return!(body).into_inner();
     // §4.2 rule 1: a network-sensitive role is never made global.
     let write = NetworkWrite::RoleUpdate {
         role_id,
@@ -731,12 +733,12 @@ pub async fn assign_to_user<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<AssignRoleToUserRequest>,
+    body: DeferredJson<AssignRoleToUserRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("roles:assign", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let target_user = req.user_id;
     let role_id = path.into_inner();
 
@@ -891,12 +893,12 @@ pub async fn assign_to_service_account<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<AssignRoleToServiceAccountRequest>,
+    body: DeferredJson<AssignRoleToServiceAccountRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("roles:assign", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let role_id = path.into_inner();
 
     // X1 `grant.pre_assign` — the same veto-only four-eyes hook the user and
@@ -1129,12 +1131,12 @@ pub async fn assign_to_group<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<AssignRoleToGroupRequest>,
+    body: DeferredJson<AssignRoleToGroupRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("roles:assign", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let role_id = path.into_inner();
 
     // X1 `grant.pre_assign` — the group half. A role assigned to a group is

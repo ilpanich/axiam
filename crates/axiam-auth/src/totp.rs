@@ -1,27 +1,8 @@
-//! TOTP generation, verification, and AES-256-GCM secret encryption.
+//! TOTP generation and verification.
 
 use totp_rs::{Algorithm, Builder, Secret, Totp};
 
-use crate::crypto;
 use crate::error::AuthError;
-
-/// Encrypt a TOTP secret with AES-256-GCM.
-///
-/// Returns `base64(nonce || ciphertext || tag)`.
-///
-/// Delegates to [`crate::crypto::aes256gcm_encrypt`] — the bundled format
-/// is shared; changing the wire format here would break existing TOTP secrets
-/// stored in the database.
-pub fn encrypt_secret(key: &[u8; 32], plaintext: &[u8]) -> Result<String, AuthError> {
-    crypto::aes256gcm_encrypt(key, plaintext)
-}
-
-/// Decrypt an AES-256-GCM encrypted TOTP secret.
-///
-/// Delegates to [`crate::crypto::aes256gcm_decrypt`].
-pub fn decrypt_secret(key: &[u8; 32], encoded: &str) -> Result<Vec<u8>, AuthError> {
-    crypto::aes256gcm_decrypt(key, encoded)
-}
 
 /// TOTP step size in seconds (RFC 6238 default), shared by every [`build`]
 /// call in this module.
@@ -162,23 +143,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encrypt_decrypt_roundtrip() {
-        let key = [42u8; 32];
-        let plaintext = b"totp-secret-bytes";
-        let encrypted = encrypt_secret(&key, plaintext).unwrap();
-        let decrypted = decrypt_secret(&key, &encrypted).unwrap();
-        assert_eq!(decrypted, plaintext);
-    }
-
-    #[test]
-    fn wrong_key_fails_decrypt() {
-        let key1 = [42u8; 32];
-        let key2 = [99u8; 32];
-        let encrypted = encrypt_secret(&key1, b"secret").unwrap();
-        assert!(decrypt_secret(&key2, &encrypted).is_err());
-    }
-
-    #[test]
     fn enrollment_produces_valid_uri() {
         let (base32, uri) = generate_enrollment("AXIAM", "alice@example.com").unwrap();
         assert!(!base32.is_empty());
@@ -278,5 +242,30 @@ mod tests {
             !replay_valid,
             "a skew-accepted code must not be replayable at a later step"
         );
+    }
+}
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn a_code_is_made_as_the_registry_says() {
+        let entry = find("totp").unwrap();
+        let totp = build(Secret::generate().as_bytes().to_vec(), "AXIAM", "a").unwrap();
+        let algorithm = match totp.algorithm() {
+            Algorithm::SHA1 => Alg::HmacSha1,
+            other => panic!("{other:?} is not in the registry"),
+        };
+        assert_eq!(entry.allowed, [algorithm]);
+        assert_eq!(entry.parameter("digits"), Some(TOTP_DIGITS.into()));
+        assert_eq!(entry.parameter("skew_steps"), Some(TOTP_SKEW.into()));
+        assert_eq!(
+            entry.parameter("step_seconds").map(u64::from),
+            Some(TOTP_STEP_SECS)
+        );
+        assert_eq!(totp.next_step(0), TOTP_STEP_SECS);
     }
 }

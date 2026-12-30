@@ -809,3 +809,46 @@ mod tests {
         );
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    /// The MAC the registry names for `id`.
+    fn mac(id: &str, key: &[u8], input: &[u8]) -> Vec<u8> {
+        let mut mac = match find(id).unwrap().current {
+            Alg::HmacSha256 => <HmacSha256 as hmac::KeyInit>::new_from_slice(key).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        mac.update(input);
+        mac.finalize().into_bytes().to_vec()
+    }
+
+    #[test]
+    fn a_client_secret_is_hashed_as_the_registry_says() {
+        let (pepper, secret) = (
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        );
+        let hasher = ClientSecretHasher::from_pepper(pepper.as_bytes()).unwrap();
+        let id = "client-secret-hash";
+        let key = mac(id, pepper.as_bytes(), KEY_DERIVATION_LABEL);
+        let expected = hex::encode(mac(id, &key, secret.as_bytes()));
+        assert!(hasher.hash(&secret) == format!("{V2_PREFIX}{expected}"));
+
+        // The one deprecated form is the one still verified.
+        let [old] = find(id).unwrap().deprecated else {
+            panic!("one old form");
+        };
+        let v1 = match old.alg {
+            Alg::Sha256 => {
+                use sha2::Digest;
+                hex::encode(Sha256::digest(secret.as_bytes()))
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_ne!(hasher.verify(&secret, &v1), ClientSecretVerdict::Mismatch);
+    }
+}

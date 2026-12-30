@@ -42,6 +42,8 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 /// The denial reason for a caller who asks to read another organization's mail
@@ -232,7 +234,7 @@ pub async fn set_org_email_config<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<SetOrgEmailConfig>,
+    body: DeferredJson<SetOrgEmailConfig>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("email_config:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -251,7 +253,7 @@ pub async fn set_org_email_config<C: Connection + Clone>(
 
     super::common::require_own_organization(&user, org_id, MODIFY_OTHER_ORGANIZATION)?;
 
-    let input = body.into_inner();
+    let input = read_or_return!(body).into_inner();
     validate_email_config(&input)?;
     let repo = require_email_config_repo(&state)?;
     // #529 — for a configuration that will send (D-33's reasoning for the
@@ -370,7 +372,7 @@ pub async fn set_tenant_email_config<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<SetTenantEmailOverride>,
+    body: DeferredJson<SetTenantEmailOverride>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("email_config:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -379,7 +381,7 @@ pub async fn set_tenant_email_config<C: Connection + Clone>(
 
     super::common::require_own_tenant(&user, tenant_id, MODIFY_OTHER_TENANT)?;
 
-    let input = body.into_inner();
+    let input = read_or_return!(body).into_inner();
     validate_email_config_override(&input)?;
     let repo = require_email_config_repo(&state)?;
     // #529 — the provider the override carries, unless the override switches

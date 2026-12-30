@@ -286,6 +286,7 @@ async fn reset_mfa_removes_passkeys_as_well_as_totp() {
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap();

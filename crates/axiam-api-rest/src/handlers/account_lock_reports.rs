@@ -76,8 +76,10 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
 use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
+use crate::read_optional_or_return;
 use crate::state::AppState;
 
 /// The permission that reads and resolves account-lock reports.
@@ -209,6 +211,42 @@ pub(crate) async fn refuse_if_open_report<C: Connection + Clone>(
         });
     }
     Ok(())
+}
+
+/// Tell receivers `account-enabled` after a write that activates an account
+/// (#1111). Every writer of `Active` that may follow a lock calls it, after the
+/// write.
+///
+/// `due`: the change itself is one that is announced. Besides it, an account
+/// that was `Locked` before an account-lock report is owed one for the report's
+/// `account-disabled`, whatever the status it came from; the report's stamp
+/// hands that out once. A claim that fails is logged and left for the next
+/// activating write. One event however both hold.
+pub async fn announce_enabled<C: Connection + Clone>(state: &AppState<C>, after: &User, due: bool) {
+    if after.status != UserStatus::Active {
+        return;
+    }
+    let owed = state
+        .mail
+        .account_lock_report_repo
+        .claim_enabled_signal(after.tenant_id, after.id)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                tenant_id = %after.tenant_id,
+                user_id = %after.id,
+                %error,
+                "account-enabled owed by a lock report could not be read; continuing"
+            );
+            false
+        });
+    if due || owed {
+        state
+            .ssf
+            .emitter
+            .account_enabled(after.tenant_id, after)
+            .await;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -766,14 +804,14 @@ pub async fn unlock<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: Option<web::Json<serde_json::Value>>,
+    body: DeferredJson<serde_json::Value>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new(REVIEW_PERMISSION, Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     user.require_console_sign_in()?;
     let report_id = path.into_inner();
-    let body: UnlockRequest = body
+    let body: UnlockRequest = read_optional_or_return!(body)
         .map(|b| b.into_inner())
         .and_then(|v| serde_json::from_value(v).ok())
         .ok_or_else(|| AxiamError::Validation {
@@ -922,12 +960,8 @@ pub async fn unlock<C: Connection + Clone>(
         }),
     )
     .await;
-    if account.status == UserStatus::Locked && unlocked.status == UserStatus::Active {
-        state
-            .ssf
-            .emitter
-            .account_enabled(tenant_id, &unlocked)
-            .await;
+    if account.status == UserStatus::Locked {
+        announce_enabled(&state, &unlocked, true).await;
     }
 
     // The reset mail: the same token and mail a "forgot password" request

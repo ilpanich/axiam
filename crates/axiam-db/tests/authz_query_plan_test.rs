@@ -598,3 +598,39 @@ async fn one_round_trip_grant_read_follows_the_edges() {
         "one-round-trip inherited has_role read",
     );
 }
+
+/// #1113: the subject's records are derived from its status inside the request.
+/// The edge reads still start from those records, and the status reads are by
+/// record id.
+#[tokio::test]
+async fn the_edge_reads_of_a_check_follow_the_edges_of_derived_subjects() {
+    let (db, tenant_id, user_id) = seeded_db().await;
+
+    let mut res = db
+        .query(
+            "LET $user_acts = (SELECT VALUE status NOT IN ['Locked'] \
+                 FROM type::record('user', $user_id) WHERE tenant_id = $tenant_id); \
+             LET $subject_records = array::concat(\
+                 IF $user_acts = [true] { [type::record('user', $user_id)] } ELSE { [] }, []); \
+             SELECT meta::id(out.id) AS record_id FROM $subject_records->has_role \
+                 WHERE out.tenant_id = $tenant_id EXPLAIN; \
+             SELECT VALUE out FROM $subject_records->member_of \
+                 WHERE out.tenant_id = $tenant_id EXPLAIN; \
+             SELECT VALUE status FROM type::record('user', $user_id) \
+                 WHERE tenant_id = $tenant_id EXPLAIN; \
+             RETURN $subject_records;",
+        )
+        .bind(("user_id", user_id.to_string()))
+        .bind(("tenant_id", tenant_id.to_string()))
+        .await
+        .unwrap();
+
+    let subjects: Vec<RecordId> = res.take(5).unwrap();
+    assert_eq!(subjects.len(), 1, "the seeded user acts");
+    let direct: Vec<Json> = res.take(2).unwrap();
+    assert_follows_edge(&direct, "has_role", "direct has_role read");
+    let groups: Vec<Json> = res.take(3).unwrap();
+    assert_follows_edge(&groups, "member_of", "member_of read");
+    let status: Vec<Json> = res.take(4).unwrap();
+    assert_no_table_scan(&status, "status read");
+}

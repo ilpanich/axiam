@@ -237,6 +237,7 @@ export const OAUTH2_PAGES: DocPage[] = [
             "The names of the subject's global roles in the tenant (direct or through a group; resource-scoped assignments excluded), sorted. A snapshot taken at mint time, stale for at most one access-token lifetime — `require_access` stays the authoritative check. See [`docs/api/roles-claim.md`](https://github.com/ilpanich/axiam/blob/main/docs/api/roles-claim.md).",
             "Only when the `roles` scope was granted — absent otherwise, never `[]`. Never in an ID token or UserInfo.",
           ],
+          ["`client_id`", "The OAuth2 client the token was issued through. The token ends when that client is deleted.", "When a client obtained the token for somebody else: a user flow, a token exchange, an RPT. Not on a console sign-in's or a client-credentials token."],
           ["`sub_kind`", "Whether the subject is a user, a service account or an OAuth2 client. Informational — it does not affect validation or authorization.", "Always."],
           [
             "`cnf`",
@@ -378,7 +379,7 @@ export const OAUTH2_PAGES: DocPage[] = [
         items: [
           "the **organization** must enable them (`sensitive_scopes_enabled`; a tenant may only *disable*, never enable — see [Settings](#/docs/settings));",
           "the **operator** must register them on the client;",
-          "the **end user** must consent, per client and per exact scope set, at the consent screen served at `/consent` in the five shipped languages;",
+          "the **end user** must consent, per client and per exact scope set, at the consent screen served at `/consent` in the five shipped languages. Since 1.9.0 it names the application and the address the sign-in returns to, and says when the application registered itself and nobody checked its name;",
           "the client must **not** be on the FAPI profile, which collects no consent.",
         ],
       },
@@ -391,7 +392,6 @@ export const OAUTH2_PAGES: DocPage[] = [
         endpoints: [
           { method: "GET", path: "/api/v1/account/consents", summary: "What the signed-in subject has consented to, per client." },
           { method: "POST", path: "/api/v1/account/consents/oidc-scopes", summary: "Grant consent for a client and an exact scope set." },
-          { method: "DELETE", path: "/api/v1/account/consents/oidc-scopes", summary: "Withdraw all OIDC scope consent." },
           { method: "DELETE", path: "/api/v1/account/consents/oidc-scopes/{client_id}", summary: "Withdraw it for one client." },
         ],
       },
@@ -543,7 +543,7 @@ export const OAUTH2_PAGES: DocPage[] = [
         links: [
           { label: "Dynamic client registration", href: "https://github.com/ilpanich/axiam/blob/main/docs/admin/dynamic-client-registration.md", note: "every policy field, the error codes, the sweeper and its second clock, MCP Inspector translated from Keycloak's guide" },
           { label: "The client configuration endpoint (RFC 7592)", href: "https://github.com/ilpanich/axiam/blob/main/docs/admin/dynamic-client-registration.md#the-client-configuration-endpoint-rfc-7592", note: "read, update and delete with the registration access token; rotation, refusals, what deletion revokes" },
-          { label: "SDK contract §28.12", href: "https://github.com/ilpanich/axiam/blob/main/sdks/CONTRACT.md#§2812-rfc-7592-client-configuration-operations-contract-153", note: "the three SDK operations and why the token is Sensitive" },
+          { label: "SDK contract §28.12", href: "https://github.com/ilpanich/axiam/blob/main/sdks/CONTRACT.md#2812-rfc-7592-client-configuration-operations-contract-153", note: "the three SDK operations and why the token is Sensitive" },
         ],
       },
       { type: "h", id: "client-id-metadata", text: "Client ID metadata documents" },
@@ -950,7 +950,8 @@ export const OAUTH2_PAGES: DocPage[] = [
         proseFirstCol: true,
         headers: ["The agent holds", "Ended by", "Stops working"],
         rows: [
-          ["A service account's secret", "`rotate-secret`, a non-active status, or deletion", "No new token is issued. After a disable or delete AXIAM refuses one in hand at once (within 5 s on other replicas); a resource server that only verifies signatures accepts it until its `exp`"],
+          ["A service account's secret", "`rotate-secret`, a non-active status, or deletion", "No new token is issued with the old secret. AXIAM refuses one in hand at once (within 5 s on other replicas); a resource server that only verifies signatures accepts it until its `exp`"],
+          ["A token issued through an OAuth2 client", "Deleting the client", "AXIAM refuses it at once (within 5 s on other replicas), a user's too; a resource server that only verifies signatures accepts it until its `exp`"],
           ["A refresh token", "RFC 7009 `POST /oauth2/revoke`, by the confidential client that owns it", "The refresh token, at once. An access token is **not** revoked and expires on its own"],
           ["An access token with a `sid`", "The user's session ending", "At the next poll of the revocation feed, if the resource server polls it; otherwise at `exp`"],
           ["An exchanged token", "The user's session ending, when it was exchanged from a user's token (it carries the same `sid`)", "As the row above; always by `exp`, never later than its subject token's"],
@@ -1030,8 +1031,19 @@ export const OAUTH2_PAGES: DocPage[] = [
       {
         type: "api",
         endpoints: [
-          { method: "GET", path: "/oauth2/end_session", summary: "End the session and redirect the browser back.", public: true },
+          { method: "GET", path: "/oauth2/end_session", summary: "Start a logout. Answers `302` to the page below, which finishes it.", public: true },
+          { method: "GET", path: "/oauth2/authorize/logout", summary: "Finish the logout: ask the person if needed, then redirect or show the signed-out page.", public: true },
+          { method: "POST", path: "/oauth2/authorize/logout", summary: "The person's answer to the question.", public: true },
         ],
+      },
+      {
+        type: "p",
+        text: "AXIAM signs the browser out without a question only when `id_token_hint` is valid and names the browser's current session. Otherwise, while the browser still holds a live session, it asks \"Do you want to sign out?\" (RP-Initiated Logout 1.0 §2), and the person may stay signed in, so your `post_logout_redirect_uri` is not certain to be called. When that URI is not registered, the signed-out page says so.",
+      },
+      {
+        type: "code",
+        caption: "a logout with no question",
+        code: "GET /oauth2/end_session?tenant_id={uuid}\n    &id_token_hint={id_token}\n    &post_logout_redirect_uri=https://app.acme.dev/signed-out\n    &state={state}",
       },
       {
         type: "note",
@@ -1113,7 +1125,7 @@ export const OAUTH2_PAGES: DocPage[] = [
       },
       {
         type: "p",
-        text: "A client carrying `require_par` is then refused at `/oauth2/authorize` if it arrives with **no** `request_uri`, so the constraint holds at use as well as at registration. Parameters sent *beside* a `request_uri` are ignored rather than refused — see [Pushed authorization](#/docs/par).",
+        text: "A client carrying `require_par` is then refused at `/oauth2/authorize` if it arrives with **no** `request_uri`, so the constraint holds at use as well as at registration. The refusal is `invalid_request`, redirected to the `redirect_uri` when the client registered it (up to 1.8.0 it was answered in place; any other URI still is). Parameters sent *beside* a `request_uri` are ignored rather than refused — see [Pushed authorization](#/docs/par).",
       },
       {
         type: "note",
@@ -1316,7 +1328,7 @@ Content-Type: application/json
       { type: "h", id: "fapi", text: "Required for FAPI 2.0" },
       {
         type: "p",
-        text: "Registering a client with `profile: \"fapi2\"` forces `require_par`, and a client with `require_par` set is **refused** at `/oauth2/authorize` when it sends **no** `request_uri` at all. A FAPI 2.0 client therefore cannot authorize any other way — which is the intent: the profile is a constraint bundle a client cannot half-apply. Inline parameters sent *beside* a `request_uri` are ignored rather than refused, as above.",
+        text: "Registering a client with `profile: \"fapi2\"` forces `require_par`, and a client with `require_par` set is **refused** at `/oauth2/authorize` when it sends **no** `request_uri` at all: `invalid_request` at its registered `redirect_uri`, or an error page for any other URI. A FAPI 2.0 client therefore cannot authorize any other way — which is the intent: the profile is a constraint bundle a client cannot half-apply. Inline parameters sent *beside* a `request_uri` are ignored rather than refused, as above.",
       },
       { type: "h", id: "sdks", text: "From an SDK" },
       {

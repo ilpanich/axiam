@@ -24,7 +24,7 @@
 //! rule did not see. The deliverer never writes the target row; its state lives
 //! in `scim_target_state`, written only with atomic increments and plain sets.
 
-use axiam_auth::crypto::{decrypt_separate, encrypt_separate};
+use axiam_core::at_rest::{AtRestKeyring, Location, SealedSplit};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
 use axiam_core::models::scim_target::{
@@ -47,7 +47,7 @@ use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{
     CountRow, DELETE_TARGET_MISSING, classify_write_error, delete_existence_guard,
-    map_delete_errors, paginate, parse_uuid, retry_hot_row, search_bind, search_filter,
+    map_delete_errors, open_text, paginate, parse_uuid, retry_hot_row, search_bind, search_filter,
     take_first_or_not_found,
 };
 
@@ -196,24 +196,17 @@ fn truncate_reason(reason: &str) -> String {
     reason.chars().take(MAX_REASON_CHARS).collect()
 }
 
-/// Encrypt the credential, returning `(nonce_b64, ciphertext_b64)`. The error
-/// carries no detail.
-fn seal(key: &[u8; 32], credential: &str) -> AxiamResult<(String, String)> {
-    encrypt_separate(key, credential.as_bytes())
-        .map_err(|_| AxiamError::Crypto("the SCIM target credential could not be encrypted".into()))
-}
-
 /// SurrealDB implementation of [`ScimTargetRepository`].
 pub struct SurrealScimTargetRepository<C: Connection> {
     db: DbHandle<C>,
-    key: Option<[u8; 32]>,
+    key: Option<AtRestKeyring>,
 }
 
 impl<C: Connection> Clone for SurrealScimTargetRepository<C> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
-            key: self.key,
+            key: self.key.clone(),
         }
     }
 }
@@ -231,7 +224,7 @@ impl<C: Connection> SurrealScimTargetRepository<C> {
     /// Build the repository. `key` is the 256-bit `pki_encryption_key`, or
     /// `None` when it is not configured: then a write that sets a credential
     /// (every `create`, and an `update` that supplies one) is refused.
-    pub fn new(db: impl Into<DbHandle<C>>, key: Option<[u8; 32]>) -> Self {
+    pub fn new(db: impl Into<DbHandle<C>>, key: Option<AtRestKeyring>) -> Self {
         Self { db: db.into(), key }
     }
 
@@ -250,12 +243,13 @@ impl<C: Connection> SurrealScimTargetRepository<C> {
         )
     }
 
-    fn sealed(&self, credential: &str) -> AxiamResult<(String, String)> {
+    fn sealed(&self, tenant_id: Uuid, id: Uuid, credential: &str) -> AxiamResult<SealedSplit> {
         let key = self
             .key
             .as_ref()
             .ok_or_else(|| AxiamError::ServiceUnavailable(Self::missing_key_message()))?;
-        seal(key, credential)
+        let at = Location::scim_target_credential(tenant_id, id);
+        Ok(key.seal_split(&at, credential.as_bytes())?)
     }
 
     async fn fetch(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<Option<ScimTarget>> {
@@ -280,10 +274,11 @@ impl<C: Connection> SurrealScimTargetRepository<C> {
 
 impl<C: Connection> ScimTargetRepository for SurrealScimTargetRepository<C> {
     async fn create(&self, input: NewScimTarget) -> AxiamResult<ScimTarget> {
-        let (nonce, ciphertext) = self.sealed(&input.credential)?;
+        let id = new_id();
+        let SealedSplit { nonce, ciphertext } =
+            self.sealed(input.tenant_id, id, &input.credential)?;
         let (auth_kind, token_url, client_id, oauth_scope) = auth_columns(&input.auth);
         let (scope_kind, scope_group_ids) = scope_columns(&input.scope);
-        let id = new_id();
         let tenant_id = input.tenant_id;
         // The target and its (empty) delivery state land together, so a state
         // write never meets a target without its row.
@@ -453,12 +448,12 @@ impl<C: Connection> ScimTargetRepository for SurrealScimTargetRepository<C> {
         let (secret_clause, ciphertext, nonce) = match &update.credential {
             None => ("", None, None),
             Some(credential) => {
-                let (n, c) = self.sealed(credential)?;
+                let sealed = self.sealed(tenant_id, id, credential)?;
                 (
                     ", cred_ciphertext = $ciphertext, cred_nonce = $nonce, \
                      secret_key_version = $key_version",
-                    Some(c),
-                    Some(n),
+                    Some(sealed.ciphertext),
+                    sealed.nonce,
                 )
             }
         };
@@ -540,24 +535,15 @@ impl<C: Connection> ScimTargetRepository for SurrealScimTargetRepository<C> {
             }
             .into());
         };
-        let (Some(ciphertext), Some(nonce)) = (row.cred_ciphertext, row.cred_nonce) else {
+        let Some(ciphertext) = row.cred_ciphertext else {
             return Ok(None);
         };
         let key = self
             .key
             .as_ref()
             .ok_or_else(|| AxiamError::ServiceUnavailable(Self::missing_key_message()))?;
-        let plaintext = decrypt_separate(key, &nonce, &ciphertext).map_err(|_| {
-            AxiamError::Crypto(
-                "the SCIM target credential could not be decrypted: the stored value does not \
-                 match the configured pki_encryption_key"
-                    .into(),
-            )
-        })?;
-        let text = String::from_utf8(plaintext).map_err(|_| {
-            AxiamError::Crypto("the decrypted SCIM target credential is not valid UTF-8".into())
-        })?;
-        Ok(Some(Zeroizing::new(text)))
+        let at = Location::scim_target_credential(tenant_id, id);
+        open_text(key, &at, row.cred_nonce.as_deref(), &ciphertext).map(Some)
     }
 
     async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {

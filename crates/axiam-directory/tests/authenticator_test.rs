@@ -77,6 +77,7 @@ fn config_for(server: &TestServer, tenant_id: Uuid) -> DirectoryConfig {
         group_nesting_depth: 5,
         group_mappings: vec![],
         sync_interval_secs: 3600,
+        link_deletion_grace_days: 7,
         jit_provisioning: false,
         trust_anchors_pem: vec![server.ca.pem.clone()],
         created_at: Utc::now(),

@@ -1,12 +1,17 @@
 //! RabbitMQ connection management.
 
-use lapin::options::{BasicQosOptions, ConfirmSelectOptions, QueueDeclareOptions};
+use std::sync::Arc;
+
+use lapin::options::{
+    BasicQosOptions, ConfirmSelectOptions, ExchangeDeclareOptions, QueueBindOptions,
+    QueueDeclareOptions,
+};
 use lapin::tcp::{OwnedIdentity, OwnedTLSConfig};
 use lapin::types::FieldTable;
-use lapin::{Channel, Connection, ConnectionProperties};
-use tracing::{info, warn};
+use lapin::{Channel, Connection, ConnectionProperties, ExchangeKind};
+use tracing::{error, info, warn};
 
-use crate::config::AmqpConfig;
+use crate::config::{AmqpConfig, redact_amqp_url};
 use crate::error::AmqpError;
 use crate::outbound::OutboundTopology;
 use axiam_core::outbound::OutboundKind;
@@ -186,9 +191,10 @@ pub mod queues {
     pub const NOTIFICATIONS: &str = "axiam.notifications";
     /// Outbound async mail delivery queue (D-14).
     ///
-    /// Messages dead-letter to [`MAIL_OUTBOUND_DLQ`] when exhausted.
+    /// The broker drops what the consumer rejects: see [`MAIL_OUTBOUND_DLQ`].
     pub const MAIL_OUTBOUND: &str = "axiam.mail.outbound";
-    /// Dead-letter queue for [`MAIL_OUTBOUND`] exhausted-retry messages (D-14).
+    /// Stays empty: no exchange leads to it, on purpose. See
+    /// [`AmqpManager::declare_queues`](super::AmqpManager::declare_queues).
     pub const MAIL_OUTBOUND_DLQ: &str = "axiam.mail.outbound.dlq";
     /// Primary webhook delivery queue (CORR-03/D-07).
     ///
@@ -243,6 +249,130 @@ const ALL_QUEUES: &[&str] = &[
     // Primary queues with DLX are declared separately below.
 ];
 
+// Declarations on a given channel, so that a queue deleted at run time is
+// declared again with exactly the arguments it got at boot (another set would be
+// refused with `PRECONDITION_FAILED` wherever the queue still exists).
+
+async fn declare_durable(
+    channel: &Channel,
+    queue: &str,
+    arguments: FieldTable,
+) -> Result<(), AmqpError> {
+    let options = QueueDeclareOptions {
+        durable: true,
+        ..QueueDeclareOptions::default()
+    };
+    channel
+        .queue_declare(queue.into(), options, arguments)
+        .await
+        .map(|_| ())
+        .map_err(AmqpError::Declaration)
+}
+
+fn dead_letter_args(dlq: &str) -> FieldTable {
+    let mut args = FieldTable::default();
+    args.insert(
+        "x-dead-letter-exchange".into(),
+        lapin::types::AMQPValue::LongString(dlq.into()),
+    );
+    args
+}
+
+/// A queue and the arguments it is declared with.
+pub(crate) type QueueDeclaration = (String, FieldTable);
+
+/// [`queues::AUTHZ_RESPONSE`], the shared response queue.
+pub(crate) fn response_queue() -> Vec<QueueDeclaration> {
+    vec![(queues::AUTHZ_RESPONSE.to_owned(), FieldTable::default())]
+}
+
+/// [`queues::MAIL_OUTBOUND`] and its dead-letter queue.
+pub(crate) fn mail_queues() -> Vec<QueueDeclaration> {
+    let dlq = queues::MAIL_OUTBOUND_DLQ;
+    vec![
+        (dlq.to_owned(), FieldTable::default()),
+        (queues::MAIL_OUTBOUND.to_owned(), dead_letter_args(dlq)),
+    ]
+}
+
+/// The three queues of `kind`, in [`OutboundTopology::queue_specs`] order.
+pub(crate) fn outbound_queues(kind: OutboundKind) -> Vec<QueueDeclaration> {
+    OutboundTopology::for_kind(kind)
+        .queue_specs()
+        .map(|spec| (spec.name.clone(), spec.arguments()))
+        .into()
+}
+
+/// [`outbound_queues`] at start, where a refusal is final.
+async fn declare_outbound_queues(channel: &Channel, kind: OutboundKind) -> Result<(), AmqpError> {
+    for spec in OutboundTopology::for_kind(kind).queue_specs() {
+        declare_durable(channel, &spec.name, spec.arguments()).await?;
+        info!(
+            %kind,
+            queue = %spec.name,
+            dead_letter_routing_key = spec.dead_letter_routing_key.as_deref().unwrap_or("-"),
+            "Declared outbound queue"
+        );
+    }
+    Ok(())
+}
+
+/// Run `work` to its end, also if the caller stops waiting for it.
+///
+/// A channel whose request is still unanswered cannot be closed: if the
+/// connection is lost meanwhile, lapin opens the channel again and keeps it.
+pub(crate) async fn to_the_end<T: Send + 'static>(
+    work: impl Future<Output = Result<T, AmqpError>> + Send + 'static,
+) -> Result<T, AmqpError> {
+    tokio::spawn(work)
+        .await
+        .unwrap_or_else(|e| Err(AmqpError::Publish(e.to_string())))
+}
+
+/// A channel that is closed when this is dropped.
+///
+/// lapin closes a dropped channel only while it is connected. One that is
+/// dropped while the connection is being restored would be opened again and
+/// stay, until no channel number is left; that one is dropped afterwards.
+pub(crate) struct TemporaryChannel(Option<Channel>);
+
+impl TemporaryChannel {
+    /// The channel, no longer temporary.
+    pub(crate) fn keep(mut self) -> Channel {
+        self.0.take().expect("only `keep` and `drop` take it")
+    }
+}
+
+impl From<Channel> for TemporaryChannel {
+    fn from(channel: Channel) -> Self {
+        Self(Some(channel))
+    }
+}
+
+impl std::ops::Deref for TemporaryChannel {
+    type Target = Channel;
+
+    fn deref(&self) -> &Channel {
+        self.0.as_ref().expect("only `keep` and `drop` take it")
+    }
+}
+
+impl Drop for TemporaryChannel {
+    fn drop(&mut self) {
+        const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(500);
+        if let Some(channel) = self.0.take()
+            && channel.status().reconnecting()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                while channel.status().reconnecting() {
+                    tokio::time::sleep(LOOK_AGAIN).await;
+                }
+            });
+        }
+    }
+}
+
 /// Manages a RabbitMQ connection and channel.
 pub struct AmqpManager {
     connection: Connection,
@@ -295,7 +425,7 @@ impl AmqpManager {
         )
         .await
         .map_err(|_| AmqpError::ConnectTimeout {
-            url: config.url.clone(),
+            url: redact_amqp_url(&config.url),
             timeout_ms: config.connect_timeout_ms,
         })?
         .map_err(AmqpError::Connection)?;
@@ -378,75 +508,80 @@ impl AmqpManager {
     /// Declare all AXIAM queues as durable.
     ///
     /// DLQ queues are declared first (plain durable, no DLQ args of their own),
-    /// then the primary queues are declared with `x-dead-letter-exchange`
-    /// pointing at their corresponding DLQs so that exhausted/rejected messages
-    /// dead-letter rather than being silently dropped or hot-looping (CQ-B05).
+    /// then the primary queues with `x-dead-letter-exchange`, then the exchanges
+    /// that argument names.
     ///
-    /// Queues with dead-letter routing:
+    /// What a consumer rejects:
     /// - `AUDIT_EVENTS`  → `AUDIT_EVENTS_DLQ`   (CQ-B05 / REQ-14 AC-5)
     /// - `AUTHZ_REQUEST` → `AUTHZ_REQUEST_DLQ`   (CQ-B05 / REQ-14 AC-5)
-    /// - `MAIL_OUTBOUND` → `MAIL_OUTBOUND_DLQ`   (D-14)
+    /// - `MAIL_OUTBOUND` → dropped by the broker. Its argument names an exchange
+    ///   that does not exist, on purpose: a failed mail holds an address and
+    ///   often a link that still works. The audit log has the failure.
     pub async fn declare_queues(&self) -> Result<(), AmqpError> {
-        let options = QueueDeclareOptions {
-            durable: true,
-            ..QueueDeclareOptions::default()
-        };
-
         // Declare plain-durable queues (DLQs and non-primary queues) first.
         for queue in ALL_QUEUES {
-            self.channel
-                .queue_declare((*queue).into(), options, FieldTable::default())
-                .await
-                .map_err(AmqpError::Declaration)?;
+            declare_durable(&self.channel, queue, FieldTable::default()).await?;
             info!(queue, "Declared queue");
         }
 
-        // Declare AUDIT_EVENTS with dead-letter routing (CQ-B05).
-        let mut audit_args = FieldTable::default();
-        audit_args.insert(
-            "x-dead-letter-exchange".into(),
-            lapin::types::AMQPValue::LongString(queues::AUDIT_EVENTS_DLQ.into()),
-        );
-        self.channel
-            .queue_declare(queues::AUDIT_EVENTS.into(), options, audit_args)
-            .await
-            .map_err(AmqpError::Declaration)?;
-        info!(
-            queue = queues::AUDIT_EVENTS,
-            "Declared queue (with dead-letter routing)"
-        );
+        // Then the primary queues with dead-letter routing (CQ-B05, D-14).
+        for (queue, dlq) in [
+            (queues::AUDIT_EVENTS, queues::AUDIT_EVENTS_DLQ),
+            (queues::AUTHZ_REQUEST, queues::AUTHZ_REQUEST_DLQ),
+            (queues::MAIL_OUTBOUND, queues::MAIL_OUTBOUND_DLQ),
+        ] {
+            declare_durable(&self.channel, queue, dead_letter_args(dlq)).await?;
+            info!(queue, "Declared queue (with dead-letter routing)");
+        }
 
-        // Declare AUTHZ_REQUEST with dead-letter routing (CQ-B05).
-        let mut authz_args = FieldTable::default();
-        authz_args.insert(
-            "x-dead-letter-exchange".into(),
-            lapin::types::AMQPValue::LongString(queues::AUTHZ_REQUEST_DLQ.into()),
-        );
-        self.channel
-            .queue_declare(queues::AUTHZ_REQUEST.into(), options, authz_args)
-            .await
-            .map_err(AmqpError::Declaration)?;
-        info!(
-            queue = queues::AUTHZ_REQUEST,
-            "Declared queue (with dead-letter routing)"
-        );
-
-        // Declare MAIL_OUTBOUND with dead-letter routing (D-14).
-        let mut mail_args = FieldTable::default();
-        mail_args.insert(
-            "x-dead-letter-exchange".into(),
-            lapin::types::AMQPValue::LongString(queues::MAIL_OUTBOUND_DLQ.into()),
-        );
-        self.channel
-            .queue_declare(queues::MAIL_OUTBOUND.into(), options, mail_args)
-            .await
-            .map_err(AmqpError::Declaration)?;
-        info!(
-            queue = queues::MAIL_OUTBOUND,
-            "Declared queue (with dead-letter routing)"
-        );
+        // Not a condition for the start: releases before 1.9 did without.
+        for dlq in [queues::AUDIT_EVENTS_DLQ, queues::AUTHZ_REQUEST_DLQ] {
+            if let Err(e) = self.bind_dead_letter_queue(dlq).await {
+                error!(
+                    exchange = dlq,
+                    error = %e,
+                    "Refused messages will be DROPPED, not kept in the dead-letter queue: its \
+                     exchange could not be declared or bound. The broker account needs the \
+                     rights `configure`, `write` and `read` on this name, and no other \
+                     exchange may have it"
+                );
+            }
+        }
 
         Ok(())
+    }
+
+    /// Declare the exchange `dlq` and bind the queue of that name to it.
+    ///
+    /// `x-dead-letter-exchange` of the primary queue holds the queue's name, and
+    /// the argument of a queue that exists cannot change; so an exchange gets
+    /// that name. On a channel of its own, which a refusal closes.
+    async fn bind_dead_letter_queue(&self, dlq: &str) -> Result<(), AmqpError> {
+        let channel = TemporaryChannel::from(self.create_channel().await?);
+        let options = ExchangeDeclareOptions {
+            durable: true,
+            ..ExchangeDeclareOptions::default()
+        };
+        // Fanout: a dead letter keeps the routing key it was published with.
+        channel
+            .exchange_declare(
+                dlq.into(),
+                ExchangeKind::Fanout,
+                options,
+                FieldTable::default(),
+            )
+            .await
+            .map_err(AmqpError::Declaration)?;
+        channel
+            .queue_bind(
+                dlq.into(),
+                dlq.into(),
+                "".into(),
+                QueueBindOptions::default(),
+                FieldTable::default(),
+            )
+            .await
+            .map_err(AmqpError::Declaration)
     }
 
     /// Declare the durable outbound-dispatcher topology for `kind`: a primary
@@ -458,13 +593,10 @@ impl AmqpManager {
     /// existed before the extraction (`axiam.webhook`, `.retry`, `.dlq`). Each
     /// further kind gets a disjoint sibling trio from this same function.
     ///
-    /// **Correct DLX form (Pitfall 4):** unlike [`Self::declare_queues`]'s
-    /// existing `AUDIT_EVENTS`/`AUTHZ_REQUEST`/`MAIL_OUTBOUND` wiring above
-    /// (which sets `x-dead-letter-exchange` to a queue NAME with no matching
-    /// `exchange_declare` anywhere in this crate, so RabbitMQ silently drops
-    /// dead-lettered messages in that case), this topology uses the default
-    /// (nameless, `""`) exchange plus an explicit `x-dead-letter-routing-key`
-    /// for both dead-letter hops.
+    /// **DLX form (Pitfall 4):** this topology uses the default (nameless, `""`)
+    /// exchange plus an explicit `x-dead-letter-routing-key` for both
+    /// dead-letter hops, so it needs no exchange of its own, unlike the queues
+    /// of [`Self::declare_queues`].
     ///
     /// Declaration order (the dead-letter target first, same discipline as
     /// [`Self::declare_queues`]'s `ALL_QUEUES` convention):
@@ -476,25 +608,7 @@ impl AmqpManager {
     ///    expires, so RabbitMQ (not an in-process `tokio::time::sleep`)
     ///    schedules the delay (D-07/Pitfall 5).
     pub async fn declare_outbound_topology(&self, kind: OutboundKind) -> Result<(), AmqpError> {
-        let options = QueueDeclareOptions {
-            durable: true,
-            ..QueueDeclareOptions::default()
-        };
-
-        for spec in OutboundTopology::for_kind(kind).queue_specs() {
-            self.channel
-                .queue_declare(spec.name.as_str().into(), options, spec.arguments())
-                .await
-                .map_err(AmqpError::Declaration)?;
-            info!(
-                %kind,
-                queue = %spec.name,
-                dead_letter_routing_key = spec.dead_letter_routing_key.as_deref().unwrap_or("-"),
-                "Declared outbound queue"
-            );
-        }
-
-        Ok(())
+        declare_outbound_queues(&self.channel, kind).await
     }
 
     /// Declare the durable webhook AMQP topology (primary + retry + DLQ,
@@ -512,16 +626,17 @@ impl AmqpManager {
 
     /// Create a new channel on the existing connection with QoS applied.
     pub async fn create_channel(&self) -> Result<Channel, AmqpError> {
-        let channel = self
+        let channel: TemporaryChannel = self
             .connection
             .create_channel()
             .await
-            .map_err(AmqpError::Channel)?;
+            .map_err(AmqpError::Channel)?
+            .into();
         channel
             .basic_qos(self.prefetch_count, BasicQosOptions::default())
             .await
             .map_err(AmqpError::Channel)?;
-        Ok(channel)
+        Ok(channel.keep())
     }
 
     /// Create a new channel with QoS and publisher confirms enabled.
@@ -529,12 +644,50 @@ impl AmqpManager {
     /// Use this for channels that will publish messages and need broker
     /// acknowledgement (`Confirmation::Ack`/`Nack` instead of `NotRequested`).
     pub async fn create_publisher_channel(&self) -> Result<Channel, AmqpError> {
-        let channel = self.create_channel().await?;
+        let channel = TemporaryChannel::from(self.create_channel().await?);
         channel
             .confirm_select(ConfirmSelectOptions::default())
             .await
             .map_err(AmqpError::Channel)?;
-        Ok(channel)
+        Ok(channel.keep())
+    }
+
+    /// Declare queues that are gone, with the arguments they had.
+    ///
+    /// Each on a channel of its own: the broker closes the channel of a refused
+    /// declaration, and one refusal must not keep the other queues away. A
+    /// refusal is logged; whether a queue is there is what the next publish or
+    /// consume tells.
+    pub(crate) async fn restore_queues(self: &Arc<Self>, queues: Vec<QueueDeclaration>) {
+        for (queue, arguments) in queues {
+            let (amqp, name) = (Arc::clone(self), queue.clone());
+            let restored = to_the_end(async move {
+                let channel = TemporaryChannel::from(amqp.create_channel().await?);
+                declare_durable(&channel, &name, arguments).await
+            });
+            if let Err(e) = restored.await {
+                warn!(%queue, error = %e, "Could not declare the queue again");
+            }
+        }
+    }
+
+    /// Whether the broker has `queue`. Needs no right to declare it; `false`
+    /// also if the broker cannot be asked.
+    pub(crate) async fn has_queue(self: &Arc<Self>, queue: &str) -> bool {
+        let (amqp, queue) = (Arc::clone(self), queue.to_owned());
+        to_the_end(async move {
+            let channel = TemporaryChannel::from(amqp.create_channel().await?);
+            let look = QueueDeclareOptions {
+                passive: true,
+                ..QueueDeclareOptions::default()
+            };
+            channel
+                .queue_declare(queue.into(), look, FieldTable::default())
+                .await
+                .map_err(AmqpError::Declaration)
+        })
+        .await
+        .is_ok()
     }
 
     /// Returns a reference to the underlying AMQP connection.

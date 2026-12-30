@@ -13,12 +13,12 @@
 //! [`SurrealDirectoryConfigRepository::decrypt_bind_secret`], the single path
 //! to the plaintext, which the bind path (T23.3.2) calls.
 
-use axiam_auth::crypto::{decrypt_separate, encrypt_separate};
+use axiam_core::at_rest::{AtRestKeyring, Location, SealedSplit};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
 use axiam_core::models::directory::{
     CONNECTION_MOVED_WITHOUT_SECRET, DirectoryConfig, DirectoryKind, GROUP_MAPPINGS_MAX,
-    GroupMapping, NewDirectoryConfig, UserAttributeMap,
+    GroupMapping, LINK_DELETION_GRACE_DAYS_DEFAULT, NewDirectoryConfig, UserAttributeMap,
 };
 use axiam_core::repository::DirectoryConfigRepository;
 use axiam_core::secrets::{DIRECTORY_ENCRYPTION_KEY, env_var_name};
@@ -31,7 +31,8 @@ use zeroize::Zeroizing;
 use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{
-    TxFail, classify_write_error, parse_uuid, retry_on_write_conflict, take_first_or_not_found,
+    TxFail, classify_write_error, open_text, parse_uuid, retry_on_write_conflict,
+    take_first_or_not_found,
 };
 use crate::repository::opaque_directory::{self, OpaqueDirectoryClaim};
 
@@ -45,7 +46,7 @@ const PUBLIC_COLUMNS: &str = "meta::id(id) AS record_id, tenant_id, enabled, kin
     start_tls, bind_dn, base_dn, user_filter, attr_username, attr_email, \
     attr_display_name, attr_external_id, group_base_dn, group_filter, \
     group_member_attribute, group_nesting_depth, group_mappings, sync_interval_secs, \
-    jit_provisioning, trust_anchors_pem, created_at, updated_at";
+    link_deletion_grace_days, jit_provisioning, trust_anchors_pem, created_at, updated_at";
 
 /// One stored row of the group-mapping table (v74).
 #[derive(Debug, Clone, SurrealValue)]
@@ -77,6 +78,8 @@ struct DirectoryRow {
     /// Absent on a row written before v74: reads as no mapping at all.
     group_mappings: Option<Vec<GroupMappingRow>>,
     sync_interval_secs: i64,
+    /// Absent on a row written before v150: reads as the default.
+    link_deletion_grace_days: Option<i64>,
     jit_provisioning: bool,
     trust_anchors_pem: Vec<String>,
     created_at: DateTime<Utc>,
@@ -94,6 +97,7 @@ struct GroupIdRow {
 /// print, and no derive means nobody can `{:?}` it into a log by accident.
 #[derive(SurrealValue)]
 struct SecretRow {
+    record_id: String,
     bind_secret_ciphertext: String,
     bind_secret_nonce: String,
 }
@@ -109,6 +113,14 @@ impl DirectoryRow {
         let interval = u64::try_from(self.sync_interval_secs).map_err(|_| {
             DbError::Serialization("directory_config sync_interval_secs is out of range".into())
         })?;
+        let grace = match self.link_deletion_grace_days {
+            None => LINK_DELETION_GRACE_DAYS_DEFAULT,
+            Some(days) => u16::try_from(days).map_err(|_| {
+                DbError::Serialization(
+                    "directory_config link_deletion_grace_days is out of range".into(),
+                )
+            })?,
+        };
         let group_mappings = self
             .group_mappings
             .unwrap_or_default()
@@ -142,6 +154,7 @@ impl DirectoryRow {
             group_nesting_depth: depth,
             group_mappings,
             sync_interval_secs: interval,
+            link_deletion_grace_days: grace,
             jit_provisioning: self.jit_provisioning,
             trust_anchors_pem: self.trust_anchors_pem,
             created_at: self.created_at,
@@ -153,14 +166,14 @@ impl DirectoryRow {
 /// SurrealDB implementation of [`DirectoryConfigRepository`].
 pub struct SurrealDirectoryConfigRepository<C: Connection> {
     db: DbHandle<C>,
-    key: Option<[u8; 32]>,
+    key: Option<AtRestKeyring>,
 }
 
 impl<C: Connection> Clone for SurrealDirectoryConfigRepository<C> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
-            key: self.key,
+            key: self.key.clone(),
         }
     }
 }
@@ -178,7 +191,7 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
     /// Build the repository. `key` is the 256-bit key the secret provider holds
     /// as `directory_encryption_key`, or `None` when it is not configured, in
     /// which case the directory feature is unavailable (see the module docs).
-    pub fn new(db: impl Into<DbHandle<C>>, key: Option<[u8; 32]>) -> Self {
+    pub fn new(db: impl Into<DbHandle<C>>, key: Option<AtRestKeyring>) -> Self {
         Self { db: db.into(), key }
     }
 
@@ -201,7 +214,7 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
     }
 
     /// The key for a write, or the fail-closed refusal.
-    fn key_for_write(&self) -> AxiamResult<&[u8; 32]> {
+    fn key_for_write(&self) -> AxiamResult<&AtRestKeyring> {
         self.key.as_ref().ok_or_else(|| AxiamError::Validation {
             message: Self::missing_key_message(),
         })
@@ -273,17 +286,24 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
     }
 }
 
-/// Encrypt the bind secret, returning `(nonce_b64, ciphertext_b64)`.
-///
-/// The error carries no detail: whatever the cipher says, none of it belongs in
-/// a response or a log next to a credential.
-fn seal(key: &[u8; 32], secret: &str) -> AxiamResult<(String, String)> {
-    encrypt_separate(key, secret.as_bytes())
-        .map_err(|_| AxiamError::Crypto("the directory bind secret could not be encrypted".into()))
+/// The sealed secret a write stores, and the row it was sealed for.
+#[derive(Clone)]
+struct Sealed {
+    id: Uuid,
+    /// Empty beside an envelope: the column is not optional.
+    nonce: String,
+    ciphertext: String,
 }
 
-/// The sealed secret a write stores: `(nonce_b64, ciphertext_b64)`.
-type Sealed = (String, String);
+fn seal(key: &AtRestKeyring, tenant_id: Uuid, id: Uuid, secret: &str) -> AxiamResult<Sealed> {
+    let at = Location::directory_bind_secret(tenant_id, id);
+    let SealedSplit { nonce, ciphertext } = key.seal_split(&at, secret.as_bytes())?;
+    Ok(Sealed {
+        id,
+        nonce: nonce.unwrap_or_default(),
+        ciphertext,
+    })
+}
 
 impl<C: Connection> SurrealDirectoryConfigRepository<C> {
     /// [`DirectoryConfigRepository::create`] under the tenant's opaque/directory
@@ -323,20 +343,19 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
                 message: "a directory configuration requires a bind secret when it is created"
                     .into(),
             })?;
-        let sealed = seal(key, secret)?;
+        let sealed = seal(key, input.tenant_id, new_id(), secret)?;
         self.check_group_mappings(input.tenant_id, &input.group_mappings)
             .await?;
         let mapping_rows = mapping_rows(&input.group_mappings);
         let interval = sync_interval(&input)?;
 
-        let id = new_id();
         let tenant_id = input.tenant_id;
         // A conflicted attempt committed nothing, so the replay cannot create
         // twice; the unique index on `tenant_id` is what makes a second create
         // for the same tenant an `AlreadyExists` rather than a second
         // configuration.
         retry_on_write_conflict(|| {
-            self.create_tx(id, &input, &sealed, mapping_rows.clone(), interval, claim)
+            self.create_tx(&input, &sealed, mapping_rows.clone(), interval, claim)
         })
         .await
         .map_err(AxiamError::from)?;
@@ -352,7 +371,6 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
     /// One attempt at the create, opened by the claim when there is one.
     async fn create_tx(
         &self,
-        id: Uuid,
         input: &NewDirectoryConfig,
         sealed: &Sealed,
         mapping_rows: Vec<GroupMappingRow>,
@@ -372,11 +390,16 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
                  group_nesting_depth = $group_nesting_depth, \
                  group_mappings = $group_mappings, \
                  sync_interval_secs = $sync_interval_secs, \
+                 link_deletion_grace_days = $link_deletion_grace_days, \
                  jit_provisioning = $jit_provisioning, \
                  trust_anchors_pem = $trust_anchors_pem, \
                  created_at = time::now(), updated_at = time::now()";
         let query = claimed_query(create, claim);
-        let (nonce, ciphertext) = sealed.clone();
+        let Sealed {
+            id,
+            nonce,
+            ciphertext,
+        } = sealed.clone();
         let db = self.db.current();
         let mut q = db
             .query(query)
@@ -411,6 +434,10 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
             .bind(("group_nesting_depth", i64::from(input.group_nesting_depth)))
             .bind(("group_mappings", mapping_rows))
             .bind(("sync_interval_secs", interval))
+            .bind((
+                "link_deletion_grace_days",
+                i64::from(input.link_deletion_grace_days),
+            ))
             .bind(("jit_provisioning", input.jit_provisioning))
             .bind(("trust_anchors_pem", input.trust_anchors_pem.clone()));
         if let Some(claim) = claim {
@@ -432,9 +459,20 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
         // later lost its key can still switch its directory off (T23.3.8,
         // CONTRACT §30.3 rule 4: only a write that carries a secret is `503`).
         let sealed = match &input.bind_secret {
-            Some(secret) => Some(seal(self.key_for_write()?, secret)?),
+            Some(secret) => {
+                let key = self.key_for_write()?;
+                let tenant = input.tenant_id.to_string();
+                let stored = self.fetch_public(input.tenant_id).await?;
+                let stored = take_first_or_not_found(
+                    stored.into_iter().collect(),
+                    "directory_config",
+                    &tenant,
+                )?;
+                Some(seal(key, input.tenant_id, stored.id, secret)?)
+            }
             None => None,
         };
+        let sealed_for = sealed.as_ref().map(|sealed| sealed.id);
         // D-30: before anything is written, so a refused table changes nothing.
         self.check_group_mappings(input.tenant_id, &input.group_mappings)
             .await?;
@@ -469,6 +507,11 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
             "directory_config",
             &tenant_id.to_string(),
         )?;
+        // The secret was sealed for a row that has since been deleted and created
+        // again: nothing was written.
+        if sealed_for.is_some_and(|id| id != updated.id) {
+            return Err(AxiamError::WriteContention);
+        }
         // The row exists; if the guard held it back, its connection still
         // differs from the one asked for. The message names the rule and none
         // of the values.
@@ -510,7 +553,8 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
         // write-only secret (D-15) in the next service bind. The guard is in
         // the `WHERE`, so the comparison and the write are one statement.
         let connection_guard = if sealed.is_some() {
-            ""
+            // The secret is bound to the row it was sealed for.
+            " AND meta::id(id) = $sealed_for"
         } else {
             " AND url = $url AND start_tls = $start_tls AND bind_dn = $bind_dn \
              AND trust_anchors_pem = $trust_anchors_pem"
@@ -528,6 +572,7 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
              group_nesting_depth = $group_nesting_depth, \
              group_mappings = $group_mappings, \
              sync_interval_secs = $sync_interval_secs, \
+             link_deletion_grace_days = $link_deletion_grace_days, \
              jit_provisioning = $jit_provisioning, \
              trust_anchors_pem = $trust_anchors_pem, \
              updated_at = time::now() \
@@ -564,10 +609,20 @@ impl<C: Connection> SurrealDirectoryConfigRepository<C> {
             .bind(("group_nesting_depth", i64::from(input.group_nesting_depth)))
             .bind(("group_mappings", mapping_rows))
             .bind(("sync_interval_secs", interval))
+            .bind((
+                "link_deletion_grace_days",
+                i64::from(input.link_deletion_grace_days),
+            ))
             .bind(("jit_provisioning", input.jit_provisioning))
             .bind(("trust_anchors_pem", input.trust_anchors_pem.clone()));
-        if let Some((nonce, ciphertext)) = sealed.cloned() {
+        if let Some(Sealed {
+            id,
+            nonce,
+            ciphertext,
+        }) = sealed.cloned()
+        {
             q = q
+                .bind(("sealed_for", id.to_string()))
                 .bind(("ciphertext", ciphertext))
                 .bind(("nonce", nonce))
                 .bind(("key_version", SECRET_KEY_VERSION));
@@ -649,7 +704,7 @@ impl<C: Connection> DirectoryConfigRepository for SurrealDirectoryConfigReposito
             .db
             .current()
             .query(
-                "SELECT bind_secret_ciphertext, bind_secret_nonce \
+                "SELECT meta::id(id) AS record_id, bind_secret_ciphertext, bind_secret_nonce \
                  FROM directory_config WHERE tenant_id = $tenant_id",
             )
             .bind(("tenant_id", tenant_id.to_string()))
@@ -658,20 +713,14 @@ impl<C: Connection> DirectoryConfigRepository for SurrealDirectoryConfigReposito
         let rows: Vec<SecretRow> = result.take(0).map_err(DbError::from)?;
         let row = take_first_or_not_found(rows, "directory_config", &tenant_id.to_string())?;
 
-        let plaintext = decrypt_separate(key, &row.bind_secret_nonce, &row.bind_secret_ciphertext)
-            .map_err(|_| {
-                // No detail on purpose: "wrong key" and "corrupt row" are both
-                // an operator problem, and neither belongs next to a secret.
-                AxiamError::Crypto(
-                    "the directory bind secret could not be decrypted: the stored value \
-                     does not match the configured directory_encryption_key"
-                        .into(),
-                )
-            })?;
-        let text = String::from_utf8(plaintext).map_err(|_| {
-            AxiamError::Crypto("the decrypted directory bind secret is not valid UTF-8".into())
-        })?;
-        Ok(Zeroizing::new(text))
+        let id = parse_uuid(&row.record_id, "directory_config")?;
+        let at = Location::directory_bind_secret(tenant_id, id);
+        open_text(
+            key,
+            &at,
+            Some(&row.bind_secret_nonce),
+            &row.bind_secret_ciphertext,
+        )
     }
 
     async fn delete(&self, tenant_id: Uuid) -> AxiamResult<()> {

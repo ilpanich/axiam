@@ -108,6 +108,88 @@ address (`AXIAM__RATE_LIMIT__EMAIL_TEST_PER_MIN`, ten a minute by default): a
 
 ---
 
+## Mail templates
+
+The subject, HTML body and text body of each mail can be replaced, by an organization and by a tenant
+(#1110). The **Mail Templates** panel sits below the mail configuration in the admin UI.
+
+```
+GET           /api/v1/organizations/{org_id}/email-templates
+GET PUT DELETE /api/v1/organizations/{org_id}/email-templates/{kind}
+GET           /api/v1/tenants/{tenant_id}/email-templates
+GET PUT DELETE /api/v1/tenants/{tenant_id}/email-templates/{kind}
+```
+
+**Inheritance.** A mail uses the tenant's template, else the organization's, else the built-in one. A read
+returns the effective texts and their `source` (`tenant`, `organization` or `builtin`). A `PUT` replaces all
+three texts; `DELETE` returns to the inherited ones.
+
+**Who may change them.** As for the mail configuration: `email_config:read` and `email_config:write`, an
+organization-level principal with an unrestricted reach for the organization's routes, the caller's own
+tenant for the tenant's. There is no separate permission, because whoever sets the mail server already sees
+every mail sent through it. An organization's template also applies to tenants that have their own mail
+server and no template of their own.
+
+### Kinds and placeholders
+
+Every mail is given `{{username}}`, `{{email}}`, `{{tenant_name}}` and `{{org_name}}`. A value that cannot be
+read is rendered as `unknown`. For an administrator notification, `username` and `email` are the actor's.
+
+| Kind | Further placeholders | Link required |
+| --- | --- | --- |
+| `activation` | `action_url`, `expiry_time` | yes |
+| `password_reset` | `action_url`, `expiry_time` | yes |
+| `mfa_setup_reminder` (nothing sends this mail today) | `action_url` | yes |
+| `admin_notification` | `event`, `action`, `outcome`, `details`, `suppressed_count`, `window_note` | no |
+| `deletion_scheduled` | `action_url`, `expiry_time` | yes |
+| `export_ready` | `action_url`, `expiry_time` | yes |
+| `ciba_approval` | `client_name`, `binding_message`, `action_url`, `expiry_time` | yes |
+| `email_change_notice` | `new_email`, `changed_at`, `password_note`, `change_id`, `action_url`, `expiry_time` | yes |
+| `federation_linked` | `provider_name`, `linked_at`, `external_account` | no |
+| `federation_link_invitation` | `provider_name`, `action_url`, `expiry_time` | yes |
+| `federation_unlinked` | `provider_name`, `unlinked_at` | no |
+| `password_changed` | `changed_at`, `changed_by`, `linked_providers` | no |
+
+Values are HTML-escaped in the HTML body. The raw `token` is not a placeholder: use `action_url`.
+
+### What is refused at the save (`400`)
+
+The message names each field and rule and never repeats the text.
+
+- A placeholder the mail is not given, or a `{{` that is never closed.
+- An empty subject or body, a subject over 255 bytes or with control characters, `{{action_url}}` in the
+  subject, a body over 64 KiB.
+- For a kind with a link: a text body without `{{action_url}}`, or an HTML body without
+  `<a href="{{action_url}}">`.
+
+The link carries a single-use secret, so nothing in the mail may send it elsewhere when the mail is merely
+opened. For a kind with a link:
+
+- `{{action_url}}` may be the whole `href` of an `<a>`, or text standing on its own: white space, a tag or the
+  end of the text on both sides, so no full stop directly after it. The text body follows the same rule and
+  also accepts `<{{action_url}}>`. It may not be inside another attribute, a longer address, a comment,
+  `<style>` or `<title>`.
+- The HTML must be simple enough to check without a full parser: attribute values quoted, comments and tags
+  closed, a `<` in text written `&lt;`.
+- `script`, `svg`, `math`, `iframe`, `frame`, `object`, `embed`, `template`, `link`, `base` and a few other
+  elements, the `ping` attribute and a repeated attribute are refused. So are forms and what belongs to them:
+  `form`, `input`, `button`, `select`, `option`, `optgroup`, `datalist`, `textarea`, `keygen`, `isindex`.
+  `<meta http-equiv>` is accepted for `Content-Type` only, so not for `refresh`.
+- A `<style>` block or a `style` attribute may not load anything, because what it loads can depend on what the
+  mail shows: `url()`, `image-set()`, `src`, `@font-face` and `@import` are refused, and so are placeholders and
+  backslashes. A block may not use attribute selectors. In an attribute only quotes and `&` may be written as
+  character references (`&quot;`, `&#39;`, `&amp;`). For a picture use `<img src="https://…">`.
+- An ordinary comment is ignored. A conditional comment is read as markup by Outlook, so its content must keep
+  the same rules and close every tag it opens with `>`: `<!--[if mso]>…<![endif]-->` and
+  `<!--[if !mso]><!-->…<!--<![endif]-->` are accepted, other forms are refused.
+
+What is **not** checked: the wording, other links you add, and images that load from your own servers. Such an
+image can tell that server who opened the mail. The check proves that the link is in the mail, not that the
+reader can see it: CSS can hide it. A template written straight into the database is used as it
+is.
+
+---
+
 ## Where a provider may be
 
 The provider's address is chosen by an organization or tenant administrator,
@@ -208,7 +290,9 @@ without credentials is a legitimate deployment — but an empty **host** is
 refused, and so is a relay on `localhost`: run it as its own service and have
 the operator list its network (see [Where a provider may be](#where-a-provider-may-be)).
 The connection is always TLS — implicit (port 465) or STARTTLS (port 587) — and
-the relay's certificate must be valid for the host name you configured.
+the relay's certificate must be valid for the host name you configured and chain
+to a public root. A private CA is not accepted, and `SSL_CERT_FILE` does not
+change that.
 
 ---
 
@@ -225,8 +309,12 @@ the relay's certificate must be valid for the host name you configured.
 | `401`/`403` naming the key or token | The credential is wrong or revoked. |
 | Nothing at all, no error | Delivery is asynchronous. Check the mail consumer's log for `email.delivery_failed` audit events, and use the self-test to reproduce it in the foreground. |
 
-Failed deliveries retry three times with exponential backoff and then
-dead-letter, writing an `email.delivery_failed` audit entry. That entry carries
+A mail is attempted three times with exponential backoff and then dropped,
+writing an `email.delivery_failed` audit entry. The mail itself is not kept: it
+holds an address and often a link that still works. A mail that is not attempted
+at all, because no usable email configuration applies or its user cannot be read,
+is dropped too, and only the server log says so
+(`Mail config/infra error`). The audit entry carries
 the provider name and a coarse error class but **never** the recipient address
 or any other PII, so the provider's full message lives only in the consumer's
 log — which is exactly why the self-test exists.

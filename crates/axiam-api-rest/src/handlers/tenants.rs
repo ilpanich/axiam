@@ -78,8 +78,10 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
 use crate::handlers::gdpr::write_audit_with_dead_letter;
 use crate::permissions::PERMISSION_REGISTRY;
+use crate::read_or_return;
 use crate::state::AppState;
 use axiam_authz::types::SubjectScope;
 
@@ -266,7 +268,7 @@ pub async fn create<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<OrgPath>,
-    body: web::Json<CreateTenantRequest>,
+    body: DeferredJson<CreateTenantRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("tenants:create", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -284,7 +286,7 @@ pub async fn create<C: Connection + Clone>(
     // Authorization: only allow creating tenants under the caller's own org.
     super::common::require_own_organization(&user, path.org_id, super::common::OTHER_ORGANIZATION)?;
 
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     // The organization scope is created with its organization, never through
     // this endpoint. Refusing the reserved slug here turns what would be an
@@ -655,7 +657,7 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<TenantPath>,
-    body: web::Json<UpdateTenant>,
+    body: DeferredJson<UpdateTenant>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("tenants:update", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -673,6 +675,7 @@ pub async fn update<C: Connection + Clone>(
     // Authorization: reject cross-org probing before touching the DB.
     super::common::require_own_organization(&user, path.org_id, super::common::OTHER_ORGANIZATION)?;
 
+    let body = read_or_return!(body);
     let existing = tenant_of_path(state.get_ref(), &path).await?;
     let body = body.into_inner();
     // SA-13 (OD-13b): a suspended tenant's record changes only its status —
@@ -940,6 +943,12 @@ pub async fn delete<C: Connection + Clone>(
     Ok(HttpResponse::NoContent().finish())
 }
 
+/// The body of an audit export as the OpenAPI document names it: raw bytes,
+/// because the manifest line vouches for the exact bytes before it.
+#[derive(utoipa::ToSchema)]
+#[schema(value_type = String, format = Binary)]
+pub struct AuditExportFile(pub Vec<u8>);
+
 /// `POST /api/v1/organizations/{org_id}/tenants/{tenant_id}/audit-export`
 ///
 /// Streams the tenant's complete audit trail as newline-delimited JSON, one
@@ -965,7 +974,7 @@ pub async fn delete<C: Connection + Clone>(
     ),
     responses(
         (status = 200, description = "Newline-delimited audit entries, then a \
-             manifest line", content_type = "application/x-ndjson"),
+             manifest line", content_type = "application/x-ndjson", body = AuditExportFile),
         (status = 403, description = "The caller is not an organization-level principal, or \
                                       one whose reach does not cover the tenant, or lacks \
                                       `tenants:export_audit`"),

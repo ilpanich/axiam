@@ -408,8 +408,12 @@ lives and the signing path reads it per request.
 
 The order is copy, record, then release: the key is loaded from the custodian
 the row names, handed to the configured one, and only then is the row updated
-and the old copy deleted. A failure before the record is written leaves the CA
-exactly as it was and issuance is unaffected, and releases the copy again; a
+and the old copy deleted. When the record is refused, the CA stays exactly as it
+was, issuance is unaffected and the copy is released again. When writing the
+record fails in any other way (a timeout, a lost connection), it may still take
+effect, so the copy is kept and a `WARN` names the CA id and the copy's location:
+**run the move again**, which uses that copy. If you do not want to move the key
+after all, delete the copy, but only once the CA still names the old custodian. A
 failure of the final delete leaves the key at the old custodian, where it has to
 be deleted by hand. If AXIAM itself stops half-way, the copy stays at the new
 custodian with no record naming it, and in the PKI engine that copy is a live
@@ -427,6 +431,16 @@ Three cases are refused rather than silently doing nothing:
 - the CA is `external` — AXIAM holds no key for it, so there is nothing to move;
 - the CA is under `vault_pki`, which never hands its key over. That is the
   stronger property, and migrating out of it would weaken the CA.
+
+### A CA whose row could not be written
+
+The custodian holds the key before AXIAM writes the CA's row. When the database
+refuses the row (the same CA imported twice, for example) and a read confirms
+that there is none, AXIAM deletes the key again, under `vault` and `vault_pki`.
+After any other failure (a timeout, a lost connection, a read that fails) the row
+may still exist, so the key is kept and a `WARN` names the CA id and the key's
+location. Look for the CA; if it does not exist, delete the key in Vault. A
+process that stops between the two writes leaves the key without a log line.
 
 ### What KV custody is not
 
@@ -559,6 +573,17 @@ naming: the policy on that path is what stands between a compromised AXIAM and a
 certificate for any name at all. An operator who wants Vault to enforce names as
 well can add a role against the same issuer; what they cannot do is have
 neither.
+
+That was measured against Vault 1.18.3 and 1.20: `sign-verbatim` copies every
+extension a CSR requests into the certificate, except `basicConstraints`. A CRL
+distribution point, AIA or authority key identifier in the CSR replaces the one
+Vault would have written. So whoever may call that path can also put a
+certificate-signing key usage or a private identity extension, such as the Active
+Directory SID, on a leaf. AXIAM refuses such a CSR before Vault sees it; a caller
+with the Vault token is not bound by that. The leaves AXIAM asks for carry only
+key usage, extended key usage, the two key identifiers, subjectAltName and the
+URLs configured on the mount. Details:
+[the measurement](../../claude_dev/vault-sign-verbatim-measurement-2026-12-28.md).
 
 Revocation deletes the issuer and then the key, at both tiers — in that order,
 because Vault refuses to delete a key an issuer still references. A tenant
@@ -1018,9 +1043,10 @@ else's key rather than mint your own:
   stored: not a CA, and no extension other than basicConstraints, key usage,
   extended key usage, subjectAltName, subject and authority key identifiers,
   CRL distribution points, Freshest CRL, authority information access and
-  certificate policies. The list is strict and was not measured against a
-  real Vault's output, so one unexpected extension stops issuance under that
-  CA until the profile is reviewed. Under `vault_pki`, a leaf that fails the
+  certificate policies. The list is strict (measured against Vault
+  1.18.3 and 1.20), so one unexpected extension stops issuance under that
+  CA until the profile is reviewed. It does not compare values: what a CSR may
+  not request is kept out by the CSR check. Under `vault_pki`, a leaf that fails the
   check is also **revoked in Vault** (which keeps what `sign-verbatim`
   issues) before the request fails; if Vault cannot be reached, the serial is
   logged for revocation by hand.

@@ -74,6 +74,12 @@ fn status_to_str(s: &UserStatus) -> &'static str {
     }
 }
 
+/// Sets `tokens_valid_after`, but never back: a rotation on a replica whose clock
+/// is behind must not admit again what an earlier one ended.
+const RAISE_TOKENS_VALID_AFTER: &str = "tokens_valid_after = \
+     IF tokens_valid_after != NONE AND tokens_valid_after > $tokens_valid_after \
+     { tokens_valid_after } ELSE { $tokens_valid_after }";
+
 #[derive(Debug, SurrealValue)]
 struct ServiceAccountRow {
     tenant_id: String,
@@ -82,6 +88,7 @@ struct ServiceAccountRow {
     client_id: String,
     client_secret_hash: String,
     status: String,
+    tokens_valid_after: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -97,6 +104,7 @@ pub(crate) struct ServiceAccountRowWithId {
     client_id: String,
     client_secret_hash: String,
     status: String,
+    tokens_valid_after: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -115,6 +123,7 @@ impl ServiceAccountRowWithId {
             client_id: self.client_id,
             client_secret_hash: self.client_secret_hash,
             status: parse_status(&self.status)?,
+            tokens_valid_after: self.tokens_valid_after,
             created_at: self.created_at,
             updated_at: self.updated_at,
         })
@@ -197,6 +206,7 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
             client_id: row.client_id,
             client_secret_hash: row.client_secret_hash,
             status: parse_status(&row.status)?,
+            tokens_valid_after: row.tokens_valid_after,
             created_at: row.created_at,
             updated_at: row.updated_at,
         };
@@ -233,6 +243,7 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
             client_id: row.client_id,
             client_secret_hash: row.client_secret_hash,
             status: parse_status(&row.status)?,
+            tokens_valid_after: row.tokens_valid_after,
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
@@ -344,6 +355,7 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
             client_id: row.client_id,
             client_secret_hash: row.client_secret_hash,
             status: parse_status(&row.status)?,
+            tokens_valid_after: row.tokens_valid_after,
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
@@ -354,9 +366,11 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
             RecordCaches::service_account_write(self.record_caches.as_deref(), tenant_id, id);
         let id_str = id.to_string();
 
-        // Delete the has_role edges then the record inside one transaction so
-        // a concurrent reader never observes a partial delete. The has_role
-        // edge carries no flat tenant_id column, so tenant scoping is a
+        // Delete the has_role and member_of edges then the record inside one
+        // transaction so a concurrent reader never observes a partial delete.
+        // The datastore drops a deleted record's edges itself; stated here so
+        // that no grant outliving an account rests on that (#1113). Neither
+        // edge carries a flat tenant_id column, so tenant scoping is a
         // node-tenant guard on the edge's `in` endpoint (in.tenant_id),
         // mirroring role.delete; without it a caller with a foreign-tenant
         // service-account id could strip another tenant's role bindings.
@@ -368,6 +382,7 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
             "BEGIN TRANSACTION; \
              {guard} \
              DELETE has_role WHERE in = service_account:`{id_str}` AND in.tenant_id = $tenant_id; \
+             DELETE member_of WHERE in = service_account:`{id_str}` AND in.tenant_id = $tenant_id; \
              DELETE type::record('service_account', $id) WHERE tenant_id = $tenant_id; \
              COMMIT TRANSACTION"
         );
@@ -448,17 +463,22 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
         let raw_secret = generate_client_secret();
         let secret_hash = hash_client_secret(&raw_secret)?;
 
+        // #1112: in the same statement, so the new secret never takes effect
+        // while tokens the old one bought are still admitted.
+        let tokens_valid_after = axiam_auth::machine::tokens_valid_after();
         let result = self
             .db
             .current()
-            .query(
+            .query(format!(
                 "UPDATE type::record('service_account', $id) SET \
                  client_secret_hash = $secret_hash, \
+                 {RAISE_TOKENS_VALID_AFTER}, \
                  updated_at = time::now() \
-                 WHERE tenant_id = $tenant_id",
-            )
+                 WHERE tenant_id = $tenant_id"
+            ))
             .bind(("id", id_str.clone()))
             .bind(("secret_hash", secret_hash))
+            .bind(("tokens_valid_after", tokens_valid_after))
             .bind(("tenant_id", tenant_id.to_string()))
             .await
             .map_err(DbError::from)?;
@@ -474,6 +494,28 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
                 id: id_str,
             }
             .into());
+        }
+
+        // The old secret signed in until the commit. When that came late, move
+        // the cut-off on. Nobody holds the new secret yet; if this fails, the
+        // caller gets an error and rotates again.
+        if !axiam_auth::machine::covers_sign_ins_under_way(tokens_valid_after) {
+            self.db
+                .current()
+                .query(format!(
+                    "UPDATE type::record('service_account', $id) SET {RAISE_TOKENS_VALID_AFTER} \
+                     WHERE tenant_id = $tenant_id"
+                ))
+                .bind(("id", id_str))
+                .bind((
+                    "tokens_valid_after",
+                    axiam_auth::machine::tokens_valid_after(),
+                ))
+                .bind(("tenant_id", tenant_id.to_string()))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| DbError::Migration(e.to_string()))?;
         }
 
         Ok(raw_secret)

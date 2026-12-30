@@ -30,6 +30,7 @@ import {
   useCanActOnOrganization,
   useOrganizationPrincipalReaches,
 } from "@/lib/grantReach";
+import { useAuthStore } from "@/stores/auth";
 
 // ─── Enriched tenant type (includes org name for display) ─────────────────────
 
@@ -201,10 +202,16 @@ export function TenantsPage() {
   const [search, setSearch] = useState("");
 
   // ─── Fetch organizations (for select & name mapping) ───────────────────────
-  const { data: organizations = [], isLoading: isLoadingOrgs } = useQuery({
+  const { data: listed = [], isLoading: isLoadingOrgs } = useQuery({
     queryKey: ["organizations"],
     queryFn: () => orgService.list(),
   });
+  // A deployment operator's list also names organizations it cannot act in
+  // (#1116): their tenants are refused, so only the own one is used here.
+  const ownOrgId = useAuthStore((s) => s.user?.org_id);
+  const organizations = ownOrgId
+    ? listed.filter((o) => o.id === ownOrgId)
+    : listed;
 
   // ─── Fetch tenants across all organizations ────────────────────────────────
   const { data: tenants = [], isLoading: isLoadingTenants } = useQuery({

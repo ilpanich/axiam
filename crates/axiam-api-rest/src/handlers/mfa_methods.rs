@@ -9,6 +9,8 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission, is_own_resource, user_scope_tenant};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
+use crate::read_optional_or_return;
 use crate::state::AppState;
 
 // -------------------------------------------------------------------
@@ -22,6 +24,11 @@ pub struct MfaMethodResponse {
     pub name: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// The signature algorithm of a passkey or security key (`ES256`, `EdDSA`,
+    /// `RS256`, …; an open set). Absent for TOTP and while unrecorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub algorithm: Option<String>,
 }
 
 impl From<MfaMethod> for MfaMethodResponse {
@@ -32,6 +39,7 @@ impl From<MfaMethod> for MfaMethodResponse {
             name: m.name,
             created_at: m.created_at.to_rfc3339(),
             last_used_at: m.last_used_at.map(|t| t.to_rfc3339()),
+            algorithm: m.algorithm,
         }
     }
 }
@@ -121,7 +129,7 @@ pub async fn delete_mfa_method<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<(Uuid, String)>,
-    body: Option<web::Json<crate::handlers::auth::StepUpRequest>>,
+    body: DeferredJson<crate::handlers::auth::StepUpRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let (user_id, method_id) = path.into_inner();
 
@@ -134,7 +142,9 @@ pub async fn delete_mfa_method<C: Connection + Clone>(
         crate::handlers::auth::require_step_up(
             &state,
             &caller,
-            body.as_ref().map(|b| b.current_password.as_str()),
+            read_optional_or_return!(body)
+                .as_ref()
+                .map(|b| b.current_password.as_str()),
             "remove an MFA method from your own account",
         )
         .await?;

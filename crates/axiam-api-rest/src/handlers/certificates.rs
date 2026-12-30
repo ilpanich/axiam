@@ -19,8 +19,10 @@ use uuid::Uuid;
 use crate::AuthenticatedPrincipal;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
 use crate::handlers::org_scope::is_organization_principal;
+use crate::read_or_return;
 use crate::state::AppState;
 use axiam_pki::{CustodianRevocation, IssuingScope, SubjectNames};
 
@@ -303,13 +305,13 @@ pub async fn generate<C: Connection + Clone>(
     principal: AuthenticatedPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateCertificateRequest>,
+    body: DeferredJson<CreateCertificateRequest>,
     http_req: HttpRequest,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("certificates:generate", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let input = CreateCertificate {
         tenant_id: principal.tenant_id,
         issuer_ca_id: req.issuer_ca_id,
@@ -461,13 +463,13 @@ pub async fn sign_csr<C: Connection + Clone>(
     principal: AuthenticatedPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<SignCertificateCsrRequest>,
+    body: DeferredJson<SignCertificateCsrRequest>,
     http_req: HttpRequest,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("certificates:generate", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let input = SignCertificateCsr {
         // From the authenticated context, never from the body (T-98).
         tenant_id: principal.tenant_id,
@@ -733,13 +735,13 @@ pub async fn bind<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
-    body: web::Json<BindCertificate>,
+    body: DeferredJson<BindCertificate>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("certificates:bind", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
     let sa_id = path.into_inner();
-    let input = body.into_inner();
+    let input = read_or_return!(body).into_inner();
 
     // Verify the certificate belongs to the same tenant.
     let cert = state

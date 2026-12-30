@@ -56,12 +56,19 @@
 //!   narrowing direction, so a retry is safe.
 //! * **Consume side → stop trusting the local cache.** When a replica's
 //!   consumer is not subscribed (startup, subscribe failure, stream end, task
-//!   cancellation), it calls `DecisionCache::set_trusted(false)`: the cache is
+//!   cancellation) or the broker connection was lost under it, it calls `DecisionCache::set_trusted(false)`: the cache is
 //!   flushed and every check falls back to full database evaluation — correct,
 //!   just slower — instead of serving allows it can no longer invalidate.
 //!   Availability is preserved; only throughput degrades. The transition is
 //!   logged at ERROR and counted in `DecisionCacheStats::bypassed`, so the
 //!   degraded mode is loud rather than silent.
+//!
+//! **A subscription does not outlive its connection.** lapin restores a lost
+//! connection, and on it the queue, the binding and the consumer, without
+//! telling the consumer. The queue is a new one all the same: what was sent to
+//! the others in between is lost. [`ConnectionWatch`] notices the loss, however
+//! short; the consumer then ends, its channel is closed, and a new subscription
+//! starts from an empty cache.
 //!
 //! **No inbound message can revoke trust** — not a stale one, not a replayed
 //! one. Otherwise an attacker holding a single captured, validly-signed
@@ -85,13 +92,16 @@
 //! question — publish → exchange → binding → queue → consumer — so an unbound
 //! queue breaks it immediately. After
 //! [`HEARTBEAT_MISS_THRESHOLD`] consecutive missed intervals, the watchdog calls
-//! `set_trusted(false)` ([`InvalidationLiveness`]).
+//! `set_trusted(false)` ([`InvalidationLiveness`]) and the consumer subscribes
+//! again, which also declares the binding again.
 //!
 //! Three properties make this safe rather than a new lever:
 //!
-//! * **The watchdog can only revoke, never grant.** Trust is granted in exactly
-//!   one place — the consumer, on a successful `basic_consume`. A watchdog able
-//!   to grant it could resurrect trust on a replica whose consumer had died.
+//! * **The watchdog can only revoke, never grant.** Only the consumer grants
+//!   trust, and only on a new subscription ([`TrustGate`]). After a silence the
+//!   subscription alone is not enough: a heartbeat must have come back over it
+//!   as well. Otherwise a binding that does not work would have trust granted
+//!   and revoked in turns.
 //! * **Only our OWN heartbeat counts.** Another replica's heartbeat proves that
 //!   replica can publish, which says nothing about *our* binding.
 //! * **Heartbeats never touch the cache and never enter the nonce guard.** They
@@ -147,25 +157,30 @@
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use axiam_authz::decision_cache::DecisionCache;
 use axiam_authz::invalidation::{InvalidationBroadcaster, InvalidationEvent};
 use axiam_core::error::{AxiamError, AxiamResult};
 use chrono::{DateTime, Utc};
-use futures_lite::StreamExt;
+use futures_lite::{Stream, StreamExt};
 use lapin::options::{
     BasicAckOptions, BasicConsumeOptions, BasicNackOptions, BasicPublishOptions,
     ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
 };
 use lapin::types::FieldTable;
-use lapin::{BasicProperties, Channel, Confirmation, ExchangeKind};
+use lapin::{
+    BasicProperties, Channel, Confirmation, Connection, ConnectionStatus, Event, ExchangeKind,
+};
 use tokio::sync::Mutex as TokioMutex;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-use crate::connection::exchanges;
+use crate::confirm::within_limit;
+use crate::connection::{AmqpManager, TemporaryChannel, exchanges, to_the_end};
 use crate::error::AmqpError;
 use crate::messages::{
     CURRENT_KEY_VERSION, CacheInvalidationMessage, MIN_ACCEPTED_KEY_VERSION, derive_tenant_key,
@@ -637,10 +652,10 @@ pub const HEARTBEAT_MISS_THRESHOLD: u32 = 3;
 /// exchange → binding → queue → consumer. An unbound queue breaks it
 /// immediately.
 ///
-/// **This type can only ever revoke trust, never grant it.** Trust is granted in
-/// exactly one place, by the consumer, on a successful `basic_consume`. A
-/// watchdog that could also grant it would be able to resurrect trust on a
-/// replica whose consumer had died — turning a fail-safe into a fail-open.
+/// **This type can only ever revoke trust, never grant it.** Trust is granted
+/// by the consumer alone, on a new subscription ([`TrustGate`]). A watchdog that
+/// could also grant it would be able to resurrect trust on a replica whose
+/// consumer had died — turning a fail-safe into a fail-open.
 pub struct InvalidationLiveness {
     /// When we last saw our own broadcast come back. `None` = not subscribed.
     last_own_echo: Mutex<Option<DateTime<Utc>>>,
@@ -661,6 +676,9 @@ pub struct InvalidationLiveness {
     /// cheaper than a general replay guard because the set only ever holds the
     /// handful of heartbeats currently in flight.
     outstanding: Mutex<VecDeque<Uuid>>,
+    /// The heartbeats of this subscription stopped coming back. Kept until the
+    /// next one, so that a late heartbeat cannot hide it from the consumer.
+    silent: AtomicBool,
 }
 
 /// Cap on [`InvalidationLiveness::outstanding`].
@@ -683,6 +701,7 @@ impl InvalidationLiveness {
         Self {
             last_own_echo: Mutex::new(None),
             outstanding: Mutex::new(VecDeque::new()),
+            silent: AtomicBool::new(false),
         }
     }
 
@@ -721,6 +740,17 @@ impl InvalidationLiveness {
     /// and the watchdog would revoke trust before the first heartbeat round.
     pub fn mark_subscribed(&self, now: DateTime<Utc>) {
         *self.lock() = Some(now);
+        self.silent.store(false, Ordering::Release);
+    }
+
+    /// Called by the watchdog once it has revoked trust: the consumer must
+    /// subscribe again.
+    fn mark_silent(&self) {
+        self.silent.store(true, Ordering::Release);
+    }
+
+    fn is_silent(&self) -> bool {
+        self.silent.load(Ordering::Acquire)
     }
 
     /// Called by the consumer when it observes its **own** heartbeat.
@@ -810,11 +840,11 @@ pub struct CacheInvalidationPublisher {
     /// happened to be assigned the same number), and the clear would discard a
     /// healthy replacement. The generation is monotonic and process-local, so
     /// the comparison is exact and does not rest on a lapin invariant.
-    channel: TokioMutex<Option<(u64, Channel)>>,
+    channel: Arc<TokioMutex<Option<(u64, Channel)>>>,
     /// Source of the generation stamps above. Every increment happens while
     /// the `channel` lock is held, which supplies all the ordering that
     /// matters; the counter is atomic purely so the slot's type stays simple.
-    next_generation: AtomicU64,
+    next_generation: Arc<AtomicU64>,
     master_key: Vec<u8>,
     origin_id: Uuid,
 }
@@ -834,8 +864,8 @@ impl CacheInvalidationPublisher {
     ) -> Self {
         Self {
             channels,
-            channel: TokioMutex::new(None),
-            next_generation: AtomicU64::new(0),
+            channel: Arc::default(),
+            next_generation: Arc::default(),
             master_key,
             origin_id,
         }
@@ -894,10 +924,32 @@ impl CacheInvalidationPublisher {
     /// state, so cloning it out of the slot and releasing the guard keeps the
     /// reopen logic single-threaded while letting publishes proceed
     /// concurrently — which is what the AMQP channel already supports.
+    ///
+    /// The time limit covers both: the error of a mutation whose invalidation
+    /// was not confirmed says that the change was written and asks for a retry.
     async fn publish_payload(&self, payload: &[u8]) -> Result<(), AmqpError> {
-        let (generation, channel) = {
-            let mut slot = self.channel.lock().await;
+        within_limit(self.publish_payload_unlimited(payload)).await
+    }
 
+    async fn publish_payload_unlimited(&self, payload: &[u8]) -> Result<(), AmqpError> {
+        let mut slot = Arc::clone(&self.channel).lock_owned().await;
+        let (channels, generations) = (
+            Arc::clone(&self.channels),
+            Arc::clone(&self.next_generation),
+        );
+        // To its end, with the lock: if every caller that gives up left a
+        // half-open channel behind, the channel numbers would run out.
+        let (generation, channel) = to_the_end(async move {
+            // lapin opens this channel again with the connection, whether or
+            // not it is still wanted; so it is kept.
+            if slot
+                .as_ref()
+                .is_some_and(|(_, c)| c.status().reconnecting())
+            {
+                return Err(AmqpError::Publish(
+                    "the broker connection is being restored".into(),
+                ));
+            }
             // Drop a channel the broker has already closed, so the next block
             // opens a fresh one instead of publishing into a dead handle.
             if slot.as_ref().is_some_and(|(_, c)| !c.status().connected()) {
@@ -905,14 +957,14 @@ impl CacheInvalidationPublisher {
                 *slot = None;
             }
             if slot.is_none() {
-                let opened = self.channels.open().await?;
-                let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
-                *slot = Some((generation, opened));
+                let opened = channels.open().await?;
+                *slot = Some((generations.fetch_add(1, Ordering::Relaxed), opened));
             }
             let (generation, channel) = slot.as_ref().expect("channel opened above");
-            (*generation, channel.clone())
+            Ok((*generation, channel.clone()))
             // Guard dropped here — the confirm below is awaited unlocked.
-        };
+        })
+        .await?;
 
         match Self::publish_on(&channel, payload).await {
             Ok(()) => Ok(()),
@@ -941,6 +993,7 @@ impl CacheInvalidationPublisher {
                 if slot.as_ref().is_some_and(|(g, _)| *g == generation) {
                     *slot = None;
                 }
+                drop(TemporaryChannel::from(channel));
                 Err(e)
             }
         }
@@ -965,7 +1018,10 @@ impl CacheInvalidationPublisher {
             .map_err(|e| AmqpError::Publish(format!("cache invalidation publish failed: {e}")))?;
 
         match confirm.await {
-            Ok(Confirmation::Ack(_)) | Ok(Confirmation::NotRequested) => Ok(()),
+            Ok(Confirmation::Ack(_)) => Ok(()),
+            Ok(Confirmation::NotRequested) => Err(AmqpError::Publish(
+                "the cache invalidation channel has no publisher confirms".to_string(),
+            )),
             Ok(Confirmation::Nack(_)) => Err(AmqpError::Publish(
                 "cache invalidation broadcast was nacked by the broker".to_string(),
             )),
@@ -986,9 +1042,9 @@ impl InvalidationBroadcaster for CacheInvalidationPublisher {
                 error!(
                     error = %e,
                     tenant_id = %event.tenant_id(),
-                    "Cross-replica cache invalidation could NOT be broadcast — failing the \
-                     mutation; the database write is durable but other replicas were not told, \
-                     so the revocation has not fully taken effect. Retry is safe."
+                    "Cross-replica cache invalidation could NOT be broadcast: the database \
+                     write is durable but other replicas were not told, so the revocation has \
+                     not fully taken effect. The mutation answers 503; the broadcast is retried."
                 );
                 AxiamError::ServiceUnavailable(format!(
                     "authorization cache invalidation could not be broadcast to other replicas: \
@@ -1022,50 +1078,175 @@ impl Drop for TrustGuard {
     }
 }
 
-/// Keep [`run_cache_invalidation_consumer`] running: whenever it ends, open a
-/// channel and start it again, after a wait that grows until it subscribes.
-/// Never returns.
+/// How often a running consumer looks whether its subscription still counts.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// Notices that the broker connection was lost, also when lapin has restored it
+/// in the meantime.
+pub struct ConnectionWatch {
+    events: Pin<Box<dyn Stream<Item = Event> + Send>>,
+    status: ConnectionStatus,
+    lost: bool,
+}
+
+impl ConnectionWatch {
+    /// Watch `connection` from now on.
+    pub fn new(connection: &Connection) -> Self {
+        let mut watch = Self {
+            events: Box::pin(connection.events_listener()),
+            status: connection.status().clone(),
+            lost: false,
+        };
+        // To a new listener, lapin reports a connection that is already up.
+        watch.reconnected();
+        watch
+    }
+
+    fn reconnected(&mut self) -> bool {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut reconnected = false;
+        while let Poll::Ready(Some(event)) = self.events.as_mut().poll_next(&mut cx) {
+            reconnected |= matches!(event, Event::Connected);
+        }
+        reconnected
+    }
+
+    /// Whether the connection is down, or was at any time since [`Self::new`].
+    pub fn lost(&mut self) -> bool {
+        self.lost |= self.reconnected() || !self.status.connected();
+        self.lost
+    }
+}
+
+/// When the consumer may have the cache trusted: on a new subscription, and
+/// after a silence only once a heartbeat came back over the new one too.
 ///
-/// The consumer marks the cache TRUSTED once it is subscribed and UNTRUSTED on
-/// every exit path, so a replica that cannot hear invalidations falls back to
-/// full DB evaluation (correct, slower) instead of serving allows it can no
-/// longer invalidate. It must NOT take the process down: that would turn a
-/// broker blip into an availability outage, which is precisely the trade §4.2
-/// refuses to make.
+/// It lives as long as the replica, longer than any subscription.
+#[derive(Debug, Default)]
+pub struct TrustGate {
+    subscribed: bool,
+    /// The last subscription went silent, and no heartbeat came back since.
+    unproven: bool,
+}
+
+impl TrustGate {
+    /// The consumer has subscribed. Whether to trust the cache now.
+    fn subscribed(&mut self) -> bool {
+        self.subscribed = true;
+        !self.unproven
+    }
+
+    /// This replica's own heartbeat came back. Whether to trust the cache now.
+    fn own_heartbeat(&mut self) -> bool {
+        let proven = self.subscribed && self.unproven;
+        if proven {
+            self.unproven = false;
+        }
+        proven
+    }
+
+    /// The consumer has ended.
+    fn ended(&mut self, silent: bool) {
+        self.subscribed = false;
+        self.unproven |= silent;
+    }
+}
+
+/// Why a consumer that had subscribed ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The broker connection was lost. It may be up again.
+    ConnectionLost,
+    /// This replica's heartbeats stopped coming back.
+    Silent,
+    /// The broker closed the channel or cancelled the consumer.
+    Closed,
+}
+
+/// The replica a consumer keeps the decision cache of.
+pub struct CacheReplica {
+    pub cache: Arc<DecisionCache>,
+    pub master_key: Vec<u8>,
+    pub replica_id: Uuid,
+    pub skew: chrono::Duration,
+    pub liveness: Option<Arc<InvalidationLiveness>>,
+}
+
+/// Close the channel of a consumer that ended, so that it is gone before the
+/// next one starts: two on one queue would share the invalidations between them.
+///
+/// lapin opens the channel again with the connection, consumer included, so
+/// this waits for that first.
+async fn retire(channel: Channel) {
+    loop {
+        while channel.status().reconnecting() {
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+        if !channel.status().connected() {
+            return;
+        }
+        if let Err(e) = channel.close(200, "resubscribing".into()).await {
+            debug!(error = %e, "the old cache-invalidation channel was not closed");
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+    }
+}
+
+/// Keep [`run_cache_invalidation_consumer`] running: whenever it ends, close its
+/// channel, open another and start it again, after a wait that grows until the
+/// cache is trusted. Never returns.
+///
+/// A replica that cannot hear invalidations falls back to full DB evaluation
+/// (correct, slower) instead of serving allows it can no longer invalidate. It
+/// must NOT take the process down: that would turn a broker blip into an
+/// availability outage, which is precisely the trade §4.2 refuses to make.
 pub async fn keep_cache_invalidation_consumer(
-    channels: Arc<dyn PublisherChannelFactory>,
+    amqp: Arc<AmqpManager>,
     cache: Arc<DecisionCache>,
     master_key: Vec<u8>,
     replica_id: Uuid,
     skew: chrono::Duration,
     liveness: Option<Arc<InvalidationLiveness>>,
 ) {
+    let replica = CacheReplica {
+        cache,
+        master_key,
+        replica_id,
+        skew,
+        liveness,
+    };
+    let mut gate = TrustGate::default();
     let mut backoff = ReconnectBackoff::new();
     loop {
-        match channels.open().await {
+        // A channel opened now would only be opened again with the connection.
+        while amqp.connection().status().reconnecting() {
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+        let mut watch = ConnectionWatch::new(amqp.connection());
+        match amqp.create_publisher_channel().await {
             Ok(channel) => {
-                if let Err(e) = run_cache_invalidation_consumer(
-                    channel,
-                    Arc::clone(&cache),
-                    master_key.clone(),
-                    replica_id,
-                    skew,
-                    liveness.clone(),
+                let ended = run_cache_invalidation_consumer(
+                    &channel,
+                    &mut watch,
+                    &mut gate,
+                    &replica,
                     || backoff.subscribed(),
                 )
-                .await
-                {
-                    error!(
+                .await;
+                gate.ended(matches!(ended, Ok(Ended::Silent)));
+                match ended {
+                    Ok(why) => error!(
+                        ?why,
+                        "AuthZ cache-invalidation consumer ended — the decision cache is now \
+                         UNTRUSTED on this replica; subscribing again"
+                    ),
+                    Err(e) => error!(
                         error = %e,
                         "AuthZ cache-invalidation consumer failed — the decision cache is now \
-                         UNTRUSTED on this replica; reconnecting"
-                    );
-                } else {
-                    error!(
-                        "AuthZ cache-invalidation consumer exited — the decision cache is now \
-                         UNTRUSTED on this replica; reconnecting"
-                    );
+                         UNTRUSTED on this replica; subscribing again"
+                    ),
                 }
+                retire(channel).await;
             }
             Err(e) => {
                 error!(
@@ -1077,36 +1258,92 @@ pub async fn keep_cache_invalidation_consumer(
         }
         // Belt and braces: the consumer's own Drop guard already did this, but a
         // failure to even open a channel never reached it.
-        cache.set_trusted(false);
+        replica.cache.set_trusted(false);
         tokio::time::sleep(backoff.wait()).await;
     }
 }
 
-/// Run this replica's invalidation consumer until the stream ends.
+/// Send this replica's heartbeat every `interval`, and take the cache's trust
+/// away when its own heartbeats stop coming back, which is what a queue that is
+/// no longer bound to the exchange looks like from here. Never returns.
 ///
-/// Declares the topology, subscribes, marks the cache **trusted**, then applies
-/// every verified broadcast. On any exit — subscribe failure, stream end,
-/// cancellation — the cache is marked **untrusted** again, so the replica falls
-/// back to uncached (correct, slower) evaluation instead of serving allows it
-/// can no longer invalidate.
-///
-/// [`keep_cache_invalidation_consumer`] supervises this; each call is one
-/// connection's worth of consuming. `on_subscribed` is called when the cache is
-/// marked trusted.
-pub async fn run_cache_invalidation_consumer(
-    channel: Channel,
+/// It only revokes, and has the consumer subscribe again. It cannot restore
+/// trust on a replica whose consumer has died.
+pub async fn keep_cache_invalidation_heartbeat(
+    publisher: Arc<CacheInvalidationPublisher>,
     cache: Arc<DecisionCache>,
-    master_key: Vec<u8>,
-    replica_id: Uuid,
-    skew: chrono::Duration,
-    liveness: Option<Arc<InvalidationLiveness>>,
-    on_subscribed: impl FnOnce() + Send,
-) -> Result<(), AmqpError> {
+    liveness: Arc<InvalidationLiveness>,
+    interval: Duration,
+) {
+    let allowed = chrono::Duration::from_std(interval).unwrap_or(chrono::Duration::MAX);
+    loop {
+        tokio::time::sleep(interval).await;
+
+        // Not itself a reason to distrust: a heartbeat that was not sent does
+        // not come back either, and the check below notices that.
+        if let Err(e) = publisher.publish_heartbeat(&liveness).await {
+            warn!(error = %e, "AuthZ cache-invalidation heartbeat could not be published");
+        }
+
+        if !liveness.is_stale(Utc::now(), allowed) {
+            continue;
+        }
+        let was_trusted = cache.set_trusted(false);
+        // After the revocation: a consumer that sees this has not granted trust
+        // since, or grants it again after one more subscription.
+        liveness.mark_silent();
+        if was_trusted {
+            error!(
+                replica_id = %publisher.origin_id(),
+                interval_secs = interval.as_secs(),
+                misses = HEARTBEAT_MISS_THRESHOLD,
+                "AuthZ cache-invalidation heartbeats stopped returning — this replica's queue is \
+                 subscribed but appears no longer bound to the fanout exchange, so invalidations \
+                 would be silently dropped. The decision cache is now UNTRUSTED here (uncached \
+                 evaluation: correct, slower) until a new subscription is proven by a heartbeat. \
+                 Check the broker bindings for the exchange."
+            );
+        }
+    }
+}
+
+/// Run this replica's invalidation consumer until its subscription no longer
+/// counts.
+///
+/// Declares the topology, subscribes, marks the cache **trusted** as `gate`
+/// allows, then applies every verified broadcast. On any exit — subscribe
+/// failure, lost connection, silence, cancellation — the cache is marked
+/// **untrusted** again, so the replica falls back to uncached (correct, slower)
+/// evaluation instead of serving allows it can no longer invalidate.
+///
+/// [`keep_cache_invalidation_consumer`] supervises this. `watch` must be older
+/// than `channel`. `on_trusted` is called when the cache is marked trusted.
+pub async fn run_cache_invalidation_consumer(
+    channel: &Channel,
+    watch: &mut ConnectionWatch,
+    gate: &mut TrustGate,
+    replica: &CacheReplica,
+    mut on_trusted: impl FnMut() + Send,
+) -> Result<Ended, AmqpError> {
+    let CacheReplica {
+        cache,
+        master_key,
+        replica_id,
+        skew,
+        liveness,
+    } = replica;
+    let replica_id = *replica_id;
+
     // Armed before anything can fail: from here on, every exit path leaves the
     // cache untrusted.
-    let _trust = TrustGuard(Arc::clone(&cache), liveness.clone());
+    let _trust = TrustGuard(Arc::clone(cache), liveness.clone());
+    // Empties the cache: invalidations may have passed by since it was filled.
+    let mut trust = || {
+        cache.set_trusted(true);
+        on_trusted();
+    };
 
-    let queue = declare_cache_invalidation_topology(&channel, replica_id).await?;
+    let queue = declare_cache_invalidation_topology(channel, replica_id).await?;
 
     let mut consumer = channel
         .basic_consume(
@@ -1120,16 +1357,22 @@ pub async fn run_cache_invalidation_consumer(
         .await
         .map_err(AmqpError::Channel)?;
 
-    // Only now — subscribed and receiving — may this replica serve from cache.
-    // This is the ONLY place trust is granted; the liveness watchdog can revoke
-    // it but never restore it, so a dead consumer can never be papered over.
-    cache.set_trusted(true);
-    on_subscribed();
-    if let Some(liveness) = &liveness {
+    // A loss after this is seen by the first look below.
+    if watch.lost() {
+        return Ok(Ended::ConnectionLost);
+    }
+    if let Some(liveness) = liveness {
         // Start the clock here rather than at the first heartbeat: otherwise a
         // freshly-subscribed replica looks infinitely stale and the watchdog
         // would revoke trust before the first heartbeat round completes.
+        //
+        // Before the grant: it forgets the last silence, and must not forget one
+        // that takes this trust away.
         liveness.mark_subscribed(Utc::now());
+    }
+    // Only now — subscribed and receiving — may this replica serve from cache.
+    if gate.subscribed() {
+        trust();
     }
     info!(
         queue = %queue,
@@ -1139,22 +1382,42 @@ pub async fn run_cache_invalidation_consumer(
 
     let guard = NonceGuard::new();
 
-    while let Some(delivery_result) = consumer.next().await {
-        let delivery = match delivery_result {
-            Ok(d) => d,
-            Err(e) => {
-                error!(error = %e, "Error receiving cache-invalidation delivery");
+    let mut look = tokio::time::interval(LOOK_EVERY);
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        let delivery = tokio::select! {
+            biased; // a busy queue must not keep the look away
+            _ = look.tick() => {
+                if watch.lost() {
+                    return Ok(Ended::ConnectionLost);
+                }
+                if liveness.as_ref().is_some_and(|l| l.is_silent()) {
+                    return Ok(Ended::Silent);
+                }
                 continue;
             }
+            delivery = consumer.next() => match delivery {
+                Some(Ok(delivery)) => delivery,
+                Some(Err(e)) => {
+                    // lapin reports a closed channel once and then nothing.
+                    error!(error = %e, "Cache-invalidation consumer channel is closed");
+                    return Ok(Ended::Closed);
+                }
+                None => {
+                    warn!("AuthZ decision-cache invalidation consumer stream ended");
+                    return Ok(Ended::Closed);
+                }
+            },
         };
 
         let outcome = handle_invalidation(
             &delivery.data,
-            &cache,
-            &master_key,
+            cache,
+            master_key,
             replica_id,
             &guard,
-            skew,
+            *skew,
             Utc::now(),
         );
 
@@ -1175,20 +1438,28 @@ pub async fn run_cache_invalidation_consumer(
                 // *this* replica's queue is still bound to the exchange. Another
                 // replica's heartbeat proves only that the other replica can
                 // publish, which says nothing about our binding.
-                if let Some(liveness) = &liveness
+                if let Some(liveness) = liveness
                     && own
-                    && !liveness.record_own_heartbeat(nonce, Utc::now())
                 {
-                    // A correctly-signed, fresh heartbeat carrying our origin id
-                    // but a nonce we did not issue (or already saw) is a replay.
-                    // It must not refresh the liveness clock — that is the
-                    // suppression path §15.2 gap 3 names — and it is worth a log
-                    // line, because in normal operation it cannot happen.
-                    warn!(
-                        %nonce,
-                        "Replayed or unrecognised own-heartbeat nonce — ignoring; \
-                         this does not refresh cache-invalidation liveness"
-                    );
+                    if liveness.record_own_heartbeat(nonce, Utc::now()) {
+                        if watch.lost() {
+                            return Ok(Ended::ConnectionLost);
+                        }
+                        if gate.own_heartbeat() {
+                            trust();
+                        }
+                    } else {
+                        // A correctly-signed, fresh heartbeat carrying our origin id
+                        // but a nonce we did not issue (or already saw) is a replay.
+                        // It must not refresh the liveness clock — that is the
+                        // suppression path §15.2 gap 3 names — and it is worth a log
+                        // line, because in normal operation it cannot happen.
+                        warn!(
+                            %nonce,
+                            "Replayed or unrecognised own-heartbeat nonce — ignoring; \
+                             this does not refresh cache-invalidation liveness"
+                        );
+                    }
                 }
                 let _ = delivery.acker.ack(BasicAckOptions::default()).await;
             }
@@ -1206,10 +1477,6 @@ pub async fn run_cache_invalidation_consumer(
             }
         }
     }
-
-    warn!("AuthZ decision-cache invalidation consumer stream ended");
-    Ok(())
-    // `_trust` drops here → cache marked untrusted.
 }
 
 #[cfg(test)]
@@ -1282,5 +1549,96 @@ mod tests {
             "guard must stay bounded, got {}",
             guard.len()
         );
+    }
+
+    /// Every order of events the consumer can report, played against the rule:
+    /// no trust without a new subscription, and none after a silence until a
+    /// heartbeat came back over the new one.
+    #[test]
+    fn trust_needs_a_new_subscription_and_after_a_silence_a_heartbeat_over_it() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Step {
+            Subscribed,
+            Heartbeat,
+            Lost,
+            Silent,
+        }
+        use Step::{Heartbeat, Lost, Silent, Subscribed};
+        const STEPS: [Step; 4] = [Subscribed, Heartbeat, Lost, Silent];
+        const LENGTH: u32 = 7;
+
+        for mut number in 0..4usize.pow(LENGTH) {
+            let mut gate = TrustGate::default();
+            let mut played = Vec::new();
+            for _ in 0..LENGTH {
+                let step = STEPS[number % 4];
+                number /= 4;
+                let grants = match step {
+                    Subscribed => gate.subscribed(),
+                    Heartbeat => gate.own_heartbeat(),
+                    Lost | Silent => {
+                        gate.ended(step == Silent);
+                        false
+                    }
+                };
+                played.push(step);
+                if !grants {
+                    continue;
+                }
+                // One slice per subscription since the last silence.
+                let silence = played.iter().rposition(|s| *s == Silent);
+                let since: Vec<&[Step]> = played[silence.map_or(0, |i| i + 1)..]
+                    .split(|s| *s == Lost)
+                    .collect();
+                assert!(
+                    since.last().is_some_and(|now| now.contains(&Subscribed)),
+                    "no subscription: {played:?}"
+                );
+                let proven = since.iter().any(|subscription| {
+                    subscription
+                        .iter()
+                        .position(|s| *s == Subscribed)
+                        .is_some_and(|i| subscription[i..].contains(&Heartbeat))
+                });
+                assert!(
+                    silence.is_none() || proven,
+                    "a silence, and no heartbeat over a subscription since: {played:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_cache_is_trusted_again_after_a_loss_and_after_a_silence() {
+        let mut gate = TrustGate::default();
+        assert!(gate.subscribed(), "the first subscription");
+        assert!(!gate.own_heartbeat(), "trusted already");
+
+        gate.ended(false);
+        assert!(gate.subscribed(), "after a lost connection");
+
+        gate.ended(true);
+        assert!(!gate.own_heartbeat(), "one from before the subscription");
+        assert!(!gate.subscribed(), "the binding may still be missing");
+        gate.ended(false);
+        assert!(!gate.subscribed(), "a lost connection proves nothing");
+        assert!(gate.own_heartbeat(), "proven");
+        assert!(!gate.own_heartbeat(), "once");
+
+        gate.ended(false);
+        assert!(gate.subscribed(), "the silence is over");
+    }
+
+    #[test]
+    fn a_late_heartbeat_does_not_hide_a_silence_from_the_consumer() {
+        let liveness = InvalidationLiveness::new();
+        let (nonce, now) = (Uuid::new_v4(), Utc::now());
+        liveness.mark_subscribed(now);
+        liveness.record_sent_heartbeat(nonce);
+        liveness.mark_silent();
+        assert!(liveness.record_own_heartbeat(nonce, now));
+        assert!(liveness.is_silent());
+        liveness.mark_subscribed(now);
+        assert!(!liveness.is_silent(), "a new subscription starts afresh");
     }
 }

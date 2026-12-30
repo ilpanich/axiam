@@ -46,6 +46,8 @@ use uuid::Uuid;
 
 use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 use super::federation::{random_base64url, validate_redirect_uri, validation_err};
@@ -421,10 +423,10 @@ pub async fn start_step_up<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<StartLinkStepUpRequest>,
+    body: DeferredJson<StartLinkStepUpRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let b = body.into_inner();
     refuse_step_up_if_managed(&state, &http_req, &user).await?;
+    let b = read_or_return!(body).into_inner();
     let tenant_id = user.principal_tenant_id;
     let account = state.user_repo.get_by_id(tenant_id, user.user_id).await?;
     if !is_federated_only(&state, &account).await? {
@@ -836,16 +838,16 @@ pub async fn complete_step_up<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<CompleteLinkStepUpRequest>,
+    body: DeferredJson<CompleteLinkStepUpRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let b = body.into_inner();
+    refuse_step_up_if_managed(&state, &http_req, &user).await?;
+    let b = read_or_return!(body).into_inner();
     if b.state.is_empty() {
         return Err(validation_err("state must not be empty"));
     }
     if b.code.is_empty() {
         return Err(validation_err("code must not be empty"));
     }
-    refuse_step_up_if_managed(&state, &http_req, &user).await?;
     let tenant_id = user.principal_tenant_id;
     // Proven at a form return already: only whose it is remains to be judged.
     if let Some(returned) = state

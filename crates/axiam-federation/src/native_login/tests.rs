@@ -22,6 +22,7 @@ use axiam_db::{
     SurrealOrganizationRepository, SurrealProviderIdTokenReplayRepository, SurrealTenantRepository,
     SurrealUserRepository,
 };
+use axiam_test_support::MockServer;
 use base64::Engine;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use ring::signature::KeyPair;
@@ -30,7 +31,7 @@ use std::sync::Arc;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 use crate::jwks_cache::JwksCache;
 
@@ -303,7 +304,7 @@ impl Fx {
             SurrealUserRepository::new(db.clone()),
             reqwest::Client::new(),
             Arc::new(JwksCache::new_allow_private_networks()),
-            [0u8; 32], // gitleaks:allow
+            [0u8; 32].into(), // gitleaks:allow
         );
 
         let mut fx = Self {
@@ -334,6 +335,8 @@ impl Fx {
         tweak: impl FnOnce(&mut CreateFederationConfig),
     ) -> Uuid {
         let mut c = CreateFederationConfig {
+            id: None,
+            encrypted_client_secret: None,
             tenant_id,
             provider: "Acme".into(),
             protocol: FederationProtocol::OidcConnect,

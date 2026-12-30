@@ -107,6 +107,39 @@ impl std::str::FromStr for AccountLockReportStatus {
 /// tenant.
 pub const EMAIL_CHANGE_NOTICE_RETENTION_DAYS: i64 = 30;
 
+/// How far back a report's address history reaches from the moment it is filed
+/// (#1102): the life of a notice's link, so every change whose link could
+/// still have been followed is listed.
+pub const ADDRESS_HISTORY_DAYS: i64 = EMAIL_CHANGE_NOTICE_VALIDITY_DAYS;
+
+/// The most changes a report keeps (#1102). The oldest are kept: they hold the
+/// address the account had before the trouble began.
+pub const ADDRESS_HISTORY_MAX: usize = 50;
+
+/// One address change, as copied onto a report when it was filed (#1102).
+///
+/// Taken from the email-change notices, which are recorded only for a change
+/// away from a **verified** address: every `old_email` here was verified, and a
+/// change away from an unverified address is not listed.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AddressChange {
+    /// When the change was made.
+    pub changed_at: DateTime<Utc>,
+    /// The verified address the account had before the change.
+    pub old_email: String,
+    /// The address the change wrote.
+    pub new_email: String,
+}
+
+impl std::fmt::Debug for AddressChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Addresses are personal data and do not belong in a log line.
+        f.debug_struct("AddressChange")
+            .field("changed_at", &self.changed_at)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Where the unlock's password-reset mail goes: the reviewer's decision
 /// (O-7b, maintainer decision D-b), recorded on the report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -194,6 +227,11 @@ pub struct AccountLockReport {
     /// (schema v144), whose unlock makes the account `Active`.
     #[serde(default)]
     pub previous_status: Option<UserStatus>,
+    /// The address changes of the seven days before the report, oldest first
+    /// (#1102), at most 50. For the reviewer to read; the unlock takes no
+    /// address from it. Empty for a report filed before schema v148.
+    #[serde(default)]
+    pub address_history: Vec<AddressChange>,
 }
 
 /// What redeeming a link did.

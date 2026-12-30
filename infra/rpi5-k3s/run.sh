@@ -241,26 +241,27 @@ if [[ "$STAGE" == "30-vault-config" && "$COMMAND" == "apply" ]]; then
     SRV_TOKEN="$(kubectl -n "$NS" get secret axiam-vault-token \
         -o jsonpath='{.data.AXIAM__AUTH__VAULT_TOKEN}' 2>/dev/null | base64 -d || true)"
     if [[ -n "$SRV_TOKEN" ]]; then
-        CAPS="$(mktemp)"; SEAL="$(mktemp)"; KV="$(mktemp)"
+        CAPS="$(mktemp)"; SEAL="$(mktemp)"
         V="https://127.0.0.1:${VAULT_PF_PORT}"
-        curl -fsS --cacert "$CA_FILE" -H "X-Vault-Token: $SRV_TOKEN" -X POST \
+        curl -fsS --cacert "$CA_FILE" --config <(printf 'header = "X-Vault-Token: %s"\n' "$SRV_TOKEN") -X POST \
             --data "$(python3 "$REPO_ROOT/scripts/vault-status.py" --print-paths)" \
             "$V/v1/sys/capabilities-self" > "$CAPS" 2>/dev/null || true
         curl -fsS --cacert "$CA_FILE" "$V/v1/sys/seal-status" > "$SEAL" 2>/dev/null || true
-        curl -fsS --cacert "$CA_FILE" -H "X-Vault-Token: $SRV_TOKEN" \
-            "$V/v1/${VAULT_MOUNT}/data/axiam" > "$KV" 2>/dev/null || true
-        if [[ -s "$KV" ]]; then
-            python3 "$REPO_ROOT/scripts/vault-status.py" \
-                --capabilities "$CAPS" --seal-status "$SEAL" < "$KV" || true
+        # The secret is kept in a variable, never in a file.
+        KV="$(curl -fsS --cacert "$CA_FILE" --config <(printf 'header = "X-Vault-Token: %s"\n' "$SRV_TOKEN") \
+            "$V/v1/${VAULT_MOUNT}/data/axiam" 2>/dev/null || true)"
+        if [[ -n "$KV" ]]; then
+            printf '%s' "$KV" | python3 "$REPO_ROOT/scripts/vault-status.py" \
+                --capabilities "$CAPS" --seal-status "$SEAL" || true
         fi
-        rm -f "$CAPS" "$SEAL" "$KV"
+        KV=""
+        rm -f "$CAPS" "$SEAL"
     fi
     echo
     warn "NOW REVOKE THE ROOT TOKEN. It has done its job and it is the one
   credential that can undo everything above:
 
-      kubectl -n $NS exec vault-0 -- \\
-        env VAULT_ADDR=https://127.0.0.1:8200 VAULT_CACERT=/vault/tls/ca.crt \\
-            VAULT_TOKEN=\"\$VAULT_TOKEN\" vault token revoke -self
+      printf '%s\\n' \"\$VAULT_TOKEN\" | kubectl -n $NS exec -i vault-0 -- sh -c \\
+        'read -r VAULT_TOKEN; export VAULT_TOKEN VAULT_ADDR=https://127.0.0.1:8200 VAULT_CACERT=/vault/tls/ca.crt; vault token revoke -self'
       unset VAULT_TOKEN"
 fi

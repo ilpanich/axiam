@@ -83,3 +83,34 @@ pub fn pairwise_name_id(
     mac.update(sp_entity_id.as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn a_name_id_is_made_as_the_registry_says() {
+        let raw: [u8; 32] = rand::random();
+        let (tenant, user, sp) = (Uuid::new_v4(), Uuid::new_v4(), "https://sp.example.test");
+        let mut mac = match find("saml-pairwise-id").unwrap().current {
+            Alg::HmacSha256 => <HmacSha256 as KeyInit>::new_from_slice(&raw).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        for part in [
+            LABEL,
+            &[0],
+            tenant.as_bytes(),
+            user.as_bytes(),
+            &(sp.len() as u32).to_be_bytes(),
+            sp.as_bytes(),
+        ] {
+            mac.update(part);
+        }
+        let key = PairwiseKey(Zeroizing::new(raw));
+        assert!(
+            pairwise_name_id(&key, tenant, sp, user) == hex::encode(mac.finalize().into_bytes())
+        );
+    }
+}

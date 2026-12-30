@@ -29,7 +29,6 @@
 //! it is set. The task behind it re-reads at most once a second.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures_lite::StreamExt;
@@ -45,7 +44,8 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::cache_invalidation::{NonceGuard, PublisherChannelFactory, invalidation_queue_options};
-use crate::connection::exchanges;
+use crate::confirm::within_limit;
+use crate::connection::{TemporaryChannel, exchanges};
 use crate::error::AmqpError;
 use crate::internal_envelope::{InternalSigner, Rejection, verify_envelope};
 use crate::messages::is_fresh;
@@ -53,9 +53,6 @@ use crate::reconnect::ReconnectBackoff;
 
 /// The `purpose` of the reload message's envelope, mixed into its key.
 pub const TRUST_ANCHOR_RELOAD_PURPOSE: &str = "mtls.trust_anchors.reload";
-
-/// How long one publish may take, confirm included.
-const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The envelope's body: which replica sent it, and nothing about the anchors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,14 +174,12 @@ impl TrustAnchorReloadPublisher {
     /// The broker cannot be reached, refuses the message, or does not confirm
     /// it in time. The other replicas then follow on their next periodic read.
     pub async fn publish(&self) -> Result<(), AmqpError> {
-        tokio::time::timeout(PUBLISH_TIMEOUT, self.publish_inner())
-            .await
-            .map_err(|_| AmqpError::Publish("trust-anchor reload publish timed out".into()))?
+        within_limit(self.publish_inner()).await
     }
 
     async fn publish_inner(&self) -> Result<(), AmqpError> {
         let payload = build_signed_reload(&self.signer, self.origin_id, Utc::now())?;
-        let channel = self.channels.open().await?;
+        let channel = TemporaryChannel::from(self.channels.open().await?);
         declare_exchange(&channel).await?;
         let confirmation = channel
             .basic_publish(
@@ -205,7 +200,10 @@ impl TrustAnchorReloadPublisher {
             Confirmation::Nack(_) => Err(AmqpError::Publish(
                 "trust-anchor reload was refused by the broker".into(),
             )),
-            Confirmation::Ack(_) | Confirmation::NotRequested => Ok(()),
+            Confirmation::NotRequested => Err(AmqpError::Publish(
+                "the trust-anchor reload channel has no publisher confirms".into(),
+            )),
+            Confirmation::Ack(_) => Ok(()),
         }
     }
 }

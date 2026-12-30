@@ -78,7 +78,7 @@ SDKS = {
     "axiam-go-sdk": {
         "guard": ("amqp/reactor_transport.go", r"func AMQPSDialer"),
         "dials": ["amqp/reactor_transport.go"],
-        "reaches": r'HasPrefix\(strings\.ToLower\(url\), "amqps://"\)',
+        "reaches": r'HasPrefix\(strings\.ToLower\((?:url|brokerURL)\), "amqps://"\)',
     },
     "axiam-php-sdk": {
         "guard": ("src/Reactor/AmqpLibReactorTransport.php", r"function parseAmqpsUrl"),
@@ -104,7 +104,8 @@ SDKS = {
     "axiam-csharp-sdk": {
         "guard": ("Axiam.Sdk/Reactor/ReactorConnections.cs", r"public static void RequireAmqps"),
         "dials": ["Axiam.Sdk/Reactor/ReactorConnections.cs", "Axiam.Sdk/Amqp/AxiamAmqpConsumer.cs"],
-        "reaches": r"RequireAmqps",
+        # The consumer connects with the factory, which calls the guard first.
+        "reaches": r"RequireAmqps|CreateConnectionFactory",
     },
     # Swift, C and C++ bundle no AMQP client (§22.11), so their runtime never
     # sees a URL and could not validate one. Rule 7's SECOND clause is therefore

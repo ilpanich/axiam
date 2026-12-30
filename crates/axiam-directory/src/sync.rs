@@ -45,7 +45,11 @@
 //!   which tells the previous address and mails the new one its verification
 //!   link (SCIM-NOTICE).
 //! * An account that was **already `Inactive`** when a full run finds its entry
-//!   gone loses its federation links (H-135). A disabled account keeps them:
+//!   gone loses its federation links (H-135), but only once the entry has been
+//!   missing for [`DirectoryConfig::link_deletion_grace_days`] (#1121): the
+//!   first full run that does not find it records the time, any run that sees
+//!   it again forgets it, and a run that fails, finds nobody or trips the
+//!   valve neither records nor uses it. A disabled account keeps them:
 //!   `account_may_act` refuses a sign-in through a link while the account is
 //!   `Inactive`, and re-enabling it is enough. So links go one full run after
 //!   the deactivation at the earliest, never when the run found no entry at
@@ -89,7 +93,7 @@
 //! No audit row, log line or error carries a name, an address, a DN or a
 //! password: accounts are named by id and entries by their immutable identifier.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -116,6 +120,7 @@ use uuid::Uuid;
 
 use crate::authenticator::RepositoryDirectoryAuthenticator;
 use crate::escape::{external_id_filter, is_usn};
+use crate::mapper::MembershipChangeSlot;
 use crate::sync_lookup::{DirectorySession, EntryLookup, RootDse, SyncEntry};
 
 /// The bounds and thresholds of the job. [`Default`] is the documented values;
@@ -473,6 +478,10 @@ pub struct DirectorySync<R, U, S, T, Z> {
     /// SCIM-NOTICE: told when the job changes an account's address. `None` — the
     /// default — tells nobody.
     address_sink: Option<Arc<dyn AddressChangeSink>>,
+    /// Told when the job deactivates an account, so its cached authorization
+    /// decisions go: a check reads the status (#1113). An empty slot tells
+    /// nobody.
+    on_change: MembershipChangeSlot,
 }
 
 /// What a full run read, before it writes anything.
@@ -530,6 +539,7 @@ where
             limits: SyncLimits::default(),
             ssf_sink: None,
             address_sink: None,
+            on_change: MembershipChangeSlot::new(),
         }
     }
 
@@ -548,6 +558,14 @@ where
     #[must_use]
     pub fn with_address_sink(mut self, sink: Arc<dyn AddressChangeSink>) -> Self {
         self.address_sink = Some(sink);
+        self
+    }
+
+    /// Call the slot's hook when this job deactivates an account: share the
+    /// mapper's slot, whose hook drops the cached decisions of a user.
+    #[must_use]
+    pub fn with_change_slot(mut self, slot: MembershipChangeSlot) -> Self {
+        self.on_change = slot;
         self
     }
 
@@ -786,6 +804,19 @@ where
             });
         }
 
+        // Since when each missing account has been missing (#1121).
+        let mut missing: HashMap<Uuid, DateTime<Utc>> = self
+            .users
+            .list_missing_directory_accounts(tenant_id)
+            .await
+            .map_err(store)?
+            .into_iter()
+            .collect();
+        let grace = chrono::Duration::days(i64::from(config.link_deletion_grace_days));
+        // An account with no recorded time starts its period now, so one that
+        // an earlier release deactivated is never judged retroactively.
+        let due = |id: &Uuid| now - missing.get(id).copied().unwrap_or(now) >= grace;
+
         // H-135: accounts that were already `Inactive` and whose entry is gone
         // lose their federation links. Counted on top of the deactivations and
         // held to the same thresholds, and withheld when the run found nobody:
@@ -796,6 +827,7 @@ where
             .iter()
             .filter(|(user, verdict)| decide(&user.status, verdict) == Decision::DeleteLinks)
             .map(|(user, _)| user.id)
+            .filter(due)
             .collect();
         let linked: HashSet<Uuid> = if gone.is_empty() {
             HashSet::new()
@@ -846,20 +878,39 @@ where
                     None => change.clone(),
                 });
             }
-            if withdrawn.contains(&user.id) && deactivates(user, verdict) {
-                continue;
+            let skipped = report.accounts_skipped;
+            if !(withdrawn.contains(&user.id) && deactivates(user, verdict)) {
+                self.apply(
+                    session,
+                    user,
+                    verdict,
+                    RunKind::Full,
+                    &mut reports,
+                    &mut report,
+                )
+                .await;
             }
-            self.apply(
-                session,
-                user,
-                verdict,
-                RunKind::Full,
-                &mut reports,
-                &mut report,
-            )
-            .await;
-            if delete_links && linked.contains(&user.id) {
-                self.delete_links(tenant_id, user, &mut report).await;
+            match verdict {
+                Verdict::Present(_) => {
+                    if missing.remove(&user.id).is_some() {
+                        self.seen_again(tenant_id, user.id, &mut report).await;
+                    }
+                }
+                // "Not there" for everyone is no evidence that anyone left,
+                // and an account this run could not handle is left as it was.
+                Verdict::Vanished if anyone_present && report.accounts_skipped == skipped => {
+                    let since = match missing.get(&user.id) {
+                        Some(since) => Some(*since),
+                        None => self.first_missed(tenant_id, user, now, &mut report).await,
+                    };
+                    if let Some(since) = since
+                        && delete_links
+                        && linked.contains(&user.id)
+                    {
+                        self.delete_links(tenant_id, user, since, &mut report).await;
+                    }
+                }
+                Verdict::Vanished => {}
             }
         }
         report.accounts_skipped += plan.undecided.len();
@@ -917,16 +968,71 @@ where
         Ok(report)
     }
 
+    /// Record that this full run is the first not to find the entry (#1121).
+    /// A failure skips the account: its period starts at a later run.
+    async fn first_missed(
+        &self,
+        tenant_id: Uuid,
+        user: &User,
+        now: DateTime<Utc>,
+        report: &mut TenantReport,
+    ) -> Option<DateTime<Utc>> {
+        let marker = user.directory_external_id.as_deref()?;
+        match self
+            .users
+            .mark_directory_account_missing(tenant_id, user.id, marker, now)
+            .await
+        {
+            Ok(since) => since,
+            Err(error) => {
+                report.accounts_skipped += 1;
+                tracing::warn!(
+                    target: "axiam::directory",
+                    %tenant_id,
+                    user_id = %user.id,
+                    %error,
+                    "recording a missing directory entry failed; the next run retries"
+                );
+                None
+            }
+        }
+    }
+
+    /// The entry is back: its links are no longer due for deletion.
+    async fn seen_again(&self, tenant_id: Uuid, user_id: Uuid, report: &mut TenantReport) {
+        if let Err(error) = self
+            .users
+            .clear_directory_account_missing(tenant_id, user_id)
+            .await
+        {
+            report.accounts_skipped += 1;
+            tracing::warn!(
+                target: "axiam::directory",
+                %tenant_id,
+                %user_id,
+                %error,
+                "recording the return of a directory entry failed; the next run retries"
+            );
+        }
+    }
+
     /// Delete the federation links of an account whose entry is gone (H-135).
     /// The repository decides again, in its transaction, that the account is
-    /// still `Inactive` and still carries the marker that was looked up.
-    async fn delete_links(&self, tenant_id: Uuid, user: &User, report: &mut TenantReport) {
+    /// still `Inactive`, still carries the marker that was looked up and still
+    /// records the time the grace period was counted from.
+    async fn delete_links(
+        &self,
+        tenant_id: Uuid,
+        user: &User,
+        missing_since: DateTime<Utc>,
+        report: &mut TenantReport,
+    ) {
         let Some(marker) = user.directory_external_id.as_deref() else {
             return;
         };
         match self
             .users
-            .delete_links_of_vanished_directory_account(tenant_id, user.id, marker)
+            .delete_links_of_vanished_directory_account(tenant_id, user.id, marker, missing_since)
             .await
         {
             Ok(0) => {}
@@ -941,6 +1047,7 @@ where
                         "run": RunKind::Full.as_str(),
                         "reason": Reason::Vanished.as_str(),
                         "links_deleted": links_deleted,
+                        "missing_since": missing_since,
                         "directory_external_id": marker,
                     }),
                 )
@@ -1072,6 +1179,14 @@ where
             current: state.reported_user_ids.iter().copied().collect(),
         };
         let mut newest = Some(watermark.clone());
+        let mut missing: HashSet<Uuid> = self
+            .users
+            .list_missing_directory_accounts(tenant_id)
+            .await
+            .map_err(store)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
         for entry in changed.entries {
             // Every entry read — marked or not — advances an OpenLDAP watermark:
             // each was changed at or after it, and the next search resumes there.
@@ -1103,6 +1218,9 @@ where
                 }
             };
             report.accounts_examined += 1;
+            if missing.remove(&user.id) {
+                self.seen_again(tenant_id, user.id, &mut report).await;
+            }
             let verdict = Verdict::Present(Box::new(entry));
             self.apply(
                 session,
@@ -1310,6 +1428,9 @@ where
             .await
         {
             Ok(Some(after)) => {
+                // After the status write: the flush the mapper made above
+                // came before it, and only for an account with memberships.
+                self.on_change.notify(tenant_id, user.id).await;
                 // A sign-in that commits its session after this is refused by
                 // its own re-read of the status, so nothing is left behind.
                 let sessions = self

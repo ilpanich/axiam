@@ -1,5 +1,9 @@
 //! AMQP consumer for async authorization requests.
 
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
 use axiam_authz::AuthorizationEngine;
 use axiam_authz::types::{AccessDecision, AccessRequest, SubjectScope};
 use axiam_core::error::AxiamError;
@@ -10,12 +14,14 @@ use axiam_core::repository::{
 };
 use chrono::Utc;
 use futures_lite::StreamExt;
-use lapin::options::{BasicAckOptions, BasicConsumeOptions, BasicNackOptions, BasicPublishOptions};
+use lapin::options::{BasicAckOptions, BasicConsumeOptions, BasicNackOptions};
 use lapin::types::FieldTable;
-use lapin::{BasicProperties, Channel, Confirmation};
+use lapin::{BasicProperties, Channel};
 use tracing::{error, info, warn};
 
-use crate::connection::queues;
+use crate::confirm::{CHANNELS, PUBLISH_TIMEOUT, PublishChannels, Published};
+use crate::connection::{AmqpManager, queues, response_queue, to_the_end};
+use crate::error::AmqpError;
 use crate::messages::{
     AuthzRequest, AuthzResponse, MIN_ACCEPTED_KEY_VERSION, is_fresh, verify_tenant_signature,
 };
@@ -98,6 +104,45 @@ where
     N: AmqpNonceRepository,
     T: TenantAdmission + ?Sized,
 {
+    process_authz_delivery(
+        raw,
+        engine,
+        master_signing_key,
+        nonce_repo,
+        tenants,
+        replay_skew,
+        now,
+        false,
+    )
+    .await
+}
+
+/// [`process_authz_request`] for a delivery the broker may mark `redelivered`.
+///
+/// Such a request was handed out before and never settled: its consumer lost
+/// the connection, perhaps after it had recorded the nonce. It is evaluated
+/// again rather than refused as a replay of itself; every other check stays.
+/// Only the broker sets the mark: a copy somebody publishes arrives without it.
+#[allow(clippy::too_many_arguments)]
+pub async fn process_authz_delivery<R, P, Res, S, G, N, T>(
+    raw: &[u8],
+    engine: &AuthorizationEngine<R, P, Res, S, G>,
+    master_signing_key: &[u8],
+    nonce_repo: &N,
+    tenants: &T,
+    replay_skew: chrono::Duration,
+    now: chrono::DateTime<Utc>,
+    redelivered: bool,
+) -> AuthzOutcome
+where
+    R: RoleRepository,
+    P: PermissionRepository,
+    Res: ResourceRepository,
+    S: ScopeRepository,
+    G: GroupRepository,
+    N: AmqpNonceRepository,
+    T: TenantAdmission + ?Sized,
+{
     // Deserialize request. Bad payload → nack requeue:false (not re-deliverable).
     let mut request: AuthzRequest = match serde_json::from_slice(raw) {
         Ok(r) => r,
@@ -164,6 +209,9 @@ where
         .await
     {
         Ok(()) => {}
+        Err(AxiamError::ReplayDetected) if redelivered => {
+            info!(%tenant_id, "Evaluating a redelivered authz request again");
+        }
         Err(AxiamError::ReplayDetected) => {
             warn!(
                 tenant_id = %tenant_id,
@@ -322,6 +370,103 @@ fn publish_signed(
     }
 }
 
+/// Publish to the shared response queue, declaring it again if it is gone.
+async fn publish_shared_response(
+    amqp: &Arc<AmqpManager>,
+    publisher: &PublishChannels,
+    payload: &[u8],
+    properties: BasicProperties,
+) -> Result<Published, AmqpError> {
+    let queue = queues::AUTHZ_RESPONSE;
+    let published = publisher
+        .publish(queue, payload, properties.clone())
+        .await?;
+    if published != Published::Unroutable {
+        return Ok(published);
+    }
+    warn!("Shared authz response queue is gone - declaring it again");
+    amqp.restore_queues(response_queue()).await;
+    publisher.publish(queue, payload, properties).await
+}
+
+/// The wait for a confirm while a queue already fails to confirm.
+const WAIT_WHILE_UNCONFIRMED: Duration = Duration::from_secs(1);
+
+/// Answers to the queues requesters named.
+///
+/// The consumer handles one request at a time, for all tenants, and such a queue
+/// may never confirm (its node is down, say). So the wait has a limit, and an
+/// answer that passed it counts as given: it was sent once and may still arrive,
+/// and the requester has a time limit of its own.
+struct RequesterAnswers {
+    /// Not shared with the common queue's answers: an unconfirmed publish keeps
+    /// its channel and its turn.
+    publisher: PublishChannels,
+    /// The queues with an answer the broker has not confirmed yet: at most one
+    /// each, and at most [`CHANNELS`] queues, so a publish never waits for a turn.
+    unconfirmed: Arc<Mutex<HashSet<String>>>,
+}
+
+impl RequesterAnswers {
+    fn new(amqp: Arc<AmqpManager>) -> Self {
+        Self {
+            publisher: PublishChannels::of(amqp),
+            unconfirmed: Arc::default(),
+        }
+    }
+
+    /// Publish once. `Queued` also if nobody confirmed it in time, or if it was
+    /// not sent because the queue, or [`CHANNELS`] others, do not confirm.
+    async fn publish(
+        &self,
+        queue: &str,
+        payload: Vec<u8>,
+        properties: BasicProperties,
+    ) -> Result<Published, AmqpError> {
+        let limit = {
+            let mut unconfirmed = lock(&self.unconfirmed);
+            if unconfirmed.contains(queue) || unconfirmed.len() >= CHANNELS {
+                warn!(
+                    queue,
+                    unconfirmed_queues = unconfirmed.len(),
+                    "Authz answer not sent: earlier answers to requesters' queues are unconfirmed"
+                );
+                return Ok(Published::Queued);
+            }
+            let limit = if unconfirmed.is_empty() {
+                PUBLISH_TIMEOUT
+            } else {
+                WAIT_WHILE_UNCONFIRMED
+            };
+            unconfirmed.insert(queue.to_owned());
+            limit
+        };
+        let (publisher, unconfirmed) = (self.publisher.clone(), Arc::clone(&self.unconfirmed));
+        let name = queue.to_owned();
+        let publish = to_the_end(async move {
+            let published = publisher
+                .publish_if_there(&name, &payload, properties)
+                .await;
+            lock(&unconfirmed).remove(&name);
+            published
+        });
+        tokio::time::timeout(limit, publish)
+            .await
+            .unwrap_or_else(|_| {
+                warn!(
+                    queue,
+                    waited_secs = limit.as_secs(),
+                    "Authz answer to a requester's queue not confirmed in time; it may still arrive"
+                );
+                Ok(Published::Queued)
+            })
+    }
+}
+
+fn lock(queues: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
+    queues.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Start consuming authorization requests from the `axiam.authz.request` queue.
 ///
 /// Each message is deserialized, evaluated through the authorization engine,
@@ -340,11 +485,17 @@ fn publish_signed(
 /// rejected (nack, requeue:false) when its `key_version` is below
 /// [`MIN_ACCEPTED_KEY_VERSION`], its `issued_at` is outside the ±`replay_skew`
 /// freshness window, or its `nonce` has already been consumed (a duplicate in
-/// the durable `nonce_repo` store is a replay). There is no v1 grace path.
+/// the durable `nonce_repo` store is a replay, unless the broker marks the
+/// delivery as redelivered: [`process_authz_delivery`]). There is no v1 grace
+/// path.
+///
+/// `channel` only consumes. The answers are published on other channels of
+/// `amqp`, so that a refused publish or declaration does not end the consumer.
 ///
 /// SA-13 (N16): `tenants` is the tenant lifecycle check
 /// [`process_authz_request`] applies to every verified request.
 pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
+    amqp: Arc<AmqpManager>,
     channel: Channel,
     engine: AuthorizationEngine<R, P, Res, S, G>,
     master_signing_key: Vec<u8>,
@@ -379,22 +530,25 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
         }
     };
 
+    let publisher = PublishChannels::of(Arc::clone(&amqp));
+    let requester_answers = RequesterAnswers::new(Arc::clone(&amqp));
     let mut refusals = RefusalWarnings::default();
     while let Some(delivery_result) = consumer.next().await {
         let delivery = match delivery_result {
             Ok(d) => d,
             Err(e) => {
-                error!(error = %e, "Error receiving AMQP delivery");
-                continue;
+                // lapin reports a closed channel once and then nothing.
+                error!(error = %e, "Authorization consumer channel is closed");
+                break;
             }
         };
 
         let tag = delivery.delivery_tag;
 
         // Decode/verify/replay-check/evaluate off the channel (broker-free,
-        // unit-tested via `process_authz_request`). The loop only translates
+        // unit-tested via `process_authz_delivery`). The loop only translates
         // the returned outcome into channel I/O below.
-        let payload = match process_authz_request(
+        let payload = match process_authz_delivery(
             &delivery.data,
             &engine,
             &master_signing_key,
@@ -402,6 +556,7 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
             &tenants,
             replay_skew,
             Utc::now(),
+            delivery.redelivered,
         )
         .await
         {
@@ -433,35 +588,27 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
                 .unwrap_or_default();
             refusals.record(tenant_id, queue);
         }
-        let routing_key = route.routing_key();
-
-        let confirm = match channel
-            .basic_publish(
-                "".into(),
-                routing_key.into(),
-                BasicPublishOptions::default(),
-                &payload,
-                answer_properties(&route),
-            )
-            .await
-        {
-            Ok(confirm) => confirm,
-            Err(e) => {
-                error!(
-                    error = %e,
-                    delivery_tag = tag,
-                    "Failed to publish authz response"
-                );
-                let _ = delivery.acker.nack(BasicNackOptions::default()).await;
-                continue;
+        let properties = answer_properties(&route);
+        let published = match route {
+            // Without a time limit: a request whose answer may still arrive is
+            // not to be refused.
+            ReplyRoute::Refused(_) | ReplyRoute::Shared => {
+                publish_shared_response(&amqp, &publisher, &payload, properties).await
+            }
+            // A requester's own queue: it is gone with the requester, and
+            // there is nothing to keep the decision for.
+            ReplyRoute::Requested(queue) => {
+                requester_answers.publish(queue, payload, properties).await
             }
         };
 
-        let confirmed = match confirm.await {
-            Ok(Confirmation::Nack(_)) => {
+        let confirmed = match published {
+            Ok(Published::Queued) => true,
+            Ok(other) => {
                 warn!(
                     delivery_tag = tag,
-                    "Authz response publish was nacked by broker"
+                    outcome = ?other,
+                    "Authz response publish was not accepted by broker"
                 );
                 false
             }
@@ -473,7 +620,6 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
                 );
                 false
             }
-            Ok(_) => true,
         };
 
         if confirmed {
@@ -482,7 +628,8 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
             }
         } else {
             // requeue: false — dead-letter the poison message instead of
-            // hot-looping (CQ-B05 / REQ-14 AC-5).
+            // hot-looping (CQ-B05 / REQ-14 AC-5). After a lost connection
+            // this has no effect: the broker delivers the request again.
             let _ = delivery
                 .acker
                 .nack(BasicNackOptions {

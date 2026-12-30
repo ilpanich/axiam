@@ -53,6 +53,7 @@ function config(overrides: Partial<DirectoryConfig> = {}): DirectoryConfig {
     group_nesting_depth: 5,
     group_mappings: [],
     sync_interval_secs: 3600,
+    link_deletion_grace_days: 7,
     jit_provisioning: false,
     trust_anchors_pem: [],
     created_at: "2026-10-01T00:00:00Z",

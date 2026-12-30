@@ -35,7 +35,9 @@ fn custody(
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
         .collect();
-    custodians_from(encryption_key, &move |name: &str| map.get(name).cloned())
+    custodians_from(encryption_key.map(Into::into), &move |name: &str| {
+        map.get(name).cloned()
+    })
 }
 
 /// The defect itself, as a regression test.

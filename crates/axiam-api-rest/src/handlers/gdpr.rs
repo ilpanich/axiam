@@ -10,7 +10,7 @@
 use std::future::Future;
 
 use actix_web::{HttpResponse, web};
-use axiam_auth::crypto::decrypt_separate;
+use axiam_core::at_rest::{Location, Stored};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::audit::{ActorType, AuditLogEntry, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::gdpr::CreateExportJob;
@@ -30,6 +30,8 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission, is_own_resource, user_scope_tenant};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -97,6 +99,24 @@ fn generate_cancel_token() -> String {
     use rand::RngExt;
     let bytes: [u8; 32] = rand::rng().random();
     hex::encode(bytes)
+}
+
+/// D7 (REVOCATION, security critical): drop the account's cached decisions, for
+/// a check reads its status (#1113).
+///
+/// A broadcast that could not be confirmed is logged and does not fail the
+/// request: the status change is committed and cannot be asked for again. This
+/// replica is flushed all the same, and the cache's TTL bounds the others.
+async fn flush_decisions(authz: &AuthzData, tenant_id: Uuid, user_id: Uuid) {
+    if let Err(error) = authz.invalidate_subject(tenant_id, user_id).await {
+        tracing::error!(
+            %tenant_id,
+            %user_id,
+            %error,
+            "the decision-cache flush after a change of an account's status could not be \
+             broadcast to the other replicas"
+        );
+    }
 }
 
 /// Record a GDPR request in the audit log. A refused append is dead-lettered,
@@ -307,9 +327,9 @@ pub async fn request_account_export<C: Connection + Clone>(
     ConsoleSignIn(auth_user): ConsoleSignIn,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<ExportRequest>,
+    body: DeferredJson<ExportRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let target_id = req.user_id.unwrap_or(auth_user.user_id);
 
     // Ownership check: self OR gdpr:export permission.
@@ -364,6 +384,12 @@ pub async fn request_account_export<C: Connection + Clone>(
     Ok(HttpResponse::Ok().json(QueuedResponse { queued: true }))
 }
 
+/// The body of a personal data export as the OpenAPI document names it: raw
+/// bytes, so that a generated client hands the file over as it was sent.
+#[derive(utoipa::ToSchema)]
+#[schema(value_type = String, format = Binary)]
+pub struct AccountExportFile(pub Vec<u8>);
+
 /// `GET /api/v1/account/export/{token}`
 ///
 /// Single-use download of the GDPR export blob (D-13).  Looks up the job by
@@ -381,7 +407,9 @@ pub async fn request_account_export<C: Connection + Clone>(
     tag = "gdpr",
     params(("token" = String, Path, description = "Single-use download token")),
     responses(
-        (status = 200, description = "Export JSON"),
+        (status = 200, description = "The personal data export, a JSON document. The link is \
+             spent once this answer is sent", content_type = "application/json",
+             body = AccountExportFile),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Forbidden: the token is not a console sign-in's (AXIAM minted it for an OAuth2 client), the caller may not download another user's export, or the export was already used or has expired"),
         (status = 404, description = "Token not found or expired"),
@@ -455,19 +483,22 @@ pub async fn download_account_export<C: Connection + Clone>(
     }
 
     // Decrypt the blob.
-    let (nonce, ciphertext) = match (&job.blob_nonce, &job.encrypted_blob) {
-        (Some(n), Some(ct)) => (n.clone(), ct.clone()),
-        _ => {
-            return Err(AxiamError::Internal("export blob missing on ready job".into()).into());
-        }
-    };
+    let ciphertext = job
+        .encrypted_blob
+        .as_deref()
+        .ok_or_else(|| AxiamError::Internal("export blob missing on ready job".into()))?;
     let key = state
         .mail
         .email_encryption_key
         .as_ref()
         .ok_or_else(|| AxiamError::Internal("export encryption key not configured".into()))?;
 
-    let plaintext_bytes = decrypt_separate(key, &nonce, &ciphertext)
+    let stored = Stored::Split {
+        nonce: job.blob_nonce.as_deref(),
+        ciphertext,
+    };
+    let plaintext_bytes = key
+        .open(&Location::export_blob(job.tenant_id, job.id), stored)
         .map_err(|e| AxiamError::Internal(format!("export decrypt failed: {e}")))?;
 
     // Atomic single-use consume: UPDATE WHERE status = 'ready' + DELETE.
@@ -487,7 +518,7 @@ pub async fn download_account_export<C: Connection + Clone>(
         .into());
     }
 
-    let plaintext = String::from_utf8(plaintext_bytes)
+    let plaintext = String::from_utf8(plaintext_bytes.to_vec())
         .map_err(|e| AxiamError::Internal(format!("export UTF-8 decode: {e}")))?;
 
     Ok(HttpResponse::Ok()
@@ -525,9 +556,9 @@ pub async fn request_account_delete<C: Connection + Clone>(
     ConsoleSignIn(auth_user): ConsoleSignIn,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<DeleteRequest>,
+    body: DeferredJson<DeleteRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let target_id = req.user_id.unwrap_or(auth_user.user_id);
 
     // Ownership check: self OR users:erase permission.
@@ -595,6 +626,7 @@ pub async fn request_account_delete<C: Connection + Clone>(
         .account_deletion_repo
         .create_with_pending_flag(scope, target_id, scheduled_purge_at, cancel_token_hash)
         .await?;
+    flush_decisions(&authz, scope, target_id).await;
 
     // Revoke all sessions immediately (D-08: account disabled). Kept as a
     // separate, subsequent call — not part of the D-14 strand-risk
@@ -674,6 +706,7 @@ pub async fn request_account_delete<C: Connection + Clone>(
     )
 )]
 pub async fn cancel_account_delete<C: Connection + Clone>(
+    authz: AuthzData,
     state: web::Data<AppState<C>>,
     query: web::Query<CancelQuery>,
 ) -> Result<HttpResponse, AxiamApiError> {
@@ -701,8 +734,10 @@ pub async fn cancel_account_delete<C: Connection + Clone>(
         .cancel_reporting_reenabled(deletion.tenant_id, deletion.id)
         .await?;
     match outcome {
-        // The receivers that were told `account-disabled` hear the end of it.
         CancelOutcome::Cancelled => {
+            // Whatever status it returns to: an unverified account acts too.
+            flush_decisions(&authz, deletion.tenant_id, deletion.user_id).await;
+            // The receivers that were told `account-disabled` hear the end of it.
             if let Some(user_id) = reenabled {
                 let emitter = &state.ssf.emitter;
                 emitter
@@ -783,6 +818,97 @@ pub struct GrantScopeConsent {
     /// record is written in the canonical order so that the same consent has
     /// one name.
     pub scopes: Vec<String>,
+}
+
+/// The client a consent screen asks about.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ConsentClientQuery {
+    /// The `client_id` of the authorization request.
+    pub client_id: String,
+    /// The request's `redirect_uri`, if it carries one. Only matched against
+    /// the registration; never echoed.
+    pub redirect_uri: Option<String>,
+}
+
+/// What a consent screen may show about a client.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ConsentClientInfo {
+    pub client_id: String,
+    /// The registered name, without control or direction characters and at
+    /// most 100 characters. A self-registered client chose it itself.
+    pub name: String,
+    /// The origin of the registered redirect URI matching `redirect_uri`, or
+    /// every registered origin when none matches or none was given.
+    pub redirect_origins: Vec<String>,
+    /// `true` only for a client an administrator registered.
+    pub verified: bool,
+}
+
+/// How many characters of a client's name are returned.
+const MAX_CLIENT_NAME: usize = 100;
+
+/// A client's name as a person may be shown it. The client may have chosen it,
+/// so nothing in it may reorder or hide the text around it.
+fn display_client_name(name: &str) -> String {
+    let visible: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c,
+                    '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{feff}'
+                    | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}' | '\u{fff9}'..='\u{fffb}'
+                    | '\u{e0000}'..='\u{e007f}')
+        })
+        .collect();
+    let visible = visible.trim();
+    match visible.char_indices().nth(MAX_CLIENT_NAME) {
+        Some((end, _)) => format!("{}…", &visible[..end]),
+        None => visible.to_owned(),
+    }
+}
+
+/// `GET /api/v1/account/consents/oidc-client` — what the consent screen shows.
+///
+/// The client is looked up in the caller's own tenant, so another tenant's
+/// client is answered exactly like an unknown one. A [`ConsoleSignIn`], like the
+/// grant the screen goes on to record.
+#[utoipa::path(
+    get,
+    path = "/api/v1/account/consents/oidc-client",
+    tag = "gdpr",
+    params(ConsentClientQuery),
+    responses(
+        (status = 200, description = "The client's name, origins and standing",
+         body = ConsentClientInfo),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "The token is not a console sign-in's: AXIAM minted it for an OAuth2 client"),
+        (status = 404, description = "No such client in the caller's tenant"),
+    ),
+    security(("bearer" = []))
+)]
+pub async fn get_oidc_consent_client<C: Connection + Clone>(
+    ConsoleSignIn(user): ConsoleSignIn,
+    state: web::Data<AppState<C>>,
+    query: web::Query<ConsentClientQuery>,
+) -> Result<HttpResponse, AxiamApiError> {
+    let query = query.into_inner();
+    let client = axiam_core::repository::OAuth2ClientRepository::get_by_client_id(
+        &state.oauth2_client_repo,
+        user.principal_tenant_id,
+        &query.client_id,
+    )
+    .await?;
+    Ok(HttpResponse::Ok().json(ConsentClientInfo {
+        name: display_client_name(&client.name),
+        redirect_origins: axiam_oauth2::redirect_uri::registered_origins(
+            &client.redirect_uris,
+            query.redirect_uri.as_deref(),
+        ),
+        verified: !client.managed_by.is_external(),
+        client_id: client.client_id,
+    }))
 }
 
 /// `GET /api/v1/account/consents` — the caller's own consent records.
@@ -872,9 +998,9 @@ pub async fn grant_oidc_scope_consent<C: Connection + Clone>(
     http_req: actix_web::HttpRequest,
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
-    body: web::Json<GrantScopeConsent>,
+    body: DeferredJson<GrantScopeConsent>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let body = body.into_inner();
+    let body = read_or_return!(body).into_inner();
 
     // The client must exist in the caller's tenant whichever gate this
     // consent is for. Read first, because it is what decides which gate it is.
@@ -1117,6 +1243,29 @@ async fn audit_consent<C: Connection + Clone>(
             user_id = %user.user_id,
             %action,
             "could not record a consent change; the change itself stands"
+        );
+    }
+}
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    /// The digest the registry names for `id`.
+    fn digest(id: &str, input: &[u8]) -> Vec<u8> {
+        match find(id).unwrap().current {
+            Alg::Sha256 => Sha256::digest(input).to_vec(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_registry_names_the_stored_digest() {
+        assert_eq!(
+            sha256_hex("value"),
+            hex::encode(digest("stored-token-digest", b"value"))
         );
     }
 }

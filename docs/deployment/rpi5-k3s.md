@@ -635,9 +635,9 @@ installer, and every pod is restarted by its controller.
 
 With auto-unseal, the stack comes back on its own. Without it, the symptom is
 specific and worth recognising on sight: **`axiam-server` crash-looping while
-`vault-0` is Running and Ready.** Vault answers its readiness probe while sealed;
-a sealed Vault is a condition for a human to fix, not something a restart
-improves, which is why the manifest has no liveness probe on `/sys/health`.
+`vault-0` is Running but not Ready (`0/1`).** A sealed Vault fails its readiness
+probe. It is a condition for a human to fix, not something a restart improves,
+which is why the manifest has no liveness probe on `/sys/health`.
 
 ```bash
 kubectl -n axiam get pods
@@ -835,9 +835,10 @@ listening on 443. Then §5.
 | kubelet refuses to start, mentioning swap | `dphys-swapfile` | `00-host-prepare.sh` disables it permanently; `swapoff -a` alone comes back on the next boot |
 | `vault-0` stuck in `ContainerCreating` | the `vault-tls` Secret does not exist | `kubectl -n axiam get certificate vault-tls` — it should be `Ready=True`. If cert-manager's CRDs are missing, stage 10 was not applied |
 | `vault-0` `CreateContainerError`, or the pod is rejected at admission | the Vault StatefulSet predates K8S-F2 | It must have `disable_mlock = true`, no `IPC_LOCK`, and a `seccompProfile`. `kubectl -n axiam describe statefulset vault` shows the admission message |
+| `vault-0` crash-looping with `unable to set CAP_SETFCAP effective capability` | a Vault StatefulSet from 1.8.0 or earlier | Apply the current one, then `kubectl -n axiam delete pod vault-0` and unseal (§7.2). See [`vault.md`](vault.md) §8 |
 | `kubectl apply` refuses to update the Vault StatefulSet, naming `spec.selector` | the selector changed in K8S-F11 and a selector is immutable | `kubectl -n axiam delete statefulset vault --cascade=orphan && kubectl apply -k k8s/`. The PVC and the running pod both survive |
 | `axiam-server` in `CreateContainerConfigError`, `secret "axiam-vault-token" not found` | you are between stage 20 and stage 30 | Correct and expected. Run the ceremony and stage 30 |
-| `axiam-server` crash-looping, `vault-0` Running and Ready | Vault is **sealed**. It answers its readiness probe while sealed, on purpose | Unseal (§7.2). Then do §7.1, which is why this happened |
+| `axiam-server` crash-looping, `vault-0` Running but `0/1` Ready | Vault is **sealed**, and a sealed Vault fails its readiness probe | Unseal (§7.2). Then do §7.1, which is why this happened |
 | Server starts, then dies on its first secret fetch, on a healthy Vault | the server→Vault NetworkPolicy path (K8S-F1) | Both halves are needed: `server-egress` on 8200 **and** `allow-ingress-to-vault`. `kubectl -n axiam get netpol` |
 | Server never becomes Ready; probes fail; the logs look fine | the probes are HTTP against a TLS listener | Both probes need `scheme: HTTPS` (K8S-F5) |
 | `failed to open TLS key file` at startup | the 0440 mount and `fsGroup: 65532` disagree | They change together or not at all. `kubectl -n axiam get deploy axiam-server -o yaml` and compare the `defaultMode` with the pod `securityContext` |

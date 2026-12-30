@@ -68,6 +68,12 @@ pub struct WebauthnCredential {
     /// was not requested.
     #[serde(default)]
     pub authenticator_name: Option<String>,
+
+    /// The COSE signature algorithm of the public key, by name (`ES256`,
+    /// `EdDSA`, `RS256`, …), so that it can be queried without opening the
+    /// passkey (#1106). An open set; `None` until the server has recorded it.
+    #[serde(default)]
+    pub algorithm: Option<String>,
 }
 
 /// Input for creating a new WebAuthn credential.
@@ -95,6 +101,20 @@ pub struct CreateWebauthnCredential {
     /// See [`WebauthnCredential::authenticator_name`].
     #[serde(default)]
     pub authenticator_name: Option<String>,
+    /// See [`WebauthnCredential::algorithm`].
+    #[serde(default)]
+    pub algorithm: Option<String>,
+}
+
+/// One page of `WebauthnCredentialRepository::list_without_algorithm`.
+#[derive(Debug, Clone, Default)]
+pub struct WebauthnCredentialPage {
+    /// The credentials that could be decoded.
+    pub credentials: Vec<WebauthnCredential>,
+    /// How many further rows could not.
+    pub undecodable: u64,
+    /// Where the next page starts; `None` when this one held no row.
+    pub next: Option<String>,
 }
 
 #[cfg(test)]

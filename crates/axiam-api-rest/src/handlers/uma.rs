@@ -7,7 +7,7 @@
 
 use actix_web::{HttpResponse, web};
 use axiam_auth::config::AuthConfig;
-use axiam_auth::token::SubjectKind;
+use axiam_auth::token::{AccessTokenClaims, SubjectKind};
 use axiam_core::error::AxiamError;
 use axiam_core::models::resource::{CreateResource, UpdateResource};
 use axiam_core::models::scope::CreateScope;
@@ -23,7 +23,9 @@ use uuid::Uuid;
 
 use crate::authz::AuthzData;
 use crate::error::AxiamApiError;
+use crate::extractors::body::DeferredJson;
 use crate::network_gate::CacheFlush;
+use crate::read_or_return;
 use crate::state::AppState;
 
 /// A validated **Protection API Token** and the resource server it names.
@@ -59,7 +61,7 @@ impl actix_web::FromRequest for ProtectionApiToken {
         let req = req.clone();
         Box::pin(async move {
             let admitted = async {
-                let pat = extract_pat(&req)?;
+                let (pat, claims) = extract_pat(&req)?;
                 // RFC 9449 §11.1: the proof `parse_validated_claims` verified
                 // is made single-use here, after the token is accepted, the
                 // same write the user, service-account and principal
@@ -71,8 +73,7 @@ impl actix_web::FromRequest for ProtectionApiToken {
                 // request: a suspended tenant's token is refused
                 // `403 tenant_suspended` for the rest of its lifetime. H-026:
                 // so is a deleted client's, `401`.
-                crate::extractors::auth::admit_client_token(&req, pat.tenant_id, &pat.client_id)
-                    .await?;
+                crate::extractors::auth::admit_client_token(&req, pat.tenant_id, &claims).await?;
                 Ok(pat)
             }
             .await;
@@ -101,7 +102,9 @@ fn uma_gate_actor(pat: &ProtectionApiToken) -> crate::network_gate::GateActor {
     }
 }
 
-fn extract_pat(req: &actix_web::HttpRequest) -> Result<ProtectionApiToken, AxiamApiError> {
+fn extract_pat(
+    req: &actix_web::HttpRequest,
+) -> Result<(ProtectionApiToken, AccessTokenClaims), AxiamApiError> {
     let claims = crate::extractors::auth::parse_validated_claims(req)?.0;
 
     // Checked before the scope, so a user token gets the answer that names the
@@ -132,10 +135,11 @@ fn extract_pat(req: &actix_web::HttpRequest) -> Result<ProtectionApiToken, Axiam
         })
     })?;
 
-    Ok(ProtectionApiToken {
-        client_id: claims.sub,
+    let token = ProtectionApiToken {
+        client_id: claims.sub.clone(),
         tenant_id,
-    })
+    };
+    Ok((token, claims))
 }
 
 /// Body of `POST /uma2/perm` — what the resource server requires.
@@ -202,8 +206,9 @@ pub async fn permission_request<C: Connection + Clone>(
     pat: ProtectionApiToken,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<PermissionRequestBody>,
+    body: DeferredJson<PermissionRequestBody>,
 ) -> Result<HttpResponse, AxiamApiError> {
+    let body = read_or_return!(body);
     // #745 — the catalog behind the service declares a resource's scopes only
     // to the resource server that registered it, so a ticket for another
     // server's set or an administrator's resource is refused exactly as one
@@ -254,7 +259,7 @@ pub async fn uma2_configuration(auth_config: web::Data<AuthConfig>) -> HttpRespo
         introspection_endpoint: format!("{issuer}/oauth2/introspect"),
         permission_endpoint: format!("{issuer}/uma2/perm"),
         resource_registration_endpoint: format!("{issuer}/uma2/rreg/resource_set"),
-        jwks_uri: format!("{issuer}/.well-known/jwks.json"),
+        jwks_uri: axiam_oauth2::oidc::jwks_uri(&issuer),
         issuer,
         grant_types_supported: vec![UMA_TICKET_GRANT_TYPE.to_string()],
         uma_profiles_supported: vec![],
@@ -315,9 +320,9 @@ pub struct ResourceSet {
 pub async fn register_resource_set<C: Connection + Clone>(
     pat: ProtectionApiToken,
     state: web::Data<AppState<C>>,
-    body: web::Json<ResourceSet>,
+    body: DeferredJson<ResourceSet>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let body = body.into_inner();
+    let body = read_or_return!(body).into_inner();
     let resource_type = if body.resource_type.is_empty() {
         "uma_resource".to_string()
     } else {
@@ -425,14 +430,14 @@ pub async fn update_resource_set<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<ResourceSet>,
+    body: DeferredJson<ResourceSet>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let id = path.into_inner();
-    let body = body.into_inner();
 
     // Read first so an unknown id, or one this client did not register,
     // answers 404 before anything is written.
     registered_by_pat(&state, &pat, id).await?;
+    let body = read_or_return!(body).into_inner();
 
     // §4.1 of the network design note: no reserved node is renamed or retyped
     // here, and no resource takes a `network_*` type.

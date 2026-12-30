@@ -21,8 +21,9 @@ use axiam_email::providers::postmark::PostmarkProvider;
 use axiam_email::providers::resend::ResendProvider;
 use axiam_email::providers::sendgrid::SendGridProvider;
 use axiam_email::providers::smtp::SmtpProvider;
+use axiam_test_support::MockServer;
 use wiremock::matchers::{header, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 fn full_message() -> EmailMessage {
     EmailMessage {

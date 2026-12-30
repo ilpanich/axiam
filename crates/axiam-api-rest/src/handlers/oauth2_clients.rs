@@ -22,7 +22,9 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -962,12 +964,12 @@ pub async fn create<C: Connection + Clone>(
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateOAuth2ClientRequest>,
+    body: DeferredJson<CreateOAuth2ClientRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("oauth2_clients:create", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     if req.name.is_empty() {
         return Err(validation_err("name must not be empty"));
@@ -1177,13 +1179,13 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
-    body: web::Json<UpdateOAuth2ClientRequest>,
+    body: DeferredJson<UpdateOAuth2ClientRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("oauth2_clients:update", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let id = path.into_inner();
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     if let Some(ref name) = req.name
         && name.is_empty()

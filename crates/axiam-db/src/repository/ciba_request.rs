@@ -40,7 +40,7 @@
 //! ping-mode request is refused with `ServiceUnavailable` rather than stored in
 //! clear.
 
-use axiam_auth::crypto::{decrypt_separate, encrypt_separate};
+use axiam_core::at_rest::{AtRestKeyring, Location, SealedSplit, Stored};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
 use axiam_core::models::ciba::{
@@ -175,14 +175,14 @@ pub struct SurrealCibaRequestRepository<C: Connection> {
     db: DbHandle<C>,
     /// `pki_encryption_key`, or `None` when it is not configured: then a
     /// ping-mode request is refused and everything else works.
-    key: Option<[u8; 32]>,
+    key: Option<AtRestKeyring>,
 }
 
 impl<C: Connection> Clone for SurrealCibaRequestRepository<C> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
-            key: self.key,
+            key: self.key.clone(),
         }
     }
 }
@@ -198,7 +198,7 @@ impl<C: Connection> std::fmt::Debug for SurrealCibaRequestRepository<C> {
 
 impl<C: Connection> SurrealCibaRequestRepository<C> {
     /// Build the repository. `key` is the 256-bit `pki_encryption_key`.
-    pub fn new(db: impl Into<DbHandle<C>>, key: Option<[u8; 32]>) -> Self {
+    pub fn new(db: impl Into<DbHandle<C>>, key: Option<AtRestKeyring>) -> Self {
         Self { db: db.into(), key }
     }
 
@@ -269,10 +269,9 @@ impl<C: Connection> CibaRequestRepository for SurrealCibaRequestRepository<C> {
                         AxiamError::Crypto("the ping credentials could not be encoded".into())
                     })?,
                 );
-                let (nonce, ciphertext) = encrypt_separate(key, &plaintext).map_err(|_| {
-                    AxiamError::Crypto("the ping credentials could not be encrypted".into())
-                })?;
-                (Some(nonce), Some(ciphertext))
+                let at = Location::ciba_ping(input.tenant_id, id);
+                let SealedSplit { nonce, ciphertext } = key.seal_split(&at, &plaintext)?;
+                (nonce, Some(ciphertext))
             }
         };
 
@@ -640,18 +639,15 @@ impl<C: Connection> CibaRequestRepository for SurrealCibaRequestRepository<C> {
         let Some(row) = rows.into_iter().next() else {
             return Ok(None);
         };
-        let (Some(ciphertext), Some(nonce)) = (row.ping_ciphertext, row.ping_nonce) else {
+        let Some(ciphertext) = row.ping_ciphertext else {
             return Ok(None);
         };
         let key = self.key.as_ref().ok_or_else(Self::missing_key)?;
-        let plaintext =
-            Zeroizing::new(decrypt_separate(key, &nonce, &ciphertext).map_err(|_| {
-                AxiamError::Crypto(
-                    "the CIBA ping credentials could not be decrypted: the stored value does \
-                     not match the configured pki_encryption_key"
-                        .into(),
-                )
-            })?);
+        let stored = Stored::Split {
+            nonce: row.ping_nonce.as_deref(),
+            ciphertext: &ciphertext,
+        };
+        let plaintext = key.open(&Location::ciba_ping(tenant_id, id), stored)?;
         let decoded: PingPlaintext = serde_json::from_slice(&plaintext)
             .map_err(|_| AxiamError::Crypto("the CIBA ping credentials are malformed".into()))?;
         Ok(Some(CibaPingCredentials {

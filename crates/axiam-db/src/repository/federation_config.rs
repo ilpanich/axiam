@@ -679,7 +679,7 @@ impl<C: Connection> SurrealFederationConfigRepository<C> {
 
 impl<C: Connection> FederationConfigRepository for SurrealFederationConfigRepository<C> {
     async fn create(&self, input: CreateFederationConfig) -> AxiamResult<FederationConfig> {
-        let id = new_id();
+        let id = input.id.unwrap_or_else(new_id);
         let protocol = protocol_to_string(&input.protocol);
         let attribute_map = input.attribute_map.unwrap_or_else(|| serde_json::json!({}));
 
@@ -703,6 +703,10 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
         // G-A: likewise — absent is disabled, and the handler validated it
         // against the provider's protocol before this call.
         let native_login = input.native_login.unwrap_or_default();
+        let (ciphertext, nonce, key_version) = match input.encrypted_client_secret {
+            Some(s) => (Some(s.ciphertext), s.nonce, Some(s.key_version)),
+            None => (None, None, None),
+        };
 
         let result = self
             .db
@@ -715,6 +719,9 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                  metadata_url = $metadata_url, \
                  client_id = $client_id, \
                  client_secret = $client_secret, \
+                 client_secret_ciphertext = $secret_ciphertext, \
+                 client_secret_nonce = $secret_nonce, \
+                 client_secret_key_version = $secret_key_version, \
                  attribute_map = $attribute_map, \
                  idp_signing_cert_pem = $idp_signing_cert_pem, \
                  allowed_algorithms = $allowed_algorithms, \
@@ -754,9 +761,10 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
             .bind(("protocol", protocol.to_string()))
             .bind(("metadata_url", input.metadata_url))
             .bind(("client_id", input.client_id))
-            // TODO(T19.8): encrypt client_secret with AES-256-GCM before
-            // storage (same pattern as MFA secrets and CA private keys).
             .bind(("client_secret", input.client_secret))
+            .bind(("secret_ciphertext", ciphertext))
+            .bind(("secret_nonce", nonce))
+            .bind(("secret_key_version", key_version))
             .bind(("attribute_map", attribute_map))
             .bind(("idp_signing_cert_pem", input.idp_signing_cert_pem))
             .bind(("allowed_algorithms", allowed_algorithms))
@@ -881,14 +889,20 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
             binds.push(("client_secret".into(), serde_json::json!(client_secret)));
         }
         if let Some(secret) = input.encrypted_client_secret {
+            // Beside an envelope there is no nonce, and an old one must go.
+            match secret.nonce {
+                Some(nonce) => {
+                    set_clauses.push("client_secret_nonce = $secret_nonce".into());
+                    binds.push(("secret_nonce".into(), serde_json::json!(nonce)));
+                }
+                None => set_clauses.push("client_secret_nonce = NONE".into()),
+            }
             set_clauses.push(
-                "client_secret_nonce = $secret_nonce, \
-                 client_secret_ciphertext = $secret_ciphertext, \
+                "client_secret_ciphertext = $secret_ciphertext, \
                  client_secret_key_version = $secret_key_version, \
                  client_secret = ''"
                     .into(),
             );
-            binds.push(("secret_nonce".into(), serde_json::json!(secret.nonce)));
             binds.push((
                 "secret_ciphertext".into(),
                 serde_json::json!(secret.ciphertext),
@@ -1227,7 +1241,7 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
         &self,
         tenant_id: Uuid,
         config_id: Uuid,
-        nonce_b64: String,
+        nonce_b64: Option<String>,
         ciphertext_b64: String,
         key_version: i64,
     ) -> AxiamResult<()> {

@@ -1,6 +1,7 @@
 # AXIAM security work, next development round: plan
 
 Status: EXECUTED between 2026-12-22 and 2026-12-27, waiting for review and merge: one pull request per repository, #1135 here.
+Superseded for new work by [`next-round-plan-2026-12-28.md`](next-round-plan-2026-12-28.md); this file stays as the record.
 S6 is postponed by decision. Decisions: section 2.1; progress: section 9; what stays open: section 10.
 Written 2026-12-21; amended 2026-12-22 with batch B11 (crypto-agility, section 4) and the H-009
 note. Maintainer

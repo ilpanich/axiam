@@ -620,6 +620,9 @@ async fn create_saml_config(
 
 // ---------------------------------------------------------------------------
 // SAML-specific tests
+//
+// Those that call a SAML route are compiled only with `saml`: a build without it
+// mounts none, so they would fail, or pass on the 404 and prove nothing.
 // ---------------------------------------------------------------------------
 
 #[actix_rt::test]
@@ -788,6 +791,7 @@ async fn p23w3_08_allow_sha1_signatures_is_saml_only_and_audited_when_turned_on(
     assert_eq!(body["allow_sha1_signatures"], false);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_authn_request_rejects_empty_acs_url() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -815,6 +819,7 @@ async fn saml_authn_request_rejects_empty_acs_url() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_rejects_empty_saml_response() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -848,6 +853,7 @@ async fn saml_acs_rejects_empty_saml_response() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_rejects_empty_acs_url() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -876,6 +882,7 @@ async fn saml_acs_rejects_empty_acs_url() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_metadata_returns_xml() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -930,6 +937,7 @@ async fn saml_metadata_returns_xml() {
     );
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_metadata_rejects_oidc_config() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -961,6 +969,7 @@ async fn saml_metadata_rejects_oidc_config() {
     );
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_authn_request_without_auth_returns_401() {
     let (db, _org_id, _tenant_id) = setup_db().await;
@@ -993,6 +1002,8 @@ async fn seed_config_row(db: &Surreal<TestDb>, tenant_id: Uuid) -> Uuid {
     use axiam_core::models::federation::{CreateFederationConfig, FederationProtocol};
     SurrealFederationConfigRepository::new(db.clone())
         .create(CreateFederationConfig {
+            id: None,
+            encrypted_client_secret: None,
             tenant_id,
             provider: "Seeded".into(),
             protocol: FederationProtocol::OidcConnect,
@@ -1081,7 +1092,8 @@ async fn oidc_secret_stored_encrypted_and_round_trips() {
 
     // Decrypt must yield the original plaintext ("google-secret" from create_test_config).
     let decrypted = decrypt_client_secret_or_legacy(
-        &TEST_FED_ENC_KEY,
+        &TEST_FED_ENC_KEY.into(),
+        &axiam_core::at_rest::Location::federation_client_secret(row.tenant_id, row.id),
         row.client_secret_nonce.as_deref(),
         row.client_secret_ciphertext.as_deref(),
         &row.client_secret,
@@ -1174,7 +1186,8 @@ async fn oidc_secret_decrypt_survives_simulated_restart() {
     let reloaded = repo.get_by_id(row.tenant_id, row.id).await.unwrap();
 
     let decrypted = decrypt_client_secret_or_legacy(
-        &TEST_FED_ENC_KEY,
+        &TEST_FED_ENC_KEY.into(),
+        &axiam_core::at_rest::Location::federation_client_secret(reloaded.tenant_id, reloaded.id),
         reloaded.client_secret_nonce.as_deref(),
         reloaded.client_secret_ciphertext.as_deref(),
         &reloaded.client_secret,
@@ -1220,7 +1233,8 @@ async fn oidc_secret_update_rotates_encrypted_secret() {
         "legacy plaintext must be empty after secret rotation"
     );
     let decrypted = decrypt_client_secret_or_legacy(
-        &TEST_FED_ENC_KEY,
+        &TEST_FED_ENC_KEY.into(),
+        &axiam_core::at_rest::Location::federation_client_secret(row.tenant_id, row.id),
         row.client_secret_nonce.as_deref(),
         row.client_secret_ciphertext.as_deref(),
         &row.client_secret,
@@ -1231,6 +1245,59 @@ async fn oidc_secret_update_rotates_encrypted_secret() {
         decrypted, "new-rotated-secret",
         "post-rotation decrypted secret must match the new plaintext"
     );
+}
+
+/// #1105: a client secret of 1.8, replaced while the key is being changed and the
+/// new form is written, is stored as an envelope of its own row without the old
+/// nonce.
+#[actix_rt::test]
+async fn a_replaced_client_secret_follows_the_key_and_the_format() {
+    use axiam_core::at_rest::{AtRestFormat, Location};
+
+    let (db, org_id, tenant_id) = setup_db().await;
+    let mut auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db.clone(), auth);
+    let before = create_config_and_get_row(&db, &app, &token).await;
+    let at = Location::federation_client_secret(tenant_id, before.id);
+
+    let mut key = [0u8; 32];
+    getrandom::fill(&mut key).unwrap();
+    auth.federation_encryption_key_previous = auth.federation_encryption_key.replace(key);
+    auth.at_rest_format = AtRestFormat::Envelope;
+    let ring = auth.federation_keyring().expect("a key is configured");
+    let open = |row: &axiam_core::models::federation::FederationConfig, at: &Location| {
+        decrypt_client_secret_or_legacy(
+            &ring,
+            at,
+            row.client_secret_nonce.as_deref(),
+            row.client_secret_ciphertext.as_deref(),
+            &row.client_secret,
+        )
+    };
+    assert!(open(&before, &at).expect("the previous key opens it") == "google-secret");
+
+    let app = test_app!(db.clone(), auth);
+    let secret = Uuid::new_v4().to_string();
+    let req = test::TestRequest::put()
+        .uri(&format!("/api/v1/federation-configs/{}", before.id))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({ "client_secret": secret }))
+        .to_request();
+    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 200);
+
+    let created = create_config_and_get_row(&db, &app, &token).await;
+    let repo = SurrealFederationConfigRepository::new(db.clone());
+    let updated = repo.get_by_id(tenant_id, before.id).await.unwrap();
+    for row in [&created, &updated] {
+        assert!(row.client_secret_nonce.is_none());
+        assert!(ring.is_current(row.client_secret_ciphertext.as_deref().unwrap()));
+    }
+    assert!(open(&updated, &at).expect("its own row") == secret);
+    assert!(open(&created, &at).is_err(), "it belongs to another row");
 }
 
 // ---------------------------------------------------------------------------
@@ -1916,6 +1983,7 @@ async fn oidc_callback_without_auth_returns_401() {
 // R4: SAML SP flow — nonexistent config / missing-auth arms.
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_authn_request_nonexistent_config_returns_error() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -1942,6 +2010,7 @@ async fn saml_authn_request_nonexistent_config_returns_error() {
     assert!(resp.status().as_u16() >= 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_nonexistent_config_returns_error() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -1967,6 +2036,7 @@ async fn saml_acs_nonexistent_config_returns_error() {
     assert!(resp.status().as_u16() >= 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_without_auth_returns_401() {
     let (db, _org_id, _tenant_id) = setup_db().await;
@@ -1989,6 +2059,7 @@ async fn saml_acs_without_auth_returns_401() {
     assert_eq!(resp.status().as_u16(), 401);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_metadata_rejects_empty_acs_url() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -2012,6 +2083,7 @@ async fn saml_metadata_rejects_empty_acs_url() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_metadata_without_auth_returns_401() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -2035,6 +2107,7 @@ async fn saml_metadata_without_auth_returns_401() {
     assert_eq!(resp.status().as_u16(), 401);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_metadata_nonexistent_config_returns_error() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -2398,6 +2471,7 @@ async fn oidc_callback_public_fails_when_service_not_configured_but_state_exists
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_login_public_rejects_empty_redirect_uri() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -2419,6 +2493,7 @@ async fn saml_login_public_rejects_empty_redirect_uri() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_login_public_rejects_invalid_redirect_uri() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -2440,6 +2515,7 @@ async fn saml_login_public_rejects_invalid_redirect_uri() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_login_public_rejects_missing_org_identifier() {
     let (db, _org_id, tenant_id) = setup_db().await;
@@ -2460,6 +2536,7 @@ async fn saml_login_public_rejects_missing_org_identifier() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_login_public_rejects_unknown_org_slug() {
     let (db, _org_id, tenant_id) = setup_db().await;
@@ -2481,6 +2558,7 @@ async fn saml_login_public_rejects_unknown_org_slug() {
     assert_eq!(resp.status().as_u16(), 401);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_login_public_without_a_tenant_uses_the_organization_scope() {
     // SAML's half of the same deliberate change — see
@@ -2510,6 +2588,7 @@ async fn saml_login_public_without_a_tenant_uses_the_organization_scope() {
     assert_eq!(resp.status().as_u16(), 401);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_login_public_rejects_unknown_tenant_slug() {
     let (db, org_id, _tenant_id) = setup_db().await;
@@ -2531,6 +2610,7 @@ async fn saml_login_public_rejects_unknown_tenant_slug() {
     assert_eq!(resp.status().as_u16(), 401);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_public_rejects_empty_relay_state() {
     let (db, _org_id, _tenant_id) = setup_db().await;
@@ -2550,6 +2630,7 @@ async fn saml_acs_public_rejects_empty_relay_state() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_public_rejects_empty_saml_response() {
     let (db, _org_id, _tenant_id) = setup_db().await;
@@ -2569,6 +2650,7 @@ async fn saml_acs_public_rejects_empty_saml_response() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_public_rejects_unknown_relay_state() {
     let (db, _org_id, _tenant_id) = setup_db().await;
@@ -3496,7 +3578,8 @@ async fn stored_secret(db: &Surreal<TestDb>, tenant_id: Uuid, id: &str) -> Strin
         .await
         .unwrap();
     decrypt_client_secret_or_legacy(
-        &TEST_FED_ENC_KEY,
+        &TEST_FED_ENC_KEY.into(),
+        &axiam_core::at_rest::Location::federation_client_secret(row.tenant_id, row.id),
         row.client_secret_nonce.as_deref(),
         row.client_secret_ciphertext.as_deref(),
         &row.client_secret,
@@ -4003,4 +4086,57 @@ async fn h092_exchange_restrictions_are_validated_kept_when_omitted_and_audited(
     assert_eq!(block["allowed_client_ids"], serde_json::json!([]));
     assert_eq!(block["single_use"], false);
     assert_eq!(audit_rows().await.len(), 2);
+}
+
+/// #1117 — the provider and its encrypted secret are one write. A datastore
+/// that refuses any later change to the row stands for a failure between two
+/// writes: a provider must never be left behind without its secret.
+#[actix_rt::test]
+async fn a_provider_is_never_stored_without_its_secret() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+
+    db.query(
+        "DEFINE EVENT refuse_later_write ON TABLE federation_config \
+         WHEN $event = 'UPDATE' THEN { THROW 'injected failure' }",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let req = test::TestRequest::post()
+        .uri("/api/v1/federation-configs")
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({
+            "provider": "Google",
+            "protocol": "OidcConnect",
+            "metadata_url":
+                "https://accounts.google.com/.well-known/openid-configuration",
+            "client_id": "google-client-id",
+            "client_secret": uuid::Uuid::new_v4().to_string(),
+        }))
+        .to_request();
+    let status = test::call_service(&app, req).await.status().as_u16();
+
+    let mut result = db
+        .query(
+            "SELECT count() AS total FROM federation_config \
+             WHERE client_secret_ciphertext IS NONE GROUP ALL",
+        )
+        .await
+        .unwrap();
+    let without_secret: Option<i64> = result.take("total").unwrap();
+    assert_eq!(
+        without_secret.unwrap_or(0),
+        0,
+        "a provider was left without its secret (create answered {status})"
+    );
+    assert_eq!(status, 201, "creating a provider takes one write");
 }

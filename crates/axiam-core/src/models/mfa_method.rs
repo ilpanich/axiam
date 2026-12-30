@@ -27,4 +27,7 @@ pub struct MfaMethod {
     pub name: String,
     pub created_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
+    /// The signature algorithm of a passkey or security key; `None` for TOTP
+    /// and while unrecorded.
+    pub algorithm: Option<String>,
 }

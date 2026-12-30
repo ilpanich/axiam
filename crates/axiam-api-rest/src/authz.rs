@@ -215,6 +215,9 @@ impl axiam_authz::network_gate::WriteTimeAccess for dyn AuthzChecker {
 
 /// Authorization requirement that a handler can check.
 ///
+/// A handler with a request body checks it before it reads the body
+/// ([`crate::extractors::body`]).
+///
 /// # Example
 ///
 /// ```ignore

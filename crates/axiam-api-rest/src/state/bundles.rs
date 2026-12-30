@@ -138,10 +138,10 @@ pub struct MailState<C: Connection + Clone> {
     /// email-config routes fail closed rather than silently using a
     /// constant/zero key.
     pub email_config_repo: Option<SurrealEmailConfigRepository<C>>,
-    /// D-17: AES-256-GCM key for email-provider secrets. Absent (`None`)
+    /// D-17: the keys of email-provider secrets and data exports. Absent (`None`)
     /// means email-config admin endpoints and mail delivery stay disabled
     /// (fail-closed) — mirrors the pre-existing behavior exactly.
-    pub email_encryption_key: Option<[u8; 32]>,
+    pub email_encryption_key: Option<AtRestKeyring>,
     /// #529: where an email provider may connect — the SMTP host through the
     /// connector address guard (with `AXIAM__EMAIL__ALLOWED_PRIVATE_NETWORKS`
     /// and AXIAM's own listener ports), an `api_url` through the SSRF rule.

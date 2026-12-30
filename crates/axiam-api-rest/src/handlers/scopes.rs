@@ -11,7 +11,9 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::extractors::body::DeferredJson;
 use crate::network_gate::CacheFlush;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // -----------------------------------------------------------------------
@@ -83,12 +85,12 @@ pub async fn create<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<ResourcePath>,
-    body: web::Json<CreateScopeRequest>,
+    body: DeferredJson<CreateScopeRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("scopes:create", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let input = CreateScope {
         tenant_id: principal.tenant_id,
         resource_id: path.resource_id,
@@ -175,11 +177,12 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<ScopePath>,
-    body: web::Json<UpdateScopeRequest>,
+    body: DeferredJson<UpdateScopeRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("scopes:update", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
+    let body = read_or_return!(body);
     scope_of_path(state.get_ref(), principal.tenant_id, &path).await?;
     let req = body.into_inner();
     let input = UpdateScope {

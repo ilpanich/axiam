@@ -17,9 +17,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use axiam_auth::machine::MachineAdmission;
+use axiam_auth::machine::{MachineAdmission, TokenPrincipal};
 use axiam_auth::new_account::NewAccountGate;
-use axiam_auth::token::SubjectKind;
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::SubjectTokenUse;
 use axiam_core::models::permission::PermissionEffect;
@@ -91,10 +90,9 @@ where
     fn machine<'a>(
         &'a self,
         tenant_id: Uuid,
-        kind: SubjectKind,
-        subject: &'a str,
+        principal: TokenPrincipal<'a>,
     ) -> Pin<Box<dyn Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>> {
-        self.machines.admit(tenant_id, kind, subject)
+        self.machines.admit(tenant_id, principal)
     }
 }
 
@@ -455,6 +453,7 @@ mod tests {
         ) -> AxiamResult<Vec<RoleAssignment>> {
             Ok(self.0.clone())
         }
+        unreachable_method!(acting_role_assignments(Uuid, Uuid) -> Option<Vec<RoleAssignment>>);
         unreachable_method!(create(axiam_core::models::role::CreateRole) -> Role);
         unreachable_method!(get_by_id(Uuid, Uuid) -> Role);
         unreachable_method!(update(Uuid, Uuid, axiam_core::models::role::UpdateRole) -> Role);

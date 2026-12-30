@@ -7,6 +7,7 @@
 use axiam_auth::password::Peppers;
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
+use axiam_core::models::account_lockout::{AccountLockout, AccountLockoutSink};
 use axiam_core::models::email_verification::EmailVerificationRedemption;
 use axiam_core::models::user::{
     Address, CollisionAttribute, CreateDirectoryAccount, CreateUser, IdentityCollision,
@@ -180,6 +181,13 @@ impl std::fmt::Debug for UserRow {
 struct PreviousAddressRow {
     email: String,
     verified: bool,
+}
+
+/// One row of [`UserRepository::list_missing_directory_accounts`].
+#[derive(Debug, SurrealValue)]
+struct MissingRow {
+    record_id: String,
+    directory_missing_since: DateTime<Utc>,
 }
 
 /// DB-side row struct that includes the record ID via `meta::id(id)`.
@@ -626,6 +634,22 @@ impl UserRowWithId {
     }
 }
 
+/// When a failed attempt locks an account, and for how long.
+#[derive(Clone, Copy)]
+struct LockoutTerms {
+    threshold: u32,
+    base_secs: i64,
+    multiplier: f64,
+    max_secs: i64,
+}
+
+/// What the write that counted a failed attempt says about the lock.
+#[derive(Debug, SurrealValue)]
+struct CountedLoginRow {
+    locked_until: Option<DateTime<Utc>>,
+    newly_locked: bool,
+}
+
 /// SurrealDB implementation of the User repository.
 pub struct SurrealUserRepository<C: Connection> {
     db: DbHandle<C>,
@@ -635,6 +659,8 @@ pub struct SurrealUserRepository<C: Connection> {
     /// `None` is a repository nobody provisions from; an unbound `Late` handle
     /// is the same thing until the composition root binds it.
     provisioning_sink: Option<Arc<dyn ProvisioningSink>>,
+    /// Told of every lockout a failed attempt causes.
+    lockout_sink: Option<Arc<dyn AccountLockoutSink>>,
     /// Serves `get_by_id_cached`; every user write here drops its entry.
     record_caches: Option<Arc<RecordCaches>>,
 }
@@ -645,6 +671,7 @@ impl<C: Connection> Clone for SurrealUserRepository<C> {
             db: self.db.clone(),
             peppers: self.peppers.clone(),
             provisioning_sink: self.provisioning_sink.clone(),
+            lockout_sink: self.lockout_sink.clone(),
             record_caches: self.record_caches.clone(),
         }
     }
@@ -657,6 +684,7 @@ impl<C: Connection> SurrealUserRepository<C> {
             db,
             peppers: Peppers::default(),
             provisioning_sink: None,
+            lockout_sink: None,
             record_caches: None,
         }
     }
@@ -669,6 +697,7 @@ impl<C: Connection> SurrealUserRepository<C> {
             db,
             peppers,
             provisioning_sink: None,
+            lockout_sink: None,
             record_caches: None,
         }
     }
@@ -689,6 +718,15 @@ impl<C: Connection> SurrealUserRepository<C> {
         self
     }
 
+    /// Report each lockout to `sink`, once, from the write that sets the lock.
+    /// Clones carry the sink with them, so every path that counts a failed
+    /// attempt is covered.
+    #[must_use]
+    pub fn with_lockout_sink(mut self, sink: Arc<dyn AccountLockoutSink>) -> Self {
+        self.lockout_sink = Some(sink);
+        self
+    }
+
     /// Serve `get_by_id_cached` from `caches` (see [`crate::record_cache`]).
     #[must_use]
     pub fn with_record_caches(mut self, caches: Arc<RecordCaches>) -> Self {
@@ -705,6 +743,111 @@ impl<C: Connection> SurrealUserRepository<C> {
 }
 
 impl<C: Connection> SurrealUserRepository<C> {
+    /// The one write that counts a failed attempt, and reports the lockout
+    /// when this attempt caused one.
+    async fn count_failed_login(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        lockout: LockoutTerms,
+        charged_in_advance: bool,
+    ) -> AxiamResult<()> {
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
+        let user_id_str = user_id.to_string();
+        let tenant_id_str = tenant_id.to_string();
+        // Retried on an optimistic-concurrency loss — see
+        // `helpers::retry_on_write_conflict`, which this method's own
+        // hand-rolled loop became once a second caller (`update`, above) needed
+        // the same thing.
+        //
+        // SurrealDB is optimistic, and this statement targets ONE row: every
+        // failed credential check for a given user updates the SAME record, so
+        // two concurrent failures race by construction. Before the retry existed
+        // the loser was reported to the caller as a 5xx — `grpc_admin_validate`
+        // reproduces it as gRPC INTERNAL on ~0.3-0.7 % of calls — for a write
+        // the datastore itself labels "can be retried".
+        //
+        // Replaying is safe precisely because the loser commits NOTHING, so the
+        // non-idempotent `failed_login_attempts += 1` cannot double-count. Only
+        // the conflict class is retried; any other error returns immediately.
+        //
+        // S2-R1: an account without a password of its own is neither counted
+        // nor locked. The row is written all the same: the answer to a wrong
+        // guess must not come sooner for such an account than for another.
+        let query = format!(
+            // SurrealDB evaluates each RHS in this SET against the
+            // pre-update document, so `failed_login_attempts` inside the IF
+            // is the OLD count (before `+= 1`). Compare `+ 1` so the lock
+            // fires on the Nth failure (when the new count reaches the
+            // threshold), not the N+1th — otherwise an account gets one
+            // extra guess past the configured limit.
+            //
+            // Lockout duration grows exponentially with each lockout past
+            // the threshold and is capped at $max_secs (brute-force
+            // protection): d = min(base * mult^(new_count - threshold), max).
+            // `duration::from_secs` needs an int, so the float result of the
+            // math is cast with `<int>`. (SurrealDB v3 renamed the duration
+            // constructor; `duration::secs` is now an accessor, not a ctor.)
+            "UPDATE type::record('user', $id) \
+             SET \
+             failed_login_attempts = IF {NO_OWN_PASSWORD} THEN failed_login_attempts \
+             ELSE failed_login_attempts + 1 END, \
+             last_failed_login_at = time::now(), \
+             locked_until = IF !{NO_OWN_PASSWORD} AND (failed_login_attempts + 1 >= $threshold) \
+             THEN time::now() + duration::from_secs(<int> math::min([ \
+             $base_secs * math::pow($mult, failed_login_attempts + 1 - $threshold), \
+             $max_secs \
+             ])) \
+             ELSE locked_until \
+             END, \
+             updated_at = time::now() \
+             WHERE tenant_id = $tenant_id \
+             RETURN locked_until, \
+             locked_until > time::now() \
+             AND !($before.locked_until > time::now()) AS newly_locked"
+        );
+        // Compared inside the write, so of guesses that arrive together exactly
+        // one reports the lock; an attempt on an account locked already reports
+        // nothing.
+        let rows = crate::helpers::retry_on_write_conflict(|| async {
+            self.db
+                .current()
+                .query(&query)
+                // Cloned per attempt: `bind` takes owned values and this loop
+                // may run more than once, so it cannot move these out.
+                .bind(("id", user_id_str.clone()))
+                .bind(("tenant_id", tenant_id_str.clone()))
+                // H-104: a 0 stored before it was refused reads as 1, as for
+                // a name with no account (`axiam-auth`'s unknown-name lockout).
+                .bind(("threshold", lockout.threshold.max(1)))
+                .bind(("base_secs", lockout.base_secs))
+                .bind(("mult", lockout.multiplier))
+                .bind(("max_secs", lockout.max_secs))
+                .await
+                .map_err(DbError::from)
+                .and_then(|r| {
+                    r.check()
+                        .map_err(|e| classify_write_error(e.to_string(), "user"))
+                })
+                .and_then(|mut r| r.take::<Vec<CountedLoginRow>>(0).map_err(DbError::from))
+        })
+        .await?;
+        if let Some(sink) = &self.lockout_sink
+            && let Some(CountedLoginRow {
+                locked_until: Some(locked_until),
+                newly_locked: true,
+            }) = rows.into_iter().next()
+        {
+            sink.locked_out(AccountLockout {
+                tenant_id,
+                user_id,
+                locked_until,
+                charged_in_advance,
+            });
+        }
+        Ok(())
+    }
+
     /// The shared body of the two collision probes: any account of the tenant
     /// whose username or email equals one of `names` ignoring case, leaving
     /// `exclude` out when given.
@@ -2137,6 +2280,96 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             .collect()
     }
 
+    async fn list_missing_directory_accounts(
+        &self,
+        tenant_id: Uuid,
+    ) -> AxiamResult<Vec<(Uuid, DateTime<Utc>)>> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT meta::id(id) AS record_id, directory_missing_since FROM user \
+                 WHERE tenant_id = $tenant_id AND directory_missing_since != NONE",
+            )
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(DbError::from)?;
+        let rows: Vec<MissingRow> = result.take(0).map_err(DbError::from)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok((
+                    parse_uuid(&row.record_id, "user")?,
+                    row.directory_missing_since,
+                ))
+            })
+            .collect()
+    }
+
+    async fn mark_directory_account_missing(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        external_id: &str,
+        seen_at: DateTime<Utc>,
+    ) -> AxiamResult<Option<DateTime<Utc>>> {
+        let (id, tenant, marker) = (
+            user_id.to_string(),
+            tenant_id.to_string(),
+            external_id.to_string(),
+        );
+        let stored = crate::helpers::retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE type::record('user', $id) SET \
+                     directory_missing_since = directory_missing_since ?? $seen_at \
+                     WHERE tenant_id = $tenant_id AND directory_external_id = $external_id \
+                     RETURN VALUE directory_missing_since",
+                )
+                .bind(("id", id.clone()))
+                .bind(("tenant_id", tenant.clone()))
+                .bind(("external_id", marker.clone()))
+                .bind(("seen_at", seen_at))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "user"))?;
+            let rows: Vec<DateTime<Utc>> = result.take(0).map_err(DbError::from)?;
+            Ok::<_, DbError>(rows.into_iter().next())
+        })
+        .await?;
+        Ok(stored)
+    }
+
+    async fn clear_directory_account_missing(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> AxiamResult<()> {
+        let (id, tenant) = (user_id.to_string(), tenant_id.to_string());
+        crate::helpers::retry_on_write_conflict(|| async {
+            self.db
+                .current()
+                .query(
+                    "UPDATE type::record('user', $id) SET directory_missing_since = NONE \
+                     WHERE tenant_id = $tenant_id AND directory_missing_since != NONE \
+                     RETURN NONE",
+                )
+                .bind(("id", id.clone()))
+                .bind(("tenant_id", tenant.clone()))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "user"))
+                .map(|_| ())
+        })
+        .await
+        .map_err(Into::into)
+    }
+
     async fn users_with_federation_links(
         &self,
         tenant_id: Uuid,
@@ -2174,6 +2407,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         tenant_id: Uuid,
         user_id: Uuid,
         external_id: &str,
+        missing_since: DateTime<Utc>,
     ) -> AxiamResult<usize> {
         let external_id = external_id.to_string();
         let deleted: Option<usize> = crate::helpers::retry_on_write_conflict(|| async {
@@ -2185,6 +2419,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                      LET $gone = (SELECT VALUE meta::id(id) FROM type::record('user', $id) \
                          WHERE tenant_id = $tenant_id \
                            AND directory_external_id = $external_id \
+                           AND directory_missing_since = $missing_since \
                            AND status = 'Inactive'); \
                      LET $links = (DELETE federation_link WHERE tenant_id = $tenant_id \
                          AND user_id = $id AND array::len($gone) > 0 RETURN BEFORE); \
@@ -2194,6 +2429,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 .bind(("id", user_id.to_string()))
                 .bind(("tenant_id", tenant_id.to_string()))
                 .bind(("external_id", external_id.clone()))
+                .bind(("missing_since", missing_since))
                 .await
                 .map_err(DbError::from)?
                 .check()
@@ -2660,81 +2896,33 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         backoff_multiplier: f64,
         max_lockout_secs: i64,
     ) -> AxiamResult<()> {
-        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
-        let user_id_str = user_id.to_string();
-        let tenant_id_str = tenant_id.to_string();
-        // Retried on an optimistic-concurrency loss — see
-        // `helpers::retry_on_write_conflict`, which this method's own
-        // hand-rolled loop became once a second caller (`update`, above) needed
-        // the same thing.
-        //
-        // SurrealDB is optimistic, and this statement targets ONE row: every
-        // failed credential check for a given user updates the SAME record, so
-        // two concurrent failures race by construction. Before the retry existed
-        // the loser was reported to the caller as a 5xx — `grpc_admin_validate`
-        // reproduces it as gRPC INTERNAL on ~0.3-0.7 % of calls — for a write
-        // the datastore itself labels "can be retried".
-        //
-        // Replaying is safe precisely because the loser commits NOTHING, so the
-        // non-idempotent `failed_login_attempts += 1` cannot double-count. Only
-        // the conflict class is retried; any other error returns immediately.
-        //
-        // S2-R1: an account without a password of its own is neither counted
-        // nor locked. The row is written all the same: the answer to a wrong
-        // guess must not come sooner for such an account than for another.
-        let query = format!(
-            // SurrealDB evaluates each RHS in this SET against the
-            // pre-update document, so `failed_login_attempts` inside the IF
-            // is the OLD count (before `+= 1`). Compare `+ 1` so the lock
-            // fires on the Nth failure (when the new count reaches the
-            // threshold), not the N+1th — otherwise an account gets one
-            // extra guess past the configured limit.
-            //
-            // Lockout duration grows exponentially with each lockout past
-            // the threshold and is capped at $max_secs (brute-force
-            // protection): d = min(base * mult^(new_count - threshold), max).
-            // `duration::from_secs` needs an int, so the float result of the
-            // math is cast with `<int>`. (SurrealDB v3 renamed the duration
-            // constructor; `duration::secs` is now an accessor, not a ctor.)
-            "UPDATE type::record('user', $id) \
-             SET \
-             failed_login_attempts = IF {NO_OWN_PASSWORD} THEN failed_login_attempts \
-             ELSE failed_login_attempts + 1 END, \
-             last_failed_login_at = time::now(), \
-             locked_until = IF !{NO_OWN_PASSWORD} AND (failed_login_attempts + 1 >= $threshold) \
-             THEN time::now() + duration::from_secs(<int> math::min([ \
-             $base_secs * math::pow($mult, failed_login_attempts + 1 - $threshold), \
-             $max_secs \
-             ])) \
-             ELSE locked_until \
-             END, \
-             updated_at = time::now() \
-             WHERE tenant_id = $tenant_id"
-        );
-        crate::helpers::retry_on_write_conflict(|| async {
-            self.db
-                .current()
-                .query(&query)
-                // Cloned per attempt: `bind` takes owned values and this loop
-                // may run more than once, so it cannot move these out.
-                .bind(("id", user_id_str.clone()))
-                .bind(("tenant_id", tenant_id_str.clone()))
-                // H-104: a 0 stored before it was refused reads as 1, as for
-                // a name with no account (`axiam-auth`'s unknown-name lockout).
-                .bind(("threshold", lockout_threshold.max(1)))
-                .bind(("base_secs", base_lockout_secs))
-                .bind(("mult", backoff_multiplier))
-                .bind(("max_secs", max_lockout_secs))
-                .await
-                .map_err(DbError::from)
-                .and_then(|r| {
-                    r.check()
-                        .map_err(|e| classify_write_error(e.to_string(), "user"))
-                })
-                .map(|_| ())
-        })
-        .await
-        .map_err(Into::into)
+        let lockout = LockoutTerms {
+            threshold: lockout_threshold,
+            base_secs: base_lockout_secs,
+            multiplier: backoff_multiplier,
+            max_secs: max_lockout_secs,
+        };
+        self.count_failed_login(tenant_id, user_id, lockout, false)
+            .await
+    }
+
+    async fn increment_failed_logins_in_advance(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        lockout_threshold: u32,
+        base_lockout_secs: i64,
+        backoff_multiplier: f64,
+        max_lockout_secs: i64,
+    ) -> AxiamResult<()> {
+        let lockout = LockoutTerms {
+            threshold: lockout_threshold,
+            base_secs: base_lockout_secs,
+            multiplier: backoff_multiplier,
+            max_secs: max_lockout_secs,
+        };
+        self.count_failed_login(tenant_id, user_id, lockout, true)
+            .await
     }
 
     async fn note_refused_login(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<()> {

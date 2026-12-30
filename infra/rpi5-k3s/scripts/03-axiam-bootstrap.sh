@@ -76,11 +76,14 @@ fi
 # ---------------------------------------------------------------------------
 # 1. Is it already bootstrapped? Ask, do not infer.
 # ---------------------------------------------------------------------------
-login_body="$(jq -nc --arg o "$ORG_SLUG" --arg u "$ADMIN_EMAIL" --arg p "$AXIAM_ADMIN_PASSWORD" \
-    '{org_slug:$o, username_or_email:$u, password:$p}')"
+# A password or a secret goes to jq through its environment and to curl through
+# stdin (`printf` is a builtin): an argument is readable by every user in
+# /proc/<pid>/cmdline.
+login_body="$(P="$AXIAM_ADMIN_PASSWORD" jq -nc --arg o "$ORG_SLUG" --arg u "$ADMIN_EMAIL" \
+    '{org_slug:$o, username_or_email:$u, password:env.P}')"
 
-probe="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
-    -d "$login_body" "${BASE}/api/v1/auth/login" || echo 000)"
+probe="$(printf '%s' "$login_body" | curl -sS -o /dev/null -w '%{http_code}' \
+    -H 'Content-Type: application/json' -d @- "${BASE}/api/v1/auth/login" || echo 000)"
 
 case "$probe" in
     200) ok "Already bootstrapped — $ADMIN_EMAIL signs in. Skipping bootstrap." ;;
@@ -121,18 +124,17 @@ case "$probe" in
   and re-run with it:  AXIAM_SETUP_TOKEN=... $0"
         fi
 
-        body="$(jq -nc \
+        body="$(P="$AXIAM_ADMIN_PASSWORD" T="$setup_token" jq -nc \
             --arg org_name "$ORG_NAME" --arg org_slug "$ORG_SLUG" \
             --arg email "$ADMIN_EMAIL" --arg username "$ADMIN_USERNAME" \
-            --arg password "$AXIAM_ADMIN_PASSWORD" --arg tok "$setup_token" \
             '{organization_name:$org_name, organization_slug:$org_slug,
-              email:$email, username:$username, password:$password}
-             + (if $tok == "" then {} else {setup_token:$tok} end)')"
+              email:$email, username:$username, password:env.P}
+             + (if env.T == "" then {} else {setup_token:env.T} end)')"
 
         say "POST /api/v1/admin/bootstrap"
         resp="$(mktemp)"; trap 'rm -f "$resp"' EXIT
-        status="$(curl -sS -o "$resp" -w '%{http_code}' -X POST \
-            -H 'Content-Type: application/json' -d "$body" \
+        status="$(printf '%s' "$body" | curl -sS -o "$resp" -w '%{http_code}' -X POST \
+            -H 'Content-Type: application/json' -d @- \
             "${BASE}/api/v1/admin/bootstrap" || echo 000)"
         case "$status" in
             201) ok "Bootstrapped. Organization '$ORG_SLUG', its organization-scope
@@ -170,8 +172,8 @@ need python3
 say "Signing in at organization level"
 JAR="$(mktemp)"; HDRS="$(mktemp)"
 trap 'rm -f "$JAR" "$HDRS" "${resp:-}"' EXIT
-login_status="$(curl -sS -o /dev/null -w '%{http_code}' -D "$HDRS" -c "$JAR" \
-    -H 'Content-Type: application/json' -d "$login_body" \
+login_status="$(printf '%s' "$login_body" | curl -sS -o /dev/null -w '%{http_code}' -D "$HDRS" -c "$JAR" \
+    -H 'Content-Type: application/json' -d @- \
     "${BASE}/api/v1/auth/login" || echo 000)"
 [[ "$login_status" == "200" ]] || die "Login returned $login_status."
 CSRF="$(grep -i '^x-csrf-token:' "$HDRS" | tail -1 | tr -d '\r' | cut -d' ' -f2-)"
@@ -203,9 +205,9 @@ for cfg in "${CONFIGS[@]}"; do
     fi
     say "POST /api/v1/federation-configs — $provider"
     resp="$(mktemp)"
-    status="$(curl -sS -o "$resp" -w '%{http_code}' -X POST \
+    status="$(printf '%s' "$cfg" | curl -sS -o "$resp" -w '%{http_code}' -X POST \
         -b "$JAR" -c "$JAR" -H "X-CSRF-Token: ${CSRF}" \
-        -H 'Content-Type: application/json' -d "$cfg" \
+        -H 'Content-Type: application/json' -d @- \
         "${BASE}/api/v1/federation-configs" || echo 000)"
     case "$status" in
         200 | 201) ok "$provider created and enabled." ;;

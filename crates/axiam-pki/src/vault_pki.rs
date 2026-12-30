@@ -52,7 +52,8 @@ use std::time::Duration;
 
 use axiam_core::ca_keys::{
     CaGenerationRequest, CaKeyCustody, CaKeyRef, CaKeyStore, CustodiedIntermediate, GeneratedCa,
-    IntermediateCaRequest, IntermediateSigningRequest, LeafSigningRequest, SignedLeaf, StoredCaKey,
+    IntermediateCaRequest, IntermediateSigningRequest, KeyPurpose, LeafSigningRequest, SignedLeaf,
+    StoredCaKey,
 };
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::certificate::{
@@ -566,6 +567,7 @@ impl CaKeyStore for VaultPkiCaKeyStore {
     /// The PKI engine has nowhere to put a key that has no certificate.
     fn store<'a>(
         &'a self,
+        _purpose: KeyPurpose,
         _organization_id: Uuid,
         _ca_id: Uuid,
         _private_key_pem: &'a str,

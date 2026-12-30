@@ -283,6 +283,29 @@ export function AccountLockReportsPage() {
                 <Field label="Resolution note">{selected.resolution_note}</Field>
               )}
             </dl>
+            {!!selected.address_history?.length && (
+              <div className="space-y-2 text-sm">
+                <p id="lock-report-history" className="font-medium">
+                  Address changes before the report
+                </p>
+                <ol aria-labelledby="lock-report-history" className="space-y-1">
+                  {selected.address_history.map((change, index) => (
+                    <li key={index} className="break-all">
+                      <span className="text-muted-foreground">
+                        {formatDateTime(change.changed_at)}:
+                      </span>{" "}
+                      {change.old_email} to {change.new_email}
+                    </li>
+                  ))}
+                </ol>
+                <p className="text-xs text-muted-foreground">
+                  The last seven days, oldest first. Every address changed away
+                  from here was verified; a change away from an unverified
+                  address is not listed. To put the account on another address,
+                  edit the user after the unlock.
+                </p>
+              </div>
+            )}
             {isOpen && (
               <>
                 <p className="text-xs text-muted-foreground">

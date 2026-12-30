@@ -130,3 +130,19 @@ mod tests {
         assert_ne!(p.verifier, p.challenge);
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn a_challenge_is_made_as_the_registry_says() {
+        let digest = match find("pkce").unwrap().current {
+            Alg::Sha256 => Sha256::digest(b"verifier"),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(challenge_for("verifier"), URL_SAFE_NO_PAD.encode(digest));
+    }
+}

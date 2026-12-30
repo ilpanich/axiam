@@ -29,6 +29,7 @@ import {
 } from "@/pages/settings/serverNamesPolicy";
 import { CimdPolicyFields } from "@/pages/settings/cimdPolicy";
 import { SurfaceSwitches } from "@/pages/settings/surfaceSwitches";
+import { NOT_IN_EFFECT } from "@/pages/settings/policyText";
 import { DcrPolicyFields } from "@/pages/settings/dcrPolicy";
 import { OpaquePolicyFields } from "@/components/OpaquePolicyFields";
 import type { WebauthnUserVerification } from "@/services/organizations";
@@ -38,6 +39,7 @@ import { DataTable, type Column } from "@/components/DataTable";
 import { FormDialog } from "@/components/FormDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { OrgEmailConfigPanel } from "./EmailConfigPanel";
+import { OrgEmailTemplatesPanel } from "./EmailTemplatesPanel";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useCanActOnOrganization } from "@/lib/grantReach";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -1273,6 +1275,7 @@ function SettingsTab({
             </Label>
             <Input
               id="mfa-challenge"
+              aria-describedby="mfa-challenge-note"
               type="number"
               min={1}
               value={merged.mfa_challenge_lifetime_secs}
@@ -1283,6 +1286,9 @@ function SettingsTab({
                 )
               }
             />
+            <p id="mfa-challenge-note" className="text-xs text-muted-foreground">
+              {NOT_IN_EFFECT.mfaChallengeLifetime}
+            </p>
           </div>
         </div>
 
@@ -1365,6 +1371,7 @@ function SettingsTab({
             </Label>
             <Input
               id="access-token-lifetime"
+              aria-describedby="access-token-lifetime-note"
               type="number"
               min={1}
               value={merged.access_token_lifetime_secs}
@@ -1372,6 +1379,9 @@ function SettingsTab({
                 setField("access_token_lifetime_secs", Number(e.target.value))
               }
             />
+            <p id="access-token-lifetime-note" className="text-xs text-muted-foreground">
+              {NOT_IN_EFFECT.accessTokenLifetime}
+            </p>
           </div>
 
           <div className="space-y-2">
@@ -1380,6 +1390,7 @@ function SettingsTab({
             </Label>
             <Input
               id="refresh-token-lifetime"
+              aria-describedby="refresh-token-lifetime-note"
               type="number"
               min={1}
               value={merged.refresh_token_lifetime_secs}
@@ -1390,6 +1401,9 @@ function SettingsTab({
                 )
               }
             />
+            <p id="refresh-token-lifetime-note" className="text-xs text-muted-foreground">
+              {NOT_IN_EFFECT.refreshTokenLifetime}
+            </p>
           </div>
         </div>
 
@@ -1405,6 +1419,7 @@ function SettingsTab({
           >
             <input
               id="email-verif-required"
+              aria-describedby="email-verif-required-note"
               type="checkbox"
               checked={Boolean(merged.email_verification_required)}
               onChange={(e) =>
@@ -1416,6 +1431,9 @@ function SettingsTab({
               Require email verification
             </span>
           </label>
+          <p id="email-verif-required-note" className="text-xs text-muted-foreground">
+            {NOT_IN_EFFECT.emailVerificationRequired}
+          </p>
 
           <div className="space-y-2">
             <Label htmlFor="email-grace">
@@ -1423,6 +1441,7 @@ function SettingsTab({
             </Label>
             <Input
               id="email-grace"
+              aria-describedby="email-grace-note"
               type="number"
               min={0}
               value={merged.email_verification_grace_period_hours}
@@ -1433,6 +1452,9 @@ function SettingsTab({
                 )
               }
             />
+            <p id="email-grace-note" className="text-xs text-muted-foreground">
+              {NOT_IN_EFFECT.emailVerificationGracePeriod}
+            </p>
           </div>
         </div>
 
@@ -1533,6 +1555,7 @@ function SettingsTab({
           >
             <input
               id="admin-notifications"
+              aria-describedby="admin-notifications-note"
               type="checkbox"
               checked={Boolean(merged.admin_notifications_enabled)}
               onChange={(e) =>
@@ -1544,6 +1567,9 @@ function SettingsTab({
               Enable admin notifications
             </span>
           </label>
+          <p id="admin-notifications-note" className="text-xs text-muted-foreground">
+            {NOT_IN_EFFECT.adminNotifications}
+          </p>
         </div>
 
         {/* Privacy & data retention */}
@@ -1853,7 +1879,10 @@ export function OrganizationDetailPage() {
         />
       )}
       {activeTab === "email" && canReadEmail && (
-        <OrgEmailConfigPanel orgId={orgId} />
+        <div className="space-y-6">
+          <OrgEmailConfigPanel orgId={orgId} />
+          <OrgEmailTemplatesPanel orgId={orgId} />
+        </div>
       )}
 
       {/* D-19: in-app navigate-away guard for the Settings tab's own

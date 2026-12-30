@@ -177,7 +177,7 @@ vault-status:
     # The path list comes from the reporter itself, so a path it expects and a
     # path the recipe asks about cannot drift into reporting `(none)` for a
     # correctly configured token.
-    curl -fsS --header "X-Vault-Token: ${TOKEN}" \
+    curl -fsS --config <(printf 'header = "X-Vault-Token: %s"\n' "$TOKEN") \
         --request POST \
         --data "$(python3 scripts/vault-status.py --print-paths)" \
         "${VAULT_ADDR_LOCAL}/v1/sys/capabilities-self" > "$CAPS" || true
@@ -189,7 +189,7 @@ vault-status:
     SEAL="$(mktemp)"
     trap 'rm -f "$CAPS" "$SEAL"' EXIT
     curl -fsS "${VAULT_ADDR_LOCAL}/v1/sys/seal-status" > "$SEAL" || true
-    curl -fsS --header "X-Vault-Token: ${TOKEN}" \
+    curl -fsS --config <(printf 'header = "X-Vault-Token: %s"\n' "$TOKEN") \
         "${VAULT_ADDR_LOCAL}/v1/secret/data/axiam" \
         | python3 scripts/vault-status.py --capabilities "$CAPS" --seal-status "$SEAL"
 
@@ -613,9 +613,10 @@ prod-up:
     if curl -sS --cacert "$VAULT_CACERT" "$VAULT_ADDR/v1/sys/seal-status" \
         | grep -q '"sealed":true'; then
         echo "→ Unsealing Vault"
-        curl -sS --cacert "$VAULT_CACERT" --request POST \
-            --data "{\"key\":\"$UNSEAL_KEY\"}" \
-            "$VAULT_ADDR/v1/sys/unseal" > /dev/null
+        # Through stdin: an argument is readable in /proc/<pid>/cmdline.
+        printf '{"key":"%s"}' "$UNSEAL_KEY" \
+            | curl -sS --cacert "$VAULT_CACERT" --request POST --data @- \
+                "$VAULT_ADDR/v1/sys/unseal" > /dev/null
     fi
 
     # Unsealed is NOT ready. With Raft storage `sys/unseal` returns while the
@@ -672,7 +673,7 @@ prod-up:
     # Renewable and periodic: the server holds it for the life of the container
     # and a restart re-runs this recipe, so a 768h period is a bound on how long
     # a leaked token stays useful rather than an expiry anybody has to manage.
-    SCOPED_TOKEN_JSON="$(curl -sS --cacert "$VAULT_CACERT" -H "X-Vault-Token: $VAULT_TOKEN" \
+    SCOPED_TOKEN_JSON="$(curl -sS --cacert "$VAULT_CACERT" --config <(printf 'header = "X-Vault-Token: %s"\n' "$VAULT_TOKEN") \
         --request POST \
         --data '{"policies":["axiam"],"period":"768h","renewable":true,"display_name":"axiam-server"}' \
         "$VAULT_ADDR/v1/auth/token/create")"

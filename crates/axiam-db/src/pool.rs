@@ -141,6 +141,22 @@ impl DbPool<Client> {
         ))
     }
 
+    /// One handle for a command that runs beside the servers. Unlike
+    /// [`connect`](Self::connect) it never redefines the root user, which would
+    /// invalidate the token of every running server. It asks how long the user's
+    /// tokens live and renews its own in time, for as long as it runs.
+    pub async fn connect_beside_servers(config: &DbConfig) -> Result<Self, surrealdb::Error> {
+        let ttl = DbManager::root_token_duration(config).await?;
+        let (db, refresh, reconnect) = DbManager::connect_handle(config, ttl).await?;
+        let handle = PooledHandle {
+            db,
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            refresh_handle: Some(refresh),
+            reconnect_handle: Some(reconnect),
+        };
+        Ok(Self::assemble(vec![handle], 0, Duration::ZERO))
+    }
+
     /// Assemble the pool struct from already-built handles. The semaphore is
     /// built ONLY when `max_in_flight > 0` — a `0` (default) cap means no
     /// semaphore at all, so the acquire path is entirely bypassed.

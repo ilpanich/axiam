@@ -11,8 +11,10 @@ talking to Vault — and this does the one decision that carries real risk.
 - Regenerating `opaque_setup_key` makes every OPAQUE registration record in
   every tenant unopenable, requiring a password reset for every user.
 - Regenerating `auth_pepper` invalidates every stored password hash.
-- Dropping `auth_pepper_previous` in the middle of a pepper rotation
-  invalidates every hash that has not been rewritten yet.
+- Dropping a field is as bad as regenerating it. The write replaces the whole
+  secret, so every field that was read is written back, including those this
+  script has never heard of: `saml_pairwise_key` cannot be made again, and the
+  next release or the operator may keep more here.
 - Regenerating `pki_encryption_key` makes every stored CA private key
   undecryptable.
 - Regenerating `gdpr_pseudonym_pepper` breaks the link between existing audit
@@ -42,8 +44,12 @@ followed by somebody else's write cannot be overwritten blindly.
 """
 
 import argparse
+import base64
+import binascii
+import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -131,6 +137,48 @@ def generate_ed25519_keypair():
     return private, public
 
 
+def public_keys(pem_text):
+    """The DER of every PEM public key in `pem_text`, so that keys are compared
+    rather than their line endings or wrapping. Text holding none is compared as
+    itself."""
+    found = []
+    for body in re.findall(
+        r"-----BEGIN PUBLIC KEY-----(.*?)-----END PUBLIC KEY-----", pem_text, re.S
+    ):
+        try:
+            found.append(base64.b64decode("".join(body.split()), validate=True))
+        except binascii.Error:
+            pass
+    return found or ([pem_text.strip().encode()] if pem_text.strip() else [])
+
+
+def key_id(der):
+    """AXIAM's `kid` of an Ed25519 public key: the first 64 bits of SHA-256 over
+    the raw key, which is the last 32 bytes of its DER."""
+    return hashlib.sha256(der[-32:]).hexdigest()[:16]
+
+
+def check_supplied_pair(existing_fields, supplied):
+    """Refuse a supplied pair that must not become the signing key."""
+    if not all(supplied.values()):
+        raise SeedAbort(
+            "Only one half of the JWT key pair was supplied. Set both "
+            "JWT_PRIVATE_KEY_PEM and JWT_PUBLIC_KEY_PEM, or neither. Nothing "
+            "has been written."
+        )
+    retired = set(public_keys(existing_fields.get("jwt_previous_public_keys_pem") or ""))
+    for der in public_keys(supplied["jwt_public_key_pem"]):
+        if der in retired:
+            raise SeedAbort(
+                f"The supplied JWT key (key id {key_id(der)}) is listed in "
+                "jwt_previous_public_keys_pem: it is the key being retired, and "
+                "writing it would make it the signing key again. The files it "
+                "was read from are stale (docker/.secrets/jwt_ed25519.pem and "
+                ".pub.pem on the Compose stack): replace them with the current "
+                "pair. Nothing has been written."
+            )
+
+
 def build(existing_fields, env, keygen=generate_ed25519_keypair):
     """Return `(fields, minted_names)`.
 
@@ -138,27 +186,20 @@ def build(existing_fields, env, keygen=generate_ed25519_keypair):
     `env` supplies `JWT_PRIVATE_KEY_PEM` / `JWT_PUBLIC_KEY_PEM` when the caller
     has them on disk. `keygen` is injectable so the tests need no `openssl`.
     """
-    out, minted = {}, []
+    # Everything that was read is written back; the rules below only fill in
+    # what is missing, apart from a JWT pair the caller supplies.
+    out, minted = dict(existing_fields), []
 
     for name in KEY_NAMES:
-        if existing_fields.get(name):
-            out[name] = existing_fields[name]
-        else:
+        if not out.get(name):
             out[name] = secrets.token_hex(32)
             minted.append(name)
 
-    if existing_fields.get("auth_pepper"):
-        out["auth_pepper"] = existing_fields["auth_pepper"]
-    else:
+    if not out.get("auth_pepper"):
         # URL-safe rather than hex: it is free text, so there is no reason to
         # constrain it to an even number of hex nibbles.
         out["auth_pepper"] = secrets.token_urlsafe(48)
         minted.append("auth_pepper")
-
-    # Only there during a pepper rotation, and never minted. The write replaces
-    # the whole secret, so what is not carried over is lost.
-    if existing_fields.get("auth_pepper_previous"):
-        out["auth_pepper_previous"] = existing_fields["auth_pepper_previous"]
 
     # The JWT keypair, in precedence order: an explicitly supplied pair wins,
     # then whatever Vault already holds, and only a genuinely empty slot is
@@ -168,17 +209,12 @@ def build(existing_fields, env, keygen=generate_ed25519_keypair):
         # A caller that explicitly hands us a keypair wins: this is how
         # `just prod-up` moves the JWT keys it generated on disk into Vault.
         # Overwriting is intended here and nowhere else.
+        check_supplied_pair(existing_fields, supplied)
         for name in PEM_NAMES:
-            if supplied[name]:
-                if not existing_fields.get(name):
-                    minted.append(name)
-                out[name] = supplied[name]
-            elif existing_fields.get(name):
-                out[name] = existing_fields[name]
-    elif all(existing_fields.get(name) for name in PEM_NAMES):
-        for name in PEM_NAMES:
-            out[name] = existing_fields[name]
-    else:
+            if not out.get(name):
+                minted.append(name)
+            out[name] = supplied[name]
+    elif not all(out.get(name) for name in PEM_NAMES):
         # Neither supplied nor present: mint one. Both halves are replaced
         # together — a private key from one pair beside a public key from
         # another verifies nothing, and half a pair in Vault is a worse state
@@ -194,9 +230,7 @@ def build(existing_fields, env, keygen=generate_ed25519_keypair):
     # rotated datastore password is exactly the case where a stale environment
     # variable would silently undo the rotation.
     for name in CREDENTIAL_NAMES:
-        if existing_fields.get(name):
-            out[name] = existing_fields[name]
-        elif env.get(CREDENTIAL_ENV[name]):
+        if not out.get(name) and env.get(CREDENTIAL_ENV[name]):
             out[name] = env[CREDENTIAL_ENV[name]]
             minted.append(name)
 
@@ -278,23 +312,24 @@ def interpret_read(http_status, body_text):
 
 
 def assert_preserved(existing_fields, out, overwritable=()):
-    """Fail loudly if `build()` replaced a value that was already there.
+    """Fail loudly if `build()` replaced or dropped a value that was there.
 
     Belt and braces over the property the unit tests already assert: it costs
     nothing, and it runs on the operator's machine rather than in CI, which is
     where an accident would actually be paid for. `overwritable` names the
     fields whose replacement the caller has decided is intended — only ever the
-    JWT pair, and only in the two cases `main` documents.
+    JWT pair, and only in the two cases `main` documents. No field may be
+    dropped, those included.
     """
     clobbered = [
         name
         for name, value in existing_fields.items()
-        if value and name not in overwritable and name in out and out[name] != value
+        if value and (name not in out or (name not in overwritable and out[name] != value))
     ]
     if clobbered:
         raise SeedAbort(
-            "Refusing to write: the payload would replace secrets that already "
-            "exist in Vault — " + ", ".join(sorted(clobbered)) + ". This is a bug "
+            "Refusing to write: the payload would replace or drop secrets that "
+            "already exist in Vault — " + ", ".join(sorted(clobbered)) + ". This is a bug "
             "in the seeder, not an operator error; nothing has been written."
         )
 
@@ -309,21 +344,16 @@ def main(argv=None) -> int:
         required=True,
         help="numeric status of the GET that produced BODY (0 = no response)",
     )
-    parser.add_argument(
-        "body",
-        nargs="?",
-        default="",
-        help="raw body of the KV v2 read",
-    )
     args = parser.parse_args(argv)
 
+    # The reply holds every secret, so it arrives on stdin: an argument is
+    # readable by every user of the host in /proc/<pid>/cmdline.
     try:
-        fields, cas = interpret_read(args.http_status, args.body)
+        fields, cas = interpret_read(args.http_status, sys.stdin.read())
+        out, minted = build(fields, os.environ)
     except SeedAbort as exc:
         sys.stderr.write(f"✗ {exc}\n")
         return 1
-
-    out, minted = build(fields, os.environ)
 
     # The JWT pair has two documented, intended replacement paths — a keypair
     # supplied by the caller (how `just prod-up` moves the one it generated on
@@ -341,6 +371,16 @@ def main(argv=None) -> int:
     except SeedAbort as exc:
         sys.stderr.write(f"✗ {exc}\n")
         return 1
+
+    if supplied and stored_pair_complete:
+        old, new = (
+            ", ".join(map(key_id, public_keys(source["jwt_public_key_pem"])))
+            for source in (fields, out)
+        )
+        if old != new:
+            sys.stderr.write(
+                f"→ The supplied JWT pair replaces the stored one: key {old} -> {new}\n"
+            )
 
     # `cas` makes the write conditional on the version that was read: 0 creates
     # the path and fails if it exists, N updates it and fails if anything wrote

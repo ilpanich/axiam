@@ -122,7 +122,7 @@ impl<C: Connection> SurrealWebhookRepository<C> {
 
 impl<C: Connection> WebhookRepository for SurrealWebhookRepository<C> {
     async fn create(&self, input: CreateWebhook) -> AxiamResult<Webhook> {
-        let id = new_id();
+        let id = input.id.unwrap_or_else(new_id);
         let retry = input.retry_policy.unwrap_or_default();
         let result = self
             .db

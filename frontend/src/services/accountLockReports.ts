@@ -34,6 +34,14 @@ export type AccountLockReportStatus = "open" | "resolved";
  */
 export type UnlockOutcome = "restore_previous" | "reject_report";
 
+/** One address change recorded on a report. `old_email` was verified: a change
+ * away from an unverified address is not recorded. */
+export interface AddressChange {
+  changed_at: string;
+  old_email: string;
+  new_email: string;
+}
+
 export interface AccountLockReport {
   id: string;
   tenant_id: string;
@@ -42,6 +50,9 @@ export interface AccountLockReport {
   /** The account's status before the lock, which an unlock returns it to.
    * Absent on an older server and on a report filed before it was recorded. */
   previous_status?: string | null;
+  /** The address changes of the seven days before the report, oldest first.
+   * Absent on an older server, empty on a report filed before it was recorded. */
+  address_history?: AddressChange[];
   old_email: string;
   new_email: string;
   changed_at: string;

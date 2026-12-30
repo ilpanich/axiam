@@ -2225,6 +2225,9 @@ async fn t23_1_5_the_user_update_endpoint_is_not_a_writer_of_the_sensitive_colum
 // S2-R3 — the consent question put to a pushed request
 // ---------------------------------------------------------------------------
 
+/// Registered too, but not what the request pushes.
+const OTHER_REDIRECT_URI: &str = "https://other.example.com/callback";
+
 async fn run(fx: &Fixture, statement: &str) {
     fx.db.query(statement).await.unwrap().check().unwrap();
 }
@@ -2232,7 +2235,8 @@ async fn run(fx: &Fixture, statement: &str) {
 /// A pushed request that needs consent goes to the consent page and is
 /// finished there: with a live session, and after an anonymous first leg whose
 /// `prompt=login` was answered by a sign-in. The consent page reads the scopes
-/// it asks about from `return_to`, so they are the pushed ones. When the record
+/// it asks about from `return_to`, so they are the pushed ones, and so is the
+/// address the sign-in returns to, whatever the query says. When the record
 /// of that sign-in cannot be moved to the new `request_uri`, the browser is not
 /// sent on.
 #[actix_web::test]
@@ -2244,7 +2248,9 @@ async fn s2r3_a_pushed_request_survives_the_consent_page() {
     enable_sensitive_scopes(&fx).await;
 
     for (anonymous, unwritable) in [(false, false), (true, false), (true, true)] {
-        let (client_id, secret) = create_client_with_secret(&app, &admin, sensitive_client()).await;
+        let mut client = sensitive_client();
+        client["redirect_uris"] = serde_json::json!([REDIRECT_URI, OTHER_REDIRECT_URI]);
+        let (client_id, secret) = create_client_with_secret(&app, &admin, client).await;
         let prompt = if anonymous { "&prompt=login" } else { "" };
         let req = test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
@@ -2259,7 +2265,7 @@ async fn s2r3_a_pushed_request_survives_the_consent_page() {
         assert_eq!(resp.status().as_u16(), 201);
         let pushed: serde_json::Value = test::read_body_json(resp).await;
         let mut query = format!(
-            "client_id={client_id}&request_uri={}&tenant_id={}",
+            "client_id={client_id}&redirect_uri={OTHER_REDIRECT_URI}&request_uri={}&tenant_id={}",
             pushed["request_uri"].as_str().unwrap(),
             fx.tenant_id
         );
@@ -2320,6 +2326,11 @@ async fn s2r3_a_pushed_request_survives_the_consent_page() {
             Some("openid address"),
             "what the page asks about: {return_to}"
         );
+        assert_eq!(
+            query_param(&return_to, "redirect_uri").as_deref(),
+            Some(REDIRECT_URI),
+            "where the sign-in returns to: {return_to}"
+        );
 
         assert_eq!(
             grant_consent(&app, &token, &client_id, &["address"]).await,
@@ -2332,4 +2343,268 @@ async fn s2r3_a_pushed_request_survives_the_consent_page() {
             "anonymous: {anonymous}: {loc}"
         );
     }
+}
+
+/// A client that registered itself pushes no `scope` and names one beside the
+/// `request_uri`. The server ignores it, so the consent page must not ask about
+/// it: the answer would be recorded for scopes nobody requested. Directly, and
+/// after a pushed `prompt=login` that sent a signed-in browser away first.
+#[actix_web::test]
+async fn s2r3_a_scope_that_was_not_pushed_does_not_reach_the_consent_page() {
+    let fx = setup().await;
+    let auth = test_auth_config();
+    let app = test_app!(fx.db, auth);
+    let admin = admin_jwt(&auth, &fx);
+    enable_sensitive_scopes(&fx).await;
+
+    for sent_away in [false, true] {
+        let (client_id, secret) = create_client_with_secret(&app, &admin, sensitive_client()).await;
+        run(&fx, "UPDATE oauth2_client SET managed_by = 'dcr'").await;
+        let prompt = if sent_away { "&prompt=login" } else { "" };
+        let push = base_query(&client_id, "").replace("&scope=", "");
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/oauth2/par?tenant_id={}", fx.tenant_id))
+            .insert_header(("Content-Type", "application/x-www-form-urlencoded"))
+            .set_payload(format!("{push}&client_secret={secret}{prompt}"))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 201);
+        let pushed: serde_json::Value = test::read_body_json(resp).await;
+        let mut query = format!(
+            "client_id={client_id}&scope=openid+address&request_uri={}&tenant_id={}",
+            pushed["request_uri"].as_str().unwrap(),
+            fx.tenant_id
+        );
+
+        let mut token = session_token(&fx, &auth).await;
+        let mut jar = String::new();
+        let mut arrive = async |query: &str, token: &str| {
+            let req = test::TestRequest::get()
+                .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+                .uri(&format!("/oauth2/authorize?{query}"))
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .insert_header(("Cookie", jar.trim_end_matches("; ").to_owned()))
+                .to_request();
+            let resp = test::call_service(&app, req).await;
+            for cookie in resp.response().cookies_0_18() {
+                jar.push_str(&format!("{}={}; ", cookie.name(), cookie.value()));
+            }
+            location(&resp)
+        };
+        let back = |loc: &str| {
+            let return_to = query_param(loc, "return_to").unwrap();
+            return_to.split_once('?').unwrap().1.to_owned()
+        };
+        if sent_away {
+            let loc = arrive(&query, &token).await;
+            assert!(loc.starts_with("/login?"), "{loc}");
+            query = back(&loc);
+            // A sign-in later than the first leg.
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            token = session_token(&fx, &auth).await;
+        }
+        let loc = arrive(&query, &token).await;
+        assert!(
+            loc.starts_with("/consent?"),
+            "sent away: {sent_away}: {loc}"
+        );
+        let query = back(&loc);
+        assert_eq!(
+            query_param(&format!("/?{query}"), "scope"),
+            None,
+            "sent away: {sent_away}: {query}"
+        );
+
+        // What the page then records is what the request is held to.
+        assert_eq!(grant_consent(&app, &token, &client_id, &[]).await, 200);
+        let loc = arrive(&query, &token).await;
+        assert!(
+            loc.starts_with(REDIRECT_URI) && query_param(&loc, "code").is_some(),
+            "sent away: {sent_away}: {loc}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// #1114: what the consent screen may show about a client
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/account/consents/oidc-client`: the status and the body.
+async fn client_info(
+    app: &impl TestApp,
+    token: &str,
+    client_id: &str,
+    redirect_uri: Option<&str>,
+) -> (u16, serde_json::Value) {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("client_id", client_id);
+    if let Some(uri) = redirect_uri {
+        query.append_pair("redirect_uri", uri);
+    }
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/api/v1/account/consents/oidc-client?{}",
+            query.finish()
+        ))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .to_request();
+    let resp = test::call_service(app, req).await;
+    let status = resp.status().as_u16();
+    let body = test::read_body(resp).await;
+    (
+        status,
+        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+async fn set_client_column(fx: &Fixture, client_id: &str, set: &str, value: String) {
+    fx.db
+        .query(format!(
+            "UPDATE oauth2_client SET {set} = $value WHERE client_id = $client_id"
+        ))
+        .bind(("value", value))
+        .bind(("client_id", client_id.to_owned()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+}
+
+#[actix_rt::test]
+async fn the_consent_screen_is_told_the_clients_name_origin_and_standing() {
+    let fx = setup().await;
+    let auth = test_auth_config();
+    let app = test_app!(fx.db, auth);
+    let admin = admin_jwt(&auth, &fx);
+    let client_id = create_client(
+        &app,
+        &admin,
+        serde_json::json!({
+            "name": "Shop",
+            "redirect_uris": [
+                "https://shop.example/oauth/callback",
+                "https://shop.example/other",
+                "http://127.0.0.1/cb",
+            ],
+            "grant_types": ["authorization_code"],
+            "scopes": ["openid"],
+        }),
+    )
+    .await;
+
+    // The registered URI the request names decides the origin.
+    let (status, body) = client_info(
+        &app,
+        &admin,
+        &client_id,
+        Some("https://shop.example/oauth/callback"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "client_id": client_id,
+            "name": "Shop",
+            "redirect_origins": ["https://shop.example"],
+            "verified": true,
+        })
+    );
+
+    // RFC 8252: a loopback request may carry any port; the origin shown is the
+    // registered one.
+    let (_, body) = client_info(&app, &admin, &client_id, Some("http://127.0.0.1:5000/cb")).await;
+    assert_eq!(
+        body["redirect_origins"],
+        serde_json::json!(["http://127.0.0.1"])
+    );
+
+    // No redirect URI (PAR), or one that is not registered: every registered
+    // origin, once each, and never the presented value.
+    for presented in [None, Some("https://evil.example/oauth/callback")] {
+        let (_, body) = client_info(&app, &admin, &client_id, presented).await;
+        assert_eq!(
+            body["redirect_origins"],
+            serde_json::json!(["https://shop.example", "http://127.0.0.1"]),
+            "{presented:?}"
+        );
+    }
+
+    // A client nobody vetted is not verified.
+    for managed_by in ["dcr", "cimd"] {
+        set_client_column(&fx, &client_id, "managed_by", managed_by.into()).await;
+        let (_, body) = client_info(&app, &admin, &client_id, None).await;
+        assert_eq!(body["verified"], false, "{managed_by}");
+        assert_eq!(body["name"], "Shop", "{managed_by}");
+    }
+
+    // Its name is its own choice: no control or direction characters, bounded.
+    let hostile = format!("  Ba\u{202e}nk\u{2066}\n\u{200b}{}", "x".repeat(300));
+    set_client_column(&fx, &client_id, "name", hostile).await;
+    let (_, body) = client_info(&app, &admin, &client_id, None).await;
+    let name = body["name"].as_str().expect("name");
+    assert_eq!(name, format!("Bank{}…", "x".repeat(96)));
+}
+
+#[actix_rt::test]
+async fn another_tenants_client_is_answered_like_an_unknown_one() {
+    let fx = setup().await;
+    let auth = test_auth_config();
+    let app = test_app!(fx.db, auth);
+    let admin = admin_jwt(&auth, &fx);
+    let client_id = create_client(
+        &app,
+        &admin,
+        serde_json::json!({
+            "name": "Elsewhere",
+            "redirect_uris": [REDIRECT_URI],
+            "grant_types": ["authorization_code"],
+            "scopes": ["openid"],
+        }),
+    )
+    .await;
+    set_client_column(&fx, &client_id, "tenant_id", Uuid::new_v4().to_string()).await;
+
+    let (foreign_status, foreign) = client_info(&app, &admin, &client_id, None).await;
+    let unknown_id = format!("oa_{}", Uuid::new_v4().simple());
+    let (unknown_status, unknown) = client_info(&app, &admin, &unknown_id, None).await;
+    assert_eq!((foreign_status, unknown_status), (404, 404));
+    assert_eq!(foreign["error"], unknown["error"]);
+    // The same message but for the id the caller itself sent.
+    assert_eq!(
+        foreign["message"]
+            .as_str()
+            .map(|m| m.replace(&client_id, "ID")),
+        unknown["message"]
+            .as_str()
+            .map(|m| m.replace(&unknown_id, "ID")),
+    );
+    assert!(!foreign.to_string().contains("Elsewhere"));
+}
+
+/// A console sign-in's, like the grant and withdraw routes beside it.
+#[actix_rt::test]
+async fn a_clients_token_cannot_read_what_the_consent_screen_shows() {
+    let fx = setup().await;
+    let auth = test_auth_config();
+    let app = test_app!(fx.db, auth);
+    let admin = admin_jwt(&auth, &fx);
+    let client_id = create_client(
+        &app,
+        &admin,
+        serde_json::json!({
+            "name": "Shop",
+            "redirect_uris": [REDIRECT_URI],
+            "grant_types": ["authorization_code"],
+            "scopes": ["openid"],
+        }),
+    )
+    .await;
+    let token = userinfo_token(&auth, &fx, &["openid"], Some(&client_id));
+
+    let (status, body) = client_info(&app, &token, &client_id, None).await;
+    assert_eq!(status, 403);
+    assert_eq!(body["error"], "authorization_denied");
 }

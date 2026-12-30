@@ -234,11 +234,11 @@ if [[ -n "${VAULT_TOKEN:-}" ]]; then
     # 127.0.0.1 is an IP SAN on the listener certificate (k8s/certs/), so this
     # verifies properly rather than needing a name override.
     V="https://127.0.0.1:18200"
-    curl -fsS --cacert "$CA_FILE" -H "X-Vault-Token: $VAULT_TOKEN" -X POST \
+    curl -fsS --cacert "$CA_FILE" --config <(printf 'header = "X-Vault-Token: %s"\n' "$VAULT_TOKEN") -X POST \
         --data "$(python3 "$ROOT/scripts/vault-status.py" --print-paths)" \
         "$V/v1/sys/capabilities-self" > "$CAPS" 2>/dev/null || true
     curl -fsS --cacert "$CA_FILE" "$V/v1/sys/seal-status" > "$SEAL" 2>/dev/null || true
-    if curl -fsS --cacert "$CA_FILE" -H "X-Vault-Token: $VAULT_TOKEN" \
+    if curl -fsS --cacert "$CA_FILE" --config <(printf 'header = "X-Vault-Token: %s"\n' "$VAULT_TOKEN") \
             "$V/v1/secret/data/axiam" > "$KV" 2>/dev/null; then
         echo
         python3 "$ROOT/scripts/vault-status.py" --capabilities "$CAPS" --seal-status "$SEAL" < "$KV" \

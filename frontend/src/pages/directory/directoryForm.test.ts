@@ -47,6 +47,7 @@ function stored(overrides: Partial<DirectoryConfig> = {}): DirectoryConfig {
     group_nesting_depth: 5,
     group_mappings: [],
     sync_interval_secs: 3600,
+    link_deletion_grace_days: 7,
     jit_provisioning: false,
     trust_anchors_pem: [PEM],
     created_at: "2026-10-01T00:00:00Z",
@@ -133,6 +134,8 @@ describe("validateForm", () => {
     ["two placeholders", { userFilter: "(|(uid={username})(cn={username}))" }, /exactly once/],
     ["a depth of 11", { groupNestingDepth: "11" }, /nesting depth/],
     ["an interval of 60", { syncIntervalSecs: "60" }, /Sync interval/],
+    ["a grace period of 366 days", { linkDeletionGraceDays: "366" }, /grace period/],
+    ["a negative grace period", { linkDeletionGraceDays: "-1" }, /grace period/],
     ["stray anchor text", { anchorsText: "not a certificate" }, /PEM certificates/],
     ["a mapping with no group", { mappings: [newMappingRow("cn=a", "")] }, /choose an AXIAM group/],
     ["a mapping with no DN", { mappings: [newMappingRow("", "g1")] }, /enter the directory group/],
@@ -158,6 +161,7 @@ describe("payloads", () => {
         "group_nesting_depth",
         "jit_provisioning",
         "kind",
+        "link_deletion_grace_days",
         "start_tls",
         "sync_interval_secs",
         "trust_anchors_pem",
@@ -185,6 +189,15 @@ describe("payloads", () => {
         bindSecret: typed,
       }),
     ).toEqual({ url: "ldaps://other.example.com", bind_secret: typed });
+  });
+
+  it("sends the link grace period only when it changes", () => {
+    const config = stored();
+    const form = formFromConfig(config);
+    expect(form.linkDeletionGraceDays).toBe("7");
+    expect(buildUpdatePayload(config, { ...form, linkDeletionGraceDays: "0" })).toEqual({
+      link_deletion_grace_days: 0,
+    });
   });
 
   it("clearing a nullable member sends an explicit null; leaving it sends nothing", () => {

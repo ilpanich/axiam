@@ -10,9 +10,11 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::extractors::body::DeferredJson;
 use crate::handlers::service_accounts::ServiceAccountResponse;
 use crate::handlers::users::UserResponse;
 use crate::network_gate::CacheFlush;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // -----------------------------------------------------------------------
@@ -71,12 +73,12 @@ pub async fn create<C: Connection + Clone>(
     principal: AuthenticatedPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateGroupRequest>,
+    body: DeferredJson<CreateGroupRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("groups:create", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let input = CreateGroup {
         tenant_id: principal.tenant_id,
         name: req.name,
@@ -160,11 +162,12 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<UpdateGroup>,
+    body: DeferredJson<UpdateGroup>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("groups:update", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
+    let body = read_or_return!(body);
     let group = state
         .group_repo
         .update(principal.tenant_id, path.into_inner(), body.into_inner())
@@ -226,11 +229,12 @@ pub async fn add_member<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<AddMemberRequest>,
+    body: DeferredJson<AddMemberRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("groups:add_member", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
+    let body = read_or_return!(body);
     let new_member = body.user_id;
     let written = state
         .group_repo
@@ -342,11 +346,12 @@ pub async fn add_service_account_member<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<AddServiceAccountMemberRequest>,
+    body: DeferredJson<AddServiceAccountMemberRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("groups:add_member", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
+    let body = read_or_return!(body);
     let new_member = body.service_account_id;
     let written = state
         .group_repo

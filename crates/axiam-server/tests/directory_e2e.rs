@@ -552,7 +552,8 @@ impl Harness {
             DirectoryClient::new(ClientLimits::default()).with_address_policy(Arc::new(policy)),
         );
 
-        let config_repo = SurrealDirectoryConfigRepository::new(db.clone(), Some(sealing_bytes()));
+        let config_repo =
+            SurrealDirectoryConfigRepository::new(db.clone(), Some(sealing_bytes().into()));
         let sync_state_repo = SurrealDirectorySyncStateRepository::new(db.clone());
         let authenticator = Arc::new(RepositoryDirectoryAuthenticator::with_client(
             config_repo.clone(),

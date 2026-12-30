@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use axiam_auth::new_account::NewAccountGate;
+use axiam_core::at_rest::{AtRestKeyring, Location};
 use axiam_core::error::AxiamError;
 use axiam_core::models::directory_profile::clean_display_name;
 use axiam_core::models::federation::{
@@ -259,8 +260,8 @@ pub struct OidcFederationService<FC, FL, UR> {
     /// consistently-configured discovery cache for free, without having to
     /// thread a second constructor argument through every caller.
     discovery_cache: Arc<DiscoveryCache>,
-    /// AES-256-GCM key for decrypting the federation client_secret at use-time (SEC-045).
-    encryption_key: [u8; 32],
+    /// Opens the federation client_secret at use-time (SEC-045).
+    encryption_key: AtRestKeyring,
     /// SA-13 / #877 — whether the requesting tenant admits its principals,
     /// asked by the browser callbacks once the provider's answer has verified
     /// and before the user and the federation link are written. Attached with
@@ -309,7 +310,7 @@ where
         user_repo: UR,
         http_client: reqwest::Client,
         cache: Arc<JwksCache>,
-        encryption_key: [u8; 32],
+        encryption_key: AtRestKeyring,
     ) -> Self {
         // Mirror the JWKS cache's SEC-054 allow-private-networks bit onto
         // the discovery cache so both caches honor the same test seam under
@@ -387,10 +388,8 @@ where
         self.cache.allow_private_networks()
     }
 
-    /// The AES-256-GCM key used to decrypt a stored client secret at use time
-    /// (SEC-045). Borrowed rather than copied so no call site can accidentally
-    /// keep one alive past the request that needed it.
-    pub(crate) fn encryption_key_ref(&self) -> &[u8; 32] {
+    /// The keys that open a stored client secret at use time (SEC-045).
+    pub(crate) fn encryption_key_ref(&self) -> &AtRestKeyring {
         &self.encryption_key
     }
 
@@ -698,6 +697,7 @@ where
         // rows (brief deploy window before backfill runs).
         let stored_secret = decrypt_client_secret_or_legacy(
             &self.encryption_key,
+            &Location::federation_client_secret(config.tenant_id, config.id),
             config.client_secret_nonce.as_deref(),
             config.client_secret_ciphertext.as_deref(),
             &config.client_secret,
@@ -1702,7 +1702,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             axiam_db::SurrealUserRepository::new(db.clone()),
             http_client,
             cache,
-            [0u8; 32], // gitleaks:allow
+            [0u8; 32].into(), // gitleaks:allow
         )
     }
 
@@ -1720,8 +1720,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     /// mirrors onto the internal `DiscoveryCache` automatically.
     #[tokio::test]
     async fn discover_second_call_within_ttl_does_not_refetch() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -1822,7 +1823,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             &self,
             _: Uuid,
             _: Uuid,
-            _: String,
+            _: Option<String>,
             _: String,
             _: i64,
         ) -> AxiamResult<()> {
@@ -2003,7 +2004,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             user,
             reqwest::Client::new(),
             cache,
-            [0u8; 32], // gitleaks:allow
+            [0u8; 32].into(), // gitleaks:allow
         )
     }
 
@@ -2099,7 +2100,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             axiam_db::SurrealUserRepository::new(db.clone()).with_provisioning_sink(sink.clone()),
             reqwest::Client::new(),
             Arc::new(JwksCache::new()),
-            key,
+            key.into(),
         );
         let tenant = Uuid::new_v4();
         let cfg = Uuid::new_v4();
@@ -2310,8 +2311,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn exchange_code_non_success_status_maps_to_token_exchange_failed() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -2343,8 +2345,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     /// public HTTPS host the IdP's token endpoint redirects to".
     #[tokio::test]
     async fn exchange_code_refuses_a_redirect_and_the_second_server_sees_nothing() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let elsewhere = MockServer::start().await;
         Mock::given(wiremock::matchers::any())
@@ -2419,8 +2422,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn exchange_code_invalid_json_maps_to_token_exchange_failed() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -2447,8 +2451,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn exchange_code_success_returns_id_token() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let body = serde_json::json!({
@@ -2480,8 +2485,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     /// rejected rather than fully buffered (CQ-B23).
     #[tokio::test]
     async fn exchange_code_oversized_success_body_maps_to_token_exchange_failed() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         // Comfortably over the 256 KiB cap.
@@ -2583,7 +2589,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             &self,
             _: Uuid,
             _: Uuid,
-            _: String,
+            _: Option<String>,
             _: String,
             _: i64,
         ) -> AxiamResult<()> {
@@ -2600,7 +2606,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             StubUserRepo::provisioning(),
             reqwest::Client::new(),
             cache,
-            [0u8; 32], // gitleaks:allow
+            [0u8; 32].into(), // gitleaks:allow
         )
     }
 
@@ -2758,8 +2764,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     /// This test still exercises the real end-to-end error propagation path.
     #[tokio::test]
     async fn build_authorization_url_rejects_invalid_authorization_endpoint() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -2800,8 +2807,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn build_authorization_url_succeeds_and_includes_params() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -2962,8 +2970,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn handle_callback_rejects_config_incomplete_when_secret_missing() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -3001,8 +3010,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn handle_callback_rejects_missing_id_token_in_token_response() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -3053,8 +3063,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     /// provisioning — end to end through the real service methods.
     #[tokio::test]
     async fn handle_callback_full_success_provisions_new_user() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -3111,7 +3122,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             StubUserRepo::provisioning(),
             reqwest::Client::new(),
             cache,
-            [0u8; 32], // gitleaks:allow
+            [0u8; 32].into(), // gitleaks:allow
         );
 
         let tenant_id = Uuid::new_v4();
@@ -3132,8 +3143,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn handle_callback_rejects_nonce_mismatch() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -3201,8 +3213,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn handle_callback_rejects_missing_nonce_claim() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -3471,8 +3484,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     /// unreachable).
     #[tokio::test]
     async fn verify_id_token_service_method_forced_refetch_finds_key_and_succeeds() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -3666,5 +3680,40 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
                 "{what} tenant: expected the uniform 401, got {api:?}"
             );
         }
+    }
+}
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    use axiam_core::models::federation::ProviderKind;
+
+    #[test]
+    fn the_registry_lists_what_a_provider_may_sign_with() {
+        let entry = find("federation-id-token").unwrap();
+        // Every name of a JWS algorithm goes in; the registry's come out.
+        let every: Vec<_> = [
+            "none", "HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "ES256", "ES384",
+            "ES512", "ES256K", "EdDSA", "Ed25519", "Ed448", "PS256", "PS384", "PS512",
+        ]
+        .map(String::from)
+        .to_vec();
+        let ours: Vec<_> = map_algorithm_strings(&every)
+            .iter()
+            .map(|alg| format!("{alg:?}"))
+            .collect();
+        let listed: Vec<_> = entry
+            .allowed
+            .iter()
+            .map(|alg: &Alg| alg.jose_name().unwrap())
+            .collect();
+        assert_eq!(ours, listed);
+        assert_eq!(
+            ProviderKind::GenericOidc.default_allowed_algorithms(),
+            [entry.current.jose_name().unwrap()]
+        );
     }
 }

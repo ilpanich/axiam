@@ -43,6 +43,8 @@ const REPO_ROOT = resolve(__dirname, "../../..");
  */
 const STANDALONE: Record<string, string> = {
   "audit-logs": "append-only log; no other view holds its rows",
+  "consent-client":
+    "the name and return address on the consent page, read once for the request on screen; the page is left after the decision",
   "dcr-registration-tokens":
     "shown only on the OAuth2 Clients page, invalidated by its own issuance mutation",
   "federation-configs":

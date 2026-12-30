@@ -29,6 +29,14 @@ setting or clearing Apple's team ID and key ID, answer `400` unless the request
 also carries `client_secret`: with both Apple identifiers the stored secret is
 the `.p8` signing key, without them it is sent to the provider as it is.
 
+## SAML service-provider metadata
+
+`GET /api/v1/federation/saml/metadata?config_id=…&acs_url=…` describes AXIAM for one SAML provider.
+It answers for the tenant's own providers, disabled ones included, so AXIAM can be registered at the
+identity provider before the provider is switched on. It also answers for a provider inherited from
+the organization, under the rule sign-in uses: the provider is enabled, inheritable and not replaced
+by a provider of the tenant with the same kind or slug. Every other ID answers `404`.
+
 ## An email that already belongs to a local account
 
 A first sign-in through a provider, OIDC, OAuth2 or SAML, creates an AXIAM user

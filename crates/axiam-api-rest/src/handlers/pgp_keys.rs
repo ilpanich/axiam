@@ -13,6 +13,8 @@ use uuid::Uuid;
 use crate::AuthenticatedUser;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // -----------------------------------------------------------------------
@@ -45,12 +47,12 @@ pub async fn generate<C: Connection + Clone>(
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreatePgpKeyRequest>,
+    body: DeferredJson<CreatePgpKeyRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("pgp_keys:generate", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let input = CreatePgpKey {
         tenant_id: user.tenant_id,
         name: req.name,
@@ -158,12 +160,12 @@ pub async fn sign_audit_batch<C: Connection + Clone>(
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<SignAuditBatchRequest>,
+    body: DeferredJson<SignAuditBatchRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("pgp_keys:sign_audit_batch", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
-    let request = body.into_inner();
+    let request = read_or_return!(body).into_inner();
 
     // Reject empty or duplicate entry IDs
     if request.entry_ids.is_empty() {
@@ -224,12 +226,13 @@ pub async fn encrypt<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
-    body: web::Json<EncryptRequest>,
+    body: DeferredJson<EncryptRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("pgp_keys:encrypt", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let key_id = path.into_inner();
+    let body = read_or_return!(body);
     let plaintext = base64::Engine::decode(
         &base64::engine::general_purpose::STANDARD,
         &body.data_base64,

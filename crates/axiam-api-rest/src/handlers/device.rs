@@ -52,6 +52,7 @@ use serde::{Deserialize, Serialize};
 use surrealdb::Connection;
 
 use crate::extractors::auth::ConsoleSignIn;
+use crate::extractors::body::DeferredJson;
 use crate::state::AppState;
 
 /// `GET /api/v1/device/verify?user_code=…` — what is this code asking for?
@@ -147,9 +148,13 @@ pub async fn verify<C: Connection + Clone>(
 )]
 pub async fn decide<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
-    body: web::Json<DecideRequest>,
+    body: DeferredJson<DecideRequest>,
     state: web::Data<AppState<C>>,
 ) -> HttpResponse {
+    let body = match body.read().await {
+        Ok(body) => body,
+        Err(refusal) => return HttpResponse::from_error(refusal),
+    };
     let body = body.into_inner();
     match state
         .oauth2

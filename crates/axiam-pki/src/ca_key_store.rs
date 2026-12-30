@@ -4,8 +4,8 @@
 //! Three of them today:
 //!
 //! * [`DatabaseCaKeyStore`] — AES-256-GCM ciphertext in the `ca_certificate`
-//!   row, sealed under the process-wide `pki_encryption_key`. What AXIAM has
-//!   always done, and still the default.
+//!   row, sealed under the process-wide `pki_encryption_key` ([`AtRestKeyring`]).
+//!   What AXIAM has always done, and still the default.
 //! * [`VaultCaKeyStore`] — a HashiCorp Vault KV v2 secret. The row holds a path
 //!   and no key material.
 //! * [`VaultPkiCaKeyStore`](crate::vault_pki::VaultPkiCaKeyStore) — Vault's PKI
@@ -22,13 +22,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use axiam_core::ca_keys::{CaKeyCustody, CaKeyRef, CaKeyStore, StoredCaKey};
+use axiam_core::at_rest::{AtRestKeyring, Location};
+use axiam_core::ca_keys::{CaKeyCustody, CaKeyRef, CaKeyStore, KeyPurpose, StoredCaKey};
 use axiam_core::error::{AxiamError, AxiamResult};
 use reqwest::Client;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::crypto::{decrypt_secret, encrypt_secret};
 use crate::vault_pki::{
     DEFAULT_PKI_INT_MOUNT, DEFAULT_PKI_ROOT_MOUNT, VaultPkiCaKeyStore, VaultPkiConfig,
 };
@@ -45,46 +45,57 @@ use crate::vault_pki::{
 /// the deployment, and no record anywhere says they read it.
 #[derive(Clone)]
 pub struct DatabaseCaKeyStore {
-    encryption_key: [u8; 32],
+    keyring: AtRestKeyring,
 }
 
 impl DatabaseCaKeyStore {
-    pub fn new(encryption_key: [u8; 32]) -> Self {
-        Self { encryption_key }
+    pub fn new(keyring: impl Into<AtRestKeyring>) -> Self {
+        Self {
+            keyring: keyring.into(),
+        }
+    }
+}
+
+/// The column a key is sealed for.
+fn location(purpose: KeyPurpose, organization_id: Uuid, id: Uuid) -> Location {
+    match purpose {
+        KeyPurpose::Ca => Location::ca_private_key(organization_id, id),
+        KeyPurpose::SamlIdp => Location::saml_idp_private_key(organization_id, id),
     }
 }
 
 impl CaKeyStore for DatabaseCaKeyStore {
     fn store<'a>(
         &'a self,
-        _organization_id: Uuid,
-        _ca_id: Uuid,
+        purpose: KeyPurpose,
+        organization_id: Uuid,
+        ca_id: Uuid,
         private_key_pem: &'a str,
     ) -> Pin<Box<dyn Future<Output = AxiamResult<StoredCaKey>> + Send + 'a>> {
         Box::pin(async move {
-            let ciphertext = encrypt_secret(private_key_pem.as_bytes(), &self.encryption_key)?;
-            Ok(StoredCaKey::Inline(ciphertext))
+            let at = location(purpose, organization_id, ca_id);
+            let sealed = self.keyring.seal_bytes(&at, private_key_pem.as_bytes())?;
+            Ok(StoredCaKey::Inline(sealed))
         })
     }
 
     fn load<'a>(
         &'a self,
-        _key_ref: &'a CaKeyRef,
+        key_ref: &'a CaKeyRef,
         inline: Option<&'a [u8]>,
     ) -> Pin<Box<dyn Future<Output = AxiamResult<Zeroizing<String>>> + Send + 'a>> {
         Box::pin(async move {
-            let ciphertext = inline.ok_or_else(|| {
+            let sealed = inline.ok_or_else(|| {
                 AxiamError::Certificate("CA certificate has no stored private key".into())
             })?;
-            let plaintext = decrypt_secret(ciphertext, &self.encryption_key)?;
-            let pem = String::from_utf8(plaintext).map_err(|_| {
-                // A wrong key produces an authentication failure inside
-                // `decrypt_secret`, not this — so reaching here means the
-                // ciphertext decrypted to bytes that are not a PEM, which is
-                // corruption rather than a key mix-up.
+            let at = location(key_ref.purpose, key_ref.organization_id, key_ref.ca_id);
+            // A wrong key fails here. A failure below is a value that opened and
+            // is not a PEM: corruption rather than a key mix-up.
+            let plaintext = self.keyring.open(&at, sealed)?;
+            let pem = std::str::from_utf8(&plaintext).map_err(|_| {
                 AxiamError::Crypto("decrypted CA private key is not valid UTF-8".into())
             })?;
-            Ok(Zeroizing::new(pem))
+            Ok(Zeroizing::new(pem.to_owned()))
         })
     }
 
@@ -332,6 +343,7 @@ impl VaultCaKeyStore {
 impl CaKeyStore for VaultCaKeyStore {
     fn store<'a>(
         &'a self,
+        _purpose: KeyPurpose,
         organization_id: Uuid,
         ca_id: Uuid,
         private_key_pem: &'a str,
@@ -494,6 +506,7 @@ pub struct ExternalCaKeyStore;
 impl CaKeyStore for ExternalCaKeyStore {
     fn store<'a>(
         &'a self,
+        _purpose: KeyPurpose,
         _organization_id: Uuid,
         _ca_id: Uuid,
         _private_key_pem: &'a str,
@@ -551,6 +564,7 @@ mod tests {
         CaKeyRef {
             organization_id: Uuid::nil(),
             ca_id: Uuid::nil(),
+            purpose: KeyPurpose::Ca,
             custody,
             locator: locator.to_string(),
         }
@@ -572,7 +586,7 @@ mod tests {
     async fn database_custody_round_trips_a_key() {
         let store = DatabaseCaKeyStore::new([7u8; 32]);
         let stored = store
-            .store(Uuid::new_v4(), Uuid::new_v4(), PEM)
+            .store(KeyPurpose::Ca, Uuid::new_v4(), Uuid::new_v4(), PEM)
             .await
             .unwrap();
         let ciphertext = match stored {
@@ -596,7 +610,10 @@ mod tests {
     async fn database_custody_refuses_another_deployments_ciphertext() {
         let a = DatabaseCaKeyStore::new([7u8; 32]);
         let b = DatabaseCaKeyStore::new([9u8; 32]);
-        let stored = a.store(Uuid::new_v4(), Uuid::new_v4(), PEM).await.unwrap();
+        let stored = a
+            .store(KeyPurpose::Ca, Uuid::new_v4(), Uuid::new_v4(), PEM)
+            .await
+            .unwrap();
         let StoredCaKey::Inline(ciphertext) = stored else {
             unreachable!()
         };
@@ -611,7 +628,10 @@ mod tests {
     async fn database_custody_rejects_ciphertext_too_short_to_hold_a_nonce() {
         let store = DatabaseCaKeyStore::new([7u8; 32]);
         let err = store
-            .load(&key_ref(CaKeyCustody::Database, ""), Some(&[1, 2, 3]))
+            .load(
+                &key_ref(CaKeyCustody::Database, ""),
+                Some([1, 2, 3].as_slice()),
+            )
             .await
             .unwrap_err();
         assert!(err.to_string().contains("missing nonce"), "{err}");
@@ -623,7 +643,12 @@ mod tests {
         // bytes that are not text — corruption, not a key mix-up, and the
         // message says so.
         let store = DatabaseCaKeyStore::new([7u8; 32]);
-        let ciphertext = crate::crypto::encrypt_secret(&[0xFF, 0xFE, 0x80], &[7u8; 32]).unwrap();
+        let ciphertext = AtRestKeyring::from([7u8; 32])
+            .seal_bytes(
+                &location(KeyPurpose::Ca, Uuid::nil(), Uuid::nil()),
+                &[0xFF, 0xFE, 0x80],
+            )
+            .unwrap();
         let err = store
             .load(&key_ref(CaKeyCustody::Database, ""), Some(&ciphertext))
             .await
@@ -717,7 +742,7 @@ mod tests {
         let store = ExternalCaKeyStore;
         assert!(
             store
-                .store(Uuid::new_v4(), Uuid::new_v4(), PEM)
+                .store(KeyPurpose::Ca, Uuid::new_v4(), Uuid::new_v4(), PEM)
                 .await
                 .is_err()
         );
@@ -1460,8 +1485,12 @@ fn vault_endpoint_from(lookup: &dyn Fn(&str) -> Option<String>) -> AxiamResult<V
     })
 }
 
-pub fn custodians_from_env(encryption_key: Option<[u8; 32]>) -> AxiamResult<CaKeyCustodians> {
-    custodians_from(encryption_key, &|name| std::env::var(name).ok())
+/// Who holds CA keys, by the environment. `keyring` seals the keys the database
+/// holds ([`crate::PkiConfig::keyring`]).
+pub fn custodians_from_env(
+    keyring: Option<impl Into<AtRestKeyring>>,
+) -> AxiamResult<CaKeyCustodians> {
+    custodians_from(keyring.map(Into::into), &|name| std::env::var(name).ok())
 }
 
 /// [`custodians_from_env`] against an arbitrary lookup.
@@ -1483,11 +1512,11 @@ pub fn custodians_from_env(encryption_key: Option<[u8; 32]>) -> AxiamResult<CaKe
 /// a multi-threaded harness, so the rules are tested as a function of their
 /// inputs instead.
 pub fn custodians_from(
-    encryption_key: Option<[u8; 32]>,
+    keyring: Option<AtRestKeyring>,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> AxiamResult<CaKeyCustodians> {
     let env = |name: &str| lookup(name).filter(|v| !v.is_empty());
-    let database = encryption_key.map(DatabaseCaKeyStore::new);
+    let database = keyring.map(DatabaseCaKeyStore::new);
     let VaultEndpoint {
         address: vault_addr,
         token: vault_token,

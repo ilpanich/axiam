@@ -83,6 +83,15 @@ So go back soon or not at all, and only with the component that causes the troub
 is kept as `~/axiam-tech-backups/replaced-…`. If AXIAM itself was upgraded in the meantime, the
 database cannot go back this way: use `./run.sh rollback <archive>`.
 
+If the **encryption format** was switched in the meantime (`./run.sh upgrade --encrypt-new-format`,
+AXIAM 1.9), an earlier copy of the database can hold values in the old form. AXIAM then starts with
+`envelope`, which reads both forms, also where `envelope_only` was set. Run
+`./run.sh upgrade --encrypt-new-format` again to finish.
+
+If you **changed an encryption key** in the meantime and re-encrypted with `axiam-server rekey`, go
+back with `vault` **and** `surrealdb` together, or with neither. With only one of them, the keys in
+Vault do not fit the values in the database, and AXIAM cannot read its stored secrets.
+
 ## Moving to a newer version later
 
 Change the line in `host/stack-versions.env` (tag **and** digest: `docker buildx imagetools inspect

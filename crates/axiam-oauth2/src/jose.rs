@@ -498,3 +498,47 @@ mod tests {
         );
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    /// The digest the registry names for `id`.
+    fn digest(id: &str, input: &[u8]) -> Vec<u8> {
+        match find(id).unwrap().current {
+            Alg::Sha256 => Sha256::digest(input).to_vec(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_registry_lists_what_a_client_may_sign_with() {
+        let entry = find("client-jws").unwrap();
+        let listed: Vec<_> = entry
+            .allowed
+            .iter()
+            .map(|alg| alg.jose_name().unwrap())
+            .collect();
+        assert_eq!(permitted_algorithm_names(), listed);
+        assert_eq!(entry.current, entry.allowed[0]);
+    }
+
+    #[test]
+    fn a_key_and_a_token_are_bound_as_the_registry_says() {
+        let token = "not-a-real-token";
+        let encode = |bytes| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        assert_eq!(
+            access_token_hash(token),
+            encode(digest("dpop-access-token-hash", token.as_bytes()))
+        );
+        // RFC 7638, section 3: the required members in lexicographic order.
+        let canonical =
+            r#"{"crv":"Ed25519","kty":"OKP","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}"#;
+        assert_eq!(
+            jwk_thumbprint(&serde_json::from_str(canonical).unwrap()).unwrap(),
+            encode(digest("jwk-thumbprint", canonical.as_bytes()))
+        );
+    }
+}

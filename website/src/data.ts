@@ -1374,7 +1374,7 @@ export const POSTS: Post[] = [
     body: [
       {
         type: "p",
-        text: "Today AXIAM cuts its first alpha release. Every phase on the roadmap is implemented — authentication and MFA, the RBAC authorization engine, REST/gRPC/AMQP surfaces, OAuth2 & OIDC, SAML/OIDC federation, PKI, webhooks and the tamper-evident audit trail are all in place and wired together end to end.",
+        text: "Today AXIAM cuts its first alpha release. Every phase on the roadmap is implemented — authentication and MFA, the RBAC authorization engine, REST/gRPC/AMQP surfaces, OAuth2 & OIDC, SAML/OIDC federation, PKI, webhooks and the append-only audit trail are all in place and wired together end to end.",
       },
       {
         type: "p",
@@ -1550,7 +1550,7 @@ export const PHASES: Phase[] = [
   {
     n: 7,
     title: "Audit logging",
-    focus: "Append-only, tamper-evident",
+    focus: "Append-only",
     start: "Mar 5, 2026",
     end: "Mar 6, 2026",
     status: "done",

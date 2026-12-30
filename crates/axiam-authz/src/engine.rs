@@ -17,6 +17,11 @@ use crate::decision_cache::DecisionCache;
 use crate::invalidation::{InvalidationBroadcaster, InvalidationEvent};
 use crate::types::{AccessDecision, AccessRequest};
 
+/// Why a check about an account that may not act is refused (#1113): a user who
+/// is locked, inactive, deleted or anonymized, or a service account that is not
+/// active.
+const SUBJECT_MAY_NOT_ACT: &str = "the subject's account is not active";
+
 /// Permission evaluation engine.
 ///
 /// Implements the design-doc algorithm:
@@ -446,7 +451,9 @@ where
     /// invalidation did **not** reach the other replicas — so it is reported as
     /// a failure rather than silently degrading to the TTL-bounded window the
     /// operator opted out of by enabling this channel. Retrying the mutation is
-    /// safe (all of these handlers are idempotent in the narrowing direction).
+    /// safe (all of these handlers are idempotent in the narrowing direction),
+    /// and the broadcaster `axiam-server` attaches retries the event on its own
+    /// ([`RetryingBroadcaster`](crate::RetryingBroadcaster)).
     async fn broadcast(&self, event: InvalidationEvent) -> AxiamResult<()> {
         match self.invalidation_broadcaster.as_ref() {
             Some(b) => b.broadcast(event).await,
@@ -546,11 +553,17 @@ where
             ),
             None => (
                 self.role_repo
-                    .get_user_role_assignments(request.assignment_tenant_id(), request.subject_id)
-                    .instrument(tracing::debug_span!("db.get_user_role_assignments"))
+                    .acting_role_assignments(request.assignment_tenant_id(), request.subject_id)
+                    .instrument(tracing::debug_span!("db.acting_role_assignments"))
                     .await?,
                 None,
             ),
+        };
+
+        // #1113: an account that may not act holds nothing, on every path that
+        // asks this engine.
+        let Some(assignments) = assignments else {
+            return Ok(AccessDecision::Deny(SUBJECT_MAY_NOT_ACT.into()));
         };
 
         if assignments.is_empty() {
@@ -876,7 +889,9 @@ where
         //     organization-level principal checked against five tenants in one
         //     batch resolves its assignments once, not five times — and, more
         //     importantly, so the cache key names the tenant actually queried.
-        let mut assignments_by_subject: HashMap<(Uuid, Uuid), Vec<RoleAssignment>> = HashMap::new();
+        //     `None` is a subject whose account may not act (#1113).
+        let mut assignments_by_subject: HashMap<(Uuid, Uuid), Option<Vec<RoleAssignment>>> =
+            HashMap::new();
         for req in requests {
             let key = (req.assignment_tenant_id(), req.subject_id);
             if let std::collections::hash_map::Entry::Vacant(slot) =
@@ -884,9 +899,9 @@ where
             {
                 let assignments = self
                     .role_repo
-                    .get_user_role_assignments(req.assignment_tenant_id(), req.subject_id)
+                    .acting_role_assignments(req.assignment_tenant_id(), req.subject_id)
                     .instrument(tracing::debug_span!(
-                        "db.get_user_role_assignments",
+                        "db.acting_role_assignments",
                         tenant_id = %req.assignment_tenant_id(),
                         subject_id = %req.subject_id
                     ))
@@ -903,8 +918,8 @@ where
         let has_roles = |req: &AccessRequest| {
             assignments_by_subject
                 .get(&(req.assignment_tenant_id(), req.subject_id))
-                .map(|a| !a.is_empty())
-                .unwrap_or(false)
+                .and_then(Option::as_ref)
+                .is_some_and(|a| !a.is_empty())
         };
 
         // --- Coalesce round-trip 2: ancestors, once per (tenant, resource).
@@ -992,10 +1007,17 @@ where
             )
             .entered();
 
-            let assignments = assignments_by_subject
+            // Every subject of the batch was read above; one that was not is
+            // refused like one that may not act.
+            let Some(assignments) = assignments_by_subject
                 .get(&(req.assignment_tenant_id(), req.subject_id))
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+                .and_then(Option::as_deref)
+            else {
+                pre.push(PreDecision::Decided(AccessDecision::Deny(
+                    SUBJECT_MAY_NOT_ACT.into(),
+                )));
+                continue;
+            };
             if assignments.is_empty() {
                 pre.push(PreDecision::Decided(AccessDecision::Deny(
                     "no roles assigned".into(),

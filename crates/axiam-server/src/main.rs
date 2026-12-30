@@ -39,7 +39,7 @@ use tracing_subscriber::EnvFilter;
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     // Subcommands. All of them run before tracing init and before the async
-    // stack, so a probe stays lightweight, `--dump-openapi` needs no
+    // stack, so a probe stays lightweight, the `--dump-*` commands need no
     // infrastructure, and nothing a subcommand prints is interleaved with
     // startup logging. The parse itself is `axiam_server::cli`, which is
     // unit-tested; `main.rs` cannot be linked from `tests/`.
@@ -53,7 +53,14 @@ async fn main() -> std::io::Result<()> {
         // skips verification.
         axiam_server::cli::Command::Healthcheck => {
             let probe = axiam_server::healthcheck::resolve(|name| std::env::var(name).ok());
-            std::process::exit(i32::from(!axiam_server::healthcheck::run(&probe)));
+            // #1127: AXIAM's TLS provider, so the probe offers what every
+            // other outbound connection offers; and a thread of its own,
+            // because the blocking client may not be used on a runtime thread.
+            axiam_core::tls::install_outbound_default(false);
+            let healthy = std::thread::spawn(move || axiam_server::healthcheck::run(&probe))
+                .join()
+                .unwrap_or(false);
+            std::process::exit(i32::from(!healthy));
         }
 
         // FND-01: print the OpenAPI JSON spec to stdout and exit 0. Generate
@@ -67,6 +74,15 @@ async fn main() -> std::io::Result<()> {
             std::process::exit(0);
         }
 
+        // #1107: print the registry of cryptographic algorithms and exit 0.
+        // The release turns it into the CBOM with scripts/gen-cbom.py.
+        axiam_server::cli::Command::DumpCryptoPolicy => {
+            let json = serde_json::to_string_pretty(axiam_core::crypto_policy::REGISTRY)
+                .expect("registry serialization failed");
+            println!("{json}");
+            std::process::exit(0);
+        }
+
         // DF-019: replace the bootstrap setup token. The gate lives in
         // `axiam_db::remint_bootstrap_setup_token` — no `user` row and no
         // consumed token, i.e. a deployment that has no administrator yet,
@@ -75,6 +91,11 @@ async fn main() -> std::io::Result<()> {
         // volume.
         axiam_server::cli::Command::RemintSetupToken => {
             std::process::exit(remint_setup_token().await);
+        }
+
+        // #1105: re-encrypt the stored values, beside a running server.
+        axiam_server::cli::Command::Rekey(command) => {
+            std::process::exit(axiam_server::rekey::run(command).await);
         }
 
         axiam_server::cli::Command::Usage(line) => {
@@ -107,6 +128,16 @@ async fn main() -> std::io::Result<()> {
     );
 
     let mut config = load_config();
+
+    // Before any consumer or job starts: the REST listener, which would be the
+    // first to notice a bad entry, is the last thing to come up.
+    match axiam_api_rest::check_origin_lists(
+        &config.server.cors_allowed_origins,
+        &config.auth.sso_spa_origins,
+    ) {
+        Ok(warnings) => warnings.iter().for_each(|w| tracing::warn!("{w}")),
+        Err(refused) => panic!("{refused}"),
+    }
 
     // REQ-15 AC-1: install the process-level rustls CryptoProvider.
     // rustls 0.23 links BOTH `ring` and `aws-lc-rs` in this build (transitively —
@@ -150,23 +181,15 @@ async fn main() -> std::io::Result<()> {
     // silently disables a control the operator believes is on, and "the server
     // did not start" is a far better signal than "logins began failing an hour
     // later".
-    use axiam_auth::secrets::SecretProviderKind;
     use axiam_core::secrets as keys;
 
-    let secret_provider = {
-        let kind = SecretProviderKind::from_env()
-            .unwrap_or_else(|e| panic!("secret provider configuration is invalid: {e}"));
-        // A short-lived client: this runs once, before the shared one exists.
-        // It carries the Vault token, so it never follows a redirect (T-476).
-        let bootstrap_http =
-            axiam_auth::secrets::bootstrap_client().unwrap_or_else(|e| panic!("{e}"));
-        let provider = kind
-            .build(&bootstrap_http, keys::ALL_KEYS, keys::ALL_SECRETS)
-            .await
-            .unwrap_or_else(|e| panic!("secret provider `{kind:?}` could not be initialised: {e}"));
-        tracing::info!(provider = provider.describe(), "secret provider ready");
-        provider
-    };
+    let secret_provider = axiam_server::boot::secret_provider()
+        .await
+        .unwrap_or_else(|e| panic!("the secret provider could not be initialised: {e}"));
+    tracing::info!(
+        provider = secret_provider.describe(),
+        "secret provider ready"
+    );
 
     let read_key = |name: &str| {
         secret_provider
@@ -199,14 +222,17 @@ async fn main() -> std::io::Result<()> {
         );
     }
 
-    // Load MFA encryption key.
-    config.auth.mfa_encryption_key = read_key(keys::MFA_ENCRYPTION_KEY);
+    // The keys that encrypt stored values, and the other key of each change under
+    // way (#1105), as `rekey` reads them too.
+    config
+        .read_encryption_keys(secret_provider.as_ref())
+        .unwrap_or_else(|e| panic!("reading the encryption keys failed: {e}"));
+    tracing::info!(format = ?config.auth.at_rest_format, "form of newly encrypted values");
+
     if config.auth.mfa_encryption_key.is_some() {
         tracing::info!("MFA encryption key loaded");
     }
 
-    // Load federation encryption key.
-    config.auth.federation_encryption_key = read_key(keys::FEDERATION_ENCRYPTION_KEY);
     if config.auth.federation_encryption_key.is_some() {
         tracing::info!("Federation encryption key loaded");
     }
@@ -220,8 +246,6 @@ async fn main() -> std::io::Result<()> {
     // setup key makes every registration record in every tenant unopenable.
     // That asymmetry is why the setup key is the one most worth putting in a
     // KMS — see `axiam_auth::secrets`.
-    config.auth.opaque_session_key = read_key(keys::OPAQUE_SESSION_KEY);
-    config.auth.opaque_setup_key = read_key(keys::OPAQUE_SETUP_KEY);
     match (
         config.auth.opaque_session_key.is_some(),
         config.auth.opaque_setup_key.is_some(),
@@ -241,8 +265,6 @@ async fn main() -> std::io::Result<()> {
         ),
     }
 
-    // Load email encryption key (D-17).
-    config.email_encryption_key = read_key(keys::EMAIL_ENCRYPTION_KEY);
     if config.email_encryption_key.is_some() {
         tracing::info!("Email encryption key loaded");
     }
@@ -252,7 +274,6 @@ async fn main() -> std::io::Result<()> {
     // one, so its absence is reported at INFO and never refuses boot. What it
     // costs is stated where the operator will read it, because the symptom
     // otherwise appears later and elsewhere — as a refused configuration save.
-    config.directory_encryption_key = read_key(keys::DIRECTORY_ENCRYPTION_KEY);
     if config.directory_encryption_key.is_some() {
         tracing::info!(
             provider = secret_provider.describe(),
@@ -312,12 +333,6 @@ async fn main() -> std::io::Result<()> {
         );
     }
 
-    // The key webhook secrets, SSF push credentials, SCIM targets, CIBA
-    // notification credentials and the PKI custodian are sealed under
-    // (`pki_encryption_key`). Resolved here with every other secret and handed
-    // to the composition root as configuration.
-    config.pki_encryption_key = read_key(keys::PKI_ENCRYPTION_KEY);
-
     // Load GDPR pseudonym pepper (D-02).
     config.gdpr_pseudonym_pepper = read_key(keys::GDPR_PSEUDONYM_PEPPER);
     if config.gdpr_pseudonym_pepper.is_some() {
@@ -335,6 +350,12 @@ async fn main() -> std::io::Result<()> {
     if let Some(pem) = read_secret(keys::JWT_PUBLIC_KEY_PEM) {
         config.auth.jwt_public_key_pem = (*pem).clone();
     }
+    // The public keys around a change of the signing key (#1104). In the same
+    // store as the pair, so that a key change is one write.
+    config
+        .auth
+        .read_rollover_keys(secret_provider.as_ref())
+        .unwrap_or_else(|e| panic!("reading the JWT rollover keys failed: {e}"));
 
     // ---------------------------------------------------------------------
     // Datastore and broker credentials (T-132's follow-up, R-5)
@@ -410,13 +431,14 @@ async fn main() -> std::io::Result<()> {
          or provide `jwt_public_key_pem` through the configured secret provider"
     );
 
-    // CQ-B14: Parse Ed25519 JWT keys once at startup and cache them in the
+    // CQ-B14: Parse the JWT keys once at startup and keep them in the
     // AuthConfig so per-request token issuance/verification skips PEM parsing.
-    config
-        .auth
-        .resolve_keys()
-        .expect("Failed to parse JWT Ed25519 keys — check AXIAM__AUTH__JWT_*_KEY_PEM");
-    tracing::info!("JWT Ed25519 keys parsed and cached (CQ-B14)");
+    // Halves that do not match refuse the start here (#1104): such a server
+    // would refuse every token it issues.
+    if let Err(e) = config.auth.resolve_keys() {
+        panic!("the JWT keys are unusable: {e}");
+    }
+    tracing::info!(keyring = ?config.auth.jwt_keyring, "JWT keys parsed and checked");
 
     // Clamp cleanup interval to 60..=3600 seconds (T-04-35).
     config.cleanup_interval_secs = config.cleanup_interval_secs.clamp(60, 3600);
@@ -618,7 +640,7 @@ async fn main() -> std::io::Result<()> {
             axiam_db::SurrealFederationConfigRepository::new(pool.handle_for_repo());
         let boot_audit_repo = axiam_db::SurrealAuditLogRepository::new(pool.handle_for_repo())
             .with_minimisation(audit_minimisation);
-        if let Some(fed_key) = config.auth.federation_encryption_key {
+        if let Some(fed_key) = config.auth.federation_keyring() {
             match axiam_federation::secrets::migrate_plaintext_federation_secrets(
                 &boot_fed_repo,
                 &boot_audit_repo,
@@ -641,7 +663,7 @@ async fn main() -> std::io::Result<()> {
     // Idempotent — rows where ciphertext IS NOT NULL are skipped. Runs before HTTP bind
     // to avoid serving plaintext-secret rows after this deploy.
     {
-        if let Some(email_key) = config.email_encryption_key {
+        if let Some(email_key) = config.email_keyring() {
             let boot_email_repo =
                 SurrealEmailConfigRepository::new(pool.handle_for_repo(), email_key);
             match boot_email_repo.backfill_plaintext_secrets().await {
@@ -814,13 +836,7 @@ async fn remint_setup_token() -> i32 {
 }
 
 fn load_config() -> AppConfig {
-    let builder = config::Config::builder()
-        .add_source(config::File::with_name("config/default").required(false))
-        .add_source(config::Environment::with_prefix("AXIAM").separator("__"));
-
-    let config: AppConfig = builder
-        .build()
-        .and_then(|c| c.try_deserialize())
+    let config = AppConfig::load()
         .expect("Failed to load configuration — check config/default.toml or AXIAM__* env vars");
 
     // The signing keys are NOT asserted here (T-132 follow-up, R-5). They are

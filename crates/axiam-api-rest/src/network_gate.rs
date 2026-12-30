@@ -449,6 +449,9 @@ where
 ///
 /// The default (no runtime, [`AppState::for_test`]) spawns on the worker, as
 /// 1.1.2 W4.1 did, and still tracks the task.
+///
+/// A SCIM group `PUT` runs its membership write and flush here too (#1119), and
+/// the directory sync sends its address-change notices here.
 #[derive(Debug, Clone, Default)]
 pub struct NetworkWriteTasks {
     runtime: Option<tokio::runtime::Handle>,
@@ -465,7 +468,8 @@ impl NetworkWriteTasks {
         }
     }
 
-    fn spawn<T, F>(&self, task: F) -> tokio::task::JoinHandle<T>
+    /// Run `task` to its end, whether or not the returned handle is awaited.
+    pub fn spawn<T, F>(&self, task: F) -> tokio::task::JoinHandle<T>
     where
         T: Send + 'static,
         F: Future<Output = T> + Send + 'static,
@@ -547,6 +551,36 @@ impl CacheFlush {
         }
         written
     }
+}
+
+/// Most subjects [`flush_subjects`] flushes one by one: each is a message to
+/// every replica.
+const MAX_SUBJECT_FLUSHES: usize = 64;
+
+/// Flush the decisions of these subjects, here and on every replica, and the
+/// whole tenant instead when they are many. Nothing for none.
+///
+/// All at once, so that one unconfirmed broadcast neither keeps the others from
+/// this replica's cache nor adds its wait to theirs.
+///
+/// # Errors
+///
+/// The error of a broadcast that was not confirmed.
+pub async fn flush_subjects(
+    authz: &dyn AuthzChecker,
+    tenant_id: uuid::Uuid,
+    subjects: &[uuid::Uuid],
+) -> Result<(), AxiamError> {
+    if subjects.len() > MAX_SUBJECT_FLUSHES {
+        return authz.invalidate_tenant(tenant_id).await;
+    }
+    let flushes = subjects
+        .iter()
+        .map(|subject| authz.invalidate_subject(tenant_id, *subject));
+    futures::future::join_all(flushes)
+        .await
+        .into_iter()
+        .collect()
 }
 
 /// The success row of a cleared write, built from the clearance alone

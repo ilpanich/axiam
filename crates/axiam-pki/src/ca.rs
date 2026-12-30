@@ -2,7 +2,7 @@
 
 use axiam_core::ca_keys::{
     CaGenerationRequest, CaKeyCustody, CaKeyRef, CaKeyStore, IntermediateCaRequest,
-    IntermediateSigningRequest, IntermediateSpec, StoredCaKey,
+    IntermediateSigningRequest, IntermediateSpec, KeyPurpose, StoredCaKey,
 };
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::certificate::{
@@ -218,7 +218,12 @@ impl<R: CaCertificateRepository> CaService<R> {
             .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
 
         let stored = store
-            .store(input.organization_id, ca_id, &private_key_pem)
+            .store(
+                KeyPurpose::Ca,
+                input.organization_id,
+                ca_id,
+                &private_key_pem,
+            )
             .await?;
         let (encrypted_private_key, key_locator) = split_stored(stored);
 
@@ -242,12 +247,78 @@ impl<R: CaCertificateRepository> CaService<R> {
             key_locator,
         };
 
-        let certificate = self.repo.create(record).await?;
+        let certificate = self.create_row(record).await?;
 
         Ok(GeneratedCaCertificate {
             certificate,
             private_key_pem: Some(private_key_pem),
         })
+    }
+
+    /// Write a CA's row. Every custodian has the key before this, so when the
+    /// write fails, a key kept outside the row is released again if no row can
+    /// ever name it (#1125). The error returned is the write's own.
+    async fn create_row(&self, record: StoreCaCertificate) -> AxiamResult<CaCertificate> {
+        let key_ref = record.key_locator.clone().map(|locator| CaKeyRef {
+            organization_id: record.organization_id,
+            ca_id: record.id,
+            purpose: KeyPurpose::Ca,
+            custody: record.key_custody,
+            locator,
+        });
+        let error = match self.repo.create(record).await {
+            Ok(certificate) => return Ok(certificate),
+            Err(error) => error,
+        };
+        if let Some(key_ref) = key_ref {
+            self.release_unrecorded_key(&key_ref, &error).await;
+        }
+        Err(error)
+    }
+
+    /// Delete the key of a CA whose row was not written.
+    ///
+    /// Only when the database rejected the write and a read then finds no row.
+    /// After any other failure (a timeout, a lost connection) the statement may
+    /// still commit after the read, and deleting the key of a CA that exists
+    /// destroys the CA: the key is kept and named in the log instead.
+    async fn release_unrecorded_key(&self, key_ref: &CaKeyRef, error: &AxiamError) {
+        let deadline = tokio::time::Instant::now() + CUSTODIAN_REVOKE_BUDGET;
+        let rejected = matches!(
+            error,
+            AxiamError::AlreadyExists { .. } | AxiamError::WriteContention
+        );
+        let absent = rejected
+            && matches!(
+                tokio::time::timeout_at(
+                    deadline,
+                    self.repo.get_by_id(key_ref.organization_id, key_ref.ca_id),
+                )
+                .await,
+                Ok(Err(AxiamError::NotFound { .. }))
+            );
+        let released = if !absent {
+            Err("the CA's row may exist".to_owned())
+        } else {
+            match self.custodians.store_for(key_ref.custody) {
+                Ok(store) => match tokio::time::timeout_at(deadline, store.delete(key_ref)).await {
+                    Ok(deleted) => deleted.map_err(|e| e.to_string()),
+                    Err(_) => Err("the custodian did not answer in time".to_owned()),
+                },
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        if let Err(reason) = released {
+            tracing::warn!(
+                ca_id = %key_ref.ca_id,
+                organization_id = %key_ref.organization_id,
+                custody = %key_ref.custody,
+                locator = %key_ref.locator,
+                %reason,
+                "a CA's row could not be written and its key was not deleted at the custodian; \
+                 if the CA does not exist, delete the key there"
+            );
+        }
     }
 
     /// The `vault_pki` path: Vault makes the key, the root and the intermediate.
@@ -332,7 +403,7 @@ impl<R: CaCertificateRepository> CaService<R> {
             key_locator: Some(generated.locator),
         };
 
-        let certificate = self.repo.create(record).await?;
+        let certificate = self.create_row(record).await?;
         Ok(GeneratedCaCertificate {
             certificate,
             // There is nothing to return, and that is the point of this
@@ -417,7 +488,7 @@ impl<R: CaCertificateRepository> CaService<R> {
             key_locator,
         };
 
-        self.repo.create(record).await
+        self.create_row(record).await
     }
 
     /// Create a tenant signing CA beneath one of the organization's CAs.
@@ -493,8 +564,7 @@ impl<R: CaCertificateRepository> CaService<R> {
             // without failing the call.
             let parsed = parse_ca_certificate(&created.certificate_pem)?;
             let certificate = self
-                .repo
-                .create(StoreCaCertificate {
+                .create_row(StoreCaCertificate {
                     id: ca_id,
                     organization_id: input.organization_id,
                     tenant_id: Some(input.tenant_id),
@@ -585,8 +655,7 @@ impl<R: CaCertificateRepository> CaService<R> {
         let (encrypted_private_key, key_locator) = split_stored(stored);
 
         let certificate = self
-            .repo
-            .create(StoreCaCertificate {
+            .create_row(StoreCaCertificate {
                 id: ca_id,
                 organization_id: input.organization_id,
                 tenant_id: Some(input.tenant_id),
@@ -686,8 +755,7 @@ impl<R: CaCertificateRepository> CaService<R> {
 
             let parsed = parse_ca_certificate(&signed.certificate_pem)?;
             return self
-                .repo
-                .create(StoreCaCertificate {
+                .create_row(StoreCaCertificate {
                     id: ca_id,
                     organization_id: input.organization_id,
                     tenant_id: Some(input.tenant_id),
@@ -766,24 +834,23 @@ impl<R: CaCertificateRepository> CaService<R> {
         // what the certificate says.
         let parsed = parse_ca_certificate(&public_cert_pem)?;
 
-        self.repo
-            .create(StoreCaCertificate {
-                id: ca_id,
-                organization_id: input.organization_id,
-                tenant_id: Some(input.tenant_id),
-                parent_ca_id: Some(parent.id),
-                subject: parsed.subject,
-                public_cert_pem,
-                chain_pem: Some(chain_below(&parent)?),
-                fingerprint,
-                key_algorithm: parsed.key_algorithm,
-                not_before: parsed.not_before,
-                not_after: parsed.not_after,
-                encrypted_private_key: None,
-                key_custody: CaKeyCustody::External,
-                key_locator: None,
-            })
-            .await
+        self.create_row(StoreCaCertificate {
+            id: ca_id,
+            organization_id: input.organization_id,
+            tenant_id: Some(input.tenant_id),
+            parent_ca_id: Some(parent.id),
+            subject: parsed.subject,
+            public_cert_pem,
+            chain_pem: Some(chain_below(&parent)?),
+            fingerprint,
+            key_algorithm: parsed.key_algorithm,
+            not_before: parsed.not_before,
+            not_after: parsed.not_after,
+            encrypted_private_key: None,
+            key_custody: CaKeyCustody::External,
+            key_locator: None,
+        })
+        .await
     }
 
     /// Load the CA that is about to sign, refusing every state it cannot sign in.
@@ -870,6 +937,7 @@ impl<R: CaCertificateRepository> CaService<R> {
         CaKeyRef {
             organization_id: certificate.organization_id,
             ca_id: certificate.id,
+            purpose: KeyPurpose::Ca,
             custody: certificate.key_custody,
             locator: certificate.key_locator.clone().unwrap_or_default(),
         }
@@ -1103,9 +1171,11 @@ impl<R: CaCertificateRepository> CaService<R> {
             Ok(updated) => updated,
             Err(e) => {
                 // The copy at the target is a live issuer under Vault's PKI
-                // engine, so it goes unless the row names it. An error does not
-                // tell: `Conflict` and `NotFound` mean nothing was written, any
-                // other may have come after the write, so the row is asked.
+                // engine, so it goes unless the row names it. `Conflict` and
+                // `NotFound` mean nothing was written. Any other error may have
+                // come after the write, so the row is asked, or before it: the
+                // statement can still arrive while this migration holds the
+                // lease, so a row that has not moved does not free the copy.
                 match self.repo.get_by_id(organization_id, id).await {
                     Ok(row)
                         if row.key_custody == target.custody() && row.key_locator == locator =>
@@ -1115,6 +1185,25 @@ impl<R: CaCertificateRepository> CaService<R> {
                             return Err(e);
                         }
                         row
+                    }
+                    Ok(_) | Err(AxiamError::NotFound { .. })
+                        if !matches!(
+                            e,
+                            AxiamError::Conflict { .. } | AxiamError::NotFound { .. }
+                        ) =>
+                    {
+                        tracing::warn!(
+                            error = %e,
+                            %organization_id,
+                            ca_id = %id,
+                            custody = %target.custody(),
+                            locator = locator.as_deref().unwrap_or_default(),
+                            "custody migration failed while the CA's row was written; the copy \
+                             at the new custodian was kept, because the row may still come to \
+                             name it. Run the migration again, or delete the copy once the CA \
+                             still names the old custodian"
+                        );
+                        return Err(e);
                     }
                     Ok(_) | Err(AxiamError::NotFound { .. })
                         if !self
@@ -1135,6 +1224,7 @@ impl<R: CaCertificateRepository> CaService<R> {
                         let target_ref = CaKeyRef {
                             organization_id,
                             ca_id: id,
+                            purpose: KeyPurpose::Ca,
                             custody: target.custody(),
                             locator: locator.unwrap_or_default(),
                         };
@@ -1756,7 +1846,13 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
         None => None,
     };
     let possession = match &ec_key {
-        Some(alg) => verify_ec_csr_signature(&csr, alg),
+        Some(alg) => verify_ec_signature(
+            &csr.certification_request_info.subject_pki,
+            alg,
+            &csr.signature_algorithm,
+            csr.certification_request_info.raw,
+            &csr.signature_value.data,
+        ),
         None => csr.verify_signature().is_ok(),
     };
     if !possession {
@@ -1868,10 +1964,11 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
     //   OpenSSL, Windows `certreq` and most BYOK tools add by default — but
     //   only when its value is the key's own identifier
     //   ([`is_key_identifier_of`]). The in-process signer discards the CSR's
-    //   extensions and computes its own; `sign-verbatim` may copy the CSR's
-    //   into the leaf (unmeasured against a real Vault), and binding the value
-    //   to the key means a copied one is still the key's identifier rather
-    //   than one the caller chose.
+    //   extensions and computes its own; `sign-verbatim` copies the CSR's
+    //   into the leaf (measured,
+    //   `claude_dev/vault-sign-verbatim-measurement-2026-12-28.md`), and binding
+    //   the value to the key means a copied one is still the key's identifier
+    //   rather than one the caller chose.
     //
     // Every extensionRequest attribute is read, not only the first: PKCS#9
     // allows several and the Go X.509 parser Vault uses collects them all.
@@ -2039,19 +2136,65 @@ pub(crate) fn ec_key_algorithm(
     })
 }
 
-/// Verify an ECDSA certificate signing request's self-signature with aws-lc.
+/// Whether `cert` carries a signature by the holder of `issuer`, the
+/// **issuing CA's** public key.
 ///
-/// Any of SHA-256, SHA-384 and SHA-512 (OpenSSL's `req` signs with SHA-256
-/// unless told otherwise, whatever the curve), DER-encoded `ECDSA-Sig-Value`
-/// as RFC 5480 specifies. Another signature algorithm on an EC key is `false`.
-fn verify_ec_csr_signature(
-    csr: &x509_parser::certification_request::X509CertificationRequest<'_>,
-    key_algorithm: &KeyAlgorithm,
+/// x509-parser decides first. It knows no P-521 at all and no SHA-512 over
+/// P-384 (0.18), so what it calls unsupported is verified with aws-lc when the
+/// issuer's key is on a curve AXIAM issues under. Every other answer stands.
+pub(crate) fn verify_certificate_signature(
+    cert: &X509Certificate<'_>,
+    issuer: &x509_parser::x509::SubjectPublicKeyInfo<'_>,
 ) -> bool {
-    use aws_lc_rs::signature::{self, EcdsaVerificationAlgorithm, UnparsedPublicKey};
+    use x509_parser::error::X509Error;
 
-    let hash = csr.signature_algorithm.algorithm.to_id_string();
-    let verifier: &'static EcdsaVerificationAlgorithm = match (key_algorithm, hash.as_str()) {
+    match cert.verify_signature(Some(issuer)) {
+        Ok(()) => true,
+        Err(X509Error::SignatureUnsupportedAlgorithm) => match ec_key_algorithm(issuer) {
+            Some(Ok(key_algorithm)) => verify_ec_signature(
+                issuer,
+                &key_algorithm,
+                &cert.signature_algorithm,
+                cert.tbs_certificate.as_ref(),
+                &cert.signature_value.data,
+            ),
+            _ => false,
+        },
+        Err(_) => false,
+    }
+}
+
+/// Verify an ECDSA signature over `signed` with aws-lc.
+///
+/// Any of SHA-256, SHA-384 and SHA-512 (OpenSSL signs with SHA-256 unless told
+/// otherwise, whatever the curve), DER-encoded `ECDSA-Sig-Value` as RFC 5480
+/// specifies. Another signature algorithm on an EC key is `false`.
+fn verify_ec_signature(
+    spki: &x509_parser::x509::SubjectPublicKeyInfo<'_>,
+    key_algorithm: &KeyAlgorithm,
+    signature_algorithm: &x509_parser::x509::AlgorithmIdentifier<'_>,
+    signed: &[u8],
+    signature: &[u8],
+) -> bool {
+    use aws_lc_rs::signature::UnparsedPublicKey;
+
+    let hash = signature_algorithm.algorithm.to_id_string();
+    let Some(verifier) = ec_verifier(key_algorithm, &hash) else {
+        return false;
+    };
+    UnparsedPublicKey::new(verifier, &spki.subject_public_key.data)
+        .verify(signed, signature)
+        .is_ok()
+}
+
+/// The verifier for an EC key and the OID of a signature algorithm.
+fn ec_verifier(
+    key_algorithm: &KeyAlgorithm,
+    signature_oid: &str,
+) -> Option<&'static aws_lc_rs::signature::EcdsaVerificationAlgorithm> {
+    use aws_lc_rs::signature;
+
+    Some(match (key_algorithm, signature_oid) {
         // RFC 5758 §3.2 — ecdsa-with-SHA256 / SHA384 / SHA512.
         (KeyAlgorithm::EcdsaP384, "1.2.840.10045.4.3.2") => &signature::ECDSA_P384_SHA256_ASN1,
         (KeyAlgorithm::EcdsaP384, "1.2.840.10045.4.3.3") => &signature::ECDSA_P384_SHA384_ASN1,
@@ -2059,12 +2202,8 @@ fn verify_ec_csr_signature(
         (KeyAlgorithm::EcdsaP521, "1.2.840.10045.4.3.2") => &signature::ECDSA_P521_SHA256_ASN1,
         (KeyAlgorithm::EcdsaP521, "1.2.840.10045.4.3.3") => &signature::ECDSA_P521_SHA384_ASN1,
         (KeyAlgorithm::EcdsaP521, "1.2.840.10045.4.3.4") => &signature::ECDSA_P521_SHA512_ASN1,
-        _ => return false,
-    };
-    let info = &csr.certification_request_info;
-    UnparsedPublicKey::new(verifier, &info.subject_pki.subject_public_key.data)
-        .verify(info.raw, &csr.signature_value.data)
-        .is_ok()
+        _ => return None,
+    })
 }
 
 /// What an imported certificate actually says about itself.
@@ -2393,5 +2532,239 @@ mod import_tests {
         let (inline, locator) = split_stored(StoredCaKey::Referenced("axiam/ca/x".into()));
         assert_eq!(inline, None);
         assert_eq!(locator.as_deref(), Some("axiam/ca/x"));
+    }
+}
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn the_registry_lists_the_ec_signatures() {
+        const SHA: [(&str, &str); 5] = [
+            ("1.2.840.10045.4.1", "SHA1"),
+            ("1.2.840.10045.4.3.1", "SHA224"),
+            ("1.2.840.10045.4.3.2", "SHA256"),
+            ("1.2.840.10045.4.3.3", "SHA384"),
+            ("1.2.840.10045.4.3.4", "SHA512"),
+        ];
+        let mut ours = Vec::new();
+        for (key, curve) in [
+            (KeyAlgorithm::EcdsaP384, "P384"),
+            (KeyAlgorithm::EcdsaP521, "P521"),
+            (KeyAlgorithm::Ed25519, "Ed25519"),
+            (KeyAlgorithm::Rsa4096, "RSA"),
+        ] {
+            for (oid, sha) in SHA {
+                if ec_verifier(&key, oid).is_some() {
+                    ours.push(match (curve, sha) {
+                        ("P384", "SHA256") => Alg::EcdsaP384Sha256,
+                        ("P384", "SHA384") => Alg::EcdsaP384Sha384,
+                        ("P384", "SHA512") => Alg::EcdsaP384Sha512,
+                        ("P521", "SHA256") => Alg::EcdsaP521Sha256,
+                        ("P521", "SHA384") => Alg::EcdsaP521Sha384,
+                        ("P521", "SHA512") => Alg::EcdsaP521Sha512,
+                        other => panic!("{other:?} is not in the registry"),
+                    });
+                }
+            }
+        }
+        assert_eq!(ours, find("x509-ec-signature").unwrap().allowed);
+    }
+
+    /// An EC CA's signature over a certificate is accepted with every SHA-2
+    /// hash `x509-ec-signature` or `x509-chain-signature` lists, and never
+    /// from another key.
+    #[test]
+    fn a_certificate_of_an_ec_ca_verifies_whatever_sha2_hash_signed_it() {
+        use x509_parser::prelude::parse_x509_certificate;
+
+        let generate = |alg| rcgen::KeyPair::generate_for(alg).unwrap();
+        let leaf_key = generate(&rcgen::PKCS_ED25519);
+        let params = || rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        let accepted = |der: &[u8], ca_key: &rcgen::KeyPair| {
+            use rcgen::PublicKeyData;
+            use x509_parser::x509::SubjectPublicKeyInfo;
+            let spki = ca_key.subject_public_key_info();
+            let (_, spki) = SubjectPublicKeyInfo::from_der(&spki).unwrap();
+            let (_, cert) = parse_x509_certificate(der).unwrap();
+            verify_certificate_signature(&cert, &spki)
+        };
+
+        for alg in [
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+            &rcgen::PKCS_ECDSA_P384_SHA384,
+            &rcgen::PKCS_ECDSA_P521_SHA256,
+            &rcgen::PKCS_ECDSA_P521_SHA384,
+            &rcgen::PKCS_ECDSA_P521_SHA512,
+        ] {
+            let issuer = rcgen::Issuer::new(params(), generate(alg));
+            let cert = params().signed_by(&leaf_key, &issuer).unwrap();
+            assert!(accepted(cert.der(), issuer.key()), "{alg:?}");
+            assert!(
+                !accepted(cert.der(), &generate(alg)),
+                "{alg:?}: another key"
+            );
+        }
+    }
+
+    /// Neither rcgen nor aws-lc signs SHA-512 with a P-384 key, so these two
+    /// certificates were made with `openssl x509 -sha512`; the keys were not
+    /// kept.
+    #[test]
+    fn a_p384_ca_signature_with_sha512_verifies() {
+        use x509_parser::pem::parse_x509_pem;
+
+        const CA: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBxzCCAUygAwIBAgIULT9CW96ezRGxdSxfDo27WeBAXJcwCgYIKoZIzj0EAwQw
+GTEXMBUGA1UEAwwOcDM4NC1zaGE1MTItY2EwIBcNMjYxMjMwMDg0NTE1WhgPMjEy
+NjEyMDYwODQ1MTVaMBkxFzAVBgNVBAMMDnAzODQtc2hhNTEyLWNhMHYwEAYHKoZI
+zj0CAQYFK4EEACIDYgAElP68CL0a20h+xb8trJ1tMI4r86pSwBU9qC+NmT+qCGFg
+hEXFHIwQNDXIgfc/yvOmTo2msk4h9MyNzssTfqaD90tvPZ/dVl8m5p8FtPD2/Bjz
+QEUhe5vm2o6UezfderfSo1MwUTAdBgNVHQ4EFgQU4okiMTeNIeEG02q+Lbz8OgKc
+u1IwHwYDVR0jBBgwFoAU4okiMTeNIeEG02q+Lbz8OgKcu1IwDwYDVR0TAQH/BAUw
+AwEB/zAKBggqhkjOPQQDBANpADBmAjEA6chLLdsXCKaQES1qVDuLYlbP+DJBCsec
+/UD2/GE2VCe/oOVxvRepp9Egu0sJj7MVAjEApJW49WZlm2U6Dpcqum7By0j5AE3F
+Gct9CNYUdKy9jOUCuMvtVUuqTEJOYim5KnlS
+-----END CERTIFICATE-----
+";
+        const LEAF: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBDzCBlQIBATAKBggqhkjOPQQDBDAZMRcwFQYDVQQDDA5wMzg0LXNoYTUxMi1j
+YTAgFw0yNjEyMzAwODQ1MTVaGA8yMTI2MTIwNjA4NDUxNVowGzEZMBcGA1UEAwwQ
+cDM4NC1zaGE1MTItbGVhZjAqMAUGAytlcAMhANeZ0qb5GGV9aLhCoYRTD20ENNNL
+DQcoNyuLuBSbcIlFMAoGCCqGSM49BAMEA2kAMGYCMQCsjb05WUGzsjYr9xMKZFGn
+PDHGfHUir2L1d0rC1jXM4lsKhAdg1yzJ8KOCWlC7tRICMQDb2nnDwzKZO7L//67r
+ObgV38L2/dpS5vlbq+CRETXRrYRP+bHCMN2QJYXCIQ0+6FQ=
+-----END CERTIFICATE-----
+";
+        let (_, ca) = parse_x509_pem(CA.as_bytes()).unwrap();
+        let ca = ca.parse_x509().unwrap();
+        let (_, leaf) = parse_x509_pem(LEAF.as_bytes()).unwrap();
+        let leaf = leaf.parse_x509().unwrap();
+
+        assert!(leaf.verify_signature(Some(ca.public_key())).is_err());
+        assert!(verify_certificate_signature(&leaf, ca.public_key()));
+        assert!(!verify_certificate_signature(&leaf, leaf.public_key()));
+    }
+
+    /// x509-parser says `SignatureUnsupportedAlgorithm` before it looks at a
+    /// signature, so a signature of zeros is enough to ask what it supports.
+    #[test]
+    fn the_registry_lists_what_x509_parser_verifies() {
+        use x509_parser::der_parser::asn1_rs::BitString;
+        use x509_parser::error::X509Error;
+        use x509_parser::prelude::FromDer;
+        use x509_parser::x509::{AlgorithmIdentifier, SubjectPublicKeyInfo};
+
+        fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag, u8::try_from(content.len()).unwrap()];
+            out.extend_from_slice(content);
+            out
+        }
+        let algorithm = |oid: &[u8], parameters: &[u8]| {
+            der(0x30, &[der(0x06, oid), parameters.to_vec()].concat())
+        };
+        // RFC 8017: sha*WithRSAEncryption is pkcs-1 and one more byte.
+        let rsa = |last: u8| {
+            let oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, last];
+            algorithm(&oid, &[0x05, 0x00])
+        };
+        // RSASSA-PSS names the hash in its parameters.
+        let pss = |hash: &[u8]| {
+            let oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a];
+            algorithm(&oid, &der(0x30, &der(0xa0, &algorithm(hash, &[]))))
+        };
+        let sha2 = |last: u8| [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, last];
+        // RFC 5758: ecdsa-with-SHA2 is one arc and one more byte.
+        let ecdsa = |last: u8| algorithm(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, last], &[]);
+
+        let key = |alg| {
+            use rcgen::PublicKeyData;
+            rcgen::KeyPair::generate_for(alg)
+                .unwrap()
+                .subject_public_key_info()
+        };
+        let ed25519 = key(&rcgen::PKCS_ED25519);
+        let p256 = key(&rcgen::PKCS_ECDSA_P256_SHA256);
+        let p384 = key(&rcgen::PKCS_ECDSA_P384_SHA384);
+        let p521 = key(&rcgen::PKCS_ECDSA_P521_SHA512);
+
+        // Only the EC rows depend on the key.
+        let candidates = [
+            (Some(Alg::RsaPkcs1Sha256), rsa(0x0b), &ed25519),
+            (Some(Alg::RsaPkcs1Sha384), rsa(0x0c), &ed25519),
+            (Some(Alg::RsaPkcs1Sha512), rsa(0x0d), &ed25519),
+            (Some(Alg::RsaPssSha256), pss(&sha2(1)), &ed25519),
+            (Some(Alg::RsaPssSha384), pss(&sha2(2)), &ed25519),
+            (Some(Alg::RsaPssSha512), pss(&sha2(3)), &ed25519),
+            (Some(Alg::EcdsaP256Sha256), ecdsa(2), &p256),
+            (Some(Alg::EcdsaP256Sha384), ecdsa(3), &p256),
+            (Some(Alg::EcdsaP256Sha512), ecdsa(4), &p256),
+            (Some(Alg::EcdsaP384Sha256), ecdsa(2), &p384),
+            (Some(Alg::EcdsaP384Sha384), ecdsa(3), &p384),
+            (Some(Alg::EcdsaP384Sha512), ecdsa(4), &p384),
+            (Some(Alg::EcdsaP521Sha256), ecdsa(2), &p521),
+            (Some(Alg::EcdsaP521Sha384), ecdsa(3), &p521),
+            (Some(Alg::EcdsaP521Sha512), ecdsa(4), &p521),
+            (
+                Some(Alg::Ed25519),
+                algorithm(&[0x2b, 0x65, 0x70], &[]),
+                &ed25519,
+            ),
+            (Some(Alg::RsaPkcs1Sha1), rsa(0x05), &ed25519),
+            // MD5 and SHA-224 with RSA, and SHA-1 in RSASSA-PSS: no name here.
+            (None, rsa(0x04), &ed25519),
+            (None, rsa(0x0e), &ed25519),
+            (None, pss(&[0x2b, 0x0e, 0x03, 0x02, 0x1a]), &ed25519),
+        ];
+        let mut ours = Vec::new();
+        for (name, algorithm, key) in &candidates {
+            let (_, algorithm) = AlgorithmIdentifier::from_der(algorithm).unwrap();
+            let (_, key) = SubjectPublicKeyInfo::from_der(key).unwrap();
+            let refused = x509_parser::verify::verify_signature(
+                &key,
+                &algorithm,
+                &BitString::new(0, &[0; 64]),
+                b"data",
+            )
+            .unwrap_err();
+            match refused {
+                X509Error::SignatureUnsupportedAlgorithm => {}
+                X509Error::SignatureVerificationError => {
+                    ours.push(name.expect("the registry has no name for it"));
+                }
+                other => panic!("{name:?}: {other}"),
+            }
+        }
+        assert_eq!(ours, find("x509-chain-signature").unwrap().allowed);
+    }
+
+    #[test]
+    fn the_registry_lists_the_forms_of_a_key_identifier() {
+        use aws_lc_rs::digest;
+        let entry = find("x509-key-identifier").unwrap();
+        let len = entry.parameter("output_bytes").unwrap() as usize;
+        let accepted = |alg| {
+            let digest = digest::digest(alg, b"key");
+            let header = [0x04, u8::try_from(len).unwrap()];
+            let octets = [&header, &digest.as_ref()[..len]].concat();
+            is_key_identifier_of(&octets, b"key")
+        };
+        let ours: Vec<_> = [
+            (&digest::SHA256, Some(Alg::Sha256)),
+            (&digest::SHA1_FOR_LEGACY_USE_ONLY, Some(Alg::Sha1)),
+            // No names in the registry: neither is an identifier.
+            (&digest::SHA384, None),
+            (&digest::SHA512, None),
+        ]
+        .into_iter()
+        .filter(|(digest, _)| accepted(digest))
+        .map(|(_, alg)| alg.expect("the registry has no name for it"))
+        .collect();
+        assert_eq!(ours, entry.allowed);
     }
 }

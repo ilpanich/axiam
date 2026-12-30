@@ -1,16 +1,15 @@
 //! Federation client-secret encryption helpers (D-10..D-13).
 //!
-//! Uses the split-output AES-256-GCM variant from `axiam_auth::crypto`
-//! (plan 04-01 Task 1) so each of `client_secret_nonce` and
-//! `client_secret_ciphertext` lands in its own DB column (D-11).
-//!
-//! The bundled variant (`aes256gcm_encrypt`/`aes256gcm_decrypt`) is NOT used
-//! here — that is exclusively for TOTP secret storage.
+//! The secret is stored in two columns, `client_secret_nonce` and
+//! `client_secret_ciphertext` (D-11), sealed by [`AtRestKeyring`] for the row it
+//! belongs to.
 
-use axiam_auth::crypto::{decrypt_separate, encrypt_separate};
+use axiam_core::at_rest::{
+    AT_REST_FORMAT_VAR, AtRestFormat, AtRestKeyring, Location, SealedSplit, Stored,
+};
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::repository::{AuditLogRepository, FederationConfigRepository};
-use tracing::error;
+use tracing::{error, warn};
 use uuid::Uuid;
 
 use crate::error::FederationError;
@@ -32,33 +31,30 @@ pub fn current_key_version() -> i64 {
 // Encrypt / decrypt
 // ---------------------------------------------------------------------------
 
-/// Encrypt a federation `client_secret` using AES-256-GCM with a fresh nonce.
-///
-/// Returns `(nonce_b64, ciphertext_b64)` for storage in the
-/// `client_secret_nonce` and `client_secret_ciphertext` columns (D-11).
-///
-/// Uses [`axiam_auth::crypto::encrypt_separate`] — do NOT use the bundled
-/// `aes256gcm_encrypt` function which is reserved for TOTP storage.
+/// Seal a federation `client_secret` for the two columns of the row `at` (D-11).
 pub fn encrypt_client_secret(
-    key: &[u8; 32],
+    keyring: &AtRestKeyring,
+    at: &Location,
     plaintext: &str,
-) -> Result<(String, String), FederationError> {
-    encrypt_separate(key, plaintext.as_bytes())
+) -> Result<SealedSplit, FederationError> {
+    keyring
+        .seal_split(at, plaintext.as_bytes())
         .map_err(|e| FederationError::CryptoError(e.to_string()))
 }
 
-/// Decrypt a federation `client_secret` from the split-column format (D-11).
-///
-/// Accepts base64-encoded `nonce_b64` and `ciphertext_b64` as stored in the
-/// `client_secret_nonce` and `client_secret_ciphertext` columns.
+/// Open the `client_secret` stored in the two columns of the row `at` (D-11).
 pub fn decrypt_client_secret(
-    key: &[u8; 32],
-    nonce_b64: &str,
-    ciphertext_b64: &str,
+    keyring: &AtRestKeyring,
+    at: &Location,
+    nonce: Option<&str>,
+    ciphertext: &str,
 ) -> Result<String, FederationError> {
-    let bytes = decrypt_separate(key, nonce_b64, ciphertext_b64)
+    let bytes = keyring
+        .open(at, Stored::Split { nonce, ciphertext })
         .map_err(|e| FederationError::CryptoError(e.to_string()))?;
-    String::from_utf8(bytes).map_err(|e| FederationError::CryptoError(format!("UTF-8 decode: {e}")))
+    std::str::from_utf8(&bytes)
+        .map(str::to_owned)
+        .map_err(|e| FederationError::CryptoError(format!("UTF-8 decode: {e}")))
 }
 
 /// Resolve the effective `client_secret` for a federation config, with
@@ -67,26 +63,34 @@ pub fn decrypt_client_secret(
 ///
 /// Resolution order:
 ///
-/// 1. If `client_secret_nonce` and `client_secret_ciphertext` are both present
-///    → decrypt and return.
+/// 1. If `client_secret_ciphertext` is present → decrypt and return. The nonce
+///    column does not decide: beside an envelope it is empty.
 /// 2. If only the legacy plaintext `client_secret` is present (pre-backfill
-///    row still in flight) → return as-is (fallback for deploy window).
+///    row still in flight) → return as-is (fallback for deploy window), except
+///    under `envelope_only`: anybody who can write to the database can write
+///    such a secret, without any key.
 /// 3. Otherwise → `Err(FederationError::ConfigIncomplete)`.
 pub fn decrypt_client_secret_or_legacy(
-    key: &[u8; 32],
-    nonce_b64: Option<&str>,
-    ciphertext_b64: Option<&str>,
+    keyring: &AtRestKeyring,
+    at: &Location,
+    nonce: Option<&str>,
+    ciphertext: Option<&str>,
     legacy_plaintext: &str,
 ) -> Result<String, FederationError> {
-    match (nonce_b64, ciphertext_b64) {
-        (Some(n), Some(c)) => decrypt_client_secret(key, n, c),
-        _ if !legacy_plaintext.is_empty() => {
+    match ciphertext {
+        Some(ciphertext) => decrypt_client_secret(keyring, at, nonce, ciphertext),
+        None if !legacy_plaintext.is_empty() && keyring.format() == AtRestFormat::EnvelopeOnly => {
+            Err(FederationError::CryptoError(format!(
+                "{at}: an unencrypted value, refused by {AT_REST_FORMAT_VAR}=envelope_only"
+            )))
+        }
+        None if !legacy_plaintext.is_empty() => {
             // Decrypt-or-legacy fallback: backfill has not run yet for this row.
             // This code path is only active during the brief boot window between
             // DB migration and the backfill task completing.
             Ok(legacy_plaintext.to_string())
         }
-        _ => Err(FederationError::ConfigIncomplete),
+        None => Err(FederationError::ConfigIncomplete),
     }
 }
 
@@ -104,11 +108,14 @@ pub fn decrypt_client_secret_or_legacy(
 /// Per-row errors are logged and skipped — the loop continues to the next row.
 /// The failed rows will be retried on the next boot.
 ///
+/// Under `envelope_only` no row is migrated: an encrypted value would be
+/// accepted from then on, whoever wrote it. The rows are named in a warning.
+///
 /// Returns the number of rows successfully migrated.
 pub async fn migrate_plaintext_federation_secrets<FR, AR>(
     fed_repo: &FR,
     audit_repo: &AR,
-    key: &[u8; 32],
+    keyring: &AtRestKeyring,
 ) -> Result<usize, axiam_core::error::AxiamError>
 where
     FR: FederationConfigRepository,
@@ -123,8 +130,21 @@ where
             continue;
         }
 
-        let (nonce_b64, ct_b64) = match encrypt_client_secret(key, plaintext) {
-            Ok(pair) => pair,
+        if keyring.format() == AtRestFormat::EnvelopeOnly {
+            warn!(
+                config_id = %config.id,
+                tenant_id = %config.tenant_id,
+                "this federation configuration has an unencrypted client secret, which \
+                 {AT_REST_FORMAT_VAR}=envelope_only refuses. Enter the secret again. If the \
+                 stored one is genuine, start the server once with \
+                 {AT_REST_FORMAT_VAR}=envelope instead, which encrypts it"
+            );
+            continue;
+        }
+
+        let at = Location::federation_client_secret(config.tenant_id, config.id);
+        let sealed = match encrypt_client_secret(keyring, &at, plaintext) {
+            Ok(sealed) => sealed,
             Err(e) => {
                 error!(
                     config_id = %config.id,
@@ -140,8 +160,8 @@ where
             .set_encrypted_secret(
                 config.tenant_id,
                 config.id,
-                nonce_b64,
-                ct_b64,
+                sealed.nonce,
+                sealed.ciphertext,
                 current_key_version(),
             )
             .await

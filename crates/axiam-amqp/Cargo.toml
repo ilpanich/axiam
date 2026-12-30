@@ -34,8 +34,10 @@ uuid = { workspace = true }
 [dev-dependencies]
 # The R101W4-01 probe drives request rows through the real audit middleware.
 actix-web = { workspace = true }
-axiam-test-support = { workspace = true }
+axiam-test-support = { workspace = true, features = ["wiremock"] }
 axiam-db = { workspace = true }
+# The broker's management API: accounts with fewer rights, channel counts.
+reqwest = { workspace = true }
 surrealdb = { workspace = true, features = ["kv-mem"] }
 tokio-test = { workspace = true }
 tracing-subscriber = { workspace = true }

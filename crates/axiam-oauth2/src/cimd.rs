@@ -1016,8 +1016,9 @@ pub async fn resolve(
 mod tests {
     use super::*;
     use axiam_core::models::settings::{CimdPolicy, OidcPolicy};
+    use axiam_test_support::MockServer;
     use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{Mock, ResponseTemplate};
 
     fn cimd_policy() -> CimdPolicy {
         CimdPolicy {

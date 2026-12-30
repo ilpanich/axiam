@@ -19,6 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatDate, slugify } from "@/lib/utils";
 import { useCanActOnOrganization } from "@/lib/grantReach";
 import { getApiErrorMessage } from "@/lib/apiError";
+import { useAuthStore } from "@/stores/auth";
 
 // ─── Org form (shared between create/edit) ────────────────────────────────────
 
@@ -92,6 +93,11 @@ export function OrganizationsPage() {
     queryKey: ["organizations"],
     queryFn: orgService.list,
   });
+
+  // A deployment operator is listed every organization (#1116), and can open
+  // or change only its own.
+  const ownOrgId = useAuthStore((s) => s.user?.org_id);
+  const isForeign = (org: Organization) => !!ownOrgId && org.id !== ownOrgId;
 
   // ─── Create state ─────────────────────────────────────────────────────────────
   const [createOpen, setCreateOpen] = useState(false);
@@ -211,14 +217,17 @@ export function OrganizationsPage() {
     {
       key: "name",
       header: "Name",
-      render: (row) => (
-        <button
-          className="font-medium text-primary hover:underline focus:outline-hidden focus:underline"
-          onClick={() => navigate(`/organizations/${row.id}`)}
-        >
-          {row.name}
-        </button>
-      ),
+      render: (row) =>
+        isForeign(row) ? (
+          <span className="font-medium">{row.name}</span>
+        ) : (
+          <button
+            className="font-medium text-primary hover:underline focus:outline-hidden focus:underline"
+            onClick={() => navigate(`/organizations/${row.id}`)}
+          >
+            {row.name}
+          </button>
+        ),
     },
     {
       key: "slug",
@@ -255,7 +264,7 @@ export function OrganizationsPage() {
       width: "w-24",
       render: (row) => (
         <div className="flex items-center gap-1">
-          {canActOnOrganization && (
+          {canActOnOrganization && !isForeign(row) && (
             <>
               <button
                 aria-label={`Edit ${row.name}`}
@@ -304,6 +313,14 @@ export function OrganizationsPage() {
           ) : undefined
         }
       />
+
+      {orgs.some(isForeign) && (
+        <p className="mb-4 text-sm text-muted-foreground">
+          As a deployment operator you see every organization. One that is not
+          yours is listed only: it can be opened or changed only by an account of
+          its own.
+        </p>
+      )}
 
       <DataTable
         columns={columns}

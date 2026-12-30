@@ -493,4 +493,85 @@ mod tests {
     fn ticketer_builds() {
         assert!(ticketer().expect("aws-lc ticketer").enabled());
     }
+
+    fn policy(id: &str) -> &'static crate::crypto_policy::CryptoUse {
+        crate::crypto_policy::find(id).unwrap()
+    }
+
+    #[test]
+    fn the_registry_lists_the_groups_in_our_order() {
+        use crate::crypto_policy::Alg;
+        let ours: Vec<_> = names(&crypto_provider())
+            .into_iter()
+            .map(|group| match group {
+                NamedGroup::X25519MLKEM768 => Alg::X25519MlKem768,
+                NamedGroup::secp256r1MLKEM768 => Alg::SecP256r1MlKem768,
+                NamedGroup::secp384r1MLKEM1024 => Alg::SecP384r1MlKem1024,
+                NamedGroup::X25519 => Alg::X25519,
+                NamedGroup::secp256r1 => Alg::Secp256r1,
+                NamedGroup::secp384r1 => Alg::Secp384r1,
+                other => panic!("{other:?} is not in the registry"),
+            })
+            .collect();
+        let entry = policy("tls-key-exchange");
+        assert_eq!(ours, entry.allowed);
+        assert_eq!(ours[0], entry.current);
+    }
+
+    #[test]
+    fn the_registry_lists_the_cipher_suites_in_our_order() {
+        // rustls writes TLS13_ where the standard writes TLS_.
+        let ours: Vec<_> = crypto_provider()
+            .cipher_suites
+            .iter()
+            .map(|s| format!("{:?}", s.suite()).replace("TLS13_", "TLS_"))
+            .collect();
+        let entry = policy("tls-cipher-suites");
+        let listed: Vec<_> = entry.allowed.iter().map(|alg| alg.name()).collect();
+        assert_eq!(ours, listed);
+        assert_eq!(ours[0], entry.current.name());
+    }
+
+    #[test]
+    fn the_registry_lists_the_peer_signatures_we_verify() {
+        use crate::crypto_policy::Alg;
+        use rustls::pki_types::SignatureVerificationAlgorithm as Verifier;
+
+        let mut listed = Vec::new();
+        for alg in policy("tls-peer-signature").allowed {
+            let verifiers: &[&dyn Verifier] = match alg {
+                Alg::EcdsaP256Sha256 => &[algs::ECDSA_P256_SHA256],
+                Alg::EcdsaP256Sha384 => &[algs::ECDSA_P256_SHA384],
+                Alg::EcdsaP256Sha512 => &[algs::ECDSA_P256_SHA512],
+                Alg::EcdsaP384Sha256 => &[algs::ECDSA_P384_SHA256],
+                Alg::EcdsaP384Sha384 => &[algs::ECDSA_P384_SHA384],
+                Alg::EcdsaP384Sha512 => &[algs::ECDSA_P384_SHA512],
+                Alg::EcdsaP521Sha256 => &[algs::ECDSA_P521_SHA256],
+                Alg::EcdsaP521Sha384 => &[algs::ECDSA_P521_SHA384],
+                Alg::EcdsaP521Sha512 => &[algs::ECDSA_P521_SHA512],
+                Alg::Ed25519 => &[algs::ED25519],
+                Alg::RsaPssSha256 => &[algs::RSA_PSS_2048_8192_SHA256_LEGACY_KEY],
+                Alg::RsaPssSha384 => &[algs::RSA_PSS_2048_8192_SHA384_LEGACY_KEY],
+                Alg::RsaPssSha512 => &[algs::RSA_PSS_2048_8192_SHA512_LEGACY_KEY],
+                Alg::RsaPkcs1Sha256 => &[
+                    algs::RSA_PKCS1_2048_8192_SHA256,
+                    algs::RSA_PKCS1_2048_8192_SHA256_ABSENT_PARAMS,
+                ],
+                Alg::RsaPkcs1Sha384 => &[
+                    algs::RSA_PKCS1_2048_8192_SHA384,
+                    algs::RSA_PKCS1_2048_8192_SHA384_ABSENT_PARAMS,
+                ],
+                Alg::RsaPkcs1Sha512 => &[
+                    algs::RSA_PKCS1_2048_8192_SHA512,
+                    algs::RSA_PKCS1_2048_8192_SHA512_ABSENT_PARAMS,
+                ],
+                other => panic!("{other:?} is not a peer signature we verify"),
+            };
+            listed.extend(alg_ids(verifiers));
+        }
+        let mut ours = alg_ids(SIGNATURE_VERIFICATION.all);
+        listed.sort();
+        ours.sort();
+        assert_eq!(ours, listed);
+    }
 }

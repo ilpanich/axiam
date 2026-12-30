@@ -20,8 +20,9 @@ use axiam_email::message::EmailMessage;
 use axiam_email::provider::EmailProvider;
 use axiam_email::providers::sendgrid::SendGridProvider;
 use axiam_email::providers::smtp::SmtpProvider;
+use axiam_test_support::MockServer;
 use wiremock::matchers::method;
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 /// Answers one name from a script — the n-th question gets the n-th answer,
 /// the last answer repeats — and counts the questions.

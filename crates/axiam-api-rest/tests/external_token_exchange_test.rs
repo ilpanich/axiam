@@ -77,9 +77,7 @@ use uuid::Uuid;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
-#[path = "support/mock_idp.rs"]
-mod mock_idp;
-use mock_idp::MockServer;
+use axiam_test_support::MockServer;
 
 type TestDb = surrealdb::engine::local::Db;
 
@@ -349,6 +347,8 @@ async fn setup(spec: TrustSpec) -> Fixture {
     let fed_repo = SurrealFederationConfigRepository::new(db.clone());
     let config = fed_repo
         .create(CreateFederationConfig {
+            id: None,
+            encrypted_client_secret: None,
             tenant_id: tenant.id,
             provider: "PartnerIdP".into(),
             protocol: FederationProtocol::OidcConnect,
@@ -447,7 +447,7 @@ macro_rules! test_app {
                         state.user_repo.clone(),
                         state.http_client.clone(),
                         Arc::clone(&state.jwks_cache),
-                        TEST_FED_ENC_KEY,
+                        TEST_FED_ENC_KEY.into(),
                     ));
                     assert!(
                         state.enable_external_token_exchange(),

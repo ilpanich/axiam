@@ -491,7 +491,9 @@ again."* There is no sign-in form and no variant-specific content, which is why
 three variants produce one file. The image does not show the request that
 earned it or whether a sign-in page came first (below).
 
-**What AXIAM does.**
+**What AXIAM does.** *Up to 1.8.0. Since 1.9.0 the refusal is redirected, with
+`invalid_request`, `state` and `iss`, when the `redirect_uri` is one the client registered; it is
+answered in place for any other URI. See "Since then" below.*
 
 - A client registered `require_par` that reaches `/oauth2/authorize` without a
   pushed request is refused `OAuth2Error::ParRequired`, wire code
@@ -572,7 +574,7 @@ instead: when the error is redirected to the client's callback as `invalid_reque
 AXIAM does not do that by decision (B5: the `redirect_uri` arrived by the channel
 `require_par` forbids), and the module accepts the page. No change is proposed.
 
-**Since then (unreleased).** AXIAM does redirect it, when and only when the
+**Since then (1.9.0).** AXIAM does redirect it, when and only when the
 `redirect_uri` matches one the client registered: RFC 6749 §4.1.2.1 withholds the
 redirect from an *invalid* URI, and a registered one is not. What travels is
 `invalid_request`, `state` and `iss`. Any other URI is still refused in place. The
@@ -923,6 +925,8 @@ something the repository cannot decide. Items 1 to 3 are the Basic OP entries'
    the login hop, on both mounts (see the entry). The sign-off run should confirm
    the screenshot of `ensure-unsigned-authorization-request-without-using-par-fails`
    with no sign-in before it; the 2026-09-25 verdict did not depend on it.
+   *Since 1.9.0 the refusal reaches a registered `redirect_uri` as a redirect, still
+   before the login hop; the module then ends `PASSED` with no screenshot.*
 7. **The stale `false`.** The 2026-09-18 and 2026-09-25 evidence READMEs say
    discovery publishes `claims_parameter_supported: false`, though the code and
    its test say `true`. They are dated receipts and are not rewritten; the

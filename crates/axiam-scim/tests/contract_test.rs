@@ -766,6 +766,45 @@ async fn unprivileged_tenant_user_is_forbidden_on_every_verb() {
     }
 }
 
+/// The permission is decided before the body is read: a caller without it learns
+/// nothing about the body, whatever is wrong with it. The gate over every REST
+/// route is `permission_before_body_test` of `axiam-api-rest`.
+#[actix_rt::test]
+async fn an_unprivileged_caller_is_forbidden_before_the_body_is_read() {
+    let (db, org_id, tenant_id) = setup_tenant().await;
+    let auth = test_auth_config();
+    let authz = make_authz(&db);
+    let app = test_app!(db, auth, authz);
+    let viewer = scim_unprivileged_user(&db, tenant_id).await;
+    let token = mint_token(&auth, viewer, tenant_id, org_id);
+
+    let mut late = Vec::new();
+    for resource in ["Users", "Groups"] {
+        let item = format!("{resource}/{}", Uuid::new_v4());
+        for (method, path) in [("POST", resource), ("PUT", &item), ("PATCH", &item)] {
+            for (content_type, body) in [
+                ("application/scim+json", b"{\"userName\": ".to_vec()),
+                ("application/scim+json", vec![b' '; 1 << 20]),
+                ("text/plain", b"userName".to_vec()),
+            ] {
+                let req = test::TestRequest::default()
+                    .peer_addr(bench_peer())
+                    .method(method.parse().unwrap())
+                    .uri(&format!("/scim/v2/{path}"))
+                    .insert_header(bearer(&token))
+                    .insert_header(("Content-Type", content_type))
+                    .set_payload(body)
+                    .to_request();
+                let status = test::call_service(&app, req).await.status().as_u16();
+                if status != 403 {
+                    late.push(format!("{method} {resource}: {status}"));
+                }
+            }
+        }
+    }
+    assert!(late.is_empty(), "answered about the body: {late:?}");
+}
+
 #[actix_rt::test]
 async fn least_privilege_scim_only_role_is_sufficient() {
     let (db, org_id, tenant_id) = setup_tenant().await;

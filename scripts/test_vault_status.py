@@ -8,6 +8,7 @@ import pathlib
 import re
 import unittest
 
+from test_vault_seed_payload import server_secret_names
 from vault_status_report import (
     CA_KEY_DATA_PROBE,
     CA_KEY_METADATA_PROBE,
@@ -64,6 +65,36 @@ class SecretPresence(unittest.TestCase):
         body = {"data": {"data": {"auth_pepper_previous": "x"}}}
         self.assertEqual(unexpected_fields(body), [])
         self.assertNotIn("auth_pepper_previous", secret_presence(body))
+
+    def test_the_jwt_rollover_keys_are_known_but_not_expected(self):
+        names = ["jwt_next_public_keys_pem", "jwt_previous_public_keys_pem"]
+        body = {"data": {"data": {name: "x" for name in names}}}
+        self.assertEqual(unexpected_fields(body), [])
+        for name in names:
+            self.assertNotIn(name, secret_presence(body))
+
+    def test_the_previous_encryption_keys_are_known_but_not_expected(self):
+        names = [
+            f"{name}_previous"
+            for name in (
+                "mfa_encryption_key",
+                "federation_encryption_key",
+                "email_encryption_key",
+                "directory_encryption_key",
+                "pki_encryption_key",
+                "opaque_setup_key",
+                "opaque_session_key",
+            )
+        ]
+        body = {"data": {"data": {name: "x" for name in names}}}
+        self.assertEqual(unexpected_fields(body), [])
+        for name in names:
+            self.assertNotIn(name, secret_presence(body))
+
+    def test_every_secret_the_server_reads_is_known(self):
+        # Otherwise the report calls a key AXIAM needs one it never reads.
+        body = {"data": {"data": {name: "x" for name in server_secret_names()}}}
+        self.assertEqual(unexpected_fields(body), [])
 
     def test_a_response_with_no_data_is_all_missing(self):
         self.assertEqual(len(secret_presence({})), len(EXPECTED))

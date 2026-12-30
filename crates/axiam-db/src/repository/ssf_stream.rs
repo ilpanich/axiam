@@ -17,7 +17,7 @@
 //! the ciphertext never leaves the datastore except through
 //! [`SurrealSsfStreamRepository::decrypt_authorization_header`].
 
-use axiam_auth::crypto::{decrypt_separate, encrypt_separate};
+use axiam_core::at_rest::{AtRestKeyring, Location, SealedSplit};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
 use axiam_core::models::ssf::{
@@ -35,7 +35,7 @@ use zeroize::Zeroizing;
 use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{
-    CountRow, classify_write_error, delete_existence_guard, map_delete_errors, paginate,
+    CountRow, classify_write_error, delete_existence_guard, map_delete_errors, open_text, paginate,
     parse_uuid, search_bind, search_filter, take_first_or_not_found,
 };
 
@@ -130,14 +130,14 @@ const SET_CLAUSE: &str = "receiver_client_id = $receiver_client_id, audience = $
 /// SurrealDB implementation of [`SsfStreamRepository`].
 pub struct SurrealSsfStreamRepository<C: Connection> {
     db: DbHandle<C>,
-    key: Option<[u8; 32]>,
+    key: Option<AtRestKeyring>,
 }
 
 impl<C: Connection> Clone for SurrealSsfStreamRepository<C> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
-            key: self.key,
+            key: self.key.clone(),
         }
     }
 }
@@ -151,18 +151,11 @@ impl<C: Connection> std::fmt::Debug for SurrealSsfStreamRepository<C> {
     }
 }
 
-/// Encrypt the header, returning `(nonce_b64, ciphertext_b64)`. The error
-/// carries no detail.
-fn seal(key: &[u8; 32], header: &str) -> AxiamResult<(String, String)> {
-    encrypt_separate(key, header.as_bytes())
-        .map_err(|_| AxiamError::Crypto("the SSF push credential could not be encrypted".into()))
-}
-
 impl<C: Connection> SurrealSsfStreamRepository<C> {
     /// Build the repository. `key` is the 256-bit `pki_encryption_key`, or
     /// `None` when it is not configured: then a write that sets a push header
     /// is refused and everything else works.
-    pub fn new(db: impl Into<DbHandle<C>>, key: Option<[u8; 32]>) -> Self {
+    pub fn new(db: impl Into<DbHandle<C>>, key: Option<AtRestKeyring>) -> Self {
         Self { db: db.into(), key }
     }
 
@@ -181,12 +174,13 @@ impl<C: Connection> SurrealSsfStreamRepository<C> {
         )
     }
 
-    fn sealed(&self, header: &str) -> AxiamResult<(String, String)> {
+    fn sealed(&self, tenant_id: Uuid, id: Uuid, header: &str) -> AxiamResult<SealedSplit> {
         let key = self
             .key
             .as_ref()
             .ok_or_else(|| AxiamError::ServiceUnavailable(Self::missing_key_message()))?;
-        seal(key, header)
+        let at = Location::ssf_stream_auth_header(tenant_id, id);
+        Ok(key.seal_split(&at, header.as_bytes())?)
     }
 
     async fn fetch(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<Option<SsfStream>> {
@@ -234,16 +228,15 @@ impl<C: Connection> SurrealSsfStreamRepository<C> {
 
 impl<C: Connection> SsfStreamRepository for SurrealSsfStreamRepository<C> {
     async fn create(&self, input: NewSsfStream) -> AxiamResult<SsfStream> {
-        let sealed = match input.authorization_header.as_ref() {
-            Some(header) => Some(self.sealed(header)?),
-            None => None,
-        };
-        let (nonce, ciphertext) = match sealed {
-            Some((n, c)) => (Some(n), Some(c)),
+        let id = new_id();
+        let (nonce, ciphertext) = match input.authorization_header.as_ref() {
+            Some(header) => {
+                let sealed = self.sealed(input.tenant_id, id, header)?;
+                (sealed.nonce, Some(sealed.ciphertext))
+            }
             None => (None, None),
         };
         let key_version = ciphertext.as_ref().map(|_| SECRET_KEY_VERSION);
-        let id = new_id();
         let tenant_id = input.tenant_id;
         let result = self
             .db
@@ -374,12 +367,12 @@ impl<C: Connection> SsfStreamRepository for SurrealSsfStreamRepository<C> {
         let (secret_clause, ciphertext, nonce) = match &update.authorization_header {
             SecretChange::Keep => ("", None, None),
             SecretChange::Set(header) => {
-                let (n, c) = self.sealed(header)?;
+                let sealed = self.sealed(tenant_id, id, header)?;
                 (
                     ", auth_header_ciphertext = $ciphertext, auth_header_nonce = $nonce, \
                      secret_key_version = $key_version",
-                    Some(c),
-                    Some(n),
+                    Some(sealed.ciphertext),
+                    sealed.nonce,
                 )
             }
             SecretChange::Clear => (
@@ -509,25 +502,15 @@ impl<C: Connection> SsfStreamRepository for SurrealSsfStreamRepository<C> {
             }
             .into());
         };
-        let (Some(ciphertext), Some(nonce)) = (row.auth_header_ciphertext, row.auth_header_nonce)
-        else {
+        let Some(ciphertext) = row.auth_header_ciphertext else {
             return Ok(None);
         };
         let key = self
             .key
             .as_ref()
             .ok_or_else(|| AxiamError::ServiceUnavailable(Self::missing_key_message()))?;
-        let plaintext = decrypt_separate(key, &nonce, &ciphertext).map_err(|_| {
-            AxiamError::Crypto(
-                "the SSF push credential could not be decrypted: the stored value does not \
-                 match the configured pki_encryption_key"
-                    .into(),
-            )
-        })?;
-        let text = String::from_utf8(plaintext).map_err(|_| {
-            AxiamError::Crypto("the decrypted SSF push credential is not valid UTF-8".into())
-        })?;
-        Ok(Some(Zeroizing::new(text)))
+        let at = Location::ssf_stream_auth_header(tenant_id, id);
+        open_text(key, &at, row.auth_header_nonce.as_deref(), &ciphertext).map(Some)
     }
 
     async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {

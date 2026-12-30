@@ -250,7 +250,7 @@ impl World {
         db.use_ns("test").use_db("test").await.unwrap();
         axiam_db::run_migrations(&db).await.unwrap();
         let queue = Arc::new(Queue::default());
-        let targets = SurrealScimTargetRepository::new(db.clone(), Some(sealing()));
+        let targets = SurrealScimTargetRepository::new(db.clone(), Some(sealing().into()));
         // The wiring of `axiam-server`: one shared late-bound sink, bound to the
         // provisioner over the target registry and the dispatcher.
         let sink: Arc<Late<dyn ProvisioningSink>> = Arc::default();

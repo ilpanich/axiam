@@ -76,9 +76,10 @@ channels:
 
   axiam.authz.request.dlq:
     description: >-
-      Dead-letter queue for `axiam.authz.request` poison messages (CQ-B05).
-      Not consumed by the running application in normal operation; retained
-      for operator inspection/replay.
+      Dead-letter queue for `axiam.authz.request` poison messages (CQ-B05),
+      reached through the durable fanout exchange of the same name (since
+      1.9.0; the broker dropped them before). Not consumed by AXIAM. It has no
+      limit of its own: messages stay until an operator removes them.
     bindings:
       amqp:
         is: queue
@@ -142,9 +143,10 @@ channels:
 
   axiam.audit.events.dlq:
     description: >-
-      Dead-letter queue for `axiam.audit.events` poison messages (CQ-B05).
-      Not consumed by the running application in normal operation; retained
-      for operator inspection/replay.
+      Dead-letter queue for `axiam.audit.events` poison messages (CQ-B05),
+      reached through the durable fanout exchange of the same name (since
+      1.9.0; the broker dropped them before). Not consumed by AXIAM. It has no
+      limit of its own: messages stay until an operator removes them.
     bindings:
       amqp:
         is: queue
@@ -176,8 +178,9 @@ channels:
   axiam.mail.outbound:
     description: >-
       Outbound async mail delivery queue (D-14) (queue: `axiam.mail.outbound`,
-      durable). Consumed by AXIAM's mail-delivery worker; messages exhausted
-      after retry route to `axiam.mail.outbound.dlq`.
+      durable). Consumed by AXIAM's mail-delivery worker. A mail that cannot
+      be delivered, or is refused, is dropped and not kept anywhere: it holds an
+      address and often a link that still works.
     bindings:
       amqp:
         is: queue
@@ -192,9 +195,9 @@ channels:
 
   axiam.mail.outbound.dlq:
     description: >-
-      Dead-letter queue for `axiam.mail.outbound` exhausted-retry messages
-      (D-14). Not consumed by the running application in normal operation;
-      retained for operator inspection/replay.
+      Declared, and named by `axiam.mail.outbound` as its dead-letter exchange,
+      but unused: no exchange of that name exists, on purpose, so the broker
+      drops a failed mail and this queue stays empty.
     bindings:
       amqp:
         is: queue
@@ -203,7 +206,7 @@ channels:
           durable: true
           autoDelete: false
     publish:
-      summary: A mail job exhausted its retries and is dead-lettered here.
+      summary: Nothing is published here.
       message:
         $ref: '#/components/messages/OutboundMailMessage'
 

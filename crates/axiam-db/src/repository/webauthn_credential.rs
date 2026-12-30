@@ -3,7 +3,7 @@
 use axiam_core::error::AxiamResult;
 use axiam_core::id::new_id;
 use axiam_core::models::webauthn_credential::{
-    CreateWebauthnCredential, WebauthnCredential, WebauthnCredentialType,
+    CreateWebauthnCredential, WebauthnCredential, WebauthnCredentialPage, WebauthnCredentialType,
 };
 use axiam_core::repository::{ProofKind, ProofReplayRepository, WebauthnCredentialRepository};
 use chrono::{DateTime, Utc};
@@ -37,6 +37,8 @@ struct WebauthnCredentialRow {
     attestation_format: Option<String>,
     attested: bool,
     authenticator_name: Option<String>,
+    // Absent until recorded (v151); `sign_count` is not read back at all.
+    algorithm: Option<String>,
 }
 
 #[derive(Debug, SurrealValue)]
@@ -55,6 +57,8 @@ struct WebauthnCredentialRowWithId {
     attestation_format: Option<String>,
     attested: bool,
     authenticator_name: Option<String>,
+    // Absent until recorded (v151); `sign_count` is not read back at all.
+    algorithm: Option<String>,
 }
 
 /// The row [`WebauthnCredentialRepository::advance_sign_count`] wrote, if any.
@@ -107,6 +111,7 @@ fn row_to_credential(row: WebauthnCredentialRow, id: Uuid) -> Result<WebauthnCre
         attestation_format: row.attestation_format,
         attested: row.attested,
         authenticator_name: row.authenticator_name,
+        algorithm: row.algorithm,
     })
 }
 
@@ -135,6 +140,7 @@ impl WebauthnCredentialRowWithId {
             attestation_format: self.attestation_format,
             attested: self.attested,
             authenticator_name: self.authenticator_name,
+            algorithm: self.algorithm,
         })
     }
 }
@@ -172,7 +178,8 @@ impl<C: Connection> WebauthnCredentialRepository for SurrealWebauthnCredentialRe
                  aaguid = $aaguid, \
                  attestation_format = $attestation_format, \
                  attested = $attested, \
-                 authenticator_name = $authenticator_name",
+                 authenticator_name = $authenticator_name, \
+                 algorithm = $algorithm",
             )
             .bind(("id", id_str.clone()))
             .bind(("tenant_id", input.tenant_id.to_string()))
@@ -188,6 +195,7 @@ impl<C: Connection> WebauthnCredentialRepository for SurrealWebauthnCredentialRe
             .bind(("attestation_format", input.attestation_format))
             .bind(("attested", input.attested))
             .bind(("authenticator_name", input.authenticator_name))
+            .bind(("algorithm", input.algorithm))
             .await
             .map_err(DbError::from)?;
 
@@ -269,6 +277,71 @@ impl<C: Connection> WebauthnCredentialRepository for SurrealWebauthnCredentialRe
         rows.into_iter()
             .map(|r| r.try_into_credential().map_err(Into::into))
             .collect()
+    }
+
+    async fn list_without_algorithm(
+        &self,
+        after: Option<String>,
+        limit: u32,
+    ) -> AxiamResult<WebauthnCredentialPage> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT <string> meta::id(id) AS record_id, * \
+                 FROM webauthn_credential \
+                 WHERE algorithm = NONE \
+                 AND ($after = NONE OR <string> meta::id(id) > $after) \
+                 ORDER BY record_id LIMIT $limit",
+            )
+            .bind(("after", after))
+            .bind(("limit", i64::from(limit)))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(DbError::from)?;
+        let rows: Vec<surrealdb_types::Value> = result.take(0).map_err(DbError::from)?;
+        let mut page = WebauthnCredentialPage::default();
+        for row in rows {
+            // The cursor moves over every row, decoded or not.
+            if let surrealdb_types::Value::String(id) = row.get("record_id") {
+                page.next = Some(id.clone());
+            }
+            match WebauthnCredentialRowWithId::from_value(row)
+                .ok()
+                .and_then(|row| row.try_into_credential().ok())
+            {
+                Some(credential) => page.credentials.push(credential),
+                None => page.undecodable += 1,
+            }
+        }
+        Ok(page)
+    }
+
+    async fn set_algorithm(&self, tenant_id: Uuid, id: Uuid, algorithm: &str) -> AxiamResult<bool> {
+        let (id, tenant) = (id.to_string(), tenant_id.to_string());
+        let written = crate::helpers::retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE type::record('webauthn_credential', $id) SET \
+                     algorithm = $algorithm \
+                     WHERE tenant_id = $tenant_id AND algorithm = NONE \
+                     RETURN VALUE algorithm",
+                )
+                .bind(("id", id.clone()))
+                .bind(("tenant_id", tenant.clone()))
+                .bind(("algorithm", algorithm.to_string()))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "webauthn_credential"))?;
+            let rows: Vec<String> = result.take(0).map_err(DbError::from)?;
+            Ok::<_, DbError>(!rows.is_empty())
+        })
+        .await?;
+        Ok(written)
     }
 
     async fn update_last_used(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {

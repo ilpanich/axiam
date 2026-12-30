@@ -66,10 +66,9 @@ fn resolve_keys_populates_cached_keys() {
         jwt_public_key_pem: PUB_PEM.into(),
         ..Default::default()
     };
-    assert!(c.jwt_encoding_key.is_none());
+    assert!(c.jwt_keyring.is_none());
     c.resolve_keys().expect("valid PEM must resolve");
-    assert!(c.jwt_encoding_key.is_some());
-    assert!(c.jwt_decoding_key.is_some());
+    assert!(c.jwt_keyring.is_some());
 }
 
 #[test]
@@ -100,4 +99,24 @@ fn deserializes_from_empty_object_using_defaults() {
     let c: AuthConfig = serde_json::from_str("{}").unwrap();
     assert_eq!(c.jwt_issuer, "axiam");
     assert!(c.cookie_secure);
+}
+
+/// A fresh Ed25519 pair: `(private PEM, public PEM)`.
+fn key_pair() -> (String, String) {
+    let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("an Ed25519 key");
+    (pair.serialize_pem(), pair.public_key_pem())
+}
+
+/// Two good halves of two pairs: such a server signed tokens that it then
+/// refused itself, so it must not start (#1104).
+#[test]
+fn resolve_keys_refuses_halves_of_two_key_pairs() {
+    let mut c = AuthConfig {
+        jwt_private_key_pem: key_pair().0,
+        jwt_public_key_pem: key_pair().1,
+        ..Default::default()
+    };
+    let err = c.resolve_keys().expect_err("the halves do not match");
+    assert!(err.contains("AXIAM__AUTH__JWT_PRIVATE_KEY_PEM"));
+    assert!(err.contains("AXIAM__AUTH__JWT_PUBLIC_KEY_PEM"));
 }

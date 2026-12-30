@@ -12,8 +12,8 @@
 //! All three use the **default (nameless) exchange** with an explicit
 //! `x-dead-letter-routing-key`, which is the form RabbitMQ routes correctly
 //! (a bare queue *name* in `x-dead-letter-exchange`, as the older queues in
-//! `AmqpManager::declare_queues` have it, silently drops dead-lettered
-//! messages). No consumer is ever attached to the retry queue; the broker, not
+//! `AmqpManager::declare_queues` have it, drops dead-lettered messages unless
+//! an exchange of that name is declared). No consumer is ever attached to the retry queue; the broker, not
 //! an in-process sleep, schedules the delay.
 
 use lapin::types::{AMQPValue, FieldTable};

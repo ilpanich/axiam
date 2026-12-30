@@ -59,3 +59,5 @@ surrealdb = { workspace = true, features = ["kv-mem"] }
 # literal) and name the request type the routes take.
 rcgen = { workspace = true }
 actix-http = { workspace = true }
+# A paused clock, for the limit on reading a body.
+tokio = { workspace = true, features = ["test-util"] }

@@ -19,9 +19,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[path = "read_then_bump_support/mod.rs"]
 mod read_then_bump_support;
 
+#[path = "../../axiam-core/tests/at_rest/release_1_8.rs"]
+mod release_1_8;
+
 use axiam_auth::config::AuthConfig;
 use axiam_auth::service::AuthService;
 use axiam_auth::webauthn::WebauthnService;
+use axiam_core::at_rest::{AtRestFormat, Location};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::session::{Amr, AuthenticationEvidence};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
@@ -186,6 +190,11 @@ struct World {
 }
 
 async fn world() -> World {
+    world_with(config()).await
+}
+
+/// A [`world`] whose passkey is stored in the form `config` writes.
+async fn world_with(config: AuthConfig) -> World {
     let dir = tempfile::TempDir::new().unwrap();
     let db = Surreal::new::<SurrealKv>(dir.path().join("race.db").to_string_lossy().into_owned())
         .await
@@ -222,36 +231,33 @@ async fn world() -> World {
         .unwrap();
 
     let authenticator = SoftAuthenticator::new();
-    let credentials = SurrealWebauthnCredentialRepository::new(db.clone());
-    credentials
+    let credential_id = URL_SAFE_NO_PAD.encode(&authenticator.cred_id);
+    let passkey_json = config
+        .mfa_keyring()
+        .unwrap()
+        .seal_text(
+            &Location::passkey(tenant.id, user.id, &credential_id),
+            authenticator.passkey_json().as_bytes(),
+        )
+        .unwrap();
+    SurrealWebauthnCredentialRepository::new(db.clone())
         .create(CreateWebauthnCredential {
             tenant_id: tenant.id,
             user_id: user.id,
-            credential_id: URL_SAFE_NO_PAD.encode(&authenticator.cred_id),
+            credential_id,
             name: "soft key".into(),
             credential_type: WebauthnCredentialType::Passkey,
-            passkey_json: axiam_auth::totp::encrypt_secret(
-                &mfa_key(),
-                authenticator.passkey_json().as_bytes(),
-            )
-            .unwrap(),
+            passkey_json,
             aaguid: None,
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap();
 
-    let webauthn = WebauthnService::new(credentials, config()).unwrap();
-    let auth = AuthService::new(
-        SurrealUserRepository::new(db.clone()),
-        SurrealSessionRepository::new(db.clone()),
-        SurrealFederationLinkRepository::new(db.clone()),
-        SurrealRefreshTokenRepository::new(db.clone()),
-        config(),
-        Arc::new(tokio::sync::Semaphore::new(4)),
-    );
+    let (webauthn, auth) = services(&db, config);
     World {
         db,
         _dir: dir,
@@ -262,6 +268,26 @@ async fn world() -> World {
         webauthn,
         auth,
     }
+}
+
+/// The two services over `db`, as a server started with `config` has them.
+fn services(
+    db: &Surreal<Db>,
+    config: AuthConfig,
+) -> (
+    WebauthnService<SurrealWebauthnCredentialRepository<Db>>,
+    Auth,
+) {
+    let credentials = SurrealWebauthnCredentialRepository::new(db.clone());
+    let auth = AuthService::new(
+        SurrealUserRepository::new(db.clone()),
+        SurrealSessionRepository::new(db.clone()),
+        SurrealFederationLinkRepository::new(db.clone()),
+        SurrealRefreshTokenRepository::new(db.clone()),
+        config.clone(),
+        Arc::new(tokio::sync::Semaphore::new(4)),
+    );
+    (WebauthnService::new(credentials, config).unwrap(), auth)
 }
 
 /// `start_authentication` (the second-factor ceremony): the challenge and the
@@ -1006,4 +1032,406 @@ async fn sa43_a_webauthn_second_factor_resets_the_counter() {
         .await
         .unwrap();
     assert_eq!(user.failed_login_attempts, 0);
+}
+
+// ---------------------------------------------------------------------------
+// #1105: the stored form of passkeys and TOTP secrets
+// ---------------------------------------------------------------------------
+//
+// Here because this file has a real passkey to sign in with, and a passkey is
+// rewritten at every sign-in.
+
+fn formatted(at_rest_format: AtRestFormat) -> AuthConfig {
+    AuthConfig {
+        at_rest_format,
+        ..config()
+    }
+}
+
+/// `config` after the MFA key was changed, with the replaced one as previous.
+fn with_new_key(config: AuthConfig) -> AuthConfig {
+    AuthConfig {
+        mfa_encryption_key: Some(release_1_8::random_key()),
+        mfa_encryption_key_previous: config.mfa_encryption_key,
+        ..config
+    }
+}
+
+impl World {
+    /// The same deployment, restarted with another configuration.
+    fn restart(&mut self, config: AuthConfig) {
+        (self.webauthn, self.auth) = services(&self.db, config);
+    }
+
+    async fn sign_in(&self, counter: u32) -> bool {
+        let started = self
+            .webauthn
+            .start_authentication(
+                self.tenant_id,
+                self.org_id,
+                self.user_id,
+                WebauthnUserVerification::Required,
+            )
+            .await;
+        let Ok((rcr, token)) = started else {
+            return false;
+        };
+        let challenge = serde_json::to_value(&rcr).unwrap()["publicKey"]["challenge"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let assertion = self.authenticator.assert(&challenge, counter, self.user_id);
+        finish(self, &token, &assertion).await
+    }
+
+    async fn stored_passkey(&self) -> String {
+        self.column("webauthn_credential", "passkey_json", self.user_id)
+            .await
+            .unwrap()
+    }
+
+    /// `field` of the row of `table` that belongs to `user`.
+    async fn column(&self, table: &str, field: &str, user: Uuid) -> Option<String> {
+        let key = if table == "user" {
+            "meta::id(id)"
+        } else {
+            "user_id"
+        };
+        let values: Vec<Option<String>> = self
+            .db
+            .query(format!(
+                "SELECT VALUE {field} FROM type::table($table) WHERE {key} = $user"
+            ))
+            .bind(("table", table.to_owned()))
+            .bind(("user", user.to_string()))
+            .await
+            .unwrap()
+            .take(0)
+            .unwrap();
+        values.into_iter().next().flatten()
+    }
+}
+
+/// The upgrade, the switch to the envelope and a key change, one after the other,
+/// with one passkey. By default 1.8 can read what a sign-in stores: until every
+/// replica is upgraded, one of 1.8 must still accept the passkey.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passkey_works_through_the_upgrade_the_envelope_and_a_key_change() {
+    let mut w = world().await;
+    let read_by_1_8 = |stored: &str| release_1_8::decrypt_text(&mfa_key(), stored).is_ok();
+    let before = w.stored_passkey().await;
+    assert!(read_by_1_8(&before));
+
+    assert!(w.sign_in(1).await);
+    let stored = w.stored_passkey().await;
+    assert_ne!(stored, before, "a sign-in stores the passkey again");
+    assert!(read_by_1_8(&stored));
+
+    w.restart(formatted(AtRestFormat::EnvelopeOnly));
+    assert!(!w.sign_in(2).await, "a legacy value is refused");
+
+    w.restart(formatted(AtRestFormat::Envelope));
+    assert!(w.sign_in(2).await);
+    let stored = w.stored_passkey().await;
+    assert!(stored.starts_with("axe1:"));
+
+    w.restart(formatted(AtRestFormat::EnvelopeOnly));
+    assert!(w.sign_in(3).await);
+
+    let changed = with_new_key(formatted(AtRestFormat::Envelope));
+    let kid = changed.mfa_keyring().unwrap().current_kid().to_owned();
+    w.restart(changed.clone());
+    assert!(w.sign_in(4).await, "the previous key opens the passkey");
+    let stored = w.stored_passkey().await;
+    assert!(
+        stored.starts_with(&format!("axe1:{kid}:")),
+        "and the new one seals it"
+    );
+
+    // Back to the form of 1.8, under the new key.
+    w.restart(AuthConfig {
+        at_rest_format: AtRestFormat::Compat18,
+        ..changed.clone()
+    });
+    assert!(w.sign_in(5).await);
+    let stored = w.stored_passkey().await;
+    let new_key = changed.mfa_encryption_key.unwrap();
+    assert!(release_1_8::decrypt_text(&new_key, &stored).is_ok());
+}
+
+/// A key change without the envelope: the previous key opens legacy values too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passkey_of_1_8_survives_a_key_change() {
+    let mut w = world().await;
+    let changed = with_new_key(config());
+    w.restart(AuthConfig {
+        mfa_encryption_key_previous: None,
+        ..changed.clone()
+    });
+    assert!(!w.sign_in(1).await);
+    w.restart(changed);
+    assert!(w.sign_in(1).await);
+}
+
+/// Both forms of a passkey that does not open: the envelope of another user, put
+/// into this one's row, and a value of another key. The owner is refused, and
+/// the log says which row and why, without a value.
+#[tokio::test]
+async fn a_passkey_that_does_not_open_is_refused_and_logged() {
+    let w = world_with(formatted(AtRestFormat::Envelope)).await;
+    let credential_id = URL_SAFE_NO_PAD.encode(&w.authenticator.cred_id);
+    let ring = formatted(AtRestFormat::Envelope).mfa_keyring().unwrap();
+    let plaintext = w.authenticator.passkey_json();
+    let moved = ring
+        .seal_text(
+            &Location::passkey(w.tenant_id, Uuid::new_v4(), &credential_id),
+            plaintext.as_bytes(),
+        )
+        .unwrap();
+    let other_key = with_new_key(config())
+        .mfa_keyring()
+        .unwrap()
+        .seal_text(
+            &Location::passkey(w.tenant_id, w.user_id, &credential_id),
+            plaintext.as_bytes(),
+        )
+        .unwrap();
+
+    for value in [moved, other_key] {
+        w.db.query("UPDATE webauthn_credential SET passkey_json = $value")
+            .bind(("value", value.clone()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        let log = Log::default();
+        let guard = tracing::subscriber::set_default(log.clone());
+        assert!(!w.sign_in(1).await);
+        drop(guard);
+
+        let lines = log.lines();
+        let line = lines
+            .iter()
+            .find(|line| line.contains("a stored passkey cannot be decrypted"))
+            .expect("the passkey is not left out silently");
+        assert!(line.starts_with("WARN"));
+        assert!(line.contains(&w.user_id.to_string()));
+        assert!(line.contains(ring.current_kid()));
+        let content = value.rsplit(':').next().unwrap();
+        assert!(!line.contains(content), "the log shows the stored value");
+    }
+}
+
+/// Every event as one line: level, then fields.
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Log {
+    fn lines(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().starts_with("axiam_auth")
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Fields<'a>(&'a mut String);
+        impl tracing::field::Visit for Fields<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                use std::fmt::Write;
+                write!(self.0, " {field}={value:?}").unwrap();
+            }
+        }
+        let mut line = event.metadata().level().to_string();
+        event.record(&mut Fields(&mut line));
+        self.0.lock().unwrap().push(line);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+fn totp_code(secret_base32: &str) -> String {
+    let secret = totp_rs::Secret::try_from_base32(secret_base32).unwrap();
+    totp_rs::Builder::new()
+        .with_algorithm(totp_rs::Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(1)
+        .with_step_duration(30)
+        .with_secret(secret.as_bytes().to_vec())
+        .with_issuer(Some("AXIAM"))
+        .with_account_name("holder@example.com")
+        .build()
+        .unwrap()
+        .generate_current()
+        .to_string()
+}
+
+/// Confirming copies the ciphertext from the pending column to the confirmed one
+/// inside the database, so what was sealed for the first must open from the
+/// second; and what belongs to one user must not open for another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_totp_secret_opens_after_its_confirmation_and_for_its_user_only() {
+    let ring = |config: &AuthConfig| config.mfa_keyring().unwrap();
+    for format in [AtRestFormat::Compat18, AtRestFormat::Envelope] {
+        let config = formatted(format);
+        let mut w = world_with(config.clone()).await;
+        let at = Location::mfa_secret(w.tenant_id, w.user_id);
+        let enrolment = w.auth.enroll_mfa(w.tenant_id, w.user_id).await.unwrap();
+        let pending = w
+            .column("user", "mfa_pending_secret", w.user_id)
+            .await
+            .unwrap();
+
+        // The key is changed between the two steps of the enrolment.
+        let changed = with_new_key(config.clone());
+        w.restart(changed.clone());
+        w.auth
+            .confirm_mfa(w.tenant_id, w.user_id, &totp_code(&enrolment.secret_base32))
+            .await
+            .unwrap();
+        let confirmed = w.column("user", "mfa_secret", w.user_id).await.unwrap();
+        assert!(confirmed == pending);
+        let opened = ring(&changed).open(&at, confirmed.as_str()).unwrap();
+        let shown = totp_rs::Secret::try_from_base32(&enrolment.secret_base32).unwrap();
+        assert!(opened.as_slice() == shown.as_bytes());
+
+        let theirs = Location::mfa_secret(w.tenant_id, Uuid::new_v4());
+        let elsewhere = ring(&changed).open(&theirs, confirmed.as_str());
+        match format {
+            // What 1.8 stores is bound to nothing: the reason for the envelope.
+            AtRestFormat::Compat18 => {
+                assert!(release_1_8::decrypt_text(&mfa_key(), &confirmed).is_ok());
+                assert!(elsewhere.is_ok());
+            }
+            _ => {
+                assert!(confirmed.starts_with("axe1:"));
+                assert!(elsewhere.is_err());
+            }
+        }
+    }
+}
+
+// #1106: the algorithm column
+
+/// Forget the recorded algorithm, as a row written by 1.8 has none.
+async fn forget_algorithm(w: &World) {
+    w.db.query("UPDATE webauthn_credential SET algorithm = NONE")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+}
+
+async fn algorithm(w: &World) -> Option<String> {
+    w.column("webauthn_credential", "algorithm", w.user_id)
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_backfill_reads_both_forms_and_the_previous_key_once() {
+    for format in [AtRestFormat::Compat18, AtRestFormat::Envelope] {
+        let mut w = world_with(formatted(format)).await;
+        assert_eq!(algorithm(&w).await, None);
+        let sealed = w.stored_passkey().await;
+
+        w.restart(with_new_key(formatted(format)));
+        let done = w.webauthn.backfill_algorithms(1, || false).await.unwrap();
+        assert_eq!((done.filled, done.skipped), (1, 0));
+        assert_eq!(algorithm(&w).await.as_deref(), Some("ES256"));
+        assert_eq!(
+            w.stored_passkey().await,
+            sealed,
+            "the passkey is not rewritten"
+        );
+
+        let again = w.webauthn.backfill_algorithms(1, || false).await.unwrap();
+        assert_eq!((again.filled, again.skipped), (0, 0), "nothing is left");
+        // A sign-in stores the passkey again and leaves the column.
+        assert!(w.sign_in(1).await);
+        assert_eq!(algorithm(&w).await.as_deref(), Some("ES256"));
+    }
+}
+
+/// A passkey that does not open is passed over once per run, and the run ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_backfill_passes_over_a_passkey_that_does_not_open() {
+    let mut w = world().await;
+    let repo = SurrealWebauthnCredentialRepository::new(w.db.clone());
+    for _ in 0..3 {
+        repo.create(CreateWebauthnCredential {
+            tenant_id: w.tenant_id,
+            user_id: Uuid::new_v4(),
+            credential_id: Uuid::new_v4().to_string(),
+            name: "broken".into(),
+            credential_type: WebauthnCredentialType::Passkey,
+            passkey_json: "not-a-sealed-value".into(),
+            aaguid: None,
+            attestation_format: None,
+            attested: false,
+            authenticator_name: None,
+            algorithm: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    let stopped = w.webauthn.backfill_algorithms(2, || true).await.unwrap();
+    assert_eq!((stopped.filled, stopped.skipped), (0, 0), "told to stop");
+
+    for _ in 0..2 {
+        let done = w.webauthn.backfill_algorithms(2, || false).await.unwrap();
+        assert_eq!(done.skipped, 3);
+    }
+    assert_eq!(algorithm(&w).await.as_deref(), Some("ES256"));
+
+    // Without the key there is nothing it can read.
+    forget_algorithm(&w).await;
+    w.restart(AuthConfig {
+        mfa_encryption_key: None,
+        ..config()
+    });
+    let done = w.webauthn.backfill_algorithms(2, || false).await.unwrap();
+    assert_eq!((done.filled, done.skipped), (0, 0));
+}
+
+/// Rows that cannot be decoded are passed over and counted, wherever they sort
+/// and even when they fill a page: the passkeys after them are still reached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_backfill_passes_over_rows_it_cannot_decode() {
+    let w = world().await;
+    forget_algorithm(&w).await;
+    let columns = "tenant_id = $tenant, credential_id = rand::uuid::v4().to_string(), \
+                   credential_type = 'Passkey', passkey_json = 'x', name = 'a'";
+    w.db.query(format!(
+        "DEFINE FIELD OVERWRITE name ON TABLE webauthn_credential TYPE option<string>; \
+         CREATE webauthn_credential:7 SET user_id = $user, {columns}; \
+         CREATE type::record('webauthn_credential', '0') SET user_id = $user, {columns}; \
+         CREATE type::record('webauthn_credential', 'zzz') SET user_id = $user, {columns}; \
+         CREATE type::record('webauthn_credential', $first) SET user_id = 'nobody', {columns}; \
+         CREATE type::record('webauthn_credential', $last) SET user_id = $user, {columns}, \
+             name = NONE;",
+    ))
+    .bind(("tenant", w.tenant_id.to_string()))
+    .bind(("user", Uuid::new_v4().to_string()))
+    .bind(("first", Uuid::nil().to_string()))
+    .bind(("last", Uuid::max().to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let done = w.webauthn.backfill_algorithms(1, || false).await.unwrap();
+    assert_eq!((done.filled, done.skipped), (1, 5));
+    assert_eq!(algorithm(&w).await.as_deref(), Some("ES256"));
+
+    // The next start: nothing left but those.
+    let done = w.webauthn.backfill_algorithms(2, || false).await.unwrap();
+    assert_eq!((done.filled, done.skipped), (0, 5));
 }

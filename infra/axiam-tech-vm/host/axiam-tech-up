@@ -135,8 +135,10 @@ wait_vault() { # wait_vault <codes regex> <what>
 }
 
 unseal_with() { # unseal_with <share>
-    vcurl -X POST --data "$(python3 -c 'import json,sys; print(json.dumps({"key": sys.argv[1]}))' "$1")" \
-        "$VAULT_ADDR/v1/sys/unseal" | vjson 'd.get("sealed", True)'
+    # Through stdin: an argument is readable in /proc/<pid>/cmdline.
+    printf '%s' "$1" \
+        | python3 -c 'import json,sys; print(json.dumps({"key": sys.stdin.read()}))' \
+        | vcurl -X POST --data @- "$VAULT_ADDR/v1/sys/unseal" | vjson 'd.get("sealed", True)'
 }
 
 init_vault() {
@@ -184,14 +186,14 @@ BANNER
     # lines below, and the server would boot with a dead token.
     say "Issuing the server's scoped token"
     local tok
-    tok="$(vcurl -H "X-Vault-Token: $root" -X POST \
+    tok="$(vcurl -H @<(printf 'X-Vault-Token: %s' "$root") -X POST \
         --data '{"policies":["axiam"],"period":"768h","renewable":true,"display_name":"axiam-server"}' \
         "$VAULT_ADDR/v1/auth/token/create-orphan" | vjson 'd["auth"]["client_token"]')" \
         || die "Could not issue the scoped token; the root token is still valid: revoke it by hand."
     ( umask 077 && printf '%s\n' "$tok" > "$TOKEN_FILE" )
 
     say "Revoking the root token"
-    vcurl -H "X-Vault-Token: $root" -X POST "$VAULT_ADDR/v1/auth/token/revoke-self" -o /dev/null
+    vcurl -H @<(printf 'X-Vault-Token: %s' "$root") -X POST "$VAULT_ADDR/v1/auth/token/revoke-self" -o /dev/null
     root=""
     ok "Vault initialised. No root token exists now; \`vault operator generate-root\` with 3 shares makes one (runbook §13.2)."
 }
@@ -253,7 +255,7 @@ WARN
 renew_token() {
     [[ -s "$TOKEN_FILE" ]] || die "$TOKEN_FILE is missing: Vault was never initialised by this script."
     local code
-    code="$(vcurl -o /dev/null -w '%{http_code}' -H "X-Vault-Token: $(cat "$TOKEN_FILE")" \
+    code="$(vcurl -o /dev/null -w '%{http_code}' -H @<(printf 'X-Vault-Token: %s' "$(cat "$TOKEN_FILE")") \
         -X POST "$VAULT_ADDR/v1/auth/token/renew-self")"
     case "$code" in
         200) ok "Server token renewed (period 768h)" ;;

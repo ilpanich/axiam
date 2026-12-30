@@ -758,6 +758,41 @@ static MIGRATIONS: &[Migration] = &[
         name: "user_no_password_version",
         sql: SCHEMA_V145,
     },
+    Migration {
+        version: 146,
+        name: "service_account_tokens_valid_after",
+        sql: SCHEMA_V146,
+    },
+    Migration {
+        version: 147,
+        name: "required_columns_backfill",
+        sql: SCHEMA_V147,
+    },
+    Migration {
+        version: 148,
+        name: "lock_report_address_history",
+        sql: SCHEMA_V148,
+    },
+    Migration {
+        version: 149,
+        name: "lock_report_enabled_signal",
+        sql: SCHEMA_V149,
+    },
+    Migration {
+        version: 150,
+        name: "directory_link_deletion_grace",
+        sql: SCHEMA_V150,
+    },
+    Migration {
+        version: 151,
+        name: "webauthn_credential_algorithm",
+        sql: SCHEMA_V151,
+    },
+    Migration {
+        version: 152,
+        name: "email_template_all_kinds",
+        sql: SCHEMA_V152,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -2853,7 +2888,7 @@ impl Default for MigrationLease {
 /// version, rather than apply a non-additive migration below the highest
 /// recorded one; an operator resolves that gap by hand. A released build
 /// never leaves such a gap — every migration added since 1.1.0 is additive but
-/// v122, v131 and v132, which a unit test over [`MIGRATIONS`] holds — so the
+/// v122, v131, v132, v147 and v152, which a unit test over [`MIGRATIONS`] holds — so the
 /// refusal is reached only by a datastore that ran a branch build. Each pending
 /// migration is applied atomically: the schema DDL and the version-record
 /// `CREATE` are wrapped in a single `BEGIN TRANSACTION … COMMIT TRANSACTION`
@@ -6708,9 +6743,179 @@ const SCHEMA_V145: &str = "\
 DEFINE FIELD IF NOT EXISTS no_password_version ON TABLE user TYPE option<int>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v146 — #1112: a secret rotation ends a service account's tokens
+// -----------------------------------------------------------------------
+//
+// Set by a rotation: tokens issued until then are refused. Optional, no
+// backfill: when an earlier release rotated a secret is not known, and its
+// tokens expire within minutes.
+const SCHEMA_V146: &str = "\
+DEFINE FIELD IF NOT EXISTS tokens_valid_after ON TABLE service_account TYPE option<datetime>;
+";
+
+// -----------------------------------------------------------------------
+// Schema v147 — #1105: required columns that old rows do not have
+// -----------------------------------------------------------------------
+//
+// v23, v35, v36, v43, v44, v52 and v109 among others added these as required
+// columns with a DEFAULT, which the engine applies to new rows only. A row from
+// before is refused at its next UPDATE, whatever that changes, `axiam-server
+// rekey` included. Each gets what its readers take for a missing one, which is
+// the DEFAULT. One statement per table: every column of the row is checked.
+const SCHEMA_V147: &str = "\
+UPDATE user SET deletion_pending = false WHERE deletion_pending = NONE;
+UPDATE webauthn_credential SET attested = false WHERE attested = NONE;
+UPDATE email_config SET reply_to_overridden = false WHERE reply_to_overridden = NONE;
+UPDATE ca_certificate SET mtls_trust_anchor = false WHERE mtls_trust_anchor = NONE;
+UPDATE federation_config SET
+    allow_sha1_signatures = allow_sha1_signatures ?? false,
+    token_exchange_enabled = token_exchange_enabled ?? false,
+    token_exchange_accepted_audiences = token_exchange_accepted_audiences ?? [],
+    token_exchange_scope_map_json = token_exchange_scope_map_json ?? '{}',
+    allow_tenant_inheritance = allow_tenant_inheritance ?? false,
+    scopes = scopes ?? [],
+    allowed_issuer_tenants = allowed_issuer_tenants ?? [],
+    require_pkce = require_pkce ?? false
+    WHERE allow_sha1_signatures = NONE OR token_exchange_enabled = NONE
+        OR token_exchange_accepted_audiences = NONE OR token_exchange_scope_map_json = NONE
+        OR allow_tenant_inheritance = NONE OR scopes = NONE
+        OR allowed_issuer_tenants = NONE OR require_pkce = NONE;
+";
+
+// -----------------------------------------------------------------------
+// Schema v148 — #1102: the address changes before an account-lock report
+// -----------------------------------------------------------------------
+//
+// Copied from the account's `email_change_notice` rows when a report is filed,
+// because those are swept while the report lasts. FLEXIBLE: the shape belongs
+// to the domain model (`AddressChange`). Optional, no backfill: a report filed
+// before has no history.
+const SCHEMA_V148: &str = "\
+DEFINE FIELD IF NOT EXISTS address_history ON TABLE account_lock_report \
+    TYPE option<array<object>> FLEXIBLE;
+";
+
+// -----------------------------------------------------------------------
+// Schema v149 — #1111: `account-enabled` for an account locked before a report
+// -----------------------------------------------------------------------
+//
+// When the `account-enabled` that answers a report's `account-disabled` was
+// taken, for an account that was `Locked` before the report. Optional, no
+// backfill: such a report from an earlier release is still owed one.
+const SCHEMA_V149: &str = "\
+DEFINE FIELD IF NOT EXISTS enabled_signalled_at ON TABLE account_lock_report \
+    TYPE option<datetime>;
+";
+
+// -----------------------------------------------------------------------
+// Schema v150 — #1121: a grace period before a vanished entry's links go
+// -----------------------------------------------------------------------
+//
+// The configured days, and when a full sync run first found the account's
+// entry gone. Both optional, no backfill: a configuration without the value
+// reads as the default, and an account deactivated by an earlier release gets
+// its time from the first run of this one.
+const SCHEMA_V150: &str = "\
+DEFINE FIELD IF NOT EXISTS link_deletion_grace_days ON TABLE directory_config \
+    TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS directory_missing_since ON TABLE user TYPE option<datetime>;
+";
+
+// -----------------------------------------------------------------------
+// Schema v151 — #1106: the COSE algorithm of each passkey
+// -----------------------------------------------------------------------
+//
+// The only copy was inside the encrypted passkey. Optional, so a replica of an
+// earlier release keeps writing rows; the server fills the empty ones at start.
+const SCHEMA_V151: &str = "\
+DEFINE FIELD IF NOT EXISTS algorithm ON TABLE webauthn_credential TYPE option<string>;
+";
+
+// -----------------------------------------------------------------------
+// Schema v152 — #1110: every template kind can be stored
+// -----------------------------------------------------------------------
+//
+// v82's list held seven of the twelve `TemplateKind`s. `OVERWRITE` because an
+// assertion cannot be widened by `IF NOT EXISTS`, so like v122 this is not
+// additive and the gap refusal applies. Every stored row satisfies the wider
+// list; nothing is rewritten.
+const SCHEMA_V152: &str = "\
+DEFINE FIELD OVERWRITE kind ON TABLE email_template TYPE string
+    ASSERT $value IN ['activation', 'password_reset', 'mfa_setup_reminder',
+                      'admin_notification', 'deletion_scheduled', 'export_ready',
+                      'ciba_approval', 'email_change_notice', 'federation_linked',
+                      'federation_link_invitation', 'federation_unlinked',
+                      'password_changed'];
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1110 — v152 restates the template-kind assertion with every kind, and
+    /// does nothing else.
+    #[test]
+    fn v152_admits_every_template_kind_and_does_nothing_else() {
+        use axiam_core::models::email_template::TemplateKind;
+        for kind in TemplateKind::ALL {
+            assert!(SCHEMA_V152.contains(&format!("'{kind}'")), "{kind}");
+        }
+        assert_eq!(SCHEMA_V152.matches(';').count(), 1);
+        assert!(SCHEMA_V152.starts_with("DEFINE FIELD OVERWRITE kind ON TABLE email_template "));
+    }
+
+    /// #1106 — v151 adds one optional field.
+    #[test]
+    fn v151_is_additive() {
+        assert!(is_additive(SCHEMA_V151));
+        assert_eq!(
+            SCHEMA_V151,
+            "DEFINE FIELD IF NOT EXISTS algorithm ON TABLE webauthn_credential \
+             TYPE option<string>;\n"
+        );
+    }
+
+    /// #1121 — v150 adds two optional fields.
+    #[test]
+    fn v150_is_additive() {
+        assert!(is_additive(SCHEMA_V150));
+        assert_eq!(SCHEMA_V150.matches("DEFINE FIELD IF NOT EXISTS").count(), 2);
+        assert_eq!(SCHEMA_V150.matches("TYPE option<").count(), 2);
+    }
+
+    /// #1111 — v149 adds one optional field.
+    #[test]
+    fn v149_is_additive() {
+        assert!(is_additive(SCHEMA_V149));
+        assert_eq!(
+            SCHEMA_V149,
+            "DEFINE FIELD IF NOT EXISTS enabled_signalled_at ON TABLE account_lock_report \
+             TYPE option<datetime>;\n"
+        );
+    }
+
+    /// #1102 — v148 adds one optional field.
+    #[test]
+    fn v148_is_additive() {
+        assert!(is_additive(SCHEMA_V148));
+        assert_eq!(
+            SCHEMA_V148,
+            "DEFINE FIELD IF NOT EXISTS address_history ON TABLE account_lock_report \
+             TYPE option<array<object>> FLEXIBLE;\n"
+        );
+    }
+
+    /// #1112 — v146 adds one optional field.
+    #[test]
+    fn v146_is_additive() {
+        assert!(is_additive(SCHEMA_V146));
+        assert_eq!(
+            SCHEMA_V146,
+            "DEFINE FIELD IF NOT EXISTS tokens_valid_after ON TABLE service_account \
+             TYPE option<datetime>;\n"
+        );
+    }
 
     /// S5g-M2 — v145 adds one optional field.
     #[test]
@@ -9338,8 +9543,21 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&145),
-            "v145 is the newest migration (S5g-M2: the optional \
+            Some(&152),
+            "v152 is the newest migration (#1110: the `email_template.kind` \
+             ASSERT admits every template kind); v151 was (#1106: the optional \
+             `webauthn_credential.algorithm`, additive, filled by the server at start); \
+             v150 was (#1121: the optional \
+             `directory_config.link_deletion_grace_days` and `user.directory_missing_since`, \
+             additive, no backfill); v149 was (#1111: the optional \
+             `account_lock_report.enabled_signalled_at`, additive, no backfill); \
+             v148 was (#1102: the optional \
+             `account_lock_report.address_history`, additive, no backfill); \
+             v147 was (#1105: fills required columns that \
+             old rows do not have, an `UPDATE` per table); \
+             v146 was (#1112: the optional \
+             `service_account.tokens_valid_after`, additive, no backfill); \
+             v145 was (S5g-M2: the optional \
              `user.no_password_version`, additive, no backfill); \
              v144 was (S5 review F2: the optional \
              `account_lock_report.previous_status`, additive, no backfill); \
@@ -9739,10 +9957,14 @@ mod tests {
         // v131 is the second (RS-1): it backfills the key of v130's index and
         // removes the index that one replaces.
         // v132 is the third (H-137): it backfills one optional field.
+        // v147 is the fourth (#1105): it fills required columns where they are
+        // missing.
+        // v152 is the fifth (#1110): it widens an assertion, as v122 did.
         let newer: Vec<&Migration> = MIGRATIONS
             .iter()
             .filter(|m| {
-                m.version > NEWEST_RELEASED_BEFORE_1_1_1 && ![122, 131, 132].contains(&m.version)
+                m.version > NEWEST_RELEASED_BEFORE_1_1_1
+                    && ![122, 131, 132, 147, 152].contains(&m.version)
             })
             .collect();
         assert!(
@@ -9763,8 +9985,8 @@ mod tests {
     /// v1 … v14 plain `DEFINE`, the `UPDATE` backfills (24, 41 … 45, 53),
     /// v42's `REMOVE`, and every `OVERWRITE` (15, 16, 23, 46, 48, 52, 67, 81,
     /// 82, 102, 122) — the twice-overwritten fields among them — RS-1's v131,
-    /// an `UPDATE` and a `REMOVE`, and H-137's v132, an `UPDATE`. Old
-    /// migrations do not change, so this set does not either.
+    /// an `UPDATE` and a `REMOVE`, H-137's v132, an `UPDATE`, #1105's v147,
+    /// `UPDATE`s, and #1110's v152, an `OVERWRITE`. Old migrations do not change, so this set does not either.
     #[test]
     fn the_additive_rule_refuses_exactly_the_reviewed_migrations() {
         let refused: Vec<u32> = MIGRATIONS
@@ -9776,7 +9998,7 @@ mod tests {
             refused,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 35, 41, 42, 43, 44,
-                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132
+                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132, 147, 152
             ]
         );
         // The #704 case stays applicable late.

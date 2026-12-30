@@ -28,6 +28,8 @@
 //!     --test amqp_recovery_test -- --ignored --test-threads=1 --nocapture
 //! ```
 
+mod broker;
+
 use std::time::Duration;
 
 use axiam_amqp::{AmqpConfig, AmqpManager};
@@ -140,4 +142,34 @@ async fn the_shared_connection_recovers_from_a_broker_restart() {
             lapin::options::QueueDeleteOptions::default(),
         )
         .await;
+}
+
+/// The decision cache of a running server, across a real broker restart: the
+/// broker comes back without the replica's queue.
+#[tokio::test]
+#[ignore = "restarts the dev RabbitMQ container; needs AXIAM_TEST_ALLOW_BROKER_RESTART=1"]
+async fn the_decision_cache_is_trusted_again_after_a_broker_restart() {
+    if std::env::var("AXIAM_TEST_ALLOW_BROKER_RESTART").as_deref() != Ok("1") {
+        eprintln!(
+            "skipped: set AXIAM_TEST_ALLOW_BROKER_RESTART=1 to let this test restart the broker"
+        );
+        return;
+    }
+
+    let replica = broker::Replica::start(&broker::connect().await);
+    replica.trusted(broker::PATIENCE).await;
+    let before = replica.cache_an_allow();
+
+    // The replica's tasks run on, as in a server.
+    let restarted = tokio::task::spawn_blocking(restart_broker);
+    broker::eventually("trust ends with the broker", async || {
+        !replica.cache.is_trusted()
+    })
+    .await;
+
+    restarted.await.expect("restarted");
+
+    replica.trusted(Duration::from_secs(90)).await;
+    assert!(!replica.has(&before), "an allow from before the restart");
+    replica.hears_the_others(&broker::connect().await).await;
 }

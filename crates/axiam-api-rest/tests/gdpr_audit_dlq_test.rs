@@ -591,6 +591,9 @@ fn replay_filter_from_docs() -> String {
         "/../../docs/deployment/README.md"
     ))
     .expect("read docs/deployment/README.md");
+    let readme = &readme[readme
+        .find("The audit dead-letter file\n")
+        .expect("the section of the recipe")..];
     let start = readme.find("jq -r '").expect("the recipe's jq command") + "jq -r '".len();
     let end = start
         + readme[start..]

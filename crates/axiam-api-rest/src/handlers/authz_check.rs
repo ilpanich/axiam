@@ -26,6 +26,8 @@ use uuid::Uuid;
 use crate::authz::{AuthzChecker, AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -171,9 +173,9 @@ pub async fn check_access<C: Connection + Clone>(
     user: AuthenticatedPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CheckAccessBody>,
+    body: DeferredJson<CheckAccessBody>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let body = body.into_inner();
+    let body = read_or_return!(body).into_inner();
     let resource_id = body.resource_id;
 
     // T-15-01: subject_id override requires authz:check_as; T-15-03: tenant_id
@@ -262,9 +264,9 @@ pub async fn batch_check_access<C: Connection + Clone>(
     user: AuthenticatedPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<BatchCheckAccessBody>,
+    body: DeferredJson<BatchCheckAccessBody>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let body = body.into_inner();
+    let body = read_or_return!(body).into_inner();
 
     // T-15-01: validate authz:check_as ONCE up front if any check uses subject_id override.
     // This is the batch's "reject the whole thing on a single bad item" gate

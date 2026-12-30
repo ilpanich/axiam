@@ -565,13 +565,11 @@ async fn self_email_change_requires_the_current_password_and_reverification() {
     assert!(reset_mails_to(&recorder.sent, "new@example.test").is_empty());
 
     // Following the link verifies the new address; recovery then reaches it.
-    // (`verify-email` is not CSRF-exempt: the browser sends its CSRF pair.)
+    // The browser that opens it need not be signed in, so no cookie is sent.
     let resp = test::call_service(
         &app,
         test::TestRequest::post()
             .peer_addr(peer())
-            .insert_header(("Cookie", format!("axiam_csrf={}", session.csrf)))
-            .insert_header(("X-CSRF-Token", session.csrf.clone()))
             .uri("/api/v1/auth/verify-email")
             .set_json(json!({ "tenant_id": f.tenant_id, "token": verification[0] }))
             .to_request(),

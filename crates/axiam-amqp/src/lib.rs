@@ -4,6 +4,7 @@ pub mod audit_consumer;
 pub mod authz_consumer;
 pub mod cache_invalidation;
 pub mod config;
+mod confirm;
 pub mod connection;
 pub mod error;
 pub mod internal_envelope;
@@ -21,7 +22,8 @@ pub mod webhook_publisher;
 
 pub use cache_invalidation::{
     CacheInvalidationPublisher, HEARTBEAT_MISS_THRESHOLD, InvalidationLiveness,
-    PublisherChannelFactory, keep_cache_invalidation_consumer, run_cache_invalidation_consumer,
+    PublisherChannelFactory, keep_cache_invalidation_consumer, keep_cache_invalidation_heartbeat,
+    run_cache_invalidation_consumer,
 };
 pub use config::{AmqpConfig, AmqpTlsConfig, InternalQueuesConfig};
 pub use connection::AmqpManager;

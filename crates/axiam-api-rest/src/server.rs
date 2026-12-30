@@ -1,6 +1,5 @@
 //! Actix-Web application factory — composable route and middleware builders.
 
-use actix_cors::Cors;
 use actix_governor::Governor;
 use actix_governor::GovernorConfig;
 use actix_governor::GovernorConfigBuilder;
@@ -8,7 +7,6 @@ use actix_governor::KeyExtractor;
 use actix_governor::governor::clock::QuantaInstant;
 use actix_governor::governor::middleware::NoOpMiddleware;
 use actix_governor::governor::middleware::RateLimitingMiddleware;
-use actix_web::http::header;
 use actix_web::web;
 use axiam_core::limiter_sweep::{self, SweepOutcome};
 use axiam_db::DbClient;
@@ -1018,6 +1016,17 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                 .route(web::post().to(handlers::email_config::test_org_email_config::<C>)),
         )
         .service(
+            web::resource("/organizations/{org_id}/email-templates")
+                .route(web::get().to(handlers::email_templates::list_org_email_templates::<C>)),
+        )
+        .service(
+            web::resource("/organizations/{org_id}/email-templates/{kind}")
+                .app_data(handlers::email_templates::json_config())
+                .route(web::get().to(handlers::email_templates::get_org_email_template::<C>))
+                .route(web::put().to(handlers::email_templates::set_org_email_template::<C>))
+                .route(web::delete().to(handlers::email_templates::delete_org_email_template::<C>)),
+        )
+        .service(
             web::resource("/organizations/{org_id}/tenants")
                 .route(web::post().to(handlers::tenants::create::<C>))
                 .route(web::get().to(handlers::tenants::list::<C>)),
@@ -1645,6 +1654,19 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                 ))
                 .route(web::post().to(handlers::email_config::test_tenant_email_config::<C>)),
         )
+        .service(
+            web::resource("/tenants/{tenant_id}/email-templates")
+                .route(web::get().to(handlers::email_templates::list_tenant_email_templates::<C>)),
+        )
+        .service(
+            web::resource("/tenants/{tenant_id}/email-templates/{kind}")
+                .app_data(handlers::email_templates::json_config())
+                .route(web::get().to(handlers::email_templates::get_tenant_email_template::<C>))
+                .route(web::put().to(handlers::email_templates::set_tenant_email_template::<C>))
+                .route(
+                    web::delete().to(handlers::email_templates::delete_tenant_email_template::<C>),
+                ),
+        )
         // --- Tenant directory (LDAP / Active Directory, G-3, T23.3.8,
         // CONTRACT §30). Reads are unlimited; the four writes — `PUT`,
         // `PATCH`, `DELETE` and the link `POST` — are each wrapped, since
@@ -2084,6 +2106,10 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                 .route(web::get().to(handlers::gdpr::list_own_consents::<C>)),
         )
         .service(
+            web::resource("/account/consents/oidc-client")
+                .route(web::get().to(handlers::gdpr::get_oidc_consent_client::<C>)),
+        )
+        .service(
             web::resource("/account/consents/oidc-scopes")
                 .route(web::post().to(handlers::gdpr::grant_oidc_scope_consent::<C>)),
         )
@@ -2162,28 +2188,6 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                 .route(web::get().to(handlers::federation::saml_metadata::<C>)),
         );
     cfg.service(api_scope);
-}
-
-/// Build CORS middleware from configuration.
-///
-/// An empty `allowed_origins` slice yields a restrictive default policy
-/// (denying cross-origin requests). A populated slice restricts CORS to the
-/// specified origins.
-pub fn build_cors(allowed_origins: &[String]) -> Cors {
-    let mut cors = Cors::default()
-        .allowed_methods(vec!["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
-        .allowed_headers(vec![
-            header::AUTHORIZATION,
-            header::CONTENT_TYPE,
-            header::ACCEPT,
-        ])
-        .allowed_header("X-CSRF-Token")
-        .max_age(3600);
-
-    for origin in allowed_origins {
-        cors = cors.allowed_origin(origin);
-    }
-    cors
 }
 
 /// The SAML 2.0 IdP's routes (T23.2.3, T23.2.4, T23.2.5, G-2):

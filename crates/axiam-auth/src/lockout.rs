@@ -233,6 +233,26 @@ pub async fn record_failed_login<U: UserRepository>(
         .await
 }
 
+/// [`record_failed_login`] for an attempt charged before its outcome is known,
+/// as an OPAQUE `login/start` is.
+pub async fn charge_attempt_in_advance<U: UserRepository>(
+    user_repo: &U,
+    policy: &LockoutPolicy,
+    tenant_id: Uuid,
+    user: &User,
+) -> AxiamResult<()> {
+    user_repo
+        .increment_failed_logins_in_advance(
+            tenant_id,
+            user.id,
+            policy.max_failed_login_attempts,
+            policy.lockout_duration_secs as i64,
+            policy.lockout_backoff_multiplier,
+            policy.max_lockout_duration_secs as i64,
+        )
+        .await
+}
+
 /// Clear the failed attempts of `user`, just read, who has signed in through an
 /// external provider: whoever holds the account has shown it, as a right
 /// password shows it (S2-R1). Never a running lockout: `false` when one is in

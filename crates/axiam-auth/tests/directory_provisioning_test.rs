@@ -925,6 +925,7 @@ async fn give_bob_everything(h: &Harness) -> Held {
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap()

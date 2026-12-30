@@ -23,9 +23,11 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 
+use super::deferred_json;
 use crate::authz::{AllowAllAuthzChecker, AuthzChecker, AuthzData, DenyAllAuthzChecker};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::extractors::body::DeferredJson;
 use crate::handlers::authz_check::{
     BatchCheckAccessBody, CheckAccessBody, batch_check_access, check_access,
 };
@@ -41,6 +43,24 @@ fn make_state(db: Surreal<TestDb>) -> web::Data<AppState<TestDb>> {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+fn check_json(check: &CheckAccessBody) -> serde_json::Value {
+    serde_json::json!({
+        "action": check.action,
+        "resource_id": check.resource_id,
+        "scope": check.scope,
+        "subject_id": check.subject_id,
+    })
+}
+
+fn single(check: CheckAccessBody) -> DeferredJson<CheckAccessBody> {
+    deferred_json(check_json(&check))
+}
+
+fn batch(batch: BatchCheckAccessBody) -> DeferredJson<BatchCheckAccessBody> {
+    let checks: Vec<_> = batch.checks.iter().map(check_json).collect();
+    deferred_json(serde_json::json!({ "checks": checks }))
+}
 
 async fn setup_db() -> Surreal<surrealdb::engine::local::Db> {
     let db = Surreal::new::<Mem>(()).await.expect("in-memory db");
@@ -168,7 +188,7 @@ async fn self_check_returns_allow() {
     let authz = make_authz(AllowAllAuthzChecker);
     let user = make_user(tenant_id, user_id);
 
-    let body = web::Json(CheckAccessBody {
+    let body = single(CheckAccessBody {
         action: "users:get".into(),
         resource_id,
         scope: None,
@@ -203,7 +223,7 @@ async fn override_without_check_as_permission_returns_403() {
     let authz = make_authz(DenyAllAuthzChecker);
     let user = make_user(tenant_id, user_id);
 
-    let body = web::Json(CheckAccessBody {
+    let body = single(CheckAccessBody {
         action: "users:get".into(),
         resource_id,
         scope: None,
@@ -235,7 +255,7 @@ async fn override_with_check_as_permission_returns_decision_and_audits() {
     let authz = make_authz(AllowAllAuthzChecker);
     let user = make_user(tenant_id, admin_id);
 
-    let body = web::Json(CheckAccessBody {
+    let body = single(CheckAccessBody {
         action: "users:get".into(),
         resource_id,
         scope: None,
@@ -315,7 +335,7 @@ async fn batch_check_returns_results_in_input_order() {
     ];
     let input_len = checks.len();
 
-    let body = web::Json(BatchCheckAccessBody { checks });
+    let body = batch(BatchCheckAccessBody { checks });
 
     let result = batch_check_access(user, authz, state, body).await;
     assert_eq!(status_code(&result), 200, "batch check should return 200");
@@ -349,7 +369,7 @@ async fn batch_override_without_check_as_returns_403() {
     let authz = make_authz(DenyAllAuthzChecker);
     let user = make_user(tenant_id, user_id);
 
-    let body = web::Json(BatchCheckAccessBody {
+    let body = batch(BatchCheckAccessBody {
         checks: vec![CheckAccessBody {
             action: "users:get".into(),
             resource_id: Uuid::new_v4(),
@@ -419,7 +439,7 @@ async fn a_check_is_evaluated_in_the_tenant_being_acted_upon() {
         caller,
         authz,
         state,
-        web::Json(CheckAccessBody {
+        single(CheckAccessBody {
             action: "sites:read".into(),
             resource_id: Uuid::new_v4(),
             scope: None,
@@ -529,7 +549,7 @@ async fn batch_check_access_matches_sequential_per_item_check_access() {
             allowed: allowed.clone(),
         });
         let user = make_user(tenant_id, user_id);
-        let body = web::Json(CheckAccessBody {
+        let body = single(CheckAccessBody {
             action: check.action.clone(),
             resource_id: check.resource_id,
             scope: check.scope.clone(),
@@ -553,7 +573,7 @@ async fn batch_check_access_matches_sequential_per_item_check_access() {
     let batch_state = web::Data::new(batch_state_inner);
     let batch_authz = make_authz(PerResourceAuthzChecker { allowed });
     let batch_user = make_user(tenant_id, user_id);
-    let batch_body = web::Json(BatchCheckAccessBody { checks });
+    let batch_body = batch(BatchCheckAccessBody { checks });
 
     let batch_result = batch_check_access(batch_user, batch_authz, batch_state, batch_body)
         .await
@@ -603,7 +623,7 @@ async fn a_machine_principal_can_run_an_authz_check() {
     let authz = make_authz(AllowAllAuthzChecker);
     let machine = make_machine(tenant_id, service_account_id);
 
-    let body = web::Json(CheckAccessBody {
+    let body = single(CheckAccessBody {
         action: "devices:report".into(),
         resource_id,
         scope: None,
@@ -637,7 +657,7 @@ async fn a_machine_principal_still_needs_check_as_to_query_another_subject() {
     let authz = make_authz(DenyAllAuthzChecker);
     let machine = make_machine(tenant_id, service_account_id);
 
-    let body = web::Json(CheckAccessBody {
+    let body = single(CheckAccessBody {
         action: "users:get".into(),
         resource_id,
         scope: None,

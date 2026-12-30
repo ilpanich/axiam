@@ -2076,6 +2076,12 @@ where
             return Err(OAuth2Error::InvalidClient(CLIENT_AUTH_FAILED.into()));
         }
 
+        // #1112: a token issued in the second of the rotation is refused, so a
+        // sign-in with a secret that is that new waits for the next one.
+        axiam_auth::machine::await_token_validity(&sa)
+            .await
+            .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
+
         // #641 (W3.7, T-472): the account row survives a tenant tombstone until
         // the purge, so a verified secret proves nothing about the tenant. It
         // is read here — after the secret and the status, as the client path
@@ -2129,6 +2135,25 @@ where
                 &scopes,
             )
             .await?;
+        // #1112: the reactors can take seconds. A secret rotated in the meantime
+        // is not the one verified above, and the token would postdate it.
+        if t_client_lookup.elapsed() >= axiam_auth::machine::ACCOUNT_READ_VALID_FOR {
+            let now = match self.service_account_repo.get_by_id(tenant_id, sa.id).await {
+                Ok(now) => now,
+                Err(AxiamError::NotFound { .. }) => {
+                    return Err(OAuth2Error::InvalidClient(CLIENT_AUTH_FAILED.into()));
+                }
+                Err(e) => return Err(OAuth2Error::ServerError(e.to_string())),
+            };
+            if now.status != UserStatus::Active || now.tokens_valid_after != sa.tokens_valid_after {
+                tracing::info!(
+                    client_id = %sa.client_id,
+                    "service-account client-credentials refused: the secret was rotated or the \
+                     account disabled while the sign-in was under way"
+                );
+                return Err(OAuth2Error::InvalidClient(CLIENT_AUTH_FAILED.into()));
+            }
+        }
         let access_token = AccessTokenSpec::service_account(
             sa.id,
             tenant_id,
@@ -3979,15 +4004,15 @@ where
                 });
             }
 
-            // H-026 — the same for a machine token, which names no session: one
-            // whose service account is disabled or gone, or whose client is
-            // deleted, is inactive at once. `Ok` for a user token.
+            // H-026, #1112 — the same for the machine principals a token names:
+            // one whose service account is disabled or gone or had its secret
+            // rotated since, and any token whose client is deleted, is inactive
+            // at once. No read for a user token that names no client.
             match axiam_auth::machine::machine_may_act(
                 &self.service_account_repo,
                 &self.client_repo,
                 tenant_id,
-                claims.sub_kind,
-                &claims.sub,
+                axiam_auth::machine::TokenPrincipal::of(claims),
             )
             .await
             {

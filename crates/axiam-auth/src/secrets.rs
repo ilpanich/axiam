@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axiam_core::error::{AxiamError, AxiamResult};
-use axiam_core::secrets::{AUTH_PEPPER_PREVIOUS, SecretProvider};
+use axiam_core::secrets::{AUTH_PEPPER_PREVIOUS, PREVIOUS_KEYS, SecretProvider, env_var_name};
 use secrecy::SecretString;
 use zeroize::Zeroizing;
 
@@ -59,6 +59,15 @@ fn parse_key(name: &str, raw: &str) -> AxiamResult<[u8; 32]> {
             v.len()
         ))
     })
+}
+
+/// [`parse_key`] for the key `name`, read from `source`: a blank previous key is
+/// none (see [`PREVIOUS_KEYS`]).
+fn parse_named_key(name: &str, source: &str, raw: &str) -> AxiamResult<Option<[u8; 32]>> {
+    if raw.trim().is_empty() && PREVIOUS_KEYS.contains(&name) {
+        return Ok(None);
+    }
+    parse_key(source, raw).map(Some)
 }
 
 // ---------------------------------------------------------------------------
@@ -93,7 +102,7 @@ impl EnvSecretProvider {
 impl SecretProvider for EnvSecretProvider {
     fn get_key(&self, name: &str) -> AxiamResult<Option<[u8; 32]>> {
         match std::env::var(Self::var_name(name)) {
-            Ok(raw) => parse_key(&Self::var_name(name), &raw).map(Some),
+            Ok(raw) => parse_named_key(name, &Self::var_name(name), &Zeroizing::new(raw)),
             // Genuinely absent, which is a configuration choice rather than a
             // failure — see the port's module docs.
             Err(_) => Ok(None),
@@ -144,7 +153,7 @@ impl SecretProvider for FileSecretProvider {
                 // a freed heap page. Not a strong control — the key is about to
                 // live in the process anyway — but free.
                 let raw = Zeroizing::new(raw);
-                parse_key(&path.display().to_string(), &raw).map(Some)
+                parse_named_key(name, &path.display().to_string(), &raw)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(AxiamError::Internal(format!(
@@ -378,8 +387,10 @@ impl VaultSecretProvider {
 
         let mut keys = HashMap::new();
         for name in key_names {
-            if let Some(raw) = fields.get(*name).and_then(|v| v.as_str()) {
-                keys.insert((*name).to_string(), parse_key(name, raw)?);
+            if let Some(raw) = fields.get(*name).and_then(|v| v.as_str())
+                && let Some(key) = parse_named_key(name, name, raw)?
+            {
+                keys.insert((*name).to_string(), key);
             }
         }
 
@@ -574,10 +585,52 @@ pub fn previous_pepper(
     Ok(provided.or(configured))
 }
 
+/// The key that a change of `current` leaves behind, or is about to introduce
+/// (#1105), read from the provider as `name`.
+///
+/// Refused without a current key: nothing would be written, and the values that
+/// still need a key would look readable. Equal to the current key it is ignored
+/// with a warning, for the change it was meant for has not happened.
+pub fn previous_key(
+    provider: &dyn SecretProvider,
+    name: &str,
+    current: Option<&[u8; 32]>,
+) -> AxiamResult<Option<[u8; 32]>> {
+    let Some(previous) = provider.get_key(name)? else {
+        return Ok(None);
+    };
+    match current {
+        None => Err(AxiamError::Internal(format!(
+            "{name} is set and {} is not: a previous key is only for reading beside a current \
+             one (under the env provider the variables are {} and {})",
+            name.trim_end_matches("_previous"),
+            env_var_name(name),
+            env_var_name(name.trim_end_matches("_previous")),
+        ))),
+        Some(current) if *current == previous => {
+            tracing::warn!(
+                key = name,
+                "the previous key is the same as the current one and is ignored"
+            );
+            Ok(None)
+        }
+        Some(_) => {
+            tracing::info!(
+                key = name,
+                provider = provider.describe(),
+                "previous key loaded"
+            );
+            Ok(Some(previous))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axiam_core::secrets::{OPAQUE_SESSION_KEY, OPAQUE_SETUP_KEY};
+    use axiam_core::secrets::{
+        MFA_ENCRYPTION_KEY, MFA_ENCRYPTION_KEY_PREVIOUS, OPAQUE_SESSION_KEY, OPAQUE_SETUP_KEY,
+    };
     use secrecy::ExposeSecret;
 
     /// A key minted per call rather than written as a literal.
@@ -885,5 +938,57 @@ mod tests {
         std::fs::write(&file, "provided\n").unwrap();
         assert_eq!(read(Some("configured")).as_deref(), Some("provided"));
         assert_eq!(read(None).as_deref(), Some("provided"));
+    }
+
+    /// Outside a key change a Secret has an empty field for the previous key. For
+    /// any other key a blank value is a mistake and stays an error.
+    #[test]
+    fn a_blank_previous_key_is_none_and_a_blank_current_one_an_error() {
+        let _guard = env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let file = FileSecretProvider::new(dir.path());
+        let var = EnvSecretProvider::var_name(MFA_ENCRYPTION_KEY_PREVIOUS);
+        for blank in ["", " \n"] {
+            std::fs::write(file.path_for(MFA_ENCRYPTION_KEY_PREVIOUS), blank).unwrap();
+            std::fs::write(file.path_for(MFA_ENCRYPTION_KEY), blank).unwrap();
+            assert_eq!(file.get_key(MFA_ENCRYPTION_KEY_PREVIOUS).unwrap(), None);
+            assert!(file.get_key(MFA_ENCRYPTION_KEY).is_err());
+
+            // SAFETY: every test here that touches the environment holds the lock.
+            unsafe { std::env::set_var(&var, blank) };
+            let read = EnvSecretProvider.get_key(MFA_ENCRYPTION_KEY_PREVIOUS);
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(&var) };
+            assert_eq!(read.unwrap(), None);
+        }
+        std::fs::write(file.path_for(MFA_ENCRYPTION_KEY_PREVIOUS), "zz").unwrap();
+        assert!(file.get_key(MFA_ENCRYPTION_KEY_PREVIOUS).is_err());
+    }
+
+    #[test]
+    fn a_previous_key_needs_a_current_one_and_differs_from_it() {
+        let (current, previous) = (a_key(), a_key());
+        let read = |stored: Option<[u8; 32]>, current: Option<&[u8; 32]>| {
+            let keys = stored.map(|key| (MFA_ENCRYPTION_KEY_PREVIOUS.to_owned(), key));
+            let provider =
+                VaultSecretProvider::from_values(keys.into_iter().collect(), HashMap::new());
+            previous_key(&provider, MFA_ENCRYPTION_KEY_PREVIOUS, current)
+        };
+        assert_eq!(
+            read(Some(previous), Some(&current)).unwrap(),
+            Some(previous)
+        );
+        assert_eq!(read(Some(current), Some(&current)).unwrap(), None);
+        assert_eq!(read(None, Some(&current)).unwrap(), None);
+        assert_eq!(read(None, None).unwrap(), None);
+
+        let error = read(Some(previous), None).unwrap_err().to_string();
+        for name in [
+            MFA_ENCRYPTION_KEY_PREVIOUS,
+            "AXIAM__AUTH__MFA_ENCRYPTION_KEY)",
+        ] {
+            assert!(error.contains(name), "{error}");
+        }
+        assert!(!error.contains(&hex::encode(previous)));
     }
 }

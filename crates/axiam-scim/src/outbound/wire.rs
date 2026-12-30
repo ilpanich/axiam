@@ -588,3 +588,19 @@ mod tests {
         }
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn the_registry_names_the_digest_of_a_representation() {
+        let digest = match find("content-digest").unwrap().current {
+            Alg::Sha256 => Sha256::digest(br#""x""#),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(digest_of(&"x"), hex::encode(digest));
+    }
+}

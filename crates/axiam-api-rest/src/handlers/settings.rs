@@ -14,6 +14,8 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 /// The denial reason for a caller who asks to read another organization's
@@ -468,7 +470,7 @@ pub async fn set_org_settings<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<SetOrgSettings>,
+    body: DeferredJson<SetOrgSettings>,
 ) -> Result<HttpResponse, AxiamApiError> {
     // SECURITY (NEW-2): enforce the dedicated org-level permission (declared in
     // ROUTE_PERMISSION_MAP) rather than the tenant-scoped `settings:update`, so a
@@ -494,7 +496,7 @@ pub async fn set_org_settings<C: Connection + Clone>(
     // Authorization: only allow writes to the authenticated user's own org.
     super::common::require_own_organization(&user, org_id, MODIFY_OTHER_ORGANIZATION)?;
 
-    let mut input = body.into_inner();
+    let mut input = read_or_return!(body).into_inner();
     // T21.4 — normalised **before** `validate_org_settings`, so the interlock
     // it runs (`validate_dcr_policy`) sees the list that will be stored rather
     // than the spelling that was typed. An entry that does not normalise is
@@ -627,11 +629,12 @@ pub async fn set_tenant_settings<C: Connection + Clone>(
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<TenantSettingsOverride>,
+    body: DeferredJson<TenantSettingsOverride>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("settings:update", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
+    let body = read_or_return!(body);
     let org = state.settings_repo.get_org_settings(user.org_id).await?;
     let overrides = body.into_inner();
 
@@ -795,7 +798,7 @@ pub async fn set_tenant_override<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<TenantSettingsOverride>,
+    body: DeferredJson<TenantSettingsOverride>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("settings:update", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -808,7 +811,7 @@ pub async fn set_tenant_override<C: Connection + Clone>(
         "cannot modify security settings for a different tenant",
     )?;
 
-    let mut overrides = body.into_inner();
+    let mut overrides = read_or_return!(body).into_inner();
     // T21.4 — as at the organization. `validate_tenant_override` merges the
     // override onto the baseline and runs the D3 interlock on the result, so
     // the list it sees must be the stored form.

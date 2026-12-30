@@ -18,9 +18,10 @@ use axiam_auth::secrets::{VaultConfig, VaultSecretProvider};
 use axiam_core::secrets::{
     AUTH_PEPPER, JWT_PRIVATE_KEY_PEM, OPAQUE_SESSION_KEY, OPAQUE_SETUP_KEY, SecretProvider,
 };
+use axiam_test_support::MockServer;
 use serde_json::json;
 use wiremock::matchers::{header, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 /// A key minted per call rather than written as a literal.
 fn a_key() -> [u8; 32] {
@@ -94,6 +95,35 @@ async fn keys_and_text_secrets_are_read_from_a_kv2_response() {
             .unwrap()
             .contains("BEGIN PRIVATE KEY")
     );
+}
+
+/// #1105: the seeded Vault secret has an empty field for each previous key.
+#[tokio::test]
+async fn a_blank_previous_key_is_absent_and_a_malformed_one_an_error() {
+    use axiam_core::secrets::{ALL_KEYS, PREVIOUS_KEYS};
+    let current = a_key();
+    let mut fields = json!({ OPAQUE_SETUP_KEY: hex::encode(current) });
+    for name in PREVIOUS_KEYS {
+        fields[*name] = json!("");
+    }
+    let server = MockServer::start().await;
+    mount_kv2(&server, fields).await;
+    let client = reqwest::Client::new();
+    let provider = VaultSecretProvider::fetch(&client, &config(&server), ALL_KEYS, SECRETS)
+        .await
+        .unwrap();
+    for name in PREVIOUS_KEYS {
+        assert_eq!(provider.get_key(name).unwrap(), None, "{name}");
+    }
+    assert_eq!(provider.get_key(OPAQUE_SETUP_KEY).unwrap(), Some(current));
+
+    for (name, value) in [(PREVIOUS_KEYS[0], "zz"), (OPAQUE_SETUP_KEY, "")] {
+        let server = MockServer::start().await;
+        mount_kv2(&server, json!({ name: value })).await;
+        let refused =
+            VaultSecretProvider::fetch(&client, &config(&server), ALL_KEYS, SECRETS).await;
+        assert!(refused.unwrap_err().to_string().contains(name));
+    }
 }
 
 #[tokio::test]

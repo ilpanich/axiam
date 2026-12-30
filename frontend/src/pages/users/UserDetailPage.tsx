@@ -442,6 +442,15 @@ export function UserDetailPage() {
       ),
     },
     {
+      key: "algorithm",
+      header: "Algorithm",
+      render: (row) => (
+        <span className="text-xs font-mono text-muted-foreground">
+          {row.algorithm ?? "—"}
+        </span>
+      ),
+    },
+    {
       key: "created_at",
       header: "Registered",
       render: (row) => (

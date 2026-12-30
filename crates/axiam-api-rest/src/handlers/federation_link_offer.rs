@@ -61,7 +61,9 @@ use uuid::Uuid;
 
 use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
+use crate::read_or_return;
 use crate::state::AppState;
 
 use super::federation::random_base64url;
@@ -586,9 +588,9 @@ pub async fn complete_offer<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<CompleteLinkOfferRequest>,
+    body: DeferredJson<CompleteLinkOfferRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let b = body.into_inner();
+    let b = read_or_return!(body).into_inner();
     let Presented::Valid(offer) =
         presented_offer(&state, &http_req, &b.offer, Some(user.user_id)).await?
     else {

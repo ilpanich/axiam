@@ -4,6 +4,9 @@
 //! `#[cfg(test)]` module in the handler file only simulates the logic;
 //! there was previously no full HTTP-level test file for this handler at
 //! all.
+//!
+//! No request here carries a cookie: the person who follows the link of an
+//! activation mail has no session, and so no CSRF cookie to repeat.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -35,19 +38,12 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 
+#[path = "support/after_answer.rs"]
+mod after_answer;
+use after_answer::{settle, wait_until};
+
 const TEST_PEER: &str = "127.0.0.1:12345";
 const TEST_PASSWORD: &str = "test-only-placeholder-not-a-real-password"; // gitleaks:allow
-/// Arbitrary CSRF token for the double-submit check (SEC-046). Neither
-/// `/auth/verify-email` nor `/auth/resend-verification` is in the CSRF
-/// exempt-suffix list, so every POST here needs a matching cookie + header.
-const CSRF_TOKEN: &str = "test-csrf-token";
-
-/// Attach a matching CSRF cookie + header to a POST/PUT/DELETE request.
-fn with_csrf(rb: test::TestRequest) -> test::TestRequest {
-    rb.insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
-        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
-}
-
 type TestDb = surrealdb::engine::local::Db;
 
 /// Generates a fresh Ed25519 JWT signing keypair at test runtime (no literal
@@ -163,7 +159,7 @@ async fn verify_email_invalid_token_returns_400() {
     let auth = test_auth_config();
     let app = test_app!(f.db, auth);
 
-    let req = with_csrf(test::TestRequest::post())
+    let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/verify-email")
         .set_json(json!({
@@ -195,7 +191,7 @@ async fn verify_email_success_then_replay_is_rejected() {
         .unwrap();
 
     let make_req = || {
-        with_csrf(test::TestRequest::post())
+        test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
             .uri("/api/v1/auth/verify-email")
             .set_json(json!({
@@ -257,7 +253,7 @@ async fn verify_email_already_verified_user_returns_400() {
         .await
         .unwrap();
 
-    let req = with_csrf(test::TestRequest::post())
+    let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/verify-email")
         .set_json(json!({
@@ -279,7 +275,7 @@ async fn resend_verification_unknown_email_returns_sent_true() {
     let auth = test_auth_config();
     let app = test_app!(f.db, auth);
 
-    let req = with_csrf(test::TestRequest::post())
+    let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/resend-verification")
         .set_json(json!({
@@ -315,7 +311,7 @@ async fn resend_verification_pending_user_enqueues_mail() {
     )
     .await;
 
-    let req = with_csrf(test::TestRequest::post())
+    let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/resend-verification")
         .set_json(json!({
@@ -329,6 +325,8 @@ async fn resend_verification_pending_user_enqueues_mail() {
     assert_eq!(body["sent"], json!(true));
     assert!(body.get("token").is_none());
 
+    wait_until(|| !sent_handle.lock().unwrap().is_empty()).await;
+    settle().await;
     let sent = sent_handle.lock().unwrap();
     assert_eq!(
         sent.len(),
@@ -365,7 +363,7 @@ async fn each_resent_mail_carries_the_one_capped_token_it_minted() {
     .await;
 
     let resend = || {
-        with_csrf(test::TestRequest::post())
+        test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
             .uri("/api/v1/auth/resend-verification")
             .set_json(json!({
@@ -375,10 +373,12 @@ async fn each_resent_mail_carries_the_one_capped_token_it_minted() {
             .to_request()
     };
     // The cap is two a day: two resends mail, the third does not.
-    for _ in 0..3 {
+    for mails in [1, 2, 2] {
         let resp = test::call_service(&app, resend()).await;
         assert_eq!(resp.status().as_u16(), 200);
+        wait_until(|| sent_handle.lock().unwrap().len() >= mails).await;
     }
+    settle().await;
     let mailed: Vec<String> = sent_handle
         .lock()
         .unwrap()
@@ -403,7 +403,7 @@ async fn each_resent_mail_carries_the_one_capped_token_it_minted() {
     }
 
     // And the mailed token verifies.
-    let verify = with_csrf(test::TestRequest::post())
+    let verify = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/verify-email")
         .set_json(json!({ "tenant_id": f.tenant_id, "token": mailed[1] }))
@@ -447,7 +447,7 @@ async fn resend_verification_already_active_user_sends_without_enqueue() {
     )
     .await;
 
-    let req = with_csrf(test::TestRequest::post())
+    let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/resend-verification")
         .set_json(json!({
@@ -460,9 +460,62 @@ async fn resend_verification_already_active_user_sends_without_enqueue() {
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["sent"], json!(true));
 
+    settle().await;
     let sent = sent_handle.lock().unwrap();
     assert!(
         sent.is_empty(),
         "an already-Active user must not trigger a new verification mail"
     );
+}
+
+/// A broker that keeps the connection open and answers nothing.
+#[derive(Clone, Default)]
+struct SilentPublisher {
+    asked: Arc<Mutex<Vec<OutboundMailMessage>>>,
+}
+
+impl MailPublisher for SilentPublisher {
+    async fn publish(&self, msg: OutboundMailMessage) -> AxiamResult<()> {
+        self.asked.lock().unwrap().push(msg);
+        std::future::pending().await
+    }
+}
+
+/// Only an account that waits for its verification causes a mail. If the answer
+/// waited for the broker, its duration would name those accounts.
+#[actix_rt::test]
+async fn resend_verification_does_not_wait_for_the_broker() {
+    let f = setup().await;
+    let auth = test_auth_config();
+    let silent = SilentPublisher::default();
+    let asked = silent.asked.clone();
+    let mut state = AppState::for_test(f.db.clone(), auth.clone());
+    state.mail.mail_outbound_publisher = Arc::new(silent);
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new(state))
+            .app_data(web::Data::new(
+                Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
+            ))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+
+    for email in ["no-such-address@example.com", "pending-user@example.com"] {
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/auth/resend-verification")
+            .set_json(json!({ "tenant_id": f.tenant_id, "email": email }))
+            .to_request();
+        let answer = test::call_service(&app, req);
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(5), answer)
+            .await
+            .unwrap_or_else(|_| panic!("the answer for {email} waits for the broker"));
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: Value = test::read_body_json(resp).await;
+        assert_eq!(body, json!({ "sent": true }));
+    }
+    wait_until(|| !asked.lock().unwrap().is_empty()).await;
+    assert_eq!(asked.lock().unwrap()[0].user_id, f.pending_user_id);
 }

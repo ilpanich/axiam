@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use axiam_audit::{AuditEvent, AuditEventSink, NotificationSink};
 use axiam_core::error::AxiamResult;
+use axiam_core::models::account_lockout::AUDIT_LOGIN_ACCOUNT_LOCKED_OUT;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::mail::OutboundMailMessage;
 use axiam_core::models::notification_rule::{CreateNotificationRule, NotificationEventType};
@@ -96,7 +97,7 @@ async fn rule(
 }
 
 /// The row the audit middleware's worker hands the sink for a failed sign-in
-/// (`Failure`) or a refused one on a locked account (`Denied`).
+/// (`Failure`).
 fn sign_in(tenant_id: Uuid, outcome: AuditOutcome) -> AuditEvent {
     AuditEvent {
         entry: CreateAuditLogEntry {
@@ -267,8 +268,9 @@ async fn a_different_rule_or_event_has_its_own_window() {
 
     // The first rule's other event has a window of its own.
     for _ in 0..10 {
-        sink.on_event(&sign_in(tenant_id, AuditOutcome::Denied))
-            .await;
+        let mut lockout = sign_in(tenant_id, AuditOutcome::Denied);
+        lockout.entry.action = AUDIT_LOGIN_ACCOUNT_LOCKED_OUT.into();
+        sink.on_event(&lockout).await;
     }
     let soc = mail.to("soc@example.com");
     assert_eq!(soc.len(), 2);

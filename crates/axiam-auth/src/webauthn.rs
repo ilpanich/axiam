@@ -1,7 +1,7 @@
 //! WebAuthn registration and authentication ceremonies.
 //!
 //! Ceremony state (`PasskeyRegistration` / `PasskeyAuthentication`) is
-//! serialized to JSON, encrypted with AES-256-GCM via [`totp::encrypt_secret`],
+//! serialized to JSON, encrypted with AES-256-GCM,
 //! and embedded in a short-lived JWT. Passkey data is encrypted at rest before
 //! storage in the database.
 //!
@@ -83,6 +83,7 @@
 //! rest of its life whatever the setting later becomes. The policy governs new
 //! enrolments.
 
+use axiam_core::at_rest::{AtRestKeyring, Location};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::mds::MdsEntry;
 use axiam_core::models::webauthn_credential::{
@@ -94,7 +95,7 @@ use axiam_core::models::webauthn_policy::{
 };
 use axiam_core::repository::{AttestationMetadataSource, WebauthnCredentialRepository};
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
@@ -102,11 +103,12 @@ use url::Url;
 use uuid::Uuid;
 use webauthn_rs::Webauthn;
 use webauthn_rs::prelude::*;
+use webauthn_rs_proto::COSEAlgorithm;
 use webauthn_rs_proto::{ResidentKeyRequirement, UserVerificationPolicy};
+use zeroize::Zeroizing;
 
 use crate::config::AuthConfig;
 use crate::error::AuthError;
-use crate::totp;
 
 /// State-token `purpose` for the attested registration ceremony — distinct
 /// from `"webauthn_register"` so a token minted for one ceremony can never be
@@ -183,11 +185,41 @@ pub struct StateIssue {
 // WebauthnService
 // -------------------------------------------------------------------
 
+/// What one [`WebauthnService::backfill_algorithms`] pass did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AlgorithmBackfill {
+    /// Credentials whose algorithm was recorded.
+    pub filled: u64,
+    /// Credentials whose row could not be decoded or whose passkey did not open.
+    pub skipped: u64,
+}
+
+/// The name a COSE algorithm is stored and shown by: its name in the IANA
+/// registry where the library's differs.
+fn algorithm_name(algorithm: &COSEAlgorithm) -> &'static str {
+    match algorithm {
+        COSEAlgorithm::ES256 => "ES256",
+        COSEAlgorithm::ES384 => "ES384",
+        COSEAlgorithm::ES521 => "ES512",
+        COSEAlgorithm::RS256 => "RS256",
+        COSEAlgorithm::RS384 => "RS384",
+        COSEAlgorithm::RS512 => "RS512",
+        COSEAlgorithm::PS256 => "PS256",
+        COSEAlgorithm::PS384 => "PS384",
+        COSEAlgorithm::PS512 => "PS512",
+        COSEAlgorithm::EDDSA => "EdDSA",
+        COSEAlgorithm::INSECURE_RS1 => "RS1",
+        COSEAlgorithm::PinUvProtocol => "PinUvProtocol",
+    }
+}
+
 /// Orchestrates WebAuthn registration and authentication ceremonies.
 #[derive(Clone)]
 pub struct WebauthnService<W: WebauthnCredentialRepository> {
     webauthn: Arc<Webauthn>,
     credential_repo: W,
+    /// Encrypts passkeys and ceremony state; `None` without an MFA key.
+    keyring: Option<AtRestKeyring>,
     config: AuthConfig,
 }
 
@@ -207,6 +239,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         Ok(Self {
             webauthn: Arc::new(webauthn),
             credential_repo,
+            keyring: config.mfa_keyring(),
             config,
         })
     }
@@ -236,16 +269,12 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             .list_by_user(tenant_id, user_id)
             .await?;
 
-        let encryption_key = self.require_encryption_key()?;
-        let exclude_creds: Vec<Passkey> = existing
-            .iter()
-            .filter_map(|c| self.decrypt_passkey(&encryption_key, &c.passkey_json).ok())
-            .collect();
-
         // Extract credential IDs for the exclusion list so the
         // authenticator skips already-registered credentials.
-        let exclude_ids: Vec<CredentialID> =
-            exclude_creds.iter().map(|p| p.cred_id().clone()).collect();
+        let exclude_ids: Vec<CredentialID> = self
+            .open_passkeys(tenant_id, user_id, &existing)?
+            .map(|p| p.cred_id().clone())
+            .collect();
 
         let (mut ccr, reg_state) = self
             .webauthn
@@ -298,20 +327,15 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             .finish_passkey_registration(response, &reg_state)
             .map_err(|e| AuthError::WebauthnRegistration(e.to_string()))?;
 
-        let encryption_key = self.require_encryption_key()?;
-
         // Default to SecurityKey; the API handler can override based
         // on client-side attestation metadata if available.
         let credential_type = WebauthnCredentialType::SecurityKey;
 
-        // Serialize and encrypt the passkey for at-rest storage.
-        let passkey_json_plain = serde_json::to_string(&passkey)
-            .map_err(|e| AuthError::Crypto(format!("serialize passkey: {e}")))?;
-        let passkey_json_enc =
-            totp::encrypt_secret(&encryption_key, passkey_json_plain.as_bytes())?;
-
         // credential_id as base64url-no-pad for external correlation.
         let credential_id_str = URL_SAFE_NO_PAD.encode(&passkey.cred_id()[..]);
+        let passkey_json_enc =
+            self.seal_passkey(tenant_id, user_id, &credential_id_str, &passkey)?;
+        let algorithm = Some(algorithm_name(passkey.cred_algorithm()).to_string());
 
         let created = self
             .credential_repo
@@ -331,10 +355,79 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
                 attestation_format: None,
                 attested: false,
                 authenticator_name: None,
+                algorithm,
             })
             .await?;
 
         Ok(created)
+    }
+
+    // ---- Backfill (#1106) ----
+
+    /// Record the algorithm of every credential that has none, `batch` at a
+    /// time, reading each from its sealed passkey. A passkey that does not open
+    /// is counted and passed over, and so is a row that cannot be decoded; the
+    /// next start tries them again.
+    ///
+    /// Only the new column is written, and only where it is empty, so replicas
+    /// and `rekey` may run beside it. `stop` is asked between two rows.
+    pub async fn backfill_algorithms(
+        &self,
+        batch: u32,
+        stop: impl Fn() -> bool + Send,
+    ) -> AxiamResult<AlgorithmBackfill> {
+        let mut done = AlgorithmBackfill::default();
+        if self.keyring.is_none() {
+            return Ok(done);
+        }
+        let mut after = None;
+        let mut undecodable = 0;
+        'pages: while !stop() {
+            let page = self
+                .credential_repo
+                .list_without_algorithm(after, batch)
+                .await?;
+            undecodable += page.undecodable;
+            if page.next.is_none() {
+                break;
+            }
+            after = page.next;
+            for credential in &page.credentials {
+                if stop() {
+                    break 'pages;
+                }
+                match self.open_passkey(credential.tenant_id, credential.user_id, credential) {
+                    Ok(passkey) => {
+                        let name = algorithm_name(passkey.cred_algorithm());
+                        if self
+                            .credential_repo
+                            .set_algorithm(credential.tenant_id, credential.id, name)
+                            .await?
+                        {
+                            done.filled += 1;
+                        }
+                    }
+                    Err(error) => {
+                        done.skipped += 1;
+                        tracing::warn!(
+                            tenant_id = %credential.tenant_id,
+                            credential_id = %credential.id,
+                            %error,
+                            "the algorithm of a stored passkey cannot be read; left empty"
+                        );
+                    }
+                }
+            }
+        }
+        if undecodable > 0 {
+            done.skipped += undecodable;
+            tracing::warn!(
+                rows = undecodable,
+                "stored passkeys whose database rows cannot be decoded were passed over; \
+                 their algorithm stays empty"
+            );
+        }
+        Ok(done)
     }
 
     // ---- Authentication ceremony ----
@@ -395,11 +488,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             return Err(AuthError::WebauthnNoCredentials.into());
         }
 
-        let encryption_key = self.require_encryption_key()?;
-        let passkeys: Vec<Passkey> = existing
-            .iter()
-            .filter_map(|c| self.decrypt_passkey(&encryption_key, &c.passkey_json).ok())
-            .collect();
+        let passkeys: Vec<Passkey> = self.open_passkeys(tenant_id, user_id, &existing)?.collect();
 
         if passkeys.is_empty() {
             return Err(AuthError::WebauthnNoCredentials.into());
@@ -507,7 +596,6 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             .identify_discoverable_authentication(response)
             .map_err(|e| AuthError::WebauthnAuthentication(e.to_string()))?;
 
-        let encryption_key = self.require_encryption_key()?;
         let credentials = self
             .credential_repo
             .list_by_user(tenant_id, claimed_user_id)
@@ -516,9 +604,8 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         // The assertion names its credential; verify against exactly that one
         // of the claimed user's passkeys. A credential ID the user does not
         // own matches nothing and fails like any other bad assertion.
-        let key = credentials
-            .iter()
-            .filter_map(|c| self.decrypt_passkey(&encryption_key, &c.passkey_json).ok())
+        let key = self
+            .open_passkeys(tenant_id, claimed_user_id, &credentials)?
             .find(|p| p.cred_id()[..] == *asserted_cred_id);
 
         let Some(key) = key else {
@@ -536,6 +623,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
 
         self.accept_assertion(
             tenant_id,
+            claimed_user_id,
             state_token,
             PURPOSE_AUTHENTICATE_DISCOVERABLE,
             &credentials,
@@ -575,6 +663,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             .await?;
         self.accept_assertion(
             tenant_id,
+            user_id,
             state_token,
             "webauthn_authenticate",
             &credentials,
@@ -611,6 +700,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
     async fn accept_assertion(
         &self,
         tenant_id: Uuid,
+        user_id: Uuid,
         state_token: &str,
         purpose: &str,
         credentials: &[WebauthnCredential],
@@ -633,13 +723,10 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
                 other => other,
             })?;
 
-        let encryption_key = self.require_encryption_key()?;
-        let mut passkey = self.decrypt_passkey(&encryption_key, &credential.passkey_json)?;
+        let mut passkey = self.open_passkey(tenant_id, user_id, credential)?;
         passkey.update_credential(auth_result);
-        let passkey_json_plain = serde_json::to_string(&passkey)
-            .map_err(|e| AuthError::Crypto(format!("serialize passkey: {e}")))?;
         let passkey_json_enc =
-            totp::encrypt_secret(&encryption_key, passkey_json_plain.as_bytes())?;
+            self.seal_passkey(tenant_id, user_id, &credential.credential_id, &passkey)?;
 
         if !self
             .credential_repo
@@ -664,18 +751,66 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
 
     // ---- Private helpers ----
 
-    fn require_encryption_key(&self) -> Result<[u8; 32], AuthError> {
-        self.config
-            .mfa_encryption_key
+    fn keyring(&self) -> Result<&AtRestKeyring, AuthError> {
+        self.keyring
+            .as_ref()
             .ok_or_else(|| AuthError::Crypto("MFA encryption key not configured".into()))
     }
 
-    fn decrypt_passkey(&self, key: &[u8; 32], encrypted: &str) -> Result<Passkey, AuthError> {
-        let json_bytes = totp::decrypt_secret(key, encrypted)?;
-        let json_str = String::from_utf8(json_bytes)
-            .map_err(|e| AuthError::Crypto(format!("passkey UTF-8: {e}")))?;
-        serde_json::from_str(&json_str)
-            .map_err(|e| AuthError::Crypto(format!("passkey deserialize: {e}")))
+    fn seal_passkey(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        credential_id: &str,
+        passkey: &Passkey,
+    ) -> Result<String, AuthError> {
+        let json = serde_json::to_vec(passkey)
+            .map(Zeroizing::new)
+            .map_err(|e| AuthError::Crypto(format!("serialize passkey: {e}")))?;
+        let at = Location::passkey(tenant_id, user_id, credential_id);
+        Ok(self.keyring()?.seal_text(&at, &json)?)
+    }
+
+    /// The passkey `credential` holds, as one of `user_id` in `tenant_id`: the two
+    /// the caller asked the repository for, not what the row says.
+    fn open_passkey(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        credential: &WebauthnCredential,
+    ) -> Result<Passkey, AuthError> {
+        let at = Location::passkey(tenant_id, user_id, &credential.credential_id);
+        let json = self
+            .keyring()?
+            .open(&at, credential.passkey_json.as_str())?;
+        // The parser's own message can quote what it read.
+        serde_json::from_slice(&json)
+            .map_err(|_| AuthError::Crypto(format!("{at}: the content is not a passkey")))
+    }
+
+    /// The passkeys of `user_id` that open. One that does not is left out, so that
+    /// the others still work, and logged: its owner sees a passkey that is
+    /// registered and never accepted, and only the operator can tell why.
+    fn open_passkeys<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        credentials: &'a [WebauthnCredential],
+    ) -> Result<impl Iterator<Item = Passkey> + 'a, AuthError> {
+        self.keyring()?;
+        Ok(credentials.iter().filter_map(move |credential| {
+            self.open_passkey(tenant_id, user_id, credential)
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        %tenant_id,
+                        %user_id,
+                        credential_id = %credential.id,
+                        %error,
+                        "a stored passkey cannot be decrypted and is not offered"
+                    );
+                })
+                .ok()
+        }))
     }
 
     /// Encode a state token from an already-JSON-serialized state value.
@@ -718,10 +853,10 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         issued_at: Option<chrono::DateTime<chrono::Utc>>,
         credential_version: Option<i64>,
     ) -> Result<String, AuthError> {
-        let encryption_key = self.require_encryption_key()?;
-        let state_json = serde_json::to_string(&state_json_value)
+        let state_json = serde_json::to_vec(&state_json_value)
+            .map(Zeroizing::new)
             .map_err(|e| AuthError::Crypto(format!("serialize state: {e}")))?;
-        let encrypted_state = totp::encrypt_secret(&encryption_key, state_json.as_bytes())?;
+        let encrypted_state = STANDARD.encode(self.keyring()?.seal_in_transit(&state_json)?);
 
         let minted_at = chrono::Utc::now();
         let now = minted_at.timestamp();
@@ -743,17 +878,19 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         crate::token::sign_purpose_token(&claims, crate::token::TYP_WEBAUTHN_STATE, &self.config)
     }
 
-    /// SA-03 rule 6: a state reader accepts only a state token's `typ`.
-    fn require_state_typ(&self, header: &jsonwebtoken::Header) -> Result<(), AuthError> {
-        if crate::token::purpose_token_typ_accepted(
-            header.typ.as_deref(),
+    /// The claims of a genuine, unexpired state token (SA-03 rule 6: of that
+    /// `typ` only). Every refusal is [`AuthError::WebauthnStateInvalid`].
+    fn verified_state(&self, token: &str) -> Result<WebauthnStateClaims, AuthError> {
+        crate::token::verify_purpose_token(
+            token,
             crate::token::TYP_WEBAUTHN_STATE,
+            "not a WebAuthn state token",
             &self.config,
-        ) {
-            Ok(())
-        } else {
-            Err(AuthError::WebauthnStateInvalid)
-        }
+        )
+        .map_err(|e| match e {
+            AuthError::Crypto(_) => e,
+            _ => AuthError::WebauthnStateInvalid,
+        })
     }
 
     fn encode_state_token<T: Serialize>(
@@ -781,44 +918,30 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         token: &str,
         expected_purpose: &str,
     ) -> Result<(Uuid, Uuid, Uuid, JsonValue), AuthError> {
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+        let claims = self.verified_state(token)?;
 
-        let key = DecodingKey::from_ed_pem(self.config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[&self.config.jwt_issuer]);
-        validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
-
-        let data = jsonwebtoken::decode::<WebauthnStateClaims>(token, &key, &validation)
-            .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        self.require_state_typ(&data.header)?;
-
-        if data.claims.purpose != expected_purpose {
+        if claims.purpose != expected_purpose {
             return Err(AuthError::WebauthnStateInvalid);
         }
 
-        let user_id: Uuid = data
-            .claims
+        let user_id: Uuid = claims
             .sub
             .parse()
             .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        let tenant_id: Uuid = data
-            .claims
+        let tenant_id: Uuid = claims
             .tenant_id
             .parse()
             .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        let org_id: Uuid = data
-            .claims
+        let org_id: Uuid = claims
             .org_id
             .parse()
             .map_err(|_| AuthError::WebauthnStateInvalid)?;
 
-        let encryption_key = self.require_encryption_key()?;
-        let state_bytes = totp::decrypt_secret(&encryption_key, &data.claims.state)?;
-        let state_json = String::from_utf8(state_bytes)
-            .map_err(|e| AuthError::Crypto(format!("state UTF-8: {e}")))?;
-        let state_value: JsonValue = serde_json::from_str(&state_json)
+        let sealed = STANDARD
+            .decode(&claims.state)
+            .map_err(|_| AuthError::Crypto("the ceremony state is not base64".into()))?;
+        let state_json = self.keyring()?.open_in_transit(&sealed)?;
+        let state_value: JsonValue = serde_json::from_slice(&state_json)
             .map_err(|e| AuthError::Crypto(format!("state deserialize: {e}")))?;
 
         Ok((user_id, tenant_id, org_id, state_value))
@@ -845,24 +968,13 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         token: &str,
         expected_purpose: &str,
     ) -> Result<(String, chrono::DateTime<chrono::Utc>), AuthError> {
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-
-        let key = DecodingKey::from_ed_pem(self.config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[&self.config.jwt_issuer]);
-        validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
-
-        let data = jsonwebtoken::decode::<WebauthnStateClaims>(token, &key, &validation)
-            .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        self.require_state_typ(&data.header)?;
-        if data.claims.purpose != expected_purpose || data.claims.jti.is_empty() {
+        let claims = self.verified_state(token)?;
+        if claims.purpose != expected_purpose || claims.jti.is_empty() {
             return Err(AuthError::WebauthnStateInvalid);
         }
-        let expires_at = chrono::DateTime::from_timestamp(data.claims.exp, 0)
+        let expires_at = chrono::DateTime::from_timestamp(claims.exp, 0)
             .ok_or(AuthError::WebauthnStateInvalid)?;
-        Ok((data.claims.jti, expires_at))
+        Ok((claims.jti, expires_at))
     }
 
     /// The `(user_id, tenant_id, issue time)` of a second-factor authentication
@@ -875,28 +987,15 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         &self,
         token: &str,
     ) -> Result<(Uuid, Uuid, StateIssue), AuthError> {
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-
-        let key = DecodingKey::from_ed_pem(self.config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[&self.config.jwt_issuer]);
-        validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
-
-        let data = jsonwebtoken::decode::<WebauthnStateClaims>(token, &key, &validation)
-            .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        self.require_state_typ(&data.header)?;
-        if data.claims.purpose != "webauthn_authenticate" {
+        let claims = self.verified_state(token)?;
+        if claims.purpose != "webauthn_authenticate" {
             return Err(AuthError::WebauthnStateInvalid);
         }
-        let user_id: Uuid = data
-            .claims
+        let user_id: Uuid = claims
             .sub
             .parse()
             .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        let tenant_id: Uuid = data
-            .claims
+        let tenant_id: Uuid = claims
             .tenant_id
             .parse()
             .map_err(|_| AuthError::WebauthnStateInvalid)?;
@@ -904,9 +1003,9 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             user_id,
             tenant_id,
             StateIssue {
-                iat: data.claims.iat,
-                iat_ns: data.claims.iat_ns,
-                credential_version: data.claims.cv,
+                iat: claims.iat,
+                iat_ns: claims.iat_ns,
+                credential_version: claims.cv,
             },
         ))
     }
@@ -920,19 +1019,8 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
     /// classified — so this never turns the `purpose` claim into an
     /// attacker-chosen routing input.
     fn state_token_purpose(&self, token: &str) -> Result<String, AuthError> {
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-
-        let key = DecodingKey::from_ed_pem(self.config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[&self.config.jwt_issuer]);
-        validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
-
-        let data = jsonwebtoken::decode::<WebauthnStateClaims>(token, &key, &validation)
-            .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        self.require_state_typ(&data.header)?;
-        Ok(data.claims.purpose)
+        let claims = self.verified_state(token)?;
+        Ok(claims.purpose)
     }
 
     // ---- Attested registration ceremony (X3 wave 2, D7 + W2-D1/W2-D2/W2-D3) ----
@@ -967,10 +1055,8 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             .list_by_user(tenant_id, user_id)
             .await?;
 
-        let encryption_key = self.require_encryption_key()?;
-        let exclude_ids: Vec<CredentialID> = existing
-            .iter()
-            .filter_map(|c| self.decrypt_passkey(&encryption_key, &c.passkey_json).ok())
+        let exclude_ids: Vec<CredentialID> = self
+            .open_passkeys(tenant_id, user_id, &existing)?
             .map(|p| p.cred_id().clone())
             .collect();
 
@@ -1129,12 +1215,10 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         let authenticator_name = mds_entry.and_then(|e| e.description);
 
         let passkey: Passkey = Passkey::from(attested);
-        let encryption_key = self.require_encryption_key()?;
-        let passkey_json_plain = serde_json::to_string(&passkey)
-            .map_err(|e| AuthError::Crypto(format!("serialize passkey: {e}")))?;
-        let passkey_json_enc =
-            totp::encrypt_secret(&encryption_key, passkey_json_plain.as_bytes())?;
         let credential_id_str = URL_SAFE_NO_PAD.encode(&passkey.cred_id()[..]);
+        let passkey_json_enc =
+            self.seal_passkey(tenant_id, user_id, &credential_id_str, &passkey)?;
+        let algorithm = Some(algorithm_name(passkey.cred_algorithm()).to_string());
 
         let created = self
             .credential_repo
@@ -1149,6 +1233,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
                 attestation_format,
                 attested: true,
                 authenticator_name,
+                algorithm,
             })
             .await?;
 
@@ -1701,6 +1786,11 @@ mod tests {
 
     // -- construction ------------------------------------------------------
 
+    /// The state of a token this module's tests forge.
+    fn sealed_empty_state() -> String {
+        STANDARD.encode(service().keyring().unwrap().seal_in_transit(b"{}").unwrap())
+    }
+
     #[test]
     fn new_rejects_an_unparseable_rp_origin() {
         let cfg = AuthConfig {
@@ -1745,7 +1835,7 @@ mod tests {
         let svc = WebauthnService::new(UnusedRepo, cfg).unwrap();
         let (u, t, o) = ids();
 
-        assert!(svc.require_encryption_key().is_err());
+        assert!(svc.keyring().is_err());
         let err = svc
             .encode_state_token_json(u, t, o, "webauthn_register", json!({"a": 1}))
             .unwrap_err();
@@ -1896,6 +1986,42 @@ mod tests {
         assert!(matches!(err, AuthError::WebauthnStateInvalid));
     }
 
+    /// A ceremony started before a change of the signing key (#1104) finishes
+    /// after it, on a replica that lists the old key as the previous one, and
+    /// not once that key is gone.
+    #[test]
+    fn a_ceremony_survives_a_key_change_while_the_old_key_is_listed() {
+        let (u, t, o) = ids();
+        let token = service()
+            .encode_state_token_json(u, t, o, "webauthn_authenticate", json!({}))
+            .unwrap();
+        let new = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        for (previous, accepted) in [(PUB_PEM, true), ("", false)] {
+            let svc = WebauthnService::new(
+                UnusedRepo,
+                AuthConfig {
+                    jwt_private_key_pem: new.serialize_pem(),
+                    jwt_public_key_pem: new.public_key_pem(),
+                    jwt_previous_public_keys_pem: previous.into(),
+                    ..config()
+                },
+            )
+            .unwrap();
+            assert_eq!(svc.authentication_state_issue(&token).is_ok(), accepted);
+            assert_eq!(svc.state_token_purpose(&token).is_ok(), accepted);
+            assert_eq!(
+                svc.decode_state_token_json(&token, "webauthn_authenticate")
+                    .is_ok(),
+                accepted
+            );
+            assert_eq!(
+                svc.state_token_replay_key(&token, "webauthn_authenticate")
+                    .is_ok(),
+                accepted
+            );
+        }
+    }
+
     #[test]
     fn an_expired_token_is_refused() {
         use jsonwebtoken::EncodingKey;
@@ -1910,7 +2036,7 @@ mod tests {
             tenant_id: t.to_string(),
             org_id: o.to_string(),
             purpose: "webauthn_register".into(),
-            state: totp::encrypt_secret(&KEY, b"{}").unwrap(),
+            state: sealed_empty_state(),
             jti: Uuid::new_v4().to_string(),
             iss: "axiam-test".into(),
             iat: past,
@@ -1964,7 +2090,7 @@ mod tests {
                 tenant_id: tenant.into(),
                 org_id: org.into(),
                 purpose: "webauthn_register".into(),
-                state: totp::encrypt_secret(&KEY, b"{}").unwrap(),
+                state: sealed_empty_state(),
                 jti: Uuid::new_v4().to_string(),
                 iss: "axiam-test".into(),
                 iat: chrono::Utc::now().timestamp(),
@@ -2050,32 +2176,79 @@ mod tests {
         );
     }
 
+    /// #1105: with the replaced key as the previous one, a ceremony started
+    /// before the change can still be finished after it, whatever form stored
+    /// values have. The token's own form is that of 1.8.
+    #[test]
+    fn a_ceremony_survives_a_key_change_that_keeps_the_previous_key() {
+        use axiam_core::at_rest::AtRestFormat;
+        let (u, t, o) = ids();
+        for at_rest_format in [AtRestFormat::Compat18, AtRestFormat::EnvelopeOnly] {
+            let before = AuthConfig {
+                at_rest_format,
+                ..config()
+            };
+            let after = AuthConfig {
+                mfa_encryption_key: Some([9u8; 32]),
+                mfa_encryption_key_previous: before.mfa_encryption_key,
+                ..before.clone()
+            };
+            let token = WebauthnService::new(UnusedRepo, before)
+                .unwrap()
+                .encode_state_token_json(u, t, o, "webauthn_register", json!({"c": 1}))
+                .unwrap();
+            let (.., state) = WebauthnService::new(UnusedRepo, after)
+                .unwrap()
+                .decode_state_token_json(&token, "webauthn_register")
+                .unwrap();
+            assert_eq!(state, json!({"c": 1}));
+        }
+    }
+
     // -- passkey decryption ------------------------------------------------
 
     #[test]
-    fn decrypt_passkey_rejects_every_shape_of_bad_ciphertext() {
+    fn a_passkey_that_is_none_does_not_open() {
         let svc = service();
+        let (user_id, tenant_id, _) = ids();
+        let at = Location::passkey(tenant_id, user_id, "credential");
+        let open = |value: String| {
+            let credential = WebauthnCredential {
+                id: Uuid::new_v4(),
+                tenant_id,
+                user_id,
+                credential_id: "credential".into(),
+                name: "a key".into(),
+                credential_type: WebauthnCredentialType::Passkey,
+                passkey_json: value,
+                created_at: chrono::Utc::now(),
+                last_used_at: None,
+                aaguid: None,
+                attestation_format: None,
+                attested: false,
+                authenticator_name: None,
+                algorithm: None,
+            };
+            svc.open_passkey(tenant_id, user_id, &credential)
+        };
 
         // Not valid AES-256-GCM output at all.
-        assert!(svc.decrypt_passkey(&KEY, "not-base64-ciphertext").is_err());
+        assert!(open("not-base64-ciphertext".into()).is_err());
 
-        // Decrypts, but the plaintext is not UTF-8.
-        let non_utf8 = totp::encrypt_secret(&KEY, &[0xff, 0xfe, 0xfd]).unwrap();
-        assert!(matches!(
-            svc.decrypt_passkey(&KEY, &non_utf8),
-            Err(AuthError::Crypto(ref m)) if m.contains("UTF-8")
-        ));
-
-        // Valid UTF-8, but not a Passkey.
-        let not_a_passkey = totp::encrypt_secret(&KEY, b"{\"unrelated\":true}").unwrap();
-        assert!(matches!(
-            svc.decrypt_passkey(&KEY, &not_a_passkey),
-            Err(AuthError::Crypto(ref m)) if m.contains("deserialize")
-        ));
+        // Decrypts to bytes that are not UTF-8, then to JSON that is no passkey.
+        // The error quotes neither.
+        for plaintext in [&[0xff, 0xfe, 0xfd][..], b"{\"unrelated\":true}"] {
+            let sealed = svc.keyring().unwrap().seal_text(&at, plaintext).unwrap();
+            assert!(matches!(
+                open(sealed),
+                Err(AuthError::Crypto(ref m))
+                    if m.contains("not a passkey") && !m.contains("unrelated")
+            ));
+        }
 
         // Sealed under a different key.
-        let other_key = totp::encrypt_secret(&[1u8; 32], b"{}").unwrap();
-        assert!(svc.decrypt_passkey(&KEY, &other_key).is_err());
+        let other = AtRestKeyring::new(&[1u8; 32], None, Default::default());
+        assert!(open(other.seal_text(&at, b"{}").unwrap()).is_err());
     }
 
     // -- purpose introspection ---------------------------------------------
@@ -2263,7 +2436,7 @@ mod tests {
             tenant_id: t.to_string(),
             org_id: o.to_string(),
             purpose: purpose.into(),
-            state: totp::encrypt_secret(&KEY, b"{}").unwrap(),
+            state: sealed_empty_state(),
             jti: Uuid::new_v4().to_string(),
             iss: "axiam-test".into(),
             iat: now,
@@ -2334,5 +2507,32 @@ mod tests {
             Poll::Ready(v) => v,
             Poll::Pending => panic!("future awaited I/O; these ceremonies must not"),
         }
+    }
+
+    /// The registry (CA-05) lists what a registration offers, in its order.
+    #[test]
+    fn a_registration_offers_the_algorithms_of_the_registry() {
+        use axiam_core::crypto_policy::{Alg, find};
+
+        let (u, _, _) = ids();
+        let (options, _) = registration_service()
+            .webauthn
+            .start_passkey_registration(u, "user", "user", None)
+            .expect("a registration challenge needs no authenticator");
+        let options = serde_json::to_value(&options).unwrap();
+        let offered: Vec<_> = options["publicKey"]["pubKeyCredParams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|param| match param["alg"].as_i64() {
+                Some(-7) => Alg::EcdsaP256Sha256,
+                Some(-35) => Alg::EcdsaP384Sha384,
+                Some(-257) => Alg::RsaPkcs1Sha256,
+                other => panic!("COSE algorithm {other:?} is not in the registry"),
+            })
+            .collect();
+        let entry = find("webauthn").unwrap();
+        assert_eq!(offered, entry.allowed);
+        assert_eq!(offered[0], entry.current);
     }
 }

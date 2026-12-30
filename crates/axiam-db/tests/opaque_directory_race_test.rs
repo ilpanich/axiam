@@ -93,6 +93,7 @@ fn directory(tenant_id: Uuid, enabled: bool, secret: bool) -> NewDirectoryConfig
         group_nesting_depth: 4,
         group_mappings: vec![],
         sync_interval_secs: 900,
+        link_deletion_grace_days: 7,
         jit_provisioning: true,
         trust_anchors_pem: vec![],
     }
@@ -114,7 +115,7 @@ async fn an_enable_and_a_required_sent_together_never_both_land() {
     let db = common::serialising_db().await;
     for round in 0..ROUNDS {
         let (org_id, tenant_id) = org_and_tenant(&db, round).await;
-        let dirs = SurrealDirectoryConfigRepository::new(db.handle(), Some(key()));
+        let dirs = SurrealDirectoryConfigRepository::new(db.handle(), Some(key().into()));
         dirs.create(directory(tenant_id, false, true))
             .await
             .unwrap();
@@ -125,7 +126,7 @@ async fn an_enable_and_a_required_sent_together_never_both_land() {
             let (barrier, settings, dirs) = (
                 barrier.clone(),
                 SurrealSettingsRepository::new(db.handle()),
-                SurrealDirectoryConfigRepository::new(db.handle(), Some(key())),
+                SurrealDirectoryConfigRepository::new(db.handle(), Some(key().into())),
             );
             tokio::spawn(async move {
                 let claim = settings.opaque_directory_claim(tenant_id).await.unwrap();
@@ -145,7 +146,7 @@ async fn an_enable_and_a_required_sent_together_never_both_land() {
             let (barrier, settings, dirs) = (
                 barrier.clone(),
                 SurrealSettingsRepository::new(db.handle()),
-                SurrealDirectoryConfigRepository::new(db.handle(), Some(key())),
+                SurrealDirectoryConfigRepository::new(db.handle(), Some(key().into())),
             );
             tokio::spawn(async move {
                 let claim = settings.opaque_directory_claim(tenant_id).await.unwrap();
@@ -194,7 +195,7 @@ async fn a_claim_read_before_the_other_side_wrote_is_conflict() {
     let db = common::serialising_db().await;
     let (_, tenant_id) = org_and_tenant(&db, 0).await;
     let settings = SurrealSettingsRepository::new(db.handle());
-    let dirs = SurrealDirectoryConfigRepository::new(db.handle(), Some(key()));
+    let dirs = SurrealDirectoryConfigRepository::new(db.handle(), Some(key().into()));
 
     let before = settings.opaque_directory_claim(tenant_id).await.unwrap();
     settings

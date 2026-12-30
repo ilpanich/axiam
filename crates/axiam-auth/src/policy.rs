@@ -884,3 +884,21 @@ mod tests {
         }
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn the_breach_lookup_uses_the_digest_the_registry_names() {
+        let password = uuid::Uuid::new_v4().to_string();
+        let digest = match find("breached-password-lookup").unwrap().current {
+            Alg::Sha1 => Sha1::digest(password.as_bytes()),
+            other => panic!("{other:?}"),
+        };
+        let (prefix, suffix) = sha1_prefix_suffix(&password);
+        assert!(format!("{prefix}{suffix}") == hex::encode_upper(digest));
+    }
+}

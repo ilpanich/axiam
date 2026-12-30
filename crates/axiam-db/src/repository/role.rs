@@ -22,6 +22,7 @@ use crate::repository::permission::{
     GRANTS_FOR_ROLES_SQL, RolePermissionGrantRow, grants_by_role_isolated,
 };
 use crate::repository::resource::{ResourceRowWithId, ancestors_from_rows, ancestors_sql};
+use crate::repository::user::SHUT_OUT_STATUSES;
 
 #[derive(Debug, SurrealValue)]
 struct RoleRow {
@@ -438,6 +439,45 @@ pub(crate) fn role_tx_outcome(
         });
     }
     Err(classify_write_error(combined, entity))
+}
+
+/// Which records an authorization check may count edges of, for the subject
+/// `$user_id` of `$tenant_id` (#1113): `$subject_records`, and `$may_not_act`,
+/// `true` when the subject has a record and may not act.
+///
+/// Read with the edges, in the same request, so a check still costs one round
+/// trip: these are two reads by record id. The statuses are those of
+/// `UserStatus::shuts_out` for a user and, for a service account, everything but
+/// `Active`, the rule its tokens are admitted by (`axiam_auth::machine`).
+///
+/// A subject without a record in the tenant leaves `$subject_records` empty, so
+/// an edge that outlived its account grants nothing.
+fn acting_subject_sql() -> String {
+    format!(
+        "LET $user_acts = (SELECT VALUE status NOT IN {SHUT_OUT_STATUSES} \
+             FROM type::record('user', $user_id) WHERE tenant_id = $tenant_id); \
+         LET $account_acts = (SELECT VALUE status = 'Active' \
+             FROM type::record('service_account', $user_id) WHERE tenant_id = $tenant_id); \
+         LET $subject_records = array::concat(\
+             IF $user_acts = [true] {{ [type::record('user', $user_id)] }} ELSE {{ [] }}, \
+             IF $account_acts = [true] \
+                 {{ [type::record('service_account', $user_id)] }} ELSE {{ [] }}); \
+         LET $may_not_act = ($user_acts = [false]) OR ($account_acts = [false]);"
+    )
+}
+
+/// The assignments two edge reads returned, or `None` for a subject
+/// [`acting_subject_sql`] found may not act.
+fn acting_assignments(
+    may_not_act: Option<bool>,
+    direct: Vec<RoleAssignmentRow>,
+    inherited: Vec<RoleAssignmentRow>,
+) -> Result<Option<Vec<RoleAssignment>>, DbError> {
+    // An answer without the flag is not an admission.
+    if may_not_act != Some(false) {
+        return Ok(None);
+    }
+    ordered_assignments(direct, inherited).map(Some)
 }
 
 /// SurrealDB implementation of the Role repository.
@@ -1486,6 +1526,40 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
         Ok(ordered_assignments(direct, inherited)?)
     }
 
+    async fn acting_role_assignments(
+        &self,
+        tenant_id: Uuid,
+        subject_id: Uuid,
+    ) -> AxiamResult<Option<Vec<RoleAssignment>>> {
+        // `get_user_role_assignments` over the records that may act, read
+        // along the edges for the reason given there.
+        let mut result = self
+            .db
+            .current()
+            .query(format!(
+                "{acting_subject} \
+                 SELECT {ASSIGNMENT_COLUMNS} FROM $subject_records->has_role \
+                 WHERE out.tenant_id = $tenant_id; \
+                 LET $group_records = (SELECT VALUE out FROM $subject_records->member_of \
+                 WHERE out.tenant_id = $tenant_id); \
+                 SELECT {ASSIGNMENT_COLUMNS} FROM $group_records->has_role \
+                 WHERE out.tenant_id = $tenant_id; \
+                 RETURN $may_not_act;",
+                acting_subject = acting_subject_sql(),
+            ))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .bind(("user_id", subject_id.to_string()))
+            .await
+            .map_err(DbError::from)?;
+
+        // Statement indices: 0–3 = `acting_subject_sql`, 4 = direct,
+        // 5 = `$group_records`, 6 = group-inherited, 7 = `$may_not_act`.
+        let direct: Vec<RoleAssignmentRow> = result.take(4).map_err(DbError::from)?;
+        let inherited: Vec<RoleAssignmentRow> = result.take(6).map_err(DbError::from)?;
+        let may_not_act: Option<bool> = result.take(7).map_err(DbError::from)?;
+        Ok(acting_assignments(may_not_act, direct, inherited)?)
+    }
+
     async fn authorization_inputs(
         &self,
         assignment_tenant_id: Uuid,
@@ -1501,12 +1575,12 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
         //
         // Each statement is the one its own repository method runs, with the
         // same plan:
-        // - statements 0–3 are `get_user_role_assignments` (the membership
-        //   set hoisted into `$group_records`, I7(a)), with each SELECT bound
-        //   to a variable instead of returned;
-        // - statement 6 is `get_ancestors`' recursive walk, from the shared
+        // - statements 0–6 are `acting_role_assignments` (the membership set
+        //   hoisted into `$group_records`, I7(a)), with each SELECT bound to a
+        //   variable instead of returned;
+        // - statement 10 is `get_ancestors`' recursive walk, from the shared
         //   `ancestors_sql`;
-        // - statement 8 is `get_role_permission_grants_for_roles`' read, from
+        // - statement 12 is `get_role_permission_grants_for_roles`' read, from
         //   the shared `GRANTS_FOR_ROLES_SQL`, over every role assigned to the
         //   subject: which of them apply depends on the ancestors and on the
         //   assignments' tenant scope and `inherit` flag, and that decision
@@ -1517,16 +1591,14 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
         // Tenancy is unchanged: assignments and grants are read in the tenant
         // the subject lives in, the ancestors in the tenant being acted on.
         let query = format!(
-            "LET $subject_records = [\
-                 type::record('user', $user_id), \
-                 type::record('service_account', $user_id)\
-             ]; \
+            "{acting_subject} \
              LET $direct = (SELECT {ASSIGNMENT_COLUMNS} FROM $subject_records->has_role \
                  WHERE out.tenant_id = $tenant_id); \
              LET $group_records = (SELECT VALUE out FROM $subject_records->member_of \
                  WHERE out.tenant_id = $tenant_id); \
              LET $inherited = (SELECT {ASSIGNMENT_COLUMNS} FROM $group_records->has_role \
                  WHERE out.tenant_id = $tenant_id); \
+             RETURN $may_not_act; \
              RETURN $direct; \
              RETURN $inherited; \
              {ancestors} \
@@ -1534,6 +1606,7 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
                  (SELECT VALUE type::record('role', record_id) FROM $direct), \
                  (SELECT VALUE type::record('role', record_id) FROM $inherited))); \
              {GRANTS_FOR_ROLES_SQL};",
+            acting_subject = acting_subject_sql(),
             ancestors = ancestors_sql("$resource_id", "$target_tenant_id"),
         );
         let mut result = self
@@ -1547,19 +1620,21 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
             .await
             .map_err(DbError::from)?;
 
-        // Statement indices: 4 = direct assignments, 5 = group-inherited,
-        // 6 = ancestors, 8 = grants.
-        let direct: Vec<RoleAssignmentRow> = result.take(4).map_err(DbError::from)?;
-        let inherited: Vec<RoleAssignmentRow> = result.take(5).map_err(DbError::from)?;
-        let assignments = ordered_assignments(direct, inherited)?;
+        // Statement indices: 0–3 = `acting_subject_sql`, 7 = `$may_not_act`,
+        // 8 = direct assignments, 9 = group-inherited, 10 = ancestors,
+        // 12 = grants.
+        let may_not_act: Option<bool> = result.take(7).map_err(DbError::from)?;
+        let direct: Vec<RoleAssignmentRow> = result.take(8).map_err(DbError::from)?;
+        let inherited: Vec<RoleAssignmentRow> = result.take(9).map_err(DbError::from)?;
+        let assignments = acting_assignments(may_not_act, direct, inherited)?;
 
         let ancestors = result
-            .take::<Vec<ResourceRowWithId>>(6)
+            .take::<Vec<ResourceRowWithId>>(10)
             .map_err(DbError::from)
             .and_then(ancestors_from_rows)
             .map_err(AxiamError::from);
 
-        let grant_rows: Vec<RolePermissionGrantRow> = result.take(8).map_err(DbError::from)?;
+        let grant_rows: Vec<RolePermissionGrantRow> = result.take(12).map_err(DbError::from)?;
         let grants_by_role = grants_by_role_isolated(grant_rows)?;
 
         Ok(Some(AuthorizationInputs {

@@ -1337,7 +1337,7 @@ async fn the_per_hint_allowance_is_the_deployments() {
     f.state.oauth2.ciba_service = axiam_oauth2::ciba::CibaService::new(
         axiam_db::SurrealCibaRequestRepository::new(f.db.clone(), None),
         SurrealUserRepository::new(f.db.clone()),
-        f.auth.jwt_public_key_pem.clone(),
+        f.auth.clone(),
         axiam_oauth2::ciba::CibaHintCap::derived_from(
             Arc::new(axiam_db::SurrealRateLimitBucketRepository::new(
                 f.db.clone(),
@@ -2319,9 +2319,9 @@ async fn a_fapi2_ping_client_needs_a_notification_token_of_128_bits() {
     with_assertion_verifier(&mut f);
     // Ping needs the sealing key the harness leaves out.
     f.state.oauth2.ciba_service = axiam_oauth2::ciba::CibaService::new(
-        axiam_db::SurrealCibaRequestRepository::new(f.db.clone(), Some([7u8; 32])),
+        axiam_db::SurrealCibaRequestRepository::new(f.db.clone(), Some([7u8; 32].into())),
         SurrealUserRepository::new(f.db.clone()),
-        f.auth.jwt_public_key_pem.clone(),
+        f.auth.clone(),
         axiam_oauth2::ciba::CibaHintCap::derived_from(
             Arc::new(axiam_db::SurrealRateLimitBucketRepository::new(
                 f.db.clone(),

@@ -734,7 +734,7 @@ async fn charge_login_start<U: UserRepository>(
         return None;
     };
     if let Err(e) =
-        axiam_auth::lockout::record_failed_login(user_repo, policy, tenant_id, user).await
+        axiam_auth::lockout::charge_attempt_in_advance(user_repo, policy, tenant_id, user).await
     {
         tracing::warn!(
             target: "axiam::auth",

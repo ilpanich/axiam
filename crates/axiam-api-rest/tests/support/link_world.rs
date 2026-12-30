@@ -51,9 +51,7 @@ pub use uuid::Uuid;
 pub use wiremock::matchers::{body_string_contains, header, method, path};
 pub use wiremock::{Mock, ResponseTemplate};
 
-#[path = "mock_idp.rs"]
-mod mock_idp;
-use mock_idp::MockServer;
+use axiam_test_support::MockServer;
 
 pub type TestDb = surrealdb::engine::local::Db;
 
@@ -404,7 +402,7 @@ macro_rules! app {
                             state.user_repo.clone(),
                             state.http_client.clone(),
                             Arc::clone(&state.jwks_cache),
-                            fed_enc_key(),
+                            fed_enc_key().into(),
                         )
                         .with_tenant_admission(Arc::new(state.tenant_repo.clone())),
                     );

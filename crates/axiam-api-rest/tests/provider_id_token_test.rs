@@ -50,6 +50,7 @@ use axiam_federation::oidc::OidcFederationService;
 use axiam_oauth2::provider_id_token::{
     NATIVE_LOGIN_AUDIT_ACTION, PROVIDER_ID_TOKEN_GRANT_TYPE, PUBLIC_REFUSAL_DESCRIPTION,
 };
+use axiam_test_support::MockServer;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -58,7 +59,7 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 type TestDb = surrealdb::engine::local::Db;
 
@@ -128,12 +129,8 @@ struct Fixture {
     provider_id: Uuid,
     issuer: String,
     key: Ed25519Key,
-    /// Kept alive for the test and never dropped. `MockServer`'s `Drop`
-    /// verifies expectations by blocking on the server's state, and on the
-    /// single-threaded actix test runtime, with the federation HTTP client
-    /// still holding a pooled connection to it, that wait can deadlock the
-    /// test at teardown. Nothing here sets an expectation, so nothing is lost.
-    _idp: std::mem::ManuallyDrop<MockServer>,
+    /// Held so that the provider serves for as long as the fixture lives.
+    _idp: MockServer,
 }
 
 async fn setup() -> Fixture {
@@ -180,6 +177,8 @@ async fn setup() -> Fixture {
         .unwrap();
 
     let provider = |slug: &str, native_enabled: bool| CreateFederationConfig {
+        id: None,
+        encrypted_client_secret: None,
         tenant_id: tenant.id,
         provider: format!("Acme ({slug})"),
         protocol: FederationProtocol::OidcConnect,
@@ -221,7 +220,7 @@ async fn setup() -> Fixture {
         provider_id: enabled.id,
         issuer,
         key,
-        _idp: std::mem::ManuallyDrop::new(idp),
+        _idp: idp,
     }
 }
 
@@ -314,7 +313,7 @@ macro_rules! test_app {
             state.user_repo.clone(),
             state.http_client.clone(),
             Arc::clone(&state.jwks_cache),
-            TEST_FED_ENC_KEY,
+            TEST_FED_ENC_KEY.into(),
         ));
         // X4 on as well, as production composes it, so the exchange's own
         // refusal of an ID token is what the invariant test below sees.
@@ -1962,7 +1961,7 @@ async fn back_channel_logout_reaches_a_native_client_that_registered_for_it() {
     // A loopback `http` RP: the delivery guard refuses it unless this test
     // seam is on (R101W2-04). Nothing but test code calls it.
     axiam_api_rest::backchannel_logout::admit_private_networks_for_tests();
-    let rp = std::mem::ManuallyDrop::new(MockServer::start().await);
+    let rp = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/backchannel"))
         .respond_with(ResponseTemplate::new(200))

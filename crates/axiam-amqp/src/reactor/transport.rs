@@ -80,8 +80,7 @@ use std::time::Duration;
 use chrono::Utc;
 use futures_lite::StreamExt;
 use lapin::options::{
-    BasicConsumeOptions, BasicPublishOptions, ExchangeDeclareOptions, QueueBindOptions,
-    QueueDeclareOptions,
+    BasicConsumeOptions, ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
 };
 use lapin::types::{AMQPValue, FieldTable};
 use lapin::{BasicProperties, Channel, ExchangeKind};
@@ -90,7 +89,8 @@ use uuid::Uuid;
 
 use axiam_core::models::reactor::Reactor;
 
-use crate::connection::AmqpManager;
+use crate::confirm::{self, PublishChannels, Published};
+use crate::connection::{AmqpManager, TemporaryChannel, to_the_end};
 use crate::error::AmqpError;
 
 use super::dispatcher::{DispatchFailure, ReactorTransport};
@@ -135,15 +135,16 @@ const RECONNECT_BACKOFF_MAX: Duration = Duration::from_secs(30);
 pub const REACTOR_TRANSPORT_DISCONNECTED: &str =
     "the AMQP reactor transport has no live broker session";
 
-/// One live broker session: the channel everything is published on and the
-/// reply queue replies come back to.
+/// One live broker session: what events are published with and the reply queue
+/// replies come back to.
 ///
-/// Held together because they are only ever valid together — a reply queue is
-/// exclusive to the connection that declared it, so a channel replacement that
-/// kept the old queue name would address a queue that no longer exists.
+/// The channel that consumes the replies does nothing else. The broker closes
+/// a channel whose declaration or publish it refuses, and all tenants' round
+/// trips wait on this one.
 #[derive(Clone)]
 struct Session {
-    channel: Channel,
+    amqp: Arc<AmqpManager>,
+    publisher: PublishChannels,
     reply_queue: String,
 }
 
@@ -288,7 +289,7 @@ impl LapinReactorTransport {
                 REACTOR_TRANSPORT_DISCONNECTED.to_string(),
             ));
         };
-        declare_reactor_topology_on(&session.channel, &self.shared, reactor).await
+        declare_reactor_topology_on(&session.amqp, &self.shared, reactor).await
     }
 
     /// Serialize, publish, and map every failure onto [`DispatchFailure`].
@@ -323,34 +324,34 @@ impl LapinReactorTransport {
             props = props.with_expiration(ms.to_string().into());
         }
 
-        let confirm = session
-            .channel
-            .basic_publish(
-                // The default exchange, addressing the reactor's queue by
-                // name — see the module docs on why an interception is not
-                // fanned out through the topic exchange.
-                "".into(),
-                queue_name(reactor.tenant_id, reactor.id).into(),
-                BasicPublishOptions::default(),
-                &body,
-                props,
-            )
-            .await
-            .map_err(|e| DispatchFailure::Transport(e.to_string()))?;
-
-        // Publisher confirms are enabled on this channel, so awaiting the
+        // Publisher confirms are enabled on these channels, so awaiting the
         // confirmation turns "the broker refused this" into a transport
         // failure now rather than into a timeout `timeout_ms` from now. It is
         // a broker-local acknowledgement, not a reactor round trip.
-        let confirmation = confirm
+        //
+        // The default exchange, addressing the reactor's queue by name — see
+        // the module docs on why an interception is not fanned out through the
+        // topic exchange.
+        let queue = queue_name(reactor.tenant_id, reactor.id);
+        let transport = |e: AmqpError| DispatchFailure::Transport(e.to_string());
+        let mut published = session
+            .publisher
+            .publish(&queue, &body, props.clone())
             .await
-            .map_err(|e| DispatchFailure::Transport(e.to_string()))?;
-        if confirmation.is_nack() {
-            return Err(DispatchFailure::Transport(
-                "broker nacked the reactor event".into(),
-            ));
+            .map_err(transport)?;
+        if published == Published::Unroutable {
+            // Deleted or expired since this process declared it.
+            self.shared.declared_map().remove(&reactor.id);
+            declare_reactor_topology_on(&session.amqp, &self.shared, reactor)
+                .await
+                .map_err(transport)?;
+            published = session
+                .publisher
+                .publish(&queue, &body, props)
+                .await
+                .map_err(transport)?;
         }
-        Ok(())
+        confirm::require_queued(published, "reactor event").map_err(transport)
     }
 }
 
@@ -393,7 +394,7 @@ impl ReactorTransport for LapinReactorTransport {
 
         tokio::time::timeout(
             remaining(),
-            declare_reactor_topology_on(&session.channel, &self.shared, reactor),
+            declare_reactor_topology_on(&session.amqp, &self.shared, reactor),
         )
         .await
         .map_err(|_| DispatchFailure::Timeout)?
@@ -469,7 +470,7 @@ impl ReactorTransport for LapinReactorTransport {
 
         tokio::time::timeout(
             budget,
-            declare_reactor_topology_on(&session.channel, &self.shared, reactor),
+            declare_reactor_topology_on(&session.amqp, &self.shared, reactor),
         )
         .await
         .map_err(|_| DispatchFailure::Timeout)?
@@ -520,10 +521,10 @@ impl Drop for PendingGuard {
 }
 
 /// [`LapinReactorTransport::declare_reactor_topology`]'s body, taking the
-/// channel explicitly so the round-trip path can reuse a session it has
+/// connection explicitly so the round-trip path can reuse a session it has
 /// already snapshotted.
 async fn declare_reactor_topology_on(
-    channel: &Channel,
+    amqp: &Arc<AmqpManager>,
     shared: &Shared,
     reactor: &Reactor,
 ) -> Result<(), AmqpError> {
@@ -539,6 +540,28 @@ async fn declare_reactor_topology_on(
         return Ok(());
     }
 
+    let previous = shared
+        .declared_map()
+        .get(&reactor.id)
+        .cloned()
+        .unwrap_or_default();
+    let (amqp, reactor) = (Arc::clone(amqp), reactor.clone());
+    let (reactor_id, bound) = (reactor.id, wanted.clone());
+    to_the_end(async move {
+        let channel = TemporaryChannel::from(amqp.create_channel().await?);
+        declare_queue_and_bindings(&channel, &reactor, &wanted, &previous).await
+    })
+    .await?;
+    shared.declared_map().insert(reactor_id, bound);
+    Ok(())
+}
+
+async fn declare_queue_and_bindings(
+    channel: &Channel,
+    reactor: &Reactor,
+    wanted: &[String],
+    previous: &[String],
+) -> Result<(), AmqpError> {
     let queue = queue_name(reactor.tenant_id, reactor.id);
 
     // Durable and NOT auto-delete: the queue must outlive the actor's
@@ -570,13 +593,7 @@ async fn declare_reactor_topology_on(
     // longer does. The second half matters: an operator who removes
     // `login.post_auth` from a registration has un-subscribed from it, and a
     // stale binding would keep delivering it.
-    let previous = shared
-        .declared_map()
-        .get(&reactor.id)
-        .cloned()
-        .unwrap_or_default();
-
-    for event in &wanted {
+    for event in wanted {
         channel
             .queue_bind(
                 queue.clone().into(),
@@ -600,7 +617,6 @@ async fn declare_reactor_topology_on(
             .map_err(AmqpError::Declaration)?;
     }
 
-    shared.declared_map().insert(reactor.id, wanted);
     tracing::debug!(
         target: "axiam::reactor",
         tenant_id = %reactor.tenant_id,
@@ -635,10 +651,8 @@ async fn declare_exchange(channel: &Channel) -> Result<(), AmqpError> {
 /// Returns `Ok(())` when the reply stream ended cleanly (the broker closed the
 /// consumer) and `Err` when it could not be established at all — the caller
 /// treats both as "reconnect", and only distinguishes them in the log.
-async fn run_reply_session(amqp: &AmqpManager, shared: &Shared) -> Result<(), AmqpError> {
-    // Confirms so a publish that the broker refuses fails at once rather than
-    // as a timeout one reactor budget later.
-    let channel = amqp.create_publisher_channel().await?;
+async fn run_reply_session(amqp: &Arc<AmqpManager>, shared: &Shared) -> Result<(), AmqpError> {
+    let channel = TemporaryChannel::from(amqp.create_channel().await?);
     declare_exchange(&channel).await?;
 
     // Broker-named, exclusive, auto-delete: one reply queue for this process,
@@ -676,7 +690,8 @@ async fn run_reply_session(amqp: &AmqpManager, shared: &Shared) -> Result<(), Am
         .map_err(AmqpError::Channel)?;
 
     shared.set_session(Some(Session {
-        channel,
+        amqp: Arc::clone(amqp),
+        publisher: PublishChannels::of(Arc::clone(amqp)),
         reply_queue: reply_queue_name.clone(),
     }));
     tracing::info!(

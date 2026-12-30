@@ -96,6 +96,11 @@ impl std::fmt::Debug for Webhook {
 /// Fields required to create a new webhook.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CreateWebhook {
+    /// The id to create it under, for a caller that already sealed
+    /// [`Self::secret`] for it; `None` lets the repository choose. Never read
+    /// from a request.
+    #[serde(skip)]
+    pub id: Option<Uuid>,
     pub tenant_id: Uuid,
     pub url: String,
     pub events: Vec<String>,
@@ -109,6 +114,7 @@ pub struct CreateWebhook {
 impl std::fmt::Debug for CreateWebhook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CreateWebhook")
+            .field("id", &self.id)
             .field("tenant_id", &self.tenant_id)
             .field("url", &self.url)
             .field("events", &self.events)
@@ -224,6 +230,7 @@ mod tests {
         // This one is the most dangerous of the three: at CreateWebhook stage
         // the secret is still PLAINTEXT, before the repository encrypts it.
         let c = CreateWebhook {
+            id: None,
             tenant_id: Uuid::new_v4(),
             url: "https://hooks.example.test/axiam".into(),
             events: vec!["user.created".into()],

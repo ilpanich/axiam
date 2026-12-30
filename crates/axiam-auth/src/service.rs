@@ -1,5 +1,6 @@
 //! Authentication service — login, logout, token refresh, and MFA.
 
+use axiam_core::at_rest::{AtRestKeyring, Location};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::directory::{
     DirectoryAuthError, SharedDirectoryAuditSink, SharedDirectoryAuthenticator,
@@ -19,6 +20,7 @@ use axiam_core::repository::{
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -281,9 +283,11 @@ struct SetupTokenIds {
 
 /// A TOTP enrolment code that verified and has not yet been recorded (SR1-2):
 /// the pending secret it was checked against (`None` for an enrolment started
-/// before the pending column existed) and the time step it used.
+/// before the pending column existed), what that opens to, and the time step
+/// the code used.
 struct VerifiedEnrolment {
     pending: Option<String>,
+    secret: Zeroizing<Vec<u8>>,
     used_step: u64,
 }
 
@@ -317,6 +321,8 @@ pub struct AuthService<
     session_repo: S,
     federation_repo: F,
     refresh_token_repo: T,
+    /// Encrypts TOTP secrets; `None` without an MFA key.
+    mfa_keyring: Option<AtRestKeyring>,
     config: AuthConfig,
     /// Bounding semaphore (CQ-B02): limits concurrent Argon2 operations to prevent
     /// CPU-bound crypto from starving the Tokio async runtime under login bursts.
@@ -398,6 +404,7 @@ impl<
             session_repo,
             federation_repo,
             refresh_token_repo,
+            mfa_keyring: config.mfa_keyring(),
             config,
             crypto_semaphore,
             reactor_gate: noop_reactor_gate(),
@@ -1476,13 +1483,11 @@ impl<
             .mfa_secret
             .as_deref()
             .ok_or(AuthError::MfaNotEnrolled)?;
-        let encryption_key = self
-            .config
-            .mfa_encryption_key
-            .as_ref()
-            .ok_or_else(|| AuthError::Crypto("MFA encryption key not configured".into()))?;
+        let keyring = self.mfa_keyring()?;
 
-        let secret_bytes = totp::decrypt_secret(encryption_key, encrypted_secret)?;
+        let secret_bytes = keyring
+            .open(&Location::mfa_secret(tenant_id, user_id), encrypted_secret)
+            .map_err(AuthError::from)?;
         let (valid, used_step) = totp::verify_code_with_replay_check(
             &secret_bytes,
             &input.totp_code,
@@ -1707,6 +1712,12 @@ impl<
         Ok((user_id, org_id, credential_version))
     }
 
+    fn mfa_keyring(&self) -> Result<&AtRestKeyring, AuthError> {
+        self.mfa_keyring
+            .as_ref()
+            .ok_or_else(|| AuthError::Crypto("MFA encryption key not configured".into()))
+    }
+
     /// Start MFA enrollment for a user (step 1 of 2).
     ///
     /// Generates a TOTP secret, encrypts it, and stages it as the user's
@@ -1716,11 +1727,7 @@ impl<
     /// re-enrolment is in progress (or abandoned), and a passkey-only account
     /// does not acquire a TOTP factor nobody confirmed.
     pub async fn enroll_mfa(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<EnrollMfaOutput> {
-        let encryption_key = self
-            .config
-            .mfa_encryption_key
-            .as_ref()
-            .ok_or_else(|| AuthError::Crypto("MFA encryption key not configured".into()))?;
+        let keyring = self.mfa_keyring()?;
 
         let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
 
@@ -1733,8 +1740,9 @@ impl<
         // result cannot fail.
         let secret = totp_rs::Secret::try_from_base32(&base32_secret)
             .map_err(|e| AuthError::Crypto(format!("secret decode: {e}")))?;
-        let secret_bytes = secret.as_bytes().to_vec();
-        let encrypted = totp::encrypt_secret(encryption_key, &secret_bytes)?;
+        let encrypted = keyring
+            .seal_text(&Location::mfa_secret(tenant_id, user_id), secret.as_bytes())
+            .map_err(AuthError::from)?;
 
         // SA-43: the pending column only; `mfa_secret` and `mfa_enabled` are
         // swapped in by `confirm_mfa`.
@@ -1776,11 +1784,7 @@ impl<
         user_id: Uuid,
         totp_code: &str,
     ) -> AxiamResult<VerifiedEnrolment> {
-        let encryption_key = self
-            .config
-            .mfa_encryption_key
-            .as_ref()
-            .ok_or_else(|| AuthError::Crypto("MFA encryption key not configured".into()))?;
+        let keyring = self.mfa_keyring()?;
 
         let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
         // SA-43: the secret being confirmed is the pending one. An enrolment
@@ -1798,7 +1802,9 @@ impl<
             _ => return Err(AuthError::MfaNotEnrolled.into()),
         };
 
-        let secret_bytes = totp::decrypt_secret(encryption_key, encrypted_secret)?;
+        let secret_bytes = keyring
+            .open(&Location::mfa_secret(tenant_id, user_id), encrypted_secret)
+            .map_err(AuthError::from)?;
         // SECHRD-01/T-24-03: reuse the same matched-step verification and
         // atomic CAS as `verify_mfa` so replay tracking begins at
         // enrollment-confirm time rather than at first login. A
@@ -1818,7 +1824,11 @@ impl<
             return Err(AuthError::MfaInvalidCode.into());
         }
 
-        Ok(VerifiedEnrolment { pending, used_step })
+        Ok(VerifiedEnrolment {
+            pending,
+            secret: secret_bytes,
+            used_step,
+        })
     }
 
     /// The writing half of [`Self::confirm_mfa`]: record the step the code
@@ -1829,7 +1839,11 @@ impl<
         user_id: Uuid,
         verified: VerifiedEnrolment,
     ) -> AxiamResult<()> {
-        let VerifiedEnrolment { pending, used_step } = verified;
+        let VerifiedEnrolment {
+            pending,
+            secret,
+            used_step,
+        } = verified;
 
         // Seed totp_last_used_step atomically. A lost CAS here means the
         // enrollment code was already consumed (e.g. a concurrent duplicate
@@ -1850,13 +1864,8 @@ impl<
         // proved.
         match pending {
             Some(pending) => {
-                if !self
-                    .user_repo
-                    .promote_pending_mfa_secret(tenant_id, user_id, &pending)
-                    .await?
-                {
-                    return Err(AuthError::MfaInvalidCode.into());
-                }
+                self.promote_enrolment(tenant_id, user_id, pending, &secret)
+                    .await?;
             }
             None => {
                 self.user_repo
@@ -1873,6 +1882,47 @@ impl<
         }
 
         Ok(())
+    }
+
+    /// Make `pending`, which opened to `secret`, the user's `mfa_secret`.
+    ///
+    /// `axiam-server rekey` seals the pending secret anew while the servers
+    /// run. The code is spent by then, so the same secret in another
+    /// ciphertext is promoted as well; any other one is refused.
+    async fn promote_enrolment(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        mut pending: String,
+        secret: &[u8],
+    ) -> AxiamResult<()> {
+        const ATTEMPTS: usize = 4;
+        let keyring = self.mfa_keyring()?;
+        let at = Location::mfa_secret(tenant_id, user_id);
+        for _ in 0..ATTEMPTS {
+            if self
+                .user_repo
+                .promote_pending_mfa_secret(tenant_id, user_id, &pending)
+                .await?
+            {
+                return Ok(());
+            }
+            let stored = self
+                .user_repo
+                .pending_mfa_secret(tenant_id, user_id)
+                .await?;
+            match stored {
+                Some(stored)
+                    if keyring
+                        .open(&at, stored.as_str())
+                        .is_ok_and(|opened| opened.as_slice() == secret) =>
+                {
+                    pending = stored;
+                }
+                _ => break,
+            }
+        }
+        Err(AuthError::MfaInvalidCode.into())
     }
 
     /// Rotate a refresh token: consume the old one, verify the user
@@ -2877,6 +2927,23 @@ impl<
         ip_address: Option<String>,
         user_agent: Option<String>,
     ) -> AxiamResult<LoginOutput> {
+        let spent = self
+            .store_totp_with_setup_token(setup_token, totp_code)
+            .await?;
+        self.complete_totp_setup_login(spent, ip_address, user_agent)
+            .await
+    }
+
+    /// The first half of [`Self::confirm_mfa_with_setup_token`]: verify the
+    /// code, spend the token and store the factor.
+    ///
+    /// Apart from the sign-in so that a caller can announce the stored factor
+    /// whatever the sign-in then does (#1122).
+    pub async fn store_totp_with_setup_token(
+        &self,
+        setup_token: &str,
+        totp_code: &str,
+    ) -> AxiamResult<SpentSetupToken> {
         let ids = self.decode_mfa_setup_token(setup_token).await?;
         let (tenant_id, user_id) = (ids.tenant_id, ids.user_id);
         // SR1-2: a token with no `jti` can never be spent, so it is refused
@@ -2899,7 +2966,17 @@ impl<
         let spent = self.spend_decoded_setup_token(ids).await?;
         self.activate_enrolment(tenant_id, user_id, verified)
             .await?;
+        Ok(spent)
+    }
 
+    /// The second half of [`Self::confirm_mfa_with_setup_token`]: the sign-in,
+    /// with the token [`Self::store_totp_with_setup_token`] spent.
+    pub async fn complete_totp_setup_login(
+        &self,
+        spent: SpentSetupToken,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+    ) -> AxiamResult<LoginOutput> {
         self.complete_setup_token_login(
             spent,
             // Same evidence as `verify_mfa`: the setup token descends from a
@@ -3299,34 +3376,17 @@ impl<
     }
 
     fn decode_mfa_challenge(&self, token: &str) -> Result<MfaChallengeClaims, AuthError> {
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-
-        let key = DecodingKey::from_ed_pem(self.config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[&self.config.jwt_issuer]);
-        validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
-
-        let data =
-            jsonwebtoken::decode::<MfaChallengeClaims>(token, &key, &validation).map_err(|e| {
-                match e.kind() {
-                    jsonwebtoken::errors::ErrorKind::ExpiredSignature => AuthError::TokenExpired,
-                    _ => AuthError::TokenInvalid(e.to_string()),
-                }
-            })?;
-
         // SA-03 rule 6: an access token (or any other kind) is not a challenge.
-        if !token::purpose_token_typ_accepted(
-            data.header.typ.as_deref(),
+        let claims: MfaChallengeClaims = token::verify_purpose_token(
+            token,
             token::TYP_MFA_CHALLENGE,
+            NOT_AN_MFA_CHALLENGE,
             &self.config,
-        ) || data.claims.purpose != "mfa_challenge"
-        {
+        )?;
+        if claims.purpose != "mfa_challenge" {
             return Err(AuthError::TokenInvalid(NOT_AN_MFA_CHALLENGE.into()));
         }
-
-        Ok(data.claims)
+        Ok(claims)
     }
 
     /// Issue a short-lived JWT for MFA setup (enforcement flow).
@@ -3364,47 +3424,30 @@ impl<
     /// with the same [`AuthError::MfaSetupTokenInvalid`] an expired or forged
     /// one gets (SA-06, S-6).
     async fn decode_mfa_setup_token(&self, token: &str) -> Result<SetupTokenIds, AuthError> {
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-
-        let key = DecodingKey::from_ed_pem(self.config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[&self.config.jwt_issuer]);
-        validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
-
-        let data =
-            jsonwebtoken::decode::<MfaChallengeClaims>(token, &key, &validation).map_err(|e| {
-                match e.kind() {
-                    jsonwebtoken::errors::ErrorKind::ExpiredSignature => {
-                        AuthError::MfaSetupTokenInvalid
-                    }
-                    _ => AuthError::MfaSetupTokenInvalid,
-                }
-            })?;
-
         // SA-03 rule 6: an access token (or any other kind) is not a setup token.
-        if !token::purpose_token_typ_accepted(
-            data.header.typ.as_deref(),
+        let claims: MfaChallengeClaims = token::verify_purpose_token(
+            token,
             token::TYP_MFA_SETUP,
+            "not an MFA setup token",
             &self.config,
-        ) || data.claims.purpose != "mfa_setup"
-        {
+        )
+        .map_err(|e| match e {
+            AuthError::Crypto(_) => e,
+            _ => AuthError::MfaSetupTokenInvalid,
+        })?;
+        if claims.purpose != "mfa_setup" {
             return Err(AuthError::MfaSetupTokenInvalid);
         }
 
-        let user_id: Uuid = data
-            .claims
+        let user_id: Uuid = claims
             .sub
             .parse()
             .map_err(|_| AuthError::MfaSetupTokenInvalid)?;
-        let tenant_id: Uuid = data
-            .claims
+        let tenant_id: Uuid = claims
             .tenant_id
             .parse()
             .map_err(|_| AuthError::MfaSetupTokenInvalid)?;
-        let org_id: Uuid = data
-            .claims
+        let org_id: Uuid = claims
             .org_id
             .parse()
             .map_err(|_| AuthError::MfaSetupTokenInvalid)?;
@@ -3416,7 +3459,7 @@ impl<
             .get_by_id(tenant_id, user_id)
             .await
             .map_err(|_| AuthError::MfaSetupTokenInvalid)?;
-        if user.credential_superseded(data.claims.iat, data.claims.iat_ns, data.claims.cv) {
+        if user.credential_superseded(claims.iat, claims.iat_ns, claims.cv) {
             return Err(AuthError::MfaSetupTokenInvalid);
         }
 
@@ -3425,8 +3468,8 @@ impl<
             tenant_id,
             org_id,
             credential_version: user.credential_version,
-            jti: data.claims.jti,
-            exp: data.claims.exp,
+            jti: claims.jti,
+            exp: claims.exp,
         })
     }
 

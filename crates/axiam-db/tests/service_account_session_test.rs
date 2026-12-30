@@ -237,6 +237,80 @@ async fn rotate_secret() {
     );
 }
 
+/// #1112: a rotation on a replica whose clock is behind keeps the later cut-off
+/// of the rotation before, or the tokens that one ended would be good again.
+#[tokio::test]
+async fn a_rotation_never_moves_the_cut_off_back() {
+    let (db, tenant_id, _) = setup().await;
+    let repo = SurrealServiceAccountRepository::new(db.clone());
+    let sa = service_account(&repo, tenant_id).await;
+    let cut_off = async || {
+        let account = repo.get_by_id(tenant_id, sa).await.unwrap();
+        account.tokens_valid_after.expect("rotated")
+    };
+
+    repo.rotate_secret(tenant_id, sa).await.unwrap();
+    let first = cut_off().await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    repo.rotate_secret(tenant_id, sa).await.unwrap();
+    assert!(cut_off().await > first, "a later rotation moves it on");
+
+    let ahead = Utc::now() + Duration::seconds(30);
+    db.query("UPDATE type::record('service_account', $id) SET tokens_valid_after = $ahead")
+        .bind(("id", sa.to_string()))
+        .bind(("ahead", ahead))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    repo.rotate_secret(tenant_id, sa).await.unwrap();
+    assert_eq!(cut_off().await, ahead);
+}
+
+/// #1112: a rotation that is slow to commit still ends what a sign-in with the
+/// old secret can issue until then: one that read the account just before the
+/// commit issues for another half second.
+#[tokio::test]
+async fn a_slow_rotation_covers_the_sign_ins_until_its_commit() {
+    let (db, tenant_id, _) = setup().await;
+    let repo = SurrealServiceAccountRepository::new(db.clone());
+    let sa = service_account(&repo, tenant_id).await;
+    // Runs in the transaction of the rotation's own write.
+    db.query(
+        "DEFINE EVENT slow ON TABLE service_account \
+         WHEN $before.client_secret_hash != $after.client_secret_hash \
+         THEN { sleep(1200ms) }",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let started = Utc::now();
+    repo.rotate_secret(tenant_id, sa).await.unwrap();
+    let returned = Utc::now();
+    assert!(returned - started > Duration::seconds(1), "the slow write");
+    let account = repo.get_by_id(tenant_id, sa).await.unwrap();
+    let covered = account.tokens_valid_after.expect("rotated") - returned;
+    assert!(covered > Duration::milliseconds(500), "{covered}");
+}
+
+/// A new service account of `tenant_id`.
+async fn service_account(
+    repo: &SurrealServiceAccountRepository<surrealdb::engine::local::Db>,
+    tenant_id: uuid::Uuid,
+) -> uuid::Uuid {
+    repo.create(CreateServiceAccount {
+        tenant_id,
+        name: "rotated".into(),
+        description: None,
+    })
+    .await
+    .unwrap()
+    .0
+    .id
+}
+
 #[tokio::test]
 async fn verify_client_secret_hash() {
     let (db, tenant_id, _) = setup().await;

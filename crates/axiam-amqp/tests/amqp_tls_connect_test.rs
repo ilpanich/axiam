@@ -21,6 +21,7 @@
 //! in the client, and a test that needed a live broker would have been
 //! `#[ignore]`d and would not have caught it.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axiam_amqp::{AmqpConfig, AmqpManager, AmqpTlsConfig};
@@ -88,6 +89,76 @@ async fn a_dial_that_never_completes_times_out_instead_of_hanging() {
         started.elapsed()
     );
 
+    server.abort();
+}
+
+/// Everything the current thread logs.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Log {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self {
+        self.clone()
+    }
+}
+
+/// The broker URL carries the password. A refused or timed-out connection names
+/// the broker, in the error and in the log, and never the password.
+#[tokio::test]
+async fn a_failed_connection_does_not_name_the_password() {
+    let (port, server) = silent_tls_port().await;
+    let log = Log::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(log.clone())
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+    let password = axiam_test_support::test_password();
+
+    // A `/` or `#` that somebody forgot to encode is part of the password too.
+    for password in [
+        password.clone(),
+        format!("a/{password}"),
+        format!("a#{password}"),
+        format!("a@b/{password}"),
+        format!("a://{password}"),
+    ] {
+        for (scheme, retries) in [("amqps", 1), ("amqp", 0)] {
+            let config = AmqpConfig {
+                url: format!("{scheme}://guest:{password}@127.0.0.1:{port}"),
+                max_retries: retries,
+                reconnect_delay_ms: 1,
+                ..config_for(port, 200)
+            };
+            let error = AmqpManager::connect_with_retry(&config)
+                .await
+                .err()
+                .expect("nothing answers");
+            let shown = format!("{error} {error:?} {config:?}");
+            // The value is not printed: it is the password.
+            assert!(!shown.contains(&password), "the error names the password");
+        }
+    }
+    let logged = String::from_utf8(log.0.lock().unwrap().clone()).expect("text");
+    assert!(logged.contains("retrying"), "the failures are logged");
+    assert!(
+        logged.contains(&format!("127.0.0.1:{port}")),
+        "the log names the broker"
+    );
+    assert!(!logged.contains(&password), "the log names the password");
     server.abort();
 }
 

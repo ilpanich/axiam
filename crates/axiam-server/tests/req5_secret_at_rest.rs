@@ -9,6 +9,7 @@
 //! but are named per the REQ-5 traceability requirement (one test file per
 //! acceptance criterion).
 
+use axiam_core::at_rest::Location;
 use axiam_db::{SurrealAuditLogRepository, SurrealFederationConfigRepository, run_migrations};
 use axiam_federation::secrets::{
     current_key_version, decrypt_client_secret, migrate_plaintext_federation_secrets,
@@ -109,7 +110,7 @@ async fn req5_secret_backfill_encrypts_plaintext_and_is_idempotent() {
     assert!(before.client_secret_key_version.is_none());
 
     // Run migration.
-    let count = migrate_plaintext_federation_secrets(&fed_repo, &audit_repo, &TEST_KEY)
+    let count = migrate_plaintext_federation_secrets(&fed_repo, &audit_repo, &TEST_KEY.into())
         .await
         .expect("migration");
     assert_eq!(count, 1, "exactly 1 row migrated");
@@ -149,12 +150,13 @@ async fn req5_secret_backfill_encrypts_plaintext_and_is_idempotent() {
     );
 
     // Decryption round-trips correctly.
-    let decrypted =
-        decrypt_client_secret(&TEST_KEY, nonce, ciphertext).expect("decryption must succeed");
+    let at = Location::federation_client_secret(tenant_id, config_id);
+    let decrypted = decrypt_client_secret(&TEST_KEY.into(), &at, Some(nonce), ciphertext)
+        .expect("decryption must succeed");
     assert_eq!(decrypted, "my-plaintext-secret");
 
     // Idempotency.
-    let count2 = migrate_plaintext_federation_secrets(&fed_repo, &audit_repo, &TEST_KEY)
+    let count2 = migrate_plaintext_federation_secrets(&fed_repo, &audit_repo, &TEST_KEY.into())
         .await
         .expect("second migration");
     assert_eq!(count2, 0, "second run must be a no-op");
@@ -169,7 +171,11 @@ async fn req5_encrypt_client_secret_produces_split_column_storage() {
     use axiam_federation::secrets::encrypt_client_secret;
 
     let plaintext = "new-secret-value";
-    let (nonce_b64, ciphertext_b64) = encrypt_client_secret(&TEST_KEY, plaintext).expect("encrypt");
+    let keyring = TEST_KEY.into();
+    let at = Location::federation_client_secret(Uuid::new_v4(), Uuid::new_v4());
+    let sealed = encrypt_client_secret(&keyring, &at, plaintext).expect("encrypt");
+    let nonce_b64 = sealed.nonce.expect("compat_1_8 fills the nonce column");
+    let ciphertext_b64 = sealed.ciphertext;
 
     // Both values are valid base64.
     assert!(
@@ -194,7 +200,7 @@ async fn req5_encrypt_client_secret_produces_split_column_storage() {
     );
 
     // Round-trip decryption.
-    let decrypted = decrypt_client_secret(&TEST_KEY, &nonce_b64, &ciphertext_b64)
+    let decrypted = decrypt_client_secret(&keyring, &at, Some(&nonce_b64), &ciphertext_b64)
         .expect("decryption must succeed");
     assert_eq!(decrypted, plaintext, "decrypted value must match original");
 
@@ -202,11 +208,13 @@ async fn req5_encrypt_client_secret_produces_split_column_storage() {
     assert_eq!(current_key_version(), 1, "current key version must be 1");
 
     // Different encryption calls produce different nonces (probabilistic — both columns differ).
-    let (nonce2, ct2) = encrypt_client_secret(&TEST_KEY, plaintext).expect("encrypt again");
+    let second = encrypt_client_secret(&keyring, &at, plaintext).expect("encrypt again");
+    let nonce2 = second.nonce.expect("nonce");
     // Nonces should differ (IVs are random) — this could theoretically fail with astronomically
     // low probability, but with a 12-byte random nonce it's ~2^(-96).
     assert_ne!(nonce_b64, nonce2, "each encryption must use a fresh nonce");
     // Decryption of second ciphertext also works.
-    let decrypted2 = decrypt_client_secret(&TEST_KEY, &nonce2, &ct2).expect("second decrypt");
+    let decrypted2 = decrypt_client_secret(&keyring, &at, Some(&nonce2), &second.ciphertext)
+        .expect("second decrypt");
     assert_eq!(decrypted2, plaintext);
 }

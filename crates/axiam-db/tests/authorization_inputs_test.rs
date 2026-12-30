@@ -13,7 +13,7 @@ use axiam_core::models::permission::{CreatePermission, PermissionEffect};
 use axiam_core::models::resource::CreateResource;
 use axiam_core::models::role::{AssignmentScope, CreateRole};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::CreateUser;
+use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     GroupRepository, OrganizationRepository, PermissionRepository, ResourceRepository,
     RoleRepository, TenantRepository, UserRepository,
@@ -203,10 +203,11 @@ async fn assert_same_as_three_reads(
         .expect("the SurrealDB repository offers the one-round-trip read");
 
     let assignments = roles
-        .get_user_role_assignments(assignment_tenant, w.user)
+        .acting_role_assignments(assignment_tenant, w.user)
         .await
         .unwrap();
     assert_eq!(json(&one.assignments), json(&assignments), "assignments");
+    let assignments = assignments.expect("the subject may act");
 
     match (
         &one.ancestors,
@@ -279,6 +280,7 @@ async fn assignments_are_ordered_by_role() {
         .unwrap();
     assert_eq!(
         one.assignments
+            .expect("the subject may act")
             .iter()
             .map(|a| a.role.id)
             .collect::<Vec<_>>(),
@@ -295,7 +297,7 @@ async fn matches_the_three_reads_on_an_unknown_resource_and_subject() {
         .await
         .unwrap()
         .unwrap();
-    assert!(one.assignments.is_empty());
+    assert!(one.assignments.unwrap().is_empty(), "no record, no refusal");
     assert!(one.grants_by_role.is_empty());
 }
 
@@ -310,7 +312,7 @@ async fn reads_each_part_in_its_own_tenant() {
         .await
         .unwrap()
         .unwrap();
-    assert!(!one.assignments.is_empty(), "the subject's tenant");
+    assert!(!one.assignments.unwrap().is_empty(), "the subject's tenant");
     assert!(
         one.ancestors.as_ref().unwrap().is_empty(),
         "the leaf is not in the acted-on tenant"
@@ -348,7 +350,10 @@ async fn an_over_deep_hierarchy_is_the_ancestors_error_alone() {
         .unwrap()
         .unwrap();
     assert!(one.ancestors.is_err());
-    assert!(!one.assignments.is_empty(), "the rest of the read stands");
+    assert!(
+        !one.assignments.unwrap().is_empty(),
+        "the rest of the read stands"
+    );
 }
 
 /// A grant row that cannot be read fails its own role, not the read: the
@@ -379,4 +384,31 @@ async fn an_unreadable_grant_fails_only_its_role() {
             .await
             .is_err()
     );
+}
+
+/// #1113: an account that may not act has no assignments that count, in either
+/// read, while the plain listing still names what an administrator sees and a
+/// cleanup removes.
+#[tokio::test]
+async fn an_account_that_may_not_act_has_none_that_count() {
+    let w = world().await;
+    let roles = SurrealRoleRepository::new(w.db.clone());
+    let users = SurrealUserRepository::new(w.db.clone());
+    let locked = UpdateUser {
+        status: Some(UserStatus::Locked),
+        ..Default::default()
+    };
+    users.update(w.tenant, w.user, locked).await.unwrap();
+
+    let one = roles
+        .authorization_inputs(w.tenant, w.user, w.tenant, w.leaf)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(one.assignments.is_none());
+    assert!(one.grants_by_role.is_empty(), "no grant is read for it");
+    let acting = roles.acting_role_assignments(w.tenant, w.user).await;
+    assert!(acting.unwrap().is_none());
+    let listed = roles.get_user_role_assignments(w.tenant, w.user).await;
+    assert_eq!(listed.unwrap().len(), 5);
 }

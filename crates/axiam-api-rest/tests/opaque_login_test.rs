@@ -13,15 +13,20 @@
 //! the OPAQUE path and the password path issue the same cookies.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use actix_web::{App, test, web};
 use axiam_api_rest::RateLimitConfig;
 use axiam_api_rest::authz::{AllowAllAuthzChecker, AuthzChecker};
 use axiam_api_rest::register_api_v1_routes;
 use axiam_api_rest::state::AppState;
+use axiam_audit::AccountLockoutAudit;
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{generate_refresh_token, hash_refresh_token};
+use axiam_core::models::account_lockout::{
+    AUDIT_LOGIN_ACCOUNT_LOCKED_OUT, AccountLockout, AccountLockoutSink,
+};
 use axiam_core::models::opaque::{OpaqueKsf, OpaqueMode, OpaqueSuite};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::password_reset::CreatePasswordResetToken;
@@ -29,11 +34,11 @@ use axiam_core::models::settings::system_defaults;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
-    OpaqueCredentialRepository, OrganizationRepository, PasswordResetTokenRepository,
-    SettingsRepository, TenantRepository, UserRepository,
+    AuditLogFilter, AuditLogRepository, OpaqueCredentialRepository, OrganizationRepository,
+    Pagination, PasswordResetTokenRepository, SettingsRepository, TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
-    SurrealOpaqueCredentialRepository, SurrealOrganizationRepository,
+    SurrealAuditLogRepository, SurrealOpaqueCredentialRepository, SurrealOrganizationRepository,
     SurrealPasswordResetTokenRepository, SurrealSessionRepository, SurrealSettingsRepository,
     SurrealTenantRepository, SurrealUserRepository,
 };
@@ -2106,6 +2111,85 @@ async fn n5_a_right_password_at_the_threshold_still_signs_in() {
         "a sign-in clears the counter"
     );
     assert!(!axiam_auth::lockout::is_locked_out(&user));
+}
+
+/// The lockouts a repository reports.
+#[derive(Default)]
+struct Lockouts(Mutex<Vec<AccountLockout>>);
+
+impl AccountLockoutSink for Lockouts {
+    fn locked_out(&self, lockout: AccountLockout) {
+        self.0.lock().unwrap().push(lockout);
+    }
+}
+
+/// The audit rows that `reported` leads to, once the exchange can no longer be
+/// finished.
+async fn recorded_lockouts(
+    db: &Surreal<TestDb>,
+    tenant_id: Uuid,
+    reported: AccountLockout,
+) -> usize {
+    let audit = SurrealAuditLogRepository::new(db.clone());
+    AccountLockoutAudit::new(
+        audit.clone(),
+        SurrealUserRepository::new(db.clone()),
+        Duration::ZERO,
+    )
+    .locked_out(reported);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    audit
+        .list(
+            tenant_id,
+            AuditLogFilter {
+                action: Some(AUDIT_LOGIN_ACCOUNT_LOCKED_OUT.into()),
+                ..Default::default()
+            },
+            Pagination::default(),
+        )
+        .await
+        .unwrap()
+        .items
+        .len()
+}
+
+/// Guesses that never send `KE3` lock the account, and the lockout is recorded
+/// once. The right password on the attempt that reaches the threshold sets the
+/// same lock for a moment and takes it back: that one is not recorded.
+#[actix_web::test]
+async fn an_opaque_lockout_is_recorded_once_and_a_lock_taken_back_is_not() {
+    for right_password_follows in [false, true] {
+        let (db, org_id, tenant_id, user_id, _) = enrolled_app!("opaque-lockout");
+        set_lockout_threshold(&db, org_id, 3).await;
+        let lockouts = Arc::new(Lockouts::default());
+        let auth = test_auth_config();
+        let mut state = AppState::for_test(db.clone(), auth.clone());
+        state.user_repo = state.user_repo.clone().with_lockout_sink(lockouts.clone());
+        let app = test_app!(db, auth, state);
+
+        for n in 0..2 {
+            guess_at_start(&app, org_id, tenant_id, USERNAME, wrong_password(), peer(n)).await;
+        }
+        assert!(lockouts.0.lock().unwrap().is_empty());
+        if right_password_follows {
+            let (_, _, status, _, _) =
+                opaque_login(&app, org_id, tenant_id, USERNAME, new_password()).await;
+            assert_eq!(status, 200);
+        } else {
+            for n in 2..6 {
+                guess_at_start(&app, org_id, tenant_id, USERNAME, wrong_password(), peer(n)).await;
+            }
+        }
+        let reported = lockouts.0.lock().unwrap().clone();
+        assert_eq!(reported.len(), 1, "the lock was set once");
+        assert_eq!(reported[0].user_id, user_id);
+        assert!(reported[0].charged_in_advance);
+        assert_eq!(
+            recorded_lockouts(&db, tenant_id, reported[0].clone()).await,
+            usize::from(!right_password_follows),
+            "right password follows: {right_password_follows}"
+        );
+    }
 }
 
 /// A lock that has run out does not turn into a permanent one: the next

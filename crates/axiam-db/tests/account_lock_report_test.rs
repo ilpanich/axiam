@@ -314,3 +314,38 @@ async fn h2a_one_redemption_per_open_report_and_siblings_are_voided() {
     let stored = repo.get_report(tenant, report.id).await.unwrap();
     assert_eq!(stored.outcome, Some(UnlockOutcome::RestorePrevious));
 }
+
+/// #1111: the `account-enabled` a report owes is handed to one caller. A report
+/// of an account that was not `Locked` before owes none.
+#[tokio::test]
+async fn the_enabled_signal_of_a_report_is_claimed_once() {
+    let db = Surreal::new::<Mem>(()).await.unwrap();
+    db.use_ns("test").use_db("test").await.unwrap();
+    axiam_db::run_migrations(&db).await.unwrap();
+    let repo = SurrealAccountLockReportRepository::new(db.clone());
+    let tenant = Uuid::new_v4();
+    let n = repo
+        .create_notice(notice(tenant, Duration::days(7)))
+        .await
+        .unwrap();
+    repo.redeem_notice(tenant, n.id, HASH).await.unwrap();
+    assert!(!repo.claim_enabled_signal(tenant, n.user_id).await.unwrap());
+
+    db.query("UPDATE account_lock_report SET previous_status = 'Locked'")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    assert!(
+        !repo
+            .claim_enabled_signal(Uuid::new_v4(), n.user_id)
+            .await
+            .unwrap()
+    );
+    let (a, b) = tokio::join!(
+        repo.claim_enabled_signal(tenant, n.user_id),
+        repo.claim_enabled_signal(tenant, n.user_id)
+    );
+    assert!(a.unwrap() ^ b.unwrap(), "exactly one caller");
+    assert!(!repo.claim_enabled_signal(tenant, n.user_id).await.unwrap());
+}

@@ -63,7 +63,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axiam_auth::config::AuthConfig;
-use axiam_auth::machine::MachineAdmission;
+use axiam_auth::machine::{MachineAdmission, TokenPrincipal};
 use axiam_auth::token::{AccessTokenClaims, decode_access_token};
 use axiam_core::error::AxiamError;
 use axiam_core::models::tenant::TenantAdmission;
@@ -221,15 +221,12 @@ where
                         return Ok(unavailable_response());
                     }
                 }
-                match machines
-                    .admit(tenant_id, claims.sub_kind, &claims.sub)
-                    .await
-                {
+                match machines.admit(tenant_id, TokenPrincipal::of(&claims)).await {
                     Ok(()) => {}
                     Err(AxiamError::AuthenticationFailed { .. }) => {
                         tracing::debug!(
                             %tenant_id,
-                            "grpc: denying a machine principal that may no longer act (H-026)"
+                            "grpc: denying a token whose machine principal may no longer act (H-026)"
                         );
                         return Ok(refused_token_response());
                     }
@@ -331,8 +328,7 @@ mod tests {
         fn admit<'a>(
             &'a self,
             _tenant_id: Uuid,
-            _kind: axiam_auth::token::SubjectKind,
-            _subject: &'a str,
+            _principal: TokenPrincipal<'a>,
         ) -> Pin<Box<dyn Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>> {
             Box::pin(std::future::ready(Ok(())))
         }

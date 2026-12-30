@@ -1,13 +1,18 @@
 //! Enqueue and re-enqueue outbound messages.
 
-use lapin::options::BasicPublishOptions;
-use lapin::{BasicProperties, Channel, Confirmation};
-use tracing::error;
+use std::sync::Arc;
 
-use axiam_core::outbound::{OutboundError, OutboundFuture, OutboundMessage, OutboundPublisher};
+use lapin::{BasicProperties, Channel};
+use tracing::{error, warn};
+
+use axiam_core::outbound::{
+    OutboundError, OutboundFuture, OutboundKind, OutboundMessage, OutboundPublisher,
+};
 
 use super::topology::OutboundTopology;
 use super::wire;
+use crate::confirm::{self, PublishChannels, Published};
+use crate::connection::{AmqpManager, outbound_queues};
 use crate::error::AmqpError;
 use crate::internal_envelope::InternalSigner;
 
@@ -20,10 +25,17 @@ use crate::internal_envelope::InternalSigner;
 ///
 /// SA-14 (N3): every message is sealed in the server-only signed envelope;
 /// the consume loop refuses anything else.
+///
+/// A publish no queue takes is an error. Each publish waits for its confirm on
+/// a channel of its own, so that the broker's answer is known to be about the
+/// message it is read for; without [`Self::with_topology_repair`] there is one
+/// channel, publishes wait for each other, and once the channel is lost they
+/// fail.
 #[derive(Clone)]
 pub struct AmqpOutboundPublisher {
-    channel: Channel,
+    channel: PublishChannels,
     signer: InternalSigner,
+    repair: Option<Arc<AmqpManager>>,
 }
 
 /// Properties of a primary-queue publish: JSON, persistent.
@@ -42,7 +54,20 @@ pub(crate) fn retry_properties(ttl_ms: u64) -> BasicProperties {
 impl AmqpOutboundPublisher {
     /// Wrap a confirm-enabled publisher channel; `signer` seals every message.
     pub fn new(channel: Channel, signer: InternalSigner) -> Self {
-        Self { channel, signer }
+        Self {
+            channel: PublishChannels::new(channel),
+            signer,
+            repair: None,
+        }
+    }
+
+    /// Declare the kind's queues again, on a channel of `amqp`, when the broker
+    /// has no queue for a message (deleted at run time), and publish once more.
+    /// Further publish channels are opened on `amqp` too.
+    pub fn with_topology_repair(mut self, amqp: Arc<AmqpManager>) -> Self {
+        self.channel = self.channel.growing(Arc::clone(&amqp));
+        self.repair = Some(amqp);
+        self
     }
 
     async fn publish_to(
@@ -58,42 +83,49 @@ impl AmqpOutboundPublisher {
         })?;
 
         // The default (nameless) exchange routes by queue name.
-        let confirm = self
+        let mut published = self
             .channel
-            .basic_publish(
-                "".into(),
-                queue.into(),
-                BasicPublishOptions::default(),
-                &payload,
-                properties,
-            )
+            .publish(queue, &payload, properties.clone())
             .await
-            .map_err(|e| AmqpError::Publish(e.to_string()))?;
-
-        match confirm.await {
-            Ok(Confirmation::Nack(_)) => Err(AmqpError::Publish(format!(
-                "broker nacked {} publish",
-                msg.kind
-            ))),
-            Err(e) => {
+            .inspect_err(|e| {
                 error!(kind = %msg.kind, error = %e, "Outbound publish not confirmed by broker");
-                Err(AmqpError::Publish(e.to_string()))
-            }
-            Ok(_) => Ok(()),
+            })?;
+        if published == Published::Unroutable
+            && let Some(amqp) = &self.repair
+        {
+            warn!(kind = %msg.kind, %queue, "Outbound queue is gone - declaring it again");
+            amqp.restore_queues(outbound_queues(msg.kind)).await;
+            published = self.channel.publish(queue, &payload, properties).await?;
         }
+        confirm::require_queued(published, msg.kind.as_str())
+    }
+
+    /// Before a delivery is dead-lettered: is the DLQ there, declared again if
+    /// need be? Without it the broker drops the delivery without a word.
+    pub(crate) async fn dead_letter_queue_ready(&self, kind: OutboundKind) -> bool {
+        let Some(amqp) = &self.repair else {
+            return true; // no means to look
+        };
+        let dlq = OutboundTopology::for_kind(kind).dlq;
+        if amqp.has_queue(&dlq).await {
+            return true;
+        }
+        warn!(%kind, queue = %dlq, "Dead-letter queue is gone - declaring it again");
+        amqp.restore_queues(outbound_queues(kind)).await;
+        amqp.has_queue(&dlq).await
     }
 
     /// Publish to the kind's primary queue (first attempt, or a message that
     /// already dead-lettered back from the retry queue).
     pub async fn publish(&self, msg: &OutboundMessage) -> Result<(), AmqpError> {
         let topology = OutboundTopology::for_kind(msg.kind);
-        self.publish_to(
+        let publish = self.publish_to(
             &topology.primary,
             msg,
             primary_properties(),
             chrono::Utc::now(),
-        )
-        .await
+        );
+        confirm::within_limit(publish).await
     }
 
     /// Publish to the kind's retry queue with a per-message TTL of `ttl_ms`.
@@ -104,6 +136,9 @@ impl AmqpOutboundPublisher {
     /// The copy's `issued_at` is the time its TTL expires, not the publish
     /// time: it re-enters the primary queue then, and a backoff longer than the
     /// freshness window must not make it stale on arrival (SA-14).
+    ///
+    /// For the consumer, so without a time limit: it waits for what becomes of
+    /// the copy, or for the end of the connection.
     pub async fn publish_retry(&self, msg: &OutboundMessage, ttl_ms: u64) -> Result<(), AmqpError> {
         let topology = OutboundTopology::for_kind(msg.kind);
         self.publish_to(

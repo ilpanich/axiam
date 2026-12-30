@@ -403,7 +403,7 @@ impl World {
     }
 
     fn repo(&self) -> SurrealSsfStreamRepository<TestDb> {
-        SurrealSsfStreamRepository::new(self.db.clone(), Some(self.sealing))
+        SurrealSsfStreamRepository::new(self.db.clone(), Some(self.sealing.into()))
     }
 
     /// `AppState` with a sealing key and the recording outbox.
@@ -1979,6 +1979,33 @@ async fn a_deleted_clients_receiver_token_is_refused() {
     assert_eq!(status, 401, "a deleted client: {body}");
 }
 
+/// #1112: a receiver token obtained by a token exchange names the exchanging
+/// client in `client_id`, and ends with it, although the receiver itself is
+/// still registered.
+#[actix_rt::test]
+async fn a_receiver_token_ends_with_the_client_that_exchanged_it() {
+    let w = world().await;
+    let receiver = client_in(&w.db, w.tenant_id, "receiver", &["ssf.manage"]).await;
+    let exchanging = client_in(&w.db, w.tenant_id, "exchanging", &["ssf.manage"]).await;
+    let token = axiam_auth::token::AccessTokenSpec::oauth2_client(&receiver, w.tenant_id, w.org_id)
+        .scopes(&["ssf.manage".to_owned()])
+        .client_id(Some(&exchanging))
+        .issue(&w.auth)
+        .unwrap();
+    let app = app!(w.state(), w);
+    let streams = || request(Method::GET, "/ssf/v1/stream", Some(&token));
+    assert_eq!(send(&app, streams()).await.0, 200, "both are registered");
+
+    let clients = SurrealOAuth2ClientRepository::new(w.db.clone());
+    let client = clients
+        .get_by_client_id(w.tenant_id, &exchanging)
+        .await
+        .unwrap();
+    clients.delete(w.tenant_id, client.id).await.unwrap();
+    let (status, _) = send(&app, streams()).await;
+    assert_eq!(status, 401, "the exchanging client is deleted");
+}
+
 #[actix_rt::test]
 async fn a_receiver_narrows_its_events_and_cannot_widen_them() {
     let w = world().await;
@@ -2227,7 +2254,7 @@ async fn the_verification_event_is_submitted_signed_on_delivery_and_rate_limited
 
     // Signed as delivery will sign it, it verifies against the published JWKS.
     let set = axiam_oauth2::ssf::sign_set(&w.auth, w.issuer_check(), for_stream, event).unwrap();
-    let jwks = axiam_oauth2::oidc::build_jwks(&w.auth.jwt_public_key_pem).unwrap();
+    let jwks = axiam_oauth2::oidc::build_jwks(&w.auth.keyring().unwrap(), chrono::Utc::now());
     let key = jsonwebtoken::DecodingKey::from_ed_components(&jwks.keys[0].x).unwrap();
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);
     validation.required_spec_claims.clear();
@@ -2624,7 +2651,7 @@ async fn set_status_via_repo(w: &World, stream: &SsfStream, status: SsfStreamSta
 
 /// Verify `set` against the JWKS AXIAM publishes, the way a receiver does.
 fn verify_set(w: &World, set: &str, audience: &str) -> Value {
-    let jwks = axiam_oauth2::oidc::build_jwks(&w.auth.jwt_public_key_pem).unwrap();
+    let jwks = axiam_oauth2::oidc::build_jwks(&w.auth.keyring().unwrap(), chrono::Utc::now());
     let header = jsonwebtoken::decode_header(set).unwrap();
     let jwk = jwks
         .keys
@@ -3636,6 +3663,7 @@ async fn deleting_a_passkey_reports_a_fido2_credential_change_with_its_aaguid() 
         attestation_format: None,
         attested: false,
         authenticator_name: None,
+        algorithm: None,
     };
     let passkey = credentials
         .create(create(WebauthnCredentialType::Passkey, Some(aaguid)))
@@ -4453,7 +4481,7 @@ async fn an_unsignable_held_event_is_logged_once_per_poll_and_an_abandoned_poll_
     // The receiver's token verifies (the public key is sound); signing a SET
     // fails (the private key the state signs with is not a key).
     let mut state = w.state();
-    state.auth_config.jwt_encoding_key = None;
+    state.auth_config.jwt_keyring = None;
     state.auth_config.jwt_private_key_pem = "unusable".into();
     let waiters = state.ssf.poll_waiters.clone();
     let app = app!(state, w);

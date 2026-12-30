@@ -4,6 +4,9 @@
 //! and callback flow, and federation link management.
 
 use actix_web::{HttpRequest, HttpResponse, web};
+use axiam_auth::config::AuthConfig;
+use axiam_core::at_rest::Location;
+use axiam_core::id::new_id;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::federation::{
     CreateFederationConfig, EncryptedClientSecret, FederationConfig, FederationLink,
@@ -29,7 +32,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
+use crate::read_or_return;
 use crate::state::AppState;
 
 use super::federation_link_offer::{Door, LinkOfferConflictResponse, refuse_with_offer};
@@ -666,6 +671,30 @@ pub(crate) fn validation_err(msg: impl Into<String>) -> AxiamApiError {
     .into()
 }
 
+/// Seal a client secret for the provider `id` of `tenant_id` (SEC-045); refused
+/// while no federation encryption key is configured.
+fn seal_client_secret(
+    config: &AuthConfig,
+    tenant_id: Uuid,
+    id: Uuid,
+    plaintext: &str,
+) -> Result<EncryptedClientSecret, AxiamApiError> {
+    let keyring = config
+        .federation_keyring()
+        .ok_or_else(|| validation_err("federation encryption key not configured"))?;
+    let at = Location::federation_client_secret(tenant_id, id);
+    let sealed = encrypt_client_secret(&keyring, &at, plaintext).map_err(|e| {
+        AxiamApiError(AxiamError::Internal(format!(
+            "failed to encrypt federation secret: {e}"
+        )))
+    })?;
+    Ok(EncryptedClientSecret {
+        nonce: sealed.nonce,
+        ciphertext: sealed.ciphertext,
+        key_version: current_key_version(),
+    })
+}
+
 fn protocol_to_string(p: &FederationProtocol) -> &'static str {
     p.as_str()
 }
@@ -1177,12 +1206,12 @@ pub async fn create<C: Connection + Clone>(
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateFederationConfigRequest>,
+    body: DeferredJson<CreateFederationConfigRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("federation:create", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     if req.provider.is_empty() {
         return Err(validation_err("provider must not be empty"));
@@ -1278,32 +1307,26 @@ pub async fn create<C: Connection + Clone>(
             .map_err(|e| validation_err(format!("idp_signing_cert_pem is invalid: {e}")))?;
     }
 
-    let enc_key = state.auth_config.federation_encryption_key.ok_or_else(|| {
-        AxiamApiError(AxiamError::Validation {
-            message: "federation encryption key not configured".into(),
-        })
-    })?;
-
     // Encrypt the client_secret before any DB write (SEC-045).
     // Plaintext never reaches the DB layer.
-    let (nonce_b64, ciphertext_b64) =
-        encrypt_client_secret(&enc_key, &req.client_secret).map_err(|e| {
-            AxiamApiError(AxiamError::Internal(format!(
-                "failed to encrypt federation secret: {e}"
-            )))
-        })?;
+    let id = new_id();
+    let encrypted_client_secret =
+        seal_client_secret(&state.auth_config, user.tenant_id, id, &req.client_secret)?;
 
-    // Store with empty legacy plaintext (field required by schema; nulled by set_encrypted_secret).
+    // One write: the row is never there without its secret. The legacy
+    // plaintext column is required by the schema and stays empty.
     let config = state
         .federation
         .federation_config_repo
         .create(CreateFederationConfig {
+            id: Some(id),
             tenant_id: user.tenant_id,
             provider: req.provider,
             protocol,
             metadata_url: req.metadata_url,
             client_id: req.client_id,
             client_secret: String::new(), // plaintext never stored
+            encrypted_client_secret: Some(encrypted_client_secret),
             attribute_map: req.attribute_map,
             idp_signing_cert_pem: req.idp_signing_cert_pem,
             allowed_algorithms: req.allowed_algorithms,
@@ -1325,26 +1348,6 @@ pub async fn create<C: Connection + Clone>(
             manages_accounts: req.manages_accounts,
             idp_metadata_signing_cert_pem: req.idp_metadata_signing_cert_pem,
         })
-        .await?;
-
-    // Write the encrypted secret columns (overwrites the empty plaintext row).
-    state
-        .federation
-        .federation_config_repo
-        .set_encrypted_secret(
-            user.tenant_id,
-            config.id,
-            nonce_b64,
-            ciphertext_b64,
-            current_key_version(),
-        )
-        .await?;
-
-    // Reload to return the canonical state (with ciphertext set, plaintext empty).
-    let config = state
-        .federation
-        .federation_config_repo
-        .get_by_id(user.tenant_id, config.id)
         .await?;
 
     if config.allow_sha1_signatures {
@@ -1438,13 +1441,13 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
-    body: web::Json<UpdateFederationConfigRequest>,
+    body: DeferredJson<UpdateFederationConfigRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("federation:update", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let id = path.into_inner();
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     if let Some(ref provider) = req.provider
         && provider.is_empty()
@@ -1633,23 +1636,12 @@ pub async fn update<C: Connection + Clone>(
     // write as the fields it belongs to, so no failure leaves the old secret
     // beside a new endpoint.
     let encrypted_client_secret = match &req.client_secret {
-        Some(plaintext) => {
-            let enc_key = state.auth_config.federation_encryption_key.ok_or_else(|| {
-                AxiamApiError(AxiamError::Validation {
-                    message: "federation encryption key not configured".into(),
-                })
-            })?;
-            let (nonce, ciphertext) = encrypt_client_secret(&enc_key, plaintext).map_err(|e| {
-                AxiamApiError(AxiamError::Internal(format!(
-                    "failed to encrypt federation secret: {e}"
-                )))
-            })?;
-            Some(EncryptedClientSecret {
-                nonce,
-                ciphertext,
-                key_version: current_key_version(),
-            })
-        }
+        Some(plaintext) => Some(seal_client_secret(
+            &state.auth_config,
+            user.tenant_id,
+            id,
+            plaintext,
+        )?),
         None => None,
     };
 
@@ -1813,9 +1805,10 @@ pub async fn oidc_authorize<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<OidcAuthorizeRequest>,
+    body: DeferredJson<OidcAuthorizeRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let req = body.into_inner();
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
+    let req = read_or_return!(body).into_inner();
 
     if req.redirect_uri.is_empty() {
         return Err(validation_err("redirect_uri must not be empty"));
@@ -1825,7 +1818,6 @@ pub async fn oidc_authorize<C: Connection + Clone>(
     }
     validate_redirect_uri(&req.redirect_uri)?;
     super::federation_login::require_deployment_spa_origin(&state, &req.redirect_uri)?;
-    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
     // Linking adds a way into the account: the current password first, before
     // anything is stored or any provider is contacted (U-2b, H1).
     super::federation_link_step_up::require_link_step_up(
@@ -1889,9 +1881,10 @@ pub async fn oidc_callback<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<OidcCallbackRequest>,
+    body: DeferredJson<OidcCallbackRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let req = body.into_inner();
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
+    let req = read_or_return!(body).into_inner();
 
     if req.code.is_empty() {
         return Err(validation_err("code must not be empty"));
@@ -1904,7 +1897,6 @@ pub async fn oidc_callback<C: Connection + Clone>(
     }
     // An unconfigured deployment says so before any state is spent.
     super::federation_login::oidc_service(&state)?;
-    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
 
     let row = super::federation_account_links::consume_link_state(
         &state,
@@ -2148,14 +2140,14 @@ pub async fn saml_authn_request<C: Connection + Clone>(
     http_req: HttpRequest,
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
-    body: web::Json<SamlAuthnRequestRequest>,
+    body: DeferredJson<SamlAuthnRequestRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let req = body.into_inner();
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
+    let req = read_or_return!(body).into_inner();
 
     if req.acs_url.is_empty() {
         return Err(validation_err("acs_url must not be empty"));
     }
-    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
     super::federation_link_step_up::require_link_step_up(
         &state,
         &user,
@@ -2254,9 +2246,10 @@ pub async fn saml_acs<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<SamlAcsRequest>,
+    body: DeferredJson<SamlAcsRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let req = body.into_inner();
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
+    let req = read_or_return!(body).into_inner();
 
     if req.saml_response.is_empty() {
         return Err(validation_err("saml_response must not be empty"));
@@ -2264,7 +2257,6 @@ pub async fn saml_acs<C: Connection + Clone>(
     if req.acs_url.is_empty() {
         return Err(validation_err("acs_url must not be empty"));
     }
-    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
     let unanswered = || {
         AxiamApiError(AxiamError::AuthenticationFailed {
             reason: "this SAML response answers no request issued to the signed-in account; \
@@ -2390,11 +2382,23 @@ pub async fn saml_metadata<C: Connection + Clone>(
         return Err(validation_err("acs_url must not be empty"));
     }
 
+    // #1118: an inherited provider lives in the organization's tenant, and is
+    // found by the rule sign-in uses. Anything sign-in does not resolve stays
+    // with the caller's own tenant: its disabled providers are described as
+    // before, and every other id is a 404.
+    use super::federation_login::{resolve_config_for_login, workspace_for_tenant};
+    let workspace = workspace_for_tenant(&state, user.tenant_id).await?;
+    let owner = match resolve_config_for_login(&state, workspace, query.config_id).await {
+        Ok(provider) => provider.config.tenant_id,
+        Err(AxiamApiError(AxiamError::AuthenticationFailed { .. })) => user.tenant_id,
+        Err(e) => return Err(e),
+    };
+
     // QUAL-07: SamlFederationService is now a hoisted AppState singleton.
     let xml = state
         .federation
         .saml_federation_service
-        .generate_sp_metadata(user.tenant_id, query.config_id, &query.acs_url)
+        .generate_sp_metadata(owner, query.config_id, &query.acs_url)
         .await
         .map_err(axiam_core::error::AxiamError::from)?;
 

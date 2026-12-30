@@ -610,6 +610,8 @@ async fn setup(keycloak_user_id: Uuid) -> Fixture {
     let fed_repo = SurrealFederationConfigRepository::new(db.clone());
     let config = fed_repo
         .create(CreateFederationConfig {
+            id: None,
+            encrypted_client_secret: None,
             tenant_id: tenant.id,
             provider: "Keycloak (X4 e2e)".into(),
             protocol: FederationProtocol::OidcConnect,
@@ -732,7 +734,7 @@ async fn a_real_keycloak_tokens_buys_a_scoped_axiam_token() {
                     state.user_repo.clone(),
                     state.http_client.clone(),
                     Arc::clone(&jwks_cache),
-                    TEST_FED_ENC_KEY,
+                    TEST_FED_ENC_KEY.into(),
                 ));
                 assert!(
                     state.enable_external_token_exchange(),

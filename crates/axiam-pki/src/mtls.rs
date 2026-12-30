@@ -15,6 +15,8 @@ use uuid::Uuid;
 use x509_parser::pem::parse_x509_pem;
 use x509_parser::prelude::parse_x509_certificate;
 
+use crate::ca::verify_certificate_signature;
+
 /// Service for mTLS device certificate authentication.
 #[derive(Clone)]
 pub struct DeviceAuthService<CR, CCR> {
@@ -151,13 +153,11 @@ impl<CR: CertificateRepository, CCR: CaCertificateRepository> DeviceAuthService<
         })?;
 
         // Cryptographic chain verify — reject if the client cert was not signed by the CA.
-        client_x509
-            .verify_signature(Some(ca_x509.public_key()))
-            .map_err(|_| {
-                AxiamError::Certificate(
-                    "certificate chain verify failed — client cert not signed by tenant CA".into(),
-                )
-            })?;
+        if !verify_certificate_signature(&client_x509, ca_x509.public_key()) {
+            return Err(AxiamError::Certificate(
+                "certificate chain verify failed — client cert not signed by tenant CA".into(),
+            ));
+        }
 
         // The certificate must chain to a CA an operator flagged as an mTLS
         // trust anchor.

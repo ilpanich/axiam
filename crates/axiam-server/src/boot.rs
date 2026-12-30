@@ -35,6 +35,7 @@ use axiam_auth::{
     AttestationCaCache, AuthService, EmailVerificationService, MfaMethodService,
     PasswordResetService, WebauthnService,
 };
+use axiam_core::at_rest::AtRestKeyring;
 use axiam_core::models::deployment::DeploymentProfile;
 use axiam_core::outbound::OutboundKind;
 use axiam_core::repository::ServiceAccountRepository;
@@ -78,6 +79,9 @@ use crate::fatal_stop::{FatalStop, spawn_fatal_stop};
 use crate::messaging::{MailTransportPublisher, OutboundTransport};
 use crate::mtls_anchors::BundleOwner;
 use crate::profile::{self, LeaseTiming, OnLeaseLost};
+
+/// How many passkeys the algorithm backfill (#1106) reads at a time.
+const ALGORITHM_BACKFILL_BATCH: u32 = 200;
 
 /// Returns the default cleanup interval in seconds (5 minutes).
 fn default_cleanup_interval_secs() -> u64 {
@@ -125,7 +129,8 @@ pub struct OutboundTlsConfig {
     pub prefer_strongest_kex: bool,
 }
 
-#[derive(Debug, Deserialize)]
+/// Holds raw keys: its `Debug`, below, shows none.
+#[derive(Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub server: ServerConfig,
@@ -221,6 +226,162 @@ pub struct AppConfig {
     /// secrets from the configuration it is handed rather than from a provider.
     #[serde(skip)]
     pub pki_encryption_key: Option<[u8; 32]>,
+    /// The other `email_encryption_key` of a key change (#1105): it opens what is
+    /// stored and never encrypts. As the two below, `None` outside a key change.
+    #[serde(skip)]
+    pub email_encryption_key_previous: Option<[u8; 32]>,
+    /// The other `directory_encryption_key` of a key change.
+    #[serde(skip)]
+    pub directory_encryption_key_previous: Option<[u8; 32]>,
+    /// The other `pki_encryption_key` of a key change.
+    #[serde(skip)]
+    pub pki_encryption_key_previous: Option<[u8; 32]>,
+}
+
+impl AppConfig {
+    /// The keys of [`Self::email_encryption_key`], for a service to keep. Every
+    /// store of encrypted values gets its ring from one of these, never from the
+    /// key alone, which would leave out the previous key and the format.
+    #[must_use]
+    pub fn email_keyring(&self) -> Option<AtRestKeyring> {
+        self.keyring_of(
+            &self.email_encryption_key,
+            &self.email_encryption_key_previous,
+        )
+    }
+
+    /// The keys of [`Self::directory_encryption_key`].
+    #[must_use]
+    pub fn directory_keyring(&self) -> Option<AtRestKeyring> {
+        self.keyring_of(
+            &self.directory_encryption_key,
+            &self.directory_encryption_key_previous,
+        )
+    }
+
+    /// The keys of [`Self::pki_encryption_key`].
+    #[must_use]
+    pub fn pki_keyring(&self) -> Option<AtRestKeyring> {
+        self.keyring_of(&self.pki_encryption_key, &self.pki_encryption_key_previous)
+    }
+
+    /// The keys of every encrypted field, for `rekey`. The same rings as the
+    /// services get.
+    #[must_use]
+    pub fn rekey_keys(&self) -> axiam_db::repository::RekeyKeys {
+        axiam_db::repository::RekeyKeys {
+            mfa: self.auth.mfa_keyring(),
+            opaque_setup: self.auth.opaque_setup_keyring(),
+            pki: self.pki_keyring(),
+            federation: self.auth.federation_keyring(),
+            email: self.email_keyring(),
+            directory: self.directory_keyring(),
+        }
+    }
+
+    /// The configuration of this process: `config/default.*` below the working
+    /// directory, and the `AXIAM__*` environment variables over it.
+    ///
+    /// # Errors
+    ///
+    /// A source that cannot be read, or a value its setting does not take.
+    pub fn load() -> Result<Self, config::ConfigError> {
+        config::Config::builder()
+            .add_source(config::File::with_name("config/default").required(false))
+            .add_source(config::Environment::with_prefix("AXIAM").separator("__"))
+            .build()?
+            .try_deserialize()
+    }
+
+    /// Read every key that encrypts stored values, and the previous ones.
+    ///
+    /// # Errors
+    ///
+    /// The server must not start: a key that cannot be read, or what
+    /// [`Self::read_previous_keys`] refuses.
+    pub fn read_encryption_keys(
+        &mut self,
+        provider: &dyn axiam_core::secrets::SecretProvider,
+    ) -> axiam_core::error::AxiamResult<()> {
+        use axiam_core::secrets as keys;
+        self.auth.mfa_encryption_key = provider.get_key(keys::MFA_ENCRYPTION_KEY)?;
+        self.auth.federation_encryption_key = provider.get_key(keys::FEDERATION_ENCRYPTION_KEY)?;
+        self.auth.opaque_session_key = provider.get_key(keys::OPAQUE_SESSION_KEY)?;
+        self.auth.opaque_setup_key = provider.get_key(keys::OPAQUE_SETUP_KEY)?;
+        self.email_encryption_key = provider.get_key(keys::EMAIL_ENCRYPTION_KEY)?;
+        self.directory_encryption_key = provider.get_key(keys::DIRECTORY_ENCRYPTION_KEY)?;
+        // Also seals webhook secrets, SSF push credentials, SCIM targets and
+        // CIBA notification credentials.
+        self.pki_encryption_key = provider.get_key(keys::PKI_ENCRYPTION_KEY)?;
+        self.read_previous_keys(provider)
+    }
+
+    fn keyring_of(
+        &self,
+        current: &Option<[u8; 32]>,
+        previous: &Option<[u8; 32]>,
+    ) -> Option<AtRestKeyring> {
+        AtRestKeyring::configured(
+            current.as_ref(),
+            previous.as_ref(),
+            self.auth.at_rest_format,
+        )
+    }
+
+    /// Read the previous encryption keys (#1105), after the current ones.
+    ///
+    /// # Errors
+    ///
+    /// The server must not start: a malformed previous key, or one without its
+    /// current key.
+    pub fn read_previous_keys(
+        &mut self,
+        provider: &dyn axiam_core::secrets::SecretProvider,
+    ) -> axiam_core::error::AxiamResult<()> {
+        use axiam_core::secrets as keys;
+        let read = |name: &str, current: &Option<[u8; 32]>| {
+            axiam_auth::secrets::previous_key(provider, name, current.as_ref())
+        };
+        let auth = &mut self.auth;
+        auth.mfa_encryption_key_previous =
+            read(keys::MFA_ENCRYPTION_KEY_PREVIOUS, &auth.mfa_encryption_key)?;
+        auth.federation_encryption_key_previous = read(
+            keys::FEDERATION_ENCRYPTION_KEY_PREVIOUS,
+            &auth.federation_encryption_key,
+        )?;
+        auth.opaque_session_key_previous =
+            read(keys::OPAQUE_SESSION_KEY_PREVIOUS, &auth.opaque_session_key)?;
+        auth.opaque_setup_key_previous =
+            read(keys::OPAQUE_SETUP_KEY_PREVIOUS, &auth.opaque_setup_key)?;
+        self.email_encryption_key_previous = read(
+            keys::EMAIL_ENCRYPTION_KEY_PREVIOUS,
+            &self.email_encryption_key,
+        )?;
+        self.directory_encryption_key_previous = read(
+            keys::DIRECTORY_ENCRYPTION_KEY_PREVIOUS,
+            &self.directory_encryption_key,
+        )?;
+        self.pki_encryption_key_previous =
+            read(keys::PKI_ENCRYPTION_KEY_PREVIOUS, &self.pki_encryption_key)?;
+        Ok(())
+    }
+}
+
+/// The secret provider `AXIAM__AUTH__SECRET_PROVIDER` names, with every secret
+/// AXIAM knows fetched.
+///
+/// # Errors
+///
+/// Its configuration is invalid, or it cannot be reached or read.
+pub async fn secret_provider()
+-> axiam_core::error::AxiamResult<Box<dyn axiam_core::secrets::SecretProvider>> {
+    use axiam_auth::secrets::{SecretProviderKind, bootstrap_client};
+    use axiam_core::secrets::{ALL_KEYS, ALL_SECRETS};
+    // A short-lived client: this runs once, before the shared one exists. It
+    // carries the Vault token, so it never follows a redirect (T-476).
+    SecretProviderKind::from_env()?
+        .build(&bootstrap_client()?, ALL_KEYS, ALL_SECRETS)
+        .await
 }
 
 /// The one LDAP client every directory path shares (G-3), with the
@@ -337,6 +498,49 @@ pub fn email_egress(config: &AppConfig) -> axiam_email::EmailEgress {
     )
 }
 
+/// Every field but the values of keys. The compiler refuses a new field that is
+/// missing here. The parts that hold secrets show none of their own accord.
+impl std::fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        macro_rules! show {
+            (keys { $($key:ident)* } shown { $($shown:ident)* }) => {{
+                let Self { $($key,)* $($shown,)* } = self;
+                let mut out = f.debug_struct("AppConfig");
+                $(out.field(stringify!($key), &$key.map(|_| "[redacted]"));)*
+                $(out.field(stringify!($shown), $shown);)*
+                out.finish()
+            }};
+        }
+        show! {
+            keys {
+                email_encryption_key
+                directory_encryption_key
+                saml_pairwise_key
+                gdpr_pseudonym_pepper
+                pki_encryption_key
+                email_encryption_key_previous
+                directory_encryption_key_previous
+                pki_encryption_key_previous
+            }
+            shown {
+                server
+                db
+                auth
+                grpc
+                authz
+                oauth2
+                amqp
+                outbound_tls
+                rate_limit
+                cleanup_interval_secs
+                audit_retention_days
+                audit
+                deployment_operators
+            }
+        }
+    }
+}
+
 impl Default for AppConfig {
     /// The configuration of a server with nothing set: every section at its
     /// default, no secret. What `serde(default)` gives each field, so an
@@ -361,6 +565,9 @@ impl Default for AppConfig {
             saml_pairwise_key: None,
             gdpr_pseudonym_pepper: None,
             pki_encryption_key: None,
+            email_encryption_key_previous: None,
+            directory_encryption_key_previous: None,
+            pki_encryption_key_previous: None,
         }
     }
 }
@@ -742,9 +949,16 @@ where
     let provisioning_sink: Arc<
         axiam_core::models::ssf::Late<dyn axiam_core::provisioning::ProvisioningSink>,
     > = Arc::default();
+    // Every path that counts a failed attempt works on a clone of this
+    // repository. Bound once the notification sink exists, before anything is
+    // served.
+    let lockout_sink: Arc<
+        axiam_core::models::ssf::Late<dyn axiam_core::models::account_lockout::AccountLockoutSink>,
+    > = Arc::default();
     let user_repo =
         SurrealUserRepository::with_peppers(pool.handle_for_repo(), config.auth.peppers())
-            .with_provisioning_sink(provisioning_sink.clone());
+            .with_provisioning_sink(provisioning_sink.clone())
+            .with_lockout_sink(lockout_sink.clone());
     let user_repo = match &record_caches {
         Some(c) => user_repo.with_record_caches(Arc::clone(c)),
         None => user_repo,
@@ -1045,7 +1259,7 @@ where
     // on the same bounded connection pool.
     let directory_config_repo = axiam_db::SurrealDirectoryConfigRepository::new(
         pool.handle_for_repo(),
-        config.directory_encryption_key,
+        config.directory_keyring(),
     );
     let directory_authenticator = Arc::new(
         axiam_directory::RepositoryDirectoryAuthenticator::with_client(
@@ -1171,6 +1385,8 @@ where
     // reproduces `PkiConfig::default()`'s documented behavior exactly.
     let pki_config = PkiConfig {
         encryption_key: config.pki_encryption_key,
+        encryption_key_previous: config.pki_encryption_key_previous,
+        at_rest_format: config.auth.at_rest_format,
         // S2-R4: off unless the operator turns it on.
         allow_system_common_names: std::env::var("AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES")
             .is_ok_and(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes")),
@@ -1244,7 +1460,7 @@ where
     // that configured neither issues no certificates and boots without either;
     // it learns what to set when it first tries to generate a CA.
     let ca_custodians = Arc::new(
-        axiam_pki::custodians_from_env(pki_config.encryption_key)
+        axiam_pki::custodians_from_env(pki_config.keyring())
             .map_err(|e| std::io::Error::other(format!("CA key custody: {e}")))?,
     );
     match ca_custodians.default_custody() {
@@ -1360,9 +1576,10 @@ where
     // boots, but webhook registration and delivery are refused with an
     // explicit error + `warn!` until a real key is configured. NEVER an
     // all-zero/constant fallback key.
-    let webhook_enc_key: Option<[u8; 32]> = config.pki_encryption_key;
-    let webhook_delivery =
-        axiam_api_rest::webhook::WebhookDeliveryService::new(webhook_repo.clone(), webhook_enc_key);
+    let webhook_delivery = axiam_api_rest::webhook::WebhookDeliveryService::new(
+        webhook_repo.clone(),
+        config.pki_keyring(),
+    );
     let webhook_delivery = if opts.admit_private_networks_for_tests {
         webhook_delivery.admitting_private_networks_for_tests()
     } else {
@@ -1391,9 +1608,7 @@ where
     // app_data below, so the six email-config routes fail closed with actix's
     // "App data is not configured" 500 rather than silently encrypting with a
     // constant/zero key.
-    let email_config_repo: Option<SurrealEmailConfigRepository<C>> = match config
-        .email_encryption_key
-    {
+    let email_config_repo: Option<SurrealEmailConfigRepository<C>> = match config.email_keyring() {
         Some(email_key) => Some(SurrealEmailConfigRepository::new(
             pool.handle_for_repo(),
             email_key,
@@ -1502,10 +1717,11 @@ where
             None => repo,
         }
     };
-    // H-026: what refuses the token of a disabled or deleted service account, and
-    // of a deleted OAuth2 client, on every request — REST, UMA, SSF, gRPC and the
-    // token exchange. Over clones of the two repositories the admin API writes
-    // through, so that a disable or delete here drops the cached record at once.
+    // H-026, #1112: what refuses the token of a disabled or deleted service
+    // account or from before its secret was rotated, and any token of a deleted
+    // OAuth2 client, on every request — REST, UMA, SSF and gRPC. Over clones of
+    // the two repositories the admin API writes through, so that a write here
+    // drops the cached record at once.
     let machine_admission: Arc<dyn axiam_auth::machine::MachineAdmission> =
         Arc::new(axiam_auth::machine::MachinePrincipals::new(
             service_account_repo.clone(),
@@ -1651,7 +1867,7 @@ where
     // secrets use; without it a ping-mode request is refused and poll works.
     // The sweep below (`ciba_request` on `/health/jobs`) shares this store.
     let ciba_request_repo =
-        axiam_db::SurrealCibaRequestRepository::new(pool.handle_for_repo(), webhook_enc_key);
+        axiam_db::SurrealCibaRequestRepository::new(pool.handle_for_repo(), config.pki_keyring());
     // The ping kind's publisher (T23.7.2, D-65): one channel for the decision
     // path's enqueue and for the consumer's TTL-delayed retries, below. A
     // queued message is the request's record id and tenant — never the
@@ -1660,7 +1876,7 @@ where
     let ciba_service = axiam_oauth2::ciba::CibaService::new(
         ciba_request_repo.clone(),
         user_repo.clone(),
-        config.auth.jwt_public_key_pem.clone(),
+        config.auth.clone(),
         // #599 (T-424) — the per-(client, hint) cap on `bc-authorize` counts in
         // the shared rate-limit table every replica writes, so it holds across
         // replicas; its bucket keys are an HMAC under a key derived from the
@@ -1718,7 +1934,11 @@ where
         axiam_api_rest::token_exchange::SessionAndAccountLiveness::new(
             Arc::clone(&session_validator),
             user_repo.clone(),
-            Arc::clone(&machine_admission),
+            // #1112: without the record caches; see `SubjectLiveness::machine`.
+            Arc::new(axiam_auth::machine::MachinePrincipals::new(
+                SurrealServiceAccountRepository::new(pool.handle_for_repo()),
+                SurrealOAuth2ClientRepository::new(pool.handle_for_repo()),
+            )),
         ),
     ))
     // And a refusal for the account's status is recorded as a refused sign-in is.
@@ -1773,14 +1993,14 @@ where
     // absence of AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY is resolved ONCE
     // here (`None`) rather than per-request; the 4 OIDC handler call sites
     // return the identical fail-closed error as before.
-    let oidc_federation_service = config.auth.federation_encryption_key.map(|enc_key| {
+    let oidc_federation_service = config.auth.federation_keyring().map(|keyring| {
         OidcFederationService::new(
             federation_config_repo.clone(),
             federation_link_repo.clone(),
             user_repo.clone(),
             http_client.clone(),
             Arc::clone(&jwks_cache),
-            enc_key,
+            keyring,
         )
         // #877 (SA-13): a suspended tenant's callback is refused once the
         // provider's answer verifies, before a user or link is written.
@@ -1834,7 +2054,7 @@ where
     // under the key webhook secrets use (D-49); without it a stream with a push
     // header cannot be stored and everything else works.
     let ssf_stream_repo =
-        axiam_db::SurrealSsfStreamRepository::new(pool.handle_for_repo(), webhook_enc_key);
+        axiam_db::SurrealSsfStreamRepository::new(pool.handle_for_repo(), config.pki_keyring());
     // T23.5.3 — the poll/hold buffer and the one emitter every change site calls
     // (D-52). The emitter does nothing until the outbox is bound (below, once the
     // broker's publisher exists); the two ports are bound to it now.
@@ -2329,7 +2549,13 @@ where
     // `replica_id` is fresh per process: it names this replica's own fanout
     // queue and is stamped into every broadcast so the publisher recognises
     // (and ignores) its own echo.
-    let invalidation_broadcaster: Option<Arc<dyn axiam_authz::InvalidationBroadcaster>> = match (
+    //
+    // #1120: the engines publish through the layer that keeps what the broker
+    // did not confirm. The teardown stops its task.
+    let (invalidation_broadcaster, invalidation_retries): (
+        Option<Arc<dyn axiam_authz::InvalidationBroadcaster>>,
+        Option<axiam_authz::RetryTask>,
+    ) = match (
         config.authz.cross_replica_invalidation_enabled(),
         decision_cache.as_ref(),
         amqp.as_ref(),
@@ -2367,7 +2593,7 @@ where
             // The consumer grants the cache its trust, and takes it back on every
             // exit; this keeps it running.
             tokio::spawn(axiam_amqp::keep_cache_invalidation_consumer(
-                Arc::clone(amqp) as Arc<dyn axiam_amqp::PublisherChannelFactory>,
+                Arc::clone(amqp),
                 Arc::clone(cache),
                 amqp_signing_key.clone(),
                 replica_id,
@@ -2375,56 +2601,18 @@ where
                 Some(Arc::clone(&liveness)),
             ));
 
-            // §13.4 observation 1 — liveness watchdog. Publishes a
-            // self-addressed heartbeat on an interval and revokes cache trust if
-            // our own heartbeats stop coming back, which is what a `queue.unbind`
-            // looks like from in here.
-            //
-            // It is a ONE-WAY revoker by construction: it calls
-            // `set_trusted(false)` and never `set_trusted(true)`. Trust is
-            // granted in exactly one place — the consumer, on a successful
-            // subscribe — so this watchdog can never resurrect trust on a
-            // replica whose consumer has died.
+            // §13.4 observation 1 — the liveness watchdog. It can take the
+            // cache's trust and have the consumer subscribe again, never
+            // give trust.
             if let Some(interval) = config.authz.decision_cache_broadcast_heartbeat() {
-                let hb_publisher = Arc::clone(&publisher);
-                let hb_liveness = Arc::clone(&liveness);
-                let hb_cache = Arc::clone(cache);
-                let period = interval
-                    .to_std()
-                    .expect("heartbeat interval is a small positive duration");
-                tokio::spawn(async move {
-                    loop {
-                        tokio::time::sleep(period).await;
-
-                        // A publish failure is NOT itself a reason to distrust:
-                        // the staleness check below is the single decision point,
-                        // and a failed publish simply means no heartbeat was sent,
-                        // which that check will notice on its own if it persists.
-                        if let Err(e) = hb_publisher.publish_heartbeat(&hb_liveness).await {
-                            tracing::warn!(
-                                error = %e,
-                                "AuthZ cache-invalidation heartbeat could not be published"
-                            );
-                        }
-
-                        if hb_liveness.is_stale(chrono::Utc::now(), interval)
-                            && hb_cache.set_trusted(false)
-                        {
-                            // `set_trusted` returns the PREVIOUS value, so this
-                            // logs once on the transition rather than every tick.
-                            tracing::error!(
-                                replica_id = %replica_id,
-                                interval_secs = interval.num_seconds(),
-                                misses = axiam_amqp::HEARTBEAT_MISS_THRESHOLD,
-                                "AuthZ cache-invalidation heartbeats stopped returning — this \
-                                 replica's queue is subscribed but appears no longer bound to the \
-                                 fanout exchange, so invalidations would be silently dropped. The \
-                                 decision cache is now UNTRUSTED here (uncached evaluation: \
-                                 correct, slower). Check the broker bindings for the exchange."
-                            );
-                        }
-                    }
-                });
+                tokio::spawn(axiam_amqp::keep_cache_invalidation_heartbeat(
+                    Arc::clone(&publisher),
+                    Arc::clone(cache),
+                    Arc::clone(&liveness),
+                    interval
+                        .to_std()
+                        .expect("heartbeat interval is a small positive duration"),
+                ));
             }
             // No `else`: `decision_cache_broadcast_heartbeat()` returns `Some`
             // whenever broadcast is on (§15.2). Heartbeats are not disableable —
@@ -2438,12 +2626,14 @@ where
                 skew_secs = config.authz.decision_cache_broadcast_skew_secs,
                 heartbeat_secs = config.authz.decision_cache_broadcast_heartbeat_secs,
                 "Cross-replica AuthZ decision-cache invalidation ENABLED (§4.2, fanout) — a \
-                 mutation whose broadcast the broker does not confirm now returns 503, and this \
-                 replica will not serve from cache while its invalidation consumer is down"
+                 mutation whose broadcast the broker does not confirm returns 503 and its \
+                 broadcast is retried, and this replica will not serve from cache while its \
+                 invalidation consumer is down"
             );
-            Some(publisher as Arc<dyn axiam_authz::InvalidationBroadcaster>)
+            let (broadcaster, retries) = axiam_authz::RetryingBroadcaster::spawn(publisher);
+            (Some(broadcaster), Some(retries))
         }
-        _ => None,
+        _ => (None, None),
     };
 
     // Build REST-facing authorization checker (D-01, D-02).
@@ -2473,8 +2663,8 @@ where
     // flushes that one subject's cached decisions locally and on every replica
     // (the same call the group-membership routes make), so a role that arrived
     // through a group the directory has since removed does not outlive the
-    // sign-in that noticed. A failed broadcast is logged: the local cache is
-    // already flushed and the TTL bounds the other replicas.
+    // sign-in that noticed. A failed broadcast is logged here and retried by
+    // the broadcaster (#1120); the local cache is already flushed.
     {
         let authz = Arc::clone(&rest_authz);
         directory_membership_slot.set(Arc::new(move |tenant_id, user_id| {
@@ -2486,8 +2676,8 @@ where
                         %tenant_id,
                         %user_id,
                         %error,
-                        "the decision-cache flush after a directory group mapping change \
-                         could not be broadcast to the other replicas"
+                        "the decision-cache flush after a directory change of an account \
+                         could not be broadcast to the other replicas yet; it is retried"
                     );
                 }
             })
@@ -2500,11 +2690,11 @@ where
     // middleware writes SurrealDB directly — so they are unaffected.
     if let (Some(amqp), Some(amqp_signing_key)) = (&amqp, &amqp_signing_key) {
         // Spawn AMQP authorization consumer on a background task.
-        // Uses a publisher channel because the consumer also publishes responses.
         let amqp_channel = amqp
-            .create_publisher_channel()
+            .create_channel()
             .await
-            .expect("Failed to create AMQP authz publisher channel");
+            .expect("Failed to create AMQP authz consumer channel");
+        let authz_amqp = Arc::clone(amqp);
         let amqp_engine = {
             let engine = axiam_authz::AuthorizationEngine::new(
                 role_repo.clone(),
@@ -2533,6 +2723,7 @@ where
         let died = fatal_stop.clone();
         tokio::spawn(async move {
             axiam_amqp::authz_consumer::start_authz_consumer(
+                authz_amqp,
                 amqp_channel,
                 amqp_engine,
                 amqp_signing_key_clone,
@@ -2592,10 +2783,10 @@ where
                 .await
                 .expect("Failed to create AMQP mail outbound publisher channel");
             (
-                MailTransportPublisher::Amqp(MailOutboundPublisher::new(
-                    mail_pub_channel,
-                    internal_signer(&internal_queues),
-                )),
+                MailTransportPublisher::Amqp(
+                    MailOutboundPublisher::new(mail_pub_channel, internal_signer(&internal_queues))
+                        .with_topology_repair(Arc::clone(amqp)),
+                ),
                 None,
             )
         }
@@ -2706,6 +2897,20 @@ where
             mail_outbound_publisher.clone(),
         ));
 
+    // A lockout is not visible in the request's own row, so it is written as a
+    // row of its own, which the rules for `account_locked` match. The extra
+    // seconds cover an exchange finished at the very end of its lifetime.
+    lockout_sink.bind(Arc::new(axiam_audit::AccountLockoutAudit::new(
+        axiam_audit::NotifyingAuditLog::new(
+            audit_repo.clone(),
+            notification_sink.clone(),
+            tenant_repo.clone(),
+            Arc::new(axiam_audit::NotifyEveryRow),
+        ),
+        user_repo.clone(),
+        std::time::Duration::from_secs(axiam_auth::opaque::SESSION_LIFETIME_SECS as u64 + 10),
+    )));
+
     // G-6 / T23.6.2 (D-57) — outbound SCIM provisioning, the third kind of the
     // same dispatcher: one publisher channel (enqueue, and the consumer's
     // TTL-delayed retries), the provisioner every repository reports to, and the
@@ -2725,7 +2930,7 @@ where
         let scim_publisher = outbound.publisher(OutboundKind::ScimPush).await;
         let scim_retry = OutboundRetryConfig::from_env_for(OutboundKind::ScimPush);
         let scim_target_repo =
-            axiam_db::SurrealScimTargetRepository::new(db_handle.clone(), webhook_enc_key);
+            axiam_db::SurrealScimTargetRepository::new(db_handle.clone(), config.pki_keyring());
         let bound = provisioning_sink.bind(Arc::new(axiam_scim::outbound::ScimProvisioner::new(
             scim_target_repo.clone(),
             Arc::clone(&scim_publisher),
@@ -2811,7 +3016,7 @@ where
     // with the broker, the in-process worker without it (G-8, D-59).
     // Only spawned when AXIAM__AUTH__EMAIL_ENCRYPTION_KEY is present; otherwise
     // mail delivery is disabled and a warning was logged at startup (T-5-key-absent).
-    if let Some(email_key) = config.email_encryption_key {
+    if let Some(email_key) = config.email_keyring() {
         let mail_egress = email_outbound.clone();
         let mail_email_config_repo =
             SurrealEmailConfigRepository::new(db_handle.clone(), email_key);
@@ -2832,12 +3037,14 @@ where
                 .create_channel()
                 .await
                 .expect("Failed to create AMQP mail consumer channel");
+            let mail_amqp = Arc::clone(amqp);
             let died = fatal_stop.clone();
             let (mail_signer, mail_gate) = internal_queues
                 .clone()
                 .expect("the broker profile resolves the AMQP signing key");
             tokio::spawn(async move {
                 axiam_amqp::start_mail_consumer(
+                    mail_amqp,
                     mail_channel,
                     mail_gate,
                     mail_signer,
@@ -3325,6 +3532,30 @@ where
     // returned, before the gRPC stop and the lease release; after a lost lease
     // the lease-loss stop sends it at the loss as the renewal detects it (#628).
     let (cleanup_shutdown_tx, cleanup_shutdown_rx) = tokio::sync::watch::channel(false);
+    // #1106: record the algorithm of the passkeys an earlier release stored. In
+    // the background, so it delays neither the start nor readiness.
+    {
+        let webauthn = webauthn_service.clone();
+        let shutdown = cleanup_shutdown_rx.clone();
+        tokio::spawn(async move {
+            match webauthn
+                .backfill_algorithms(ALGORITHM_BACKFILL_BATCH, || *shutdown.borrow())
+                .await
+            {
+                Ok(done) if done.filled + done.skipped > 0 => tracing::info!(
+                    filled = done.filled,
+                    skipped = done.skipped,
+                    "recorded the signature algorithm of stored passkeys"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
+                    %error,
+                    "recording the signature algorithm of stored passkeys failed; the next \
+                     start retries"
+                ),
+            }
+        });
+    }
     // #673: the in-process rate-limiter maps (REST and gRPC) are swept once a
     // minute. The task ends on the same signal as the cleanup task, so it stops
     // with the server; it holds nothing a cut could leave half done.
@@ -3339,10 +3570,13 @@ where
                 .create_publisher_channel()
                 .await
                 .expect("Failed to create AMQP cleanup mail channel");
-            MailTransportPublisher::Amqp(MailOutboundPublisher::new(
-                cleanup_mail_pub_channel,
-                internal_signer(&internal_queues),
-            ))
+            MailTransportPublisher::Amqp(
+                MailOutboundPublisher::new(
+                    cleanup_mail_pub_channel,
+                    internal_signer(&internal_queues),
+                )
+                .with_topology_repair(Arc::clone(amqp)),
+            )
         }
         // The same in-process channel the rest of the process publishes to.
         None => mail_outbound_publisher.clone(),
@@ -3393,7 +3627,7 @@ where
         Arc::new(session_repo.clone()),
         cleanup_mail_publisher,
         config.gdpr_pseudonym_pepper,
-        config.email_encryption_key,
+        config.email_keyring(),
         Duration::from_secs(config.cleanup_interval_secs),
         audit_retention,
         revoked_session_repo,
@@ -3420,8 +3654,8 @@ where
     )
     // D7 (#802): the erasure's role pass flushes the erased account's cached
     // decisions, locally and on every replica, as the role routes do. A failed
-    // broadcast is logged: the local cache is already flushed, the account is
-    // inactive and its sessions revoked, and the TTL bounds the other replicas.
+    // broadcast is logged here and retried by the broadcaster (#1120): the local
+    // cache is already flushed, the account inactive and its sessions revoked.
     .with_subject_flush({
         let authz = Arc::clone(&rest_authz);
         Arc::new(move |tenant_id, user_id| {
@@ -3433,7 +3667,7 @@ where
                         %user_id,
                         %error,
                         "the decision-cache flush after an erasure's role pass could not be \
-                         broadcast to the other replicas"
+                         broadcast to the other replicas yet; it is retried"
                     );
                 }
             })
@@ -3502,7 +3736,9 @@ where
         Arc::clone(&directory_audit_sink) as _,
     )
     // G-5 (D-52): a directory deactivation is an SSF `account-disabled`.
-    .with_ssf_sink(ssf_account_sink.clone());
+    .with_ssf_sink(ssf_account_sink.clone())
+    // A deactivation drops the account's cached decisions, as a changed mapping does.
+    .with_change_slot(directory_membership_slot.clone());
 
     // SECHRD-03 / D-01a (H2 performance fix): ONE write-behind shared
     // rate-limit counter for the whole process.
@@ -3592,15 +3828,10 @@ where
         // `None` unless *both* OPAQUE keys are set, which makes the OPAQUE
         // endpoints answer 503 rather than silently leaving clients on
         // password login — see `AuthConfig::opaque_session_key`.
-        opaque_server: match (config.auth.opaque_session_key, config.auth.opaque_setup_key) {
-            (Some(session_key), Some(setup_key)) => Some(axiam_auth::OpaqueServer::new(
-                axiam_auth::OpaqueServerKeys {
-                    session_key,
-                    setup_key,
-                },
-            )),
-            _ => None,
-        },
+        opaque_server: config
+            .auth
+            .opaque_server_keys()
+            .map(axiam_auth::OpaqueServer::new),
         http_client: http_client.clone(),
         jwks_cache: jwks_cache.clone(),
         crypto_semaphore: Arc::clone(&crypto_semaphore),
@@ -3638,7 +3869,7 @@ where
             mail_outbound_publisher: Arc::new(mail_outbound_publisher.clone())
                 as Arc<dyn axiam_api_rest::state::DynMailPublisher>,
             email_config_repo: email_config_repo.clone(),
-            email_encryption_key: config.email_encryption_key,
+            email_encryption_key: config.email_keyring(),
             egress: email_outbound.clone(),
             email_verification_service: email_verification_service.clone(),
             password_reset_service: password_reset_service.clone(),
@@ -3754,7 +3985,7 @@ where
         scim_targets: bundles::ScimTargetsState {
             target_repo: axiam_db::SurrealScimTargetRepository::new(
                 db_handle.clone(),
-                webhook_enc_key,
+                config.pki_keyring(),
             ),
             state_repo: axiam_db::SurrealScimTargetStateRepository::new(db_handle.clone()),
             reconcile: Some(scim_reconcile_trigger),
@@ -4074,18 +4305,40 @@ where
     // on this runtime, which the workers' stop did not take with it. One whose
     // client had gone was not counted by the REST drain; it is waited for here,
     // so an orderly stop keeps a write and its row together. Past the bound it
-    // is dropped with the runtime when `serve` returns.
-    let (_, writes_done) = tokio::join!(
-        join_cleanup(cleanup_handle, &cleanup_units, budget.cleanup),
-        network_writes.wait_within(budget.cleanup),
-    );
+    // is dropped with the runtime when `serve` returns. So are the directory
+    // sync's address-change notices (their mails and audit rows), tracked with
+    // them.
+    let cleanup_deadline = tokio::time::Instant::now() + budget.cleanup;
+    let writes_done = drain_background(
+        cleanup_handle,
+        &cleanup_units,
+        &network_writes,
+        budget.cleanup,
+    )
+    .await;
     if !writes_done {
         tracing::error!(
             deadline_secs = budget.cleanup.as_secs_f64(),
             in_flight = network_writes.in_flight(),
-            "a cleared network write did not finish in time — it is cut where it is, and a \
-             write that committed may have no `network_role.*` row (see T-484)"
+            "a cleared network write, a SCIM group write or a directory address-change \
+             notice did not finish in time — it is cut where it is: a network write that \
+             committed may have no `network_role.*` row (see T-484), and a notice may not \
+             have been sent"
         );
+    }
+
+    // Last, in what is left of that bound: the cache invalidations the broker has
+    // not confirmed (#1120), which the work above may have added to.
+    if let Some(retries) = invalidation_retries {
+        let bound = cleanup_deadline.saturating_duration_since(tokio::time::Instant::now());
+        let lost = retries.stop(bound).await;
+        if lost > 0 {
+            tracing::error!(
+                lost,
+                "cache invalidations the broker never confirmed end with this process; other \
+                 replicas may serve the decisions they were to drop until the decision-cache TTL"
+            );
+        }
     }
 
     // The teardown is done: disarm the backstops.
@@ -4148,7 +4401,9 @@ pub struct ShutdownBudget {
     /// its own (`cleanup::AuditedWork`, #655, #624): it is waited for until
     /// then, and cut at it. So do the cleared network writes still in flight
     /// (`network_gate::NetworkWriteTasks`, R112W4-02), waited for beside the
-    /// cleanup task, not after it.
+    /// cleanup task, as are the directory sync's address-change notices. What
+    /// is left of it goes to the cache
+    /// invalidations still to be broadcast (#1120).
     pub cleanup: Duration,
 }
 
@@ -4264,6 +4519,23 @@ async fn join_cleanup<T>(
     }
 }
 
+/// [`join_cleanup`] and the tracked tasks, within one `bound`; `false` when a
+/// tracked task was still running at it.
+async fn drain_background<T>(
+    cleanup: tokio::task::JoinHandle<T>,
+    units: &cleanup::AuditedWork,
+    tasks: &axiam_api_rest::network_gate::NetworkWriteTasks,
+    bound: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + bound;
+    // The tasks run whether or not anyone waits, so waiting for them second
+    // costs no time; it covers what a sweep still running spawns meanwhile.
+    join_cleanup(cleanup, units, bound).await;
+    tasks
+        .wait_within(deadline.saturating_duration_since(tokio::time::Instant::now()))
+        .await
+}
+
 /// The stop grace period the shipped Compose files and Kubernetes manifest give
 /// the server (#569). Not read by the code; it is here so the checks below can
 /// fail the build if the stop outgrows it.
@@ -4366,6 +4638,142 @@ mod tests {
         assert!(loaded.is_err(), "a typo must not load");
     }
 
+    /// A directory sync still under way at the stop leaves its notices behind
+    /// after the stop has begun to wait; they are waited for too .
+    #[tokio::test]
+    async fn a_task_the_cleanup_leaves_behind_is_waited_for() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let tasks =
+            axiam_api_rest::network_gate::NetworkWriteTasks::on(tokio::runtime::Handle::current());
+        let sent = Arc::new(AtomicBool::new(false));
+        let (_stop, stopped) = tokio::sync::watch::channel(false);
+        let units = super::cleanup::AuditedWork::new(stopped);
+        let (spawner, flag) = (tasks.clone(), Arc::clone(&sent));
+        let cleanup = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            spawner.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                flag.store(true, Ordering::SeqCst);
+            });
+        });
+
+        assert!(super::drain_background(cleanup, &units, &tasks, Duration::from_secs(10)).await);
+        assert!(sent.load(Ordering::SeqCst));
+    }
+
+    /// A panic message or a log line that prints the configuration gives no key
+    /// away, and still says whether each is set.
+    #[test]
+    fn debug_shows_no_key() {
+        let keys: [[u8; 32]; 8] = std::array::from_fn(|_| rand::random());
+        let mut keys_left = keys.into_iter();
+        let mut next = || keys_left.next();
+        let config = super::AppConfig {
+            email_encryption_key: next(),
+            directory_encryption_key: next(),
+            saml_pairwise_key: next(),
+            gdpr_pseudonym_pepper: next(),
+            pki_encryption_key: next(),
+            email_encryption_key_previous: next(),
+            directory_encryption_key_previous: next(),
+            pki_encryption_key_previous: next(),
+            ..Default::default()
+        };
+        for shown in [format!("{config:?}"), format!("{config:#?}")] {
+            // The pretty form breaks an array into lines.
+            let shown: String = shown.split_whitespace().collect();
+            for (n, key) in keys.iter().enumerate() {
+                let decimal = key.map(|byte| byte.to_string()).join(",");
+                assert!(!shown.contains(&decimal), "key #{n}");
+                assert!(!shown.contains(&hex::encode(key)), "key #{n}");
+            }
+            assert!(shown.contains(r#"pki_encryption_key:Some("[redacted]""#));
+            assert!(shown.contains("cleanup_interval_secs:300"));
+        }
+    }
+
+    /// #1105: unset and blank are the form 1.8 reads; a typo stops the start,
+    /// for either guess would be wrong for somebody.
+    #[test]
+    fn the_at_rest_format_is_read_from_the_environment() {
+        use axiam_core::at_rest::{AT_REST_FORMAT_VAR, AtRestFormat};
+        let default = config_from(&[]).auth.at_rest_format;
+        assert_eq!(default, AtRestFormat::Compat18);
+        for (value, format) in [
+            ("", AtRestFormat::Compat18),
+            (" ", AtRestFormat::Compat18),
+            ("compat_1_8", AtRestFormat::Compat18),
+            ("envelope", AtRestFormat::Envelope),
+            ("envelope_only", AtRestFormat::EnvelopeOnly),
+        ] {
+            let read = config_from(&[(AT_REST_FORMAT_VAR, value)]);
+            assert_eq!(read.auth.at_rest_format, format, "{value:?}");
+        }
+        let typo = HashMap::from([(AT_REST_FORMAT_VAR.to_owned(), "envelop".to_owned())]);
+        let error = config::Config::builder()
+            .add_source(
+                config::Environment::with_prefix("AXIAM")
+                    .separator("__")
+                    .source(Some(typo)),
+            )
+            .build()
+            .and_then(|c| c.try_deserialize::<super::AppConfig>())
+            .unwrap_err();
+        assert!(error.to_string().contains(AT_REST_FORMAT_VAR), "{error}");
+    }
+
+    /// #1105: every previous key lands in its own field, and one without its
+    /// current key stops the start, whichever it is.
+    #[test]
+    fn each_previous_key_is_read_beside_its_current_key() {
+        use axiam_auth::secrets::VaultSecretProvider;
+        use axiam_core::secrets::PREVIOUS_KEYS;
+
+        let random = rand::random::<[u8; 32]>;
+        let with_current_keys = || {
+            let mut config = super::AppConfig::default();
+            config.auth.mfa_encryption_key = Some(random());
+            config.auth.federation_encryption_key = Some(random());
+            config.auth.opaque_session_key = Some(random());
+            config.auth.opaque_setup_key = Some(random());
+            config.email_encryption_key = Some(random());
+            config.directory_encryption_key = Some(random());
+            config.pki_encryption_key = Some(random());
+            config
+        };
+        let read = |config: &super::AppConfig, name: &str| match name {
+            "mfa_encryption_key_previous" => config.auth.mfa_encryption_key_previous,
+            "federation_encryption_key_previous" => config.auth.federation_encryption_key_previous,
+            "opaque_session_key_previous" => config.auth.opaque_session_key_previous,
+            "opaque_setup_key_previous" => config.auth.opaque_setup_key_previous,
+            "email_encryption_key_previous" => config.email_encryption_key_previous,
+            "directory_encryption_key_previous" => config.directory_encryption_key_previous,
+            "pki_encryption_key_previous" => config.pki_encryption_key_previous,
+            other => panic!("{other} has no field"),
+        };
+        for set in PREVIOUS_KEYS {
+            let key = random();
+            let provider = VaultSecretProvider::from_values(
+                HashMap::from([(set.to_string(), key)]),
+                HashMap::new(),
+            );
+            let mut config = with_current_keys();
+            config.read_previous_keys(&provider).unwrap();
+            for name in PREVIOUS_KEYS {
+                assert!(
+                    read(&config, name) == (name == set).then_some(key),
+                    "{name}"
+                );
+            }
+
+            let refused = super::AppConfig::default().read_previous_keys(&provider);
+            assert!(refused.unwrap_err().to_string().contains(set), "{set}");
+        }
+    }
+
     /// S-9: the `allow_missing_aud_as_user` override enables only on an
     /// explicit affirmative. These are helper-level cases: at startup the
     /// config loader has already refused every value it cannot read as a
@@ -4420,6 +4828,26 @@ mod tests {
             .expect("build")
             .try_deserialize()
             .expect("deserialize")
+    }
+
+    /// The deployment files pass the three rollover settings blank (#1104):
+    /// blank is unset, and such a server starts with its one key.
+    #[test]
+    fn blank_jwt_rollover_settings_are_unset() {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("a key pair");
+        let (private, public) = (pair.serialize_pem(), pair.public_key_pem());
+        for blank in ["", " "] {
+            let mut config = config_from(&[
+                ("AXIAM__AUTH__JWT_PRIVATE_KEY_PEM", &private),
+                ("AXIAM__AUTH__JWT_PUBLIC_KEY_PEM", &public),
+                ("AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM", blank),
+                ("AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM", blank),
+                ("AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL", blank),
+            ]);
+            config.auth.resolve_keys().expect("blank is unset");
+            let ring = config.auth.keyring().expect("resolved");
+            assert_eq!(ring.published(chrono::Utc::now()).count(), 1);
+        }
     }
 
     /// The list-valued settings load from their variables, as names separated

@@ -82,6 +82,18 @@ pub fn unprocessable_entity(error: &str, message: String) -> HttpResponse {
     })
 }
 
+/// A `408 Request Timeout` in the crate's error shape, for a request body that
+/// did not arrive in time ([`crate::extractors::body`]).
+pub(crate) fn request_timeout(message: String) -> HttpResponse {
+    HttpResponse::RequestTimeout().json(ErrorBody {
+        error: "request_timeout".into(),
+        message,
+        action: None,
+        resource_id: None,
+        reason_code: None,
+    })
+}
+
 impl actix_web::ResponseError for AxiamApiError {
     fn status_code(&self) -> StatusCode {
         match &self.0 {

@@ -389,6 +389,11 @@ fn scan_html(html: &str) -> Result<bool, &'static str> {
                 if attribute == "ping" {
                     return Err("must not use the ping attribute");
                 }
+                // Compared as written: a spelling with spaces or character
+                // references is refused with everything else.
+                if attribute == "http-equiv" && !value.eq_ignore_ascii_case("content-type") {
+                    return Err("must not use http-equiv for anything but Content-Type");
+                }
                 if attribute == "style" && style_attribute_loads(value) {
                     return Err(STYLE_RULE);
                 }
@@ -678,6 +683,34 @@ mod tests {
         ] {
             refused(html(&format!("{LINK}{bad}")), "html_body");
         }
+    }
+
+    /// `refresh` leaves for another page, `set-cookie` and the like do more.
+    #[test]
+    fn a_meta_that_acts_like_a_header_is_refused() {
+        for ok in [
+            "<meta charset=\"utf-8\">",
+            "<meta name='viewport' content='width=device-width'/>",
+            "<META HTTP-EQUIV=\"content-TYPE\" content=\"text/html; charset=utf-8\">",
+        ] {
+            assert_eq!(html(&format!("{ok}{LINK}")), Ok(()), "{ok}");
+        }
+        for value in [
+            "refresh",
+            "REFRESH",
+            " refresh ",
+            "re&#102;resh",
+            "refre&#x73;h",
+            "Content-Security-Policy",
+            "content-type&#0;",
+            " content-type",
+            "",
+        ] {
+            let bad = format!("<Meta Http-Equiv='{value}' content='0;url=https://x.test/'>");
+            refused(html(&format!("{bad}{LINK}")), "html_body");
+        }
+        let hidden = "<!--[if mso]><meta http-equiv=\"refresh\" content=\"0\"><![endif]-->";
+        refused(html(&format!("{hidden}{LINK}")), "html_body");
     }
 
     /// Outlook reads a conditional comment as markup, so it is held to the

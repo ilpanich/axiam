@@ -174,6 +174,7 @@ opened. For a kind with a link:
 - `script`, `svg`, `math`, `iframe`, `frame`, `object`, `embed`, `template`, `link`, `base` and a few other
   elements, the `ping` attribute and a repeated attribute are refused. So are forms and what belongs to them:
   `form`, `input`, `button`, `select`, `option`, `optgroup`, `datalist`, `textarea`, `keygen`, `isindex`.
+  `<meta http-equiv>` is accepted for `Content-Type` only, so not for `refresh`.
 - A `<style>` block or a `style` attribute may not load anything, because what it loads can depend on what the
   mail shows: `url()`, `image-set()`, `src`, `@font-face` and `@import` are refused, and so are placeholders and
   backslashes. A block may not use attribute selectors. In an attribute only quotes and `&` may be written as

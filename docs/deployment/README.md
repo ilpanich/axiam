@@ -1178,6 +1178,32 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 `AXIAM__AMQP__URL` at the deployment layer (see how
 `docker-compose.prod.yml` does this for the Compose path).
 
+## Upgrading from 1.8.0 to 1.9.0
+
+1.9.0 has no schema migration, no new setting and no contract change; the SDKs
+need no update. Take the usual backup, then replace the replicas. From an older
+release, read [Upgrading from 1.7.1 to 1.8.0](#upgrading-from-171-to-180) first.
+
+Two answers of the OAuth2 endpoints changed:
+
+- **Sign-out can ask the person to confirm.** `/oauth2/end_session` used to end
+  the browser's session without a question. It now asks "Do you want to sign
+  out?" when the request has no valid `id_token_hint` for that session and the
+  session is still live. **Act** if an application must sign people out without
+  a question: send the `id_token_hint`. The SDKs' `logout_url` does. The
+  endpoint now always answers an accepted request with a `302` to
+  `/oauth2/authorize/logout`, and the person's answer is a `POST` to that path: a
+  proxy that lists the allowed methods has to let it through. See
+  [logout.md](../api/logout.md#when-the-person-is-asked).
+- **A request that skipped PAR comes back to the client.** An authorization
+  request that a `require_par` client did not push is refused at the client's
+  registered `redirect_uri` with `error=invalid_request`, no longer on AXIAM's
+  own error page. **Check** that the application's callback handles an error
+  response.
+
+While both versions run side by side, a confirmed sign-out can fail once: a 1.8.0
+replica does not accept the `POST`. The person can sign out again.
+
 ## Upgrading from 1.7.1 to 1.8.0
 
 1.8.0 closes the hardening list left by the 2026-12-16 security audit

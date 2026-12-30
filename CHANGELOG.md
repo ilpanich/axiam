@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/oauth2/end_session` asks "Do you want to sign out?" when the `id_token_hint` is missing, invalid or for another
   session and the browser still holds a live one, as RP-Initiated Logout 1.0 §2 requires. It used to sign the
   browser out without asking. Send a valid `id_token_hint` for a logout with no question. See
-  [logout.md](docs/api/logout.md#when-the-person-is-asked).
+  [logout.md](docs/api/logout.md#when-the-person-is-asked) and the
+  [upgrade notes](docs/deployment/README.md#upgrading-from-180-to-190).
 - `/oauth2/end_session` always answers an accepted request with a `302` to `/oauth2/authorize/logout`, also with a
   valid `id_token_hint`; the redirect to the application, or the signed-out page, comes from there.
 - The signed-out page says when the `post_logout_redirect_uri` was not registered.
@@ -31,7 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `infra/axiam-tech-vm`: `axiam-tech-up` and `axiam-tech-data` refuse to run at the same time on the VM.
 - `infra/axiam-tech-vm`: the checks count the server's warnings since its last start only, as they say.
-
 - `just conformance-register` and `conformance-register-basic` work for an administrator with MFA: they ask
   for a TOTP code instead of reporting a failed login.
 - The conformance registrars sign in with OPAQUE where the organization offers or requires it, and give the

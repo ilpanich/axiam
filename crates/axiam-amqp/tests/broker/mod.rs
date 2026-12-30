@@ -214,7 +214,7 @@ impl Management {
         let response = request.send().await.expect("the management API answers");
         assert!(
             response.status().is_success(),
-            "{path}: {}",
+            "the management API answers {}",
             response.status()
         );
         response

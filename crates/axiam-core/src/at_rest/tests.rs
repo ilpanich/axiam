@@ -228,10 +228,10 @@ fn an_envelope_opens_only_where_it_belongs() {
         named("t", "la", &["bc"]),
     ];
     let ring = ring(&random_key(), AtRestFormat::Envelope);
-    for from in &places {
+    for (i, from) in places.iter().enumerate() {
         let text = ring.seal_text(from, b"value").unwrap();
         let bytes = ring.seal_bytes(from, b"value").unwrap();
-        for to in &places {
+        for (j, to) in places.iter().enumerate() {
             if from == to {
                 assert!(ring.open(to, text.as_str()).is_ok());
                 continue;
@@ -239,7 +239,7 @@ fn an_envelope_opens_only_where_it_belongs() {
             for moved in [Stored::Text(&text), Stored::Bytes(&bytes)] {
                 assert!(
                     matches!(ring.open(to, moved), Err(AtRestError::Refused { .. })),
-                    "a value of {from} opened as {to}"
+                    "a value of place {i} opened at place {j}"
                 );
             }
         }
@@ -333,10 +333,10 @@ fn an_envelope_is_never_tried_as_a_legacy_value() {
 fn legacy_bytes_may_begin_like_an_envelope() {
     let key = random_key();
     let ring = ring(&key, AtRestFormat::Compat18);
-    let sealed = ring
-        .current()
-        .encrypt_with(*b"axe1:0123456", &[0; 64], &[])
-        .unwrap();
+    let mut nonce = [0; 12];
+    nonce.copy_from_slice(&Uuid::new_v4().as_bytes()[..12]);
+    nonce[..5].copy_from_slice(b"axe1:");
+    let sealed = ring.current().encrypt_with(nonce, &[0; 64], &[]).unwrap();
     assert_eq!(*ring.open(&anywhere(), sealed.as_slice()).unwrap(), [0; 64]);
     assert_eq!(ring.state(sealed.as_slice()), StoredState::Legacy);
 }

@@ -292,7 +292,7 @@ async fn a_slow_rotation_covers_the_sign_ins_until_its_commit() {
     assert!(returned - started > Duration::seconds(1), "the slow write");
     let account = repo.get_by_id(tenant_id, sa).await.unwrap();
     let covered = account.tokens_valid_after.expect("rotated") - returned;
-    assert!(covered > Duration::milliseconds(500), "{covered}");
+    assert!(covered > Duration::milliseconds(500));
 }
 
 /// A new service account of `tenant_id`.

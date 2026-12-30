@@ -495,6 +495,9 @@ and five low findings, all fixed.
   would name a moment later. The copy is now deleted only when the write was certainly refused; otherwise it stays and a `WARN` says what to do. One existing
   test asserted the old behaviour and was changed.
 - **Passkey fill (low, `5a72145`).** One row that cannot be decoded no longer stops the fill for all others.
+- **Two follow-ups.** The consent page could also ask about a `scope` that a self-registered client wrote beside the `request_uri` but did not push, and
+  would have recorded an answer for it; the server now drops it (`0c96d87`). Mails with a link accept `http-equiv` for `Content-Type` only, so no
+  automatic redirect (`d637860`).
 
 *Tests:* each fix has a test that failed on the unfixed code. The affected test files of api-rest, scim, pki, oauth2, email, auth and db pass, and 44 Vitest
 tests. *Not verified:* real mail clients, a real Vault or database fault, a held body over HTTP/2 or behind nginx, several replicas.

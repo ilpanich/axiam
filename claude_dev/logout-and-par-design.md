@@ -87,12 +87,12 @@ It MUST NOT fall back to "end all sessions for the subject named in an
 unverified parameter" — that is a denial-of-service primitive handed to
 anyone who knows a user id.
 
-**No confirmation prompt in v1.** The spec permits one (§2, "the OP SHOULD
-ask the End-User whether to log out"), and a prompt is the mitigation for a
-logout CSRF. We take the other side deliberately: forced logout is a nuisance,
-not a privilege escalation, and a prompt that appears on every logout is
-trained away in a week. This is written down so the choice is visible rather
-than accidental.
+**Confirmation, since 1.9.** v1 shipped without a prompt on the reading that §2
+only permits one. For a request with no `id_token_hint`, or one for another
+session, §2 says the OP *MUST* ask. AXIAM now asks in those two cases and in no
+other, on the cookie hop, which is the one place that can see the browser's
+session. A valid hint for the current session is still never prompted for.
+See `docs/api/logout.md`, "When the person is asked".
 
 ## 2. Back-channel logout (OIDC Back-Channel Logout 1.0)
 
@@ -238,10 +238,10 @@ discoverable, which matches RFC 9126 §5.
 |---|---|---|
 | `post_logout_redirect_uri` not in the client's allow-list | end_session | log out, render AXIAM's page, no redirect |
 | `id_token_hint` and `client_id` name different clients | end_session | `400 invalid_request`, no logout |
-| `id_token_hint` unverifiable | end_session | treated as absent |
+| `id_token_hint` unverifiable | end_session | treated as absent: the person is asked |
 | unknown/expired/consumed `request_uri` | authorize | `400 invalid_request` |
 | `request_uri` plus inline parameters | authorize | `400 invalid_request` |
-| direct authorize from a `require_par` client | authorize | `400 invalid_request` |
+| direct authorize from a `require_par` client | authorize | `invalid_request`, redirected to a registered `redirect_uri`; `400` in place otherwise |
 | client authentication fails | par | `401 invalid_client` |
 
 ## Rate limiting

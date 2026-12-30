@@ -991,7 +991,7 @@ fn urlencoding_encode(s: &str) -> String {
 
 /// **M7, both halves, on the tenant path.** A `fapi2` + `browser_sso` client's
 /// return leg with a live tenant cookie skips none of FAPI's gates: inline
-/// parameters are `ParRequired` (answered in place), a pushed request without
+/// parameters are `ParRequired` (reported to the client), a pushed request without
 /// PKCE gets the FAPI PKCE refusal, and the same pushed request with PKCE is
 /// the control that does get a code.
 #[actix_rt::test]
@@ -1013,17 +1013,7 @@ async fn d11_m7_a_fapi2_return_leg_on_the_tenant_path_skips_no_gate() {
         Some(&cookie),
     )
     .await;
-    assert_eq!(inline.status().as_u16(), 400);
-    assert!(inline.headers().get("Location").is_none());
-    let body: serde_json::Value = test::read_body_json(inline).await;
-    assert_eq!(body["error"], "invalid_request");
-    assert!(
-        body["error_description"]
-            .as_str()
-            .unwrap()
-            .contains("must use pushed authorization requests"),
-        "{body}"
-    );
+    assert_par_required_at_client(&inline);
 
     let without = push_handle(&db, tenant_id, &client_id, None).await;
     let resp = tenant_authorize(
@@ -1066,11 +1056,30 @@ async fn d11_m7_a_fapi2_return_leg_on_the_tenant_path_skips_no_gate() {
     );
 }
 
+/// `ParRequired`, reported to the client at the `redirect_uri` it registered:
+/// `invalid_request` and the PAR wording, and no code.
+fn assert_par_required_at_client(resp: &actix_web::dev::ServiceResponse) {
+    assert_eq!(resp.status().as_u16(), 302);
+    let loc = location(resp);
+    assert!(loc.starts_with(REDIRECT_URI), "{loc}");
+    assert!(!loc.contains("code="), "{loc}");
+    assert_eq!(
+        query_param(&loc, "error").as_deref(),
+        Some("invalid_request")
+    );
+    assert!(query_param(&loc, "iss").is_some(), "RFC 9207: {loc}");
+    let description = query_param(&loc, "error_description").unwrap_or_default();
+    assert!(
+        description.contains("must use pushed authorization requests"),
+        "{description}"
+    );
+}
+
 /// **#524 (P23W2-03), on the tenant path.** An anonymous browser sending a
 /// `require_par` client's parameters inline to `/t/{tenant_id}/oauth2/authorize`
-/// is refused `ParRequired` before the login hop, in place: `400`, no
-/// `Location` and the PAR wording, as a page and as the JSON object. The
-/// control: the same client's pushed request still takes the hop.
+/// is refused `ParRequired` before the login hop: reported to the client at a
+/// registered `redirect_uri`, and answered in place — `400`, no `Location`, the
+/// PAR wording as a page and as the JSON object — at any other. The control: the same client's pushed request still takes the hop.
 #[actix_rt::test]
 async fn p23w2_03_an_anonymous_unpushed_request_of_a_require_par_client_is_refused_before_the_hop_on_the_tenant_path()
  {
@@ -1083,7 +1092,10 @@ async fn p23w2_03_an_anonymous_unpushed_request_of_a_require_par_client_is_refus
         "{}&code_challenge={PKCE_CHALLENGE}&code_challenge_method=S256",
         tenant_query(&client_id)
     );
+    assert_par_required_at_client(&tenant_authorize(&app, tenant_id, &inline, None).await);
 
+    let inline = inline.replace(REDIRECT_URI, "https://evil.example/cb");
+    assert!(inline.contains("evil.example"), "the target was replaced");
     let req = test::TestRequest::get()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri(&format!("{}?{inline}", tenant_path(tenant_id)))
@@ -1631,6 +1643,39 @@ async fn d11_logout_by_an_org_level_principal_acting_on_a_child_tenant_ends_its_
     assert_clears_both_copies(&out, org_tenant, "org-level logout");
 }
 
+/// A `GET` or `POST` to the `/logout` hop, as the browser makes it.
+macro_rules! hop {
+    ($app:expr, $req:expr, $uri:expr, $cookie:expr) => {{
+        test::call_service(
+            &$app,
+            $req.peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+                .uri($uri)
+                .insert_header(("Cookie", $cookie))
+                .to_request(),
+        )
+        .await
+    }};
+}
+
+/// The question page's `confirmation` value, asserting that it is the question
+/// and that it carries nothing the relying party sent.
+async fn confirmation_of(resp: actix_web::dev::ServiceResponse, case: &str) -> String {
+    assert_eq!(resp.status().as_u16(), 200, "{case}");
+    assert!(
+        op_cookies(&resp).is_empty(),
+        "{case}: asking clears nothing"
+    );
+    let page = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
+    assert!(page.contains("Do you want to sign out?"), "{case}: {page}");
+    assert!(page.contains("id_token_hint"), "{case}: says why: {page}");
+    assert!(!page.contains("rp-state"), "{case}: {page}");
+    page.split("name=\"confirmation\" value=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("a confirmation value")
+        .to_owned()
+}
+
 /// An ID token naming `session_id`, as the relying party holds it.
 fn id_token_hint(auth: &AuthConfig, user_id: Uuid, client_id: &str, session_id: Uuid) -> String {
     axiam_auth::token::issue_id_token(
@@ -1677,8 +1722,12 @@ async fn d11_end_session_on_the_bare_and_the_tenant_path_clears_both_copies() {
                 .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
                 .uri(&format!("{base}id_token_hint={hint}{extra}"))
                 .to_request();
-            let resp = test::call_service(&app, req).await;
+            let bounce = test::call_service(&app, req).await;
             let case = format!("{label} end_session, {arm}");
+            assert_eq!(bounce.status().as_u16(), 302, "{case}");
+            // The hint ended the session, so the cookie names nothing live and
+            // the person is not asked.
+            let resp = hop!(app, test::TestRequest::get(), &location(&bounce), op(&s.op));
             assert_eq!(resp.status().as_u16(), expected, "{case}");
             if expected == 302 {
                 assert!(location(&resp).starts_with(POST_LOGOUT_URI), "{case}");
@@ -1760,12 +1809,57 @@ async fn p23w1_10_end_session_without_a_hint_revokes_the_session_the_op_cookie_n
         );
 
         // The browser follows, and RFC 6265 path-match now sends the copy.
-        let req = test::TestRequest::get()
-            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
-            .uri(&hop)
-            .insert_header(("Cookie", op(&s.op)))
-            .to_request();
-        let done = test::call_service(&app, req).await;
+        // Nothing proved which session is meant, so the person is asked.
+        let asked = hop!(app, test::TestRequest::get(), &hop, op(&s.op));
+        let confirmation = confirmation_of(asked, label).await;
+        assert!(
+            session_is_live(&db, tenant_id, s.session_id).await,
+            "{label}: asking ends nothing"
+        );
+
+        // A forged or empty answer ends nothing and is asked again.
+        for forged in ["", "confirmation=", "confirmation=0000"] {
+            let resp = hop!(
+                app,
+                test::TestRequest::post()
+                    .insert_header(("Content-Type", "application/x-www-form-urlencoded"))
+                    .set_payload(forged),
+                &hop,
+                op(&s.op)
+            );
+            confirmation_of(resp, forged).await;
+            assert!(
+                session_is_live(&db, tenant_id, s.session_id).await,
+                "{label}: {forged:?} ends nothing"
+            );
+        }
+
+        // Yes.
+        let yes = hop!(
+            app,
+            test::TestRequest::post().set_form([("confirmation", &confirmation)]),
+            &hop,
+            op(&s.op)
+        );
+        assert_eq!(yes.status().as_u16(), 200, "{label}");
+        assert_clears_both_copies(&yes, tenant_id, label);
+        let refresh = yes
+            .headers()
+            .get("Refresh")
+            .and_then(|v| v.to_str().ok())
+            .expect("continues to the relying party")
+            .to_owned();
+        assert_eq!(
+            refresh,
+            format!("0;url={hop}"),
+            "{label}: by way of the hop"
+        );
+        let page = String::from_utf8(test::read_body(yes).await.to_vec()).unwrap();
+        assert!(page.contains("You are signed out."), "{label}: {page}");
+        assert!(!page.contains("rp-state"), "{label}: {page}");
+
+        // The refresh finds no session, whatever the browser still sends.
+        let done = hop!(app, test::TestRequest::get(), &hop, op(&s.op));
         assert_eq!(done.status().as_u16(), 302, "{label}");
         let loc = location(&done);
         assert!(loc.starts_with(POST_LOGOUT_URI), "{label}: {loc}");
@@ -1786,6 +1880,38 @@ async fn p23w1_10_end_session_without_a_hint_revokes_the_session_the_op_cookie_n
             "{label}: the value names nothing now"
         );
     }
+}
+
+/// **A hint for another sign-in does not sign this one out unasked**
+/// (RP-Initiated Logout 1.0 §2: the hint must belong to the current session).
+/// The session the hint names ends — it is a signed statement about it — and
+/// the browser's own is put to the person.
+#[actix_rt::test]
+async fn a_hint_for_another_session_asks_about_the_browsers_own() {
+    let (db, org_id, tenant_id, user_id) = setup_db().await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let (client_id, _) = create_client(&app, &jwt, plain_client(true)).await;
+    let earlier = sign_in_full(&app, org_id, tenant_id).await;
+    let current = sign_in_full(&app, org_id, tenant_id).await;
+
+    let hint = id_token_hint(&auth, user_id, &client_id, earlier.session_id);
+    let bounce = hop!(
+        app,
+        test::TestRequest::get(),
+        &format!("/t/{tenant_id}/oauth2/end_session?id_token_hint={hint}"),
+        "none=1"
+    );
+    let asked = hop!(
+        app,
+        test::TestRequest::get(),
+        &location(&bounce),
+        op(&current.op)
+    );
+    confirmation_of(asked, "another session's hint").await;
+    assert!(!session_is_live(&db, tenant_id, earlier.session_id).await);
+    assert!(session_is_live(&db, tenant_id, current.session_id).await);
 }
 
 /// The cookie hop never crosses tenants: tenant A's copy presented at tenant
@@ -1901,6 +2027,10 @@ async fn p23w1_10_the_cookie_hop_validates_its_continuation_as_end_session_does(
             !body.contains("evil.example"),
             "{label}: the target is not reflected"
         );
+        assert!(
+            body.contains("post_logout_redirect_uri</code> is not registered"),
+            "{label}: the page says why it did not send the browser back: {body}"
+        );
     }
 
     // A `tenant_id` parameter on the tenant hop is refused by the scope, as on
@@ -1912,13 +2042,13 @@ async fn p23w1_10_the_cookie_hop_validates_its_continuation_as_end_session_does(
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 400);
 }
 
-/// **The hop is GET-only, public and rate-limited** (§7 rule 6: a limiter that
-/// forgets a route is the Keycloak 26.7 lesson). `POST` is not routed; an
-/// unauthenticated `GET` is answered rather than `401`; and the
+/// **The hop is public and rate-limited** (§7 rule 6: a limiter that forgets a
+/// route is the Keycloak 26.7 lesson). An unauthenticated `GET`, or a `POST`
+/// answering the question, is answered rather than `401` or `403`; and the
 /// `end_session` preset bounds it — here set to one request a minute, so the
 /// second is `429`, on either mount, since both draw on one allowance.
 #[actix_rt::test]
-async fn p23w1_10_the_cookie_hop_is_get_only_public_and_rate_limited() {
+async fn p23w1_10_the_cookie_hop_is_public_and_rate_limited() {
     let (db, _org_id, tenant_id, _user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
@@ -1930,12 +2060,10 @@ async fn p23w1_10_the_cookie_hop_is_get_only_public_and_rate_limited() {
         let req = test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
             .uri(&uri)
+            .set_form([("confirmation", "none")])
             .to_request();
         let status = test::call_service(&app, req).await.status().as_u16();
-        assert!(
-            matches!(status, 404 | 405),
-            "POST {uri} must not be routed: {status}"
-        );
+        assert_eq!(status, 200, "POST {uri}: no session, so already signed out");
 
         let req = test::TestRequest::get()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())

@@ -1867,7 +1867,7 @@ async fn d_n39_rp_logout_revokes_the_code_grants_refresh_token() {
             "/oauth2/end_session?tenant_id={tenant_id}&id_token_hint={hint}"
         ))
         .to_request();
-    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 200);
+    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 302);
 
     let (status, body) = refresh_with(&app, tenant_id, &client_id, &client_secret, &current).await;
     assert_eq!(

@@ -24,7 +24,7 @@ export interface ApiGroup {
 
 /** The API version the document was exported from. */
 export const API_VERSION = "1.8.0";
-export const API_OPERATION_COUNT = 309;
+export const API_OPERATION_COUNT = 310;
 export const API_PATH_COUNT = 215;
 
 export const API_INDEX: ApiGroup[] = [
@@ -328,7 +328,13 @@ export const API_INDEX: ApiGroup[] = [
    {
     "method": "GET",
     "path": "/oauth2/authorize/logout",
-    "summary": "Reached by `end_session`'s `302` when no `id_token_hint` named a session.",
+    "summary": "Asks whether to sign out when no valid hint ended the browser's session, and finishes the logout otherwise.",
+    "public": true
+   },
+   {
+    "method": "POST",
+    "path": "/oauth2/authorize/logout",
+    "summary": "Ends the one session the cookie names, and nothing else: back-channel logout stays reserved for a request that proves which session it means with a signed hint.",
     "public": true
    },
    {

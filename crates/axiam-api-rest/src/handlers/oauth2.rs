@@ -861,13 +861,22 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
     // on the query's `redirect_uri` — the channel this setting forbids — and the
     // service checks PAR before `response_type` too. Not before the session
     // lookup: a browser that holds a session still reaches the service, whose
-    // step 1b is the gate the return-leg tests pin. Same wording, same
-    // non-redirecting answer as the handler's `ParRequired` arm.
+    // step 1b is the gate the return-leg tests pin. Same wording and same
+    // destination as the handler's `ParRequired` arm: the client, when the
+    // `redirect_uri` is one it registered, and the page otherwise.
     if client.require_par && q.request_uri.is_none() {
-        return Err(Box::new(authorize_error_response(
-            http_req,
-            &OAuth2Error::ParRequired(axiam_oauth2::authorize::PAR_REQUIRED_DESCRIPTION.into()),
-        )));
+        return Err(Box::new(
+            refuse_to_registered_client(
+                state,
+                http_req,
+                tenant_id,
+                &q.client_id,
+                q.redirect_uri.as_deref(),
+                q.state.as_deref(),
+                &OAuth2Error::ParRequired(axiam_oauth2::authorize::PAR_REQUIRED_DESCRIPTION.into()),
+            )
+            .await,
+        ));
     }
 
     // W4 (plan §4.2, T1.1/T1.7). `prompt=none` says: answer without showing
@@ -1948,7 +1957,7 @@ pub async fn authorize<C: Connection + Clone>(
                 // before this change, so the three PAR refusal modules that
                 // already render a readable page keep doing so.
                 Err(e) => {
-                    return refuse_request_uri_to_client(
+                    return refuse_to_registered_client(
                         &state,
                         &http_req,
                         user.tenant_id,
@@ -2601,14 +2610,24 @@ pub async fn authorize<C: Connection + Clone>(
             // been validated. For InvalidClient / redirect_uri
             // errors, return a direct HTTP error instead.
             match &e {
-                // B5: `ParRequired` joins these two (as does H-008's
-                // `UnvalidatedServerError`) because it is raised
-                // BEFORE redirect_uri validation — redirecting would bounce
-                // the user agent to an unvalidated URI that arrived by the
-                // very channel the setting forbids.
+                // B5: `ParRequired` is raised BEFORE redirect_uri validation,
+                // and the URI arrived by the very channel the setting forbids.
+                // It is therefore matched against the registration here, and
+                // only a registered one is redirected to.
+                OAuth2Error::ParRequired(_) => {
+                    refuse_to_registered_client(
+                        &state,
+                        &http_req,
+                        user.tenant_id,
+                        &authorized_client_id,
+                        Some(&resolved_redirect_uri),
+                        resolved_state.as_deref(),
+                        &e,
+                    )
+                    .await
+                }
                 OAuth2Error::InvalidClient(_)
                 | OAuth2Error::InvalidRedirectUri(_)
-                | OAuth2Error::ParRequired(_)
                 | OAuth2Error::UnvalidatedServerError(_) => authorize_error_response(&http_req, &e),
                 _ => {
                     // These errors occur after client+redirect_uri
@@ -6190,8 +6209,15 @@ fn request_uri_error_for_client(e: &OAuth2Error) -> Option<OAuth2Error> {
     })
 }
 
-/// Report a `request_uri` refusal to the relying party when the request named a
-/// `redirect_uri` that client registered, and to the person otherwise.
+/// Report a refusal raised before `redirect_uri` validation to the relying
+/// party when the request named a `redirect_uri` that client registered, and to
+/// the person otherwise.
+///
+/// Two refusals come here: a `request_uri` that cannot be used, and an unpushed
+/// request of a `require_par` client. In both the `redirect_uri` arrived through
+/// the browser, so it is a claim until it is matched against the registration;
+/// once matched, RFC 6749 §4.1.2.1 has the client told. What is sent is an error
+/// code, `state` and `iss` — never anything the request asked for.
 ///
 /// The client is looked up *here* rather than passed in because the caller is
 /// past [`resolve_authorize_principal`] and holds no registration: this path is
@@ -6203,7 +6229,7 @@ fn request_uri_error_for_client(e: &OAuth2Error) -> Option<OAuth2Error> {
 /// client whose registration lists the exact `redirect_uri` asked for falls
 /// through to [`authorize_error_response`], which is the answer this endpoint
 /// gave before the redirect existed.
-async fn refuse_request_uri_to_client<C: Connection + Clone>(
+async fn refuse_to_registered_client<C: Connection + Clone>(
     state: &AppState<C>,
     http_req: &HttpRequest,
     tenant_id: Uuid,
@@ -6966,45 +6992,40 @@ pub struct EndSessionQuery {
 /// "end every session for the subject named in an unverified parameter": that
 /// is a denial-of-service primitive handed to anyone who knows a user id.
 ///
-/// # Without a hint `sid`: the cookie, one hop away (T23.1.8, P23W1-10)
+/// # Every logout finishes one hop away, where the cookie can be read
 ///
 /// The browser's OP cookie is `Path=/oauth2/authorize` (and
-/// `/t/{tenant_id}/oauth2/authorize`), so it never reaches this endpoint: the
-/// handler could expire it but not read it, and the session row it named
-/// survived every logout that carried no `sid` (F4 residual P23W1-10). Such a
-/// request is therefore answered with a `302` to the `/logout` sub-path of the
-/// authorization endpoint it came through, which RFC 6265 §5.1.4 path-match
-/// *does* send the cookie to (`end_session_at_cookie_path`). That hop
-/// reads the cookie, revokes the one row it names in this tenant, clears every
-/// copy and continues exactly as this handler would have. The continuation
-/// carries only what this handler would have used — `post_logout_redirect_uri`,
-/// `state`, the effective `client_id` and (on the deployment-wide path) the
-/// tenant — and the hop validates it exactly as here, so it is no open
-/// redirect. The bounce sets no cookie: a removal on this response would be
-/// applied before the browser follows it, and the hop would find nothing.
+/// `/t/{tenant_id}/oauth2/authorize`), so it never reaches this endpoint. The
+/// answer is therefore always a `302` to the `/logout` sub-path of the
+/// authorization endpoint the request came through, which RFC 6265 §5.1.4
+/// path-match *does* send the cookie to ([`end_session_at_cookie_path`]). By
+/// then a verifiable hint has ended the session it names; the hop decides what
+/// is left to do about the session **this browser** holds.
 ///
-/// # No confirmation prompt
+/// The continuation carries only `post_logout_redirect_uri`, `state`, the
+/// effective `client_id` and (on the deployment-wide path) the tenant, and the
+/// hop validates it, so it is no open redirect. The bounce sets no cookie: a
+/// removal on this response would be applied before the browser follows it, and
+/// the hop would find nothing.
 ///
-/// RP-Initiated Logout 1.0 §2 permits one, and a prompt is the mitigation for
-/// logout CSRF. We take the other side deliberately: a forced logout is a
-/// nuisance, not a privilege escalation, and a prompt shown on every logout is
-/// trained away within a week. The cookie hop does not move that line: a
-/// forged navigation here already cleared every cookie this browser holds, and
-/// revoking the row those cookies named changes nothing anyone but that browser
-/// can observe — which is why the hop does **not** fan out back-channel logout.
-/// Telling every relying party is reserved for a request that proves which
-/// session it means with a signed hint.
+/// # When the person is asked
+///
+/// RP-Initiated Logout 1.0 §2: the OP MUST ask whether to log out when no
+/// `id_token_hint` was supplied, or when the one supplied does not belong to
+/// the current session. Both are the same fact at the hop — the browser's
+/// cookie still names a live session — and that is the only case that asks. A
+/// hint for the current session never does: it is signed, and it ended the
+/// session before the hop looked.
 #[utoipa::path(
     get,
     path = "/oauth2/end_session",
     tag = "oauth2",
     params(EndSessionQuery),
     responses(
-        (status = 302, description = "Session ended; redirected to an allow-listed URI — \
-                                      or, with no id_token_hint sid, to \
-                                      /oauth2/authorize/logout, which can read the OP \
-                                      browser-session cookie and ends the session it names"),
-        (status = 200, description = "Session ended; AXIAM's logged-out page"),
+        (status = 302, description = "The session a verifiable id_token_hint names is \
+                                      ended; continue at /oauth2/authorize/logout, which \
+                                      can read the OP browser-session cookie and finishes \
+                                      the logout"),
         (status = 400, description = "OAuth2 error", body = OAuth2ErrorResponse),
         (status = 500, description = "The session could not be fully ended; cookies \
                                       cleared, no redirect"),
@@ -7050,62 +7071,58 @@ pub async fn end_session<C: Connection + Clone>(
 
     let effective_client_id = hint_client_id.or_else(|| q.client_id.clone());
 
-    // 3. End the session, and notify the clients that were in it.
-    let (Some(session_id), Some(subject_id)) = (session_id, subject_id) else {
-        // T23.1.8 / P23W1-10 — no signed statement of which session: the one
-        // this browser's OP cookie names is the only candidate, and only the
-        // `/logout` sub-path of the authorization endpoint can read it.
-        return bounce_to_cookie_logout(
-            &req,
+    // 3. End the session a signed hint names, and notify the clients that were
+    //    in it.
+    if let (Some(session_id), Some(subject_id)) = (session_id, subject_id) {
+        dispatch_backchannel_logout(
+            &state,
             tenant_id,
-            &EndSessionContinuation {
-                tenant_id: Some(tenant_id),
-                post_logout_redirect_uri: q.post_logout_redirect_uri,
-                state: q.state,
-                client_id: effective_client_id,
-            },
-        );
-    };
-    dispatch_backchannel_logout(
-        &state,
-        tenant_id,
-        session_id,
-        subject_id,
-        tenant_issuer.as_deref(),
-    )
-    .await;
-    // A session that has already expired is not an error — `invalidate` and
-    // the refresh-token revocation are both idempotent, so the user asked to
-    // be logged out and they are. A *failed* write is different (D-N39,
-    // #839): the session or the refresh tokens issued under it may still be
-    // live, and redirecting to the relying party as if the logout had worked
-    // would leave it half-ended without anyone being told.
-    if state
-        .auth_service
-        .logout(tenant_id, session_id)
-        .await
-        .is_err()
-    {
-        // The repeat names the session through the same hint, so the
-        // OP-session cookie is not needed for it.
-        return logout_incomplete_page(&state.auth_config, tenant_id, false);
+            session_id,
+            subject_id,
+            tenant_issuer.as_deref(),
+        )
+        .await;
+        // A session that has already expired is not an error — `invalidate`
+        // and the refresh-token revocation are both idempotent, so the user
+        // asked to be logged out and they are. A *failed* write is different
+        // (D-N39, #839): the session or the refresh tokens issued under it may
+        // still be live, and continuing as if the logout had worked would
+        // leave it half-ended without anyone being told.
+        if state
+            .auth_service
+            .logout(tenant_id, session_id)
+            .await
+            .is_err()
+        {
+            // The repeat names the session through the same hint, so the
+            // OP-session cookie is not needed for it.
+            return logout_incomplete_page(&state.auth_config, tenant_id, false);
+        }
     }
 
-    // 4. Redirect against the identified client's allow-list, or render.
-    finish_logout(
-        &state,
+    // 4. Finish where the browser's own session can be read.
+    let location = cookie_logout_location(
+        &req,
         tenant_id,
-        effective_client_id.as_deref(),
-        q.post_logout_redirect_uri.as_deref(),
-        q.state.as_deref(),
-    )
-    .await
+        &EndSessionContinuation {
+            tenant_id: Some(tenant_id),
+            post_logout_redirect_uri: q.post_logout_redirect_uri,
+            state: q.state,
+            client_id: effective_client_id,
+        },
+    );
+    HttpResponse::Found()
+        .append_header((actix_web::http::header::LOCATION, location))
+        // The URL carries the relying party's `state` and its post-logout
+        // target; it must not be cached or travel on as a referrer.
+        .append_header((actix_web::http::header::CACHE_CONTROL, "no-store"))
+        .append_header(("Referrer-Policy", "no-referrer"))
+        .finish()
 }
 
 /// What [`end_session`] hands to its cookie-reading `/logout` hop (T23.1.8).
 ///
-/// Exactly the parameters `end_session` would itself have used after deciding
-/// that no signed hint named a session — and nothing else. In particular no
+/// What is needed to finish the logout, and nothing else. In particular no
 /// `id_token_hint`: the hop is the cookie's arm, never a second place a signed
 /// hint is interpreted. Every field is as untrusted here as it was there, and
 /// is validated the same way.
@@ -7124,19 +7141,17 @@ pub struct EndSessionContinuation {
     pub client_id: Option<String>,
 }
 
-/// The `302` from `end_session` to the `/logout` sub-path of the authorization
-/// endpoint the request arrived under (T23.1.8, P23W1-10).
+/// The cookie-reading `/logout` hop's URL, continuation included (T23.1.8).
 ///
 /// Same-origin and by path, built from the typed tenant on a tenant path and
 /// from the constant otherwise — never from anything the request carried. On a
 /// tenant path the continuation carries no `tenant_id` (the scope would refuse
-/// it); on the deployment-wide path it must. No cookie is set here: see
-/// [`end_session`].
-fn bounce_to_cookie_logout(
+/// it); on the deployment-wide path it must.
+fn cookie_logout_location(
     req: &HttpRequest,
     tenant_id: Uuid,
     continuation: &EndSessionContinuation,
-) -> HttpResponse {
+) -> String {
     let on_tenant_path = crate::middleware::tenant_path::binding_of(req).is_some();
     let path = format!("{}/logout", authorize_path_of(req));
     let mut query = url::form_urlencoded::Serializer::new(String::new());
@@ -7153,62 +7168,88 @@ fn bounce_to_cookie_logout(
         query.append_pair("client_id", client_id);
     }
     let query = query.finish();
-    let location = if query.is_empty() {
+    if query.is_empty() {
         path
     } else {
         format!("{path}?{query}")
+    }
+}
+
+/// The live session this browser's OP cookie names in `tenant_id`, with the
+/// cookie's value.
+///
+/// The same tenant-keyed read `/oauth2/authorize` makes, so a copy minted in
+/// tenant A names nothing when the request names B. `Err` is a failed read, and
+/// is logged without the cookie value or its digest.
+async fn op_session_of<C: Connection + Clone>(
+    req: &HttpRequest,
+    state: &AppState<C>,
+    tenant_id: Uuid,
+) -> Result<Option<(axiam_core::models::session::Session, String)>, ()> {
+    let Some(cookie) = req.cookie_0_18(crate::middleware::csrf::COOKIE_OP_SESSION) else {
+        return Ok(None);
     };
-    HttpResponse::Found()
-        .append_header((actix_web::http::header::LOCATION, location))
-        // The URL carries the relying party's `state` and its post-logout
-        // target; it must not be cached or travel on as a referrer.
-        .append_header((actix_web::http::header::CACHE_CONTROL, "no-store"))
-        .append_header(("Referrer-Policy", "no-referrer"))
-        .finish()
+    let digest = axiam_auth::token::hash_browser_session_token(cookie.value());
+    match state
+        .session_repo
+        .get_by_browser_token_hash(tenant_id, &digest)
+        .await
+    {
+        Ok(session) => Ok(session.map(|s| (s, cookie.value().to_owned()))),
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                %tenant_id,
+                "could not resolve the OP browser session at logout"
+            );
+            Err(())
+        }
+    }
+}
+
+/// The value the sign-out question's form carries, proving the answer came from
+/// a page AXIAM served to the browser holding this cookie.
+///
+/// Derived rather than stored: only that browser and AXIAM know the cookie, so
+/// a forged form cannot produce it. The label keeps it from being the digest
+/// the session row is looked up by.
+fn logout_confirmation_token(op_session: &str) -> String {
+    axiam_auth::token::hash_browser_session_token(&format!("logout-confirmation:{op_session}"))
 }
 
 /// `GET /oauth2/authorize/logout` (and `/t/{tenant_id}/oauth2/authorize/logout`)
-/// — the cookie-reading half of RP-Initiated Logout (T23.1.8, P23W1-10).
+/// — where every RP-initiated logout finishes (T23.1.8, P23W1-10).
 ///
-/// Reached by `end_session`'s `302` when no `id_token_hint` named a session.
+/// Asks whether to sign out when no valid hint ended the browser's session, and
+/// finishes the logout otherwise.
+///
 /// It sits *under* the authorization endpoint's path for one reason: RFC 6265
 /// §5.1.4 path-match sends the `axiam_op_session` copy scoped to that path
-/// here, and to nowhere else a logout could be handled. So this is the one
-/// place a logout without a signed hint can find out which session the browser
-/// holds.
+/// here, and to nowhere else a logout could be handled.
 ///
-/// What it does, in order:
+/// - **The cookie names a live session**: no valid hint ended it, so the person
+///   is asked (RP-Initiated Logout 1.0 §2) and nothing changes until they
+///   answer. See [`confirm_end_session_at_cookie_path`].
+/// - **It names none**: the logout is done. Every OP-cookie copy for the tenant
+///   and the API cookies are cleared, and the browser continues to an
+///   allow-listed `post_logout_redirect_uri` or AXIAM's own page.
 ///
-/// 1. reads the cookie and looks its digest up **in the tenant the request
-///    names** — the same tenant-keyed read `/oauth2/authorize` makes, so a
-///    copy minted in tenant A names nothing here when the request names B;
-/// 2. revokes that one row, and nothing else — no back-channel fan-out (see
-///    `end_session`'s "No confirmation prompt");
-/// 3. clears every OP-cookie copy for the tenant, and the API cookies;
-/// 4. continues exactly as `end_session` would have: an allow-listed
-///    `post_logout_redirect_uri` by exact match, or AXIAM's own page.
-///
-/// GET only, as a navigation target; public (a logout must work for a session
-/// that is already gone); rate-limited with the `end_session` preset under its
-/// own bucket. Reached directly rather than through `end_session` it does
-/// nothing `end_session` does not already do for the same navigation — it
-/// clears this browser's cookies and ends the session those cookies named.
+/// Public (a logout must work for a session that is already gone) and
+/// rate-limited with the `end_session` preset under its own bucket.
 #[utoipa::path(
     get,
     path = "/oauth2/authorize/logout",
     tag = "oauth2",
     params(EndSessionContinuation),
     responses(
-        (status = 302, description = "The OP browser session this browser's cookie named \
-                                      is ended; redirected to an allow-listed \
-                                      post_logout_redirect_uri"),
-        (status = 200, description = "The OP browser session this browser's cookie named \
-                                      is ended; AXIAM's logged-out page"),
+        (status = 302, description = "This browser holds no live OP session; redirected to \
+                                      an allow-listed post_logout_redirect_uri"),
+        (status = 200, description = "AXIAM's logged-out page, or — when this browser still \
+                                      holds a live OP session no valid id_token_hint \
+                                      ended — a page asking whether to sign out"),
         (status = 400, description = "No tenant could be determined"),
-        (status = 500, description = "The session could not be fully ended and is still \
-                                      live; no redirect. The API cookies are cleared and the \
-                                      OP browser-session cookie is kept, so repeating the \
-                                      request completes the logout"),
+        (status = 500, description = "The browser's session could not be read; nothing was \
+                                      ended and no redirect"),
     ),
 )]
 pub async fn end_session_at_cookie_path<C: Connection + Clone>(
@@ -7222,105 +7263,193 @@ pub async fn end_session_at_cookie_path<C: Connection + Clone>(
             "tenant_id is required".into(),
         ));
     };
-
-    if let Some(cookie) = req.cookie_0_18(crate::middleware::csrf::COOKIE_OP_SESSION) {
-        let digest = axiam_auth::token::hash_browser_session_token(cookie.value());
-        match state
-            .session_repo
-            .get_by_browser_token_hash(tenant_id, &digest)
-            .await
-        {
-            Ok(Some(session)) => {
-                // As in `end_session`: an already-ended session is a logout
-                // that succeeded, and a failed write (D-N39) is not. The
-                // session is still live after a failure (F4-R12-07) and this
-                // cookie is what names it, so it is kept for the retry.
-                if state
-                    .auth_service
-                    .logout(tenant_id, session.id)
-                    .await
-                    .is_err()
-                {
-                    return logout_incomplete_page(&state.auth_config, tenant_id, true);
-                }
-                tracing::info!(
-                    %tenant_id,
-                    session_id = %session.id,
-                    "RP-initiated logout without an id_token_hint sid ended the session \
-                     the browser's OP cookie named"
-                );
-            }
-            Ok(None) => {}
-            // Logged without the cookie value or its digest, as at the
-            // authorization endpoint.
-            Err(e) => tracing::warn!(
-                error = %e,
-                %tenant_id,
-                "could not resolve the OP browser session at logout; clearing the \
-                 cookies regardless"
-            ),
-        }
+    match op_session_of(&req, &state, tenant_id).await {
+        Ok(Some((_, op_session))) => confirm_logout_page(&op_session),
+        Ok(None) => finish_logout(&state, tenant_id, &q).await,
+        Err(()) => logout_incomplete_page(&state.auth_config, tenant_id, true),
     }
-
-    finish_logout(
-        &state,
-        tenant_id,
-        q.client_id.as_deref(),
-        q.post_logout_redirect_uri.as_deref(),
-        q.state.as_deref(),
-    )
-    .await
 }
 
-/// The common tail of every RP-initiated logout: resolve the redirect against
-/// the identified client's allow-list, and clear every cookie either way.
-async fn finish_logout<C: Connection + Clone>(
-    state: &web::Data<AppState<C>>,
-    tenant_id: Uuid,
-    client_id: Option<&str>,
-    post_logout_redirect_uri: Option<&str>,
-    rp_state: Option<&str>,
-) -> HttpResponse {
-    let allow_list = match client_id {
-        Some(client_id) => state
-            .oauth2_client_repo
-            .get_by_client_id(tenant_id, client_id)
-            .await
-            .map(|c| c.post_logout_redirect_uris)
-            .unwrap_or_default(),
-        None => Vec::new(),
-    };
+/// The answer to the sign-out question.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct LogoutConfirmation {
+    /// The value from the page AXIAM served to this browser.
+    #[serde(default)]
+    pub confirmation: String,
+}
 
-    match axiam_oauth2::logout::resolve_post_logout_redirect(
-        post_logout_redirect_uri,
-        &allow_list,
-        rp_state,
-    ) {
-        axiam_oauth2::logout::LogoutOutcome::Redirect { uri, state: st } => {
-            let location = match (url::Url::parse(&uri), st) {
-                (Ok(mut url), Some(st)) => {
-                    url.query_pairs_mut().append_pair("state", &st);
-                    url.to_string()
-                }
-                (Ok(url), None) => url.to_string(),
-                // An allow-listed entry that will not parse is an operator
-                // error, not a user-facing one; render rather than emit a
-                // Location header we could not construct.
-                (Err(_), _) => {
-                    return logged_out_page(&state.auth_config, tenant_id);
-                }
-            };
-            let mut response = HttpResponse::Found();
-            response
-                .append_header(("Location", location))
-                .append_header(("Cache-Control", "no-store"));
-            clear_logout_cookies(&mut response, &state.auth_config, tenant_id);
-            response.finish()
-        }
-        axiam_oauth2::logout::LogoutOutcome::Rendered => {
-            logged_out_page(&state.auth_config, tenant_id)
-        }
+/// `POST /oauth2/authorize/logout` — the person said yes.
+///
+/// Ends the one session the cookie names, and nothing else: back-channel logout
+/// stays reserved for a request that proves which session it means with a signed
+/// hint. A missing or wrong `confirmation` ends nothing and asks again.
+///
+/// Answered with the logged-out page rather than a redirect to the relying
+/// party: the page's CSP is `form-action 'self'`, which browsers apply to the
+/// redirects of a form submission too. When there is somewhere to continue to,
+/// a `Refresh` back to the `GET` hop — which now finds no session — makes the
+/// ordinary, validated redirect.
+#[utoipa::path(
+    post,
+    path = "/oauth2/authorize/logout",
+    tag = "oauth2",
+    params(EndSessionContinuation),
+    request_body(
+        content_type = "application/x-www-form-urlencoded",
+        content = LogoutConfirmation,
+    ),
+    responses(
+        (status = 200, description = "The OP browser session is ended; AXIAM's logged-out \
+                                      page — or the question again, when the confirmation \
+                                      did not come from it"),
+        (status = 302, description = "This browser holds no live OP session; redirected to \
+                                      an allow-listed post_logout_redirect_uri"),
+        (status = 400, description = "No tenant could be determined"),
+        (status = 500, description = "The session could not be fully ended and is still \
+                                      live; no redirect. The API cookies are cleared and the \
+                                      OP browser-session cookie is kept, so repeating the \
+                                      request completes the logout"),
+    ),
+)]
+pub async fn confirm_end_session_at_cookie_path<C: Connection + Clone>(
+    req: HttpRequest,
+    query: web::Query<EndSessionContinuation>,
+    form: web::Form<LogoutConfirmation>,
+    state: web::Data<AppState<C>>,
+) -> HttpResponse {
+    use subtle::ConstantTimeEq;
+
+    let q = query.into_inner();
+    let Some(tenant_id) = q.tenant_id else {
+        return build_oauth2_error_response(&OAuth2Error::InvalidRequest(
+            "tenant_id is required".into(),
+        ));
+    };
+    let (session, op_session) = match op_session_of(&req, &state, tenant_id).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return finish_logout(&state, tenant_id, &q).await,
+        Err(()) => return logout_incomplete_page(&state.auth_config, tenant_id, true),
+    };
+    let expected = logout_confirmation_token(&op_session);
+    if !bool::from(expected.as_bytes().ct_eq(form.confirmation.as_bytes())) {
+        return confirm_logout_page(&op_session);
     }
+    // As in `end_session`, a failed write (D-N39) is not a logout. The session
+    // is still live after one (F4-R12-07) and this cookie is what names it, so
+    // it is kept for the retry.
+    if state
+        .auth_service
+        .logout(tenant_id, session.id)
+        .await
+        .is_err()
+    {
+        return logout_incomplete_page(&state.auth_config, tenant_id, true);
+    }
+    tracing::info!(
+        %tenant_id,
+        session_id = %session.id,
+        "RP-initiated logout ended the session the browser's OP cookie named, on the \
+         person's confirmation"
+    );
+    let onward = post_logout_location(&state, tenant_id, &q)
+        .await
+        .map(|_| cookie_logout_location(&req, tenant_id, &q));
+    let mut response = logged_out_page(
+        &state.auth_config,
+        tenant_id,
+        unregistered_target(&q, &onward),
+    );
+    if let Some(url) = onward
+        && let Ok(value) = actix_web::http::header::HeaderValue::from_str(&format!("0;url={url}"))
+    {
+        response.headers_mut().insert(
+            actix_web::http::header::HeaderName::from_static("refresh"),
+            value,
+        );
+    }
+    response
+}
+
+/// The sign-out question (RP-Initiated Logout 1.0 §2).
+///
+/// Carries no RP-supplied content, as [`logged_out_page`] does not: the form
+/// has no `action`, so it posts to the page's own URL and the continuation
+/// stays there. Sets and clears nothing.
+fn confirm_logout_page(op_session: &str) -> HttpResponse {
+    HttpResponse::Ok()
+        .append_header(("Cache-Control", "no-store"))
+        .append_header(("Referrer-Policy", "no-referrer"))
+        .content_type("text/html; charset=utf-8")
+        .body(format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+             <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+             <title>Sign out?</title></head><body><h1>Do you want to sign out?</h1>\
+             <p>An application asked to sign you out, but its request does not prove that \
+             it is about your current sign-in: the <code>id_token_hint</code> is missing, \
+             not valid, or for another session.</p>\
+             <form method=\"post\">\
+             <input type=\"hidden\" name=\"confirmation\" value=\"{}\">\
+             <button type=\"submit\">Sign out</button></form>\
+             <p>To stay signed in, close this page.</p></body></html>",
+            logout_confirmation_token(op_session)
+        ))
+}
+
+/// Where a finished logout may send the browser: the requested target with the
+/// relying party's `state`, when the identified client registered it.
+async fn post_logout_location<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    q: &EndSessionContinuation,
+) -> Option<String> {
+    let allow_list = state
+        .oauth2_client_repo
+        .get_by_client_id(tenant_id, q.client_id.as_deref()?)
+        .await
+        .map(|c| c.post_logout_redirect_uris)
+        .unwrap_or_default();
+    match axiam_oauth2::logout::resolve_post_logout_redirect(
+        q.post_logout_redirect_uri.as_deref(),
+        &allow_list,
+        q.state.as_deref(),
+    ) {
+        axiam_oauth2::logout::LogoutOutcome::Redirect { uri, state } => {
+            // An allow-listed entry that will not parse is an operator error,
+            // not a user-facing one; render rather than emit a `Location` that
+            // could not be constructed.
+            let mut url = url::Url::parse(&uri).ok()?;
+            if let Some(state) = state {
+                url.query_pairs_mut().append_pair("state", &state);
+            }
+            Some(url.to_string())
+        }
+        axiam_oauth2::logout::LogoutOutcome::Rendered => None,
+    }
+}
+
+/// Whether the request named a target the browser will not be sent to.
+fn unregistered_target(q: &EndSessionContinuation, onward: &Option<String>) -> bool {
+    q.post_logout_redirect_uri.is_some() && onward.is_none()
+}
+
+/// The common tail of every RP-initiated logout: continue to the identified
+/// client's registered target or render, and clear every cookie either way.
+async fn finish_logout<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    q: &EndSessionContinuation,
+) -> HttpResponse {
+    let onward = post_logout_location(state, tenant_id, q).await;
+    let unregistered = unregistered_target(q, &onward);
+    let Some(location) = onward else {
+        return logged_out_page(&state.auth_config, tenant_id, unregistered);
+    };
+    let mut response = HttpResponse::Found();
+    response
+        .append_header(("Location", location))
+        .append_header(("Cache-Control", "no-store"));
+    clear_logout_cookies(&mut response, &state.auth_config, tenant_id);
+    response.finish()
 }
 
 /// Every cookie an RP-initiated logout clears: the three API cookies and every
@@ -7379,7 +7508,8 @@ pub(crate) fn api_logout_cookies(
 ///
 /// Deliberately carries no RP-supplied content — not the `state`, not the
 /// rejected URI. Echoing either would put an attacker-controlled string into
-/// a page served from AXIAM's own origin.
+/// a page served from AXIAM's own origin. With `unregistered_target` the page
+/// says why the browser was not sent back to the application.
 ///
 /// The removal cookies carry the same attributes as the ones they clear
 /// (`AuthConfig::cookie_secure`, D-18, for the API cookies; every OP copy for
@@ -7387,17 +7517,25 @@ pub(crate) fn api_logout_cookies(
 pub(crate) fn logged_out_page(
     config: &axiam_auth::config::AuthConfig,
     tenant_id: Uuid,
+    unregistered_target: bool,
 ) -> HttpResponse {
+    let note = if unregistered_target {
+        "<p>The application's request was invalid: its \
+         <code>post_logout_redirect_uri</code> is not registered for it, so you were not \
+         sent back.</p>"
+    } else {
+        ""
+    };
     let mut response = HttpResponse::Ok();
     response
         .append_header(("Cache-Control", "no-store"))
         .content_type("text/html; charset=utf-8");
     clear_logout_cookies(&mut response, config, tenant_id);
-    response.body(
+    response.body(format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <title>Signed out</title></head><body><h1>You are signed out.</h1>\
-         </body></html>",
-    )
+         {note}</body></html>",
+    ))
 }
 
 /// The answer of an RP-initiated logout whose session could not be fully

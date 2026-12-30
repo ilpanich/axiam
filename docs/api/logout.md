@@ -162,12 +162,37 @@ failure. That page carries no RP-supplied content — not the `state`, not the
 rejected URI — because echoing either would put an attacker-controlled string
 in a page served from AXIAM's own origin.
 
-### No confirmation prompt
+The page does say that the `post_logout_redirect_uri` is not registered.
 
-§2 permits one ("the OP SHOULD ask the End-User whether to log out"), and a
-prompt is the mitigation for logout CSRF. AXIAM takes the other side
-deliberately: a forced logout is a nuisance, not a privilege escalation, and a
-prompt shown on every logout is trained away within a week.
+### When the person is asked
+
+RP-Initiated Logout 1.0 §2: the OP **must** ask whether to log out when no
+`id_token_hint` was supplied, or when the one supplied does not belong to the
+current session. AXIAM asks in exactly those cases and in no other:
+
+| The request | What happens |
+|---|---|
+| A valid hint for this browser's session | Signed out at once, no question |
+| No hint, or one that does not verify | If this browser holds a live session: "Do you want to sign out?" |
+| A valid hint for **another** session | The session it names ends; if this browser still holds its own live session, the question is asked about that one |
+| Any of these, with no live session in the browser | The signed-out page, or the registered redirect: there is nothing to ask about |
+
+A relying party that wants an uninterrupted logout sends the `id_token_hint`.
+
+**Where the question is asked.** Every accepted `end_session` request is
+answered with a `302` to `/oauth2/authorize/logout`, under the same tenant path.
+The OP-session cookie is scoped to the authorization endpoint, so that is the
+one place that can tell whether the browser still holds a session. The page
+changes nothing until it is answered.
+
+**The answer** is a `POST` to the same URL carrying a `confirmation` value
+derived from the OP-session cookie. Another site can neither read nor compute
+it, so it cannot answer for the person; a wrong value ends nothing and asks
+again. A confirmed logout ends the browser's session and its refresh tokens. It
+sends **no** back-channel logout: telling the other relying parties is reserved
+for a signed hint.
+
+Until 1.8 AXIAM ended the browser's session without asking.
 
 ## Back-channel logout
 
@@ -364,8 +389,8 @@ logout is upstream of the limit: an unverifiable `id_token_hint` ends nothing.
 | Condition | Answer |
 |---|---|
 | `id_token_hint` and `client_id` name different clients | `400 invalid_request` |
-| `id_token_hint` unverifiable or malformed | treated as absent; session untouched; `200` |
-| `post_logout_redirect_uri` not allow-listed | logged out; `200` with AXIAM's page; no redirect |
+| `id_token_hint` unverifiable or malformed | treated as absent: the person is asked if this browser holds a live session ([above](#when-the-person-is-asked)) |
+| `post_logout_redirect_uri` not allow-listed | logged out; `200` with AXIAM's page, which says so; no redirect |
 | allow-listed URI present and valid | `302` to it, with `state` appended when supplied |
-| no `id_token_hint` naming a session | `302` to `/oauth2/authorize/logout`, which ends the session this browser's OP cookie names (if any), with no back-channel fan-out, then answers as above |
+| any accepted request | first a `302` to `/oauth2/authorize/logout`, which asks where it must and then answers as above |
 | the session's refresh-token revocation or session delete fails | `500` page, no redirect; the session is still live and the same request repeated completes the logout ([above](#what-a-logout-ends-d-n39)) |

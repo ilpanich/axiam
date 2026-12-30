@@ -4,6 +4,8 @@
 #
 #   register-clients.sh          # the FAPI 2.0 clients (default, X5.2)
 #   register-clients.sh basic    # the Basic OP clients + test user (W9)
+#   register-clients.sh logout   # the two OpenID Connect logout clients; the test
+#                                # user is the one `basic` created
 #   register-clients.sh thumbprint  # after a certificate renewal: the self-signed
 #                                   # client's new thumbprint, nothing created
 #
@@ -54,7 +56,7 @@ write_env() { conf_write_local "$@"; }
 # ---------------------------------------------------------------------------
 # W9 — the Basic OP lane
 # ---------------------------------------------------------------------------
-if [[ "$PROFILE" = "basic" ]]; then
+if [[ "$PROFILE" = "basic" ]] || [[ "$PROFILE" = "logout" ]]; then
   # THREE clients, and which one goes in which config block is not
   # interchangeable — the suite reads all three by name and two of them must
   # use the SAME client authentication method.
@@ -99,9 +101,10 @@ if [[ "$PROFILE" = "basic" ]]; then
   # docs/admin/browser-login-hop.md for the cookie and the 60-second PAR
   # window that bounds how long the hop may take.
   mk_basic_client() {
-    local name="$1" method="$2" alias="$3"
+    local name="$1" method="$2" alias="$3" extra="${4:-}"
+    [[ -n "$extra" ]] || extra='{}'
     api POST "/api/v1/oauth2-clients$TENANT_QS" "$(jq -n \
-      --arg n "$name" --arg m "$method" \
+      --arg n "$name" --arg m "$method" --argjson extra "$extra" \
       --arg r1 "$SUITE/test/a/$alias/callback" \
       --arg r2 "$SUITE/test/a/$alias/callback?dummy1=lorem&dummy2=ipsum" '{
         name: $n,
@@ -135,8 +138,34 @@ if [[ "$PROFILE" = "basic" ]]; then
         # Legal on `standard` and refused on `fapi2`, which is why the FAPI
         # clients above must NOT carry it.
         authn_request_params: "honour"
-      }')"
+      } + $extra')"
   }
+
+  # The logout plans. A static client must have the suite's own logout URIs
+  # registered, which are its redirect URI with the last segment replaced
+  # (`/post_logout_redirect`, `/backchannel_logout`: the modules' summaries).
+  #
+  # Two clients, because a client has ONE backchannel_logout_uri and it contains
+  # the plan's alias. Sharing one would also send the RP-initiated plan's logout
+  # tokens to the back-channel plan.
+  if [[ "$PROFILE" = "logout" ]]; then
+    for lane in RP_LOGOUT:axiam-oidcc-rp-logout BC_LOGOUT:axiam-oidcc-backchannel-logout; do
+      var="CLIENT_${lane%%:*}" alias="${lane#*:}"
+      EXTRA=$(jq -n --arg b "$SUITE/test/a/$alias" --arg v "$var" \
+        '{post_logout_redirect_uris: [$b + "/post_logout_redirect"]}
+         + (if $v == "CLIENT_BC_LOGOUT" then {backchannel_logout_uri: ($b + "/backchannel_logout")} else {} end)')
+      echo "[register] creating the $alias client"
+      RESP=$(mk_basic_client "${alias/axiam-/axiam-conformance-}" client_secret_basic "$alias" "$EXTRA")
+      ID=$(jq -r '.client_id // empty' <<<"$RESP")
+      [[ -n "$ID" ]] || { echo "[register] failed: $RESP" >&2; exit 1; }
+      write_env "${var}_ID=$ID" "${var}_SECRET=$(jq -r '.client_secret // empty' <<<"$RESP")"
+      echo "[register]   client_id=$ID"
+    done
+    [[ -n "${CONFORMANCE_USER_PASSWORD:-}" ]] ||
+      echo "[register] no test user yet: run 'just conformance-register-basic' as well" >&2
+    echo "[register] suite.local.env updated. Next: just conformance-run-logout"
+    exit 0
+  fi
 
   # The organization switch that makes `address` and `phone` releasable at all.
   #

@@ -297,11 +297,27 @@ macro_rules! follow {
     }};
 }
 
-/// The bounce `end_session` answers a request with no hint `sid` with.
+/// A whole logout as a browser holding no cookie makes it: `end_session`, then
+/// the `/logout` hop it always finishes at. `(status, Location)` of the hop.
+macro_rules! logout {
+    ($app:expr, $f:expr, $query:expr) => {{
+        let (status, location) = end_session!($app, $f, $query);
+        let location = assert_bounced_to_cookie_logout(status, location.as_deref());
+        let resp = follow!($app, &location);
+        let location = resp
+            .headers()
+            .get("Location")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        (resp.status().as_u16(), location)
+    }};
+}
+
+/// The bounce every accepted `end_session` request is answered with.
 fn assert_bounced_to_cookie_logout(status: u16, location: Option<&str>) -> String {
     assert_eq!(
         status, 302,
-        "no hint sid: end_session bounces to the hop that can read the OP cookie"
+        "end_session bounces to the hop that can read the OP cookie"
     );
     let location = location.expect("a Location header").to_owned();
     assert!(
@@ -371,7 +387,7 @@ async fn a_signed_hint_ends_exactly_the_session_it_names() {
     let phone = new_session(&f).await;
 
     let hint = id_token_for(&f, &f.client_id, Some(laptop));
-    let (status, _) = end_session!(app, &f, format!("&id_token_hint={hint}"));
+    let (status, _) = logout!(app, &f, format!("&id_token_hint={hint}"));
     assert_eq!(status, 200);
 
     assert!(!session_is_live(&f, laptop).await, "named session must end");
@@ -462,7 +478,7 @@ async fn a_hint_agreeing_with_client_id_is_accepted() {
     let app = test_app!(f);
     let session = new_session(&f).await;
     let hint = id_token_for(&f, &f.client_id, Some(session));
-    let (status, _) = end_session!(
+    let (status, _) = logout!(
         app,
         &f,
         format!("&id_token_hint={hint}&client_id={}", f.client_id)
@@ -482,7 +498,7 @@ async fn an_allow_listed_uri_redirects_and_echoes_state() {
     let session = new_session(&f).await;
     let hint = id_token_for(&f, &f.client_id, Some(session));
 
-    let (status, location) = end_session!(
+    let (status, location) = logout!(
         app,
         &f,
         format!(
@@ -507,7 +523,7 @@ async fn a_uri_not_on_the_allow_list_still_logs_out_but_never_redirects() {
     let session = new_session(&f).await;
     let hint = id_token_for(&f, &f.client_id, Some(session));
 
-    let (status, location) = end_session!(
+    let (status, location) = logout!(
         app,
         &f,
         format!(
@@ -549,7 +565,9 @@ async fn logout_removal_cookies_carry_the_same_flags_as_the_cookies_they_clear()
                 f.tenant_id
             ))
             .to_request();
-        let resp = test::call_service(&app, req).await;
+        let bounce = test::call_service(&app, req).await;
+        let location = bounce.headers().get("Location").unwrap().to_str().unwrap();
+        let resp = follow!(app, location);
         assert_eq!(resp.status().as_u16(), expected_status);
 
         let set_cookies: Vec<String> = resp
@@ -603,7 +621,7 @@ async fn a_prefix_of_an_allow_listed_uri_does_not_redirect() {
     let session = new_session(&f).await;
     let hint = id_token_for(&f, &f.client_id, Some(session));
 
-    let (status, location) = end_session!(
+    let (status, location) = logout!(
         app,
         &f,
         format!(
@@ -622,7 +640,7 @@ async fn a_client_with_no_allow_list_never_redirects() {
     let session = new_session(&f).await;
     let hint = id_token_for(&f, &f.bare_client_id, Some(session));
 
-    let (status, location) = end_session!(
+    let (status, location) = logout!(
         app,
         &f,
         format!(
@@ -750,7 +768,7 @@ async fn ending_a_session_clears_its_participation_rows() {
         .unwrap();
 
     let hint = id_token_for(&f, &f.client_id, Some(session));
-    let (status, _) = end_session!(app, &f, format!("&id_token_hint={hint}"));
+    let (status, _) = logout!(app, &f, format!("&id_token_hint={hint}"));
     assert_eq!(status, 200);
 
     let rows = SurrealSessionClientRepository::new(f.db.clone())
@@ -831,7 +849,7 @@ async fn a_hint_from_before_a_console_refresh_ends_the_live_sso_session() {
         .id;
 
     let hint = id_token_for(&f, &f.client_id, Some(first));
-    let (status, _) = end_session!(app, &f, format!("&id_token_hint={hint}"));
+    let (status, _) = logout!(app, &f, format!("&id_token_hint={hint}"));
     assert_eq!(status, 200);
 
     assert!(

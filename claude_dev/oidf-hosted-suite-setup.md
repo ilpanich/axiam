@@ -1,6 +1,6 @@
 # Setting up the certification test plans on www.certification.openid.net
 
-How to create and run AXIAM's four certification plans on the OpenID Foundation's **hosted**
+How to create and run AXIAM's six certification plans on the OpenID Foundation's **hosted**
 conformance suite, against the `axiam.tech` VM. It is the hands-on companion of
 [`axiam-tech-vm-runbook.md`](axiam-tech-vm-runbook.md) §11. Judging the results and submitting
 them is unchanged: [`fapi-conformance-runbook.md`](fapi-conformance-runbook.md) and
@@ -23,6 +23,16 @@ labels there may differ slightly.
 | 2 | `fapi2-security-profile-final-test-plan` | fapi_profile `plain_fapi`, client_auth_type `mtls`, sender_constrain `mtls`, openid `openid_connect` | `fapi2-security-profile-final-mtls.json` | `axiam-fapi2-mtls` |
 | 3 | same | same as 2 | `fapi2-security-profile-final-self-signed.json` | `axiam-fapi2-self-signed` |
 | 4 | same | client_auth_type `private_key_jwt`, sender_constrain `dpop`, the rest as 2 | `fapi2-security-profile-final-private-key-jwt.json` | `axiam-fapi2-private-key-jwt` |
+| 5 | `oidcc-rp-initiated-logout-certification-test-plan` | client_registration `static_client`, response_type `code` | `oidcc-rp-initiated-logout.json` | `axiam-oidcc-rp-logout` |
+| 6 | `oidcc-backchannel-rp-initiated-logout-certification-test-plan` | same as 5 | `oidcc-backchannel-logout.json` | `axiam-oidcc-backchannel-logout` |
+
+Plans 5 and 6 need an AXIAM release newer than 1.8.0. 1.8.0 signs the browser out without
+asking when the `id_token_hint` is missing or invalid, where RP-Initiated Logout 1.0 §2 says it
+must ask. **All six plans must run against the same release** to be submitted together.
+
+The Config OP plan (`oidcc-config-certification-test-plan`) is not here because AXIAM fails it:
+its one module requires `RS256` in `id_token_signing_alg_values_supported`, and AXIAM signs ID
+tokens with EdDSA only, by decision (`basic-op-gap-plan.md` §9).
 
 Give the module-level variants (`fapi_request_method`, `fapi_response_mode`) **no value**: the
 plan fixes them for each module, and the suite refuses a plan that sets them (the templates'
@@ -108,11 +118,15 @@ just conformance-register
 just conformance-register-basic
 ```
 
+```bash
+just conformance-register-logout
+```
+
 The second command also creates the test user (through a temporary SCIM user and role named
 `conformance-scim-…`, which it deletes again), and turns on `sensitive_scopes_enabled` for the
 **whole organization**, which the `address` and `phone` modules need.
 
-Both commands must print `[admin] tenant <UUID> (certification)`. If they stop with
+Every command must print `[admin] tenant <UUID> (certification)`. If they stop with
 `cannot work in tenant`, nothing was registered: check `AXIAM_TENANT_ID` (§2).
 
 Check that each client's `redirect_uris` start with `https://www.certification.openid.net/test/a/`.
@@ -151,6 +165,13 @@ just conformance-run
 ```bash
 just conformance-run-basic
 ```
+
+```bash
+just conformance-run-logout
+```
+
+The last one runs plans 5 and 6. In the back-channel module AXIAM calls the suite, so the VM
+needs outbound HTTPS to `www.certification.openid.net`.
 
 Each command creates the plan on the hosted suite, starts every non-interactive module and
 prints the plan id. Open the plan in the hosted UI: it appears under your plans, the page the
@@ -210,7 +231,7 @@ For each row of §0:
 
 1. **Deactivate the certification clients and revoke their keys before publishing** *(OIDF,
    op_submission)*. The published logs contain client credentials and, for the mTLS plans,
-   private keys. In the console, disable the four conformance clients, then rotate the
+   private keys. In the console, disable every `axiam-conformance-…` client, then rotate the
    conformance CA (`just conformance-certs` writes a new one) and close the window:
 
    ```bash

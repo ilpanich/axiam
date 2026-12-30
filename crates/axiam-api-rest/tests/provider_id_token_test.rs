@@ -1903,7 +1903,7 @@ async fn rp_logout_of_a_native_session_revokes_its_refresh_token() {
     let refresh = signed_in["refresh_token"].as_str().unwrap();
     let id_token = signed_in["id_token"].as_str().unwrap();
 
-    assert_eq!(end_session_with(&app, &f, id_token).await, 200);
+    assert_eq!(end_session_with(&app, &f, id_token).await, 302);
     assert_eq!(session_rows(&f).await, 1, "only the other device's session");
 
     for case in ["after logout", "presented again"] {
@@ -1999,7 +1999,7 @@ async fn back_channel_logout_reaches_a_native_client_that_registered_for_it() {
         "the native client participates in the session its grant created"
     );
 
-    assert_eq!(end_session_with(&app, &f, id_token).await, 200);
+    assert_eq!(end_session_with(&app, &f, id_token).await, 302);
 
     // Delivery is detached and best-effort (§2.6), so it is polled.
     let mut delivered = None;

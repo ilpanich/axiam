@@ -562,20 +562,7 @@ async fn t0_4_the_return_leg_still_refuses_a_require_par_client_sending_inline_p
     )
     .await;
 
-    assert_eq!(
-        resp.status().as_u16(),
-        400,
-        "PAR-required must still be enforced on the return leg"
-    );
-    let body: serde_json::Value = test::read_body_json(resp).await;
-    assert_eq!(body["error"], "invalid_request");
-    assert!(
-        body["error_description"]
-            .as_str()
-            .unwrap()
-            .contains("must use pushed authorization requests"),
-        "{body}"
-    );
+    assert_par_required_at_client(&resp);
 }
 
 // ---------------------------------------------------------------------------
@@ -1821,20 +1808,7 @@ async fn m7_a_fapi2_return_leg_with_inline_parameters_is_par_required() {
         Some(&cookie),
     )
     .await;
-    assert_eq!(resp.status().as_u16(), 400);
-    assert!(
-        resp.headers().get("Location").is_none(),
-        "ParRequired is answered in place: the redirect_uri arrived by the forbidden channel"
-    );
-    let body: serde_json::Value = test::read_body_json(resp).await;
-    assert_eq!(body["error"], "invalid_request");
-    assert!(
-        body["error_description"]
-            .as_str()
-            .unwrap()
-            .contains("must use pushed authorization requests"),
-        "{body}"
-    );
+    assert_par_required_at_client(&resp);
 }
 
 /// **M7, second half.** The same client's pushed request without a
@@ -1893,10 +1867,30 @@ async fn m7_a_fapi2_return_leg_without_pkce_gets_the_fapi_pkce_refusal() {
     );
 }
 
+/// `ParRequired`, reported to the client at the `redirect_uri` it registered:
+/// `invalid_request` and the PAR wording, and no code.
+fn assert_par_required_at_client(resp: &actix_web::dev::ServiceResponse) {
+    assert_eq!(resp.status().as_u16(), 302);
+    let loc = location(resp);
+    assert!(loc.starts_with(REDIRECT_URI), "{loc}");
+    assert!(!loc.contains("code="), "{loc}");
+    assert_eq!(
+        query_param(&loc, "error").as_deref(),
+        Some("invalid_request")
+    );
+    assert!(query_param(&loc, "iss").is_some(), "RFC 9207: {loc}");
+    let description = query_param(&loc, "error_description").unwrap_or_default();
+    assert!(
+        description.contains("must use pushed authorization requests"),
+        "{description}"
+    );
+}
+
 /// **#524 (P23W2-03).** An anonymous browser sending a `require_par` client's
-/// parameters inline is refused `ParRequired` before the login hop, in place:
-/// `400`, no `Location` (neither `/login` nor the inline `redirect_uri`) and
-/// the PAR wording — as a page for a browser and as the JSON object otherwise.
+/// parameters inline is refused `ParRequired` before the login hop: reported to
+/// the client at a registered `redirect_uri`, and answered in place — `400`, no
+/// `Location`, the PAR wording as a page for a browser and as the JSON object
+/// otherwise — at any other.
 /// Until #524 it was sent to `/login`, and refused only on the return leg.
 /// The control: the same client's pushed request still takes the hop.
 #[actix_rt::test]
@@ -1911,6 +1905,10 @@ async fn p23w2_03_an_anonymous_unpushed_request_of_a_require_par_client_is_refus
         "{}&code_challenge={PKCE_CHALLENGE}&code_challenge_method=S256",
         inline_query(&client_id, tenant_id)
     );
+    assert_par_required_at_client(&anonymous_authorize(&app, &inline, None).await);
+
+    let inline = inline.replace(REDIRECT_URI, "https://evil.example/cb");
+    assert!(inline.contains("evil.example"), "the target was replaced");
 
     // A browser: the page, not a sign-in.
     let req = test::TestRequest::get()

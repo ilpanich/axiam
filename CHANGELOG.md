@@ -12,6 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `infra/axiam-tech-vm`: `./run.sh upgrade-stack` replaces SurrealDB, RabbitMQ and Vault on the running VM without a
   new AXIAM release, and `rollback-stack` puts the earlier versions back with their data. See
   [UPGRADE-STACK.md](infra/axiam-tech-vm/UPGRADE-STACK.md).
+- `just conformance-register-logout` and `conformance-run-logout`: the OpenID Connect RP-Initiated Logout and
+  Back-Channel Logout certification plans.
+
+### Changed
+
+- `/oauth2/end_session` asks "Do you want to sign out?" when the `id_token_hint` is missing, invalid or for another
+  session and the browser still holds a live one, as RP-Initiated Logout 1.0 §2 requires. It used to sign the
+  browser out without asking. Send a valid `id_token_hint` for a logout with no question. See
+  [logout.md](docs/api/logout.md#when-the-person-is-asked).
+- `/oauth2/end_session` always answers an accepted request with a `302` to `/oauth2/authorize/logout`, also with a
+  valid `id_token_hint`; the redirect to the application, or the signed-out page, comes from there.
+- The signed-out page says when the `post_logout_redirect_uri` was not registered.
+- An authorization request that a `require_par` client did not push is refused at the client's own `redirect_uri`
+  (`error=invalid_request`), if that URI is registered. Any other URI still gets the error page.
 
 ### Fixed
 

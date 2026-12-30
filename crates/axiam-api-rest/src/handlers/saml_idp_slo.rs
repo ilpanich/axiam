@@ -147,7 +147,7 @@ fn clear_cookies<C: Connection + Clone>(
 
 /// AXIAM's own logged-out page, with the cookies cleared (it does both).
 fn logged_out<C: Connection + Clone>(state: &AppState<C>, tenant_id: Uuid) -> HttpResponse {
-    crate::handlers::oauth2::logged_out_page(&state.auth_config, tenant_id)
+    crate::handlers::oauth2::logged_out_page(&state.auth_config, tenant_id, false)
 }
 
 /// Deliver one signed logout message through the browser: a redirect to the SP's

@@ -88,7 +88,9 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
+use crate::read_or_return;
 use crate::state::AppState;
 
 use super::federation::{random_base64url, validate_redirect_uri, validation_err};
@@ -1201,9 +1203,9 @@ pub async fn start_link<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<StartFederationLinkRequest>,
+    body: DeferredJson<StartFederationLinkRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let b = body.into_inner();
+    let b = read_or_return!(body).into_inner();
     if b.redirect_uri.is_empty() {
         return Err(validation_err("redirect_uri must not be empty"));
     }
@@ -1319,9 +1321,9 @@ pub async fn complete_link<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<CompleteFederationLinkRequest>,
+    body: DeferredJson<CompleteFederationLinkRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let b = body.into_inner();
+    let b = read_or_return!(body).into_inner();
     if b.state.is_empty() {
         return Err(validation_err("state must not be empty"));
     }
@@ -1372,9 +1374,10 @@ pub async fn start_native_link<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<StartNativeFederationLinkRequest>,
+    body: DeferredJson<StartNativeFederationLinkRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     refuse_if_managed(&state, &http_req, &user).await?;
+    let body = read_or_return!(body);
     let config = native_provider(&state, user.principal_tenant_id, &body.provider).await?;
     let (state_value, nonce) = (random_base64url(), random_base64url());
     state
@@ -1558,13 +1561,13 @@ pub async fn native_link<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<NativeFederationLinkRequest>,
+    body: DeferredJson<NativeFederationLinkRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let b = body.into_inner();
+    refuse_if_managed(&state, &http_req, &user).await?;
+    let b = read_or_return!(body).into_inner();
     if b.state.as_deref() == Some("") {
         return Err(validation_err("state must not be empty"));
     }
-    refuse_if_managed(&state, &http_req, &user).await?;
     require_link_step_up(
         &state,
         &user,
@@ -1663,11 +1666,15 @@ pub async fn unlink<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
-    body: Option<web::Json<UnlinkFederationLinkRequest>>,
+    body: DeferredJson<UnlinkFederationLinkRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let link_id = path.into_inner();
-    let body = body.map(web::Json::into_inner).unwrap_or_default();
     refuse_if_managed(&state, &http_req, &user).await?;
+    let body = body
+        .read_optional()
+        .await
+        .map(web::Json::into_inner)
+        .unwrap_or_default();
     let tenant_id = user.principal_tenant_id;
     let links = state
         .federation
@@ -1768,11 +1775,12 @@ pub async fn create_invitation<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
-    body: web::Json<CreateFederationLinkInvitationRequest>,
+    body: DeferredJson<CreateFederationLinkInvitationRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("users:update", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
+    let body = read_or_return!(body);
     let target_id = path.into_inner();
     let tenant_id = user.tenant_id;
     let target = state.user_repo.get_by_id(tenant_id, target_id).await?;

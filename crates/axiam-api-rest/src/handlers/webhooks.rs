@@ -16,6 +16,8 @@ use uuid::Uuid;
 use crate::AuthenticatedPrincipal;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -119,12 +121,12 @@ pub async fn create<C: Connection + Clone>(
     principal: AuthenticatedPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateWebhookRequest>,
+    body: DeferredJson<CreateWebhookRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("webhooks:create", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     validate_webhook_url(&req.url)?;
     validate_webhook_events(&req.events)?;
@@ -243,13 +245,13 @@ pub async fn update<C: Connection + Clone>(
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<UpdateWebhookRequest>,
+    body: DeferredJson<UpdateWebhookRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("webhooks:update", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
     let id = path.into_inner();
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     if let Some(ref url) = req.url {
         validate_webhook_url(url)?;
     }

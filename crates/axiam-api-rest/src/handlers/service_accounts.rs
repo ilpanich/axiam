@@ -15,7 +15,9 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::extractors::body::DeferredJson;
 use crate::network_gate::CacheFlush;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // -----------------------------------------------------------------------
@@ -106,12 +108,12 @@ pub async fn create<C: Connection + Clone>(
     principal: AuthenticatedPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateServiceAccountRequest>,
+    body: DeferredJson<CreateServiceAccountRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("service_accounts:create", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let input = CreateServiceAccount {
         tenant_id: principal.tenant_id,
         name: req.name,
@@ -208,12 +210,12 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<UpdateServiceAccount>,
+    body: DeferredJson<UpdateServiceAccount>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("service_accounts:update", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     // Both statuses say that the account was erased, which an update does not do
     // (S2-R5). The store takes neither, and would answer with a `500`.
     if matches!(

@@ -15,6 +15,8 @@ use uuid::Uuid;
 use crate::AuthenticatedUser;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // -------------------------------------------------------------------
@@ -108,12 +110,12 @@ pub async fn create<C: Connection + Clone>(
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateNotificationRuleRequest>,
+    body: DeferredJson<CreateNotificationRuleRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("notification_rules:create", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     validate_name(&req.name)?;
     validate_events(&req.events)?;
@@ -216,13 +218,13 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
-    body: web::Json<UpdateNotificationRuleRequest>,
+    body: DeferredJson<UpdateNotificationRuleRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("notification_rules:update", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let id = path.into_inner();
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     if let Some(ref name) = req.name {
         validate_name(name)?;

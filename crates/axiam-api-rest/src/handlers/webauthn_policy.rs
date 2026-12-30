@@ -45,6 +45,8 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 /// `GET` response: the stored policy plus the unknown-AAGUID action it
@@ -197,7 +199,7 @@ pub async fn set_policy<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<WebauthnAttestationPolicy>,
+    body: DeferredJson<WebauthnAttestationPolicy>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("webauthn_policy:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -205,7 +207,7 @@ pub async fn set_policy<C: Connection + Clone>(
     let tenant_id = path.into_inner();
     tenant_scope_check(&user, tenant_id)?;
 
-    let input = body.into_inner();
+    let input = read_or_return!(body).into_inner();
     validate_attestation_policy(&input)?;
 
     let saved = state

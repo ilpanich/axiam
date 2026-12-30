@@ -390,3 +390,18 @@ Migration v152 lets all twelve kinds be stored.
 **What to do.** If you wrote rows into the `email_template` table yourself, review them: they are used as they
 are and were never checked. Saving such a text again through the API applies the checks. During a rolling
 upgrade a 1.8 replica uses stored templates the same way.
+
+## The permission is checked before the request body
+
+**What changes.** On every route that authenticates its caller, the caller is judged before the body is read.
+A caller without the permission now gets `403` where an unreadable body gave `400`, `413` or `415`, and a
+caller whose session is over gets `401` there. The body of such a request is not read: over HTTP/1.1 the
+server may close the connection after the answer when it has not received all of the body. Creating a network segment
+or a reply profile is the exception, because the body names the node the permission is asked on. Who holds
+the permission gets the same answers as before.
+
+**Who is affected.** Clients and tests that send an invalid body without the permission and expect the body
+error, for example to probe the schema of a route.
+
+**What to do.** Nothing for a client that treats `401` and `403` as usual. A monitoring rule that counts
+`400` on management routes sees some of them as `403`.

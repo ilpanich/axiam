@@ -17,8 +17,10 @@ use uuid::Uuid;
 use crate::authz::{AuthzChecker, AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
+use crate::extractors::body::DeferredJson;
 use crate::handlers::gdpr::write_audit_with_dead_letter;
 use crate::handlers::tenants::TENANT_DELETED_ACTION;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // -----------------------------------------------------------------------
@@ -70,11 +72,11 @@ pub async fn create<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateOrganizationRequest>,
+    body: DeferredJson<CreateOrganizationRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     require_may_create_organization(&user, state.get_ref(), authz.get_ref().as_ref()).await?;
 
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let input = CreateOrganization {
         name: req.name,
         slug: req.slug,
@@ -318,7 +320,7 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<UpdateOrganizationRequest>,
+    body: DeferredJson<UpdateOrganizationRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("organizations:update", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -338,7 +340,7 @@ pub async fn update<C: Connection + Clone>(
     // Authorization: only allow updates on the caller's own organization.
     super::common::require_own_organization(&user, org_id, super::common::OTHER_ORGANIZATION)?;
 
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let input = UpdateOrganization {
         name: req.name,
         slug: req.slug,

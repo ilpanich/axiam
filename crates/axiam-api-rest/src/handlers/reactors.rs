@@ -25,6 +25,8 @@ use uuid::Uuid;
 use crate::AuthenticatedUser;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -342,12 +344,12 @@ pub async fn create<C: Connection + Clone>(
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateReactorRequest>,
+    body: DeferredJson<CreateReactorRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("reactors:create", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     // SEC-101: before anything is validated or written.
     require_dispatchable_transport(state.get_ref(), req.enabled, req.mode)?;
@@ -477,13 +479,13 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
-    body: web::Json<UpdateReactorRequest>,
+    body: DeferredJson<UpdateReactorRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("reactors:update", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let id = path.into_inner();
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     // Validate the MERGED registration, not the request.
     //

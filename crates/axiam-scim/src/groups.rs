@@ -32,7 +32,9 @@ use surrealdb::Connection;
 use uuid::Uuid;
 
 use axiam_api_rest::authz::{AuthzChecker, AuthzData};
+use axiam_api_rest::extractors::body::DeferredJson;
 use axiam_api_rest::network_gate::{CacheFlush, flush_subjects};
+use axiam_api_rest::read_or_return;
 use axiam_api_rest::state::AppState;
 
 use crate::auth::{ScimPrincipal, require_scim_provision};
@@ -258,10 +260,10 @@ pub async fn create<C: Connection + Clone>(
     user: ScimPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<ScimGroupWrite>,
+    body: DeferredJson<ScimGroupWrite>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     refuse_too_many_members(&req)?;
 
     let created = state
@@ -431,11 +433,11 @@ pub async fn replace<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<ScimGroupWrite>,
+    body: DeferredJson<ScimGroupWrite>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let id = path.into_inner();
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     refuse_too_many_members(&req)?;
     let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
 
@@ -499,10 +501,11 @@ pub async fn patch<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<PatchRequest>,
+    body: DeferredJson<PatchRequest>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let id = path.into_inner();
+    let body = read_or_return!(body);
     let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
     let delta: GroupPatchDelta = parse_group_patch(&body.into_inner())?;
 

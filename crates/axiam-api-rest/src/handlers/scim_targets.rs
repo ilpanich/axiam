@@ -59,6 +59,8 @@ use zeroize::Zeroizing;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 use crate::state::bundles::ScimReconcileStart;
 
@@ -641,13 +643,13 @@ pub async fn create_target<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<ScimTargetInput>,
+    body: DeferredJson<ScimTargetInput>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("scim_targets:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let tenant_id = user.tenant_id;
-    let input = body.into_inner();
+    let input = read_or_return!(body).into_inner();
     let checked = check_values(&input)?;
     let credential = checked
         .credential
@@ -765,14 +767,14 @@ pub async fn update_target<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
-    body: web::Json<ScimTargetInput>,
+    body: DeferredJson<ScimTargetInput>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("scim_targets:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let tenant_id = user.tenant_id;
     let id = path.into_inner();
-    let input = body.into_inner();
+    let input = read_or_return!(body).into_inner();
     let checked = check_values(&input)?;
     let old = state.scim_targets.target_repo.get(tenant_id, id).await?;
     let named: Vec<Uuid> = match &old.scope {

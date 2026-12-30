@@ -7026,6 +7026,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-util",
+ "h2 0.4.21",
  "http 1.6.0",
  "http-body",
  "http-body-util",

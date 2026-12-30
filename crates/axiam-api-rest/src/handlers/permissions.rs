@@ -12,7 +12,9 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::extractors::body::DeferredJson;
 use crate::network_gate::{self, CacheFlush};
+use crate::read_or_return;
 use crate::state::AppState;
 use axiam_authz::network_gate::NetworkWrite;
 
@@ -79,12 +81,12 @@ pub async fn create<C: Connection + Clone>(
     principal: AuthenticatedPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreatePermissionRequest>,
+    body: DeferredJson<CreatePermissionRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("permissions:create", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     // §4.2: the `network:` namespace is reserved, so a tenant cannot mint a
     // look-alike of the nine.
     let _cleared = network_gate::authorize(
@@ -178,12 +180,12 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<UpdatePermissionRequest>,
+    body: DeferredJson<UpdatePermissionRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("permissions:update", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let permission_id = path.into_inner();
     // No rename into or out of the reserved namespace, and no change to one of
     // its permissions: renaming `network:join` would release every
@@ -282,12 +284,12 @@ pub async fn grant_to_role<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<GrantPermissionRequest>,
+    body: DeferredJson<GrantPermissionRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("permissions:grant", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let role_id = path.into_inner();
     // §5.3 / §4.2: a `network:` grant changes every assignment of the role at
     // once, so it takes `network:grant` at /network (and every meta permission

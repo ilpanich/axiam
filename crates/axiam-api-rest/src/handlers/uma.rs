@@ -23,7 +23,9 @@ use uuid::Uuid;
 
 use crate::authz::AuthzData;
 use crate::error::AxiamApiError;
+use crate::extractors::body::DeferredJson;
 use crate::network_gate::CacheFlush;
+use crate::read_or_return;
 use crate::state::AppState;
 
 /// A validated **Protection API Token** and the resource server it names.
@@ -204,8 +206,9 @@ pub async fn permission_request<C: Connection + Clone>(
     pat: ProtectionApiToken,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<PermissionRequestBody>,
+    body: DeferredJson<PermissionRequestBody>,
 ) -> Result<HttpResponse, AxiamApiError> {
+    let body = read_or_return!(body);
     // #745 — the catalog behind the service declares a resource's scopes only
     // to the resource server that registered it, so a ticket for another
     // server's set or an administrator's resource is refused exactly as one
@@ -317,9 +320,9 @@ pub struct ResourceSet {
 pub async fn register_resource_set<C: Connection + Clone>(
     pat: ProtectionApiToken,
     state: web::Data<AppState<C>>,
-    body: web::Json<ResourceSet>,
+    body: DeferredJson<ResourceSet>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let body = body.into_inner();
+    let body = read_or_return!(body).into_inner();
     let resource_type = if body.resource_type.is_empty() {
         "uma_resource".to_string()
     } else {
@@ -427,14 +430,14 @@ pub async fn update_resource_set<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<ResourceSet>,
+    body: DeferredJson<ResourceSet>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let id = path.into_inner();
-    let body = body.into_inner();
 
     // Read first so an unknown id, or one this client did not register,
     // answers 404 before anything is written.
     registered_by_pat(&state, &pat, id).await?;
+    let body = read_or_return!(body).into_inner();
 
     // §4.1 of the network design note: no reserved node is renamed or retyped
     // here, and no resource takes a `network_*` type.

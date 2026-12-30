@@ -14,7 +14,9 @@ use uuid::Uuid;
 use crate::AuthenticatedUser;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
+use crate::read_or_return;
 use crate::state::AppState;
 use axiam_pki::CustodianRevocation;
 
@@ -90,7 +92,7 @@ pub async fn generate<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateCaCertificateRequest>,
+    body: DeferredJson<CreateCaCertificateRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("ca_certificates:generate", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -110,7 +112,7 @@ pub async fn generate<C: Connection + Clone>(
     // Authorization: only allow access to certificates in the caller's own org.
     require_own_org(&user, org_id)?;
 
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let input = CreateCaCertificate {
         organization_id: org_id,
         subject: req.subject,
@@ -206,7 +208,7 @@ pub async fn import<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
-    body: web::Json<ImportCaCertificateRequest>,
+    body: DeferredJson<ImportCaCertificateRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("ca_certificates:generate", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -225,7 +227,7 @@ pub async fn import<C: Connection + Clone>(
 
     require_own_org(&user, org_id)?;
 
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let certificate = state
         .pki
         .ca_service
@@ -799,7 +801,7 @@ pub async fn set_mtls_trust_anchor<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<(Uuid, Uuid)>,
     state: web::Data<AppState<C>>,
-    body: web::Json<SetMtlsTrustAnchor>,
+    body: DeferredJson<SetMtlsTrustAnchor>,
 ) -> Result<HttpResponse, AxiamApiError> {
     // Gated on `ca_certificates:manage` rather than `:read`: this changes what
     // the deployment's TLS listener will trust, which is a stronger act than
@@ -821,7 +823,7 @@ pub async fn set_mtls_trust_anchor<C: Connection + Clone>(
 
     require_own_org(&user, org_id)?;
 
-    let enabled = body.into_inner().enabled;
+    let enabled = read_or_return!(body).into_inner().enabled;
     use axiam_core::repository::CaCertificateRepository as _;
     let updated = state
         .pki
@@ -951,7 +953,7 @@ pub async fn generate_intermediate<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<(Uuid, Uuid)>,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateIntermediateCaRequest>,
+    body: DeferredJson<CreateIntermediateCaRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("ca_certificates:generate", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -977,7 +979,7 @@ pub async fn generate_intermediate<C: Connection + Clone>(
     )
     .await?;
 
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let result = state
         .pki
         .ca_service
@@ -1030,7 +1032,7 @@ pub async fn sign_intermediate_csr<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<(Uuid, Uuid)>,
     state: web::Data<AppState<C>>,
-    body: web::Json<SignIntermediateCsrRequest>,
+    body: DeferredJson<SignIntermediateCsrRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("ca_certificates:generate", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -1056,7 +1058,7 @@ pub async fn sign_intermediate_csr<C: Connection + Clone>(
     )
     .await?;
 
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let names =
         crate::handlers::certificates::subject_names(state.get_ref(), org_id, tenant_id).await?;
     let certificate = state

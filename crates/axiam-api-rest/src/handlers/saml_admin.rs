@@ -64,6 +64,8 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 /// Audit action: a service provider was registered.
@@ -564,7 +566,7 @@ pub async fn create_service_provider<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
-    body: web::Json<SamlServiceProviderInput>,
+    body: DeferredJson<SamlServiceProviderInput>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("saml_sp:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -572,7 +574,7 @@ pub async fn create_service_provider<C: Connection + Clone>(
     let tenant_id = path.into_inner();
     require_own_tenant(&user, tenant_id, "register a service provider")?;
 
-    let input = body.into_inner();
+    let input = read_or_return!(body).into_inner();
     validate_saml_service_provider_write(&input)?;
     check_allowed_groups(&state, tenant_id, &input).await?;
 
@@ -668,7 +670,7 @@ pub async fn update_service_provider<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<(Uuid, Uuid)>,
-    body: web::Json<SamlServiceProviderInput>,
+    body: DeferredJson<SamlServiceProviderInput>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("saml_sp:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -676,6 +678,7 @@ pub async fn update_service_provider<C: Connection + Clone>(
     let (tenant_id, sp_id) = path.into_inner();
     require_own_tenant(&user, tenant_id, "replace a service provider")?;
 
+    let body = read_or_return!(body);
     let stored = state.saml_idp.sp_repo.get(tenant_id, sp_id).await?;
     let input = body.into_inner();
     // The pairwise `NameID` of every user is keyed on the entity id (D-22), so a
@@ -822,7 +825,7 @@ pub async fn parse_sp_metadata<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
-    body: web::Json<ParseSamlSpMetadata>,
+    body: DeferredJson<ParseSamlSpMetadata>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("saml_sp:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -833,7 +836,7 @@ pub async fn parse_sp_metadata<C: Connection + Clone>(
     let ParseSamlSpMetadata {
         metadata_xml,
         metadata_url,
-    } = body.into_inner();
+    } = read_or_return!(body).into_inner();
     let (source, url_host_for_audit) = match (&metadata_xml, &metadata_url) {
         (Some(_), None) => ("upload", None),
         (None, Some(url)) => ("url", url_host(url)),
@@ -1034,7 +1037,7 @@ pub async fn issue_idp_credential<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
-    body: web::Json<IssueSamlIdpCredential>,
+    body: DeferredJson<IssueSamlIdpCredential>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("saml_idp:credential", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -1042,7 +1045,7 @@ pub async fn issue_idp_credential<C: Connection + Clone>(
     let tenant_id = path.into_inner();
     require_own_tenant(&user, tenant_id, "issue an IdP credential")?;
 
-    let request = body.into_inner();
+    let request = read_or_return!(body).into_inner();
     let validity_days = request.validity_days.unwrap_or(DEFAULT_VALIDITY_DAYS);
     if !(1..=MAX_VALIDITY_DAYS).contains(&validity_days) {
         return Err(validation(format!(

@@ -30,6 +30,8 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission, is_own_resource, user_scope_tenant};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -325,9 +327,9 @@ pub async fn request_account_export<C: Connection + Clone>(
     ConsoleSignIn(auth_user): ConsoleSignIn,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<ExportRequest>,
+    body: DeferredJson<ExportRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let target_id = req.user_id.unwrap_or(auth_user.user_id);
 
     // Ownership check: self OR gdpr:export permission.
@@ -546,9 +548,9 @@ pub async fn request_account_delete<C: Connection + Clone>(
     ConsoleSignIn(auth_user): ConsoleSignIn,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<DeleteRequest>,
+    body: DeferredJson<DeleteRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let target_id = req.user_id.unwrap_or(auth_user.user_id);
 
     // Ownership check: self OR users:erase permission.
@@ -988,9 +990,9 @@ pub async fn grant_oidc_scope_consent<C: Connection + Clone>(
     http_req: actix_web::HttpRequest,
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
-    body: web::Json<GrantScopeConsent>,
+    body: DeferredJson<GrantScopeConsent>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let body = body.into_inner();
+    let body = read_or_return!(body).into_inner();
 
     // The client must exist in the caller's tenant whichever gate this
     // consent is for. Read first, because it is what decides which gate it is.

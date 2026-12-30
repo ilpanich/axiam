@@ -112,9 +112,9 @@ use axiam_authz::network_gate::{
 use axiam_core::error::{AxiamError, NetworkConflict};
 use axiam_core::models::audit::{AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::network::{
-    CapChange, NETWORK_READ, NETWORK_SEGMENTS_WRITE, NetworkPolicy, NetworkSegment,
-    NetworkSegmentKind, NetworkSegmentUpdate, NewNetworkSegment, NewReplyProfile, ReplyProfile,
-    ReplyProfileReplace, SetNetworkPolicy, network_root_id, render_path,
+    CapChange, NETWORK_PROFILES_WRITE, NETWORK_READ, NETWORK_SEGMENTS_WRITE, NetworkPolicy,
+    NetworkSegment, NetworkSegmentKind, NetworkSegmentUpdate, NewNetworkSegment, NewReplyProfile,
+    ReplyProfile, ReplyProfileReplace, SetNetworkPolicy, network_root_id, render_path,
 };
 use axiam_core::models::radius_reply::ReplyProfileInput;
 use axiam_core::repository::{
@@ -131,9 +131,11 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedPrincipal, AuthenticatedUser};
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
 use crate::network_gate;
 use crate::reactor_hooks;
+use crate::read_or_return;
 use crate::state::AppState;
 use axiam_db::repository::{
     SurrealNetworkPolicyRepository, SurrealNetworkSegmentRepository, SurrealReplyProfileRepository,
@@ -536,6 +538,33 @@ pub fn json_config() -> web::JsonConfig {
         "network request",
         super::common::SerdeDetail::Raw,
     )
+}
+
+/// The body of a write to `node`, which the path names, or the refusal of it:
+/// to a caller without `action` there, the permission's.
+///
+/// The gate decides a network write on the values it asks for, and its audit row
+/// records them (design note §5.4), so it runs once they are read, and answers
+/// every readable request. Only for an unreadable one, which it never sees, is
+/// the permission asked here. A segment's or a profile's creation names its node
+/// in the body, so there an unreadable one is refused as such.
+async fn read_write_of<T: serde::de::DeserializeOwned + 'static>(
+    body: DeferredJson<T>,
+    principal: &AuthenticatedPrincipal,
+    authz: &AuthzData,
+    action: &str,
+    node: Uuid,
+) -> Result<T, actix_web::Error> {
+    match body.read().await {
+        Ok(body) => Ok(body.into_inner()),
+        Err(refusal) => match RequirePermission::new(action, node)
+            .check(principal, authz.get_ref().as_ref())
+            .await
+        {
+            Ok(()) => Err(refusal),
+            Err(denied) => Err(NetworkApiError::from(denied).into()),
+        },
+    }
 }
 
 /// The query extractor of the routes: a JSON `400` naming the parameter.
@@ -1031,10 +1060,10 @@ pub async fn create_segment<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<CreateNetworkSegmentRequest>,
+    body: DeferredJson<CreateNetworkSegmentRequest>,
 ) -> Result<HttpResponse, NetworkApiError> {
     let principal = AuthenticatedPrincipal::from(user);
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let input = NewNetworkSegment {
         tenant_id: principal.tenant_id,
         path: render_path(req.kind, &req.site_key, &req.name),
@@ -1139,11 +1168,14 @@ pub async fn replace_segment<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
-    body: web::Json<ReplaceNetworkSegmentRequest>,
+    body: DeferredJson<ReplaceNetworkSegmentRequest>,
 ) -> Result<HttpResponse, NetworkApiError> {
     let principal = AuthenticatedPrincipal::from(user);
     let id = path.into_inner();
-    let req = body.into_inner();
+    let req = match read_write_of(body, &principal, &authz, NETWORK_SEGMENTS_WRITE, id).await {
+        Ok(req) => req,
+        Err(refusal) => return Ok(HttpResponse::from_error(refusal)),
+    };
     let update = NetworkSegmentUpdate {
         expected_version: req.version,
         vlan_id: req.vlan_id,
@@ -1463,10 +1495,10 @@ pub async fn create_profile<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<CreateReplyProfileRequest>,
+    body: DeferredJson<CreateReplyProfileRequest>,
 ) -> Result<HttpResponse, NetworkApiError> {
     let principal = AuthenticatedPrincipal::from(user);
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let segment_id = req.segment_id;
     let after = input_values(segment_id, &req.profile);
     let refusal = || Refusal {
@@ -1568,11 +1600,15 @@ pub async fn replace_profile<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
-    body: web::Json<ReplaceReplyProfileRequest>,
+    body: DeferredJson<ReplaceReplyProfileRequest>,
 ) -> Result<HttpResponse, NetworkApiError> {
     let principal = AuthenticatedPrincipal::from(user);
     let segment_id = path.into_inner();
-    let req = body.into_inner();
+    let req =
+        match read_write_of(body, &principal, &authz, NETWORK_PROFILES_WRITE, segment_id).await {
+            Ok(req) => req,
+            Err(refusal) => return Ok(HttpResponse::from_error(refusal)),
+        };
     let mut after = input_values(segment_id, &req.profile);
     after["expected_version"] = json!(req.version);
     after["expected_segment_version"] = json!(req.segment_version);
@@ -1816,10 +1852,21 @@ pub async fn replace_policy<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<ReplaceNetworkPolicyRequest>,
+    body: DeferredJson<ReplaceNetworkPolicyRequest>,
 ) -> Result<HttpResponse, NetworkApiError> {
     let principal = AuthenticatedPrincipal::from(user);
-    let req = body.into_inner();
+    let req = match read_write_of(
+        body,
+        &principal,
+        &authz,
+        NETWORK_SEGMENTS_WRITE,
+        network_root_id(principal.tenant_id),
+    )
+    .await
+    {
+        Ok(req) => req,
+        Err(refusal) => return Ok(HttpResponse::from_error(refusal)),
+    };
     let tenant_id = principal.tenant_id;
     let input = SetNetworkPolicy {
         session_timeout_max_secs: req.session_timeout_max_secs,

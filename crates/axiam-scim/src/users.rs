@@ -58,11 +58,13 @@ use surrealdb::Connection;
 use uuid::Uuid;
 
 use axiam_api_rest::authz::AuthzData;
+use axiam_api_rest::extractors::body::DeferredJson;
 use axiam_api_rest::extractors::client_info::{client_ip, user_agent};
 use axiam_api_rest::handlers::account_lock_reports::{
     AddressChangedBy, announce_enabled, notify_previous_address,
 };
 use axiam_api_rest::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
+use axiam_api_rest::read_or_return;
 use axiam_api_rest::ssf_emitter::{
     ChangeType, CredentialDetail, CredentialType, InitiatingEntity, SsfSubject, with_cause,
 };
@@ -632,10 +634,10 @@ pub async fn create<C: Connection + Clone>(
     user: ScimPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<ScimUserWrite>,
+    body: DeferredJson<ScimUserWrite>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     let email = primary_email(&req.emails).ok_or_else(|| {
         ScimError::invalid_value(
@@ -811,11 +813,12 @@ pub async fn replace<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<ScimUserWrite>,
+    body: DeferredJson<ScimUserWrite>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let id = path.into_inner();
     require_first_party_for_own_record(&user, id)?;
+    let body = read_or_return!(body);
     let current = state.user_repo.get_by_id(user.tenant_id(), id).await?;
     let req = body.into_inner();
     if req.active {
@@ -1137,11 +1140,12 @@ pub async fn patch<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<PatchRequest>,
+    body: DeferredJson<PatchRequest>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let id = path.into_inner();
     require_first_party_for_own_record(&user, id)?;
+    let body = read_or_return!(body);
     let current = state.user_repo.get_by_id(user.tenant_id(), id).await?;
     let delta = parse_user_patch(&body.into_inner())?;
     if delta.active == Some(true) {

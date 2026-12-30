@@ -107,3 +107,5 @@ pkcs1 = { version = "0.8", features = ["pem"] }
 rcgen = { workspace = true }
 axiam-opaque = { path = "../axiam-opaque" }
 getrandom = "0.4.3"
+# permission_before_body_test.rs: an HTTP/2 client for a refused upload.
+reqwest = { workspace = true, features = ["http2"] }

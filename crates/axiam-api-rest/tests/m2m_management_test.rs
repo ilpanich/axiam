@@ -441,9 +441,8 @@ async fn every_registry_family_is_placed_on_exactly_one_side_of_d5() {
 /// `super-admin`:
 ///
 /// * **in scope** — neither token gets the audience refusal. The one with no
-///   role gets no 2xx, and where the handler ran its guard, a 403
-///   `authorization_denied` naming the route's own permission. The one with
-///   `super-admin` is never refused by RBAC.
+///   role gets a 403 `authorization_denied` naming the route's own permission.
+///   The one with `super-admin` is never refused by RBAC.
 /// * **out of scope** — both get 401 with the audience refusal, whatever role
 ///   they hold: the refusal is the extractor's, before RBAC is asked.
 #[actix_rt::test]
@@ -519,19 +518,15 @@ async fn the_route_map_admits_a_service_account_exactly_on_the_d5_families() {
     }
 
     // The sweep walked something on both sides, and on the admitted side it
-    // reached the RBAC guard for every route that has no request body to fail
-    // before it — which is every GET and DELETE.
-    let bodyless = ROUTE_PERMISSION_MAP
-        .iter()
-        .filter(|(m, _, p)| admits_machines(p) && matches!(*m, "GET" | "DELETE"))
-        .count();
+    // reached the RBAC guard for every route: a route's guard runs before its
+    // request body, which is missing here, is read.
     assert!(
         admitted > 0 && refused > 0,
         "{admitted} admitted, {refused} refused"
     );
-    assert!(
-        guarded >= bodyless,
-        "only {guarded} admitted routes reached the RBAC guard; {bodyless} have no body"
+    assert_eq!(
+        guarded, admitted,
+        "every admitted route reaches the RBAC guard"
     );
 }
 

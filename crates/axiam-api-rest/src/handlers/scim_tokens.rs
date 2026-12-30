@@ -22,6 +22,8 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -119,13 +121,13 @@ pub async fn create<C: Connection + Clone>(
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateScimTokenRequest>,
+    body: DeferredJson<CreateScimTokenRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("scim_tokens:create", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
 
-    let input = body.into_inner();
+    let input = read_or_return!(body).into_inner();
     let name = input.name.trim().to_string();
     if name.is_empty() {
         return Err(AxiamApiError(AxiamError::Validation {

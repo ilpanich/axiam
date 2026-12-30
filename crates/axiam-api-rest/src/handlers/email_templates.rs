@@ -31,6 +31,8 @@ use super::common::{SerdeDetail, require_own_organization, require_own_tenant};
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 const READ_OTHER_ORGANIZATION: &str = "cannot read email templates for a different organization";
@@ -310,7 +312,7 @@ pub async fn set_org_email_template<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<(Uuid, TemplateKind)>,
-    body: web::Json<SetEmailTemplateRequest>,
+    body: DeferredJson<SetEmailTemplateRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("email_config:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -324,6 +326,7 @@ pub async fn set_org_email_template<C: Connection + Clone>(
     .await?;
     let (org_id, kind) = path.into_inner();
     require_own_organization(&user, org_id, MODIFY_OTHER_ORGANIZATION)?;
+    let body = read_or_return!(body);
     set(&state, Level::Organization(org_id), kind, body.into_inner()).await
 }
 
@@ -453,7 +456,7 @@ pub async fn set_tenant_email_template<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<(Uuid, TemplateKind)>,
-    body: web::Json<SetEmailTemplateRequest>,
+    body: DeferredJson<SetEmailTemplateRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("email_config:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -461,6 +464,7 @@ pub async fn set_tenant_email_template<C: Connection + Clone>(
     let (tenant_id, kind) = path.into_inner();
     require_own_tenant(&user, tenant_id, MODIFY_OTHER_TENANT)?;
     let org_id = user.org_id;
+    let body = read_or_return!(body);
     set(
         &state,
         Level::Tenant { tenant_id, org_id },

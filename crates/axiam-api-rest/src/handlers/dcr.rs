@@ -61,7 +61,9 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
 use crate::handlers::oauth2::TenantQuery;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -1138,13 +1140,13 @@ pub async fn create_registration_token<C: Connection + Clone>(
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateRegistrationTokenRequest>,
+    body: DeferredJson<CreateRegistrationTokenRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("oauth2_clients:create", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
 
-    let input = body.into_inner();
+    let input = read_or_return!(body).into_inner();
     let name = input.name.trim().to_owned();
     if name.is_empty() {
         return Err(AxiamApiError(AxiamError::Validation {

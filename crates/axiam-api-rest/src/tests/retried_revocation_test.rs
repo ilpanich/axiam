@@ -20,16 +20,18 @@ use axiam_core::models::permission::CreatePermission;
 use axiam_core::models::resource::CreateResource;
 use axiam_core::models::role::{AssignmentScope, CreateRole};
 use axiam_core::models::scope::CreateScope;
-use axiam_core::models::service_account::{CreateServiceAccount, UpdateServiceAccount};
+use axiam_core::models::service_account::CreateServiceAccount;
 use axiam_core::models::user::{CreateUser, UserStatus};
 use axiam_core::repository::{
     AuditLogFilter, AuditLogRepository, GroupRepository, Pagination, PermissionRepository,
     ResourceRepository, RoleRepository, ScopeRepository, ServiceAccountRepository, UserRepository,
 };
+use serde_json::json;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use uuid::Uuid;
 
+use super::deferred_json;
 use super::user_invalidation_test::make_admin;
 use crate::authz::{AuthzChecker, AuthzData};
 use crate::error::AxiamApiError;
@@ -266,7 +268,7 @@ async fn a_retried_delete_or_membership_flushes_before_it_is_refused() {
             w.authz(),
             w.state.clone(),
             web::Path::from(w.group),
-            web::Json(groups::AddMemberRequest { user_id: w.user }),
+            deferred_json(json!({ "user_id": w.user })),
         )
     })
     .await;
@@ -276,9 +278,7 @@ async fn a_retried_delete_or_membership_flushes_before_it_is_refused() {
             w.authz(),
             w.state.clone(),
             web::Path::from(w.group),
-            web::Json(groups::AddServiceAccountMemberRequest {
-                service_account_id: w.service_account,
-            }),
+            deferred_json(json!({ "service_account_id": w.service_account })),
         )
     })
     .await;
@@ -393,15 +393,13 @@ async fn a_deleted_service_account_or_segment_is_flushed_on_every_attempt() {
         w.authz(),
         w.state.clone(),
         request(),
-        web::Json(network::CreateNetworkSegmentRequest {
-            kind: NetworkSegmentKind::Access,
-            site_key: "default".into(),
-            name: "staff".into(),
-            vlan_id: 10,
-            filter_ids: Vec::new(),
-            rank: Some(1),
-            enabled: true,
-        }),
+        deferred_json(json!({
+            "kind": NetworkSegmentKind::Access,
+            "site_key": "default",
+            "name": "staff",
+            "vlan_id": 10,
+            "rank": 1,
+        })),
     )
     .await
     .unwrap();
@@ -483,10 +481,7 @@ async fn a_status_written_to_an_account_is_flushed_on_every_attempt() {
                 w.authz(),
                 w.state.clone(),
                 web::Path::from(w.service_account),
-                web::Json(UpdateServiceAccount {
-                    status: Some(UserStatus::Inactive),
-                    ..Default::default()
-                }),
+                deferred_json(json!({ "status": UserStatus::Inactive })),
             )
         },
     )
@@ -510,13 +505,11 @@ async fn an_erasure_request_and_its_cancellation_flush_the_account() {
     let w = World::new().await;
     let purge_at = chrono::Utc::now() + chrono::Duration::days(1);
     w.checker.outage.store(1, Ordering::SeqCst);
-    let body: gdpr::DeleteRequest =
-        serde_json::from_value(serde_json::json!({ "user_id": w.user })).unwrap();
     let requested = gdpr::request_account_delete(
         ConsoleSignIn(make_admin(w.tenant)),
         w.authz(),
         w.state.clone(),
-        web::Json(body),
+        deferred_json(json!({ "user_id": w.user })),
     )
     .await
     .unwrap();

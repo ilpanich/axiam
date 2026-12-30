@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission, is_own_resource, user_scope_tenant};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
 use crate::state::AppState;
 
 // -------------------------------------------------------------------
@@ -127,7 +128,7 @@ pub async fn delete_mfa_method<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<(Uuid, String)>,
-    body: Option<web::Json<crate::handlers::auth::StepUpRequest>>,
+    body: DeferredJson<crate::handlers::auth::StepUpRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let (user_id, method_id) = path.into_inner();
 
@@ -140,7 +141,10 @@ pub async fn delete_mfa_method<C: Connection + Clone>(
         crate::handlers::auth::require_step_up(
             &state,
             &caller,
-            body.as_ref().map(|b| b.current_password.as_str()),
+            body.read_optional()
+                .await
+                .as_ref()
+                .map(|b| b.current_password.as_str()),
             "remove an MFA method from your own account",
         )
         .await?;

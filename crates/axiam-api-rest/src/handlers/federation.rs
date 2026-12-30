@@ -32,7 +32,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
+use crate::read_or_return;
 use crate::state::AppState;
 
 use super::federation_link_offer::{Door, LinkOfferConflictResponse, refuse_with_offer};
@@ -1204,12 +1206,12 @@ pub async fn create<C: Connection + Clone>(
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateFederationConfigRequest>,
+    body: DeferredJson<CreateFederationConfigRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("federation:create", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     if req.provider.is_empty() {
         return Err(validation_err("provider must not be empty"));
@@ -1439,13 +1441,13 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
-    body: web::Json<UpdateFederationConfigRequest>,
+    body: DeferredJson<UpdateFederationConfigRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("federation:update", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let id = path.into_inner();
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     if let Some(ref provider) = req.provider
         && provider.is_empty()
@@ -1803,9 +1805,10 @@ pub async fn oidc_authorize<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<OidcAuthorizeRequest>,
+    body: DeferredJson<OidcAuthorizeRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let req = body.into_inner();
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
+    let req = read_or_return!(body).into_inner();
 
     if req.redirect_uri.is_empty() {
         return Err(validation_err("redirect_uri must not be empty"));
@@ -1815,7 +1818,6 @@ pub async fn oidc_authorize<C: Connection + Clone>(
     }
     validate_redirect_uri(&req.redirect_uri)?;
     super::federation_login::require_deployment_spa_origin(&state, &req.redirect_uri)?;
-    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
     // Linking adds a way into the account: the current password first, before
     // anything is stored or any provider is contacted (U-2b, H1).
     super::federation_link_step_up::require_link_step_up(
@@ -1879,9 +1881,10 @@ pub async fn oidc_callback<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<OidcCallbackRequest>,
+    body: DeferredJson<OidcCallbackRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let req = body.into_inner();
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
+    let req = read_or_return!(body).into_inner();
 
     if req.code.is_empty() {
         return Err(validation_err("code must not be empty"));
@@ -1894,7 +1897,6 @@ pub async fn oidc_callback<C: Connection + Clone>(
     }
     // An unconfigured deployment says so before any state is spent.
     super::federation_login::oidc_service(&state)?;
-    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
 
     let row = super::federation_account_links::consume_link_state(
         &state,
@@ -2138,14 +2140,14 @@ pub async fn saml_authn_request<C: Connection + Clone>(
     http_req: HttpRequest,
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
-    body: web::Json<SamlAuthnRequestRequest>,
+    body: DeferredJson<SamlAuthnRequestRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let req = body.into_inner();
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
+    let req = read_or_return!(body).into_inner();
 
     if req.acs_url.is_empty() {
         return Err(validation_err("acs_url must not be empty"));
     }
-    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
     super::federation_link_step_up::require_link_step_up(
         &state,
         &user,
@@ -2244,9 +2246,10 @@ pub async fn saml_acs<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<SamlAcsRequest>,
+    body: DeferredJson<SamlAcsRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let req = body.into_inner();
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
+    let req = read_or_return!(body).into_inner();
 
     if req.saml_response.is_empty() {
         return Err(validation_err("saml_response must not be empty"));
@@ -2254,7 +2257,6 @@ pub async fn saml_acs<C: Connection + Clone>(
     if req.acs_url.is_empty() {
         return Err(validation_err("acs_url must not be empty"));
     }
-    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
     let unanswered = || {
         AxiamApiError(AxiamError::AuthenticationFailed {
             reason: "this SAML response answers no request issued to the signed-in account; \

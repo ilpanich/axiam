@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission, is_own_resource, user_scope_tenant};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
+use crate::extractors::body::DeferredJson;
 use crate::extractors::cert_auth::CertificateAuthenticated;
 use crate::extractors::client_info::{client_ip, user_agent};
 use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
@@ -32,6 +33,7 @@ use crate::middleware::csrf::{
     clear_op_session_cookies, clear_refresh_cookie, csrf_cookie, generate_csrf_token,
     is_csrf_token, refresh_cookie,
 };
+use crate::read_or_return;
 use crate::ssf_emitter::{CredentialDetail, with_cause};
 use crate::state::AppState;
 use axiam_oauth2::ssf::{ChangeType, CredentialType, InitiatingEntity};
@@ -1076,8 +1078,9 @@ pub async fn enroll_mfa<C: Connection + Clone>(
 pub async fn confirm_mfa<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
-    body: web::Json<MfaConfirmRequest>,
+    body: DeferredJson<MfaConfirmRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
+    let body = read_or_return!(body);
     // SB-08 (audit lead N1) and its wave-3 review (H1): confirming adds a
     // factor, or replaces the confirmed one, so it needs the current password,
     // as a password change does — the FIRST factor included. Checked before
@@ -1796,7 +1799,7 @@ pub async fn reset_mfa<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: Option<web::Json<StepUpRequest>>,
+    body: DeferredJson<StepUpRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let target_user_id = path.into_inner();
     if is_own_resource(&caller, target_user_id) {
@@ -1836,7 +1839,10 @@ pub async fn reset_mfa<C: Connection + Clone>(
         require_step_up(
             &state,
             &caller,
-            body.as_ref().map(|b| b.current_password.as_str()),
+            body.read_optional()
+                .await
+                .as_ref()
+                .map(|b| b.current_password.as_str()),
             "reset the MFA methods of your own account",
         )
         .await?;
@@ -1941,10 +1947,11 @@ pub async fn change_password<C: Connection + Clone>(
     http_req: HttpRequest,
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
-    body: web::Json<ChangePasswordRequest>,
+    body: DeferredJson<ChangePasswordRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     use axiam_core::repository::{SettingsRepository, TenantRepository};
 
+    let body = read_or_return!(body);
     // DoS guard: reject oversized new-password before any crypto work.
     if body.new_password.len() > 1024 {
         return Err(axiam_core::error::AxiamError::Validation {

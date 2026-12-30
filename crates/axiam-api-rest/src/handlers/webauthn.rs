@@ -16,10 +16,12 @@ use webauthn_rs_proto::{
 
 use crate::error::AxiamApiError;
 use crate::extractors::auth::ConsoleSignIn;
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::{client_ip, user_agent};
 use crate::middleware::csrf::{
     HEADER_CSRF, access_cookie, csrf_cookie, generate_csrf_token, refresh_cookie,
 };
+use crate::read_or_return;
 use crate::state::AppState;
 
 // -------------------------------------------------------------------
@@ -452,9 +454,9 @@ async fn enforce_mds_freshness<C: Connection + Clone>(
 pub async fn finish_registration<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
-    body: web::Json<FinishRegistrationRequest>,
+    body: DeferredJson<FinishRegistrationRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let b = body.into_inner();
+    let b = read_or_return!(body).into_inner();
     // The caller's own account — same rule as `start_registration` above.
     let scope = user.principal_tenant_id;
     // SB-08 (audit lead N1) and its wave-3 review (H1): a passkey is a way

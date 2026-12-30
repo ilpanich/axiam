@@ -58,7 +58,9 @@ use surrealdb::Connection;
 use uuid::Uuid;
 
 use crate::error::AxiamApiError;
+use crate::extractors::body::{Deferred, DeferredJson};
 use crate::extractors::client_info::client_ip;
+use crate::read_or_return;
 use crate::state::AppState;
 
 /// Audit action: a receiver changed its stream's configuration.
@@ -561,8 +563,9 @@ pub async fn patch_stream_configuration<C: Connection + Clone>(
     receiver: SsfReceiverToken,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<ReceiverStreamUpdate>,
+    body: DeferredJson<ReceiverStreamUpdate>,
 ) -> Result<HttpResponse, AxiamApiError> {
+    let body = read_or_return!(body);
     update_with(
         receiver,
         state,
@@ -596,8 +599,9 @@ pub async fn replace_stream_configuration<C: Connection + Clone>(
     receiver: SsfReceiverToken,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<ReceiverStreamUpdate>,
+    body: DeferredJson<ReceiverStreamUpdate>,
 ) -> Result<HttpResponse, AxiamApiError> {
+    let body = read_or_return!(body);
     update_with(
         receiver,
         state,
@@ -716,9 +720,9 @@ pub async fn update_stream_status<C: Connection + Clone>(
     receiver: SsfReceiverToken,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<SsfStatusUpdate>,
+    body: DeferredJson<SsfStatusUpdate>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let body = body.into_inner();
+    let body = read_or_return!(body).into_inner();
     let status = SsfStreamStatus::from_wire(&body.status).ok_or_else(|| {
         AxiamApiError(AxiamError::Validation {
             message: "status must be enabled, paused or disabled".into(),
@@ -808,9 +812,9 @@ pub async fn request_verification<C: Connection + Clone>(
     receiver: SsfReceiverToken,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<SsfVerificationRequest>,
+    body: DeferredJson<SsfVerificationRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let body = body.into_inner();
+    let body = read_or_return!(body).into_inner();
     let stream = owned_stream(&state, &receiver, Some(&body.stream_id)).await?;
     if body
         .state
@@ -967,7 +971,7 @@ pub async fn poll_events<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<String>,
-    body: web::Bytes,
+    body: Deferred<web::Bytes>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let raw_id = path.into_inner();
     let mut stream = owned_stream(&state, &receiver, Some(&raw_id)).await?;
@@ -976,6 +980,7 @@ pub async fn poll_events<C: Connection + Clone>(
             message: "this stream delivers by push; there is nothing to poll".into(),
         }));
     }
+    let body = read_or_return!(body);
     if body.len() > POLL_MAX_BODY_BYTES {
         return Ok(HttpResponse::PayloadTooLarge().finish());
     }

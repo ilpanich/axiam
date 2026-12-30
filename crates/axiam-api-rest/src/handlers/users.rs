@@ -14,7 +14,9 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission, is_own_resource, user_scope_tenant};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::{client_ip, user_agent};
+use crate::read_or_return;
 use crate::ssf_emitter::{CredentialDetail, with_cause};
 use crate::state::AppState;
 use axiam_oauth2::ssf::{ChangeType, CredentialType, InitiatingEntity, SsfSubject};
@@ -178,12 +180,12 @@ pub async fn create<C: Connection + Clone>(
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateUserRequest>,
+    body: DeferredJson<CreateUserRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("users:create", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
-    let mut req = body.into_inner();
+    let mut req = read_or_return!(body).into_inner();
 
     // CQ-B26: validate email format and password complexity before insert.
     validate_email_format(&req.email)?;
@@ -389,7 +391,7 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<UpdateUserRequest>,
+    body: DeferredJson<UpdateUserRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let target_id = path.into_inner();
     let self_update = is_own_resource(&user, target_id);
@@ -409,7 +411,7 @@ pub async fn update<C: Connection + Clone>(
     // self-update into the *selected* tenant would not find the row to update
     // at all. See [`user_scope_tenant`].
     let scope = user_scope_tenant(&user, target_id);
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     // Both statuses say that the account was erased, and are final. Written
     // here nothing would be erased, on `users:update` alone.

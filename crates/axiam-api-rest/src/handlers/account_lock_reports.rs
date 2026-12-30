@@ -76,6 +76,7 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
 use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use crate::state::AppState;
@@ -802,7 +803,7 @@ pub async fn unlock<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: Option<web::Json<serde_json::Value>>,
+    body: DeferredJson<serde_json::Value>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new(REVIEW_PERMISSION, Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -810,6 +811,8 @@ pub async fn unlock<C: Connection + Clone>(
     user.require_console_sign_in()?;
     let report_id = path.into_inner();
     let body: UnlockRequest = body
+        .read_optional()
+        .await
         .map(|b| b.into_inner())
         .and_then(|v| serde_json::from_value(v).ok())
         .ok_or_else(|| AxiamError::Validation {

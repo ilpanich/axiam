@@ -72,7 +72,9 @@ use zeroize::Zeroizing;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
+use crate::read_or_return;
 use crate::state::AppState;
 
 /// Audit action: a tenant's directory configuration was created.
@@ -915,7 +917,7 @@ pub async fn set_directory<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
-    body: web::Json<SetDirectoryConfig>,
+    body: DeferredJson<SetDirectoryConfig>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("directory:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -923,6 +925,7 @@ pub async fn set_directory<C: Connection + Clone>(
     let tenant_id = path.into_inner();
     require_own_tenant(&user, tenant_id, "modify the directory configuration")?;
 
+    let body = read_or_return!(body);
     let stored = state.directory.config_repo.get_by_tenant(tenant_id).await?;
     let input = body.into_inner().into_input(tenant_id);
     let (config, created) =
@@ -961,7 +964,7 @@ pub async fn update_directory<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
-    body: web::Json<UpdateDirectoryConfig>,
+    body: DeferredJson<UpdateDirectoryConfig>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("directory:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -969,6 +972,7 @@ pub async fn update_directory<C: Connection + Clone>(
     let tenant_id = path.into_inner();
     require_own_tenant(&user, tenant_id, "modify the directory configuration")?;
 
+    let body = read_or_return!(body);
     let stored = state
         .directory
         .config_repo
@@ -1085,7 +1089,7 @@ pub async fn link_account<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
-    body: web::Json<LinkDirectoryAccount>,
+    body: DeferredJson<LinkDirectoryAccount>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("directory:link", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
@@ -1093,6 +1097,7 @@ pub async fn link_account<C: Connection + Clone>(
     let tenant_id = path.into_inner();
     require_own_tenant(&user, tenant_id, "link an account")?;
 
+    let body = read_or_return!(body);
     let outcome = state
         .auth_service
         .link_local_account_to_directory(

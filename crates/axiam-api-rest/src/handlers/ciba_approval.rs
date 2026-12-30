@@ -85,6 +85,7 @@ use surrealdb::Connection;
 use uuid::Uuid;
 
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
 use crate::state::AppState;
 
@@ -473,7 +474,7 @@ pub async fn approve<C: Connection + Clone>(
     http: HttpRequest,
     user: AuthenticatedUser,
     path: web::Path<Uuid>,
-    body: web::Json<CibaDecisionBody>,
+    body: DeferredJson<CibaDecisionBody>,
     state: web::Data<AppState<C>>,
 ) -> HttpResponse {
     let request_id = path.into_inner();
@@ -483,6 +484,10 @@ pub async fn approve<C: Connection + Clone>(
     };
     let Some((auth_time, amr)) = evidence else {
         return session_required();
+    };
+    let body = match body.read().await {
+        Ok(body) => body,
+        Err(refusal) => return HttpResponse::from_error(refusal),
     };
     let outcome = state
         .oauth2
@@ -540,7 +545,7 @@ pub async fn deny<C: Connection + Clone>(
     http: HttpRequest,
     user: AuthenticatedUser,
     path: web::Path<Uuid>,
-    body: web::Json<CibaDecisionBody>,
+    body: DeferredJson<CibaDecisionBody>,
     state: web::Data<AppState<C>>,
 ) -> HttpResponse {
     let request_id = path.into_inner();
@@ -551,6 +556,10 @@ pub async fn deny<C: Connection + Clone>(
     if evidence.is_none() {
         return session_required();
     }
+    let body = match body.read().await {
+        Ok(body) => body,
+        Err(refusal) => return HttpResponse::from_error(refusal),
+    };
     match state
         .oauth2
         .ciba_service

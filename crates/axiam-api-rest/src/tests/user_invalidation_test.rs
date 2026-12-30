@@ -28,9 +28,10 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 
+use super::deferred_json;
 use crate::authz::{AuthzChecker, AuthzData};
 use crate::extractors::auth::AuthenticatedUser;
-use crate::handlers::users::{UpdateUserRequest, delete, update};
+use crate::handlers::users::{delete, update};
 use crate::state::AppState;
 
 type TestDb = surrealdb::engine::local::Db;
@@ -187,15 +188,11 @@ async fn updating_a_user_invalidates_that_subject() {
         authz,
         state,
         web::Path::from(target),
-        web::Json(UpdateUserRequest {
-            username: None,
-            email: None,
-            // Inactive is the narrowing transition: the user keeps its roles but
-            // must stop being able to act on them.
-            status: Some(axiam_core::models::user::UserStatus::Inactive),
-            metadata: None,
-            current_password: None,
-        }),
+        // Inactive is the narrowing transition: the user keeps its roles but
+        // must stop being able to act on them.
+        deferred_json(serde_json::json!({
+            "status": axiam_core::models::user::UserStatus::Inactive,
+        })),
     )
     .await
     .expect("update succeeds");
@@ -290,13 +287,7 @@ async fn disabling_or_locking_a_user_ends_its_sessions() {
             authz,
             state.clone(),
             web::Path::from(target),
-            web::Json(UpdateUserRequest {
-                username: None,
-                email: None,
-                status: status.clone(),
-                metadata: None,
-                current_password: None,
-            }),
+            deferred_json(serde_json::json!({ "status": status })),
         )
         .await;
         assert_eq!(updated.is_ok(), accepted, "{status:?}");

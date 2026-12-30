@@ -129,6 +129,7 @@ All taken by the maintainer on 2026-12-28, with the multiple-choice tool. No def
 | D1 | #1107 (CA-05) | Registry of algorithms, CI gate for uses outside it, CycloneDX CBOM in the release | D: defines the gate (CBOM: S) | |
 | D2 | #1109 (CA-07) | No work: postponed by decision | - | |
 | D3 | #1108 (CA-06) | Runbook for the break of an algorithm, describing what then exists | S | |
+| D4 | new (H-106 of the December audit) | Devices whose certificate comes from a P-521 CA cannot sign in: x509-parser verifies no P-521. Verify EC signatures as the signing-request path does | S: cause known, pattern exists | |
 
 ### Wave 5: tests, benchmarks, documents
 
@@ -507,3 +508,16 @@ tests. *Not verified:* real mail clients, a real Vault or database fault, a held
 `e0163cc` describes all client-visible changes of this round in one contract version: section 34.20 has the clause table, section 27.18 the management
 notes. The registry generator knows nine more operations (216 in 30 namespaces). `openapi.json` and `management-registry.json` are regenerated in wave 6,
 until then `gen-management-registry.py --check` fails on this branch.
+
+### D1, part 5a: registry of algorithms and its gate (#1107), `771c051`
+
+`crates/axiam-core/src/crypto_policy.rs` has 50 entries (data only, nothing in a server path reads it). `scripts/check-crypto-primitives.py` runs in the
+job Architecture Invariants and compares the registry with the source in both directions: 118 uses in 79 files, all covered.
+*Tests:* 54 equality tests compare entries with real constants or real output; each was seen failing with a wrong value. 70 self-test cases of the gate.
+Library tests of the ten touched crates: 3,208 passed, 2 ignored as before.
+*Different from the design:* an entry can name several keys and has parameters and libraries; the gate's unit is a file and a library.
+*Not covered:* three entries have no equality test (`saml-test-support`, `erased-email-placeholder`, `tls-session-ticket`); a digest inside a longer function is
+held by the gate only; the gate sees places, not which algorithm of a library is used. *Not verified:* a build without SAML (wave 7).
+*Found with it:* D4. And x509-parser accepts RSA signatures with SHA-1 for a device certificate against its CA, for the FIDO metadata chain and as proof of
+possession. AXIAM signs nothing with SHA-1, a device certificate must also be registered by its SHA-256 fingerprint, and the FIDO chain ends in a
+pinned root. It is recorded as deprecated in the registry; refusing it changes what is accepted and is a residual for the next round.

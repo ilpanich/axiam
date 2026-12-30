@@ -408,8 +408,12 @@ lives and the signing path reads it per request.
 
 The order is copy, record, then release: the key is loaded from the custodian
 the row names, handed to the configured one, and only then is the row updated
-and the old copy deleted. A failure before the record is written leaves the CA
-exactly as it was and issuance is unaffected, and releases the copy again; a
+and the old copy deleted. When the record is refused, the CA stays exactly as it
+was, issuance is unaffected and the copy is released again. When writing the
+record fails in any other way (a timeout, a lost connection), it may still take
+effect, so the copy is kept and a `WARN` names the CA id and the copy's location:
+**run the move again**, which uses that copy. If you do not want to move the key
+after all, delete the copy, but only once the CA still names the old custodian. A
 failure of the final delete leaves the key at the old custodian, where it has to
 be deleted by hand. If AXIAM itself stops half-way, the copy stays at the new
 custodian with no record naming it, and in the PKI engine that copy is a live

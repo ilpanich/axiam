@@ -193,6 +193,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#1127](https://github.com/ilpanich/axiam/issues/1127)).
 - A server that stops waits, within the same stop budget, for the address-change notices a directory sync
   has not sent yet. Until now they were dropped, and the next run had nothing to report.
+- Moving a CA's signing key to another custodian no longer deletes the new copy when the database reports an
+  error that does not say whether the row was written (a timeout, a lost connection). The row could still come
+  to name that copy, and the CA then had no key. The copy is kept and named in the log; run the move again.
 - A CA whose database row is refused no longer leaves its private key at Vault. The key is deleted only
   when a read confirms there is no row; otherwise it is kept and named in the log
   ([#1125](https://github.com/ilpanich/axiam/issues/1125)).

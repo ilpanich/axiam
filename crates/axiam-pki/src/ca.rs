@@ -1171,9 +1171,11 @@ impl<R: CaCertificateRepository> CaService<R> {
             Ok(updated) => updated,
             Err(e) => {
                 // The copy at the target is a live issuer under Vault's PKI
-                // engine, so it goes unless the row names it. An error does not
-                // tell: `Conflict` and `NotFound` mean nothing was written, any
-                // other may have come after the write, so the row is asked.
+                // engine, so it goes unless the row names it. `Conflict` and
+                // `NotFound` mean nothing was written. Any other error may have
+                // come after the write, so the row is asked, or before it: the
+                // statement can still arrive while this migration holds the
+                // lease, so a row that has not moved does not free the copy.
                 match self.repo.get_by_id(organization_id, id).await {
                     Ok(row)
                         if row.key_custody == target.custody() && row.key_locator == locator =>
@@ -1183,6 +1185,25 @@ impl<R: CaCertificateRepository> CaService<R> {
                             return Err(e);
                         }
                         row
+                    }
+                    Ok(_) | Err(AxiamError::NotFound { .. })
+                        if !matches!(
+                            e,
+                            AxiamError::Conflict { .. } | AxiamError::NotFound { .. }
+                        ) =>
+                    {
+                        tracing::warn!(
+                            error = %e,
+                            %organization_id,
+                            ca_id = %id,
+                            custody = %target.custody(),
+                            locator = locator.as_deref().unwrap_or_default(),
+                            "custody migration failed while the CA's row was written; the copy \
+                             at the new custodian was kept, because the row may still come to \
+                             name it. Run the migration again, or delete the copy once the CA \
+                             still names the old custodian"
+                        );
+                        return Err(e);
                     }
                     Ok(_) | Err(AxiamError::NotFound { .. })
                         if !self

@@ -678,9 +678,10 @@ async fn a_write_conflict_on_the_row_is_retried() {
     assert_eq!(engine.live_issuers(), 1);
 }
 
-/// Any other failure: the row is read again, and says the CA has not moved.
+/// Any other failure: the row is read again and says the CA has not moved, but
+/// the update may still arrive. The issuer is kept, and the next run adopts it.
 #[tokio::test]
-async fn a_row_that_could_not_be_updated_leaves_no_issuer() {
+async fn a_row_that_could_not_be_updated_keeps_the_issuer_for_the_next_run() {
     for message in ["disk full", "Transaction conflict: can be retried"] {
         let (db, org, id) = database_ca().await;
         let engine = PkiEngine::default();
@@ -688,13 +689,20 @@ async fn a_row_that_could_not_be_updated_leaves_no_issuer() {
         migrate_while(&db, &engine, (org, id), async {})
             .await
             .expect_err("the row was not updated");
-        assert_eq!(engine.live_issuers(), 0, "{message}");
-        let row = SurrealCaCertificateRepository::new(db)
+        assert_eq!(engine.live_issuers(), 1, "{message}");
+        let row = SurrealCaCertificateRepository::new(db.clone())
             .get_by_id(org, id)
             .await
             .unwrap();
         assert_eq!(row.key_custody, CaKeyCustody::Database);
         assert!(row.encrypted_private_key.is_some());
+
+        run(&db, "REMOVE EVENT refuse ON TABLE ca_certificate").await;
+        migrate_while(&db, &engine, (org, id), async {})
+            .await
+            .expect("the issuer Vault holds is this CA's");
+        assert_eq!(engine.live_issuers(), 1, "{message}");
+        assert_key_is_held(&db, &engine, org, id).await;
     }
 }
 

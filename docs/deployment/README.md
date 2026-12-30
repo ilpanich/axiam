@@ -1026,7 +1026,10 @@ read-only against the directory and **cannot grant anything**.
   any run sees the entry again, so the next disappearance gets the whole period.
   With `0` the links go at the next full run after the deactivation. A run that
   fails, finds no entry at all or trips the safety valve neither starts nor uses a
-  period. Reactivating an account needs no link.
+  period. Reactivating an account needs no link. The period also runs while the
+  sync is paused: an entry that came back and vanished again in that time was never
+  seen, and its account's links are deleted at the first full run after the pause if
+  the period is over by then.
   They are kept when the run found no entry for any account (a wrong `base_dn`)
   and when, together with the run's deactivations, they exceed the safety
   valve's thresholds below; `link_deletions_withheld` in the

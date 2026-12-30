@@ -38,11 +38,15 @@ enum Row {
     WrittenThenRefused,
     /// Refused, and the database cannot be read either.
     RefusedAndUnreadable,
+    /// Written; a later move to another custodian is reported as failed and
+    /// arrives after all, just before the lease is given back.
+    MovedLate,
 }
 
 struct Repo {
     inner: SurrealCaCertificateRepository<Db>,
     row: Row,
+    late_move: std::sync::Mutex<Option<CaKeyMove>>,
 }
 
 impl CaCertificateRepository for Repo {
@@ -51,7 +55,7 @@ impl CaCertificateRepository for Repo {
             entity: "ca_certificate".into(),
         };
         match self.row {
-            Row::Written => self.inner.create(input).await,
+            Row::Written | Row::MovedLate => self.inner.create(input).await,
             Row::Refused | Row::RefusedAndUnreadable => Err(refused()),
             Row::TimedOut => Err(AxiamError::Database("the query timed out".into())),
             Row::WrittenThenRefused => {
@@ -138,6 +142,12 @@ impl CaCertificateRepository for Repo {
         id: Uuid,
         holder: Uuid,
     ) -> AxiamResult<()> {
+        let late = self.late_move.lock().unwrap().take();
+        if let Some(late) = late {
+            self.inner
+                .update_key_custody(organization_id, id, late)
+                .await?;
+        }
         self.inner
             .release_custody_lease(organization_id, id, holder)
             .await
@@ -149,6 +159,10 @@ impl CaCertificateRepository for Repo {
         id: Uuid,
         key_move: CaKeyMove,
     ) -> AxiamResult<CaCertificate> {
+        if self.row == Row::MovedLate {
+            *self.late_move.lock().unwrap() = Some(key_move);
+            return Err(AxiamError::Database("connection reset".into()));
+        }
         self.inner
             .update_key_custody(organization_id, id, key_move)
             .await
@@ -286,6 +300,7 @@ fn service(
         Repo {
             inner: SurrealCaCertificateRepository::new(db.clone()),
             row,
+            late_move: std::sync::Mutex::new(None),
         },
         PkiConfig {
             encryption_key: Some(support::test_key()),
@@ -413,4 +428,32 @@ async fn a_failed_cleanup_reports_the_original_error() {
 
     assert!(matches!(error, AxiamError::AlreadyExists { .. }));
     assert_eq!(written_and_deleted(&server).await.1.len(), 1);
+}
+
+/// A migration's row write reports a lost connection and is applied after all,
+/// after the row was read again: the copy it names is the CA's only key.
+#[tokio::test]
+async fn a_migrated_key_stays_while_its_row_may_still_move() {
+    let (db, server) = (database().await, vault(204).await);
+    let organization_id = Uuid::new_v4();
+    let ca = service(&db, &server, CaKeyCustody::Database, Row::Written)
+        .generate(new_ca(organization_id))
+        .await
+        .unwrap()
+        .certificate;
+
+    let error = service(&db, &server, CaKeyCustody::Vault, Row::MovedLate)
+        .migrate_key_custody(organization_id, ca.id)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, AxiamError::Database(_)));
+    let row = SurrealCaCertificateRepository::new(db.clone())
+        .get_by_id(organization_id, ca.id)
+        .await
+        .unwrap();
+    assert_eq!(row.key_custody, CaKeyCustody::Vault);
+    let (written, deleted) = written_and_deleted(&server).await;
+    assert_eq!(written.len(), 1);
+    assert!(deleted.is_empty(), "the row names this copy");
 }

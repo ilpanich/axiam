@@ -73,7 +73,7 @@ const DOMAINS = [
     label: "Organizations & tenants",
     blurb:
       "The tenancy boundary itself, the first-run bootstrap that creates it, and the settings and mail configuration that hang off it.",
-    tags: ["admin", "organizations", "tenants", "settings", "email-config"],
+    tags: ["admin", "organizations", "tenants", "settings", "email-config", "email-templates"],
   },
   {
     label: "PKI & certificates",

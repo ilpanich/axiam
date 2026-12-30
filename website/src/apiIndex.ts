@@ -24,8 +24,8 @@ export interface ApiGroup {
 
 /** The API version the document was exported from. */
 export const API_VERSION = "1.8.0";
-export const API_OPERATION_COUNT = 310;
-export const API_PATH_COUNT = 215;
+export const API_OPERATION_COUNT = 319;
+export const API_PATH_COUNT = 220;
 
 export const API_INDEX: ApiGroup[] = [
  {
@@ -774,7 +774,7 @@ export const API_INDEX: ApiGroup[] = [
    {
     "method": "POST",
     "path": "/api/v1/service-accounts/{sa_id}/rotate-secret",
-    "summary": ""
+    "summary": "Issues a new client secret and ends the old one."
    },
    {
     "method": "GET",
@@ -852,6 +852,11 @@ export const API_INDEX: ApiGroup[] = [
     "method": "GET",
     "path": "/api/v1/account/consents",
     "summary": "Art. 7(1) says a controller must be able to demonstrate that consent was given; Art. 15(1)(a) says the subject may see what is held about them."
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/account/consents/oidc-client",
+    "summary": "The client is looked up in the caller's own tenant, so another tenant's client is answered exactly like an unknown one."
    },
    {
     "method": "POST",
@@ -1138,7 +1143,7 @@ export const API_INDEX: ApiGroup[] = [
    {
     "method": "GET",
     "path": "/api/v1/organizations",
-    "summary": ""
+    "summary": "Lists the caller's own organization."
    },
    {
     "method": "POST",
@@ -1178,6 +1183,26 @@ export const API_INDEX: ApiGroup[] = [
    {
     "method": "POST",
     "path": "/api/v1/organizations/{org_id}/email-config/test",
+    "summary": ""
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/organizations/{org_id}/email-templates",
+    "summary": ""
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/organizations/{org_id}/email-templates/{kind}",
+    "summary": ""
+   },
+   {
+    "method": "PUT",
+    "path": "/api/v1/organizations/{org_id}/email-templates/{kind}",
+    "summary": ""
+   },
+   {
+    "method": "DELETE",
+    "path": "/api/v1/organizations/{org_id}/email-templates/{kind}",
     "summary": ""
    },
    {
@@ -1248,6 +1273,26 @@ export const API_INDEX: ApiGroup[] = [
    {
     "method": "POST",
     "path": "/api/v1/tenants/{tenant_id}/email-config/test",
+    "summary": ""
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/tenants/{tenant_id}/email-templates",
+    "summary": ""
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/tenants/{tenant_id}/email-templates/{kind}",
+    "summary": ""
+   },
+   {
+    "method": "PUT",
+    "path": "/api/v1/tenants/{tenant_id}/email-templates/{kind}",
+    "summary": ""
+   },
+   {
+    "method": "DELETE",
+    "path": "/api/v1/tenants/{tenant_id}/email-templates/{kind}",
     "summary": ""
    },
    {

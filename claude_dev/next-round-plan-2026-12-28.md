@@ -632,3 +632,20 @@ Commits `0705a99` to `ec6e866`: clauses (a) to (j) and (s), H-076, H-077, #180 c
 findings; all fixed but one that the contract accepts. The important one is a question the contract had left open: after a cancelled `apply`, a `close` or a sign-out
 ends the rebind too. Decided in §27.6.1: they win, documented, and an error is logged. Also new there: no restore after a definite refusal. Found on the way:
 text in request paths was not encoded. 1,597 tests, 54 in a browser against a stub.
+
+### K1 to K8, the eleven SDKs
+
+All eleven implement contract 1.76, each with code, tests, README, CHANGELOG and examples, and vendor identical contract files. The exports return their
+content, `privacy.cancel_delete` is sent once and without a session, a read keeps to its origin, and no error quotes a URL with a secret or an answer.
+Reviews 7 to 10 looked at all eleven and found no blocker; their findings are fixed, the last ones by corrections that only the orchestrator read.
+
+*Differently than expected:* the contract changed several times after the first fan-out, because the reviews and the runs against a real server found
+gaps in it (exports, redirects, secrets in errors, operations that need no session). Each change went to all eleven.
+
+**K6.** All eleven passed against a real server built from this branch: sign-in, renewal, sign-out, management, plan and apply, exports, cancelling a
+deletion, webhook signatures v1 and v2, gRPC and AMQP where the SDK has them. The corrections made after that run were tested with simulated servers only.
+
+### Issues opened
+
+The defects found during the round have issues: axiam #1146 to #1177 and in the SDK repositories (Rust 186, TypeScript 211, Python 137, Java 169 to 172,
+Kotlin 133 to 135, C# 146 and 147, Go 142, Swift 113 and 114, C 120). Still open after the round: #1163 to #1167, #1175, #1176 and the Java issue 172.

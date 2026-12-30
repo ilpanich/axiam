@@ -1,6 +1,7 @@
 # Residuals after the 1.9.0 round
 
 What is known and still open when 1.9.0 is done. This is the starting list of the round after it.
+Issues: #1163 to #1167, #1175 and #1176; axiam-java-sdk#172; and the older #1109 and #1142.
 
 ## 1. Low entries of the audit of 2026-12-16 that concern the server
 
@@ -16,8 +17,8 @@ round (by reading, nothing was run). Paths are relative to `crates/` unless they
 
 **Do these two first.** They weigh more than the others:
 
-- **H-088**: with a custom `external_subject` mapping, token exchange and browser sign-in link one person to two accounts. Disabling one leaves the other.
-- **H-112**: per-address limits count each IPv6 address on its own, so they do not hold for a client that owns a /64 network.
+- **H-088** (#1163): with a custom `external_subject` mapping, token exchange and browser sign-in link one person to two accounts. Disabling one leaves the other.
+- **H-112** (#1164): per-address limits count each IPv6 address on its own, so they do not hold for a client that owns a /64 network.
 
 **Open or partly open:**
 

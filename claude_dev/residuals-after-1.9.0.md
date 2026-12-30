@@ -121,8 +121,9 @@ that changes an answer, a default or a public type and therefore needs the maint
 
 - An unassign that times out without a cancellation leaves its outcome unknown in all eleven, and an
   assign that times out can be followed by a 409 to the restore that is reported as "holds NEITHER".
-- Swift raises an `AuthError` where a management call lacks the organization or tenant id; CONTRACT
-  §27.4 rule 3 asks for a `NetworkError`. **Decision** (callers may catch it).
+- TypeScript: `listAll` does not end when a page's `items` is a string (a malformed answer); the other
+  SDKs' walkers are to be checked.
+- Rust: an `apply` future that is kept but not polled holds other runs of the client off (documented).
 - TypeScript, PHP, C and C++ (to be checked: Swift, whose ids are plain strings too) send an id that is not a UUID
   on management routes; CONTRACT §27.4 rule 2 asks for a refusal without a call. Best emitted by the
   generators, for every path value except the three text ones. **Decision** (new refusal).

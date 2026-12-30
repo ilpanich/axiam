@@ -69,18 +69,18 @@ each language uses its own idiomatic naming convention as shown below.
 | token introspection (gRPC) | `introspect_token` | `introspectToken` | `introspect_token` | `introspectToken` | `IntrospectTokenAsync` | `introspectToken` | `IntrospectToken` |
 
 The last three rows were added in contract 1.51. `authenticate_device` is
-`POST /api/v1/auth/device`, the mTLS device login of [§6.1](#§61-client-certificate-authentication-mtls).
+`POST /api/v1/auth/device`, the mTLS device login of [§6.1](#61-client-certificate-authentication-mtls).
 The C++ SDK's `Client::authenticate_device()` is the one implementation that
 existed when the row was written, so its name is the one that spreads.
 `validate_token` and `introspect_token` wrap `axiam.v1.TokenService/ValidateToken`
-and `/IntrospectToken`, whose `cnf` field [§10.3](#§103-sender-constrained-tokens-over-grpc-contract-117-normative)
+and `/IntrospectToken`, whose `cnf` field [§10.3](#103-sender-constrained-tokens-over-grpc-contract-117-normative)
 makes normative. Until 1.51 §10.3 required an SDK to read that field, but this
 table did not permit any method that could return it. The two sections
 contradicted each other. Five repositories generated the stubs, and in none of them
 did a public method wrap them.
 
 `get_user_info` is a **gRPC-only** operation (added 2026-07, contract 1.3) — see
-[§1.1](#§11-grpc-only-operations) for its normative semantics. Unlike every other row in
+[§1.1](#11-grpc-only-operations) for its normative semantics. Unlike every other row in
 this map it has no REST form and is implemented only by SDKs that ship a gRPC transport.
 
 **Additional languages (Kotlin, Swift, C, C++ — added 2026-07):** these expose the same
@@ -93,13 +93,13 @@ canonical operations with the same `(action, resource[, scope])` argument order.
 device login (contract 1.51) is `authenticateDevice` in Kotlin and Swift,
 `authenticate_device` in C++ and `axiam_authenticate_device` in C. No new
 login/auth/authz method names beyond this map and the
-[§12](#§12-oidc--sso-relying-party-helpers) OIDC/SSO relying-party map are permitted in these
+[§12](#12-oidc--sso-relying-party-helpers) OIDC/SSO relying-party map are permitted in these
 SDKs either. The
 gRPC-only `get_user_info` operation is **deferred** in all four of these SDKs for as long
 as they ship no gRPC transport (they already defer gRPC in v1 — see §1.1); when a gRPC
 transport is added, the method name is `getUserInfo` (Kotlin/Swift), `get_user_info` (C++),
 or `axiam_get_user_info` (C). The same holds for the two gRPC token operations of
-[§1.1.1](#§111-validate_token-and-introspect_token-contract-151): they are deferred
+[§1.1.1](#111-validate_token-and-introspect_token-contract-151): they are deferred
 while there is no gRPC transport, and are named `validateToken` / `introspectToken`
 (Kotlin, Swift), `validate_token` / `introspect_token` (C++) and
 `axiam_validate_token` / `axiam_introspect_token` (C) when one is added.
@@ -115,13 +115,13 @@ to match its own `checkAccess(action, resource)` and every other SDK's `can`/`Ca
 - `batch_check` calls `POST /api/v1/authz/check/batch` and returns results in the same order as input.
 - `get_user_info` calls `axiam.v1.UserInfoService/GetUserInfo` over gRPC (§1.1). `validate_token` and `introspect_token` call `axiam.v1.TokenService/ValidateToken` and `/IntrospectToken` (§1.1.1). These three are the operations in this map without a REST equivalent in the SDK vocabulary.
 - `authenticate_device` calls `POST /api/v1/auth/device` (§6.1). It is REST-only: no RPC performs a device login.
-- No SDK is permitted to expose additional login/auth/authz method names that diverge from this map or from the [§12](#§12-oidc--sso-relying-party-helpers) OIDC/SSO relying-party map, which extends the same locked vocabulary.
+- No SDK is permitted to expose additional login/auth/authz method names that diverge from this map or from the [§12](#12-oidc--sso-relying-party-helpers) OIDC/SSO relying-party map, which extends the same locked vocabulary.
 
 ### §1.1 gRPC-only operations
 
 `get_user_info` is the first of the three operations whose SDK surface is served **only
 over gRPC**. The other two, `validate_token` and `introspect_token`, were added in
-contract 1.51 and are specified in [§1.1.1](#§111-validate_token-and-introspect_token-contract-151)
+contract 1.51 and are specified in [§1.1.1](#111-validate_token-and-introspect_token-contract-151)
 below; the rules numbered here are `get_user_info`'s. It is
 the low-latency counterpart of the server's REST `GET /oauth2/userinfo` endpoint and mirrors
 Zitadel's `zitadel.auth.v1.AuthService/GetMyUser`. The following semantics are **normative and
@@ -194,7 +194,7 @@ that ships a gRPC transport**:
    documented as "`valid` means the caller may proceed" is non-conformant.
 5. **`token_type` does not tell you whether a token is bound.** The server reports `"DPoP"`
    only for a `jkt`-bound token. A certificate-bound token (`cnf.x5t_s256` set, which is
-   what every device token from [§6.1](#§61-client-certificate-authentication-mtls) carries)
+   what every device token from [§6.1](#61-client-certificate-authentication-mtls) carries)
    is reported as `"Bearer"`. An SDK MUST decide boundness from `cnf` alone.
 6. **A token from another tenant is `valid: false` / `active: false`**, with the other fields
    empty and no `cnf`. That is the server answering "not a token of yours", not an error, and
@@ -207,7 +207,7 @@ that ships a gRPC transport**:
    held for a 1.75 server either:)* a service account's token is `active: false` once the account is not
    active or is deleted, or its secret was rotated after the token was issued. Any token that names an
    OAuth2 client, as its subject or in `client_id`, is `active: false` once that client is deleted, a
-   user's token included ([§27.18](#§2718-model-and-behaviour-notes-contract-176) (b)).
+   user's token included ([§27.18](#2718-model-and-behaviour-notes-contract-176) (b)).
    As in rule 6 this is an answer, not
    an error, and an SDK MUST NOT raise on it. `ValidateToken` reads no account and no client and stays
    `valid: true` until `exp` for all of these; an SDK MUST NOT present the two as equivalent.
@@ -254,14 +254,14 @@ Sub-types added by later sections of this contract:
 
 | Error type          | Meaning                                                        |
 |---------------------|----------------------------------------------------------------|
-| `OAuthProtocolError`| RFC 6749 protocol error returned by an `/oauth2/*` endpoint as an `OAuth2ErrorResponse` body (`invalid_grant`, `invalid_client`, `invalid_request`, `unsupported_grant_type`, …). A language-idiomatic **sub-type of `AuthError`** (it does not replace it), added for [§12](#§12-oidc--sso-relying-party-helpers). Carries `error` and `error_description` as publicly accessible fields |
+| `OAuthProtocolError`| RFC 6749 protocol error returned by an `/oauth2/*` endpoint as an `OAuth2ErrorResponse` body (`invalid_grant`, `invalid_client`, `invalid_request`, `unsupported_grant_type`, …). A language-idiomatic **sub-type of `AuthError`** (it does not replace it), added for [§12](#12-oidc--sso-relying-party-helpers). Carries `error` and `error_description` as publicly accessible fields |
 
 ### HTTP Status → Error Type Mapping
 
 | HTTP Status | Error Type    | Notes                                         |
 |-------------|---------------|-----------------------------------------------|
 | 400         | `NetworkError`| Malformed request (SDK programming error)     |
-| **Any status** from `/oauth2/*` with an `OAuth2ErrorResponse` body | `OAuthProtocolError` | RFC 6749 protocol error. Dispatch on the `error` field, NOT on the status ([§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3). Rewritten in contract 1.12 — see the note below |
+| **Any status** from `/oauth2/*` with an `OAuth2ErrorResponse` body | `OAuthProtocolError` | RFC 6749 protocol error. Dispatch on the `error` field, NOT on the status ([§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3). Rewritten in contract 1.12 — see the note below |
 | 401         | `AuthError`   | Unauthenticated; triggers refresh if tokens present |
 | 403         | `AuthzError`  | Authenticated but not authorized              |
 | 408, 429    | `NetworkError`| Timeout / rate-limited                        |
@@ -274,7 +274,7 @@ wins.
 
 **The `/oauth2/*` row was two rows until contract 1.12, gated to `400` and `401`.** That
 enumeration was a description of which statuses the endpoints happened to use, written before
-[§20](#§20-uma-20--protection-api-and-ticket-grant-x2) existed. §20.4's `access_denied` answers
+[§20](#20-uma-20--protection-api-and-ticket-grant-x2) existed. §20.4's `access_denied` answers
 `403`, so a status-gated mapper dropped it through to the `AuthzError` row and lost the one
 field a caller can act on — and **nine of the eleven SDKs grew a near-identical private mapper
 for that single grant** rather than widen a shared one that other endpoints depend on. (PHP
@@ -294,7 +294,7 @@ Three things this rewrite does **not** do, each load-bearing:
    mapping. "Has an `error` member that is a non-empty string" is the test; a body that merely
    parses as JSON is not enough.
 3. **It does not change what happens next.** A `401` carrying an `OAuth2ErrorResponse` still
-   MUST NOT enter the §9 single-flight refresh guard ([§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks)
+   MUST NOT enter the §9 single-flight refresh guard ([§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks)
    rule 3): client-authentication failure is not a session expiry, and retrying cannot fix a
    wrong client secret.
 
@@ -305,7 +305,7 @@ store an issuer and serial), `503` `service_unavailable` (the PKI and PGP operat
 crypto semaphore, and `login`, `password/change` and `reset/confirm` behind the password-hash gate),
 and `409` `conflict` with `reason_code` `stale_version` (the role and permission write routes),
 beside the `422` codes of the administrator's OAuth2 client `PUT`. Declaring them changes no
-mapping: the table above and [§27.4](#§274-semantics-normative-identical-in-all-sdks) rule 7 govern
+mapping: the table above and [§27.4](#274-semantics-normative-identical-in-all-sdks) rule 7 govern
 as before, and an SDK that already surfaced an undeclared status as an error needs no change.
 
 **The caller is judged before the body (contract 1.76, informative; nothing to implement).** On every
@@ -322,7 +322,7 @@ same operations, a body that has not arrived completely 30 seconds after those c
 `{"error": "request_timeout", "message": …}`, on `/scim/v2` in SCIM's own error form, and the connection is
 closed. It is a `NetworkError` by the table above. The operation has not run and nothing was written, so
 repeating the request over a new connection is safe. Which operations an SDK repeats by itself does not
-change ([§16](#§16-retry-policy-d5), [§27.4](#§274-semantics-normative-identical-in-all-sdks) rule 8).
+change ([§16](#16-retry-policy-d5), [§27.4](#274-semantics-normative-identical-in-all-sdks) rule 8).
 
 ### gRPC Status → Error Type Mapping
 
@@ -375,10 +375,10 @@ in this section:
 | AMQP authz (§8) | `AuthzResponse` with `allowed: false`, `reason_code` `tenant_suspended` | a decision, not an error |
 | Setting `status` `Suspended` on the organization's own tenant | `409`, `error` `organization_tenant_not_suspendable`; nothing is written or revoked | `AuthzError` (the `409` row) |
 
-None of them is retryable under [§16](#§16-retry-policy-d5), and an SDK MUST NOT answer one with a
+None of them is retryable under [§16](#16-retry-policy-d5), and an SDK MUST NOT answer one with a
 refresh or a re-login: only an organization administrator can lift a suspension. An SDK MAY
 surface the `tenant_suspended` code on its error so an application can say so. While a tenant is
-suspended an organization-level principal ([§5.2](#§52-organization-level-principals-contract-131))
+suspended an organization-level principal ([§5.2](#52-organization-level-principals-contract-131))
 acting on it may read it, change its `status`, and delete it — whether the request names the
 tenant by path or through `X-Axiam-Tenant`; any other state-changing request on it, a tenant
 update that changes anything besides `status` included, answers `403` `tenant_suspended`. Operator detail: `docs/admin/organization-scope.md`, "Suspending a tenant".
@@ -389,7 +389,7 @@ helper asks its replay store about a `jti` and the store cannot answer, `verify_
 `cause` and no reason code: like a failed key fetch, it is the helper's I/O failing, not a verdict
 on the SET. A store failure that is not a §2 error is wrapped in `NetworkError`; an SDK's own §2
 error raised from inside the store passes through unchanged
-([§34.2](#§342-clarifications-normative-from-159) P3, P4).
+([§34.2](#342-clarifications-normative-from-159) P3, P4).
 
 ### Error Construction Rules
 
@@ -464,7 +464,7 @@ the Rust SDK does; no other SDK has anything to implement here).*
    SDK takes the new token and sends the refused request **once more**; the server refused it before its
    handler ran, so this is safe for every request, a write included. When it answers `401` or names another
    user, or the second attempt is refused in the same way, the call fails as a `401` does (`AuthError`), and
-   the rules of [§9](#§9-single-flight-refresh-guard) apply unchanged. When `/auth/me` itself fails in
+   the rules of [§9](#9-single-flight-refresh-guard) apply unchanged. When `/auth/me` itself fails in
    another way (a `5xx`, no answer), that failure is reported.
 
 *What stays impossible (informative; the README of such a build says so).* After a page reload on
@@ -495,8 +495,8 @@ same with another user in the answer makes no repetition and is `AuthError`; an 
 **Not on `/oauth2/*` (contract 1.63).** The forwarding above applies to every request the SDK
 makes **except** one to `/oauth2/*`, which carries no `X-CSRF-Token` header: the endpoints there
 authenticate the client by its own credential and read no session, so the header has nothing to
-double-submit against ([§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 3, last
-paragraph; [§4](#§4-cookie-jar-requirement)).
+double-submit against ([§12.1](#121-canonical-operation-set-and-endpoint-map) rule 3, last
+paragraph; [§4](#4-cookie-jar-requirement)).
 
 **Implementation note for browser SDKs (TypeScript):** Read the `axiam_csrf` cookie via a
 hardcoded (non-dynamic, ReDoS-safe) regex against `document.cookie`, store nothing beyond
@@ -582,7 +582,7 @@ Per-language guidance:
 **The jar is not sent to `/oauth2/*` (contract 1.63).** The requirement above is that the store
 *persists* what the server sets; it is not a licence to send it everywhere. A request to any
 `/oauth2/*` path carries **no `axiam_*` session cookie**, and so no `Cookie` header from the SDK's
-jar ([§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 3, last paragraph). An SDK that
+jar ([§12.1](#121-canonical-operation-set-and-endpoint-map) rule 3, last paragraph). An SDK that
 uses one HTTP client for every call sends those requests through a request path that bypasses the
 jar (a per-request cookie policy, a second client without a store, or a handler that clears the
 header); it MUST NOT depend on the server ignoring the cookies.
@@ -607,7 +607,7 @@ All SDKs MUST:
 > naming the client's *constructor* tenant would override the acting tenant on every
 > request an organization-level principal made after switching, which is precisely the
 > bug this note exists to prevent. The helper that *does* send the acting-tenant header
-> is specified in [§5.2](#§52-organization-level-principals-contract-131) rule 1
+> is specified in [§5.2](#52-organization-level-principals-contract-131) rule 1
 > (contract 1.51).
 
 There is NO default tenant. Constructing an `AxiamClient` without a tenant identifier is a compile-time or runtime error, never a silent behavior.
@@ -875,11 +875,11 @@ Three rules:
    also refuse a token minted for an OAuth2 client** (contract 1.67; SA-04, N6): `403`
    `authorization_denied`, because removing one's own factors is the person's own act. The
    administrative form, under `users:admin` on another user, keeps accepting such a token
-   ([§34.11](#§3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member) (a)).
+   ([§34.11](#3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member) (a)).
 
    **On the caller's own account, changes to how the account is recovered or signed into
    re-verify the current password** (contract 1.74, normative; security audit 2026-12-16,
-   SB-08, [§34.18](#§3418-contract-174--security-audit-2026-12-16-remediation) (a)), as
+   SB-08, [§34.18](#3418-contract-174--security-audit-2026-12-16-remediation) (a)), as
    `POST /auth/password/change` always has: a session alone must not become a durable
    takeover. The request carries an additive `current_password` member:
    `PUT /users/{own id}` when `email` changes (`UpdateUserRequest`); `POST /auth/mfa/confirm`
@@ -900,8 +900,8 @@ Three rules:
    `UpdateUserRequest.current_password` (a `Sensitive<T>` request field in the registry);
    `users.delete_mfa_method` and `users.reset_mfa` accept an optional body
    `{ "current_password": … }` (the registry's `untyped` request body, §27.16 (d)); and
-   `mfa_confirm` ([§25.1](#§251-canonical-operation-set-and-endpoint-map)) and
-   `webauthn_register_finish` ([§24.1](#§241-canonical-operation-set-and-endpoint-map)) gain an
+   `mfa_confirm` ([§25.1](#251-canonical-operation-set-and-endpoint-map)) and
+   `webauthn_register_finish` ([§24.1](#241-canonical-operation-set-and-endpoint-map)) gain an
    optional trailing `current_password` argument, wrapped as §7 requires and omitted from the
    body when the caller gives none (the account's first factor, or a directory-held password).
    The `400` (`validation_error`) maps per §2 to `NetworkError`; the `401` is `AuthError`, which
@@ -981,7 +981,7 @@ Four rules:
 *(Contract 1.75.)* An assignment is keyed on subject, role **and resource**, and each one
 carries its own `tenant_scope`: one role held on two resources can reach different tenants through
 each. A declarative `apply` that moves or adds an assignment therefore has to say what reach the
-new one gets; [§27.6.1](#§2761-the-manifest-spec-where-151-makes-it-explicit) says it, and it is
+new one gets; [§27.6.1](#2761-the-manifest-spec-where-151-makes-it-explicit) says it, and it is
 never a wider one.
 
 A server older than contract 1.35 omits both fields and accepts neither. An SDK MUST
@@ -1106,7 +1106,7 @@ it. Rules 6–10 close that. The name is §1's.
    per minute, server T22.2). A `429` follows §16 and is not an authentication failure.
    *(Contract 1.61, informative.)* A `User` certificate is revoked, and so refused here, when the
    account it was issued for is deleted, erased or linked to a directory entry
-   ([§27.11](#§2711-model-additions-contract-131) rule 5), even while a service account is bound
+   ([§27.11](#2711-model-additions-contract-131) rule 5), even while a service account is bound
    to it; the answer is the same `401`. An SDK needs no change.
 9. **The token is certificate-bound, and §10.1 rule 9 applies to it** (server T22.3).
    When AXIAM itself terminated the TLS handshake, the token carries
@@ -1145,24 +1145,24 @@ it. Rules 6–10 close that. The name is §1's.
       makes**: authz, management, self-service, WebAuthn, and the gRPC channel
       (rule 4; `logout` is below) — **except a request to `/oauth2/*`** (contract 1.62; maintainer, 2026-10-16), to
       which an SDK never attaches the device token or any other session's or adopted
-      credential ([§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 3, last
-      paragraph; [§14.6](#§146-required-tests)). No request carries a cookie from before. An empty `Cookie` header and no
+      credential ([§12.1](#121-canonical-operation-set-and-endpoint-map) rule 3, last
+      paragraph; [§14.6](#146-required-tests)). No request carries a cookie from before. An empty `Cookie` header and no
       header both conform. A left-over `X-CSRF-Token` is harmless, because the server
       checks it only against a cookie session. **Contract 1.63 (#710 item 1):** that
       leniency stops at `/oauth2/*`. The exception above covers the session cookies and the CSRF
       header as well as the `Authorization` header: a request to `/oauth2/*` carries neither an
-      `axiam_*` cookie nor an `X-CSRF-Token` ([§12.1](#§121-canonical-operation-set-and-endpoint-map)
-      rule 3, last paragraph; [§14.6](#§146-required-tests)).
+      `axiam_*` cookie nor an `X-CSRF-Token` ([§12.1](#121-canonical-operation-set-and-endpoint-map)
+      rule 3, last paragraph; [§14.6](#146-required-tests)).
     - **`logout` and adopted tokens (contract 1.75, normative; all adopted tokens, not only
       this one).** `logout` ends only a session that the client's **own sign-in** created. An adopted
-      **native sign-in** token ([§37](#§37-native-sign-in-with-a-provider-id-token-contract-165)) is
+      **native sign-in** token ([§37](#37-native-sign-in-with-a-provider-id-token-contract-165)) is
       such a session and is sent to `POST /api/v1/auth/logout` as `Authorization`. An adopted CIBA,
       device-grant, device-certificate or client-credentials token is **discarded**: nothing is sent
       and `logout` succeeds. (A CIBA token names the session of the device that approved, so sending
       it would sign the user out there; the other three name no session, and the server answers
       `401`.) An application that holds a refresh token from CIBA or the device grant ends that grant
       with `revoke` (`POST /oauth2/revoke`,
-      [§12.1](#§121-canonical-operation-set-and-endpoint-map) rules 4 and 5), presenting the newest
+      [§12.1](#121-canonical-operation-set-and-endpoint-map) rules 4 and 5), presenting the newest
       refresh token and the client the grant was issued to; the README says so. **Required test:** §9
       test 23.
     - **It is held until something replaces it.** `logout` clears it. So does any later
@@ -1437,7 +1437,7 @@ All token-carrying fields in all SDKs MUST suppress the token value from any deb
 3. **One explicit accessor — MAY, and RECOMMENDED for §12.** An SDK MAY expose exactly one
    clearly-named public accessor (`expose`, `reveal`, `get_secret_value`, `Expose`, …)
    returning the raw value. Where the SDK implements
-   [§12](#§12-oidc--sso-relying-party-helpers) this accessor is RECOMMENDED, because §12 hands
+   [§12](#12-oidc--sso-relying-party-helpers) this accessor is RECOMMENDED, because §12 hands
    `access_token`/`refresh_token`/`id_token` to the **calling application** in the
    `/oauth2/token` response body rather than to a `Set-Cookie` jar, and the application must be
    able to read them in order to persist, forward, or later revoke them. An SDK whose accessor
@@ -1506,7 +1506,7 @@ All SDKs that consume AXIAM AMQP messages (currently: Rust, TypeScript/Node, Go,
    key of zero bytes, so a consumer whose key was never configured (an unset variable read as
    `""`) would verify, and accept, whatever anybody signs with the empty key. Every SDK entry point
    that takes the signing key — the event consumer, the `AuthzResponse` requester, the
-   [§22](#§22-reactors--amqp-extension-actors-x1) reactor runtime, and a public sign or verify
+   [§22](#22-reactors--amqp-extension-actors-x1) reactor runtime, and a public sign or verify
    primitive — MUST refuse an absent or zero-length key with the SDK's client-side validation error
    (§2 `ValidationError`, or the type its configuration errors already use). A consumer, requester
    or reactor refuses **when it is constructed or started, before it connects or subscribes**, not
@@ -1734,7 +1734,7 @@ New fields (always emitted — never omitted — so they are inside the signed b
 After a valid HMAC signature, an SDK consumer MUST additionally nack
 (requeue:false) when: (a) `key_version < 2`; (b) `issued_at` is outside the
 ±skew freshness window *(contract 1.75: a caller-supplied skew that is not finite follows
-[§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite")*; (c) the `nonce` has already been seen (SDKs that
+[§10.1](#101-minimum-local-verification-set-normative), "A tolerance that is not finite")*; (c) the `nonce` has already been seen (SDKs that
 persist state SHOULD dedup nonces durably; at minimum reject within the
 freshness window). The three gates read `key_version`, `nonce` and `issued_at`
 from the verified canonical bytes (step 2f), which the HMAC covers.
@@ -1856,7 +1856,7 @@ meaning, so a consumer that reads only `allowed` decodes it as before:
 | `correlation_id` | UUID | yes | unchanged |
 | `allowed` | boolean | yes | unchanged |
 | `reason` | string | no (omitted, not `null`, when absent) | unchanged |
-| `reason_code` | string | no (omitted, not `null`, when absent) | `allowed`, `no_grant`, `denied_by_rule` ([§11.2](#§112-semantics-normative-identical-in-all-sdks) rule 9) or, since 1.68, `tenant_suspended` (`allowed: false`; [§2](#§2-error-taxonomy)); absent on an internal error. An SDK surfaces a code it does not know verbatim, per §11.2 rule 9 |
+| `reason_code` | string | no (omitted, not `null`, when absent) | `allowed`, `no_grant`, `denied_by_rule` ([§11.2](#112-semantics-normative-identical-in-all-sdks) rule 9) or, since 1.68, `tenant_suspended` (`allowed: false`; [§2](#2-error-taxonomy)); absent on an internal error. An SDK surfaces a code it does not know verbatim, per §11.2 rule 9 |
 | `tenant_id` | UUID | **yes (new)** | the `tenant_id` of the request this answers |
 | `nonce` | UUID | **yes (new)** | the `nonce` of the request this answers, echoed |
 | `hmac_signature` | hex string, 64 characters | **yes (new)** | HMAC-SHA256 over the canonical form below |
@@ -2079,7 +2079,7 @@ reserved; nothing here becomes reserved.)*
 *(Contract 1.65, informative; #834, #816: the server also writes `oauth2.client_created`,
 `oauth2.client_updated` (its metadata names the `changed_fields`, `default_idp` among them) and
 `oauth2.client_deleted` for the administrator's OAuth2 client writes, and one `federation.native_login`
-row per attempt of [§37](#§37-native-sign-in-with-a-provider-id-token-contract-165) (the outcome and
+row per attempt of [§37](#37-native-sign-in-with-a-provider-id-token-contract-165) (the outcome and
 a `reason_code`, never the provider's token or the nonce). No row carries a client secret or its
 hash. Only successful client writes are recorded, and a failed audit write is logged while the write
 stands. They are not reserved; nothing here becomes reserved.)*
@@ -2270,9 +2270,9 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
 
 1. **Exactly one in-flight refresh at any time** (for `oidc_refresh`, one per refresh token and tenant: rule 7). When a 401 (or gRPC `UNAUTHENTICATED`) response arrives and the client has a valid refresh token, the SDK attempts a token refresh. If a refresh (for `oidc_refresh`, of the same refresh token and tenant: rule 7) is already in progress, all concurrent 401-triggering requests MUST wait for the existing refresh to complete.
    *(Contract 1.75, normative:)* account operations (§25), `webauthn_register_start` and
-   `list_my_provider_links` ([§38.1](#§381-semantics-normative) rule 12) take part like any other
+   `list_my_provider_links` ([§38.1](#381-semantics-normative) rule 12) take part like any other
    request: one refresh and one replay on a `401`. A request
-   [§5.2](#§52-organization-level-principals-contract-131) rule 4 names (a
+   [§5.2](#52-organization-level-principals-contract-131) rule 4 names (a
    `current_password` or a single-use proof) is the exception, here and everywhere in this section.
 2. **Result sharing.** After the single in-flight refresh resolves (success or failure), all waiting requesters receive the outcome simultaneously:
    - On success: all waiting requests are retried with the new tokens.
@@ -2288,7 +2288,7 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
 3. **No retry on refresh failure.** A 401 response to the refresh call itself is `AuthError` — the user must re-authenticate. The SDK MUST NOT attempt to refresh again (no retry loop).
    *(Contract 1.75, clarification:)* the `401` can also mean that a reactor refused the new token, or
    that the account had too many reactor questions open
-   ([§22.5](#§225-the-event-registry-and-the-mutable-field-allow-lists)); the answer does not say so,
+   ([§22.5](#225-the-event-registry-and-the-mutable-field-allow-lists)); the answer does not say so,
    and the refresh token is then not used up. The rule stays the same: the SDK reports `AuthError` and
    repeats nothing by itself. A refresh that the application starts later, or that a later `401` starts,
    is a new one (rule 6(d)). Two clients that share one cookie jar, such as two tabs of a browser, can still
@@ -2366,17 +2366,17 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    a re-checked liveness test, a channel with corrected publish ordering, a generation-counted
    `shared_future`, and a value-retaining `watch` cell respectively).
 7. **The `oidc_refresh` single-flight is per refresh token (contract 1.69, normative).** The
-   [§12](#§12-oidc--sso-relying-party-helpers) `oidc_refresh` guard coalesces callers that
+   [§12](#12-oidc--sso-relying-party-helpers) `oidc_refresh` guard coalesces callers that
    present the **same** refresh token for the **same** tenant, never callers as such. It behaves
    as a map of slots keyed by a **digest** (SHA-256 or an equally strong one-way function) of the
    **resolved `tenant_id` UUID** together with the **refresh token**. `oidc_refresh` is always
-   tenant-scoped ([§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 4): the
+   tenant-scoped ([§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 4): the
    resolved tenant is the explicit argument or, when it is omitted, the client's default tenant,
    normalised to the lower-case hyphenated UUID form in both cases, so passing the default tenant
    explicitly, in any letter case, and omitting it give the same key. The raw refresh token MUST
    NOT be a key and MUST NOT be logged, here or in any diagnostic of the guard. The key is the
    tenant and token only; a differing optional `scope` does not form a separate burst, and every
-   caller takes the response's scope ([§12.1](#§121-canonical-operation-set-and-endpoint-map)).
+   caller takes the response's scope ([§12.1](#121-canonical-operation-set-and-endpoint-map)).
    - **Same token and tenant, one burst.** Callers presenting the same token for the same
      resolved tenant form one burst: rule 2's observable requirement and invariants 6a–6d hold
      **per key** — one wire call, its one outcome to every caller of that key,
@@ -2423,7 +2423,7 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    error. The comparison is made again immediately before the replay, after any wait for a refresh. A refresh alone does not start a new session.
 9. **Logout and close clear the client's own credentials (contract 1.75, normative).** After
    `logout`, **whatever the server answered** (success, an error status, a timeout or no answer), and
-   after `close` ([§18.1](#§181-semantics-normative) rule 3), the client holds none of the session's
+   after `close` ([§18.1](#181-semantics-normative) rule 3), the client holds none of the session's
    credentials: its cookies at every path, its stored tokens and its CSRF token are cleared, whether or
    not the response carried a `Set-Cookie`. A failed `logout` still surfaces its error (below). An
    authenticated call afterwards fails with no wire call; a client that holds another valid credential
@@ -2446,7 +2446,7 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    `logout` ends only a session that the client's own sign-in created. An adopted native sign-in token
    is sent as `Authorization`; an adopted CIBA, device-grant, device-certificate or client-credentials
    token is discarded, nothing is sent and `logout` succeeds
-   ([§6.1](#§61-client-certificate-authentication-mtls) rule 11).
+   ([§6.1](#61-client-certificate-authentication-mtls) rule 11).
 
    - **Success:** the logout is answered `204`. Nothing else is one, except the adopted token above for
      which nothing is sent.
@@ -2461,7 +2461,7 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    In a browser the platform owns the cookies: on a `401`, refresh once, then log out once, and skip
    both if another login has happened meanwhile.
    *(Contract 1.76:)* a page on another origin that has no CSRF token cannot do either
-   ([§3](#§3-csrf-behavior), "What stays impossible"); `logout` then fails as above.
+   ([§3](#3-csrf-behavior), "What stays impossible"); `logout` then fails as above.
 10. **Only the current session is written (contract 1.75, normative).** A **session change** is
     a `login` (rule 8), a `logout`, a `close` or an in-place tenant switch (each one, a switch back to
     an earlier tenant included); a refresh is not one.
@@ -2499,7 +2499,7 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
       MUST NOT stands.
     - An operation that makes several requests (manifest `plan` and `apply`, auto-paging) stops with
       an error before its next request once the session has changed.
-    - A [§16](#§16-retry-policy-d5) retry that is waiting is abandoned when a `login`, `logout`,
+    - A [§16](#16-retry-policy-d5) retry that is waiting is abandoned when a `login`, `logout`,
       `close` or in-place tenant switch happens on the sending client. A polling loop (device grant,
       CIBA) belongs to the session in effect when it was **started** (a client that held none is bound
       to that state), whether or not it adopts its result, and any of the same four abandons it. In
@@ -2605,7 +2605,7 @@ an expired token and asserts exactly 1 refresh call is made. (See Phase 18 succe
 for Go reference.) Clarified in contract 1.5: the test MUST also assert that **all N callers
 received that one call's outcome** (rule 2), and the requirement applies **per refresh
 operation** — an SDK that ships both the §1 `refresh` and the
-[§12](#§12-oidc--sso-relying-party-helpers) `oidc_refresh` needs the test for each, because they
+[§12](#12-oidc--sso-relying-party-helpers) `oidc_refresh` needs the test for each, because they
 run on different token namespaces and (per rule 5) may use different guard instances.
 
 **Extended in contract 1.6**, to cover rule 6's invariants directly (each was the exact scenario
@@ -2663,7 +2663,7 @@ at logout and presented again is not a replay and revokes nothing. The rule is t
 
 * **`invalid_grant` on `oidc_refresh` means the session is over.** The SDK surfaces it as the §2
   `OAuthProtocolError` it already is, MUST NOT retry with the same refresh token (rule 3 and
-  [§16.2](#§162-what-is-eligible-normative) say so already, and a retry is exactly the replay that
+  [§16.2](#162-what-is-eligible-normative) say so already, and a retry is exactly the replay that
   ends the session), and MUST NOT present an older refresh token it may still hold. The caller
   must authorize again. The reason is not in the answer; an SDK MUST NOT guess one.
 * **Single-flight is what keeps an SDK from causing it.** Rule 2's observable requirement (one wire
@@ -2717,11 +2717,11 @@ Per-framework expectations:
   *Contract 1.68 (N15, D-1):* `roles` is the token's `roles` claim and nothing else — absent
   (or the language's "none") when the token carries no `roles` claim, and **never** filled from
   the `scope` claim, which names what the *client* asked for, not what the user holds
-  ([§11.2](#§112-semantics-normative-identical-in-all-sdks) rule 11). The granted scopes, where
+  ([§11.2](#112-semantics-normative-identical-in-all-sdks) rule 11). The granted scopes, where
   an SDK exposes them, are a separate member.
 - *(Contract 1.75.)* A guard that asks the server for a decision asks about the request's
   verified user, never about the application's own account
-  ([§11.2](#§112-semantics-normative-identical-in-all-sdks) rule 13).
+  ([§11.2](#112-semantics-normative-identical-in-all-sdks) rule 13).
 - The middleware MUST NOT cache session verification results longer than the token's remaining TTL.
 - The middleware MUST surface `AuthError` as HTTP 401 and `AuthzError` as HTTP 403 to the end-user with a standardized JSON error body.
 
@@ -2760,7 +2760,7 @@ verified identity or claims:
 
 | # | Claim | Rule |
 |---|---|---|
-| 1 | signature | Verify against the org JWKS with `alg` **pinned to EdDSA before key lookup**. `alg: none` and HS-family confusion MUST be rejected without consulting a key. *(Contract 1.75:)* the algorithm the signature is verified with is the **matching JWK's**, checked against the SDK's compile-time list, never the header's: [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange) rule 1 applies here word for word. The list holds `EdDSA` alone. |
+| 1 | signature | Verify against the org JWKS with `alg` **pinned to EdDSA before key lookup**. `alg: none` and HS-family confusion MUST be rejected without consulting a key. *(Contract 1.75:)* the algorithm the signature is verified with is the **matching JWK's**, checked against the SDK's compile-time list, never the header's: [§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange) rule 1 applies here word for word. The list holds `EdDSA` alone. |
 | 2 | `exp` | **REQUIRED.** A token with no `exp`, or a non-numeric `exp`, MUST be rejected. An absent `exp` is a *permanent* credential and MUST NOT be treated as "no expiry constraint". |
 | 3 | `nbf` | **Honoured when present.** A token whose `nbf` is in the future MUST be rejected. Absent `nbf` is valid. |
 | 4 | `tenant_id` | **REQUIRED and asserted.** MUST equal the client's configured tenant. Absent claim, or no configured tenant to compare against, MUST fail closed. The JWKS trust anchor is **organization-wide**, so signature validity alone does not bound a token to a tenant. |
@@ -2771,16 +2771,16 @@ verified identity or claims:
 | 9 | `cnf` | **A token carrying `cnf` is not a bearer token, and MUST NOT be accepted as one.** When the claim is present the guard MUST verify **every** sender constraint it names, or reject. See the normative rules below. |
 | 10 | `typ` (*contract 1.68*) | **When the JOSE header carries `typ`, it MUST be `at+jwt`** (RFC 9068 §2.1), compared ASCII case-insensitively, with or without the `application/` prefix (RFC 7515 §4.1.9) — exactly as the server compares it. Any other value — `JWT`, `logout+jwt`, `secevent+jwt`, an `axiam-…+jwt` purpose type — MUST be rejected. A header with no `typ` is not rejected by this rule. See "Rules 10–12" below. |
 | 11 | `purpose` (*contract 1.68*) | **A token whose claim set contains a `purpose` member MUST be rejected**, whatever its value (`null` included) and whatever `typ` says. It is read from the verified payload itself, not from the SDK's claims model, which may ignore unknown members. |
-| 12 | `kid` (*contract 1.68*) | **REQUIRED.** The key MUST be selected from the JWKS by the header's `kid`. A token with no `kid` MUST be rejected; an SDK MUST NOT fall back to "the only key in the set", or to trying every key, on this path. An unknown `kid` follows [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange) rule 2 (at most one re-fetch per cooldown window, then reject). |
+| 12 | `kid` (*contract 1.68*) | **REQUIRED.** The key MUST be selected from the JWKS by the header's `kid`. A token with no `kid` MUST be rejected; an SDK MUST NOT fall back to "the only key in the set", or to trying every key, on this path. An unknown `kid` follows [§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange) rule 2 (at most one re-fetch per cooldown window, then reject). |
 | 13 | `sub` (*contract 1.75*) | **REQUIRED, and a non-empty string.** A token with no `sub`, with a `sub` that is not a string, or with `""` MUST be rejected. An identity whose subject is empty is nobody, and code downstream reads it as an anonymous or a first user. |
-| 14 | `permissions` (*contract 1.75*) | **A token whose claim set contains a `permissions` member is a UMA permission token (an RPT, [§20](#§20-uma-20--protection-api-and-ticket-grant-x2)) and MUST be rejected**, whatever the value of the member (an empty array, a malformed value and `null` included), unless the application opted in with `accept_permission_tokens`. It is read from the verified payload itself, as rule 11 reads `purpose`. See "Rule 14" below. |
+| 14 | `permissions` (*contract 1.75*) | **A token whose claim set contains a `permissions` member is a UMA permission token (an RPT, [§20](#20-uma-20--protection-api-and-ticket-grant-x2)) and MUST be rejected**, whatever the value of the member (an empty array, a malformed value and `null` included), unless the application opted in with `accept_permission_tokens`. It is read from the verified payload itself, as rule 11 reads `purpose`. See "Rule 14" below. |
 
 **A tolerance that is not finite (contract 1.75, normative).** This binds every value a
 caller supplies for how much time may differ or pass, in this section or any other: clock skew and
 leeway, the AMQP and webhook freshness windows, DPoP proof age, the SSF replay window. A value that
 is not finite (NaN or an infinity) MUST be refused as a configuration error, or clamped to the
 maximum the contract documents for it (with `config_clamped`,
-[§19](#§19-telemetry-hooks-d5) rule 6). It is never used: `abs(now − t) > NaN` is false for every
+[§19](#19-telemetry-hooks-d5) rule 6). It is never used: `abs(now − t) > NaN` is false for every
 `t`, so the check it belongs to would accept anything. Where no maximum is documented, the value is
 refused.
 
@@ -2789,7 +2789,7 @@ SDK judges, on this path or any other: the access token, the ID token, the logou
 Event Token, the DPoP proof, and the `exp` of a permission entry (rule 14). Each such claim that is
 present and judged MUST be a finite JSON number from 0 to 253402300799 (the end of the year 9999), a
 fraction included, as RFC 7519's `NumericDate` allows; this withdraws the permission of
-[§34.2](#§342-clarifications-normative-from-159) P7 to refuse a fractional `iat`. It is checked on the
+[§34.2](#342-clarifications-normative-from-159) P7 to refuse a fractional `iat`. It is checked on the
 raw payload **before** any conversion or arithmetic, because a library that multiplies by 1000 wraps a
 huge `nbf` into the past and admits the token. An SDK that works in whole seconds rounds so that the
 token never lives longer: `exp` down, `nbf` and `iat` up. Anything else (a string, `null`, NaN, an
@@ -2932,7 +2932,7 @@ default until contract 1.75) and with a single-key fallback for a header with no
 MFA challenge as
 the user it names before the second factor, and the WebAuthn state as the tenant's nil user
 (N14, found in the Rust SDK). Since 1.67 the server names every token's kind in `typ`
-([§34.11](#§3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member)
+([§34.11](#3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member)
 (e)); rules 10–12 are the verifier half, and each one alone refuses every purpose token AXIAM
 mints, so they are defence in depth and none may be skipped because another is present:
 
@@ -2947,16 +2947,16 @@ mints, so they are defence in depth and none may be skipped because another is p
 - **Rule 12** removes the single-key fallback. Every access token carries a `kid` naming its
   JWKS key; the purpose tokens carry none, so a verifier that selects strictly by `kid` finds no
   key for them. *(Contract 1.69: the back-channel logout token carries its JWKS `kid` too
-  ([§12.7.3](#§1273-verify_logout_token-rules-normative) rule 1), so rule 12 does not separate it
+  ([§12.7.3](#1273-verify_logout_token-rules-normative) rule 1), so rule 12 does not separate it
   from an access token. Rule 10 does (`typ` `logout+jwt`), and so, independently and in every
   SDK release, does rule 4: a logout token has no `tenant_id` claim. A guard that follows this
   section therefore admits no logout token, `kid` or no `kid`; the required negative test with
   `typ: logout+jwt` and a valid `kid` shows the first half.)*
 - **Scope.** The three rules apply wherever this section applies: every guard and every entry
   point that turns a token into an identity as an **access token**. They do **not** apply to the
-  ID token ([§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange), `typ`
+  ID token ([§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange), `typ`
   `JWT`), the back-channel logout token
-  ([§12.7.3](#§1273-verify_logout_token-rules-normative), `typ` `logout+jwt`; its `kid` is
+  ([§12.7.3](#1273-verify_logout_token-rules-normative), `typ` `logout+jwt`; its `kid` is
   required by §12.7.3 rule 1 from contract 1.69, not by rule 12) or the
   SSF Security Event Token (§32, `typ` `secevent+jwt`): a verifier shared between those paths
   applies them on the access-token path only. They change nothing on the server's side: what the
@@ -2983,7 +2983,7 @@ visible nowhere. From this version the omission is an error the application sees
    authentication handler or interceptor the SDK ships — MUST refuse to be constructed, registered
    or started when neither an expected audience nor the opt-out of item 3 is configured. It refuses
    before the first request, with the same client-side configuration error
-   [§28.5](#§285-the-resource_metadata_url-middleware-option-normative) rule 2 uses, and the message
+   [§28.5](#285-the-resource_metadata_url-middleware-option-normative) rule 2 uses, and the message
    names both the audience option and the opt-out. What "start" is in each SDK is in the table
    below. A client that constructs no guard is not affected: constructing a plain SDK client never
    asks for an audience, and neither does the SDK's own use of the same verifier for an ID token, a
@@ -3055,11 +3055,11 @@ failed, each return the misconfiguration status for a valid token.
 **Rule 14 — a UMA permission token is not a sign-in (contract 1.75, normative for all eleven
 SDKs).** An RPT is signed by the same key as every access token, carries `typ: at+jwt`, a `kid`,
 the user's `sub`, `tenant_id` and `sid`, and `aud: axiam:user`. It passes rules 1–13. What it
-stands for is narrower: the `(resource, scopes)` pairs of one ticket ([§20.2](#§202-semantics-normative)
+stands for is narrower: the `(resource, scopes)` pairs of one ticket ([§20.2](#202-semantics-normative)
 rule 7), given to whichever client redeemed that ticket. A guard that admits one as its user gives
 that client everything the user may do in the application, for up to 300 seconds. The server refuses
 an RPT wherever a token stands for its user, REST and gRPC alike
-([§20.4](#§204-error-mapping)); this is the same refusal on the relying party's side.
+([§20.4](#204-error-mapping)); this is the same refusal on the relying party's side.
 
 1. **The marker.** A token is an RPT when its verified payload has a `permissions` member. **The
    member's presence decides, not its content**: `[]` marks an RPT that authorizes nothing, and it is
@@ -3096,7 +3096,7 @@ an RPT wherever a token stands for its user, REST and gRPC alike
    gRPC `validate_token` answers `valid: true` for an RPT and has no field that says so: a guard MUST
    NOT build an identity from that answer alone. No SDK ships such a guard today; the client
    operations themselves are not guards and keep returning the RPT's fields unchanged.
-7. **Which §11 helpers accept one** is [§11.2](#§112-semantics-normative-identical-in-all-sdks)
+7. **Which §11 helpers accept one** is [§11.2](#112-semantics-normative-identical-in-all-sdks)
    rule 12: `require_auth` and, within the token's own permissions, `require_access`; never
    `require_role` or `require_scope`.
 8. **The SDK's own UMA documentation and example.** A resource server that emits §20.3's challenge
@@ -3199,10 +3199,10 @@ closed), and a user's token that names no session, such as one of the device gra
 is admitted while that session lives. Machine tokens name no session and are judged by their principal.
 *(Contract 1.76, informative:)* on REST and gRPC alike, that judgement now covers more: a user's token
 whose client was deleted, and a service account's token issued before its secret was rotated, are
-refused ([§27.18](#§2718-model-and-behaviour-notes-contract-176) (b)). A guard
+refused ([§27.18](#2718-model-and-behaviour-notes-contract-176) (b)). A guard
 that verifies tokens locally sees none of this and admits such a token until its `exp`.
 
-[§10.4](#§104-the-revocation-feed-contract-144) defines the bounded,
+[§10.4](#104-the-revocation-feed-contract-144) defines the bounded,
 off-the-hot-path alternative, and nothing in it relaxes the sentence above.
 
 ### §10.4 The revocation feed (contract 1.44)
@@ -3332,7 +3332,7 @@ why this section is normative rather than informative.
    The server's limitation is the server's.
 
 **The operations these rules bind** are §1's `validate_token` and `introspect_token`,
-specified in [§1.1.1](#§111-validate_token-and-introspect_token-contract-151) (contract
+specified in [§1.1.1](#111-validate_token-and-introspect_token-contract-151) (contract
 1.51). Before 1.51, §1's closed list permitted no method that could return `cnf`, so rule
 1 could only be satisfied by an SDK breaking §1. The wording of rules 1–4 is unchanged;
 they now have a surface to apply to.
@@ -3419,11 +3419,11 @@ the Ktor `requireScope(...)`, **Swift** `requireScope(_:)`, **C++** `require_sco
    - unresolvable resource id → 400 `invalid_request`
    - `NetworkError` while calling the authz endpoint → **fail closed** with 503
      `authz_unavailable` (deny; never allow on transport failure; never retry beyond the
-     bounded read-only retry policy of [§16](#§16-retry-policy-d5))
+     bounded read-only retry policy of [§16](#16-retry-policy-d5))
 6. **No decision caching by default.** Helpers MUST NOT cache allow/deny decisions (consistent
    with §10's TTL rule). Batch/page-level optimization stays the application's job via
    `batch_check`. The **single** exception is the explicitly opt-in, TTL-clamped decision memo
-   of [§17](#§17-client-side-decision-memo-d5), which is disabled by default and which
+   of [§17](#17-client-side-decision-memo-d5), which is disabled by default and which
    §17.1 rule 10 forbids from serving the fail-closed path above.
 7. **Transport.** Helpers call the SDK's existing `check_access` surface (REST by default;
    gRPC where the SDK's dispatcher already prefers it, e.g. PHP). No new transport code.
@@ -3603,7 +3603,7 @@ the Ktor `requireScope(...)`, **Swift** `requireScope(_:)`, **C++** `require_sco
    (SHOULD) or chooses to ship `require_scope` (MAY).
 12. **A permission token in the helpers (contract 1.75, normative).** Without
    `accept_permission_tokens` no helper ever sees an RPT: the §10 guard answered `401`
-   ([§10.1](#§101-minimum-local-verification-set-normative) rule 14). With it, the identity may be one
+   ([§10.1](#101-minimum-local-verification-set-normative) rule 14). With it, the identity may be one
    built from an RPT, and each helper treats it as follows:
 
    | Helper | An RPT identity |
@@ -3654,7 +3654,7 @@ below are part of the same locked method vocabulary and are subject to the same
 "no diverging names" rule. An SDK that ships §1–§11 without these helpers remains conformant;
 an SDK that ships them states conformance to §1–§12. All eleven SDKs implement the section as of
 contract 1.11 — Swift, C and C++ deferred it through contract 1.10 and were ported in 1.11; see
-[§12.6](#§126-swift-c-and-c-ported--contract-111).
+[§12.6](#126-swift-c-and-c-ported--contract-111).
 
 These helpers MUST be built on the SDK's existing machinery — the §4 cookie jar, the §6/§6.1
 TLS configuration, the §7 `Sensitive<T>` wrapper, the §9 single-flight refresh guard, and the
@@ -3685,8 +3685,8 @@ from a schema name, HTTP method, content type, or parameter location is a contra
 
 Error responses: `400` from `POST /oauth2/token` and `401` from `POST /oauth2/introspect` /
 `POST /oauth2/revoke` carry an `OAuth2ErrorResponse` body and map to `OAuthProtocolError`
-(§2, [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3).
-`GET /oauth2/jwks` (schema `JwksDocument`) is used by [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange)
+(§2, [§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3).
+`GET /oauth2/jwks` (schema `JwksDocument`) is used by [§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange)
 rule 2 but is **not** a vocabulary operation — it is reached through the SDK's existing JWKS
 verifier, at the `jwks_uri` the discovery document advertises.
 
@@ -3714,7 +3714,7 @@ verifier, at the `jwks_uri` the discovery document advertises.
    **Consequence — a slug-only client cannot call five of the nine operations.** A client
    constructed with `tenant_slug` and with no prior login to resolve the UUID from cannot call
    `oidc_exchange`, `oidc_refresh`, `login_client_credentials`, `introspect`, or `revoke`: per
-   [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 4 the SDK MUST raise
+   [§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 4 the SDK MUST raise
    its taxonomy error client-side rather than send a slug in `tenant_id`. Applications needing
    those five operations SHOULD construct the client in UUID form, or pass `tenant_id`
    explicitly per call. `oidc_discover`, `oidc_begin`, `sso_start`, and `sso_complete` are
@@ -3725,7 +3725,7 @@ verifier, at the `jwks_uri` the discovery document advertises.
 
    **No redirect is followed (amended 2026-10-31, C165-13; normative).** An SDK MUST NOT follow an HTTP
    redirect from a `POST` to an `/oauth2/*` endpoint; a `3xx` is surfaced as `NetworkError`
-   ([§2](#§2-error-taxonomy)). A 307/308 would re-send the form, and its credentials, to the redirect
+   ([§2](#2-error-taxonomy)). A 307/308 would re-send the form, and its credentials, to the redirect
    target. AXIAM never redirects these endpoints, so only an intermediary or a wrong base URL
    triggers it.
 
@@ -3734,7 +3734,7 @@ verifier, at the `jwks_uri` the discovery document advertises.
    `NetworkError`. Where a browser owns redirect handling and cannot be told otherwise, the README says
    so. A write, a sign-in, a refresh or a single-use credential is also not re-sent by the HTTP library
    after a dropped connection, a `408` or a `503`
-   ([§34.2](#§342-clarifications-normative-from-159) P11). **Required test:** a `307` from a sign-in and
+   ([§34.2](#342-clarifications-normative-from-159) P11). **Required test:** a `307` from a sign-in and
    from a management write to another host gives `NetworkError`, and that host sees no request.
 
    **Rationale amended 2026-09 (contract 1.41, W8).** The rule previously rested on the server
@@ -3755,15 +3755,15 @@ verifier, at the `jwks_uri` the discovery document advertises.
 
    **No session or adopted credential on `/oauth2/*` (contract 1.62; maintainer, 2026-10-16).** An
    SDK never attaches a session's bearer credential, an adopted one (a device login's token under
-   [§6.1](#§61-client-certificate-authentication-mtls) rule 11, a client-credentials adoption), or
+   [§6.1](#61-client-certificate-authentication-mtls) rule 11, a client-credentials adoption), or
    any other `Authorization` header to a request to `/oauth2/*`, beyond what **that request's own
    authentication** requires. Nothing at the token, device-authorization, introspection,
    revocation, PAR or CIBA endpoints requires one: the client's credential travels in the form
-   body, as an assertion or on the connection (this rule 3 and [§14.1](#§141-canonical-operation-set-and-endpoint-map)
+   body, as an assertion or on the connection (this rule 3 and [§14.1](#141-canonical-operation-set-and-endpoint-map)
    rule 2), and `Basic` is forbidden above. The one thing that is not excluded is a credential the
    caller hands to a single call as that call's own authentication, such as the RFC 7591 initial
    access token and the RFC 7592 `registration_access_token` of
-   [§28.12](#§2812-rfc-7592-client-configuration-operations-contract-153): it is not the client's session. The
+   [§28.12](#2812-rfc-7592-client-configuration-operations-contract-153): it is not the client's session. The
    server ignores a non-`Basic` header at the token and device endpoints, so a client that sends
    one fails nothing; the rule keeps an access token off an endpoint that reads none, which is the
    reasoning of the `Basic` prohibition above.
@@ -3771,8 +3771,8 @@ verifier, at the `jwks_uri` the discovery document advertises.
    **The session cookies and the CSRF header are covered too (contract 1.63; #710 item 1).** The
    same reasoning holds for the credential a cookie session carries. An SDK never attaches the
    session cookies (`axiam_*`) or an `X-CSRF-Token` header to a request to `/oauth2/*`: after a
-   cookie `login()` the shared jar and the CSRF forwarding of [§3](#§3-csrf-behavior) and
-   [§4](#§4-cookie-jar-requirement) are bypassed for those calls (`device_authorize`, `device_poll`,
+   cookie `login()` the shared jar and the CSRF forwarding of [§3](#3-csrf-behavior) and
+   [§4](#4-cookie-jar-requirement) are bypassed for those calls (`device_authorize`, `device_poll`,
    the token endpoint's every grant, introspection, revocation, PAR, CIBA and the RFC 7592
    operations). The server ignores both there, so nothing fails today; the rule keeps the SDK from
    depending on that, and keeps a session credential off an endpoint that authenticates the
@@ -3818,7 +3818,7 @@ verifier, at the `jwks_uri` the discovery document advertises.
    Revocation authenticates a client exactly as the token endpoint does, public clients included
    (RFC 7009 §2.1); introspection still refuses a public client (RFC 7662 §2.1). SDKs send
    `client_id` in the body and need no change — rule 3: an SDK never sends Basic. Discovery
-   advertises both endpoints' methods ([§21.5](#§215-discovery-additions-informative)).
+   advertises both endpoints' methods ([§21.5](#215-discovery-additions-informative)).
 5. **`revoke` returns no body.** Per RFC 7009 the server answers `200` for unknown, expired,
    or already-revoked tokens. `revoke` therefore returns void/`Unit`/`nil` and MUST treat a
    `200` as success — including for a token it has never issued (idempotence is the point of
@@ -3831,7 +3831,7 @@ verifier, at the `jwks_uri` the discovery document advertises.
    accept any 2xx, which is what their HTTP clients report natively); a `5xx` MUST **not** be
    treated as success and remains a `NetworkError` per §2; a `401` carrying an
    `OAuth2ErrorResponse` body is an `OAuthProtocolError` per
-   [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3. `revoke`
+   [§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3. `revoke`
    returning void does not make a server error a success.
 6. **`sso_complete` delivers the session as `Set-Cookie`.** `SsoLoginSuccessResponse` carries
    `user_id`, `session_id`, `expires_in`, and `redirect_uri` and **no token material**; the
@@ -3840,7 +3840,7 @@ verifier, at the `jwks_uri` the discovery document advertises.
 7. **The federation `nonce` never leaves the server.** `OidcStartResponse` returns
    `authorize_url`, `state`, and `expires_in_secs` only (10-min TTL, single-use `state`,
    D-22). SDKs MUST round-trip `state` unmodified into `sso_complete` and MUST NOT synthesize,
-   expect, or validate a nonce on the federation path. [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange)
+   expect, or validate a nonce on the federation path. [§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange)
    does **not** apply to `sso_start`/`sso_complete` — no ID token is returned to the SDK there.
 8. **CSRF.** `/oauth2/*` is unauthenticated, so no `axiam_csrf` cookie exists yet on a first
    call; §3 step 3 already governs this — omit the `X-CSRF-Token` header rather than inventing
@@ -3947,7 +3947,7 @@ verifier, at the `jwks_uri` the discovery document advertises.
     client (login CSRF). The server reuses a binding the client already presents, so one client may
     run several sign-ins at once. Consequences for an SDK:
 
-    - The [§4](#§4-cookie-jar-requirement) jar stores and presents the cookie, so no SDK code change
+    - The [§4](#4-cookie-jar-requirement) jar stores and presents the cookie, so no SDK code change
       is expected **where the federation calls use the jar**. The 1.66 ports found two that did not:
       the C SDK sent the federated starts and completions on the jar-withholding `/oauth2/*`
       transport, and the Swift SDK sent `sso_start`/`sso_start_oauth2` on a path that kept no
@@ -3984,7 +3984,7 @@ verifier, at the `jwks_uri` the discovery document advertises.
     Apple's form post) the failure exit carries `error=account_exists`, `state` and, when there is an
     offer, `axiam_link_offer`; both answer `303` for every such conflict, with or without an offer.
     Native sign-in and token exchange never make an offer. What the offer is good for:
-    [§38.1](#§381-semantics-normative) rules 17 and 18.
+    [§38.1](#381-semantics-normative) rules 17 and 18.
 
 13. **Federation configs may be inherited from the organization.** A config whose
     `allow_tenant_inheritance` is set and which lives in the organization-scope
@@ -4013,16 +4013,16 @@ authoritative for the public surface:
 
 | SDK type | Wire schema | Fields |
 |----------|-------------|--------|
-| `OidcConfiguration` | `OidcDiscoveryDocument` | `issuer`, `authorization_endpoint`, `token_endpoint`, `userinfo_endpoint`, `jwks_uri`, `revocation_endpoint`, `introspection_endpoint`, `response_types_supported`, `subject_types_supported`, `id_token_signing_alg_values_supported`, `scopes_supported`, `token_endpoint_auth_methods_supported`, `claims_supported`, `grant_types_supported` — all required. Contract 1.60: `revocation_endpoint_auth_methods_supported`, `introspection_endpoint_auth_methods_supported`, `revocation_endpoint_auth_signing_alg_values_supported` and `introspection_endpoint_auth_signing_alg_values_supported` MAY be modelled and are **optional** — servers before 1.0.0 omit them, so a model that requires them fails against those servers ([§21.5](#§215-discovery-additions-informative)). Contract 1.76: `token_endpoint_auth_signing_alg_values_supported` and `backchannel_authentication_request_signing_alg_values_supported` are **optional** too, for a model that carries them |
+| `OidcConfiguration` | `OidcDiscoveryDocument` | `issuer`, `authorization_endpoint`, `token_endpoint`, `userinfo_endpoint`, `jwks_uri`, `revocation_endpoint`, `introspection_endpoint`, `response_types_supported`, `subject_types_supported`, `id_token_signing_alg_values_supported`, `scopes_supported`, `token_endpoint_auth_methods_supported`, `claims_supported`, `grant_types_supported` — all required. Contract 1.60: `revocation_endpoint_auth_methods_supported`, `introspection_endpoint_auth_methods_supported`, `revocation_endpoint_auth_signing_alg_values_supported` and `introspection_endpoint_auth_signing_alg_values_supported` MAY be modelled and are **optional** — servers before 1.0.0 omit them, so a model that requires them fails against those servers ([§21.5](#215-discovery-additions-informative)). Contract 1.76: `token_endpoint_auth_signing_alg_values_supported` and `backchannel_authentication_request_signing_alg_values_supported` are **optional** too, for a model that carries them |
 | `AuthorizationRequest` | *(local, no wire form)* | `url`, `state`, `nonce`, `code_verifier` |
 | `OidcTokenSet` | `TokenResponse` | `access_token`, `token_type`, `expires_in` (required); `scope?`, `refresh_token?`, `id_token?`, `id_claims?` (optional) |
 | `IntrospectionResult` | `IntrospectionResponse` | `active` (required); `sub?`, `client_id?`, `scope?`, `token_type?`, `exp?`, `iat?` |
-| `OidcStateStore` / `MemoryOidcStateStore` | *(local, optional — rule 1)* | see [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 1 |
+| `OidcStateStore` / `MemoryOidcStateStore` | *(local, optional — rule 1)* | see [§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 1 |
 | `FederationProviderList` | `PublicFederationProvidersResponse` | `providers` (required) |
 | `FederationProvider` | `PublicFederationProvider` | `id`, `provider_kind`, `display_name`, `protocol`, `has_bundled_mark`, `inherited` (required); `button_icon?` |
 
 `id_claims` is the decoded, **already-validated** ID-token claim set (see
-[§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange)). It MUST expose at
+[§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange)). It MUST expose at
 minimum `iss`, `sub`, `aud`, `exp`, `iat`, and `nonce` when present, and MUST preserve any
 further claims the server sends in a language-idiomatic open map — the ID token's full claim
 set is not enumerated by `openapi.json` (the field is typed as an opaque string there), so SDKs
@@ -4034,7 +4034,7 @@ match it exactly. `oidc_exchange` must nevertheless replay the `redirect_uri` **
 (RFC 6749 §4.1.3), so the caller MUST remember it alongside `state`, `nonce`, and `code_verifier`
 between `oidc_begin` and `oidc_exchange` — this is a real footgun and is called out here
 deliberately. Where an SDK offers the optional `OidcStateStore`
-([§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 1), the store **entry**
+([§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 1), the store **entry**
 does carry a `redirect_uri` field and is where every SDK's framework glue parks it. Adding
 `redirect_uri` to `AuthorizationRequest` itself is a candidate for a future revision; it is
 explicitly *not* part of contract 1.5, because doing so now would change a type all eight SDKs
@@ -4044,7 +4044,7 @@ have already shipped.
 — it takes an already-fetched `OidcConfiguration` (from `oidc_discover`), the `redirect_uri`, and
 the requested scope, and returns `AuthorizationRequest`. **`client_id` is not a per-call
 argument** (corrected in contract 1.5 — contract 1.4 listed it here in error): it comes from
-client configuration, because [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange)
+client configuration, because [§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange)
 rule 4 must compare the ID token's `aud` against the *same* value and two sources could disagree.
 All eight implementing SDKs read it from client configuration. When no `client_id` is configured
 an SDK MUST fail fast with **no wire call** — either its §2 taxonomy error or its language's
@@ -4101,10 +4101,10 @@ is issued and is not governed by the client's `authn_request_params` lane. Serve
    string as its slug.
 5. **A live OP session makes it moot**: when the browser already holds a session the authorization
    endpoint answers with a code and builds no sign-in URL. A client may also register a
-   `default_idp` ([§21.2](#§212-client-registration-fields-informative)), which applies when the
+   `default_idp` ([§21.2](#212-client-registration-fields-informative)), which applies when the
    request carries no hint; a hint that resolves beats it. The SDK does neither.
 6. **Under PAR** the hint is part of the pushed request, not of the redirect:
-   [§26.2](#§262-semantics-normative) rule 8.
+   [§26.2](#262-semantics-normative) rule 8.
 
 Required tests, one per SDK, on `oidc_begin`: **`idp_hint_emitted_once`** — with `idp_hint =
 "corp-okta"` the URL's query carries `axiam_idp_hint=corp-okta` exactly once (assert on the parsed
@@ -4123,13 +4123,13 @@ changes what `oidc_begin` builds; they say what the server does with it.
   `id_token.sub` carries a `value` (or `values`) is honoured for a client registered
   `authn_request_params: "honour"` — a different signed-in user is sent to sign in, then
   answered `login_required` — and refused `invalid_request` for a `fapi2` client
-  ([§21.2](#§212-client-registration-fields-informative)). A `sub` request without a value,
+  ([§21.2](#212-client-registration-fields-informative)). A `sub` request without a value,
   and every client registered `"ignore"`, are unchanged. An SDK passes the parameter through and
   surfaces the error as it surfaces any authorization error.
 - **A `require_par` client.** An authorization request for a client registered `require_par`
   that carries no `request_uri` is refused `invalid_request` in place (`400`, never a redirect)
   before any sign-in page, whether or not the browser is signed in
-  ([§26.2](#§262-semantics-normative) rule 7).
+  ([§26.2](#262-semantics-normative) rule 7).
 - **Rate limit.** `GET /oauth2/authorize`, bare and on the per-tenant mount
   `/t/{tenant_id}/oauth2/authorize`, is rate-limited per client address by the browser-endpoint
   preset (`AXIAM__RATE_LIMIT__END_SESSION_PER_MIN`, default 30 a minute) in a bucket of its own
@@ -4148,7 +4148,7 @@ changes what `oidc_begin` builds; they say what the server does with it.
 | `oidc_exchange` | `authorization_code` | `code`, `code_verifier`, `redirect_uri`, `client_id`, `client_secret` (confidential clients only) |
 | `oidc_refresh` | `refresh_token` | `refresh_token`, `client_id`, `client_secret` (confidential clients only), `scope` (optional) |
 | `login_client_credentials` | `client_credentials` | `client_id`, `client_secret`, `scope` (optional) |
-| `login_with_provider_id_token` (contract 1.65, [§37](#§37-native-sign-in-with-a-provider-id-token-contract-165)) | `urn:axiam:params:oauth:grant-type:provider-id-token` | `client_id`, `provider`, `id_token`, `nonce`, `scope` (optional), `resource` (optional); the client's credential only if it has one |
+| `login_with_provider_id_token` (contract 1.65, [§37](#37-native-sign-in-with-a-provider-id-token-contract-165)) | `urn:axiam:params:oauth:grant-type:provider-id-token` | `client_id`, `provider`, `id_token`, `nonce`, `scope` (optional), `resource` (optional); the client's credential only if it has one |
 
 An SDK MUST NOT send form fields outside the set listed for the grant it is performing, and
 MUST omit (rather than send empty/null) any optional field the caller did not supply.
@@ -4180,7 +4180,7 @@ response carries no `id_token`.
 *(Contract 1.76, normative.)* An SDK that keeps a service account's access token and rotates that
 account's secret itself (`service_accounts.rotate_secret`) MUST drop the kept token: the rotation ends
 it. A token ended by somebody else's rotation is noticed by its `401`, and the §9 rules apply. Neither
-the token nor the old secret is tried again ([§27.18](#§2718-model-and-behaviour-notes-contract-176) (b)).
+the token nor the old secret is tried again ([§27.18](#2718-model-and-behaviour-notes-contract-176) (b)).
 
 **Two kinds of principal use `login_client_credentials`, and the token differs.**
 The `client_id` identifies either an **OAuth2 client** (`oa_…`) or a **service
@@ -4256,7 +4256,7 @@ Casing follows the §1 rules unchanged. Twelve languages are covered: the seven 
 **C# `Async` suffix (§1 "Async method naming", SDK-Q08).** C# is `*Async`-only (TAP) for every
 operation that performs I/O, exactly as it is for `GetUserInfoAsync` in the §1 map. `OidcBegin`
 is the **single deliberate exception in this section**: it performs no network I/O (see
-[§12.1](#§121-canonical-operation-set-and-endpoint-map)), so it is a synchronous
+[§12.1](#121-canonical-operation-set-and-endpoint-map)), so it is a synchronous
 `OidcBegin` with **no** `Async` suffix. No `OidcBeginAsync` may be added.
 
 **Java.** The canonical camelCase names above are the synchronous surface. Per the §1
@@ -4273,7 +4273,7 @@ prohibited (SDK-Q08).
 `oidcExchange`, `oidcRefresh`, `loginClientCredentials`, `introspect`, `revoke`, `ssoStart`,
 `ssoComplete`, `ssoProviders`, `ssoStartOauth2`, `ssoCompleteOauth2`, `ssoCompleteHandoff`);
 no `*Async` twins. **Swift**, **C**, and **C++** implement the section as of contract
-1.11 ([§12.6](#§126-swift-c-and-c-ported--contract-111)), using the names reserved for them here
+1.11 ([§12.6](#126-swift-c-and-c-ported--contract-111)), using the names reserved for them here
 while it was deferred — a port that diverged from them was never an option: **Swift** camelCase
 and **C++** snake_case exactly as the TypeScript and Rust columns above; **C** snake_case with
 the mandatory `axiam_` prefix — `axiam_oidc_discover`,
@@ -4310,7 +4310,7 @@ NOT split them across two hosts.
    `oidc_exchange` must replay it byte-identically and `AuthorizationRequest` does not carry it
    — plus, optionally, a caller-supplied `return_to`, and (*contract 1.68*) an optional
    `binding_digest`: the SHA-256 of the browser-binding cookie the login glue set, which
-   [§12.8](#§128-login-glue--browser-binding-and-return_to-contract-168) rule 1 requires the glue
+   [§12.8](#128-login-glue--browser-binding-and-return_to-contract-168) rule 1 requires the glue
    to store and the callback to compare. It is optional in the store interface so that a store
    written for 1.67 still compiles and an entry without it can be read; the §12.8 glue refuses
    such an entry at the callback. A caller-supplied store MUST persist and return it unchanged.
@@ -4324,7 +4324,7 @@ NOT split them across two hosts.
    MUST NOT appear in `Debug`/`toString`/`__repr__`/`ToString`/`String()` output, log records,
    error messages, exception payloads, stack traces, or serialized diagnostics, and MUST NOT be
    reachable through a public getter. `state` and `nonce` are **not** secrets and are exposed
-   as plain strings. See [§12.5](#§125-sensitivet-applicability) for the per-language wrapper.
+   as plain strings. See [§12.5](#125-sensitivet-applicability) for the per-language wrapper.
 3. **Error taxonomy (§2).** An `OAuth2ErrorResponse` body MUST surface as `OAuthProtocolError`
    — a language-idiomatic sub-type of `AuthError` — carrying `error` and `error_description` as
    publicly accessible fields, with `message` set to `"<error>: <error_description>"`.
@@ -4349,7 +4349,7 @@ NOT split them across two hosts.
    `AuthError` (or an `AuthError` sub-type) carrying a stable machine-readable reason code —
    `invalid_alg`, `unknown_kid`, `invalid_signature`, `invalid_issuer`, `invalid_audience`,
    `token_expired`, `nonce_mismatch`, or (*contract 1.75*) `id_token_missing` — matching the
-   [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange)
+   [§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange)
    rule that failed. Per §2's construction rules, no error raised by this section may embed a
    token, client secret, or code verifier in its message or context fields.
 
@@ -4413,7 +4413,7 @@ NOT split them across two hosts.
    raised to the 5-minute floor), and concurrent
    callers MUST share a single in-flight fetch (single-flight, using the same mechanism §9
    prescribes for that language). The document's own `issuer` value is the authoritative issuer
-   for [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange) rule 3; because
+   for [§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange) rule 3; because
    the server derives it from `AuthConfig::oauth2_issuer_url` (falling back to
    `AuthConfig::jwt_issuer`) it may legitimately differ from the base URL behind a proxy, so an
    SDK MUST NOT reject a discovery document on an issuer/base-URL mismatch. Likewise SDKs MUST
@@ -4462,9 +4462,9 @@ requirement:
    keys keep working.
 
    This rule governs every path that verifies an AXIAM signature against the JWKS: the access token
-   ([§10.1](#§101-minimum-local-verification-set-normative) rule 1), the ID token, the logout token
-   ([§12.7.3](#§1273-verify_logout_token-rules-normative) rule 1) and the Security Event Token
-   ([§32.7](#§327-the-receiver-helper-should-seven-sdks) step 3). **Required tests:** a one-key JWKS
+   ([§10.1](#101-minimum-local-verification-set-normative) rule 1), the ID token, the logout token
+   ([§12.7.3](#1273-verify_logout_token-rules-normative) rule 1) and the Security Event Token
+   ([§32.7](#327-the-receiver-helper-should-seven-sdks) step 3). **Required tests:** a one-key JWKS
    whose Ed25519 key says `alg: "ES256"` verifies nothing, and so does the same key with `alg` `""`,
    `null` or `7`; the same key with no `alg` member verifies an `EdDSA` token; a JWKS with the Ed25519 key beside an entry `{"kty":"AKP","alg":"ML-DSA-65",…}`
    still verifies an `EdDSA` token, and a token with header `alg: ML-DSA-65` naming that entry's
@@ -4496,7 +4496,7 @@ requirement:
    each with a different unknown `kid`, presented within one 60 s window, cause at most one JWKS
    fetch** and every one of them is rejected (the test holds an injected or mocked clock still
    while it presents them, so it passes for any window of the rule's 30–60 s); the discovery document is served from its
-   [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 6 cache, not re-read.
+   [§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 6 cache, not re-read.
    Then, with the clock (injected or mocked, never slept) past the window and the mock serving a
    rotated set, a token carrying the new `kid` is accepted after one fetch — the half that proves
    the SDK did not "fix" the rule into "never re-fetch". Concurrency is not what this tests:
@@ -4509,7 +4509,7 @@ requirement:
    by default and **at most 300 s**: a larger configured or advertised value is clamped down to
    300 s, never honoured, and a smaller one is honoured. A clamped **configured** TTL is a
    caller-supplied value the contract clamps, so the SDK emits one `config_clamped` event for it
-   at construction ([§19](#§19-telemetry-hooks-d5) rule 6: the setting's name, the value asked for,
+   at construction ([§19](#19-telemetry-hooks-d5) rule 6: the setting's name, the value asked for,
    300 s in force, and this rule as the limit); clamping an advertised `max-age` is not a caller
    setting and emits nothing. (The server's `/oauth2/jwks` advertises
    `max-age=300` by default, and the clamp keeps the stale bound below within the ten minutes
@@ -4582,12 +4582,12 @@ requirement:
    honored when present. Permitted clock skew is at most 60 seconds in either direction and
    MUST NOT be configurable above that bound (a larger configured value MUST be clamped down,
    not rejected). *(Contract 1.75:)* a value that is not finite follows
-   [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite",
+   [§10.1](#101-minimum-local-verification-set-normative), "A tolerance that is not finite",
    which also allows refusing it. *(Contract 1.75:)* `exp`, `nbf` and `iat` are first
-   checked as [§10.1](#§101-minimum-local-verification-set-normative), "Time claims", says, and a refusal reports `token_expired`. Clarified in contract 1.5: `exp` and `iat` are both treated as **required** —
+   checked as [§10.1](#101-minimum-local-verification-set-normative), "Time claims", says, and a refusal reports `token_expired`. Clarified in contract 1.5: `exp` and `iat` are both treated as **required** —
    an ID token missing either is rejected — and every failure of this rule reports the single
    reason code `token_expired`, per the closed-vocabulary note in
-   [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3.
+   [§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3.
 6. **Nonce.** The `nonce` claim MUST be present and MUST equal, by constant-time comparison,
    the nonce the caller received from `oidc_begin` and passed into `oidc_exchange`. This is
    mandatory for `oidc_exchange` — the helper always requests the `openid` scope, so the server
@@ -4595,14 +4595,14 @@ requirement:
    apply to any `id_token` present and rule 6 is skipped (OIDC Core §12.2 does not require a
    `nonce` in a refresh-issued ID token).
 7. **All-or-nothing failure.** On failure of *any* rule above, the SDK MUST raise `AuthError`
-   with the matching reason code from [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks)
+   with the matching reason code from [§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks)
    rule 3 and MUST **discard the entire token set** — the `access_token` and `refresh_token`
    from the same response MUST NOT be returned to the caller, adopted as the client's
    credential, or written to any store. There is no partial success, and no "validation
    disabled" or "skip ID-token checks" option may exist on any public API.
 8. **Subject (contract 1.75).** `sub` MUST be present and MUST be a non-empty JSON string. A
    missing `sub`, a non-string one and `""` are refused with `invalid_signature` (the catch-all of
-   [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3), and rule 7 applies to
+   [§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3), and rule 7 applies to
    this refusal too. It applies to any ID token the SDK validates. **Required test:** each of the three
    shapes, otherwise valid, yields no token set.
 9. **The ID token is there (contract 1.75).** When the authorization request asked for
@@ -4612,13 +4612,13 @@ requirement:
    an expected nonce (rule 6). This does not apply to a refresh. **Required test:** a `200` without
    `id_token`, otherwise complete, yields that error and no token set.
 
-[§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange) does not apply to
+[§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange) does not apply to
 `sso_start`/`sso_complete`: the federation flow returns the session as `Set-Cookie` and no ID
-token reaches the SDK ([§12.1](#§121-canonical-operation-set-and-endpoint-map) note 7).
+token reaches the SDK ([§12.1](#121-canonical-operation-set-and-endpoint-map) note 7).
 
 ### §12.5 `Sensitive<T>` applicability
 
-The five fields named in [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks)
+The five fields named in [§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks)
 rule 2 — `access_token`, `refresh_token`, `id_token`, `client_secret`, `code_verifier` — use
 the **same concrete wrapper this contract already specifies per language in §7**; §12 defines
 no new mechanism. Concretely: Rust newtype `Sensitive<T>` with custom `Debug`/`Display`;
@@ -4639,7 +4639,7 @@ other structured serialization of `OidcTokenSet`, `AuthorizationRequest`, or an
 
 **This section previously deferred §12 in these three SDKs. Contract 1.11 reverses that.**
 `axiam-swift-sdk`, `axiam-c-sdk`, and `axiam-cplusplus-sdk` implement §12 in full, using the
-names already reserved for them in [§12.2](#§122-per-language-naming-map), and satisfy
+names already reserved for them in [§12.2](#122-per-language-naming-map), and satisfy
 §12.1–§12.5 unchanged. Their conformance statements say §1–§12 alongside whatever else they
 ship.
 
@@ -4751,7 +4751,7 @@ below is required, and each exists because skipping it has a name:
    `kid` and is therefore refused, as §12.4 rule 2 already required. *(Informative: ten SDKs
    refused it already. The C SDK's key lookup falls back to the only key of a one-key JWKS on
    the ID-token and logout paths, so it accepted a pre-1.69 logout token; that fallback is a §12.4
-   rule 2 defect and goes with this rule.)* **Rules 10 and 11 of [§10.1](#§101-minimum-local-verification-set-normative)
+   rule 2 defect and goes with this rule.)* **Rules 10 and 11 of [§10.1](#101-minimum-local-verification-set-normative)
    still do not apply on this path**: the logout token's `typ` is `logout+jwt`, not `at+jwt`, and
    a verifier shared with the access-token path applies them there only. `typ` is not a
    `verify_logout_token` rule either: what tells a logout token from an ID token is rule 3
@@ -4771,7 +4771,7 @@ below is required, and each exists because skipping it has a name:
    **Required test:** `sub: ""`, and `sid: 7` beside a good `sub`, are each refused.
 6. **`exp` MUST be in the future** and `iat` recent (AXIAM issues a 120 s
    lifetime); an SDK SHOULD apply the same freshness tolerance as §13. *(Contract 1.75:)* both
-   are first checked as [§10.1](#§101-minimum-local-verification-set-normative), "Time claims", says.
+   are first checked as [§10.1](#101-minimum-local-verification-set-normative), "Time claims", says.
    *(Contract 1.75:)* a `nbf` that is present and in the future by more than the leeway of §10.1
    rule 7 (at most 60 s) is refused, as on the access-token path; an absent one is valid (AXIAM's
    logout token carries none). **Required test:** `nbf` one hour ahead is refused.
@@ -4801,7 +4801,7 @@ server refuses to make, and SDK documentation MUST say so.
 Both are synchronous where the language has the distinction (as `oidc_begin`
 is): neither performs network I/O of its own, so C# takes no `Async` suffix
 here. Swift, C and C++ deferred §12.7 with §12 through contract 1.10; since
-their 1.11 port ([§12.6](#§126-swift-c-and-c-ported--contract-111)) the same
+their 1.11 port ([§12.6](#126-swift-c-and-c-ported--contract-111)) the same
 SHOULD applies to them as to everyone else.
 
 #### §12.7.5 `Sensitive<T>` applicability
@@ -4847,7 +4847,7 @@ delivery would break a legitimate retry.
 
 **What this governs.** Seven SDKs ship framework "Login with AXIAM" glue on top of the §12
 operations: a **login route** that calls `oidc_begin`, parks the entry in an `OidcStateStore`
-([§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 1) and redirects to
+([§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 1) and redirects to
 AXIAM; and a **callback route** that consumes the entry by `state`, calls `oidc_exchange`, runs
 the application's **success callback** (where the application creates its own session) and
 redirects. They are TypeScript (Express `oidcLoginHandlers`, Fastify `oidcLoginPlugin`), Python
@@ -4866,7 +4866,7 @@ callback ran with the attacker's tokens during the victim's request (login CSRF;
 to the `return_to` the login request supplied, unvalidated, so a link to the application's real
 login route ended, after a genuine sign-in, on an attacker's origin (open redirect; C6). The
 server closed the first gap in its own federation flow in contract 1.66 with
-`__Host-axiam_fed_bind` ([§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 12b);
+`__Host-axiam_fed_bind` ([§12.1](#121-canonical-operation-set-and-endpoint-map) rule 12b);
 rule 1 is the same discipline for the relying party.
 
 1. **Browser binding (normative; C7).**
@@ -4962,7 +4962,7 @@ rule 1 is the same discipline for the relying party.
      redirected to and `https://evil.example/x` still is not.
 
 5. **The tenant of the exchange (contract 1.75, normative).** The callback's code exchange
-   carries the tenant ([§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 4),
+   carries the tenant ([§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 4),
    and an application that never signed in has none to resolve. Each packaged handler takes an
    **optional tenant id**. The tenant is that option; else the client's configured tenant when that is a
    UUID; else the tenant UUID an earlier login resolved, as §12.3 rule 4 allows. Only when there is
@@ -4978,7 +4978,8 @@ rule 1 is the same discipline for the relying party.
    query except an `error` that is one of the codes of RFC 6749 §4.1.2.1 or §5.2, compared exactly; any
    other value, and every `error_description`, is replaced by a fixed text. The status and the `error`
    member of the body stay as they are. An answer to a later failure (the exchange, the checks of the ID
-   token, the transport) likewise carries no text of the token endpoint and none of an exception. The glue
+   token, the transport) likewise carries no text of the token endpoint, except such a code, and none of an
+   exception. The glue
    MAY log what it received, with control characters removed or escaped. Codes of OpenID Connect such as
    `login_required` are not on the list; the SDK's own glue never asks for `prompt=none`. **Required test:** `error=x&error_description=<text>` answers `401`, and the body
    contains neither value; `error=access_denied` may be named.
@@ -5016,7 +5017,7 @@ The delivery `POST` carries:
 type; `v1` covers neither. A server older than contract 1.75 (before AXIAM 1.8.0) sends `v1` only. The
 server keeps sending `v1` for the whole of major version 1. After a secret change it signs with the new and
 the previous secret until the grace window ends (`secret_grace_secs`, default 24 hours, at most 7 days,
-[§27.17](#§2717-model-and-behaviour-notes-contract-175) (k)), so a version MAY occur twice, the current
+[§27.17](#2717-model-and-behaviour-notes-contract-175) (k)), so a version MAY occur twice, the current
 secret first. Every attempt of one delivery has a new `t` and new signatures.
 
 **A receiver is registered at its final URL (contract 1.60, informative).** AXIAM does not
@@ -5074,7 +5075,7 @@ version that verified and the signed delivery id.
 5. **Freshness is two-sided.** Reject when `abs(now - t) > tolerance`, so a
    future-dated timestamp is rejected as well as a stale one. *(Contract 1.75:)* a
    `tolerance` that is not finite follows
-   [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite".
+   [§10.1](#101-minimum-local-verification-set-normative), "A tolerance that is not finite".
 6. **Fail closed and quiet.** Return a typed error or `false`; never surface
    the expected signature in an error message, and never log the secret or the
    computed MAC at any level.
@@ -5142,7 +5143,7 @@ scope**: it is the AXIAM console's job, not an SDK's. **Contract 1.60:** those t
 a console sign-in only — an access token AXIAM minted for an OAuth2 client (one carrying a
 `client_id` claim, from the code, refresh or CIBA grant) is answered `403` with `error`
 `authorization_denied` before the user code is looked up, as the CIBA approval routes are
-([§33.3](#§333-server-rules-every-sdk-can-observe-normative) rule 16). **Corrected in contract
+([§33.3](#333-server-rules-every-sdk-can-observe-normative) rule 16). **Corrected in contract
 1.62, and again in 1.63 (informative):** an access token of the **device grant** carries a
 `client_id` claim (RFC 9068 §2.2; contract 1.63 — through 1.1.0 it carried none, which 1.62's text
 recorded) and **no** `sid` claim, because the user approved the grant in another browser and the
@@ -5160,11 +5161,11 @@ client registered with `dpop_bound_access_tokens`, the refresh token the server 
 device grant, the authorization-code grant or a refresh is bound to the key whose proof the request
 carried (RFC 9449 §5): a refresh MUST carry a proof by that key. A proof by another key, a refresh
 token issued before 1.1.1, and one issued while the client was still confidential (before an
-administrator made it public, [§28.12.2](#§28122-rules-normative) rule 7) are each `400
+administrator made it public, [§28.12.2](#28122-rules-normative) rule 7) are each `400
 invalid_grant`, which an SDK MUST treat as a **terminal refresh failure that requires a new
-authorization** and not as an expired session ([§21.7.4](#§2174-the-refresh-token-of-a-public-client-is-bound-to-its-key-contract-163)).
+authorization** and not as an expired session ([§21.7.4](#2174-the-refresh-token-of-a-public-client-is-bound-to-its-key-contract-163)).
 A confidential client's refresh is unchanged. The SDKs generate no proof today
-([§21.9](#§219-per-sdk-dpop-posture)), so this binds none of the eleven in practice.
+([§21.9](#219-per-sdk-dpop-posture)), so this binds none of the eleven in practice.
 
 Server documentation: [`docs/api/device-flow.md`](../docs/api/device-flow.md).
 
@@ -5174,7 +5175,7 @@ Server documentation: [`docs/api/device-flow.md`](../docs/api/device-flow.md).
 |---|---|---|---|
 | `device_authorize` | `POST /oauth2/device_authorization?tenant_id=<uuid>` | `application/x-www-form-urlencoded` / `DeviceAuthorizationRequest` | `200` `DeviceAuthorizationResponse` |
 | `device_poll` | `POST /oauth2/token?tenant_id=<uuid>` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` | `application/x-www-form-urlencoded` / `TokenRequest` | `200` `TokenResponse` |
-| `device_login` | the two above, composed — see [§14.3](#§143-device_login--the-composed-helper) | — | `200` `TokenResponse` |
+| `device_login` | the two above, composed — see [§14.3](#143-device_login--the-composed-helper) | — | `200` `TokenResponse` |
 
 **Client authentication (contract 1.62, normative; it replaces 1.60's "`device_authorize` is
 unauthenticated … SDKs MUST NOT send `client_secret` on it").** Since 1.1.0 both endpoints
@@ -5189,9 +5190,9 @@ every other grant (RFC 8628 §3.1 and §3.4, which apply RFC 6749 §3.2.1):
 2. **An SDK client configured with a credential** — a client secret, a `private_key_jwt` key or an
    mTLS certificate, the same configuration its other token requests use — sends that credential
    at **both** `device_authorize` **and** `device_poll`, by the same rules as its other token
-   requests: the secret as `client_secret` in the form body ([§12.1](#§121-canonical-operation-set-and-endpoint-map)
-   rule 3), an assertion as [§21.8](#§218-private_key_jwt-client-authentication-contract-116-rfc-7523-§22)
-   describes, a certificate on the connection as [§21.3](#§213-authenticating-as-an-mtls-client-informative)
+   requests: the secret as `client_secret` in the form body ([§12.1](#121-canonical-operation-set-and-endpoint-map)
+   rule 3), an assertion as [§21.8](#218-private_key_jwt-client-authentication-contract-116-rfc-7523-22)
+   describes, a certificate on the connection as [§21.3](#213-authenticating-as-an-mtls-client-informative)
    describes. An SDK sends a credential **only** when its caller configured one: it never borrows
    a secret from another configuration and never invents one.
 
@@ -5200,7 +5201,7 @@ every other grant (RFC 8628 §3.1 and §3.4, which apply RFC 6749 §3.2.1):
    registered `client_secret_basic` sends its secret **in the form body** (`client_secret`) at both
    device endpoints, as it does at `/token`; `private_key_jwt` sends the assertion; an mTLS client
    presents its certificate. **No SDK sends `Authorization: Basic` to either endpoint, whatever the
-   client is registered for**: [§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 3 stands
+   client is registered for**: [§12.1](#121-canonical-operation-set-and-endpoint-map) rule 3 stands
    for these two routes as for every other `/oauth2/*` one. The server accepts either form of a
    secret at the device endpoints, as it does at `/token`; only the SDK's choice is fixed, and the
    choice is the form body.
@@ -5211,7 +5212,7 @@ every other grant (RFC 8628 §3.1 and §3.4, which apply RFC 6749 §3.2.1):
    client, a client of a tenant that no longer exists, a failed or missing credential, a credential
    sent by a public client, and — at the poll — a missing proof or certificate for a bound client
    and a client that no longer holds the device grant (removing the grant type refuses an approved
-   grant) ([§14.2](#§142-polling-normative--the-part-implementations-get-wrong) rules 5 and 8). At
+   grant) ([§14.2](#142-polling-normative--the-part-implementations-get-wrong) rules 5 and 8). At
    `device_authorize` a client that does not hold the grant is `400 unauthorized_client`.
    None of these spends or reveals a device grant.
 
@@ -5229,7 +5230,7 @@ A client that is public by registration cannot be changed to confidential, and a
 client that holds the grant and sends no credential is refused: a deployment upgraded to 1.1.0 finds
 out at its devices' next request. **Contract 1.63 (#675):** the reverse is possible in **one** case.
 The administrator's `PUT /api/v1/oauth2-clients/{id}` (`oauth2_clients.update`,
-[§27](#§27-management-api-m1)) admits `token_endpoint_auth_method: "none"` on a confidential
+[§27](#27-management-api-m1)) admits `token_endpoint_auth_method: "none"` on a confidential
 client whose stored row **and** resulting row hold the device grant and nothing but
 `refresh_token`; the server clears the client's secret and keeps its `client_id`, and the client's
 devices then send `client_id` alone (rule 1). Every other change across the line — a client that
@@ -5278,13 +5279,13 @@ and terminal:
    to the §2 mapping. **The `401 invalid_client` of the sixth row (contract 1.62)** is dispatched
    the same way: it carries an `OAuth2ErrorResponse`, so §2's `/oauth2/*` row makes it an
    `OAuthProtocolError` and not an `AuthError`, and it does **not** enter the §9 refresh guard
-   ([§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3): a failed client
+   ([§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3): a failed client
    authentication is not an expired session, and retrying cannot fix it.
 6. **`5xx` and transport failures remain §2 `NetworkError`** and are **not** terminal —
    they are retried under the bounded read-only retry policy of
-   [§16](#§16-retry-policy-d5), then surfaced. **A `5xx` is a transport failure whatever its
+   [§16](#16-retry-policy-d5), then surfaced. **A `5xx` is a transport failure whatever its
    body (*contract 1.64 (amended)*; C164-16):** the status is read before the body, as
-   [§34.2](#§342-clarifications-normative-from-159) P8 says for `ciba_poll`, and AXIAM's own token
+   [§34.2](#342-clarifications-normative-from-159) P8 says for `ciba_poll`, and AXIAM's own token
    endpoint answers an internal failure `500 {"error":"server_error"}`, which does not end the flow
    although rule 5 would dispatch an `error` member at any other status. A server restart mid-flow must not lose a
    grant the user has already approved. Per §16.2 that budget is **per poll attempt** and is
@@ -5294,7 +5295,7 @@ and terminal:
    informative).** The poll that would redeem an approved grant asks first whether the account
    the grant was issued for may still sign in: a user suspended, locked out (including by
    brute-force lockout) or deleted between the approval and the poll is answered `invalid_grant`,
-   nothing is minted and the code is spent, as for the CIBA grant ([§33.3](#§333-server-rules-every-sdk-can-observe-normative)
+   nothing is minted and the code is spent, as for the CIBA grant ([§33.3](#333-server-rules-every-sdk-can-observe-normative)
    rule 12). The row above is unchanged and terminal; the description differs and is the server's.
    A poll that follows may be answered `slow_down` first, when it comes inside the interval. An
    SDK needs no change.
@@ -5304,12 +5305,12 @@ and terminal:
    registered for mTLS gets one bound to its certificate (`cnf.x5t#S256`). The proof (a fresh one
    for each poll, as for any other token request) or the certificate MUST accompany each poll;
    a poll without what the registration asks for is refused `401 invalid_client`, not answered
-   with a bearer token. An SDK that implements the client role of [§21.7](#§217-dpop-sender-constrained-tokens-contract-116-rfc-9449)
+   with a bearer token. An SDK that implements the client role of [§21.7](#217-dpop-sender-constrained-tokens-contract-116-rfc-9449)
    sends the proof here as it does at `/oauth2/token`, and reads `token_type` as the response
    says (§21.7.1: never assuming `Bearer`); one that declines it (§21.7.3) cannot drive such a
    client and surfaces the refusal as rule 5 says. A `fapi2` client meets its profile's
    token-request rules as at every other grant. *(Contract 1.62, 2026-10-16: no SDK generates
-   proofs, [§21.9](#§219-per-sdk-dpop-posture), so this sentence binds none of the eleven today.)*
+   proofs, [§21.9](#219-per-sdk-dpop-posture), so this sentence binds none of the eleven today.)*
 
 9. **A `429` on `/oauth2/token` is `rate_limit_exceeded`, never `slow_down` (contract 1.63;
    #685, informative).** A request that exceeds the route's limit — the poll included, from any
@@ -5319,7 +5320,7 @@ and terminal:
    (RFC 8628 §3.5). Through 1.1.0 a second bucket answered `429 slow_down` to a request that carried
    no client credential; it is gone. An SDK dispatches on the `error` field as rule 5 says, so the
    `429` is the §2 `OAuthProtocolError` with `error == "rate_limit_exceeded"` (the same body
-   [§33.3](#§333-server-rules-every-sdk-can-observe-normative) rule 13 describes for the
+   [§33.3](#333-server-rules-every-sdk-can-observe-normative) rule 13 describes for the
    per-address bucket), and **only the `400` raises the interval**: an SDK MUST NOT read a `429`
    as the polling signal.
 
@@ -5327,7 +5328,7 @@ and terminal:
    `429 rate_limit_exceeded` on a poll is **not terminal**: the loop waits `Retry-After` (a
    minimum, capped at the `expires_in` deadline of rule 4), counts the wait as one interval, does
    **not** raise the interval for it, and polls again. It mirrors
-   [§33.7](#§337-retry-and-polling-normative) rule 5 for CIBA. The single `device_poll` call still
+   [§33.7](#337-retry-and-polling-normative) rule 5 for CIBA. The single `device_poll` call still
    raises the `OAuthProtocolError` of the paragraph above; it is the loop (`device_login`, and any
    SDK loop around `device_poll`) that waits. **The status decides, not the body (*contract 1.64
    (amended)*; C164-04):** any `429` on a poll is this wait, whatever its body names, and a `429`
@@ -5347,9 +5348,9 @@ Normative shape (naming per each language's §1 convention):
    **before** polling begins — via a callback, an emitted event, or a returned handle the
    caller polls itself. An SDK MUST NOT print them to stdout on the caller's behalf, and MUST
    NOT begin polling before the caller has had the chance to display them.
-3. Poll per [§14.2](#§142-polling-normative--the-part-implementations-get-wrong) until a
+3. Poll per [§14.2](#142-polling-normative--the-part-implementations-get-wrong) until a
    terminal outcome. *(Contract 1.75:)* The loop belongs to the session in effect when it
-   was started, and a session change abandons it ([§9](#§9-single-flight-refresh-guard) rule 10).
+   was started, and a session change abandons it ([§9](#9-single-flight-refresh-guard) rule 10).
 4. On success, **return the token set**. Whether the SDK also adopts it as the client's own
    credential is the **same MAY** as `login_client_credentials` adoption in §12.1, and an SDK
    MUST follow whichever posture it already took there rather than inventing a second one.
@@ -5407,13 +5408,13 @@ completes with the token set, and that **the interval is unchanged**: the poll a
 scheduled at the interval the loop held before it, not five seconds longer. A second case: a
 `Retry-After` past the `expires_in` deadline is capped at the deadline and the loop raises the
 typed `expired_token` outcome of rule 4, at once or after serving the capped wait (as
-[§33.7](#§337-retry-and-polling-normative) rule 5 allows), and sends nothing after the deadline.
+[§33.7](#337-retry-and-polling-normative) rule 5 allows), and sends nothing after the deadline.
 A third case (*contract 1.64 (amended)*): a `429` whose body says `slow_down`, then `200`, does
 not raise the interval.
 
 **The device poll is §16-retried inside the attempt** (*contract 1.64 (amended)*; C164-35; §14.2
-rule 6, [§16.1](#§161-the-policy-normative--every-value-here-is-binding),
-[§16.2](#§162-what-is-eligible-normative)), against a mocked server with retry enabled (the default):
+rule 6, [§16.1](#161-the-policy-normative--every-value-here-is-binding),
+[§16.2](#162-what-is-eligible-normative)), against a mocked server with retry enabled (the default):
 the mock answers a `device_poll` with `500 {"error":"server_error","error_description":…}` twice
 and then `200` with the tokens. Assert that a single `device_poll` makes **three requests** (the
 attempt cap of §16.1 is 3 in total) and returns the token set, and that `device_login` completes
@@ -5425,8 +5426,8 @@ mock answers `429` and the poll makes one request, the wait being the loop's (ru
 disabled, a `5xx` makes one request per poll.
 
 **Contract 1.62, no session or adopted credential on `/oauth2/*`** (maintainer, 2026-10-16;
-[§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 3, last paragraph), against a mocked
-server: **adopt a credential** (a device login, [§6.1](#§61-client-certificate-authentication-mtls)
+[§12.1](#121-canonical-operation-set-and-endpoint-map) rule 3, last paragraph), against a mocked
+server: **adopt a credential** (a device login, [§6.1](#61-client-certificate-authentication-mtls)
 rule 11) and, in a second run, **sign in** (a password login, so that a session exists), then run
 `device_authorize`, `device_poll` and one token request (`oidc_refresh` or `login_client_credentials`),
 and assert that **none of the three requests carries an `Authorization` header**. As the control, the
@@ -5434,7 +5435,7 @@ same client's next management request carries the adopted credential or the sess
 cannot pass for want of one.
 
 **Contract 1.63, no session cookie and no CSRF header on `/oauth2/*`** (#710 item 1;
-[§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 3, last paragraph), against a mocked
+[§12.1](#121-canonical-operation-set-and-endpoint-map) rule 3, last paragraph), against a mocked
 server that sets the session cookies (`axiam_*`, `axiam_csrf`) on the sign-in response: **sign in
 with a cookie login** so that the client's jar holds them and its CSRF forwarding is armed, then run
 `device_authorize`, `device_poll` and one token request (`oidc_refresh` or
@@ -5451,10 +5452,10 @@ and `client_secret_basic` the client is registered for (maintainer, 2026-10-16);
 credential at either, and is not refused client-side; `device_poll` sends `client_id` on every
 poll; a `401` with `{"error":"invalid_client"}` from either operation raises `OAuthProtocolError`
 with that `error`, makes exactly one request (no retry), and does not enter the §9 refresh guard;
-and, for an SDK that generates DPoP proofs (none does at 1.62, [§21.9](#§219-per-sdk-dpop-posture)), a
+and, for an SDK that generates DPoP proofs (none does at 1.62, [§21.9](#219-per-sdk-dpop-posture)), a
 bound client's poll carries a proof and a response with `token_type: DPoP` is surfaced as such.
 
-An SDK that implements the [§14.3](#§143-device_login--the-composed-helper) rule-4 adoption
+An SDK that implements the [§14.3](#143-device_login--the-composed-helper) rule-4 adoption
 MAY additionally assert the client is authenticated afterwards, and an SDK that gates adoption
 behind a flag MUST assert both states — adopted when set, untouched when not. An SDK that does
 not adopt MUST NOT be read as failing this section. *(Errata, contract 1.7: this test
@@ -5493,7 +5494,7 @@ four optional strings in positional order is a bug waiting to be written.
 
 **`subject_token_type` is required, and has no default.** Through contract 1.12 it was not a
 parameter at all: every SDK sent `…:access_token` unconditionally, which was true by
-construction while an AXIAM access token was the only admissible subject token. [§15.7](#§157-external-idp-subject-tokens-x4)
+construction while an AXIAM access token was the only admissible subject token. [§15.7](#157-external-idp-subject-tokens-x4)
 ended that, and a defaulted type would mean the SDK guessing which kind of credential the
 caller holds — the one thing §15.7 forbids. Requiring it moves the guess to the only party who
 cannot get it wrong. Pass `urn:ietf:params:oauth:token-type:access_token` explicitly for the
@@ -5523,7 +5524,7 @@ slug-only-client consequence apply unchanged.
    token.
 5. **The exchanged token is not the client's session.** `token_exchange` MUST NOT adopt the
    returned token as the SDK client's own credentials — not even in an SDK whose
-   `login_client_credentials` and [§14.3](#§143-device_login--the-composed-helper)
+   `login_client_credentials` and [§14.3](#143-device_login--the-composed-helper)
    `device_login` do adopt, and not behind an opt-in flag. This is a MUST NOT where those are
    a MAY. It is a token to *hand onward* in one outbound call; adopting it would
    silently re-privilege every subsequent call the client makes.
@@ -5572,7 +5573,7 @@ slug-only-client consequence apply unchanged.
    obtain it with the same client's `client_credentials` grant.
 10. **Exchanged tokens carry `client_id` and `axiam_exchanged`, and are never actors (contract 1.65;
     informative; no SDK change; #819, D-N9).** The access token a same-domain exchange or an
-    external one ([§15.7](#§157-external-idp-subject-tokens-x4)) issues now carries the RFC 9068 §2.2
+    external one ([§15.7](#157-external-idp-subject-tokens-x4)) issues now carries the RFC 9068 §2.2
     `client_id` claim, which is the **exchanging** client's, and the marker `axiam_exchanged: true`;
     introspection echoes `client_id` (it does not echo the marker). Such a token is **never** accepted
     as an `actor_token`: a marked token, one carrying `act`, and one carrying `ext_exchange` are each
@@ -5588,7 +5589,7 @@ slug-only-client consequence apply unchanged.
     the form parameter `axiam_client_ip`, and omitted when the caller gives none. It is the address of
     the end user as the calling backend saw it: one IPv4 or IPv6 address, no port and no list. The
     server records it as `client_ip_unverified`, next to the backend's own address, in its audit
-    events and in the reactor events of the exchange ([§22.3](#§223-the-event-server--reactor)). No
+    events and in the reactor events of the exchange ([§22.3](#223-the-event-server--reactor)). No
     authorization, rate-limit, lockout or network-segment decision uses it. A malformed, empty or
     repeated value is `invalid_request`. An SDK passes it as given, never fills it from a request
     header by itself, and does not log it. A server older than contract 1.75 ignores it. Every other grant
@@ -5602,14 +5603,14 @@ before falling back to the status-code mapping:
 | `error` | Meaning |
 |---|---|
 | `invalid_request` | malformed, unsupported `subject_token_type`/`requested_token_type`, `audience`/`resource` disagree, the `act` chain is already at depth 3, or the `actor_token` was not issued to the exchanging client (§15.2 rule 9); *(contract 1.75)* a malformed, empty or repeated `axiam_client_ip` (§15.2 rule 11) |
-| `invalid_grant` | subject or actor token invalid, expired, or from another tenant; *(contract 1.74)* a user's subject or actor token whose session has ended or whose account may no longer act (locked, inactive, deleted); *(contract 1.75)* a UMA requesting-party token (RPT, [§20](#§20-uma-20--protection-api-and-ticket-grant-x2)) as subject or actor token; a `token.pre_issue` veto; on the external exchange (§15.7) also a `login.post_auth` veto, `fail_closed` failure or `require_mfa` answer (§22.5) |
+| `invalid_grant` | subject or actor token invalid, expired, or from another tenant; *(contract 1.74)* a user's subject or actor token whose session has ended or whose account may no longer act (locked, inactive, deleted); *(contract 1.75)* a UMA requesting-party token (RPT, [§20](#20-uma-20--protection-api-and-ticket-grant-x2)) as subject or actor token; a `token.pre_issue` veto; on the external exchange (§15.7) also a `login.post_auth` veto, `fail_closed` failure or `require_mfa` answer (§22.5) |
 | `invalid_scope` | a requested scope the subject does not hold, or an empty intersection |
 | `invalid_target` | `audience`/`resource` not registered to this client |
 | `unauthorized_client` | client not registered for the grant, or impersonation without the grant |
 | `invalid_client` | client authentication failed |
 
 **Liveness and reactors (contract 1.74, informative; SB-18, wave-5 F2;
-[§34.18](#§3418-contract-174--security-audit-2026-12-16-remediation) (f)).** A same-domain exchange
+[§34.18](#3418-contract-174--security-audit-2026-12-16-remediation) (f)).** A same-domain exchange
 re-checks a user subject or actor token the way a REST request would — the token's session must be
 live and its account allowed to act — and refuses with one generic `invalid_grant`; the exchanged
 token carries the subject's `sid`, so it stops introspecting active when that session ends, and it
@@ -5672,7 +5673,7 @@ MUST NOT default `subject_token_type` on the caller's behalf. Which kind of toke
 holds is something only the caller knows, and a wrong guess here is the difference between a
 request that is refused and one that is silently reinterpreted.
 
-**This is enforced by making the parameter required** ([§15.1](#§151-canonical-operation-and-endpoint-map)),
+**This is enforced by making the parameter required** ([§15.1](#151-canonical-operation-and-endpoint-map)),
 not merely by documenting a prohibition. An optional parameter with a sensible-looking default
 is a default an SDK applies on every call where the caller said nothing — which is exactly the
 guess this clause forbids, relocated from the SDK's code into its signature. Where the language
@@ -5753,8 +5754,8 @@ the two the language admits.
 
 **Requirement level: MUST (v1.0).**
 
-Two earlier clauses — [§11.2](#§112-semantics-normative-identical-in-all-sdks) rule 5 and
-[§14.2](#§142-polling-normative--the-part-implementations-get-wrong) — instruct SDKs to retry
+Two earlier clauses — [§11.2](#112-semantics-normative-identical-in-all-sdks) rule 5 and
+[§14.2](#142-polling-normative--the-part-implementations-get-wrong) — instruct SDKs to retry
 "under the SDK's existing bounded read-only retry policy". **No such policy was ever defined
 here.** The survey behind this section was wrong three times before it was right, and the
 way it was wrong is itself the argument for §16.7's wire-count requirement.
@@ -5844,7 +5845,7 @@ both disqualifying on their own:
    replays a spent credential, which the server correctly refuses — turning a recoverable
    blip into a hard `invalid_grant` the caller cannot interpret.
 
-`refresh` is additionally out of scope because [§9](#§9-single-flight-refresh-guard) rule 3
+`refresh` is additionally out of scope because [§9](#9-single-flight-refresh-guard) rule 3
 already forbids it by name ("no retry loop"). **§16 does not amend §9.** The two mechanisms
 compose in one direction only: the operation *inside* a §9 refresh-then-retry may itself be
 retried per §16 if it is eligible, but a §9 refresh MUST NOT be re-attempted under §16, and
@@ -5875,16 +5876,16 @@ errors carry no status. An SDK whose errors *do* carry the status MUST NOT retry
 
 ### §16.4 Interaction with the fail-closed rule
 
-[§11.2](#§112-semantics-normative-identical-in-all-sdks) rule 5 requires the route guard to
+[§11.2](#112-semantics-normative-identical-in-all-sdks) rule 5 requires the route guard to
 **fail closed** — deny with `503 authz_unavailable` — when the authz endpoint is unreachable.
 §16 does not soften that. *(Contract 1.75:)* a waiting retry is abandoned when the session
-changes, an in-place tenant switch included ([§9](#§9-single-flight-refresh-guard) rule 10, test 18). The retry budget is spent *first*; when it is exhausted the guard
+changes, an in-place tenant switch included ([§9](#9-single-flight-refresh-guard) rule 10, test 18). The retry budget is spent *first*; when it is exhausted the guard
 denies. An SDK MUST NOT extend the budget because the caller is a guard, and MUST NOT admit a
 request because retries were attempted.
 
 ### §16.5 Observability
 
-Every retry MUST emit the `retry` telemetry event of [§19](#§19-telemetry-hooks-d5) when the
+Every retry MUST emit the `retry` telemetry event of [§19](#19-telemetry-hooks-d5) when the
 caller has installed a hook. A retried-then-succeeded operation is otherwise **invisible** —
 the caller sees a slow success and no signal at all that the server is failing. That silence
 is the standing objection to automatic retry, and the hook is what answers it.
@@ -5923,7 +5924,7 @@ the budget is exhausted; a `retry` telemetry event is emitted per retry.
 
 **Requirement level: MAY (v1.0). Disabled by default.**
 
-[§11.2](#§112-semantics-normative-identical-in-all-sdks) rule 6 says helpers MUST NOT cache
+[§11.2](#112-semantics-normative-identical-in-all-sdks) rule 6 says helpers MUST NOT cache
 allow/deny decisions. **That rule stands as the default.** This section defines the single
 exception: an explicitly opt-in, TTL-bounded memo that a caller must switch on, having read
 what it costs them.
@@ -6024,7 +6025,7 @@ D2 investigation — lifecycle gaps that were only visible under load.
    runs from error paths, and an error path that itself throws hides the original failure.
 3. **Releases everything.** Connections closed, pools drained, background threads and timers
    joined or cancelled, the cookie jar cleared. *(Contract 1.75:)* stored tokens and the CSRF
-   token are cleared with it ([§9](#§9-single-flight-refresh-guard) rule 9). After `close()` returns, the client holds no
+   token are cleared with it ([§9](#9-single-flight-refresh-guard) rule 9). After `close()` returns, the client holds no
    OS handle.
 4. **Use after close is an error, not undefined.** A call on a closed client MUST raise the
    SDK's own error type with a message naming the cause. It MUST NOT silently reopen, and MUST
@@ -6071,7 +6072,7 @@ costs nothing to anyone who does not want it.
 | `retry` | Before each §16 retry wait | operation name, attempt number, the delay about to be taken, the failure that triggered it |
 | `refresh` | Around a §9 single-flight refresh | whether this caller performed the refresh or waited on another's |
 | `config_clamped` | At client construction, once per clamped setting | the setting's name, the value the caller asked for, the value in force, and the §-reference for the limit |
-| `ssf_unjudged` | Contract 1.60, SHOULD: when `ssf.poll` (§32.7) returns normally leaving at least one SET unjudged ([§34.2](#§342-clarifications-normative-from-159) P1) | the operation name, the number of unjudged SETs, and the failure category that left them unjudged (`key_fetch` or `replay_store`) — no `jti`, no SET |
+| `ssf_unjudged` | Contract 1.60, SHOULD: when `ssf.poll` (§32.7) returns normally leaving at least one SET unjudged ([§34.2](#342-clarifications-normative-from-159) P1) | the operation name, the number of unjudged SETs, and the failure category that left them unjudged (`key_fetch` or `replay_store`) — no `jti`, no SET |
 
 `path template` means `/api/v1/authz/check`, not the URL with ids substituted in — a metric
 label with a UUID in it is a cardinality bomb.
@@ -6251,7 +6252,7 @@ endpoint (`client_secret_post`, per §12.1 rule 3), because it is a token-endpoi
    those). For **any other resource id of the tenant** — another resource server's set, or an
    ordinary resource made through `/api/v1/resources` — the server answers `404`, with the **same
    body as for an unknown id**, and writes, gates and changes nothing. An SDK maps it as an
-   unknown id (`NotFoundError`, [§27.4](#§274-semantics-normative-identical-in-all-sdks) rule 7)
+   unknown id (`NotFoundError`, [§27.4](#274-semantics-normative-identical-in-all-sdks) rule 7)
    and MUST NOT try to tell the two apart: the server withholds the difference so that a caller
    cannot enumerate another server's sets. An SDK needs no change.
 
@@ -6269,7 +6270,7 @@ endpoint (`client_secret_post`, per §12.1 rule 3), because it is a token-endpoi
     gRPC, reports it in the existing `client_id` field and answers `active: false` once the client is
     deleted. The claim is optional: an RPT of an older server has none. It widens nothing. A token with
     `permissions` stays an RPT and is refused wherever it was
-    ([§10.1](#§101-minimum-local-verification-set-normative) rule 14, §20.4), and an SDK MUST NOT read
+    ([§10.1](#101-minimum-local-verification-set-normative) rule 14, §20.4), and an SDK MUST NOT read
     the presence of `client_id` as a sign that a token is not an RPT.
 
 ### §20.3 The `WWW-Authenticate: UMA` challenge
@@ -6310,7 +6311,7 @@ An SDK MUST map on the `error` field rather than the status, so this stays corre
 moves.
 
 **No grant-local mapper is needed for this, as of contract 1.12.** The shared `/oauth2/*`
-mapper §2 and [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3 now
+mapper §2 and [§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3 now
 describe already dispatches on the `error` field at any status, which is exactly what the
 paragraph above asks for — so the ticket grant uses the same mapper as every other
 token-endpoint grant. It did not, between contracts 1.10 and 1.11: §12.3 rule 3 enumerated
@@ -6332,7 +6333,7 @@ client-side hands back exactly what the server withheld. Same discipline as §15
 cross-tenant note.
 
 **The RPT follows the requesting party's session (contract 1.74, informative; SB-16, SB-17,
-wave-5 F1; [§34.18](#§3418-contract-174--security-audit-2026-12-16-remediation) (f)).** The ticket
+wave-5 F1; [§34.18](#3418-contract-174--security-audit-2026-12-16-remediation) (f)).** The ticket
 grant now accepts as `claim_token` only a user's access token whose session is live and whose
 account may act; anything else is the generic `invalid_grant` above, so a `claim_token` that
 worked before can now be refused once its user signs out or is locked; a device-grant user
@@ -6345,7 +6346,7 @@ metadata, the ticket grant refuses it as `claim_token`, and the token exchange r
 `subject_token` or `actor_token` (§15.3), each with `invalid_grant`. *(Normative half, contract
 1.75:)* an
 **SDK route guard refuses it too**, with `401`, unless the application opted in with
-`accept_permission_tokens` ([§10.1](#§101-minimum-local-verification-set-normative) rule 14). A client
+`accept_permission_tokens` ([§10.1](#101-minimum-local-verification-set-normative) rule 14). A client
 that wants further permissions presents the user's own access token. Introspection, over REST and
 gRPC, still reads an
 RPT; gRPC `ValidateToken` answers `valid: true` for one and has no field that says it is one, so a
@@ -6449,7 +6450,7 @@ and one that ships only the device grant names only §14. Writing "§1–§15" w
 other section by implication, which is the failure mode a range invites.
 
 Swift, C and C++ claimed no §12 through contract 1.10. Since their 1.11 port
-([§12.6](#§126-swift-c-and-c-ported--contract-111)) they state it like everyone else — but only
+([§12.6](#126-swift-c-and-c-ported--contract-111)) they state it like everyone else — but only
 once the port has actually landed in that repository: the statement follows the code, never the
 contract's expectation of it.
 
@@ -6486,10 +6487,10 @@ repository, never this contract's expectation of it.
 
 That sentence read "No SDK may state it at contract 1.48, because none implements it yet"
 when §28 was published ahead of every port. **All eleven now implement it**
-([§28.10](#§2810-per-sdk-posture)), so all eleven state it, and a repository whose statement
+([§28.10](#2810-per-sdk-posture)), so all eleven state it, and a repository whose statement
 still omits §28 or names a contract version older than the `CONTRACT.md` it vendors is
 understating its own code — which contract 1.49 found in six of the eleven and
-[§28.11](#§2811-cross-sdk-conformance-review-contract-149) row R-3 tracks to a fix.
+[§28.11](#2811-cross-sdk-conformance-review-contract-149) row R-3 tracks to a fix.
 The statement follows the code, which is the same rule §12.6 and §27.10 record and the same
 one that kept three SDKs from claiming §12 while it was deferred.
 
@@ -6515,7 +6516,7 @@ absence rule (no key member on `SamlIdpCredential`), §29.3's call-site document
 > "This SDK conforms to CONTRACT.md §1–§13, §14, §15, §17, §19, §27, §28, §28.12, §29 and §30."
 
 An SDK states it only after porting it from the merge commit that carries the routes
-([§29.10](#§2910-per-sdk-posture)); all eleven do at contract 1.59.
+([§29.10](#2910-per-sdk-posture)); all eleven do at contract 1.59.
 
 §32 (SSF stream registration, contract 1.56) is a §27 namespace too, stated by name for §32.5's
 wrapping and §32.3's call-site documentation:
@@ -6532,7 +6533,7 @@ wrapping and §31.3's call-site documentation (rules 2 and 8):
 > "This SDK conforms to CONTRACT.md §1–§13, §14, §15, §17, §19, §27, §28, §28.12, §29, §30, §31 and §32."
 
 An SDK states it only after porting it from the merge commit that carries the routes
-([§31.10](#§3110-per-sdk-posture)); all eleven do at contract 1.59.
+([§31.10](#3110-per-sdk-posture)); all eleven do at contract 1.59.
 
 §33 (CIBA, contract 1.58) is **not** a §27 namespace: an SDK that ships the initiation helper
 (`ciba_initiate`, `ciba_poll`, `ciba_await`, `ciba_handle_ping`) names it on its own, "§33", and
@@ -6541,8 +6542,8 @@ the signed-request form "§33.2 signed" when it offers that:
 > "This SDK conforms to CONTRACT.md §1–§13, §14, §15, §17, §19, §27, §28, §28.12, §29, §30, §31, §32 and §33."
 
 An SDK states it only after porting it from the merge commit that carries the routes
-([§33.10](#§3310-per-sdk-posture)); all eleven do at contract 1.59, and an SDK that signs with a
-subset of the three algorithms names them ([§34.2](#§342-clarifications-normative-from-159) P12.7). The §21.3.1 amendment of the same version is
+([§33.10](#3310-per-sdk-posture)); all eleven do at contract 1.59, and an SDK that signs with a
+subset of the three algorithms names them ([§34.2](#342-clarifications-normative-from-159) P12.7). The §21.3.1 amendment of the same version is
 not part of that claim: every SDK that pins vector A re-vendors it.
 
 §37 (native sign-in with a provider ID token, contract 1.65) is **not** a §27 namespace: an SDK
@@ -6553,7 +6554,7 @@ it already makes:
 > "This SDK conforms to CONTRACT.md §1–§13, §14, §15, §17, §19, §27, §28, §28.12, §29, §30, §31, §32, §33, §36 and §37."
 
 An SDK states it only after porting it from the merge commit that carries §37's tests
-([§37.9](#§379-required-tests)); all eleven are to at contract 1.65.
+([§37.9](#379-required-tests)); all eleven are to at contract 1.65.
 
 §36 (network segments, reply profiles and the RADIUS decision, contract 1.62) is a §27 namespace
 too, stated by name for the `409` `reason_code` accessor and §36.3's call-site documentation
@@ -6562,7 +6563,7 @@ too, stated by name for the `409` `reason_code` accessor and §36.3's call-site 
 > "This SDK conforms to CONTRACT.md §1–§13, §14, §15, §17, §19, §27, §28, §28.12, §29, §30, §31, §32, §33 and §36."
 
 An SDK states it only after porting it from the merge commit that carries the routes
-([§36.10](#§3610-per-sdk-posture)); all eleven do at contract 1.62. §36.11's decision route is
+([§36.10](#3610-per-sdk-posture)); all eleven do at contract 1.62. §36.11's decision route is
 not SDK surface and is no part of the claim.
 
 Phase acceptance criteria in each SDK plan include: "CONTRACT.md §1–§10 conformance
@@ -6582,9 +6583,9 @@ three defer it and are unchanged:
 | C# | §1–§12 | `*Async` throughout except the deliberate synchronous `OidcBegin` |
 | PHP | §1–§12 | — |
 | Go | §1–§12 | — |
-| Swift | unchanged (no §12) | [§12.6](#§126-swift-c-and-c-ported--contract-111) deferral — **lifted in contract 1.11** |
-| C | unchanged (no §12) | [§12.6](#§126-swift-c-and-c-ported--contract-111) deferral — **lifted in contract 1.11** |
-| C++ | unchanged (no §12) | [§12.6](#§126-swift-c-and-c-ported--contract-111) deferral — **lifted in contract 1.11** |
+| Swift | unchanged (no §12) | [§12.6](#126-swift-c-and-c-ported--contract-111) deferral — **lifted in contract 1.11** |
+| C | unchanged (no §12) | [§12.6](#126-swift-c-and-c-ported--contract-111) deferral — **lifted in contract 1.11** |
+| C++ | unchanged (no §12) | [§12.6](#126-swift-c-and-c-ported--contract-111) deferral — **lifted in contract 1.11** |
 
 The table above is a snapshot of contract 1.5 and is kept as written; the three deferrals in it
 were lifted by contract 1.11, and each of those SDKs states §1–§12 once its port lands.
@@ -6744,7 +6745,7 @@ recorded here until one exists.
   can. Recorded in **§34.15**.
 
 - **2026-12-06 (contract 1.70)** — **no new operation and no REST, gRPC or AMQP schema
-  change; nothing on the wire is required to change.** Adds [§6.2](#§62-post-quantum-key-exchange):
+  change; nothing on the wire is required to change.** Adds [§6.2](#62-post-quantum-key-exchange):
   on every TLS transport an SDK offers the hybrid post-quantum group `X25519MLKEM768` first
   wherever its TLS library and runtime can, keeps X25519 (and P-256) as fallbacks, never
   requires it by default, never changes process-global TLS settings to get it, exposes the
@@ -7012,7 +7013,7 @@ recorded here until one exists.
 
 - **2026-10-05 (T23.7.3, G-7, contract 1.58)** — **non-breaking / additive, with one in-place
   amendment an SDK may have to re-vendor.** A new section,
-  [§33](#§33-ciba--client-initiated-backchannel-authentication-contract-158): AXIAM as an OpenID
+  [§33](#33-ciba--client-initiated-backchannel-authentication-contract-158): AXIAM as an OpenID
   Connect CIBA authorization server (CIBA Core 1.0, **poll and ping**, no push), the client's half.
   Four operations on the OAuth2 handle — `ciba_initiate` (`POST /oauth2/bc-authorize`),
   `ciba_poll` (the token endpoint with `urn:openid:params:grant-type:ciba`), `ciba_await` (poll
@@ -7052,7 +7053,7 @@ recorded here until one exists.
     post-merge fan-out (D-35). Per-SDK tests: §33.8.
 
 - **2026-10-05 (T23.6.4, G-6, contract 1.57)** — **non-breaking / additive.** A new
-  section, [§31](#§31-outbound-scim-targets-management-api-contract-157): AXIAM as a SCIM 2.0
+  section, [§31](#31-outbound-scim-targets-management-api-contract-157): AXIAM as a SCIM 2.0
   **client** of downstream service providers a tenant administrator registers. The management
   namespace `scim_targets` — `list` (paginated), `create`, `get` (with the target's delivery
   state), `update` (**replace**, with the credential kept when absent), `delete` and
@@ -7076,7 +7077,7 @@ recorded here until one exists.
     §31.8.
 
 - **2026-10-04 (T23.5.2, G-5, contract 1.56)** — **non-breaking / additive.** A new
-  section, [§32](#§32-ssf-stream-registration-and-the-receiver-helper-contract-156): AXIAM as a
+  section, [§32](#32-ssf-stream-registration-and-the-receiver-helper-contract-156): AXIAM as a
   Shared Signals Framework transmitter (SSF 1.0, CAEP 1.0, RISC 1.0). The management namespace
   `ssf` — `list_streams` (paginated), `create_stream`, `get_stream`, `update_stream`
   (**replace**, with the push header kept when absent) and `delete_stream` — with
@@ -7140,7 +7141,7 @@ recorded here until one exists.
     `management-registry.json` are regenerated in the same fix.
 
 - **2026-10-04 (T23.2.8, G-2, contract 1.55)** — **non-breaking / additive.** A new
-  section, [§29](#§29-saml-service-provider-registration-management-api-contract-155): the
+  section, [§29](#29-saml-service-provider-registration-management-api-contract-155): the
   management surface for AXIAM as a SAML 2.0 identity provider, as a §27 namespace `saml`
   with eleven operations — `get_idp`; `list_service_providers` (paginated),
   `create_service_provider`, `get_service_provider`, `update_service_provider`
@@ -7192,7 +7193,7 @@ recorded here until one exists.
     1.54 (§30) and 1.55 (§29) together (D-35); §32 (1.56) is tracked separately.
 
 - **2026-10-04 (T23.3.7, G-3, contract 1.54)** — **non-breaking / additive.** A new
-  section, [§30](#§30-directory-configuration-management-api-contract-154): the management
+  section, [§30](#30-directory-configuration-management-api-contract-154): the management
   surface for a tenant's LDAP / Active Directory identity source, as a §27 namespace
   `directory` with six operations (`get`, `set`, `update`, `delete`, `link_account`,
   `get_sync_status`), the write-only `bind_secret` **Sensitive** from the first version,
@@ -7215,7 +7216,7 @@ recorded here until one exists.
 
 - **2026-10-02 (T23.4.1, RFC 7592, contract 1.53)** — **non-breaking / additive.** AXIAM
   gains RFC 7592's client configuration endpoint, and §28 gains
-  [§28.12](#§2812-rfc-7592-client-configuration-operations-contract-153): three
+  [§28.12](#2812-rfc-7592-client-configuration-operations-contract-153): three
   SHOULD-level operations, `read_client_registration`, `update_client_registration` and
   `delete_client_registration`, with `registration_access_token` **Sensitive** from the
   first version (the #480 lesson). §28.0 is reworded to say its "no network I/O" rules
@@ -7396,7 +7397,7 @@ recorded here until one exists.
   T21.9 T9d) read all eleven and found six places where §28's text was wrong,
   silent, or unsatisfiable on a framework it names. This revision makes the
   contract describe the behaviour the eleven already share, and records every
-  divergence in a new [§28.11](#§2811-cross-sdk-conformance-review-contract-149)
+  divergence in a new [§28.11](#2811-cross-sdk-conformance-review-contract-149)
   with no open row. It takes its own version for the reason the §12 review took
   1.5: a clarification the eleven must re-sync needs a number to re-sync
   against. An SDK written against 1.48 is conformant against 1.49 unedited.
@@ -7596,16 +7597,16 @@ recorded here until one exists.
   MCP authorization handshake; AXIAM is the authorization server and implements
   none of it. **Requirement level SHOULD, off by default, and additive by
   construction**: with the option unset an SDK's guard is byte-for-byte what it
-  is today, which [§28.9](#§289-required-tests)'s regression asserts. §28
-  references [§10.1](#§101-minimum-local-verification-set-normative) row 6,
-  [§10.2](#§102-revocation-posture-differs-per-transport-informative-must-be-documented),
-  [§10.3](#§103-sender-constrained-tokens-over-grpc-contract-117-normative),
-  §21.7 and [§11](#§11-declarative-authorization-helpers) and changes none of
-  them — [§28.6](#§286-what-§28-does-not-change) is the list, written so that an
+  is today, which [§28.9](#289-required-tests)'s regression asserts. §28
+  references [§10.1](#101-minimum-local-verification-set-normative) row 6,
+  [§10.2](#102-revocation-posture-differs-per-transport-informative-must-be-documented),
+  [§10.3](#103-sender-constrained-tokens-over-grpc-contract-117-normative),
+  §21.7 and [§11](#11-declarative-authorization-helpers) and changes none of
+  them — [§28.6](#286-what-28-does-not-change) is the list, written so that an
   implementer can check it rather than infer it. No existing operation changes
   signature or behaviour, and an SDK written against 1.47 is conformant against
   1.48 with no edit; it simply does not implement §28 yet, which
-  [§28.10](#§2810-per-sdk-posture) records for all eleven.
+  [§28.10](#2810-per-sdk-posture) records for all eleven.
 
   The server change behind it is AXIAM Phase 21 T21.9; the deployment picture is
   `docs/api/mcp.md` (T21.7).
@@ -7647,7 +7648,7 @@ recorded here until one exists.
   `proto/` and `management-registry.json`'s operation set are unchanged; the
   registry's recorded spec digest moves with `openapi.json`. Re-syncing does not
   by itself implement §28: a repository that has re-vendored 1.48 still reads
-  *not yet* in [§28.10](#§2810-per-sdk-posture) until its port lands.
+  *not yet* in [§28.10](#2810-per-sdk-posture) until its port lands.
 
 - **2026-09 (contract 1.47)** — **non-breaking / additive.** Two server
   capabilities an SDK may observe and MUST NOT act on unasked:
@@ -8064,7 +8065,7 @@ recorded here until one exists.
     REST body exactly. `deny_reason` (field 2) is marked `[deprecated = true]`,
     still carries the identical string, and is **removed at AXIAM 2.0** — the only
     dated removal in this log, and the point of writing it down.
-  - The migration rule is stated in [§11.2](#§112-semantics-normative-identical-in-all-sdks)
+  - The migration rule is stated in [§11.2](#112-semantics-normative-identical-in-all-sdks)
     rule 9's amendment: read `reason`; fall back to `deny_reason` only when
     `reason` is absent on a refusal; expose **one** reason accessor, not two.
   - The same amendment settles two shape questions the SDKs had answered
@@ -8091,7 +8092,7 @@ verifying the `cnf` sender constraint when it is present. Everything else in thi
 section is informative or optional.
 
 *(One addition, contract 1.28: an SDK claiming the FAPI 2.0 **client** role must
-also implement [§26](#§26-pushed-authorization-requests-rfc-9126). This is not a
+also implement [§26](#26-pushed-authorization-requests-rfc-9126). This is not a
 new obligation so much as a newly-stated one — `profile: "fapi2"` refuses a
 registration that does not set `require_par`, so a FAPI 2.0 client that cannot push
 an authorization request cannot authorize at all. The guard role, which is what
@@ -8127,7 +8128,7 @@ server's to define, and a client-side copy of it will drift.
 *Contract 1.60.* A `fapi2` client's authorization request — inline or pushed — that carries a
 `claims` parameter whose `id_token.sub` has a `value` is refused `invalid_request`, as an
 `id_token_hint` already is; on the `honour` lane the same request is honoured
-([§12.1](#§121-canonical-operation-set-and-endpoint-map)).
+([§12.1](#121-canonical-operation-set-and-endpoint-map)).
 
 ### §21.3 Authenticating as an mTLS client (informative)
 
@@ -8218,7 +8219,7 @@ issued that is revoked or expired, or whose issuing CA is, authenticates no clie
 mTLS method, whatever the registration matches; the answer is the same uniform `invalid_client`
 as every other client-authentication failure. An SDK needs no change and MUST NOT retry it with
 another credential. The list a relying party outside AXIAM validates against is
-[§35](#§35-certificate-revocation-lists-informative).
+[§35](#35-certificate-revocation-lists-informative).
 
 The discovery cache keying of §12 rule 6 is unaffected: aliases are part of the
 document, cached with it, and keyed by the same origin.
@@ -8234,7 +8235,7 @@ be a fourth thing to go stale.
 **Vector A — a two-listener deployment.** The member is present; an mTLS call
 uses the alias, and only for the seven aliased endpoints. (**Amended in place in
 contract 1.58:** the vector gained `backchannel_authentication_endpoint`, at the top level and
-as the seventh alias, for CIBA, [§33](#§33-ciba--client-initiated-backchannel-authentication-contract-158).
+as the seventh alias, for CIBA, [§33](#33-ciba--client-initiated-backchannel-authentication-contract-158).
 An SDK whose test pinned the six keys it carried before MUST re-vendor this document and update
 the pin; no behaviour changes for an SDK that decodes the member as an open map.)
 
@@ -8358,13 +8359,13 @@ skips it on failure has left ajar the door it just closed.
 | `revocation_endpoint_auth_methods_supported` | the token endpoint's list (contract 1.60) | RFC 8414 §2. Revocation authenticates the client exactly as the token endpoint does, public clients included (RFC 7009 §2.1). Absent (servers before 1.0.0), RFC 8414 reads it as `client_secret_basic` alone; an SDK keeps authenticating revocation with the method it was configured with either way. |
 | `introspection_endpoint_auth_methods_supported` | the token endpoint's list without `none` (contract 1.60) | RFC 8414 §2. Introspection refuses a public client (RFC 7662 §2.1). |
 | `mtls_endpoint_aliases` | an object, or **absent** (contract 1.40) | RFC 8705 §5. Present only when the deployment terminates mutual TLS on a different host from the issuer; absent — never `null` — when it does not. See §21.3 rule 2 for what an SDK owes it. |
-| `backchannel_authentication_endpoint`, `backchannel_token_delivery_modes_supported`, `backchannel_user_code_parameter_supported`, `backchannel_authentication_request_signing_alg_values_supported` | the endpoint (tenant-scoped, both issuer forms); `["poll", "ping"]`; `false`; `["PS256", "ES256", "EdDSA"]` (contract 1.58) | CIBA Core §4, [§33](#§33-ciba--client-initiated-backchannel-authentication-contract-158). Advertised unconditionally. The delivery modes and `false` are statements about the **server** — whether a given client holds the grant, and which mode, is its registration's answer, never discoverable; an SDK MUST NOT send a `user_code` or offer push because of what this list says. The endpoint is the seventh member of `mtls_endpoint_aliases` (§21.3.1). |
+| `backchannel_authentication_endpoint`, `backchannel_token_delivery_modes_supported`, `backchannel_user_code_parameter_supported`, `backchannel_authentication_request_signing_alg_values_supported` | the endpoint (tenant-scoped, both issuer forms); `["poll", "ping"]`; `false`; `["PS256", "ES256", "EdDSA"]` (contract 1.58) | CIBA Core §4, [§33](#33-ciba--client-initiated-backchannel-authentication-contract-158). Advertised unconditionally. The delivery modes and `false` are statements about the **server** — whether a given client holds the grant, and which mode, is its registration's answer, never discoverable; an SDK MUST NOT send a `user_code` or offer push because of what this list says. The endpoint is the seventh member of `mtls_endpoint_aliases` (§21.3.1). |
 | `dpop_signing_alg_values_supported` | `["PS256", "ES256", "EdDSA"]` (contract 1.16) | RFC 9449 §5.1. Its **presence** is what says DPoP is supported — the RFC defines no separate boolean. Note the omission of `RS256`: a client library defaulting to RSA-PKCS#1 will be refused, and this list is where it should find that out. |
 | `code_challenge_methods_supported` | `["S256"]` (contract 1.42) | RFC 8414 §2 / RFC 7636 §4.3. `S256` and only `S256` — the authorization endpoint refuses `plain`. RFC 8414 defines no default for this member, so its **absence** does not mean "S256"; it means a conforming client cannot establish that PKCE is available at all. It was absent until the first OIDF conformance run reported it NOT FOUND. |
 | `token_endpoint_auth_signing_alg_values_supported` | `["PS256", "ES256", "EdDSA"]` (contract 1.42) | RFC 8414 §2 — the JWS algorithms accepted on a `private_key_jwt` client assertion. The same three `dpop_signing_alg_values_supported` lists, and for the same reason: they are one profile (FAPI 2.0 §5.3.1.1), derived server-side from a single constant so the advertisement cannot drift from the verifier. Also absent until the first conformance run named it. |
 | `revocation_endpoint_auth_signing_alg_values_supported`, `introspection_endpoint_auth_signing_alg_values_supported` | equal to `token_endpoint_auth_signing_alg_values_supported` (contract 1.60) | RFC 8414 §2, required because `private_key_jwt` is listed for both endpoints. |
 
-**The four contract 1.60 members are optional to an SDK.** `openapi.json` lists them as required members of `OidcDiscoveryDocument` because this server always sends them; an SDK's discovery model (`OidcConfiguration`, [§12.1](#§121-canonical-operation-set-and-endpoint-map)) MAY carry them and MUST decode them as optional, because a server before 1.0.0 omits all four. Like `token_endpoint_auth_methods_supported`, they describe the deployment and never change the method an SDK authenticates with ([§12.1](#§121-canonical-operation-set-and-endpoint-map) rules 3 and 4).
+**The four contract 1.60 members are optional to an SDK.** `openapi.json` lists them as required members of `OidcDiscoveryDocument` because this server always sends them; an SDK's discovery model (`OidcConfiguration`, [§12.1](#121-canonical-operation-set-and-endpoint-map)) MAY carry them and MUST decode them as optional, because a server before 1.0.0 omits all four. Like `token_endpoint_auth_methods_supported`, they describe the deployment and never change the method an SDK authenticates with ([§12.1](#121-canonical-operation-set-and-endpoint-map) rules 3 and 4).
 
 **Without an absolute issuer, `private_key_jwt` and the signed CIBA request are not advertised (contract
 1.76, normative for the decoder; #1115).** A deployment whose issuer is not an absolute `http(s)` URL can
@@ -8432,7 +8433,7 @@ success:
 | 4 | The `jwk` carries **no private key material** (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`) — reject if it does | RFC 9449 §4.3. Many JWK libraries silently drop these when parsing into a public-key type, so the check MUST be made against the raw header JSON |
 | 5 | `htm` equals the request method | |
 | 6 | `htu` equals the request URI **with query and fragment removed**, compared without further normalisation | A normalising comparison is where two unequal URIs become equal |
-| 7 | `iat` is within a small window of now, in **both** directions (RECOMMENDED 60 s, a named constant) | *(Contract 1.75:)* `iat` is first checked as [§10.1](#§101-minimum-local-verification-set-normative), "Time claims", says. Where a caller can set the window, a value that is not finite follows [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite" |
+| 7 | `iat` is within a small window of now, in **both** directions (RECOMMENDED 60 s, a named constant) | *(Contract 1.75:)* `iat` is first checked as [§10.1](#101-minimum-local-verification-set-normative), "Time claims", says. Where a caller can set the window, a value that is not finite follows [§10.1](#101-minimum-local-verification-set-normative), "A tolerance that is not finite" |
 | 8 | `jti` is present, non-empty, and **single-use within that window** | Freshness bounds the window; the `jti` guard is what makes the window unusable. An SDK that cannot store `jti` MUST document that it does not prevent replay within the freshness window |
 | 9 | `ath` equals the base64url-unpadded SHA-256 of the access token | Without it, a proof captured on one request can be re-aimed at another token held by the same key |
 | 10 | The `jkt` (RFC 7638 thumbprint of the `jwk`) equals the token's `cnf.jkt` | This is the step that ties the proof to the token; the other nine are what make the proof mean anything |
@@ -8462,7 +8463,7 @@ What declining does **not** mean is shipping a stub that returns "verified".
 
 RFC 9449 §5 requires that a **public** client's refresh token be bound to its DPoP key, since the
 client presents no credential at refresh and an unbound token would refresh under a thief's key.
-Since 1.1.1 AXIAM does so ([§14](#§14-device-authorization-grant-rfc-8628) introduction; #681):
+Since 1.1.1 AXIAM does so ([§14](#14-device-authorization-grant-rfc-8628) introduction; #681):
 
 1. **When.** The client is public (`token_endpoint_auth_method: none`) and registered with
    `dpop_bound_access_tokens`. The refresh token the device, authorization-code or refresh grant
@@ -8478,7 +8479,7 @@ Since 1.1.1 AXIAM does so ([§14](#§14-device-authorization-grant-rfc-8628) int
    the refresh token, and send a proof by it at every refresh. It MUST treat the `invalid_grant`
    of rule 2 as a **terminal refresh failure that requires a new authorization** (it is not an
    expired session, and retrying cannot fix it). An SDK that
-   declines proof generation ([§21.7.3](#§2173-declining-is-a-supported-answer)) cannot drive such
+   declines proof generation ([§21.7.3](#2173-declining-is-a-supported-answer)) cannot drive such
    a client and surfaces the refusal as an `OAuthProtocolError`, like any other.
 
 ### §21.8 `private_key_jwt` client authentication (contract 1.16, RFC 7523 §2.2)
@@ -8503,7 +8504,7 @@ where the deployment uses per-tenant issuers, the issuer of the **client's own t
 another tenant's; outside the FAPI profile also the token endpoint URL of either. A FAPI client
 names an issuer. Each needs an issuer that is an absolute `http(s)` URL: a deployment whose issuer
 is empty or relative accepts no assertion. Beside it, `tls_client_auth_subject_dn`
-([§21.2](#§212-client-registration-fields-informative)) accepts
+([§21.2](#212-client-registration-fields-informative)) accepts
 a distinguished name with RFC 4514 escapes. Where a value of the certificate's subject contains text that
 reads as a further attribute (`,O=…`), only the escaped form matches: register that one.
 
@@ -8540,9 +8541,9 @@ review of the eleven 1.62 ports read each repository,
 §5 Q10), each of the seven carries a verifier only, and their READMEs and device-grant
 documentation say "generates no DPoP proof". **No SDK generates DPoP proofs**, which §21.7.3 makes a
 supported answer. Two sentences were written for an SDK that does, and so **bind no current SDK**:
-the proof sentence of [§14.2](#§142-polling-normative--the-part-implementations-get-wrong) rule 8
+the proof sentence of [§14.2](#142-polling-normative--the-part-implementations-get-wrong) rule 8
 ("An SDK that implements the client role of §21.7 sends the proof here …") and the closing clause of
-[§14.6](#§146-required-tests) ("for an SDK that generates DPoP proofs, a bound client's poll carries
+[§14.6](#146-required-tests) ("for an SDK that generates DPoP proofs, a bound client's poll carries
 a proof …"). Each is conditional and vacuous until an SDK adds a signer; that SDK changes its row in
 this table in the same release, and the two sentences then bind it.
 
@@ -8583,7 +8584,7 @@ the §21 client role has a call to prefer with; check §21.9 before reading a
 | c | yes | yes |
 | cplusplus | yes | yes |
 
-Re-read by the contract 1.59 review ([§34](#§34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)):
+Re-read by the contract 1.59 review ([§34](#34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)):
 every SDK pins vector A at seven keys and prefers the `backchannel_authentication_endpoint` alias
 on an mTLS client. Three pin it from something other than the vendored text — a fixture (Rust), a
 hand fixture without the vector's query (PHP), an inline copy (Swift) — which §34.3 R-31 records.
@@ -8696,7 +8697,7 @@ defines:
   verifier's clock, in **both** directions — a future timestamp is not "extra
   fresh", it is the shape of a captured message held for later *(contract 1.75: a
   caller-supplied window that is not finite follows
-  [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite")*;
+  [§10.1](#101-minimum-local-verification-set-normative), "A tolerance that is not finite")*;
 - `nonce` is a fresh UUIDv4 per message and is **inside** the signed bytes.
 
 What is new here is that the signing is **symmetric in direction**. The server
@@ -8776,11 +8777,11 @@ fallback. HMAC does not substitute for TLS and TLS does not substitute for HMAC.
 **The payload members of `token.pre_issue` and `login.post_auth` (contract 1.75, informative; H-149,
 H-152).** `token.pre_issue` carries `sub`, `sub_kind`, `client_id`, `tenant_id` and `scopes`, and
 `door` where the token is not an OAuth2 one
-([§22.5](#§225-the-event-registry-and-the-mutable-field-allow-lists)). `login.post_auth` carries
+([§22.5](#225-the-event-registry-and-the-mutable-field-allow-lists)). `login.post_auth` carries
 `user_id`, `username`, `tenant_id`, `org_id`, `ip_address`, `user_agent` and `mfa_enabled`, and where
 they apply `sub_kind` and `door`.
 On a token exchange both events MAY carry `client_ip_unverified`: an address the calling backend named
-and nobody checked ([§15.2](#§152-semantics-normative) rule 11). It is absent, not `null`, when none was
+and nobody checked ([§15.2](#152-semantics-normative) rule 11). It is absent, not `null`, when none was
 sent, and `user.pre_create` never carries it. A reactor MAY log it or refuse because of it. It MUST NOT
 allow something because of it.
 
@@ -8890,7 +8891,7 @@ native sign-in with a provider ID token (`POST /oauth2/token` with
 every case after the credentials verify and before any session or token is
 issued, which is what the row above has always said. *(Contract 1.65, informative; no SDK
 change; #828: the native sign-in grant joined this list when the W2 sweep added the firing, **without
-a version bump**; 1.65 marks and records it. The grant, [§37](#§37-native-sign-in-with-a-provider-id-token-contract-165),
+a version bump**; 1.65 marks and records it. The grant, [§37](#37-native-sign-in-with-a-provider-id-token-contract-165),
 has no step-up branch, so a `require_mfa` answer, a `deny` and a `fail_closed` failure of the
 reactor all refuse it as the one generic `invalid_grant`, before a session or a token exists.)* MFA completion and the
 username-bound WebAuthn `authenticate/finish` ceremony are **not** separate
@@ -8905,7 +8906,7 @@ of typing a password.
 
 **`login.post_auth` also covers the external token exchange, and `token.pre_issue`
 covers every OAuth2 grant that mints an access token (contract 1.74, informative; no
-SDK change; SB-18, [§34.18](#§3418-contract-174--security-audit-2026-12-16-remediation) (g)).** The external RFC 8693 exchange (§15.2: a partner
+SDK change; SB-18, [§34.18](#3418-contract-174--security-audit-2026-12-16-remediation) (g)).** The external RFC 8693 exchange (§15.2: a partner
 IdP's access token presented as `subject_token`) is an authentication — the
 partner's token is the credential and the resolved or JIT-provisioned user is who
 it signs in — so `login.post_auth` fires after the partner's token verifies and
@@ -8947,7 +8948,7 @@ and **one about each refresh token**, in each server process.
   finished. If the first one was given up, the second one asks the reactor itself, so its answer can
   take that much longer. At most four requests wait for one token; one more is refused at once. The
   refused client does not repeat the refresh
-  ([§9](#§9-single-flight-refresh-guard) rule 3, with what an application does when cookies are shared).
+  ([§9](#9-single-flight-refresh-guard) rule 3, with what an application does when cookies are shared).
 - Not counted: certificate sign-ins, the OAuth2 grants, and a first sign-in through a directory or a
   provider, which has no account yet.
 
@@ -9264,7 +9265,7 @@ language makes natural.
 | `reactor_serve` | `reactor_serve` | `reactorServe` | `reactor_serve` | `reactorServe` | `reactorServe` | `ReactorServeAsync` | `reactorServe` | `ReactorServe` | `reactorServe` † | `axiam_reactor_serve` † | `reactor_serve` † |
 
 † Swift, C and C++ ship the same runtime over a **caller-supplied transport** —
-they bundle no AMQP client. See [§22.11](#§2211-swift-c-and-c--the-protocol-core-and-the-transport-that-is-not-bundled).
+they bundle no AMQP client. See [§22.11](#2211-swift-c-and-c--the-protocol-core-and-the-transport-that-is-not-bundled).
 
 Two of the eight managed runtimes did not speak AMQP when this section was
 written: §8's scope list names six SDKs, and Kotlin's §8 deferral is a documented
@@ -9420,7 +9421,7 @@ require).
 
 **Requirement level: SHOULD**, for the SDKs that ship a §22.10 runtime — the
 eight managed runtimes, and since contract 1.28 the three of
-[§22.11](#§2211-swift-c-and-c--the-protocol-core-and-the-transport-that-is-not-bundled)
+[§22.11](#2211-swift-c-and-c--the-protocol-core-and-the-transport-that-is-not-bundled)
 that drive one over a caller-supplied transport.
 Additive in the strongest sense: no signature moves, no existing rule changes,
 and an SDK that ships `reactor_serve` and nothing from this subsection is
@@ -10082,7 +10083,7 @@ wire call**, exactly as §1.1 rule 3 requires of `get_user_info`.
 minted for an OAuth2 client — one carrying a `client_id` claim, from the code, refresh, CIBA or
 device grant — is refused `403` `authorization_denied` by both `register/*` calls: a relying
 party holding its user's token must not add a sign-in credential to the user's account. An SDK
-surfaces it as `AuthzError` and does not retry; see [§34.11](#§3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member).
+surfaces it as `AuthzError` and does not retry; see [§34.11](#3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member).
 
 **`setup/register/*` is the exception, and takes no session at all** (contract
 1.45). It is the WebAuthn twin of `mfa_setup_enroll` / `mfa_setup_confirm`
@@ -10162,7 +10163,7 @@ against an older server sees the body exactly as it always did.)*
 `webauthn_register_finish` adopts nothing — the caller was already authenticated
 — and returns the `CredentialResponse` describing the credential just enrolled.
 *(Contract 1.76, additive:)* it gains the optional member `algorithm`, the passkey's signature
-algorithm by name ([§27.18](#§2718-model-and-behaviour-notes-contract-176) (d)).
+algorithm by name ([§27.18](#2718-model-and-behaviour-notes-contract-176) (d)).
 
 ### §24.4 Error taxonomy (normative)
 
@@ -10479,7 +10480,7 @@ undocumented-for-SDKs since before §1 was written. The tenth,
 `resend_own_verification`, **is** new server surface (2026-08, contract 1.31), and it
 exists because reusing the ninth for a signed-in caller is what made a profile page's
 "resend" button report success while doing nothing — see
-[§25.7](#§257-resend_own_verification-and-why-it-is-not-resend_verification).
+[§25.7](#257-resend_own_verification-and-why-it-is-not-resend_verification).
 
 ### §25.1 Canonical operation set and endpoint map
 
@@ -10516,7 +10517,7 @@ may have no session at all.
 **`mfa_enroll` and `mfa_confirm` take a console sign-in only (contract 1.67; SA-04, N6).** A
 token AXIAM minted for an OAuth2 client (one carrying `client_id`) is refused `403`
 `authorization_denied`, and so is `POST /api/v1/auth/password/change`; the setup-token rows take
-no access token and are unchanged. See [§34.11](#§3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member).
+no access token and are unchanged. See [§34.11](#3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member).
 
 The last two rows are the WebAuthn half of forced enrolment, added at contract
 1.45 and specified in full in §24.1 and §24.7 — they are listed here because
@@ -10821,7 +10822,7 @@ for a strong method: it is refused with `invalid_client`, not ignored.
    Nothing here asks an SDK to change anything. Rule 2 is unchanged and still
    forbids sending `redirect_uri` beside a `request_uri`, so the redirected form
    is out of a conformant SDK's reach; it is written down because
-   [§21.4](#§214-rfc-9207-iss-on-authorization-responses-informative-act-on-it)
+   [§21.4](#214-rfc-9207-iss-on-authorization-responses-informative-act-on-it)
    already tells an SDK to validate `iss` on an error redirect, and an
    application that handles one should know which code it may carry.
 
@@ -10853,7 +10854,7 @@ for a strong method: it is refused with `invalid_client`, not ignored.
 
 8. **`axiam_idp_hint` rides the pushed body and never the redirect (contract 1.65; normative; all
    eleven SDKs that ship `oidc_par`; #817, D-N23).** The optional `idp_hint` of
-   [§12.1](#§121-canonical-operation-set-and-endpoint-map) is one of the parameters `oidc_par` pushes:
+   [§12.1](#121-canonical-operation-set-and-endpoint-map) is one of the parameters `oidc_par` pushes:
    when set, the form body carries `axiam_idp_hint=<value>` **exactly once**, beside the fields of
    rule 1, and the field is absent when it is unset. An SDK whose `oidc_par` takes its parameters from
    the `oidc_begin` URL carries it over like the others; one whose `oidc_par` takes them as arguments
@@ -10951,11 +10952,11 @@ access to resources it could not declare. The tenant had to be built first, by h
 through `curl` or the admin UI, and every application that needed to build one at
 runtime hand-rolled HTTP against paths its SDK already knew.
 
-That is the same gap [§25](#§25-account-lifecycle-and-mfa-enrolment-w2) closed for the
+That is the same gap [§25](#25-account-lifecycle-and-mfa-enrolment-w2) closed for the
 nine account-lifecycle endpoints, at eighteen times the surface area. This section closes
 it for the rest: **162 operations across 24 namespaces**, which is the entire server API
 minus the routes other sections already own and minus the five (six since contract 1.62) the
-[§27.0](#§270-the-boundary) boundary deliberately excludes. (The section was written at
+[§27.0](#270-the-boundary) boundary deliberately excludes. (The section was written at
 147. The count is the registry's `operation_count` and moves with it. Contract 1.51
 re-rendered every figure in this section from the registry it names; see §27.1.)
 
@@ -10975,7 +10976,7 @@ disagreement resolves *against*.
 
 The routes below are excluded by name — the registry's `excluded_operations` — rather than by
 belonging to another section's tag. *(Contract 1.75:)* the registry also names there the self-service
-operations of [§38](#§38-linking-a-sign-in-provider-to-an-existing-account-contract-174), which have
+operations of [§38](#38-linking-a-sign-in-provider-to-an-existing-account-contract-174), which have
 their own naming map, and the federation callback-URL helper of the admin UI. The table leaves these out.
 The registry is normative, and a disagreement resolves against this table.
 
@@ -10985,8 +10986,8 @@ The registry is normative, and a disagreement resolves against this table.
 | `DELETE /api/v1/organizations/{org_id}` | Destroying an organization destroys every tenant, user, role and certificate under it. There is no application-level use for it and no undo, so it is deliberately unreachable from a client library. |
 | `POST /api/v1/admin/bootstrap` | First-run creation of the first organization, its scope tenant and the first administrator. It is gated on an out-of-band one-time setup token, which is always required (`AXIAM_BOOTSTRAP_ADMIN_EMAIL`, when set, only adds a restriction on the email), and performed once by a platform operator. No tenant-scoped client can hold the credential to call it, because the call is what brings the first tenant into existence. See the note below the table. |
 | `GET /health/jobs` | An operator's inventory of the deployment's background jobs: names, last runs and consecutive failures. It is deliberately not routed at the edge, and an SDK talks to the edge. Its siblings `/health` and `/ready` **are** §27 surface (`platform.health`, `platform.ready`). |
-| `POST /api/v1/users/me/resend-verification` | Self-service on the caller's own record, owned by [§25](#§25-account-lifecycle-and-mfa-enrolment-w2) (§25.7). It sits under the `users` tag only because of its path. |
-| `POST /api/v1/network/decide` (contract 1.62) | The placement decision a FreeRADIUS server asks for once per EAP-TLS authentication through `rlm_rest` (the Live profile), not administration. Its caller is that server's own service account with a token bound to its certificate, over mutual TLS; an SDK client is neither, and a generated method could only be refused. It is **not SDK work** ([§36.11](#§3611-the-decision-route--not-sdk-work-informative-except-rule-6)). The twelve network management operations beside it **are** §27 surface: the `network` namespace ([§36](#§36-network-segments-reply-profiles-and-the-radius-decision-contract-162)). |
+| `POST /api/v1/users/me/resend-verification` | Self-service on the caller's own record, owned by [§25](#25-account-lifecycle-and-mfa-enrolment-w2) (§25.7). It sits under the `users` tag only because of its path. |
+| `POST /api/v1/network/decide` (contract 1.62) | The placement decision a FreeRADIUS server asks for once per EAP-TLS authentication through `rlm_rest` (the Live profile), not administration. Its caller is that server's own service account with a token bound to its certificate, over mutual TLS; an SDK client is neither, and a generated method could only be refused. It is **not SDK work** ([§36.11](#3611-the-decision-route--not-sdk-work-informative-except-rule-6)). The twelve network management operations beside it **are** §27 surface: the `network` namespace ([§36](#36-network-segments-reply-profiles-and-the-radius-decision-contract-162)). |
 
 **`/admin/bootstrap` gets no helper, and a provisioning tool still needs its outcomes.**
 It is the one excluded route a tool built on an SDK is likely to reach for, since a
@@ -11085,21 +11086,21 @@ AXIAM never holds, and the response has no key field to return.
 | `privacy` | 8 | `request_export`, `download_export`, `request_delete`, `cancel_delete`, `list_consents`, `get_oidc_consent_client`, `grant_scope_consent`, `withdraw_scope_consent` |
 | `platform` | 4 | `health`, `ready`, `mds_status`, `mds_refresh` |
 
-Contract 1.54 adds the `directory` namespace ([§30](#§30-directory-configuration-management-api-contract-154)),
+Contract 1.54 adds the `directory` namespace ([§30](#30-directory-configuration-management-api-contract-154)),
 which brings the registry to 168 operations across 25 namespaces. Contract 1.55 adds the `saml`
-namespace ([§29](#§29-saml-service-provider-registration-management-api-contract-155)),
+namespace ([§29](#29-saml-service-provider-registration-management-api-contract-155)),
 eleven operations, which brings it to 179 across 26 once the server task regenerates it. Contract 1.56 adds the
-`ssf` namespace ([§32](#§32-ssf-stream-registration-and-the-receiver-helper-contract-156)), five
+`ssf` namespace ([§32](#32-ssf-stream-registration-and-the-receiver-helper-contract-156)), five
 operations, which brings the registry to 184 across 27. Contract 1.57 adds the `scim_targets`
-namespace ([§31](#§31-outbound-scim-targets-management-api-contract-157)), six operations, which
+namespace ([§31](#31-outbound-scim-targets-management-api-contract-157)), six operations, which
 brings it to 190 across 28. Contract 1.58 adds **none**: CIBA
-([§33](#§33-ciba--client-initiated-backchannel-authentication-contract-158)) is OAuth2 protocol and
+([§33](#33-ciba--client-initiated-backchannel-authentication-contract-158)) is OAuth2 protocol and
 a console page, not management, so the registry stays at 190 operations across 28 namespaces
 (its approval routes sit under the excluded tag `ciba`; 202 across 29 since contract 1.62). The figures quoted elsewhere
 in §27 were last re-rendered at 1.51 and are not re-rendered here; the registry is the
-authority ([§27.0](#§270-the-boundary)).
+authority ([§27.0](#270-the-boundary)).
 
-**Contract 1.62 adds the `network` namespace** ([§36](#§36-network-segments-reply-profiles-and-the-radius-decision-contract-162)),
+**Contract 1.62 adds the `network` namespace** ([§36](#36-network-segments-reply-profiles-and-the-radius-decision-contract-162)),
 twelve operations (the row above, rendered from the registry), which brings the registry to
 **202 operations across 29 namespaces**. `POST /api/v1/network/decide` is in the registry's
 `excluded_operations`, not in the namespace (§27.0). The 190 and 28 quoted for contracts 1.57 to
@@ -11108,7 +11109,7 @@ twelve operations (the row above, rendered from the registry), which brings the 
 (§27.0: the registry is the authority).
 
 **Account-lock reports (contract 1.74, normative; O-7,
-[§34.18](#§3418-contract-174--security-audit-2026-12-16-remediation) (b)).** Three operations join
+[§34.18](#3418-contract-174--security-audit-2026-12-16-remediation) (b)).** Three operations join
 `users`: `list_lock_reports` (`GET /api/v1/account-lock-reports`, optional `status` of `open` or
 `resolved`, `offset`, `limit` at most 100), `get_lock_report`
 (`GET /api/v1/account-lock-reports/{report_id}`) and `resolve_lock_report`
@@ -11127,10 +11128,10 @@ holds it. `AccountLockReport` carries, besides the addresses, timestamps and res
 `lock_incomplete` (bool: a step of the lock failed and the unlock completes it) and `outcome`
 (`restore_previous`, `reject_report` or `null` until resolved); an SDK model treats all four as
 present on every report. *(Contract 1.76, additive:)* it also carries `address_history`
-([§27.18](#§2718-model-and-behaviour-notes-contract-176) (c)). *(Contract 1.75:)* it also carries
+([§27.18](#2718-model-and-behaviour-notes-contract-176) (c)). *(Contract 1.75:)* it also carries
 `previous_status`, the status the account had
 before the report; it is `null`, or absent from an older server, for a report that did not record it
-([§27.17](#§2717-model-and-behaviour-notes-contract-175) (q)). `resolve_lock_report` requires `outcome`
+([§27.17](#2717-model-and-behaviour-notes-contract-175) (q)). `resolve_lock_report` requires `outcome`
 (`400` without it): the reviewer, having checked the person out of band, chooses whether the account goes back on the
 report's `old_email` (`restore_previous`) or its `new_email` (`reject_report`), marked verified,
 and the password reset is mailed there and nowhere else. It answers `409` on a report already
@@ -11151,7 +11152,7 @@ worth, and an SDK has no reason to call it: the link is opened in a browser.
 SCIM (`PUT`/`PATCH` `/scim/v2/Users/{id}` setting `active: true`) refuses, `409` with no
 `scimType`, to reactivate an account that has an open report (O-7c); SCIM is outside §27.
 
-**`invite_provider_link` (contract 1.74, normative; U-2b, [§38](#§38-linking-a-sign-in-provider-to-an-existing-account-contract-174)).**
+**`invite_provider_link` (contract 1.74, normative; U-2b, [§38](#38-linking-a-sign-in-provider-to-an-existing-account-contract-174)).**
 One operation joins `users`: `POST /api/v1/users/{user_id}/federation-link-invitations`, permission
 `users:update`, body `CreateFederationLinkInvitationRequest` `{ "federation_config_id": uuid }`,
 answer `201` `FederationLinkInvitationResponse` `{ id, user_id, federation_config_id, expires_at,
@@ -11188,21 +11189,21 @@ namespace with eight operations replaces the texts of AXIAM's mails for an organ
 One operation joins `privacy`: `get_oidc_consent_client`
 (`GET /api/v1/account/consents/oidc-client`, query `client_id` and optional `redirect_uri`, answer `200`
 `ConsentClientInfo`), what a consent screen shows about a client. An SDK gets all nine by the §27.8
-regeneration; shapes and rules are in [§27.18](#§2718-model-and-behaviour-notes-contract-176)
+regeneration; shapes and rules are in [§27.18](#2718-model-and-behaviour-notes-contract-176)
 (f) and (g). At contract 1.76 the registry holds **216 operations in 30 namespaces** (1.75's 207 and these
 nine).
 
 Contract 1.60 adds **no namespace and no operation**; it adds one optional member to the
 `notification_rules` models and four server-behaviour notes
-([§27.15](#§2715-model-and-behaviour-notes-contract-160)). `GET /api/v1/ciba/requests` joins the
-approval routes under the excluded tag `ciba` ([§33.3](#§333-server-rules-every-sdk-can-observe-normative)
+([§27.15](#2715-model-and-behaviour-notes-contract-160)). `GET /api/v1/ciba/requests` joins the
+approval routes under the excluded tag `ciba` ([§33.3](#333-server-rules-every-sdk-can-observe-normative)
 rule 16), and the certificate revocation list route
-([§35](#§35-certificate-revocation-lists-informative)) is outside `/api/v1`: neither is
+([§35](#35-certificate-revocation-lists-informative)) is outside `/api/v1`: neither is
 registry surface.
 
 Contract 1.67 adds **no namespace and no operation** either. It changes who some existing
 operations admit
-([§34.11](#§3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member)): five
+([§34.11](#3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member)): five
 `privacy` operations (`request_export`, `download_export`, `request_delete`,
 `grant_scope_consent`, `withdraw_scope_consent`) refuse a token minted for an OAuth2 client with
 `403`, as `users.delete_mfa_method`, `users.reset_mfa`, `users.update` and `users.delete` do
@@ -11215,10 +11216,10 @@ organization's entries.
 
 Contract 1.68 adds **no namespace and no operation** either, and changes no management
 operation's status; its server-side status changes are on gRPC `UserService` and on a suspended
-tenant ([§2](#§2-error-taxonomy),
-[§34.12](#§3412-contract-168--security-audit-2026-11-14-wave-2-verifier-rules-the-signed-authz-response-login-glue)).
+tenant ([§2](#2-error-taxonomy),
+[§34.12](#3412-contract-168--security-audit-2026-11-14-wave-2-verifier-rules-the-signed-authz-response-login-glue)).
 Nor does contract 1.69
-([§34.13](#§3413-contract-169--the-logout-token-kid-and-the-authz-requester-rules)).
+([§34.13](#3413-contract-169--the-logout-token-kid-and-the-authz-requester-rules)).
 
 ### §27.2 The surface is namespaced, not flat
 
@@ -11306,7 +11307,7 @@ synchronous and asynchronous twins ships them for all 162 operations (202 since 
    Slugs are **not** accepted — unlike `login`, which takes a tenant slug because it must
    work before the caller knows any UUID. An SDK MUST reject a non-UUID identifier
    client-side (§2 `NetworkError`, "SDK programming error"; in C++ the `std::invalid_argument` of
-   [§34](#§34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)'s B5), with no wire call.
+   [§34](#34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)'s B5), with no wire call.
 
    **Three are text (corrected in contract 1.76, normative).** `openapi.json` declares them `string`
    without `format: uuid`, and an SDK takes them as text: the `{client_id}` of
@@ -11408,7 +11409,7 @@ synchronous and asynchronous twins ships them for all 162 operations (202 since 
    and the three network `PUT`s are contract 1.62's. The three network operations are named
    `replace_*`, not `update_*`, because they are exactly this shape: **full-body and
    version-conditional** (the body carries the `version` the caller read, and a stale one is
-   `409`: [§36.3](#§363-server-rules-every-sdk-can-observe-normative) rule 2). The registry's
+   `409`: [§36.3](#363-server-rules-every-sdk-can-observe-normative) rule 2). The registry's
    `update_style` is the list; this paragraph is a rendering of it. *(Contract 1.76:)*
    `email_templates.set_org` and `email_templates.set_tenant` are `replace` operations too, thirteen
    in all: the three texts are always sent together.
@@ -11450,7 +11451,7 @@ synchronous and asynchronous twins ships them for all 162 operations (202 since 
    and a role delete — can answer **`409` `conflict` with `reason_code` `stale_version`** when the
    write loses a race on the network gate's claim to a concurrent write to the same role
    (#701; the maintainer, 2026-10-17, #710). It is a `ConflictError` exposing the `reason_code`
-   ([§36.3](#§363-server-rules-every-sdk-can-observe-normative) rule 2), and it means **reload and
+   ([§36.3](#363-server-rules-every-sdk-can-observe-normative) rule 2), and it means **reload and
    retry**: the caller reads the role again and decides again. The SDK does not retry it
    (rule 8). The OpenAPI text of those routes did not declare it in 1.63; *from contract 1.64 it
    does (§2)*, and an undeclared `409` was surfaced as an error by every SDK already. (iv) The authenticated waiters on the shared crypto
@@ -11462,10 +11463,10 @@ synchronous and asynchronous twins ships them for all 162 operations (202 since 
    **`422` `redirect_exceeds_registration_policy`** (a redirect URI the client's registration
    would refuse; for a `cimd` client the bound is the CIMD redirect policy, not
    `dcr_allowed_redirect_hosts`), beside the `scope_exceeds_ceiling` and
-   `grant_exceeds_registration_policy` of [§28.12.2](#§28122-rules-normative) rule 7. Both are a
-   `ValidationError`; the row is unchanged ([§28.12.2](#§28122-rules-normative) rule 7).
+   `grant_exceeds_registration_policy` of [§28.12.2](#28122-rules-normative) rule 7. Both are a
+   `ValidationError`; the row is unchanged ([§28.12.2](#28122-rules-normative) rule 7).
 
-8. **Retry.** [§16](#§16-retry-policy-d5) governs and is not widened. Every `GET` on this
+8. **Retry.** [§16](#16-retry-policy-d5) governs and is not widened. Every `GET` on this
    surface is read-only and therefore retry-eligible under §16.2; every `POST`, `PUT` and
    `DELETE` is **not**, including the ones that look idempotent. `roles.assign_to_user`
    twice is harmless, but `certificates.generate` twice mints two certificates and
@@ -11474,13 +11475,13 @@ synchronous and asynchronous twins ships them for all 162 operations (202 since 
    retriable, and MUST NOT retry on a `ConflictError` — a 409 is the server telling the
    truth, not a transient fault.
 
-9. **`Sensitive<T>`.** See [§27.5](#§275-sensitivet-applicability). §7 applies in full.
+9. **`Sensitive<T>`.** See [§27.5](#275-sensitivet-applicability). §7 applies in full.
 
 10. **No caching.** An SDK MUST NOT cache management reads. The §17 decision memo is
     scoped to authorization decisions and does not extend here; a stale role list is how
     an administrator concludes a permission change did not take.
 
-11. **Telemetry.** Where the SDK ships [§19](#§19-telemetry-hooks-d5), management calls
+11. **Telemetry.** Where the SDK ships [§19](#19-telemetry-hooks-d5), management calls
     emit the same request/response events as any other REST call, with the namespace and
     operation as the operation label (`management.users.create`). Event payloads MUST NOT
     carry any field named in §27.5.
@@ -11508,33 +11509,33 @@ property of the surface rather than a list somebody remembers to update.
 | `federation.update_config` | request | `client_secret` | As above. |
 | `scim_tokens.create` | response | `provisioning_token` | The plaintext provisioning handle. Shown once, never retrievable. |
 | `oauth2_clients.create_registration_token` | response | `initial_access_token` | The RFC 7591 §1.2 initial access token a registering client presents as `Authorization: Bearer`. Shown once, never retrievable; `list_registration_tokens` returns metadata only. (contract 1.50) |
-| `directory.set` | request | `bind_secret` | The credential of the customer's directory service account. Write-only: never returned, on no response. (contract 1.54, [§30.5](#§305-sensitivet-applicability)) |
-| `directory.update` | request | `bind_secret` | As above; absent keeps the stored secret, and moving the connection without it is a `400` ([§30.3](#§303-server-rules-every-sdk-can-observe-normative) rule 2). (contract 1.54) |
-| `ssf.create_stream` | request | `authorization_header` | The `Authorization` header AXIAM presents to an SSF receiver's push endpoint — a credential to a third party. Write-only: never returned, on no response. (contract 1.56, [§32.5](#§325-sensitivet-applicability)) |
-| `ssf.update_stream` | request | `authorization_header` | As above; absent keeps the stored header, and moving the push endpoint to another origin without it is a `400` ([§32.3](#§323-server-rules-every-sdk-can-observe-normative) rule 5). (contract 1.56) |
-| `scim_targets.create` | request | `credential` | The bearer token or OAuth2 client secret AXIAM presents to a downstream SCIM service provider — a credential to a third party. Write-only: never returned, on no response. (contract 1.57, [§31.5](#§315-sensitivet-applicability)) |
-| `scim_targets.update` | request | `credential` | As above; absent keeps the stored credential, and moving it to another URL (`base_url` of a bearer target, `auth.token_url` or `base_url` of a client-credentials one) or switching `auth.type` without it is a `400` ([§31.3](#§313-server-rules-every-sdk-can-observe-normative) rule 2). (contract 1.57) |
+| `directory.set` | request | `bind_secret` | The credential of the customer's directory service account. Write-only: never returned, on no response. (contract 1.54, [§30.5](#305-sensitivet-applicability)) |
+| `directory.update` | request | `bind_secret` | As above; absent keeps the stored secret, and moving the connection without it is a `400` ([§30.3](#303-server-rules-every-sdk-can-observe-normative) rule 2). (contract 1.54) |
+| `ssf.create_stream` | request | `authorization_header` | The `Authorization` header AXIAM presents to an SSF receiver's push endpoint — a credential to a third party. Write-only: never returned, on no response. (contract 1.56, [§32.5](#325-sensitivet-applicability)) |
+| `ssf.update_stream` | request | `authorization_header` | As above; absent keeps the stored header, and moving the push endpoint to another origin without it is a `400` ([§32.3](#323-server-rules-every-sdk-can-observe-normative) rule 5). (contract 1.56) |
+| `scim_targets.create` | request | `credential` | The bearer token or OAuth2 client secret AXIAM presents to a downstream SCIM service provider — a credential to a third party. Write-only: never returned, on no response. (contract 1.57, [§31.5](#315-sensitivet-applicability)) |
+| `scim_targets.update` | request | `credential` | As above; absent keeps the stored credential, and moving it to another URL (`base_url` of a bearer target, `auth.token_url` or `base_url` of a client-credentials one) or switching `auth.type` without it is a `400` ([§31.3](#313-server-rules-every-sdk-can-observe-normative) rule 2). (contract 1.57) |
 
 **RFC 7592's `registration_access_token` (contract 1.53) is Sensitive too, and is not in
 this table only because no §27 operation carries it**: it is returned by the protocol
 endpoint `POST /oauth2/register` and presented to the three §28.12 operations, and
-[§28.12.4](#§28124-sensitivet-applicability) states its rule. The registry generator
+[§28.12.4](#28124-sensitivet-applicability) states its rule. The registry generator
 lists `RegistrationResponse.registration_access_token` among its sensitive fields all the
 same, so the day a management operation returns that schema the token is wrapped from the
 first build.
 
 **The directory bind secret (contract 1.54) is Sensitive too**: `bind_secret` on the
 `directory.set` and `directory.update` requests, the only two places it appears, from the first
-version any SDK ships ([§30.5](#§305-sensitivet-applicability)). The table above carries the two
+version any SDK ships ([§30.5](#305-sensitivet-applicability)). The table above carries the two
 rows; the registry names the fields under `sensitive_request_fields`.
 
 **CIBA (contract 1.58) adds no row here.** It is not a §27 namespace; its three `Sensitive<T>`
 values — `auth_req_id`, `client_notification_token` and the signed request's key material — are
-stated in [§33.5](#§335-sensitivet-applicability).
+stated in [§33.5](#335-sensitivet-applicability).
 
 **The `saml` namespace (contract 1.55) adds no row.** It carries no secret: certificates,
 fingerprints, URLs and entity ids are public, and the IdP's private key is on no request
-and no response at all ([§29.5](#§295-sensitivet-applicability)).
+and no response at all ([§29.5](#295-sensitivet-applicability)).
 
 **`certificates.sign_csr` (contract 1.45) is deliberately absent from this table.** Its
 response is a plain `Certificate`, with no `private_key_pem` field and no other sensitive
@@ -11658,11 +11659,11 @@ wrong the second time it runs. The declarative layer is one object and one call.
    satisfies this rule. A manifest is usually a *subset* of a
    tenant's truth; a global prune turns "make sure these three roles exist" into "delete the other
    forty". An SDK that offers none records that in its README with the rest of its
-   [§27.10](#§2710-per-sdk-posture) posture.
+   [§27.10](#2710-per-sdk-posture) posture.
    **The one exception is a role binding (contract 1.75, normative; RS-1).** For a subject
    **and** role the manifest names together, the scopes it lists are the complete list, so an
    assignment of that role to that subject on a scope the manifest does not list is removed, with no
-   pruning option involved ([§27.6.1](#§2761-the-manifest-spec-where-151-makes-it-explicit)). It is
+   pruning option involved ([§27.6.1](#2761-the-manifest-spec-where-151-makes-it-explicit)). It is
    not pruning: it deletes no role, subject or resource, it never reaches a role the subject's
    `roles[]` does not name, and it is what `apply` always did when a binding moved (the old
    assignment was unassigned), said once for any number of scopes. A subject with no `roles`, or
@@ -11673,7 +11674,7 @@ wrong the second time it runs. The declarative layer is one object and one call.
    group/role bindings → users → user/role bindings → service accounts →
    service-account/role bindings → webhooks (the service-account binding step named in
    contract 1.51, §27.6.1) → and, from contract 1.62, the `network` namespace: its policy, then
-   its segments, then its profiles ([§27.6.2](#§2762-the-network-namespace-in-a-manifest-contract-162)), and
+   its segments, then its profiles ([§27.6.2](#2762-the-network-namespace-in-a-manifest-contract-162)), and
    `resources` is additionally sorted topologically so a parent is created before its
    children. An SDK MUST detect a cycle in the resource parent graph and reject the
    manifest client-side.
@@ -11694,7 +11695,7 @@ wrong the second time it runs. The declarative layer is one object and one call.
 
 **What a manifest covers.** `resources`, `scopes`, `permissions`, `roles`, `groups`,
 `users`, `service_accounts` and `webhooks` — the namespaces that describe a tenant's
-*shape* — and, from contract 1.62, `network` ([§27.6.2](#§2762-the-network-namespace-in-a-manifest-contract-162)). Deliberately **not** covered: `certificates`, `ca_certificates`, `pgp_keys` and
+*shape* — and, from contract 1.62, `network` ([§27.6.2](#2762-the-network-namespace-in-a-manifest-contract-162)). Deliberately **not** covered: `certificates`, `ca_certificates`, `pgp_keys` and
 `scim_tokens`, because they mint one-time secrets (§27.5). A declarative layer that
 "ensures a certificate exists" either re-mints one on every run or silently accepts drift,
 and both are worse than an imperative call the caller makes once, on purpose, and stores
@@ -11767,7 +11768,7 @@ was an `Update`.)*
   1.75).** For each subject and role the manifest names, `plan` compares the scopes the
   manifest lists with **all** of the subject's direct assignments of that role (every row the
   listing returns, not the first; a `users.list_roles` row with `source: "group"` is not one,
-  [§27.16](#§2716-model-and-behaviour-notes-contract-174) (a)):
+  [§27.16](#2716-model-and-behaviour-notes-contract-174) (a)):
 
   | Scope | Plan entry | What `apply` does |
   |---|---|---|
@@ -11931,13 +11932,13 @@ the natural name and both keys.
 #### §27.6.2 The `network` namespace in a manifest (contract 1.62)
 
 **Requirement level: SHOULD, like the manifest itself, of every SDK that ships §27.6.** `network`
-([§36](#§36-network-segments-reply-profiles-and-the-radius-decision-contract-162)) is a manifest
+([§36](#36-network-segments-reply-profiles-and-the-radius-decision-contract-162)) is a manifest
 namespace from contract 1.62 (a maintainer decision of 2026-10-16). It is covered, unlike `webhooks`,
 because a site's segments and their reply profiles are exactly the *shape* §27.6 exists for: a
 migration or a fixture that has to assert them otherwise writes the exists-checks and the version
 bookkeeping below by hand. An SDK that ships §27.6 and not this section says so in its README and
 names `network` among the kinds it lacks, as §27.10 requires for any other kind. The namespace is
-**human-only** ([§36.1](#§361-canonical-operation-set)): an `apply` whose manifest has a `network`
+**human-only** ([§36.1](#361-canonical-operation-set)): an `apply` whose manifest has a `network`
 section needs a human caller, and a service-account token meets `401` at the first network action
 (§27.6.1 states the same for `users`).
 
@@ -11945,8 +11946,8 @@ section needs a human caller, and a service-account token meets `401` at the fir
 
 | Spec | Members | Natural key |
 |---|---|---|
-| `network.segments[]` | `key`; `site` (the wire `site_key`), `kind`, `name`; `vlan_id`; `rank` (for `access`), `filter_ids`, `enabled` (each optional) | **site + kind + name**, where `kind` is the **wire** spelling, `access` or `quarantine`: the value `create_segment` writes and every segment read returns ([§36.2](#§362-shapes-normative)). An SDK keeps no mapping between this and anything else, and has no `zones` spelling. (The path segment `zones` in `/network/zones/<site>/<name>` is a server-side detail, where an access segment sits in the resource tree; no SDK reads or writes it.) |
-| `network.profiles[]` | `segment` (the `key` of a segment spec of the same manifest); `session_timeout_secs`; `termination_action`, `idle_timeout_secs`, `filter_id`, `service_type` (each optional) | **its segment**: a profile has no name or id of its own and is addressed by the segment's id ([§36.1](#§361-canonical-operation-set)) |
+| `network.segments[]` | `key`; `site` (the wire `site_key`), `kind`, `name`; `vlan_id`; `rank` (for `access`), `filter_ids`, `enabled` (each optional) | **site + kind + name**, where `kind` is the **wire** spelling, `access` or `quarantine`: the value `create_segment` writes and every segment read returns ([§36.2](#362-shapes-normative)). An SDK keeps no mapping between this and anything else, and has no `zones` spelling. (The path segment `zones` in `/network/zones/<site>/<name>` is a server-side detail, where an access segment sits in the resource tree; no SDK reads or writes it.) |
+| `network.profiles[]` | `segment` (the `key` of a segment spec of the same manifest); `session_timeout_secs`; `termination_action`, `idle_timeout_secs`, `filter_id`, `service_type` (each optional) | **its segment**: a profile has no name or id of its own and is addressed by the segment's id ([§36.1](#361-canonical-operation-set)) |
 | `network.policy` | `session_timeout_max_secs` | **a singleton**: the tenant has exactly one, so it has no key; a manifest carries at most one |
 
 A manifest that names one natural key twice (two segments with one site, kind and name; two
@@ -11962,7 +11963,7 @@ field, reconciled by rule 3.
 
 **2. Order.** After everything rule 5 already orders: the **policy**, then the **segments**, then the
 **profiles**. The policy comes first because a profile's `session_timeout_secs` is checked against
-the tenant's cap at the write ([§36.3](#§363-server-rules-every-sdk-can-observe-normative) rules 1
+the tenant's cap at the write ([§36.3](#363-server-rules-every-sdk-can-observe-normative) rules 1
 and 5), so a manifest that raises the cap and states a profile above the old one must have raised it
 first. Segments come before profiles because a profile is written against a segment that exists, and
 **a profile follows its segment**: within the profiles, the order is the segments' (so that `plan`
@@ -11970,7 +11971,7 @@ is stable, rule 8). Appended last, so that a manifest without a `network` sectio
 it did before 1.62.
 
 **3. What `plan` reads, and what it emits.** `plan` issues `GET`s only (rule 1): `get_policy`,
-`list_segments` and `list_profiles`, each walked to exhaustion ([§27.4](#§274-semantics-normative-identical-in-all-sdks)
+`list_segments` and `list_profiles`, each walked to exhaustion ([§27.4](#274-semantics-normative-identical-in-all-sdks)
 rule 4), the profile matched to its segment by `segment_id`. The tenant's policy always exists (the
 default, `version` 0, until the tenant first writes one), so it is never `Create`: it is `NoChange`
 or `Update`. A segment or profile is `Create` when the read finds none, `Update` when a stated
@@ -11984,12 +11985,12 @@ paragraph says.
 | `Delete` (only an SDK that offers pruning, item 6) | `delete_segment` | `delete_profile` | — |
 
 **Judged on the read (maintainer, 2026-10-16).** Every stated member is compared with the value as
-the read returns it; for a profile that is the **effective** profile ([§36.2](#§362-shapes-normative)).
+the read returns it; for a profile that is the **effective** profile ([§36.2](#362-shapes-normative)).
 No hidden value, and no stored one, is compared, and the SDK keeps none of its own. Two members need
 saying:
 
 - **`session_timeout_secs` is compared with the effective (clamped) value**
-  ([§36.3](#§363-server-rules-every-sdk-can-observe-normative) rule 6). A profile whose stored timeout
+  ([§36.3](#363-server-rules-every-sdk-can-observe-normative) rule 6). A profile whose stored timeout
   is above a lowered cap reads as the cap, with `session_timeout_clamped: true`. A manifest that
   states the cap is therefore `NoChange` (the stored value stays as it is; `apply` neither restores
   nor rewrites it), and a manifest that states a value **above the cap** differs from the read, so
@@ -11998,7 +11999,7 @@ saying:
   value rule answered as a refusal, §36.3 rules 1 and 5), with the message `session_timeout_secs is
   above the tenant's cap of <cap>` and no `action` or `resource_id`, because no permission is
   missing. That is the **action's failure**: the SDK reports the server's refusal as it is (`AuthzError`,
-  [§36.4](#§364-error-mapping)), `apply` stops (rule 7), and nothing is retried, adjusted or lowered
+  [§36.4](#364-error-mapping)), `apply` stops (rule 7), and nothing is retried, adjusted or lowered
   to the cap by the SDK. The author lowers the stated value, or states a higher `network.policy` in
   the same manifest (the policy is written first, item 2).
 - **`filter_ids` is compared as a set.** The same names in another order are `NoChange`: a reorder
@@ -12008,7 +12009,7 @@ saying:
   name is refused at `plan` (item 1).
 
 **4. The `replace_*` operations are version-conditional, full-body and never retried**
-(§27.4 rule 5, rule 8; [§36.3](#§363-server-rules-every-sdk-can-observe-normative) rule 2):
+(§27.4 rule 5, rule 8; [§36.3](#363-server-rules-every-sdk-can-observe-normative) rule 2):
 
 - **The body of an `Update` is built from the read.** Every member the manifest states replaces the
   read's; every member it does not state is **carried from the read** (silence is not an assertion,
@@ -12017,13 +12018,13 @@ saying:
   an optional member **that has no server default** (`rank`, `idle_timeout_secs`, `filter_id`,
   `service_type`; the bullet after the next says why the others cannot). The `version` is
   the one `plan` read, sent exactly. A segment's `kind`, `site_key` and `name` are not in the
-  replacement body ([§36.2](#§362-shapes-normative)). A profile's carried `session_timeout_secs` is the
+  replacement body ([§36.2](#362-shapes-normative)). A profile's carried `session_timeout_secs` is the
   read's effective value, so an `Update` of a clamped profile that does not state its timeout stores
   the clamped value from then on (§36.3 rule 6).
 - **An open-enum value the read returned and the SDK does not know is never carried
   (maintainer, 2026-10-16).** `termination_action` and `service_type` are open enumerations
-  ([§36.2](#§362-shapes-normative)): an SDK decodes a value it has no name for and never re-sends
-  one it decoded as unknown (§36.2; [§34.2](#§342-clarifications-normative-from-159) P12.2(a)).
+  ([§36.2](#362-shapes-normative)): an SDK decodes a value it has no name for and never re-sends
+  one it decoded as unknown (§36.2; [§34.2](#342-clarifications-normative-from-159) P12.2(a)).
   Carrying the read (the bullet above) would re-send it, so when the read carries such a value in a
   member the manifest **does not state**, and the entity's action would be an `Update` (the only
   action that carries a read member into a body), **`plan` refuses**: it raises the SDK's validation
@@ -12058,7 +12059,7 @@ saying:
   that decision to the administrator.
 
 **5. A `409` is that action's failure**, a `ConflictError` that exposes `reason_code`
-([§36.4](#§364-error-mapping)); `apply` stops there (rule 7), returns the outcome of every action it
+([§36.4](#364-error-mapping)); `apply` stops there (rule 7), returns the outcome of every action it
 attempted, and the recovery is to **run `apply` again**, which re-reads (rule 6 makes that safe). An
 SDK branches on `reason_code`, never on `message`, and surfaces a value it does not know verbatim
 (the vocabulary is open). What each means for a manifest:
@@ -12072,7 +12073,7 @@ SDK branches on `reason_code`, never on `message`, and surfaces a value it does 
 | `duplicate_name`, `duplicate_vlan`, `duplicate_rank` | segment `Create`, `Update` | the site already holds a segment with that name, VLAN or rank. A manifest that exchanges two segments' VLANs or ranks is two writes that each collide, and `apply` does not order around it |
 | `site_gone`, `other`, any other | — | surfaced as given |
 
-A `403` is the write gate's ([§36.3](#§363-server-rules-every-sdk-can-observe-normative) rule 1) and
+A `403` is the write gate's ([§36.3](#363-server-rules-every-sdk-can-observe-normative) rule 1) and
 fails its action in the same way: an `Update` that changes `vlan_id`, `rank` or `enabled` of a
 segment that has a profile, every profile write, and the `Delete` of a profiled segment each need
 `network:grant` on the segment beside the write permission, which a caller who can write segments
@@ -12083,13 +12084,13 @@ option, **none of the eleven does**, and one that offers none never emits a `Del
 any other namespace, which conforms. An SDK that does offer it makes it selectable for `network` like
 any other namespace and **off by default**. When on, a segment the manifest does not state is `Delete`d with `?version=` as `plan`
 read it, and a profile the manifest does not state for a segment it does state is `Delete`d the
-same way. A segment's delete **takes its profile with it** ([§36.3](#§363-server-rules-every-sdk-can-observe-normative)
+same way. A segment's delete **takes its profile with it** ([§36.3](#363-server-rules-every-sdk-can-observe-normative)
 rule 9), so `plan` emits no separate `Delete` for the profile of a segment it deletes (a second one
 would be a `404`). Either delete removes a placement candidate and with it every device placed
 there, which is why the opt-in is explicit and per namespace. **The policy has no delete** and is
 never pruned: a manifest without a `network.policy` leaves the tenant's cap alone.
 
-**7. Required tests** are in [§27.9](#§279-required-tests), under "Manifest, `network`".
+**7. Required tests** are in [§27.9](#279-required-tests), under "Manifest, `network`".
 
 ### §27.7 Per-language declarative form
 
@@ -12126,6 +12127,22 @@ Generated, and regenerated whenever the registry changes:
   split (§27.4 rule 5);
 - one raw call per operation — path interpolation, query assembly, body serialization,
   response deserialization, status→error mapping.
+
+**Raw bodies (contract 1.76, normative).** An operation whose `response.kind` is `"bytes"` answers with a
+body that is data for the caller, not a model: `privacy.download_export` (JSON) and `tenants.export_audit`
+(NDJSON). Until contract 1.75 both were `"none"`, and the generated method threw the body away: the
+personal export is gone after one download, and an audit export opens the way to delete the tenant.
+- The method returns the body **exactly as received** (after the transfer and content encoding), in the
+  language's own byte type; it does not parse, re-encode or trim it. An empty body is an empty value.
+- The body never appears in an error, a log line, telemetry or the debug form of a client type: it holds
+  personal data.
+- A transfer that breaks off is an error (`NetworkError`), never a short value.
+- Status mapping, refresh and retry are those of any other operation of that method. The download link is
+  spent once the server has answered: the documentation of `download_export` says so, and that a new export
+  has to be requested when the answer was lost.
+- **Required tests:** a body with a UTF-8 character and a trailing newline arrives byte for byte; a truncated
+  body (shorter than its `Content-Length`) is an error where the HTTP stack lets the SDK see it; a `404`
+  maps as usual and its error carries no part of a body.
 
 Hand-written, once, per SDK:
 - the namespace handles and their §27.3 naming;
@@ -12222,7 +12239,7 @@ this section.
   uses it.
 - A failure at action *n* reports outcomes for `1..n` and does not attempt `n+1..`.
 - Nothing is pruned by default: a manifest omitting an existing role produces no `Delete`. An SDK
-  that offers no pruning (all eleven at contract 1.62, [§27.6](#§276-declarative-management--the-manifest)
+  that offers no pruning (all eleven at contract 1.62, [§27.6](#276-declarative-management--the-manifest)
   rule 4) passes this by never emitting one; an SDK that offers it asserts it is off unless enabled.
 - Two `plan` calls against unchanged state produce equal plans in the same order.
 
@@ -12298,7 +12315,7 @@ rule 6's idempotence test, which covers it:
   stops the `apply` (later actions are not attempted), and the outcome exposes `reason_code`; a
   `409` with `already_exists` and `duplicate_vlan` does the same.
 - Nothing is pruned by default: a manifest that omits an existing segment produces no `Delete`. **Only
-  an SDK that offers pruning** ([§27.6](#§276-declarative-management--the-manifest) rule 4, a MAY; none of
+  an SDK that offers pruning** ([§27.6](#276-declarative-management--the-manifest) rule 4, a MAY; none of
   the eleven does at contract 1.62) asserts the rest, with it on for `network`: a segment absent from the
   manifest is deleted with `?version=` and **no** separate profile `Delete` is made for it, and the policy
   is never deleted.
@@ -12383,16 +12400,16 @@ that vendors contract 1.50. The C-12 review (§27.14) re-read it from each repos
 | `resources[].metadata` (1.51) | yes | yes | yes |
 | resource-scoped binding, `inherit` (1.51) | yes | yes | yes |
 | `service_accounts`, with role bindings (1.51) | yes | yes | yes |
-| one role on several scopes (1.75, [§27.6.1](#§2761-the-manifest-spec-where-151-makes-it-explicit)) | yes | yes | yes |
+| one role on several scopes (1.75, [§27.6.1](#2761-the-manifest-spec-where-151-makes-it-explicit)) | yes | yes | yes |
 | `webhooks` | no | no | no |
-| `network` (1.62, [§27.6.2](#§2762-the-network-namespace-in-a-manifest-contract-162)) | yes; no pruning | yes; no pruning | yes; no pruning |
+| `network` (1.62, [§27.6.2](#2762-the-network-namespace-in-a-manifest-contract-162)) | yes; no pruning | yes; no pruning | yes; no pruning |
 
 **`network` and pruning, read 2026-10-16.** The `network` row was "pending" until the conformance
 review of the eleven `claude/contract-1.62` branches
 ([`claude_dev/sdk-contract-1.62-conformance-review.md`](../claude_dev/sdk-contract-1.62-conformance-review.md)):
-**all eleven implement [§36](#§36-network-segments-reply-profiles-and-the-radius-decision-contract-162) and
+**all eleven implement [§36](#36-network-segments-reply-profiles-and-the-radius-decision-contract-162) and
 the §27.6.2 manifest namespace**. **None offers pruning**, in `network` or in any other namespace (true
-since contract 1.30): pruning is a MAY ([§27.6](#§276-declarative-management--the-manifest) rule 4,
+since contract 1.30): pruning is a MAY ([§27.6](#276-declarative-management--the-manifest) rule 4,
 maintainer, 2026-10-16), so "no pruning" is the posture of all eleven and conforms.
 
 **The three defects the 1.50 reading recorded are fixed** by the 1.51 ports.
@@ -12444,11 +12461,10 @@ Deleting a tenant destroys its audit trail along with everything else in it. Fro
 `management-registry.json` — the surface is derived (§27.8) and this is one more row.
 The two normative points are for the SDK's *documentation*, not its code:
 
-- `export_audit` is `response.kind: "none"` in the registry, exactly like
-  `privacy.download_export`, so the generated method performs the export and returns no
-  body. An SDK whose users need the bytes **SHOULD** document its raw-request escape
-  hatch on this operation; an SDK that can return the raw body from a generated
-  no-content operation **MAY** do so.
+- *(Contract 1.76, replaces "returns no body".)* `export_audit` returns the exported trail, as
+  `privacy.download_export` returns the export; the rules are in §27.8, "Raw bodies". The whole trail
+  is held in memory: the documentation of the operation says so and names the direct request for a very
+  large one.
 - An SDK **MUST NOT** paper over the `409` by calling `export_audit` automatically inside
   `delete`. The point of the gate is that a human decided to keep the trail; a client
   that exports-and-discards on the caller's behalf reproduces the failure the gate
@@ -12468,7 +12484,7 @@ these model types, and a field nobody notices is a field nobody exposes.
 | Model | Field | Type | Absent means |
 |---|---|---|---|
 | `Tenant` | `kind` | `TenantKind` — `"standard"` \| `"organization"` | `"standard"` |
-| `LoginUserInfo` | `organization_level` | `boolean` | `false` (see [§5.2](#§52-organization-level-principals-contract-131)) |
+| `LoginUserInfo` | `organization_level` | `boolean` | `false` (see [§5.2](#52-organization-level-principals-contract-131)) |
 | `MtlsTrustAnchorResponse` | `trusted_anchors` | `integer \| null` | `null` |
 | `Certificate`, **in the `certificates.list` projection only** | `bound_service_account_id` | `uuid \| null` | `null` |
 
@@ -12541,8 +12557,8 @@ Four rules, one per row, each stating the way the field is got wrong (a fifth, f
      UUIDs. The change is source-breaking where the request member had been typed.
    - **An explicitly assigned `null` is "none" (contract 1.62, normative).** Three request members
      are *omitted* when the caller names none: `user_id` (on both requests above) and
-     `expected_updated_at` (on `ssf.update_stream`, [§32.2](#§322-shapes-normative), and
-     `scim_targets.update`, [§31.2](#§312-shapes-normative)). In a language whose request type can
+     `expected_updated_at` (on `ssf.update_stream`, [§32.2](#322-shapes-normative), and
+     `scim_targets.update`, [§31.2](#312-shapes-normative)). In a language whose request type can
      hold `null` apart from "unset", an assigned `null` means the same as never having set the
      member: the key is left out of the body, and `null` is **never sent** for these members.
    - **The request member** is passed through unchanged. An SDK omits the key when the caller
@@ -12560,9 +12576,9 @@ Four rules, one per row, each stating the way the field is got wrong (a fifth, f
      certificates can be found and revoked.
    - **Revoking an account's certificates (informative).** Deleting a user (`users.delete`),
      erasing one under GDPR Art. 17, and linking one to a directory entry
-     ([§30.3](#§303-server-rules-every-sdk-can-observe-normative) rule 6) each revoke every
+     ([§30.3](#303-server-rules-every-sdk-can-observe-normative) rule 6) each revoke every
      still-active `User` certificate of the account, and the revoked certificates go on their
-     issuers' lists ([§35](#§35-certificate-revocation-lists-informative)). A certificate is the
+     issuers' lists ([§35](#35-certificate-revocation-lists-informative)). A certificate is the
      account's when its `user_id` is the account's id. A certificate whose `user_id` is `null` is
      the account's by the older convention only: its `metadata.user_id` is the account's id, or
      its subject common name equals the account's username or e-mail address, ignoring case,
@@ -12711,7 +12727,7 @@ listed beside `bearer`. The registry does not carry it. §1's `check_access` and
 ### §27.14 Cross-SDK conformance review (contract 1.52)
 
 C-12 re-read the eleven contract 1.51 ports from each repository's merged `main`, in the
-format [§28.11](#§2811-cross-sdk-conformance-review-contract-149) carries forward. It asked
+format [§28.11](#2811-cross-sdk-conformance-review-contract-149) carries forward. It asked
 the seven questions the 1.51 ports left open and read every README claim against the code.
 It also ran a wire probe per SDK. The full evidence is
 [`claude_dev/sdk-dogfooding-conformance-review.md`](../claude_dev/sdk-dogfooding-conformance-review.md):
@@ -12822,7 +12838,7 @@ route, a status code or a registry operation; the §27.8 regeneration carries th
    take the 15-minute window.
 2. **Removing an OAuth2 client revokes (informative, #517).** `oauth2_clients.delete`
    (`DELETE /api/v1/oauth2-clients/{id}`), RFC 7592's `DELETE /oauth2/register/{client_id}`
-   ([§28.12](#§2812-rfc-7592-client-configuration-operations-contract-153)) and the server's
+   ([§28.12](#2812-rfc-7592-client-configuration-operations-contract-153)) and the server's
    unused-client sweep revoke every refresh token issued to the client and void its outstanding
    authorization codes and pushed authorization requests; a code voided this way is answered
    `invalid_grant` like an unknown code. Access tokens already issued are not revoked and run
@@ -12940,13 +12956,13 @@ route, a status code or a registry operation; the §27.8 regeneration carries th
     issued by a CA whose key Vault's PKI engine holds (`key_custody: vault_pki`) also revokes it
     in Vault, whose revocation list — not AXIAM's — is the one relying parties of such a CA read;
     AXIAM's `GET /pki/v1/{org_id}/ca/{ca_id}/crl` answers `404` for that CA
-    ([§35](#§35-certificate-revocation-lists-informative) rule 5). The revoke still answers `200`
+    ([§35](#35-certificate-revocation-lists-informative) rule 5). The revoke still answers `200`
     when Vault cannot be reached; the server records it (`certificate.vault_revocation_pending`)
     and retries. An SDK needs no change. *(Contract 1.61, informative.)* **`ca_certificates.revoke`
     does the same for a subordinate CA whose parent's key Vault holds.** A subordinate CA (a
     tenant's signing CA, for instance) whose parent's key Vault's PKI engine holds is revoked on
     the parent's list in Vault as well, which is the list a relying party walking the chain reads
-    for it ([§35](#§35-certificate-revocation-lists-informative) rule 5: AXIAM publishes none for
+    for it ([§35](#35-certificate-revocation-lists-informative) rule 5: AXIAM publishes none for
     such a parent). The answer is the same `200` and `{"status":"revoked"}` whatever Vault does: a Vault that
     refuses or cannot be reached does not undo or fail the revocation. The server records the
     outstanding forward as **`ca_certificate.vault_revocation_pending`** (a failure row naming the
@@ -12962,7 +12978,7 @@ route, a status code or a registry operation; the §27.8 regeneration carries th
 ### §27.16 Model and behaviour notes (contract 1.74)
 
 The management side of the 2026-12-16 security-audit remediation
-([§34.18](#§3418-contract-174--security-audit-2026-12-16-remediation)). Four operations join
+([§34.18](#3418-contract-174--security-audit-2026-12-16-remediation)). Four operations join
 `users` (§27.1: the three account-lock-report operations and `invite_provider_link`); one response
 schema is replaced by an additive superset ((a)); two request fields become `Sensitive<T>` in the
 registry ((b), (f)); the rest are statuses an existing operation now answers. The §27.8
@@ -13008,7 +13024,7 @@ regeneration carries every schema change; (a), (b), (d) and (f) need code or tes
   them need no secret. An SDK MUST NOT fill `client_secret` in on the caller's behalf (it never
   holds it) and does not retry.
 - **(f) `federation.oidc_authorize` and `federation.oidc_callback` (normative; U-2b,
-  [§38.1](#§381-semantics-normative) rule 8).** `OidcAuthorizeRequest` gains `current_password`
+  [§38.1](#381-semantics-normative) rule 8).** `OidcAuthorizeRequest` gains `current_password`
   (`Sensitive<T>`, required by the server in practice: the link step-up); its `state` member is
   still accepted and ignored. `OidcAuthorizeResponse` gains the required `state`, generated by the
   server, which the caller passes to `oidc_callback`; `OidcCallbackResponse` gains the required
@@ -13026,9 +13042,9 @@ regeneration carries every schema change; (a), (b), (d) and (f) need code or tes
 
 ### §27.17 Model and behaviour notes (contract 1.75)
 
-The management side of [§34.19](#§3419-contract-175--decided-items-of-the-2026-12-16-audit-round).
+The management side of [§34.19](#3419-contract-175--decided-items-of-the-2026-12-16-audit-round).
 One operation is added
-([§27.1](#§271-namespaces-and-the-canonical-operation-set), `oauth2_clients.revoke_registration_token`)
+([§27.1](#271-namespaces-and-the-canonical-operation-set), `oauth2_clients.revoke_registration_token`)
 and none is removed; it and the schema changes arrive with the §27.8 regeneration. **Every clause is
 informative except (a) and the decoding rule of (p)**, and
 an SDK that does nothing but regenerate stays correct for the others: each status is already mapped
@@ -13068,7 +13084,7 @@ by §2.
   `valid: true` for one of these. `service_accounts.update` answers `400` for `status: "Deleted"` and
   `status: "Anonymized"` and applies nothing: a service account is deleted with
   `service_accounts.delete`. *(Contract 1.76 extends this:
-  [§27.18](#§2718-model-and-behaviour-notes-contract-176) (b).)*
+  [§27.18](#2718-model-and-behaviour-notes-contract-176) (b).)*
 - **(f) Certificate authorities.** `ca_certificates.migrate_custody` answers `409` unless the CA is
   active and within its validity, and while another migration of the same CA is under way. The signing-CA routes, and the organization routes that name a
   tenant in their path, answer `404` for a tenant of another organization.
@@ -13084,12 +13100,12 @@ by §2.
   (`serialNumber`, `UID`, `emailAddress` and `DC` among them). Under other CAs those attributes are
   dropped, not refused.
 - **(h) Federation configurations.** `token_exchange.allowed_client_ids` and
-  `token_exchange.single_use`: [§15.7](#§157-external-idp-subject-tokens-x4). An SDK model that builds
+  `token_exchange.single_use`: [§15.7](#157-external-idp-subject-tokens-x4). An SDK model that builds
   the block MUST be able to leave each out, because on an update an omitted one means "keep".
   `federation.update_config` that sets or clears `apple_team_id` and `apple_key_id` of an Apple
   configuration takes `client_secret` in the same request, else `400 validation_error`: with the two the
   stored secret is Apple's signing key, without them it is sent to the provider as it is
-  ([§27.13](#§2713-model-and-status-changes-from-the-dogfooding-remediation-contract-151) rule 8).
+  ([§27.13](#2713-model-and-status-changes-from-the-dogfooding-remediation-contract-151) rule 8).
 - **(i) OPAQUE through the C ABI.** In the `axiam-opaque` library built from this source, every out
   parameter is set to `NULL` on failure, and a `*_finish` call consumes its state handle even when
   another argument is `NULL`, while it only borrows the KSF handle. An SDK that binds the library
@@ -13100,7 +13116,7 @@ by §2.
   verified address is told, as for `users.update` (§27.1, "Account-lock reports"). "Forgot password"
   now also works for an account without a password whose only links are to plain OAuth2 providers.
   SCIM limits replace those of 1.74
-  ([§34.18](#§3418-contract-174--security-audit-2026-12-16-remediation) (i)):
+  ([§34.18](#3418-contract-174--security-audit-2026-12-16-remediation) (i)):
   a body over 256 KiB answers `413`, a `PATCH` over 1,000 operations and any Group write over 1,000
   members answer `400 tooMany`. *Optional to know:* the server's mail and template kinds gain the value
   `password_changed`: the notice an account's owner gets after its password changed. No request or
@@ -13117,8 +13133,8 @@ by §2.
 - **(l) `ca_certificates.import_ca`.** `public_cert_pem` holds exactly one certificate; more than one
   PEM block is refused `400`.
 - **(m) Organizations.** `organizations.list` honours `offset`: past the one organization it returns an
-  empty page, and `total` stays 1. Who may create one: [§27.0](#§270-the-boundary). *(Contract 1.76
-  replaces this for a deployment operator: [§27.18](#§2718-model-and-behaviour-notes-contract-176) (a).)*
+  empty page, and `total` stays 1. Who may create one: [§27.0](#270-the-boundary). *(Contract 1.76
+  replaces this for a deployment operator: [§27.18](#2718-model-and-behaviour-notes-contract-176) (a).)*
 - **(n) `privacy.request_export`** answers `409 already_exists` only while an export is queued or a
   finished one still has a valid link.
 - **(o) A write that ends access can answer `503`** when the other server nodes could not be told. The
@@ -13127,7 +13143,7 @@ by §2.
 - **(p) `federation`: `manages_accounts` (LINK-MANAGED).** `create_config` and `update_config` take the
   optional boolean `manages_accounts`: default `false` on create; an update that omits it leaves the
   stored value. `true` says that the provider manages the accounts linked to it. The people linked to it
-  then add and remove no provider link themselves ([§38.1](#§381-semantics-normative) rule 19), and
+  then add and remove no provider link themselves ([§38.1](#381-semantics-normative) rule 19), and
   an account nobody ever set a password for gets no first password by reset mail. A password that exists
   stays usable. It holds for every protocol, for a configuration inherited from the organization, and
   while the provider is disabled. An administrator can still remove any link (`delete_link`) and invite
@@ -13147,7 +13163,7 @@ by §2.
   the nullable `previous_status`.
 - **(r) Status after `users.unlock` and `privacy.cancel_delete` (informative).** Neither always ends in
   `Active`. `users.unlock` makes a locked directory account `Inactive` when its directory has disabled it
-  or no longer has it ([§30.3](#§303-server-rules-every-sdk-can-observe-normative) rule 12), and the response carries the
+  or no longer has it ([§30.3](#303-server-rules-every-sdk-can-observe-normative) rule 12), and the response carries the
   status. `privacy.cancel_delete` returns the account to the status it had before the request.
 
 ### §27.18 Model and behaviour notes (contract 1.76)
@@ -13158,7 +13174,7 @@ its absence, which is what a server older than contract 1.76 sends.
 
 - **(a) `organizations.list` (#1116). Nothing to implement; check helpers.** Route, query and response shape
   are unchanged, and it still takes `organizations:list` and the `super-admin` role (`403` otherwise). A
-  caller who passes every check of `POST /api/v1/organizations` ([§27.0](#§270-the-boundary)), that is a
+  caller who passes every check of `POST /api/v1/organizations` ([§27.0](#270-the-boundary)), that is a
   deployment operator on a direct sign-in, now gets **all** organizations, oldest first; everybody else gets
   their own only. `search` (a case-insensitive part of the name, slug or id) applies to both, and `total`
   counts the matches. A listed foreign organization is not accessible: `GET`, `PUT` and `DELETE` on
@@ -13167,7 +13183,7 @@ its absence, which is what a server older than contract 1.76 sends.
   helper MUST NOT assume that the list has one item, nor that the first is the caller's own. It matches on
   the organization's id or slug.
 - **(b) Machine tokens end with their client or their secret (#1112). One optional field, and one rule for
-  a cached token.** Besides the cases of [§27.17](#§2717-model-and-behaviour-notes-contract-175) (e), a
+  a cached token.** Besides the cases of [§27.17](#2717-model-and-behaviour-notes-contract-175) (e), a
   token is refused when
   - an OAuth2 client it names, as its subject or in `client_id`, was deleted. This includes a **user's**
     token that was issued through the client. A client identified by its metadata document (CIMD) that is
@@ -13181,7 +13197,7 @@ its absence, which is what a server older than contract 1.76 sends.
 
   `service_accounts.rotate_secret` therefore ends **every** access token of the account, whichever
   credential it was issued for (a certificate too). A caller that rotates the secret of the account it is
-  signed in as signs in again with the new secret; [§12.1](#§121-canonical-operation-set-and-endpoint-map)
+  signed in as signs in again with the new secret; [§12.1](#121-canonical-operation-set-and-endpoint-map)
   (`login_client_credentials` as a credential source) says what an SDK does with a token it keeps.
   `ServiceAccountResponse` gains the **optional field** `tokens_valid_after` (RFC 3339; absent while the
   secret was never rotated): normally one second after the rotation, later when the write was slow or an
@@ -13204,21 +13220,21 @@ its absence, which is what a server older than contract 1.76 sends.
   an SDK MUST decode any other string without failing (normative). It is omitted, never `null`, for a TOTP
   method and while the algorithm is not recorded. It is read-only, and no policy depends on it.
 - **(e) `link_deletion_grace_days` of a directory (#1121). Optional field.**
-  [§30.2](#§302-shapes-normative) and [§30.3](#§303-server-rules-every-sdk-can-observe-normative) rule 12.
+  [§30.2](#302-shapes-normative) and [§30.3](#303-server-rules-every-sdk-can-observe-normative) rule 12.
 - **(f) `email_templates` (#1110). New operations (normative).** The table is in
-  [§27.1](#§271-namespaces-and-the-canonical-operation-set).
+  [§27.1](#271-namespaces-and-the-canonical-operation-set).
   - **`EmailTemplateView`** is `{ kind, source, subject, html_body, text_body, placeholders: string[],
     required_placeholders: string[], updated_at? }`. It is the **effective** template: the tenant's own,
     else the organization's, else the built-in one, and `source` says which (`"tenant"`, `"organization"`,
     `"builtin"`). `updated_at` (RFC 3339) is absent for the built-in one. `placeholders` are the `{{name}}`s
     this mail is given, `required_placeholders` those a replacement must keep in both bodies.
   - **`SetEmailTemplateRequest`** is `{ subject, html_body, text_body }`, all required: a `replace`
-    ([§27.4](#§274-semantics-normative-identical-in-all-sdks) rule 5).
+    ([§27.4](#274-semantics-normative-identical-in-all-sdks) rule 5).
   - **`TemplateKind`**, also the `{kind}` of the path: `activation`, `password_reset`, `mfa_setup_reminder`,
     `admin_notification`, `deletion_scheduled`, `export_ready`, `ciba_approval`, `email_change_notice`,
     `federation_linked`, `federation_link_invitation`, `federation_unlinked`, `password_changed`. In a
     response, an SDK MUST decode an unknown `kind` or `source` without failing
-    ([§27.13](#§2713-model-and-status-changes-from-the-dogfooding-remediation-contract-151)'s rule for open
+    ([§27.13](#2713-model-and-status-changes-from-the-dogfooding-remediation-contract-151)'s rule for open
     enums).
   - The two lists are **bare arrays**, not pages: every kind once, in a fixed order.
   - Permissions: `email_config:read` for `list_*` and `get_*`, `email_config:write` for `set_*` and
@@ -13237,7 +13253,7 @@ its absence, which is what a server older than contract 1.76 sends.
   `true` only for a client an administrator registered; for any other, the client chose its name itself. The
   client is looked up in the caller's own tenant. No permission is needed, but the token must be that of a
   console sign-in
-  ([§34.11](#§3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member)
+  ([§34.11](#3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member)
   (a)): `403` otherwise. `404`: unknown, or another tenant's client, answered alike. `400`: no `client_id`.
   As with the two consent writes beside it, a relying party cannot use it with the token it holds for its
   user.
@@ -13255,10 +13271,10 @@ This section is the *resource-server* half of the Model Context Protocol
 authorization handshake: publishing the RFC 9728 protected-resource metadata
 document that tells a client which authorization server guards this resource,
 and emitting the `WWW-Authenticate` challenge that starts the client's
-discovery. It is additive to [§10](#§10-middleware--route-guard-interface) and
-consumes [§11](#§11-declarative-authorization-helpers); it changes neither.
+discovery. It is additive to [§10](#10-middleware--route-guard-interface) and
+consumes [§11](#11-declarative-authorization-helpers); it changes neither.
 
-**One subsection is the exception, and says so.** [§28.12](#§2812-rfc-7592-client-configuration-operations-contract-153)
+**One subsection is the exception, and says so.** [§28.12](#2812-rfc-7592-client-configuration-operations-contract-153)
 (contract 1.53) adds three operations a *registered* MCP client — or the tool
 that registered it — uses to read, replace and delete its own RFC 7591
 registration at AXIAM, per RFC 7592. They talk to AXIAM, perform network I/O and
@@ -13296,9 +13312,9 @@ performs network I/O of any kind —
 like `oidc_begin` (§12.1) and `uma_parse_challenge` (§20.5), all three
 operations are pure local computation. Three consequences, all normative:
 
-1. **[§16](#§16-retry-policy-d5) does not apply** — there is no request to
+1. **[§16](#16-retry-policy-d5) does not apply** — there is no request to
    retry. An SDK MUST NOT route any §28 operation through its retry machinery.
-2. **[§9](#§9-single-flight-refresh-guard) does not apply** — there is no
+2. **[§9](#9-single-flight-refresh-guard) does not apply** — there is no
    credential to refresh, and a §28 helper MUST NOT touch the SDK client's own
    session.
 3. **C# takes no `Async` suffix on any of the three**, for the same reason
@@ -13501,7 +13517,7 @@ The response, on `GET`:
    the SDK MUST exempt this path explicitly, and §28.9 test 3 proves it. A
    document that 401s cannot start the handshake it exists to start — the client
    is holding a 401 and being told to go read a page that answers 401.
-3. **[§3a](#§3a-resource-server-middleware-csrf-inbound) does not apply.** It is
+3. **[§3a](#3a-resource-server-middleware-csrf-inbound) does not apply.** It is
    a `GET`, and §3a is scoped to state-changing methods and to cookie-sourced
    credentials, neither of which this route has.
 4. **Identical for every caller.** The response MUST NOT vary on the request —
@@ -13763,7 +13779,7 @@ ones; Swift's are not `async`.
 
 **Go's option is `ResourceMetadataURL`**, not `…Url`: Go's initialism
 convention is what §1's "each language uses its own idiomatic naming
-convention" means, and [§10.4.1](#§1041-per-sdk-posture) already spells Go's
+convention" means, and [§10.4.1](#1041-per-sdk-posture) already spells Go's
 row `JWKSVerifier.WithRevocationFeed` for the same reason.
 
 **Go's returned type is `MCPResourceMetadata`, and only Go's is renamed.** Go
@@ -13939,7 +13955,7 @@ from upstream; a port that declines leaves the row unrecorded. **Seven of the
 eleven left their row reading *not yet* while shipping §28**, three edited
 theirs, and TypeScript's was written here by T9a and never said *not yet* at
 all — so the instruction produced five distinct byte-states
-of one document all calling themselves contract 1.48 ([§28.11](#§2811-cross-sdk-conformance-review-contract-149) row R-1).
+of one document all calling themselves contract 1.48 ([§28.11](#2811-cross-sdk-conformance-review-contract-149) row R-1).
 A port now records its posture in its **own** README and `CHANGELOG.md` — files
 it owns — and the review transcribes it here. The rows below were established
 that way, by reading the eleven merged ports rather than their reports of
@@ -14072,9 +14088,9 @@ perform I/O (§1 "Async method naming").
    on the way), never in a body. `GET` and `DELETE` send no body.
 3. **It is not the SDK's session.** The SDK MUST NOT attach its own access token
    or session cookie to these requests, and MUST NOT attach this token to any
-   other request. A `401` from them MUST NOT enter [§9](#§9-single-flight-refresh-guard)
+   other request. A `401` from them MUST NOT enter [§9](#9-single-flight-refresh-guard)
    — refreshing the SDK's session cannot fix a registration token
-   ([§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3's
+   ([§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3's
    reasoning).
 4. **`update_client_registration` sends a full replacement** (RFC 7592 §2.2).
    The SDK builds the body from `metadata` and MUST: set `client_id` to the
@@ -14087,12 +14103,12 @@ perform I/O (§1 "Async method naming").
    `read_client_registration`, which carries every member the update needs
    (including `jwks` / `jwks_uri` for a `private_key_jwt` client). A member the read did not
    carry is not sent, and a member of an unexpected shape is kept as read (contract 1.59,
-   [§34.2](#§342-clarifications-normative-from-159) P12.4).
+   [§34.2](#342-clarifications-normative-from-159) P12.4).
 5. **An update rotates the token.** The returned `registration_access_token` is
    the only valid one from that moment; the presented one is dead, for every
    operation. An SDK MUST return it to the caller and MUST document at the call
    site that it must be persisted. An SDK MUST NOT retry an update — not through
-   [§16](#§16-retry-policy-d5), not on a `NetworkError`, not on a `5xx` — because
+   [§16](#16-retry-policy-d5), not on a `NetworkError`, not on a `5xx` — because
    an update that reached the server and lost its response has already rotated
    the token, and a retry with the old one is a `401` that leaves the caller
    locked out of its own registration. `delete_client_registration` MUST NOT be
@@ -14110,7 +14126,7 @@ perform I/O (§1 "Async method naming").
    an update on a tenant that has since disabled registration. The three routes
    share one per-IP rate limit (`429`). A successful `delete_client_registration` revokes
    the client's refresh tokens and voids its outstanding codes and pushed requests
-   ([§27.15](#§2715-model-and-behaviour-notes-contract-160) note 2); the SDK does nothing
+   ([§27.15](#2715-model-and-behaviour-notes-contract-160) note 2); the SDK does nothing
    further.
 7. **The tenant's current policy bounds a managed client's scopes at every use (contract 1.61,
    informative).** The scopes a client registered through `POST /oauth2/register` or a client ID
@@ -14133,7 +14149,7 @@ perform I/O (§1 "Async method naming").
    `error` `scope_exceeds_ceiling`, a `message` that names each scope, and nothing changed; a client
    that holds a scope beyond a since-narrowed ceiling may keep what it holds and gain nothing. An
    administrator-managed client is not bounded, and `oauth2_clients.create` can only create one. The
-   `422` is a `ValidationError` ([§27.4](#§274-semantics-normative-identical-in-all-sdks) rule 7)
+   `422` is a `ValidationError` ([§27.4](#274-semantics-normative-identical-in-all-sdks) rule 7)
    surfaced verbatim; an SDK needs no change and MUST NOT pre-check the ceiling.
    *(Contract 1.63, informative; #680, #675.)* **The same update is bounded in the grants it adds,
    and it may convert a device-only client.** (i) On a `managed_by: "dcr"` or `"cimd"` client, a
@@ -14148,7 +14164,7 @@ perform I/O (§1 "Async method naming").
    an SDK MUST NOT pre-check the policy. (ii) The update admits `token_endpoint_auth_method:
    "none"` on a confidential client whose stored and resulting rows hold the device grant and
    nothing but `refresh_token`: the secret is cleared and the `client_id` kept
-   ([§14.1](#§141-canonical-operation-set-and-endpoint-map)). Every other change across the
+   ([§14.1](#141-canonical-operation-set-and-endpoint-map)). Every other change across the
    public line is `400`. *(Contract 1.64, informative; #746, #768.)* **The same update bounds the
    resources and the redirect URIs it adds.** On a `managed_by: "dcr"` or `"cimd"` client, a `PUT`
    that **adds** an `allowed_resources` entry outside the tenant's
@@ -14161,12 +14177,12 @@ perform I/O (§1 "Async method naming").
    applies it. A resource or a redirect URI the row already holds is not counted, so a form that
    posts the whole record back still saves; an `admin` client is not bounded; a policy that
    cannot be read refuses the write; and the client is unchanged on a refusal. Both are
-   `ValidationError`s ([§27.4](#§274-semantics-normative-identical-in-all-sdks) rule 7 (v))
+   `ValidationError`s ([§27.4](#274-semantics-normative-identical-in-all-sdks) rule 7 (v))
    surfaced verbatim, and an SDK MUST NOT pre-check the policy. An SDK needs no change.
 
 #### §28.12.3 Error mapping
 
-Per [§2](#§2-error-taxonomy)'s `/oauth2/*` row: any response whose body is an
+Per [§2](#2-error-taxonomy)'s `/oauth2/*` row: any response whose body is an
 error object with a non-empty `error` member is `OAuthProtocolError`, dispatched
 on `error` (`invalid_token`, `invalid_request`, `invalid_client_metadata`,
 `invalid_redirect_uri`) — a `401` included, and that `401` does not enter §9
@@ -14177,13 +14193,13 @@ error type.
 #### §28.12.4 `Sensitive<T>` applicability
 
 Unlike §28.8's helpers, these carry a credential. **`registration_access_token`
-MUST be `Sensitive<T>`** ([§7](#§7-sensitivet-requirement)) wherever it
+MUST be `Sensitive<T>`** ([§7](#7-sensitivet-requirement)) wherever it
 appears: as the argument of all three operations, and as the member of
 `ClientRegistration`; and so MUST `client_secret` on that type. §7 rule 1's
 redaction covers both in every stringification sink, §19 telemetry payloads
 carry neither (§27.5 rule 4's rule, applied here), and an error raised by these
 operations MUST NOT include the token, a prefix of it or a hash of it
-([§2](#§2-error-taxonomy) "Errors MUST NOT expose raw token strings"). This is
+([§2](#2-error-taxonomy) "Errors MUST NOT expose raw token strings"). This is
 the #480 lesson — `initial_access_token` was published unmarked and every SDK
 could log it (§27.5, contract 1.50) — applied from the first version.
 
@@ -14226,7 +14242,7 @@ Five per SDK, against a mocked HTTP server:
 
 #### §28.12.7 Per-SDK posture
 
-**All eleven SDKs implement §28.12**, read by the contract 1.59 review ([§34](#§34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)) at each repository's 2026-10-09 merge. Each states it by name, "§28 and §28.12" (Closing
+**All eleven SDKs implement §28.12**, read by the contract 1.59 review ([§34](#34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)) at each repository's 2026-10-09 merge. Each states it by name, "§28 and §28.12" (Closing
 Notes). The rows follow the code; a row naming a §34.3 divergence points at the follow-up that
 closes it.
 
@@ -14543,7 +14559,7 @@ Eight per SDK that ships the namespace, against a mocked HTTP server:
    `SamlServiceProviderInput` member; the SDK's input type cannot be built without
    `display_name`, `entity_id` and `acs_urls` (or its builder refuses, in a language
    without the compile-time check) — a rule about building a body for submission, not about
-   decoding one a response nests (contract 1.60, [§34.2](#§342-clarifications-normative-from-159)
+   decoding one a response nests (contract 1.60, [§34.2](#342-clarifications-normative-from-159)
    P12.9); a `200` decodes to `SamlServiceProvider`.
 2. **No signing switch, open decoding.** The input and response types have no
    `sign_assertions` member; decoding a `SamlServiceProvider` that carries
@@ -14589,7 +14605,7 @@ way to read the IdP's private key, because none exists. It does not cache
 
 ### §29.10 Per-SDK posture
 
-**All eleven SDKs implement §29**, read by the contract 1.59 review ([§34](#§34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)) at each repository's 2026-10-09 merge, and state "§27 and §29". The rows follow the code.
+**All eleven SDKs implement §29**, read by the contract 1.59 review ([§34](#34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)) at each repository's 2026-10-09 merge, and state "§27 and §29". The rows follow the code.
 
 | SDK | §29 | Notes |
 |---|---|---|
@@ -14790,7 +14806,7 @@ point. Counts of what a run did are in its audit rows (`directory.sync_run`,
    convention) and then all its sessions and OAuth2 refresh tokens; TOTP is kept.
    *(Contract 1.61, informative.)* The certificates are the ones whose `user_id` is the account,
    and, for a certificate with none, those the older convention still matches under the
-   restrictions of [§27.11](#§2711-model-additions-contract-131) rule 5 (issued since the
+   restrictions of [§27.11](#2711-model-additions-contract-131) rule 5 (issued since the
    account was created, under a name no other account holds). An SDK needs no change. Answers:
    `404 not_found` for an unknown `user_id` or when the directory has no single entry for
    that username; `409 conflict` when the tenant has no enabled directory, the entry is
@@ -14876,7 +14892,7 @@ type, and no new response member: an SDK MUST NOT parse the `message` to recover
 
 ### §30.5 `Sensitive<T>` applicability
 
-**`bind_secret` MUST be `Sensitive<T>`** ([§7](#§7-sensitivet-requirement)) wherever it
+**`bind_secret` MUST be `Sensitive<T>`** ([§7](#7-sensitivet-requirement)) wherever it
 appears — `SetDirectoryConfig.bind_secret` and `UpdateDirectoryConfig.bind_secret`, the only
 two places — from the first version an SDK ships, the #480 lesson (§27.5, contract 1.50)
 applied before the fact. It is the credential of the customer's directory service account,
@@ -14956,7 +14972,7 @@ accounts: §1 `login` is unchanged.
 
 ### §30.10 Per-SDK posture
 
-**All eleven SDKs implement §30**, read by the contract 1.59 review ([§34](#§34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)) at each repository's 2026-10-09 merge, and state "§27 and §30". All eleven are in scope: it is
+**All eleven SDKs implement §30**, read by the contract 1.59 review ([§34](#34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)) at each repository's 2026-10-09 merge, and state "§27 and §30". All eleven are in scope: it is
 management REST, which Kotlin, Swift, C and C++ carry.
 
 | SDK | §30 | Notes |
@@ -15130,8 +15146,8 @@ is the one most often logged.
    **The response's own string (contract 1.63; #710 item 2, normative; Java, Kotlin and C change).**
    Every helper that builds an `expected_updated_at` from a read — the composed form, or any
    convenience that turns a `ScimTargetResponse` into a `ScimTargetInput` — sends **the
-   response's own `updated_at` string**, byte for byte, as [§32.2](#§322-shapes-normative) and
-   [§34.6](#§346-contract-162--the-110-release) (g) already require for a stream. An SDK whose
+   response's own `updated_at` string**, byte for byte, as [§32.2](#322-shapes-normative) and
+   [§34.6](#346-contract-162--the-110-release) (g) already require for a stream. An SDK whose
    response model parses `updated_at` into a typed date keeps the server's spelling beside the
    parsed value (an `updatedAtRaw`) and sends that; it MUST NOT re-render the typed value, and it
    MUST NOT send none when it read one. The comparison is the server's, on the instant it stored:
@@ -15291,7 +15307,7 @@ declarative `apply` would have to carry a credential it could not read back.
 
 ### §31.10 Per-SDK posture
 
-**All eleven SDKs implement §31**, read by the contract 1.59 review ([§34](#§34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)) at each repository's 2026-10-09 merge, and state "§27 and §31". All eleven are in scope: it is
+**All eleven SDKs implement §31**, read by the contract 1.59 review ([§34](#34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)) at each repository's 2026-10-09 merge, and state "§27 and §31". All eleven are in scope: it is
 management REST, which Kotlin, Swift, C and C++ carry.
 
 | SDK | §31 | Notes |
@@ -15384,7 +15400,7 @@ know without failing and MUST NOT send one it does not know. An SDK SHOULD model
 strings with the six URIs as named constants. **Contract 1.60:** an event-type URI is sent as
 the string the caller holds, and one the SDK has never seen — read from the server — decodes
 with its value and is sent back unchanged on `update_stream`; the server judges it
-([§34.2](#§342-clarifications-normative-from-159) P12.2).
+([§34.2](#342-clarifications-normative-from-159) P12.2).
 
 **`SsfStreamInput`** (`create_stream`, and `update_stream` as a **replacement**) carries
 `receiver_client_id`, `audience`, `delivery_method` and `events_allowed` (required), and
@@ -15403,13 +15419,13 @@ together with `authorization_header` and on create.
 timestamp: the `updated_at` of the `SsfStream` the caller read. It is honoured on
 `update_stream` only; `create_stream` ignores it. When it is present and the stream has been
 written since — by the receiver as well as by an administrator (§32.6) — the server answers
-`409 conflict` and writes nothing ([§32.3](#§323-server-rules-every-sdk-can-observe-normative)
+`409 conflict` and writes nothing ([§32.3](#323-server-rules-every-sdk-can-observe-normative)
 rule 4); when it is omitted the replacement is conditional only on the version the server reads
 during the request, as before, so an SDK that does not model the member behaves as it did. An SDK
 passes the value through exactly as the response carried it (the string, not re-formatted: the
 comparison is of the instant, and a timestamp rounded to fewer fractional digits than the server
 stored does not match), omits the key when the caller sets none, and does not send `null` (an
-assigned `null` is "none": [§27.11](#§2711-model-additions-contract-131) rule 5, contract 1.62).
+assigned `null` is "none": [§27.11](#2711-model-additions-contract-131) rule 5, contract 1.62).
 **It is the response's own string (contract 1.62, normative).** This binds an SDK whose models
 hold `updated_at` as a typed date as well: the `SsfStream` it returns keeps the server's **own
 string** next to the parsed value (the C# SDK's model is the form), and every helper that builds a
@@ -15441,7 +15457,7 @@ bound by the same meaning: an `events_requested` left out of the `PUT` resets th
 $changes)` is the model).** Every SDK that ships §32 offers, beside the plain converter that turns
 an `SsfStream` into an `SsfStreamInput` for the caller to edit, a form that takes **the stream and
 the changes** — `(stream, changes) → SsfStreamInput`, in the language's own composed-form shape
-([§27.4](#§274-semantics-normative-identical-in-all-sdks) rule 5) — and that: applies the changes to
+([§27.4](#274-semantics-normative-identical-in-all-sdks) rule 5) — and that: applies the changes to
 what was read; sends the `events_requested` and the `expected_updated_at` **as read** (the string,
 above; an `[]` stays `[]`); and **cuts `events_requested` to the new `events_allowed`** when the
 changes lower the ceiling (the entries of the read `events_requested` that are in the new ceiling,
@@ -15693,7 +15709,7 @@ and both perform I/O only to fetch the JWKS and, for `poll`, to call the poll en
 3. header `alg` exactly `EdDSA` — `none`, every `HS*` and every other value refused
    [`invalid_key`]; *(contract 1.75)* the signature of step 5 is verified with the JWK's
    algorithm, checked against the compile-time list, as
-   [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange) rule 1 says;
+   [§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange) rule 1 says;
 4. the key named by `kid` in the JWKS fetched from `jwks_uri` over §6's TLS policy; on an
    unknown `kid`, **one** refetch, no more often than once a minute, then refusal
    [`invalid_key`];
@@ -15701,7 +15717,7 @@ and both perform I/O only to fetch the JWKS and, for `poll`, to call the poll en
 6. `iss` equal to the configured issuer, exactly [`invalid_issuer`];
 7. `aud` equal to the configured audience, or an array containing it [`invalid_audience`];
 8. no `exp` and no `sub`; `jti`, `iat`, `sub_id` present; `events` exactly one member; *(contract
-   1.75)* `iat` a time claim as [§10.1](#§101-minimum-local-verification-set-normative), "Time
+   1.75)* `iat` a time claim as [§10.1](#101-minimum-local-verification-set-normative), "Time
    claims", says, inside the
    two-sided range below [`invalid_request`]; a `nbf`, where present, a time claim too and not in the
    future beyond the clock allowance below [`invalid_request`], an absent one being valid (AXIAM's SET
@@ -15721,7 +15737,7 @@ step 9 remembers for longer than step 8 accepts:
   where the JSON decoder already rejects it at step 1), and it MUST NOT raise a trap, a panic, an
   overflow or any other error: test the range before converting. Write the check as "accept only if
   inside", because every comparison with NaN is false. A replay window that is not finite follows
-  [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite".
+  [§10.1](#101-minimum-local-verification-set-normative), "A tolerance that is not finite".
 - **Too old.** Refuse when `now − iat` is greater than the replay window. The window is step 9's own
   (seven days by default, never less), and no second setting is added. It fits every genuine SET:
   `iat` is the time of the **event**, not of the delivery, and the transmitter holds an event for at
@@ -15747,7 +15763,7 @@ It returns `{ jti, iat, iss, aud, txn, event_type, event, sub_id }`, `event_type
 RFC 8935 §2.4's `err` values, so a push endpoint can answer `400 {"err": <code>}` with them
 (`malformed`, `invalid_type` and `replayed` are answered as `invalid_request`; a failed key fetch or
 store is no verdict and is answered with a `5xx` — contract 1.59,
-[§34.2](#§342-clarifications-normative-from-159) P3 – P5).
+[§34.2](#342-clarifications-normative-from-159) P3 – P5).
 
 **`ssf.poll(stream_id, { max_events, return_immediately, ack, set_errs }) → { events,
 more_available, refused }`** calls the stream's poll endpoint with a bearer token from
@@ -15759,7 +15775,7 @@ its next call, and SHOULD pass each refused one in `set_errs` (`{ <jti>: { "err"
 instead — except a `replayed` one, which it acknowledges (P2). `poll` never leaves a `jti` recorded
 that it does not return (P1). `poll` is not retried on a `4xx` other than `408` and `429`; §16
 applies to those, to transport errors and to `5xx` (contract 1.59,
-[§34.2](#§342-clarifications-normative-from-159) P1, P2, P7).
+[§34.2](#342-clarifications-normative-from-159) P1, P2, P7).
 
 **Names.** `verify_set` and `poll` on an `ssf` receiver handle, not on the §27 `ssf`
 management namespace (the two are different audiences, §32):
@@ -15822,7 +15838,7 @@ SETs the test signs (no key literal):
    its `jti` out of the store.
 6. The same SET twice → the second `replayed`; a replay window below seven days is refused at
    configuration. A store that **cannot answer** for a SET (contract 1.60,
-   [§34.2](#§342-clarifications-normative-from-159) P4) → `verify_set` raises `NetworkError` with
+   [§34.2](#342-clarifications-normative-from-159) P4) → `verify_set` raises `NetworkError` with
    no reason code (a non-§2 store exception wrapped, its `cause` kept), and `poll` returns that SET
    in neither `events` nor `refused`, does not record its `jti` and does not put it in `ack`; in a
    batch whose earlier SET was recorded, `poll` returns that one in `events`, raises nothing, and
@@ -15832,12 +15848,12 @@ SETs the test signs (no key literal):
    **succeeds** is not a refetch (so an unknown `kid` right after it is refetched once); a fill
    that **fails** counts, so the next SET within the minute makes no fetch, `verify_set` raises
    `NetworkError`, and `poll` leaves it unjudged (contract 1.60,
-   [§34.2](#§342-clarifications-normative-from-159) P6).
+   [§34.2](#342-clarifications-normative-from-159) P6).
 8. `poll` sends `ack` and `set_errs` exactly as given, returns verified and refused SETs apart,
    acknowledges nothing on its own, and is not retried on `400`. **And a batch of two** whose
    second SET names an unknown `kid` while the refetch fails: afterwards the first SET's `jti` is
    not in the store, or the first SET is returned in `events` (contract 1.59,
-   [§34.2](#§342-clarifications-normative-from-159) P1).
+   [§34.2](#342-clarifications-normative-from-159) P1).
 
 The server task adds its own tests for §32.3 and §32.6; they are not an SDK's to duplicate.
 
@@ -15851,7 +15867,7 @@ member is honoured); it does not cache a stream's configuration (§27.4 rule 10)
 
 ### §32.10 Per-SDK posture
 
-**All eleven SDKs implement §32 and the §32.7 receiver helper**, read by the contract 1.59 review ([§34](#§34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)) at each repository's 2026-10-09 merge. The helper is a SHOULD in
+**All eleven SDKs implement §32 and the §32.7 receiver helper**, read by the contract 1.59 review ([§34](#34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)) at each repository's 2026-10-09 merge. The helper is a SHOULD in
 the seven full-surface SDKs and a MAY in Kotlin, Swift, C and C++, all four of which took it. Each
 states "§27 and §32" for the namespace and "§32.7" for the helper. Every helper refuses a replay
 and a window under seven days (§32.8 helper test 6), which is what closed T-388; every `poll` also
@@ -16191,7 +16207,7 @@ allowance's. **A suite that drives many
     `id_token_hint` by its verified subject), so one user named by username, by e-mail address
     and by ID token is three hints. On `ciba_initiate` this `slow_down` is an
     `OAuthProtocolError` with `error == "slow_down"`: it is **not** the polling signal of
-    [§33.7](#§337-retry-and-polling-normative) rule 3 and raises no interval, and the call is
+    [§33.7](#337-retry-and-polling-normative) rule 3 and raises no interval, and the call is
     never retried (§33.7 rule 1) — the application decides whether to ask again, later. An SDK
     needs no change.
 14. **Expiry and retention.** `expires_in` is 300 s unless `requested_expiry` says otherwise.
@@ -16248,7 +16264,7 @@ session expiry: it MUST NOT enter the §9 refresh guard (§12.3 rule 3). `400` w
 `NetworkError`, and a `429` is handled as §33.3 rule 13 says. **On `ciba_poll` a `5xx` is transient
 whatever its body** — AXIAM's own token endpoint answers `500 {"error":"server_error"}` — and the
 §9 exemption covers the tenant-path form of the endpoint too (contract 1.59,
-[§34.2](#§342-clarifications-normative-from-159) P8, P11). `ciba_handle_ping`'s refusals are `AuthError` (the bearer) and `ValidationError`
+[§34.2](#342-clarifications-normative-from-159) P8, P11). `ciba_handle_ping`'s refusals are `AuthError` (the bearer) and `ValidationError`
 (the body) and never reach the network.
 
 ### §33.5 `Sensitive<T>` applicability
@@ -16318,13 +16334,13 @@ ship it (MAY) follow §1 for their own casing.
    `expired_token`, and raises the same typed `expired_token` outcome locally when it stops.
    *(Contract 1.75:)*
 The loop also ends, with `AuthError` and no further request, on a session change
-   ([§9](#§9-single-flight-refresh-guard) rule 10).
+   ([§9](#9-single-flight-refresh-guard) rule 10).
 5. **A `5xx` or transport failure on `ciba_poll` is not terminal.** It is retried under §16 for a
    read-only call, per poll attempt and separately from the loop's own deadline: an approved
    request must survive a server restart. A `429` on `ciba_poll` is waited out the same way and
    counts as one interval, never a reason to poll faster afterwards. A `5xx` is transient whatever
    its body, and anything that fails after a `2xx` is terminal (contract 1.59,
-   [§34.2](#§342-clarifications-normative-from-159) P8 – P10). **A §16 retry's wait is bounded by
+   [§34.2](#342-clarifications-normative-from-159) P8 – P10). **A §16 retry's wait is bounded by
    rule 4's deadline** (contract 1.60, P10): `Retry-After` is a minimum wait, capped at the
    deadline, and nothing is sent after it; the SDK either serves the capped wait and then raises
    `expired_token`, or raises it at once — both conform.
@@ -16421,7 +16437,7 @@ application's behalf.
 
 ### §33.10 Per-SDK posture
 
-**All eleven SDKs implement §33**, read by the contract 1.59 review ([§34](#§34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)) at each repository's 2026-10-09 merge: the seven full-surface SDKs as the SHOULD, Kotlin, Swift,
+**All eleven SDKs implement §33**, read by the contract 1.59 review ([§34](#34-cross-sdk-conformance-review-of-the-phase-23-ports-contract-159)) at each repository's 2026-10-09 merge: the seven full-surface SDKs as the SHOULD, Kotlin, Swift,
 C and C++ taking the MAY. Ten offer the §33.2 signed form with all three algorithms; PHP signs with
 `ES256` and `EdDSA` and refuses `PS256` locally (P12.7). Every SDK pins §21.3.1 vector A at seven keys
 and prefers the `backchannel_authentication_endpoint` alias for an mTLS client (§21.10, re-read).
@@ -16449,7 +16465,7 @@ checklist, the commit read in each repository, the test runs, and every cell wit
 and line behind it — is
 [`claude_dev/sdk-phase23-ports-conformance-review.md`](../claude_dev/sdk-phase23-ports-conformance-review.md).
 This section is the record. Contract 1.60 answers the questions the follow-up ports raised
-([#588](https://github.com/ilpanich/axiam/issues/588)) in [§34.4](#§344-contract-160--answers-to-588-and-the-rows-assigned),
+([#588](https://github.com/ilpanich/axiam/issues/588)) in [§34.4](#344-contract-160--answers-to-588-and-the-rows-assigned),
 amends the rules and rows it names in place, and says so where it does.
 
 ### §34.1 What was read
@@ -16487,7 +16503,7 @@ discharges, which is why two required tests are amended here as well (§32.8 hel
 
 Twelve rules. They bind behaviour, change no wire shape, and where they amend a sentence of an
 earlier section that section now points here. Contract 1.60 amends P1, P3, P4, P6, P10, P11 and
-P12 where marked *contract 1.60* and adds P12.9; [§34.4](#§344-contract-160--answers-to-588-and-the-rows-assigned)
+P12 where marked *contract 1.60* and adds P12.9; [§34.4](#344-contract-160--answers-to-588-and-the-rows-assigned)
 lists every change.
 
 **P1 — `poll` never keeps a `jti` it does not return (§32.7).** `ssf.poll` MUST NOT leave a
@@ -16572,7 +16588,7 @@ A SET that arrives within the minute after a failed fetch makes no fetch: `verif
 
 **P7 — what else `verify_set` and `poll` may check (§32.7).** `iat` is a JSON number; AXIAM
 emits an integer and an SDK MAY refuse a non-integer as `invalid_request` *(withdrawn in contract
-1.75: [§10.1](#§101-minimum-local-verification-set-normative), "Time claims")*. `sub_id` is an
+1.75: [§10.1](#101-minimum-local-verification-set-normative), "Time claims")*. `sub_id` is an
 object. `poll` MAY refuse a SET whose key in the poll response's `sets` map differs from its
 `jti`, as `invalid_request`. `poll` is not retried on a `4xx` **other than `408` and `429`**,
 which §16.3 retries.
@@ -16625,7 +16641,7 @@ and content on every one of them (an empty body where the operation has none). A
 **never-retried** request is every request other than `GET`, `HEAD`, `OPTIONS` and `TRACE` that
 the SDK does not itself retry under §16; an SDK MAY also give the requests it does retry
 (`ssf.poll`, `ciba_poll`, and `device_poll` on a `5xx` or transport failure, which
-[§16.2](#§162-what-is-eligible-normative)'s table lists; *contract 1.64 (amended)*) a fresh connection, which is stricter and conforms. The §9
+[§16.2](#162-what-is-eligible-normative)'s table lists; *contract 1.64 (amended)*) a fresh connection, which is stricter and conforms. The §9
 refresh-then-resend of a request after a `401` is the SDK's own documented behaviour, not a
 re-send by another route, and is outside P11 (the endpoints exempt from §9, named above, never
 enter it). Test: a server that reads a write and drops the connection unanswered receives that
@@ -16865,30 +16881,30 @@ from the merge commit that carries this revision (the 1.49 rule), regenerates it
 the drift job green, and states conformance at 1.60 in its README.
 
 **Changes of 1.60 outside #588** (each lives in the section named): §31's `expected_updated_at`
-([§31.2](#§312-shapes-normative), [§31.3](#§313-server-rules-every-sdk-can-observe-normative) rules 4 and 5);
+([§31.2](#312-shapes-normative), [§31.3](#313-server-rules-every-sdk-can-observe-normative) rules 4 and 5);
 `window_minutes`, client removal, tenant deletion and the `email_config` address policy
-([§27.15](#§2715-model-and-behaviour-notes-contract-160)); the `403` on the device approval routes
-([§14](#§14-device-authorization-grant-rfc-8628)); the pending-request list as a console surface
-([§33.3](#§333-server-rules-every-sdk-can-observe-normative) rule 16); the actor-token rule
-([§15.2](#§152-semantics-normative) rule 9); the minimal-profile note ([§8](#§8-amqp-hmac-contract));
-`ValidateCredentials` and `UNAVAILABLE` ([§2](#§2-error-taxonomy)); a revoked certificate and the
-certificate revocation list ([§21.3](#§213-authenticating-as-an-mtls-client-informative),
-[§35](#§35-certificate-revocation-lists-informative)); the webhook redirect note
-([§13](#§13-webhook-signature-verification)). The third pass adds: the `federation`
+([§27.15](#2715-model-and-behaviour-notes-contract-160)); the `403` on the device approval routes
+([§14](#14-device-authorization-grant-rfc-8628)); the pending-request list as a console surface
+([§33.3](#333-server-rules-every-sdk-can-observe-normative) rule 16); the actor-token rule
+([§15.2](#152-semantics-normative) rule 9); the minimal-profile note ([§8](#8-amqp-hmac-contract));
+`ValidateCredentials` and `UNAVAILABLE` ([§2](#2-error-taxonomy)); a revoked certificate and the
+certificate revocation list ([§21.3](#213-authenticating-as-an-mtls-client-informative),
+[§35](#35-certificate-revocation-lists-informative)); the webhook redirect note
+([§13](#13-webhook-signature-verification)). The third pass adds: the `federation`
 configuration's `allow_sha1_signatures` and `idp_metadata_signing_cert_pem`, the
 `federation.update_config` null rule, the omitted-secret rule of `email_config`, the SAML service
 provider and `certificates.revoke` under Vault custody
-([§27.15](#§2715-model-and-behaviour-notes-contract-160) notes 5 – 10); an account that may no
-longer act ([§1.1](#§11-grpc-only-operations) rule 7,
-[§1.1.1](#§111-validate_token-and-introspect_token-contract-151) rule 7, and the session refresh
-in [§5.1](#§51-organization-context-required-for-login-and-refresh)); a narrowed `scope` on
+([§27.15](#2715-model-and-behaviour-notes-contract-160) notes 5 – 10); an account that may no
+longer act ([§1.1](#11-grpc-only-operations) rule 7,
+[§1.1.1](#111-validate_token-and-introspect_token-contract-151) rule 7, and the session refresh
+in [§5.1](#51-organization-context-required-for-login-and-refresh)); a narrowed `scope` on
 refresh, the authorization endpoint's `claims` subject, `require_par` and rate-limit notes, and
-`client_id` at revocation and introspection ([§12.1](#§121-canonical-operation-set-and-endpoint-map),
-[§21.2](#§212-client-registration-fields-informative), [§26.2](#§262-semantics-normative) rule 7);
+`client_id` at revocation and introspection ([§12.1](#121-canonical-operation-set-and-endpoint-map),
+[§21.2](#212-client-registration-fields-informative), [§26.2](#262-semantics-normative) rule 7);
 the four discovery members of the revocation and introspection endpoints
-([§21.5](#§215-discovery-additions-informative)). The `user_id` certificate field of #533 is
+([§21.5](#215-discovery-additions-informative)). The `user_id` certificate field of #533 is
 **not** in 1.60; it is deferred to 1.0.x, and contract 1.61
-([§34.5](#§345-contract-161--the-101-fields)) adds it.
+([§34.5](#345-contract-161--the-101-fields)) adds it.
 
 **After the merge.** As §34.3's: each SDK re-vendors this `CONTRACT.md` from the merge commit that
 carries it, in the PR that closes its 1.60 rows or in its own, and
@@ -16909,15 +16925,15 @@ rest tell an SDK what the server now does, so that it does not paper over it. *(
 
 | Item | What it is | Lives in | Level | SDK work |
 |---|---|---|---|---|
-| `Certificate.user_id` (#533) | The account a `User` certificate was issued for: a nullable member on every `Certificate` read, and an optional request member on `certificates.generate` and `certificates.sign_csr`; the rule for which certificates deleting, erasing or linking an account revokes | [§27.11](#§2711-model-additions-contract-131) rule 5; [§30.3](#§303-server-rules-every-sdk-can-observe-normative) rule 6; [§6.1](#§61-client-certificate-authentication-mtls) rule 8 | normative (model, request); informative (revocation) | **yes**: the model field and the request member in all eleven, one required test |
-| `SsfStreamInput.expected_updated_at` (#590) | The version a stream update is conditional on, `409` when the stream was written since; the three meanings of `events_requested` on an update (absent resets to all, `[]` is none, a list); an edit sends what it read | [§32.2](#§322-shapes-normative), [§32.3](#§323-server-rules-every-sdk-can-observe-normative) rule 4, [§32.8](#§328-required-tests) test 1 | normative | **yes**: an optional member, and every update helper sends the `events_requested` and `expected_updated_at` it read |
-| `CibaPendingList.total_pending`, `truncated` (#599) | Two required, read-only members of the console's pending-request list; the list's order and bound; the per-(client, hint) cap on `bc-authorize` | [§33.3](#§333-server-rules-every-sdk-can-observe-normative) rules 13 and 16 | informative | **SDK work: no** (amended in contract 1.62: no registry operation returns the type and no generator reaches it, so an SDK models nothing; "not modelled" is conformant) |
-| SHA-1 escape hatch (#606) | `allow_sha1_signatures` admits SHA-1 in addition to SHA-2 and nothing else | [§27.15](#§2715-model-and-behaviour-notes-contract-160) note 6 | informative | no |
+| `Certificate.user_id` (#533) | The account a `User` certificate was issued for: a nullable member on every `Certificate` read, and an optional request member on `certificates.generate` and `certificates.sign_csr`; the rule for which certificates deleting, erasing or linking an account revokes | [§27.11](#2711-model-additions-contract-131) rule 5; [§30.3](#303-server-rules-every-sdk-can-observe-normative) rule 6; [§6.1](#61-client-certificate-authentication-mtls) rule 8 | normative (model, request); informative (revocation) | **yes**: the model field and the request member in all eleven, one required test |
+| `SsfStreamInput.expected_updated_at` (#590) | The version a stream update is conditional on, `409` when the stream was written since; the three meanings of `events_requested` on an update (absent resets to all, `[]` is none, a list); an edit sends what it read | [§32.2](#322-shapes-normative), [§32.3](#323-server-rules-every-sdk-can-observe-normative) rule 4, [§32.8](#328-required-tests) test 1 | normative | **yes**: an optional member, and every update helper sends the `events_requested` and `expected_updated_at` it read |
+| `CibaPendingList.total_pending`, `truncated` (#599) | Two required, read-only members of the console's pending-request list; the list's order and bound; the per-(client, hint) cap on `bc-authorize` | [§33.3](#333-server-rules-every-sdk-can-observe-normative) rules 13 and 16 | informative | **SDK work: no** (amended in contract 1.62: no registry operation returns the type and no generator reaches it, so an SDK models nothing; "not modelled" is conformant) |
+| SHA-1 escape hatch (#606) | `allow_sha1_signatures` admits SHA-1 in addition to SHA-2 and nothing else | [§27.15](#2715-model-and-behaviour-notes-contract-160) note 6 | informative | no |
 | Assertion-certificate audit (#611) | `federation.idp_signing_cert_changed` and `federation.idp_signing_cert_cleared` | §27.15 note 7 | informative | no |
-| Managed clients and the tenant's policy (#613) | A DCR or CIMD client's scopes are intersected with the tenant's current `dcr_allowed_scopes` at every use | [§28.12.2](#§28122-rules-normative) rule 7 | informative | no |
-| CRL lifetime (#608) | `max-age` at most half the interval; the `ETag`, CRL number and `thisUpdate` identical across replicas under a fixed interval and agreeing clocks, and the known cases where the number falls (#615); expired entries leave one epoch late | [§35](#§35-certificate-revocation-lists-informative) rule 4 | informative | no |
+| Managed clients and the tenant's policy (#613) | A DCR or CIMD client's scopes are intersected with the tenant's current `dcr_allowed_scopes` at every use | [§28.12.2](#28122-rules-normative) rule 7 | informative | no |
+| CRL lifetime (#608) | `max-age` at most half the interval; the `ETag`, CRL number and `thisUpdate` identical across replicas under a fixed interval and agreeing clocks, and the known cases where the number falls (#615); expired entries leave one epoch late | [§35](#35-certificate-revocation-lists-informative) rule 4 | informative | no |
 | CA revocation under Vault (#612) | The pending forward of a subordinate CA's revocation, its audit name and where it is written | §27.15 note 10 | informative | no |
-| Client and tenant removal; the device grant (#610, #601, #604) | A removed client's device grants and CIBA requests are void; a deleted tenant's clients get `invalid_client`; the device poll checks the account | §27.15 notes 2 and 3; [§14.2](#§142-polling-normative--the-part-implementations-get-wrong) rule 7 | informative | no |
+| Client and tenant removal; the device grant (#610, #601, #604) | A removed client's device grants and CIBA requests are void; a deleted tenant's clients get `invalid_client`; the device poll checks the account | §27.15 notes 2 and 3; [§14.2](#142-polling-normative--the-part-implementations-get-wrong) rule 7 | informative | no |
 
 **One more refusal, recorded here only (informative, R101W2-04).** `oauth2_clients.create` and
 `oauth2_clients.update` answer `400` (`validation_error`) for a non-empty `backchannel_logout_uri`
@@ -16948,7 +16964,7 @@ regenerates §27, adds the two fields with their tests (the third, `CibaPendingL
 Contract 1.62 accompanies the **1.1.0** platform release. Release 1.0.1 was never tagged, so the
 fields of 1.61 and everything below ship together as 1.1.0, and **every SDK's release of contract 1.62
 is 1.1.0** (see item j). **It adds one management namespace, `network`**
-([§36](#§36-network-segments-reply-profiles-and-the-radius-decision-contract-162)): twelve operations,
+([§36](#36-network-segments-reply-profiles-and-the-radius-decision-contract-162)): twelve operations,
 which bring the registry from 190 operations in 28 namespaces to **202 operations in 29** (the
 decision route beside them, `POST /api/v1/network/decide`, is in the registry's
 `excluded_operations` and is not SDK work). The rest is the SDK surface of the release's other
@@ -16957,36 +16973,36 @@ what a request member may be) and the text the release made stale. Each item bel
 it binds and is *normative* or *informative*; the rule itself lives in the section named, so that
 an implementer finds it where the surface it touches is described.
 
-- **(a) The CIBA list's `429` (informative; no SDK).** [§33.3](#§333-server-rules-every-sdk-can-observe-normative)
+- **(a) The CIBA list's `429` (informative; no SDK).** [§33.3](#333-server-rules-every-sdk-can-observe-normative)
   rule 16: the pending-request list's allowance is spent per signed-in user, **and** a per-address
   governor at ten times that allowance answers its own `429` for requests whose token does not
   authenticate. The OpenAPI response text says the same.
 - **(b) The CA's revocation row lives in the organization's log (informative; no SDK).**
-  [§27.15](#§2715-model-and-behaviour-notes-contract-160) note 10: `ca_certificate.vault_revocation_pending`
+  [§27.15](#2715-model-and-behaviour-notes-contract-160) note 10: `ca_certificate.vault_revocation_pending`
   goes to the organization's own audit log because a tenant purge deletes audit rows at or before its
   export bound and the CA's revocation must outlive the tenant.
 - **(c) `bc-authorize` answers `slow_down` from the per-client bucket (informative; no SDK; code
   unchanged).** §33.3 rule 13: the per-client bucket after authentication answers
   `{"error":"slow_down"}`, like the per-hint cap, and has since 1.0.0; the per-address route bucket
   keeps `{"error":"rate_limit_exceeded"}`. 1.61's text gave the second body for both.
-- **(d) `CibaPendingList` is no SDK work (all eleven: nothing to do).** The [§34.5](#§345-contract-161--the-101-fields)
+- **(d) `CibaPendingList` is no SDK work (all eleven: nothing to do).** The [§34.5](#345-contract-161--the-101-fields)
   cell reads "SDK work: no" and §33.3 rule 16 says an SDK carries nothing for it. "Not modelled"
   is conformant; the registry reaches no operation that returns the type.
 - **(e) A change-taking form for a stream (normative; all eleven SDKs).**
-  [§32.2](#§322-shapes-normative): every SDK that ships §32 offers `(stream, changes) → SsfStreamInput`
+  [§32.2](#322-shapes-normative): every SDK that ships §32 offers `(stream, changes) → SsfStreamInput`
   that sends `events_requested` and `expected_updated_at` as read and cuts `events_requested` to the
   new `events_allowed`; the plain converter remains, and its documentation names the caller's duty.
   PHP's `ReadModifyWrite::ssfStream` already is the form; the other ten add one. A raw API client:
   an absent `events_requested` resets, stated once more. New required test, §32.8 test 7.
 - **(f) An assigned `null` is "none" (normative; all eleven SDKs).**
-  [§27.11](#§2711-model-additions-contract-131) rule 5: for `user_id` on `certificates.generate` and
+  [§27.11](#2711-model-additions-contract-131) rule 5: for `user_id` on `certificates.generate` and
   `sign_csr`, and `expected_updated_at` on `ssf.update_stream` and `scim_targets.update`, an
   explicitly assigned `null` is the same as never setting the member: the key is omitted, and
   `null` is never sent. TypeScript adds the rule (Python has it).
 - **(g) `expected_updated_at` is the response's own string (normative; all eleven SDKs).**
   §32.2: a converter or helper over a typed date model keeps the server's spelling next to the parsed
   value and sends it (C#'s form). Java and Kotlin change. *(Extended to the SCIM read-modify-write
-  in contract 1.63: [§31.3](#§313-server-rules-every-sdk-can-observe-normative) rule 4, §34.7 (b).)*
+  in contract 1.63: [§31.3](#313-server-rules-every-sdk-can-observe-normative) rule 4, §34.7 (b).)*
 - **(h) The three meanings of `events_requested` at the `update_stream` call site (normative,
   documentation; all eleven SDKs).** §32.2: Rust, TypeScript, Python, Go and C add the text where the
   call is documented; the others have it.
@@ -17006,15 +17022,15 @@ an implementer finds it where the surface it touches is described.
   model keeps the MD5 attribute-hiding entry (T-450) and the revocation-lag entry (T-462) Open for
   the operator-run recipe, and the operator guide states the operator's residual in each case.
 - **(l) The `network` namespace (SHOULD; all eleven SDKs, Kotlin, Swift, C and C++ included,
-  since it is management REST).** [§36](#§36-network-segments-reply-profiles-and-the-radius-decision-contract-162)
-  is the surface, and each of its twelve operations has its place in the [§27.1](#§271-namespaces-and-the-canonical-operation-set)
+  since it is management REST).** [§36](#36-network-segments-reply-profiles-and-the-radius-decision-contract-162)
+  is the surface, and each of its twelve operations has its place in the [§27.1](#271-namespaces-and-the-canonical-operation-set)
   table: `list_segments`, `create_segment`, `get_segment`, `replace_segment`, `delete_segment`,
   `list_profiles`, `create_profile`, `get_profile`, `replace_profile`, `delete_profile`,
   `get_policy` and `replace_policy`. The count is the registry's: 202 operations in 29 namespaces.
   An SDK regenerates §27 from `management-registry.json` and the twelve appear; the decision route
   does not, and §36.8 test 1 asserts it.
 - **(m) The device grant authenticates its client (normative; every SDK that ships §14).**
-  [§14.1](#§141-canonical-operation-set-and-endpoint-map) keeps "unauthenticated" for a **public**
+  [§14.1](#141-canonical-operation-set-and-endpoint-map) keeps "unauthenticated" for a **public**
   client; an SDK client configured with a credential (client secret, `private_key_jwt`, or an mTLS
   certificate) sends it at **both** `device_authorize` and the poll, by the same rules as its other
   token requests; a public client sends none and is refused if it does; the poll requires
@@ -17024,23 +17040,23 @@ an implementer finds it where the surface it touches is described.
   a bound client, `token_type: DPoP`), §27.15 note 2 (a deleted client's poll is `invalid_client`)
   and note 3, §33.3 rule 13 (the hint allowance is configured, a refused call is not counted, and
   SDK suites raise it), §8 (the reserved `tenants.` and `gdpr.` audit actions the ingestion
-  refuses; informative), [§28.12.2](#§28122-rules-normative) rule 7 (the administrator's
+  refuses; informative), [§28.12.2](#28122-rules-normative) rule 7 (the administrator's
   `oauth2_clients.update` answers `422` `scope_exceeds_ceiling`) and §27.12 (`tenants.delete`'s second
   `409`). New required tests, §14.6.
 - **(n) `network` is a §27.6 manifest namespace (normative; every SDK that ships §27.6).**
-  [§27.6.2](#§2762-the-network-namespace-in-a-manifest-contract-162): natural keys — a segment by site
+  [§27.6.2](#2762-the-network-namespace-in-a-manifest-contract-162): natural keys — a segment by site
   + kind (`access` or `quarantine`, the wire spelling) + name, a profile by its segment, the policy a singleton;
   ordered policy, segments, profiles; `plan` and `apply` build the version-conditional `replace_*`
   bodies from the read, send the segment write's `version` as a profile's `segment_version`, never
   retry, and treat a `409` and its `reason_code` as the action's failure. New required tests in §27.9.
-- **(o) Eleven `replace_*` operations (normative; all eleven SDKs).** [§27.4](#§274-semantics-normative-identical-in-all-sdks)
+- **(o) Eleven `replace_*` operations (normative; all eleven SDKs).** [§27.4](#274-semantics-normative-identical-in-all-sdks)
   rule 5: the network `PUT`s are `replace_*`, full-body and version-conditional. The rule's counts
   are re-read from the registry, which holds **eleven** `replace` operations (the four the rule
   named, `directory.set`, `saml.update_service_provider`, `ssf.update_stream`, `scim_targets.update`,
   and the three network `PUT`s) and eighteen `sparse`; the rule had counted four and seventeen.
-- **(p) A sixth route is excluded by name (informative; no SDK).** [§27.0](#§270-the-boundary):
+- **(p) A sixth route is excluded by name (informative; no SDK).** [§27.0](#270-the-boundary):
   `POST /api/v1/network/decide` joins the five, and is not SDK work
-  ([§36.11](#§3611-the-decision-route--not-sdk-work-informative-except-rule-6)).
+  ([§36.11](#3611-the-decision-route--not-sdk-work-informative-except-rule-6)).
 - **(q) Corrections to §36 (informative; no SDK).** After the release's F4 review of the network
   work: an administrative `Service-Type` is refused with a `403` naming `network:grant_admin`, not a
   `400` (R110W6-02; §36.2, §36.3 rule 5); the decision route's equal cost has three stated residuals
@@ -17048,14 +17064,14 @@ an implementer finds it where the surface it touches is described.
   timeout (R110W6-12; §36.3 rule 6, written earlier); every network `409` names its `reason_code`
   (§36.3 rule 2, §36.4); and the deletion of a profiled segment or of a profile is gated by
   `network:grant` (§36.3 rule 1).
-- **(r) The CRL number (informative; no SDK).** [§35](#§35-certificate-revocation-lists-informative)
+- **(r) The CRL number (informative; no SDK).** [§35](#35-certificate-revocation-lists-informative)
   rule 4: a datastore clock ahead of the signing replica's is no longer a way for the number to
   fall; an interval change and a replica-clock straddle remain, with the operator rule
   `I_new ≤ 2·I_old`.
 - **(s) The counts.** Every "190 operations across 28 namespaces" in this document is the figure
   at the contract version that wrote it and now carries the registry's present numbers beside it:
   **202 operations across 29 namespaces**. Two more were re-read from the registry on 2026-10-16:
-  [§27.4](#§274-semantics-normative-identical-in-all-sdks) rule 4 counted **twenty-one** paginated
+  [§27.4](#274-semantics-normative-identical-in-all-sdks) rule 4 counted **twenty-one** paginated
   operations and now says **twenty-six**, and counted nineteen bare-array reads and now says
   **twenty** (the registry's `paginated` flag and response kind); and the "162" of the present-tense
   sentences of §27.2, §27.4 rule 3 (where "34 of the 162 routes" is 56 of 202 by the same count),
@@ -17064,18 +17080,18 @@ an implementer finds it where the surface it touches is described.
   of the history (the change log, the §27 introduction, §27.1's account of the re-render, §27.9's "162
   at contract 1.51" and S-9's "sixty-six of the 162") is the figure true at that revision and stays.
 - **(t) Device-grant client authentication: the "same rules" reading (maintainer, 2026-10-16;
-  normative; every SDK that ships §14).** [§14.1](#§141-canonical-operation-set-and-endpoint-map)
+  normative; every SDK that ships §14).** [§14.1](#141-canonical-operation-set-and-endpoint-map)
   rule 2 and §14.6: a confidential client sends its credential at `device_authorize` and the poll
   exactly as at its other token requests. A client registered `client_secret_basic` sends its secret
   in the form body (`client_secret`) at both endpoints, as it does at `/token`; `private_key_jwt`
   sends the assertion; mTLS presents the certificate. No SDK sends `Authorization: Basic` to either
-  endpoint ([§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 3 stands). The server accepts
+  endpoint ([§12.1](#121-canonical-operation-set-and-endpoint-map) rule 3 stands). The server accepts
   either form; only the SDK's choice is fixed. §14.6 gains the assertion that no `Authorization`
   header is sent at either operation. Answers the question item (m) left open.
 - **(u) A clamped profile in a manifest is judged on the read (maintainer, 2026-10-16; normative;
-  every SDK that ships §27.6).** [§27.6.2](#§2762-the-network-namespace-in-a-manifest-contract-162)
+  every SDK that ships §27.6).** [§27.6.2](#2762-the-network-namespace-in-a-manifest-contract-162)
   item 3: `plan` compares the stated `session_timeout_secs`, and every other stated member, with the
-  value as the read returns it, the effective (clamped) one ([§36.3](#§363-server-rules-every-sdk-can-observe-normative)
+  value as the read returns it, the effective (clamped) one ([§36.3](#363-server-rules-every-sdk-can-observe-normative)
   rule 6). A stated value above the tenant cap differs from the read and `plan` shows an `Update`;
   `apply`'s replace is refused by the server with `403` `authorization_denied` (the write gate's H3,
   message `session_timeout_secs is above the tenant's cap of <cap>`), which is the action's failure:
@@ -17092,32 +17108,32 @@ an implementer finds it where the surface it touches is described.
   server-side path segment. Item (n) above is reworded to match; a test is added to §27.9.
 - **(x) The review's contract corrections: the DPoP rows and the counts (maintainer, 2026-10-16;
   normative for the table, informative for the counts; no SDK changes code).**
-  [§21.9](#§219-per-sdk-dpop-posture): the seven rows (Rust, TypeScript, Python, Go, Java, Kotlin, C#)
+  [§21.9](#219-per-sdk-dpop-posture): the seven rows (Rust, TypeScript, Python, Go, Java, Kotlin, C#)
   that said the SDK **generates** proofs now read "no — see its README". No SDK has a `dpop+jwt`
   signer, and each of the seven documents "generates no DPoP proof"; the contract was wrong, not the
-  code. [§14.2](#§142-polling-normative--the-part-implementations-get-wrong) rule 8's proof sentence and
-  [§14.6](#§146-required-tests)'s "for an SDK that generates DPoP proofs" bind no current SDK.
-  [§27.2](#§272-the-surface-is-namespaced-not-flat) rule 1 counts **nineteen** namespaces with a `list`
+  code. [§14.2](#142-polling-normative--the-part-implementations-get-wrong) rule 8's proof sentence and
+  [§14.6](#146-required-tests)'s "for an SDK that generates DPoP proofs" bind no current SDK.
+  [§27.2](#272-the-surface-is-namespaced-not-flat) rule 1 counts **nineteen** namespaces with a `list`
   and **nineteen** with a `get` (it said eighteen and seventeen; recounted from
-  `management-registry.json`). [§27.10](#§2710-per-sdk-posture)'s `network` row ("pending") and
-  [§36.10](#§3610-per-sdk-posture) ("none implements §36 yet") now record that **all eleven** implement
+  `management-registry.json`). [§27.10](#2710-per-sdk-posture)'s `network` row ("pending") and
+  [§36.10](#3610-per-sdk-posture) ("none implements §36 yet") now record that **all eleven** implement
   §36 and the §27.6.2 `network` namespace, and that none prunes. (Conformance review C162-14, Q10.)
 - **(y) A Conformance Statement sentence for §36 (maintainer, 2026-10-16; normative; every SDK that
   ships §36).** The Conformance Statement gains §36's sentence, in the form of §30's, §31's and §32's:
   a §27 namespace, stated by name for the `409` `reason_code` accessor and §36.3's call-site
   documentation. Rust, Go, Java, Kotlin, C#, C and Swift add it to their README's statement (TypeScript,
   Python, PHP and C++ already name §36). (Conformance review C162-12, Q6.)
-- **(z) Pruning is a MAY (maintainer, 2026-10-16; normative).** [§27.6](#§276-declarative-management--the-manifest)
-  rule 4 and [§27.6.2](#§2762-the-network-namespace-in-a-manifest-contract-162) item 6: an SDK MAY offer a
+- **(z) Pruning is a MAY (maintainer, 2026-10-16; normative).** [§27.6](#276-declarative-management--the-manifest)
+  rule 4 and [§27.6.2](#2762-the-network-namespace-in-a-manifest-contract-162) item 6: an SDK MAY offer a
   per-namespace prune option; **none of the eleven does**, in any namespace, and that conforms, since
   the rule is met by never deleting. §27.9's "with pruning on" assertions (the `network` one) apply only
   to an SDK that offers it; the "off by default" assertions are met by never emitting a `Delete`.
-  [§27.10](#§2710-per-sdk-posture) records "no pruning" for all eleven. (C162-11, Q5.)
+  [§27.10](#2710-per-sdk-posture) records "no pruning" for all eleven. (C162-11, Q5.)
 - **(aa) No session or adopted credential on `/oauth2/*` (maintainer, 2026-10-16; normative; every SDK
   that ships §14).** An SDK never attaches a session's bearer credential, an
-  adopted one (device login, [§6.1](#§61-client-certificate-authentication-mtls) rule 11), or any
+  adopted one (device login, [§6.1](#61-client-certificate-authentication-mtls) rule 11), or any
   `Authorization` header other than what the request's own authentication requires (and
-  [§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 3 already forbids `Basic`) to any
+  [§12.1](#121-canonical-operation-set-and-endpoint-map) rule 3 already forbids `Basic`) to any
   `/oauth2/*` request. Amended: §6.1 rule 11 (the adopted credential is "of every request the client
   makes" except `/oauth2/*`), §12.1 rule 3 (the rule itself, with the one exception: a credential the
   caller passes to a single call as that call's authentication, §28.12's registration tokens), and
@@ -17133,8 +17149,8 @@ an implementer finds it where the surface it touches is described.
   type keeps it (*contract 1.64*; an SDK whose open enumeration decodes to a text-less `Unknown` names the
   member and says the value is unknown), before any write; a
   manifest that states the member resolves it. Item 4's "carried from the read" no longer covers such a
-  value, consistent with [§36.2](#§362-shapes-normative) and
-  [§34.2](#§342-clarifications-normative-from-159) P12.2(a). New required test in §27.9. SDKs that
+  value, consistent with [§36.2](#362-shapes-normative) and
+  [§34.2](#342-clarifications-normative-from-159) P12.2(a). New required test in §27.9. SDKs that
   re-sent the value, refused only at `apply` or left the member out change; the review's C162-06 and
   C162-07 list them. (Q2.)
 - **(ac) `termination_action` has no "none" in a manifest (maintainer, 2026-10-16; normative; every SDK
@@ -17149,12 +17165,12 @@ an implementer finds it where the surface it touches is described.
   (Q8, Q9.)
 - **(ae) Deferred to contract 1.63 (informative; nothing for an SDK to do in 1.62).** Two questions of the
   review are answered "later": **(Q4)** (g) is to extend to the SCIM read-modify-write
-  ([§31.3](#§313-server-rules-every-sdk-can-observe-normative) rule 4), so that every helper that builds an
+  ([§31.3](#313-server-rules-every-sdk-can-observe-normative) rule 4), so that every helper that builds an
   `expected_updated_at` from a read sends the response's own `updated_at` string, as for SSF; until then
   an instant-preserving rendering conforms for §31 (Java, Kotlin), and C sends none; **(Q7)** an AMQP
   producer MAY refuse the reserved `tenants.` and `gdpr.` audit actions locally, with a validation error
   before publishing; until then §8's account stands and none of the seven AMQP SDKs refuses them.
-  **Closed in contract 1.63: both are answered in [§34.7](#§347-contract-163--the-111-release),
+  **Closed in contract 1.63: both are answered in [§34.7](#347-contract-163--the-111-release),
   items (b) and (c).**
 
 **What changes in `openapi.json` and the registry.** `openapi.json` gains the `network` paths and
@@ -17187,19 +17203,19 @@ is not listed here.
 Corrected before release, 2026-10-20 (W7.13 C163-06, C163-11).
 
 - **(a) No session cookie and no CSRF header on `/oauth2/*` (D-5; normative; all eleven SDKs;
-  #710 item 1).** [§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 3 (last paragraph)
-  and [§6.1](#§61-client-certificate-authentication-mtls) rule 11 extend 1.62's "no session or
+  #710 item 1).** [§12.1](#121-canonical-operation-set-and-endpoint-map) rule 3 (last paragraph)
+  and [§6.1](#61-client-certificate-authentication-mtls) rule 11 extend 1.62's "no session or
   adopted credential in an `Authorization` header" (§34.6 (aa)) to the credential a cookie session
   carries: no `axiam_*` cookie and no `X-CSRF-Token` on any `/oauth2/*` request, after a cookie
-  `login()` as before. [§3](#§3-csrf-behavior) and [§4](#§4-cookie-jar-requirement) say the jar
-  and the forwarding are bypassed there. New required test, [§14.6](#§146-required-tests): sign in
+  `login()` as before. [§3](#3-csrf-behavior) and [§4](#4-cookie-jar-requirement) say the jar
+  and the forwarding are bypassed there. New required test, [§14.6](#146-required-tests): sign in
   with a cookie login, run both device operations and a token request, assert no `Cookie` and no
   `X-CSRF-Token` on any of them, with the management request beside them as the control. The
   server ignores both there, so nothing fails today. Rust (the jar and `maybe_csrf_header`) and
   Python (axiam-python-sdk#100) send them and change; Kotlin and Swift already withhold them on `/oauth2/*` and
   add the test only; the other six are checked by the test.
 - **(b) `expected_updated_at` is the response's own string for SCIM too (D-5; normative; Java,
-  Kotlin and C change; #710 item 2).** [§31.3](#§313-server-rules-every-sdk-can-observe-normative)
+  Kotlin and C change; #710 item 2).** [§31.3](#313-server-rules-every-sdk-can-observe-normative)
   rule 4 and §31.8 test 3 extend §34.6 (g): a helper that builds the field from a read sends the
   `updated_at` string as read (an `updatedAtRaw` beside a typed date). Java and Kotlin re-render the
   typed value (C162-10; axiam-java-sdk#115, axiam-kotlin-sdk#77) and C sends none (C162-09;
@@ -17215,16 +17231,16 @@ Corrected before release, 2026-10-20 (W7.13 C163-06, C163-11).
   m) is a MAY an SDK need not port. *Where the plan said "§33" for this item the rule lives in §8;
   §33 is CIBA.*
 - **(d) Device-grant tokens, and the refresh token of a public DPoP client (informative; no SDK
-  changes; #681).** [§14](#§14-device-authorization-grant-rfc-8628) introduction, corrected a second
+  changes; #681).** [§14](#14-device-authorization-grant-rfc-8628) introduction, corrected a second
   time: a device-grant access token carries `client_id` (RFC 9068 §2.2) and no `sid`; at
   `/api/v1/device/verify` and `/decide` an `axiam:user`-audience token is `403 authorization_denied`
   (a resource-audience token meets `401` first), and at every other session-validated route,
   UserInfo included, it is `401`. For a public client registered with `dpop_bound_access_tokens`
   the refresh token of the device, authorization-code and refresh grants is bound to the proof's
-  key, [§21.7.4](#§2174-the-refresh-token-of-a-public-client-is-bound-to-its-key-contract-163): a
+  key, [§21.7.4](#2174-the-refresh-token-of-a-public-client-is-bound-to-its-key-contract-163): a
   refresh MUST carry a proof by that key, another key or an unbound token is `400 invalid_grant`,
   terminal and requiring a new authorization, and an SDK that generates proofs MUST keep the key as
-  long as the refresh token. No SDK generates proofs ([§21.9](#§219-per-sdk-dpop-posture)), so it
+  long as the refresh token. No SDK generates proofs ([§21.9](#219-per-sdk-dpop-posture)), so it
   binds none of the eleven in practice. *The plan's wording ("the session-validated routes answer
   it 403") was wrong for every route but the two device ones; the tree wins.*
 - **(e) §36.11 rule 5 states the remaining cost differences (informative; no SDK; #706).** The
@@ -17241,23 +17257,23 @@ Corrected before release, 2026-10-20 (W7.13 C163-06, C163-11).
 - **(g) §34.6 (ae) is closed (informative).** Its two deferred questions are answered by (b) and
   (c) above.
 - **(h) A `429` on `/oauth2/token` is `rate_limit_exceeded` (informative; no SDK; #685, D-3).**
-  [§14.2](#§142-polling-normative--the-part-implementations-get-wrong) rule 9: with `Retry-After`;
+  [§14.2](#142-polling-normative--the-part-implementations-get-wrong) rule 9: with `Retry-After`;
   `slow_down` is answered only as the `400` of the device grant to a poll faster than its interval
   (RFC 8628 §3.5). The public-client bucket that answered `429 slow_down` is removed.
 - **(i) `client_id` is optional at `device_authorize` for a client that authenticates by header or
-  assertion (informative; no SDK change; #683).** [§14.1](#§141-canonical-operation-set-and-endpoint-map)
+  assertion (informative; no SDK change; #683).** [§14.1](#141-canonical-operation-set-and-endpoint-map)
   rule 5: a differing body `client_id` is `invalid_request`, an unparsable body is `400` with a JSON
   `invalid_request`, a public client still sends `client_id`. `openapi.json` no longer requires
   the member.
 - **(j) CIBA hint-cap contention is `429 slow_down` (informative; no SDK; #678).**
-  [§33.3](#§333-server-rules-every-sdk-can-observe-normative) rule 13; `server_error` only for a
+  [§33.3](#333-server-rules-every-sdk-can-observe-normative) rule 13; `server_error` only for a
   datastore fault that is not such contention.
 - **(k) `oauth2_clients.update` (informative; no SDK; #675, #680).**
-  [§28.12.2](#§28122-rules-normative) rule 7 and [§14.1](#§141-canonical-operation-set-and-endpoint-map):
+  [§28.12.2](#28122-rules-normative) rule 7 and [§14.1](#141-canonical-operation-set-and-endpoint-map):
   it converts a device-only confidential client to `none` (secret cleared, `client_id` kept) and
   answers `422 grant_exceeds_registration_policy` for a grant a `dcr`/`cimd` registration would
   refuse; it does **not** bound `redirect_uris` or `allowed_resources` (ilpanich/axiam#746).
-- **(l) UMA (informative; no SDK; #705).** [§20.2](#§202-semantics-normative) rule 9 and §20.4: a
+- **(l) UMA (informative; no SDK; #705).** [§20.2](#202-semantics-normative) rule 9 and §20.4: a
   resource server reads, replaces and deregisters only the sets it registered; any other id of the
   tenant is `404` with an unknown id's body.
 - **(m) The audit action grammar (informative; MAY for a producer; #682).**
@@ -17266,7 +17282,7 @@ Corrected before release, 2026-10-20 (W7.13 C163-06, C163-11).
   test and the nonce. **A helper that refuses the reserved
   prefixes of (c) MAY refuse it locally with the same `ValidationError` and is not required to** (the reserved prefixes of (c) are the part the contract names).
 - **(n) Two refusals the contract lists in one place (informative; no SDK).**
-  [§27.4](#§274-semantics-normative-identical-in-all-sdks) rule 7: a tenant `metadata` key
+  [§27.4](#274-semantics-normative-identical-in-all-sdks) rule 7: a tenant `metadata` key
   `orphan_purge` is `422 reserved_metadata_key`; a second certificate or CA with an issuer and serial
   already in use is `409 already_exists`.
 - **(o) The crypto gate's `503` (informative; no SDK; #671).** §27.4 rule 7: the PKI routes answer
@@ -17279,7 +17295,7 @@ Corrected before release, 2026-10-20 (W7.13 C163-06, C163-11).
   annotation, not contract text, and is left to the platform release's spec work.
 - **(q) Open for the maintainer — recorded, not answered (§12.1 of the release plan).** After a
   crash during a user's erasure, the next start's recovery writes the `gdpr.user_pseudonymized` row
-  with `certificates_revoked: null` and `recovered: true`, while [§27.11](#§2711-model-additions-contract-131)
+  with `certificates_revoked: null` and `recovered: true`, while [§27.11](#2711-model-additions-contract-131)
   rule 5's account (the erasure "carries the count on its `gdpr.user_pseudonymized` row") is
   left as it stands. The release's security review judged the code's choice safe, since any number
   written by the recovery would be fabricated in an append-only row. Whether the sentence changes
@@ -17297,9 +17313,9 @@ is named, (b) and (c), states conformance at 1.63, and releases under the patch-
 minor where a generated model change is source-breaking); `scripts/check-sdk-artifact-drift.py`
 then reports every repository at 1.63.
 
-**Closed by contract 1.64.** Item (q) is answered ([§34.8](#§348-contract-164--the-112-release) (a)),
+**Closed by contract 1.64.** Item (q) is answered ([§34.8](#348-contract-164--the-112-release) (a)),
 and so are the two statements above that the OpenAPI text did not yet declare a refusal ((o), (p);
-§34.8 (g)). The record stands as written for 1.63; [§34.8](#§348-contract-164--the-112-release)
+§34.8 (g)). The record stands as written for 1.63; [§34.8](#348-contract-164--the-112-release)
 is the next.
 
 ### §34.8 Contract 1.64 — the 1.1.2 release
@@ -17316,9 +17332,9 @@ listed here.
 
 Amended 2026-10-23 (W7.1b; the 1.64 conformance review, `claude_dev/sdk-contract-1.64-conformance-review.md`;
 #750, #760), no version change and nothing breaking, each change marked *contract 1.64 (amended)* inline:
-(1) **C164-16** — [§14.2](#§142-polling-normative--the-part-implementations-get-wrong) rule 6 says a
+(1) **C164-16** — [§14.2](#142-polling-normative--the-part-implementations-get-wrong) rule 6 says a
 `5xx` on the device poll is a transport failure whatever its body (status before body, as §34.2 P8
-says for `ciba_poll`), and [§14.6](#§146-required-tests) tests it with `500
+says for `ciba_poll`), and [§14.6](#146-required-tests) tests it with `500
 {"error":"server_error",…}`; the 429 test's mock carries the server's own body. (2) **C164-18** —
 (c) below no longer puts Swift among the SDKs that cannot name the value: TypeScript, Python, Go, Rust
 and Swift keep it, C++, C#, Java, Kotlin and PHP keep it since 1.1.2 (D-15), only C does not. (3)
@@ -17329,29 +17345,29 @@ checked** — §16.2's table lists `device_poll` on a `5xx` or transport failure
 of retried requests did not; P11 now names it. No wire change, no new operation.
 
 Amended again 2026-10-23 (W7.1c; #750, #760), no version change and nothing breaking, marked
-*contract 1.64 (amended)* inline: **C164-35** — [§14.6](#§146-required-tests) gains the in-attempt
+*contract 1.64 (amended)* inline: **C164-35** — [§14.6](#146-required-tests) gains the in-attempt
 retry test: a `5xx` or transport failure on the device poll is §16-retried within the poll (at most
 three attempts in total, so two failures and a `200` make three requests), a `429` is not. No rule of §14.2,
 §16.1 or §16.2 changes; the test makes visible what rule 6 already requires (C164-25).
 
 - **(a) The recovered `gdpr.user_pseudonymized` row (informative; no SDK change; #760 Q1).**
-  [§27.11](#§2711-model-additions-contract-131) rule 5: the erasure "carries the count, or `null`
+  [§27.11](#2711-model-additions-contract-131) rule 5: the erasure "carries the count, or `null`
   with `recovered: true` when the row was written by the start-up recovery and the count is not
   known". The code is unchanged: after a crash mid-erasure the recovery writes the row with
   `certificates_revoked: null` and `recovered: true`, because the unit's count lived only in the
   cut unit and a count rebuilt afterwards would be a record fabricated into an append-only row.
   No SDK parses that row's metadata. Closes §34.7 (q).
 - **(b) A `429 rate_limit_exceeded` on a poll is waited out (normative; all eleven SDKs; #760 Q2).**
-  [§14.2](#§142-polling-normative--the-part-implementations-get-wrong) rule 9, last paragraph: the
+  [§14.2](#142-polling-normative--the-part-implementations-get-wrong) rule 9, last paragraph: the
   polling loop waits `Retry-After` (a minimum, capped at the `expires_in` deadline), counts the wait
   as one interval, does not raise the interval for it, and polls again; mirrors
-  [§33.7](#§337-retry-and-polling-normative) rule 5 for CIBA. New required test,
-  [§14.6](#§146-required-tests): a mock answers one poll with `429` and `Retry-After`; the loop waits,
+  [§33.7](#337-retry-and-polling-normative) rule 5 for CIBA. New required test,
+  [§14.6](#146-required-tests): a mock answers one poll with `429` and `Retry-After`; the loop waits,
   polls again and completes; the interval is unchanged. 1.63's rule 9 made the `429` an
   `OAuthProtocolError` and said nothing about what the loop does next.
 - **(c) The refusal at `plan` names the member, and the value where the SDK keeps it (normative
   wording; the seven SDKs with a text-less `Unknown` conform as they are; #750 C163-10, Q3).**
-  [§27.6.2](#§2762-the-network-namespace-in-a-manifest-contract-162) item 4, the [§27.9](#§279-required-tests) bullet and §34.6 (ab):
+  [§27.6.2](#2762-the-network-namespace-in-a-manifest-contract-162) item 4, the [§27.9](#279-required-tests) bullet and §34.6 (ab):
   "naming the member, and the value where the SDK's decoded type keeps it (an SDK whose open
   enumeration decodes to a text-less `Unknown` names the member and says the value is unknown)".
   The safety property is unchanged: refuse at `plan`, nothing written. TypeScript, Python, Go,
@@ -17368,8 +17384,8 @@ three attempts in total, so two failures and a `200` make three requests), a `42
   the orchestrator chose `ingested_via` (W2.8). A producer's `source` is untouched. The
   consumer-side verifiers of §8 are unaffected.
 - **(e) The administrator's `oauth2_clients.update` bounds resources and redirects (informative;
-  no SDK change; #746, #768).** [§28.12.2](#§28122-rules-normative) rule 7 and
-  [§27.4](#§274-semantics-normative-identical-in-all-sdks) rule 7 (v): on a `dcr` or `cimd` client a
+  no SDK change; #746, #768).** [§28.12.2](#28122-rules-normative) rule 7 and
+  [§27.4](#274-semantics-normative-identical-in-all-sdks) rule 7 (v): on a `dcr` or `cimd` client a
   `PUT` that adds an `allowed_resources` entry outside `external_client_allowed_resources` is `422`
   `resource_exceeds_registration_policy`, and one that adds a redirect URI its registration would
   refuse is `422` `redirect_exceeds_registration_policy`. **Plan vs tree:** for a `cimd` client the
@@ -17381,7 +17397,7 @@ three attempts in total, so two failures and a `200` make three requests), a `42
   lists server-written families"; §8 held no such list, so 1.64 adds one informative sentence.
   Nothing becomes reserved.
 - **(g) The spec declares the refusals the contract lists (informative; no SDK change; #756, #772).**
-  [§2](#§2-error-taxonomy): `openapi.json` now declares `422` `reserved_metadata_key`,
+  [§2](#2-error-taxonomy): `openapi.json` now declares `422` `reserved_metadata_key`,
   `409` `already_exists`, `503` `service_unavailable` (the PKI and PGP operations behind the crypto
   semaphore; `login`, `password/change` and `reset/confirm` behind the password-hash gate) and `409`
   `conflict` with `reason_code` `stale_version` on the role and permission write routes. This
@@ -17391,12 +17407,12 @@ three attempts in total, so two failures and a `200` make three requests), a `42
   Log gains the 1.64 line (none breaking).
 - **(i) `uma_request_ticket` mints only for the PAT's own client's sets (informative; no SDK change;
   #745, fixed in 1.1.1 by `ae8562ef4`; #760's second comment).**
-  [§20.2](#§202-semantics-normative) rule 9 and the error table of
-  [§20.4](#§204-error-mapping): `POST /uma2/perm` for a resource id another resource server
+  [§20.2](#202-semantics-normative) rule 9 and the error table of
+  [§20.4](#204-error-mapping): `POST /uma2/perm` for a resource id another resource server
   registered, or an ordinary resource, is `400` with an unknown id's body, whatever scope is asked;
   an SDK maps it as an undeclared scope and MUST NOT tell the cases apart. The wire format is
   unchanged.
-- **(j) The token carrier order (informative; no SDK change; #751).** [§6.1](#§61-client-certificate-authentication-mtls)
+- **(j) The token carrier order (informative; no SDK change; #751).** [§6.1](#61-client-certificate-authentication-mtls)
   rule 11: the `axiam_access` cookie first, then `Authorization: Bearer` or `DPoP`, for every
   reader on the server (the audit middleware included).
 
@@ -17412,10 +17428,10 @@ then reports every repository at 1.64. (c) needs no port: the seven SDKs with a 
 `Unknown` conform as they are, and one that adds the raw value as a non-breaking internal addition
 may name it.
 
-**Closed by contract 1.65.** Nothing in this record is reopened. [§34.9](#§349-contract-165--the-120-release)
-is the next: it adds the native sign-in helper ([§37](#§37-native-sign-in-with-a-provider-id-token-contract-165))
-and the authorize-URL `idp_hint` ([§12.1](#§121-canonical-operation-set-and-endpoint-map),
-[§26.2](#§262-semantics-normative) rule 8), and records the refresh-reuse response, the `client_id`
+**Closed by contract 1.65.** Nothing in this record is reopened. [§34.9](#349-contract-165--the-120-release)
+is the next: it adds the native sign-in helper ([§37](#37-native-sign-in-with-a-provider-id-token-contract-165))
+and the authorize-URL `idp_hint` ([§12.1](#121-canonical-operation-set-and-endpoint-map),
+[§26.2](#262-semantics-normative) rule 8), and records the refresh-reuse response, the `client_id`
 on exchanged tokens and the handoff `state` as informative.
 
 ### §34.9 Contract 1.65 — the 1.2.0 release
@@ -17431,7 +17447,7 @@ only what it called before; one **default behaviour** changes on the server ((c)
 the maintainer's of 2026-10-30 and 2026-10-31 (D-N1 to D-N31 of the plan).
 
 - **(a) Native sign-in with a provider ID token (normative; all eleven SDKs; #816).** The new
-  [§37](#§37-native-sign-in-with-a-provider-id-token-contract-165):
+  [§37](#37-native-sign-in-with-a-provider-id-token-contract-165):
   `login_with_provider_id_token(provider, id_token, nonce, *, scopes=None, resource=None) ->
   OidcTokenSet`, one `POST /oauth2/token` with
   `grant_type=urn:axiam:params:oauth:grant-type:provider-id-token`, and, as a SHOULD,
@@ -17440,16 +17456,16 @@ the maintainer's of 2026-10-30 and 2026-10-31 (D-N1 to D-N31 of the plan).
   an omitted `scopes` means no scopes and so no ID token; `invalid_grant` is generic, never retried
   and never refined; neither the provider's token nor the raw nonce is ever logged or kept. The
   public client (`client_id` only) is the primary persona and the confidential relay is conformant.
-  Required tests: [§37.9](#§379-required-tests) 1 to 13. The Conformance Statement names §37.
+  Required tests: [§37.9](#379-required-tests) 1 to 13. The Conformance Statement names §37.
 - **(b) `idp_hint` on the authorize-URL builder (normative; all eleven SDKs; #817).** An optional
-  `idp_hint` input of `oidc_begin` ([§12.1](#§121-canonical-operation-set-and-endpoint-map), the
+  `idp_hint` input of `oidc_begin` ([§12.1](#121-canonical-operation-set-and-endpoint-map), the
   `idp_hint` paragraph after rule 5), emitted as the query parameter `axiam_idp_hint`; and, under
-  PAR ([§26.2](#§262-semantics-normative) rule 8), carried in the **pushed body** and never in the
+  PAR ([§26.2](#262-semantics-normative) rule 8), carried in the **pushed body** and never in the
   `request_uri` URL. The value is a provider UUID, a `provider_slug` or a branded kind name and is
-  not validated beyond emptiness and length; there is no `kc_idp_hint`. Required tests: [§12.1](#§121-canonical-operation-set-and-endpoint-map)
-  (the paragraph's list) and [§26.6](#§266-required-tests).
+  not validated beyond emptiness and length; there is no `kc_idp_hint`. Required tests: [§12.1](#121-canonical-operation-set-and-endpoint-map)
+  (the paragraph's list) and [§26.6](#266-required-tests).
 - **(c) A replayed refresh token ends the session (informative; no SDK code change expected; #818,
-  D-N2).** [§9](#§9-single-flight-refresh-guard), the 1.65 paragraph: with
+  D-N2).** [§9](#9-single-flight-refresh-guard), the 1.65 paragraph: with
   `oauth2.refresh_reuse_response = revoke_session`, the default, presenting an already-rotated
   refresh token at the OAuth2 `refresh_token` grant is still answered `400 invalid_grant` and now
   also invalidates the session and revokes every refresh token under it, the successor included. An
@@ -17458,20 +17474,20 @@ the maintainer's of 2026-10-30 and 2026-10-31 (D-N1 to D-N31 of the plan).
   deliver this already exist (§9 rules 2 and 3, §16.2, §12.3 rule 3); each SDK's 1.65 port **confirms**
   them with the test named in that paragraph and changes code only if the confirmation fails. The
   cookie-session `refresh` (§1, `POST /api/v1/auth/refresh`) is a different token and is untouched.
-- **(d) `client_id` on exchanged tokens (informative; no SDK change; #819, D-N9).** [§15.2](#§152-semantics-normative)
+- **(d) `client_id` on exchanged tokens (informative; no SDK change; #819, D-N9).** [§15.2](#152-semantics-normative)
   rule 10: tokens issued by `token_exchange` (same-domain and external) now carry the RFC 9068 §2.2
   `client_id` claim and the marker `axiam_exchanged`, and are **never** accepted as an `actor_token`,
   even by their own exchanging client. Behaviour of the actor rule is as before (rule 9).
   Introspection (REST and gRPC) now returns `client_id` for every JWT access token, which
   `IntrospectionResult.client_id?` already models.
 - **(e) The handoff redirect carries the spent start `state` (informative, one optional comparison;
-  F4-W3-18 of #836, D-N29, D-N31).** [§12.1](#§121-canonical-operation-set-and-endpoint-map) note 12:
+  F4-W3-18 of #836, D-N29, D-N31).** [§12.1](#121-canonical-operation-set-and-endpoint-map) note 12:
   the SAML and Apple redirect into the SPA's callback now has `state=<the start's state>` beside
   `axiam_handoff=<code>` (and beside `error=<code>` on the failure exit). It is already consumed and
   authorises nothing. An SDK MAY compare it with the `state` (SAML: `relay_state`) its start
   operation returned and MUST NOT redeem it, send it to `sso_complete` or forward it. No SDK
   surface changes; framework glue that parses the callback URL must tolerate the extra parameter.
-- **(f) `login.post_auth` fires on native sign-in (informative; no SDK change; #828).** [§22.5](#§225-the-event-registry-and-the-mutable-field-allow-lists)'s
+- **(f) `login.post_auth` fires on native sign-in (informative; no SDK change; #828).** [§22.5](#225-the-event-registry-and-the-mutable-field-allow-lists)'s
   list of the firing points already named `POST /oauth2/token` with the native grant when the W2
   sweep added it, **without a version bump**; 1.65 marks and records it. A veto, a `require_mfa`
   (the grant has no step-up) or a `fail_closed` reactor failure refuses the sign-in as the generic
@@ -17481,7 +17497,7 @@ the maintainer's of 2026-10-30 and 2026-10-31 (D-N1 to D-N31 of the plan).
   server writes that are not reserved; 1.65 adds `oauth2.client_created`, `oauth2.client_updated`
   (with `changed_fields`) and `oauth2.client_deleted` (the administrator's client writes, audited
   since W3; none carries a secret or its hash) and `federation.native_login` (one row per attempt of
-  (a), never the token or the nonce). Nothing becomes reserved. [§21.2](#§212-client-registration-fields-informative)
+  (a), never the token or the nonce). Nothing becomes reserved. [§21.2](#212-client-registration-fields-informative)
   gains the `default_idp` row (the optional provider the client's sign-in page starts with when a
   request carries no hint). `CreateOAuth2ClientRequest`, `UpdateOAuth2ClientRequest` and
   `OAuth2ClientResponse` carry it in `openapi.json`; on the sparse `oauth2_clients.update` an absent
@@ -17509,23 +17525,23 @@ the maintainer's of 2026-10-30 and 2026-10-31 (D-N1 to D-N31 of the plan).
 Amended 2026-10-31 (the W4.13 review, `claude_dev/sdk-contract-1.65-conformance-review.md`; D-N33,
 D-N36), no version change (1.65 is unreleased; the W7.1b precedent of 1.63/1.64 above) and nothing
 breaking. **Text only** unless marked *SDK code*:
-(1) **C165-09** — [§37.9](#§379-required-tests) test 5: a slug-only client raises the §12.3 rule 4
-taxonomy error, not "the validation error". (2) **C165-10** — §37.9 test 3 and [§37.8](#§378-what-an-sdk-does-not-do):
+(1) **C165-09** — [§37.9](#379-required-tests) test 5: a slug-only client raises the §12.3 rule 4
+taxonomy error, not "the validation error". (2) **C165-10** — §37.9 test 3 and [§37.8](#378-what-an-sdk-does-not-do):
 a discovery fetch to find `token_endpoint` is not counted and is not the forbidden support check.
-(3) **C165-11** (D-N36, option (a)) — [§26.2](#§262-semantics-normative) rule 8: `oidc_par` pushes the
+(3) **C165-11** (D-N36, option (a)) — [§26.2](#262-semantics-normative) rule 8: `oidc_par` pushes the
 `axiam_idp_hint` the begin URL carries when its own `idp_hint` argument is unset, and the argument
-wins when both are set; [§26.6](#§266-required-tests) gains `par_idp_hint_from_begin_url_pushed` and
+wins when both are set; [§26.6](#266-required-tests) gains `par_idp_hint_from_begin_url_pushed` and
 `par_idp_hint_argument_wins`. *SDK code:* the nine SDKs that ignore the begin URL's hint today —
 TypeScript, Python, Java, Kotlin, C#, Go, Swift, C and C++ (Rust reads it from the URL; PHP already
-serves both). (4) **C165-12** — [§37.2](#§372-semantics-normative) rule 9: where the SDK's two adoption
+serves both). (4) **C165-12** — [§37.2](#372-semantics-normative) rule 9: where the SDK's two adoption
 precedents differ it MAY offer either one's opt-in, off by default; text only. (5) **C165-13** —
-[§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 3: no redirect is followed on a `POST` to
+[§12.1](#121-canonical-operation-set-and-endpoint-map) rule 3: no redirect is followed on a `POST` to
 `/oauth2/*`, a `3xx` is a `NetworkError`; §37.2 rule 12 adds "nor sent anywhere but the token
 endpoint". *SDK code:* the SDKs of finding C165-14 — Go, PHP, TypeScript (Node), Swift and Rust
 (same-host only; Rust for `/oauth2/*` on `http_bare`) — with the mock test C165-14 describes (a `307`
 to another host gives `NetworkError`, and the other host sees no request). (6) **C165-15** — §37.9
 test 12 scans §19 attributes only where the SDK emits §19 events for the call; text only.
-(7) **C165-19** — [§37.3](#§373-error-mapping): a grant-local mapper is allowed when it dispatches
+(7) **C165-19** — [§37.3](#373-error-mapping): a grant-local mapper is allowed when it dispatches
 on `error` at any status; text only. **Server floor (D-N33):** federation-config admin calls of a
 1.2-line SDK need an AXIAM server 1.2.0 or later (`FederationConfigResponse.native_login` is required
 from 1.2.0).
@@ -17538,7 +17554,7 @@ re-vendored by all eleven SDKs from the **same** commit (the 1.1.2 W8.4a precede
 vendors the final spec once.
 
 **After the merge.** Each SDK re-vendors this `CONTRACT.md`, `openapi.json`, `management-registry.json`
-and `proto/` byte for byte; ports (a) with its [§37.9](#§379-required-tests) tests and (b) with its two
+and `proto/` byte for byte; ports (a) with its [§37.9](#379-required-tests) tests and (b) with its two
 tests; confirms (c) with the §9 test; regenerates its §27 layer for (g), (i) and (j); states
 conformance at 1.65 and §37. The release number is the maintainer's, who tags (D-N30). Eleven draft pull requests, one per SDK repository, deliver it (D-N30);
 `scripts/check-sdk-artifact-drift.py` then reports every repository at 1.65.
@@ -17552,7 +17568,7 @@ Contract 1.66 records three server changes made after the 1.2.0 release (issues 
 #844). **It adds no management operation and no SDK operation**; the registry is unchanged.
 
 - **(a) Federated sign-in bound to the client that started it (normative rule; code changes in the
-  C and Swift SDKs only; #837).** [§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 12b: start and
+  C and Swift SDKs only; #837).** [§12.1](#121-canonical-operation-set-and-endpoint-map) rule 12b: start and
   completion through one cookie jar; one confirming test per SDK.
 - **(b) `reauthenticate` on the three federated start requests (informative; #838).** §12.1 rule
   12c: an optional input an SDK MAY expose; no port required.
@@ -17561,7 +17577,7 @@ Contract 1.66 records three server changes made after the 1.2.0 release (issues 
   revoke the OAuth2 refresh tokens of the whole lineage, so a relying party's grant issued before
   the user's console refreshed its session is ended by that user's logout. An SDK that sees
   `invalid_grant` on `oidc_refresh` after its user signed out already treats the session as ended
-  ([§9](#§9-single-flight-refresh-guard)).
+  ([§9](#9-single-flight-refresh-guard)).
 
 `openapi.json` is regenerated by the same change and, with this contract, re-synced to all eleven
 SDK repositories.
@@ -17576,7 +17592,7 @@ the regenerated spec). Otherwise two things change: the **status** some existing
 answer to some callers ((a)–(d)), and the JOSE header `typ` of the access tokens and
 back-channel logout tokens the server signs ((e)), which a JWT library that pins `typ` sees on
 every token. Each refusal in (a)–(d) is an ordinary REST `403`, mapped to
-`AuthzError` by [§2](#§2-error-taxonomy); none is retryable under §16, and an SDK MUST NOT turn
+`AuthzError` by [§2](#2-error-taxonomy); none is retryable under §16, and an SDK MUST NOT turn
 one into a refresh or a re-login. SDK work: update the documentation of the operations named
 below and any conformance test that expected `200`/`201`/`204` for the refused caller, and add
 the optional `organization_id` member to the audit-entry model ((c)); no operation's signature
@@ -17604,8 +17620,8 @@ one's own id) check the session first: a token whose session has been revoked ge
     `privacy.withdraw_scope_consent` (`DELETE /api/v1/account/consents/oidc-scopes/{client_id}`);
   - *(contract 1.76)* `privacy.get_oidc_consent_client` (`GET /api/v1/account/consents/oidc-client`);
   - the credential-management operations: `webauthn_register_start` and
-    `webauthn_register_finish` ([§24.1](#§241-canonical-operation-set-and-endpoint-map)),
-    `mfa_enroll` and `mfa_confirm` ([§25.1](#§251-canonical-operation-set-and-endpoint-map)), and
+    `webauthn_register_finish` ([§24.1](#241-canonical-operation-set-and-endpoint-map)),
+    `mfa_enroll` and `mfa_confirm` ([§25.1](#251-canonical-operation-set-and-endpoint-map)), and
     `POST /api/v1/auth/password/change`;
   - `users.delete_mfa_method` (`DELETE /api/v1/users/{user_id}/mfa-methods/{method_id}`, which
     also removes a passkey) and `users.reset_mfa` (`POST /api/v1/users/{user_id}/reset-mfa`)
@@ -17624,7 +17640,7 @@ one's own id) check the session first: a token whose session has been revoked ge
     comes before any read or write. A provisioning token, and an administrator acting on
     **another** user, are unaffected.
   - *(contract 1.75)* `POST /api/v1/organizations`, which no SDK exposes
-    ([§27.0](#§270-the-boundary)); a token obtained by token exchange is refused there too.
+    ([§27.0](#270-the-boundary)); a token obtained by token exchange is refused there too.
 
   `privacy.cancel_delete` and `privacy.list_consents` are unchanged, and so are the setup-token
   enrolment operations (`mfa_setup_*`, `webauthn_setup_register_*`), which take no access token.
@@ -17669,7 +17685,7 @@ one's own id) check the session first: a token whose session has been revoked ge
   `audit.list_system` assert it equals the caller's organization on every returned row.
 - **(d) `POST /api/v1/admin/bootstrap` answers `403`, not `409`, once the deployment exists
   (SA-01, C1; informative, no helper).** Recorded in the outcome table under
-  [§27.0](#§270-the-boundary): every gate refusal, a call after a completed bootstrap included,
+  [§27.0](#270-the-boundary): every gate refusal, a call after a completed bootstrap included,
   is the same undifferentiated `403`; `409` is left only for the lost concurrent race.
 - **(e) Every JWT the server signs names its kind in the JOSE header `typ` (SA-03, N10;
   informative here, the SDK rule follows in contract 1.68).** Before 1.67's server every token
@@ -17682,7 +17698,7 @@ one's own id) check the session first: a token whose session has been revoked ge
   | Back-channel logout token (§12.7.3) | `logout+jwt` (Back-Channel Logout 1.0 §2.4) | no | `typ` was `JWT`; still no `kid` |
   | SSF Security Event Token | `secevent+jwt` | yes | none |
   | WebAuthn ceremony state, MFA challenge, MFA setup (the `mfa_token`/state an SDK hands back unread) | `axiam-webauthn-state+jwt`, `axiam-mfa-challenge+jwt`, `axiam-mfa-setup+jwt` | no | `typ` was `JWT`; still no `kid` |
-  | *Contract 1.69:* back-channel logout token | `logout+jwt` | **yes** | gains the `kid` of its JWKS key ([§34.13](#§3413-contract-169--the-logout-token-kid-and-the-authz-requester-rules)); the logout-token row above is kept as 1.67 wrote it |
+  | *Contract 1.69:* back-channel logout token | `logout+jwt` | **yes** | gains the `kid` of its JWKS key ([§34.13](#3413-contract-169--the-logout-token-kid-and-the-authz-requester-rules)); the logout-token row above is kept as 1.67 wrote it |
 
   The purpose tokens in the last row are only ever read back by AXIAM, which verifies them with
   its own key, not by JWKS lookup; they name no JWKS key, so a verifier that selects keys
@@ -17709,7 +17725,7 @@ one's own id) check the session first: a token whose session has been revoked ge
   or to absent rejects every AXIAM access token and every logout token from 1.67's server on.
   Contract 1.68 (SA-17, Wave 2 of the remediation) states what an SDK verifier MUST accept and
   refuse for `typ`, `purpose` and `kid`; until then nothing in (e) is a requirement on an SDK.
-  *(Contract 1.68: written as [§10.1](#§101-minimum-local-verification-set-normative) rules
+  *(Contract 1.68: written as [§10.1](#101-minimum-local-verification-set-normative) rules
   10–12, recorded in §34.12 (d).)*
 
 ### §34.12 Contract 1.68 — security audit 2026-11-14, Wave 2 (verifier rules, the signed authz response, login glue)
@@ -17728,14 +17744,14 @@ remediation, each marked *contract 1.68* where it lives.
 
 | Clause | Where | Level | SDKs it obliges |
 |---|---|---|---|
-| (a) Login glue binds the callback to the browser; the success callback receives the request (C7) | [§12.8](#§128-login-glue--browser-binding-and-return_to-contract-168) rules 1, 2, 4; §12.3 rule 1 (`binding_digest`) | normative | the six with login glue: TypeScript, Python, Java, Kotlin, C#, PHP |
+| (a) Login glue binds the callback to the browser; the success callback receives the request (C7) | [§12.8](#128-login-glue--browser-binding-and-return_to-contract-168) rules 1, 2, 4; §12.3 rule 1 (`binding_digest`) | normative | the six with login glue: TypeScript, Python, Java, Kotlin, C#, PHP |
 | (b) Login glue validates `return_to` (C6) | §12.8 rules 3, 4 | normative | the same six (the open redirect was found in Python, PHP and C#) |
-| (c) Conformance test for the unknown-`kid` re-fetch window (C5) | [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange) rule 2 | normative (test) | all eleven (the PHP and C# verifiers fail it before their fix) |
-| (d) Access-token verification: `typ`, `purpose`, `kid` (N14) | [§10.1](#§101-minimum-local-verification-set-normative) rules 10–12 | normative | all eleven (the single-key fallback was found in Rust) |
-| (e) `require_role` reads `roles` only and fails closed; `require_scope`; the `roles` scope and claim (N15, D-1) | [§11.2](#§112-semantics-normative-identical-in-all-sdks) rule 11; §11.1; §10 interface contract | normative | every SDK that ships `require_role` (the defect: Java, Kotlin, PHP); `require_scope` SHOULD where `require_role` ships |
-| (f) The signed `AuthzResponse` (N2, D-9) | [§8](#§8-amqp-hmac-contract), "Signed authorization responses" | normative | the seven with an AMQP transport: Rust, TypeScript, Python, Java, C#, PHP, Go |
-| (g) §3a applies to every guard that accepts a cookie credential (N12) | [§3a](#§3a-resource-server-middleware-csrf-inbound) | normative (restated) | all eleven, each guard (the defect: Kotlin Ktor) |
-| (h) `UserService` `GetUser` and `ValidateCredentials` authorize each call (SA-12, N4) | [§2](#§2-error-taxonomy) | informative | none (no SDK operation wraps them) |
+| (c) Conformance test for the unknown-`kid` re-fetch window (C5) | [§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange) rule 2 | normative (test) | all eleven (the PHP and C# verifiers fail it before their fix) |
+| (d) Access-token verification: `typ`, `purpose`, `kid` (N14) | [§10.1](#101-minimum-local-verification-set-normative) rules 10–12 | normative | all eleven (the single-key fallback was found in Rust) |
+| (e) `require_role` reads `roles` only and fails closed; `require_scope`; the `roles` scope and claim (N15, D-1) | [§11.2](#112-semantics-normative-identical-in-all-sdks) rule 11; §11.1; §10 interface contract | normative | every SDK that ships `require_role` (the defect: Java, Kotlin, PHP); `require_scope` SHOULD where `require_role` ships |
+| (f) The signed `AuthzResponse` (N2, D-9) | [§8](#8-amqp-hmac-contract), "Signed authorization responses" | normative | the seven with an AMQP transport: Rust, TypeScript, Python, Java, C#, PHP, Go |
+| (g) §3a applies to every guard that accepts a cookie credential (N12) | [§3a](#3a-resource-server-middleware-csrf-inbound) | normative (restated) | all eleven, each guard (the defect: Kotlin Ktor) |
+| (h) `UserService` `GetUser` and `ValidateCredentials` authorize each call (SA-12, N4) | [§2](#2-error-taxonomy) | informative | none (no SDK operation wraps them) |
 | (i) Tenant suspension and its codes (SA-13, N16, D-3) | §2 | informative | none required; an SDK MAY surface `tenant_suspended` |
 
 - **(a), (b) Login glue (C7, C6).** The login route sets `__Host-axiam_oidc_bind` (32 CSPRNG
@@ -17757,7 +17773,7 @@ remediation, each marked *contract 1.68* where it lives.
   present and not `at+jwt` (case-insensitive, `application/` allowed), one whose claims carry
   `purpose`, and one with no `kid` — with no single-key fallback. A token from a server before
   1.67 (`typ: JWT`) is refused, as that server's own successor refuses it by default
-  ([§34.11](#§3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member)
+  ([§34.11](#3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member)
   (e)). The rules apply to the access-token path only, not to the ID token, the logout token or
   the SSF SET.
 - **(e) Roles (N15, D-1).** `require_role` reads the `roles` claim and nothing else: absent, or
@@ -17826,14 +17842,14 @@ code changes for (e)–(h).
 
 | Clause | Where | Level | SDKs it obliges |
 |---|---|---|---|
-| (a) The logout token carries its JWKS `kid`; `verify_logout_token` selects by it (#880, D-1) | [§12.7.3](#§1273-verify_logout_token-rules-normative) rule 1; §12.7.6; §10.1 rule 12 and its "Scope" | normative | every SDK that ships `verify_logout_token` (all eleven) |
-| (b) No opt-out for an unsigned `AuthzResponse`; the requester needs a 1.68 server (#881, D-2) | [§8](#§8-amqp-hmac-contract), "Against a server older than 1.68" | normative | the seven with an AMQP transport: Rust, TypeScript, Python, Java, C#, PHP, Go |
+| (a) The logout token carries its JWKS `kid`; `verify_logout_token` selects by it (#880, D-1) | [§12.7.3](#1273-verify_logout_token-rules-normative) rule 1; §12.7.6; §10.1 rule 12 and its "Scope" | normative | every SDK that ships `verify_logout_token` (all eleven) |
+| (b) No opt-out for an unsigned `AuthzResponse`; the requester needs a 1.68 server (#881, D-2) | [§8](#8-amqp-hmac-contract), "Against a server older than 1.68" | normative | the seven with an AMQP transport: Rust, TypeScript, Python, Java, C#, PHP, Go |
 | (c) The discard event: the requester's (#883), and from D-8 every SDK consumer's | §8 consumer obligation 4; protocol rule 4 | normative | the same seven |
 | (d) Event consumers verify over the received bytes; the vectors gain `wire_json` (#882, D-5) | §8 protocol steps 2a–2g and rule 3; "Canonical reference vectors" | normative | the seven; Go, Python, C# and PHP change code, Rust, TypeScript and Java pin it |
 | (e) Typed consume: a consumer checks the one type it is configured for (#883, D-9) | §8 protocol step 2c; rule 4 order; step 2 "Required tests" | normative | the seven |
 | (f) A byte-order mark or any prefix is `malformed`; no body escapes the consumer (D-10) | §8 protocol step 2a, "No body escapes the consumer"; consumer obligation 4 order (1) | normative | the seven |
-| (g) JWKS stale-if-error, bounded at TTL + 300 s (D-10) | [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange) rule 2 | normative | all eleven; Swift already conforms (pin test only), Java except for the empty set |
-| (h) The `oidc_refresh` single-flight is keyed per refresh token | [§9](#§9-single-flight-refresh-guard) rule 7; "Extended in contract 1.69" | normative | every SDK that ships `oidc_refresh`; Kotlin, Rust, TypeScript, Python, Java, C#, PHP and Go change code; C and C++ add the tenant to the key and add the tests; Swift normalises the tenant in the key and adds the tests |
+| (g) JWKS stale-if-error, bounded at TTL + 300 s (D-10) | [§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange) rule 2 | normative | all eleven; Swift already conforms (pin test only), Java except for the empty set |
+| (h) The `oidc_refresh` single-flight is keyed per refresh token | [§9](#9-single-flight-refresh-guard) rule 7; "Extended in contract 1.69" | normative | every SDK that ships `oidc_refresh`; Kotlin, Rust, TypeScript, Python, Java, C#, PHP and Go change code; C and C++ add the tenant to the key and add the tests; Swift normalises the tenant in the key and adds the tests |
 
 - **(a) The logout token's `kid` (#880).** Through 1.68 the server signed the logout token with
   no `kid` (§34.11 (e)), while §12.7.3 rule 1 sent it through the §12.4 verifier, which requires
@@ -17959,7 +17975,7 @@ else in its conformance line changes.
 
 ### §34.14 Contract 1.70 — post-quantum key exchange
 
-Contract 1.70 adds one section, [§6.2](#§62-post-quantum-key-exchange). **It adds no operation,
+Contract 1.70 adds one section, [§6.2](#62-post-quantum-key-exchange). **It adds no operation,
 removes none, and changes no REST, gRPC or AMQP schema**; `openapi.json`, the registry and
 `proto/` are unchanged. The server change that motivates it: AXIAM's native REST listener and
 gRPC listener (device mTLS included) and its outbound AMQP, LDAP, SMTP and HTTP clients moved
@@ -18027,7 +18043,7 @@ are implemented and tested. Every other SDK re-vendors `CONTRACT.md` and changes
 
 ### §34.17 Contract 1.73 — TLS 1.3 minimum
 
-**The change.** New [§6.3](#§63-tls-13-minimum): every SDK TLS transport sets TLS 1.3 as its
+**The change.** New [§6.3](#63-tls-13-minimum): every SDK TLS transport sets TLS 1.3 as its
 minimum protocol version, per client and never process-globally, with no opt-out. Nothing on
 the wire changes for a deployment whose every hop already speaks TLS 1.3; a TLS 1.2-only
 intermediary now fails the handshake.
@@ -18076,7 +18092,7 @@ answer new statuses ((f)–(i)). `openapi.json` stays at `info.version` 1.6.0; i
   client-credentials token — is refused as an unknown one: REST `401 authentication_failed`,
   gRPC `UNAUTHENTICATED` (SB-03). §9's single refresh attempt then fails and the SDK surfaces
   `AuthError`.
-- An RFC 7592 update ([§28.12](#§2812-rfc-7592-client-configuration-operations-contract-153))
+- An RFC 7592 update ([§28.12](#2812-rfc-7592-client-configuration-operations-contract-153))
   that adds the CIBA grant to a client not registered through an initial access token answers
   `400 invalid_client_metadata` (SB-04).
 - A local sign-in (password, OPAQUE, directory) of an account that also has a federation link is
@@ -18087,13 +18103,13 @@ answer new statuses ((f)–(i)). `openapi.json` stays at `info.version` 1.6.0; i
   federated sign-in's verified email belongs to an existing local account
   that is not linked to the provider (U-2a); the person links it through §38. *(Contract 1.75:)*
   the answer may carry a `link_offer`
-  ([§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 12d). *(Corrected in contract 1.75: this
+  ([§12.1](#121-canonical-operation-set-and-endpoint-map) rule 12d). *(Corrected in contract 1.75: this
   bullet also named `sso_complete_handoff`. The conflict is found before a handoff code exists, so the
   handoff never answers `409`: it answers `200`, `400` for an empty code, or `401`.)*
 - SCIM: `PUT`/`PATCH` setting `active: true` on an account with an open lock report answers `409`
   with no `scimType`; a body over 64 KiB answers `413` with no `scimType`; a Group `PATCH` over 100
   operations or 1,000 member changes answers `400 tooMany` (O-7c, SB-22). Contract 1.75 raises the
-  limits ([§27.17](#§2717-model-and-behaviour-notes-contract-175) (j)). SCIM is outside the SDK surface.
+  limits ([§27.17](#2717-model-and-behaviour-notes-contract-175) (j)). SCIM is outside the SDK surface.
 
 **Conformance statements.** An SDK states conformance to contract 1.74 once it has re-vendored
 `CONTRACT.md`, `openapi.json` and `management-registry.json`, regenerated its §27 layer, and
@@ -18195,7 +18211,7 @@ run `plan` first.
 **Conformance statements.** An SDK states conformance to contract 1.75 once it has
 re-vendored the artifacts, regenerated its §27 layer, implemented the normative clauses above that
 name it, with their tests, and its rows of §6.2 ("Rules 7 and 8, per SDK"),
-[§27.10](#§2710-per-sdk-posture) and [§38.6](#§386-per-sdk-posture) say what it does.
+[§27.10](#2710-per-sdk-posture) and [§38.6](#386-per-sdk-posture) say what it does.
 
 ### §34.20 Contract 1.76 — client-visible changes of AXIAM 1.9.0
 
@@ -18206,7 +18222,7 @@ namespaces), and several schemas gain optional members. `openapi.json` and `mana
 regenerated. In `proto/` only comments of `reactor.proto` change. No AMQP message changes. Nothing is
 removed.
 
-"Does nothing" is read as in [§34.19](#§3419-contract-175--decided-items-of-the-2026-12-16-audit-round): is
+"Does nothing" is read as in [§34.19](#3419-contract-175--decided-items-of-the-2026-12-16-audit-round): is
 an SDK that implements the 1.75 text and changes nothing still **correct** against a server that implements
 contract 1.76? The first one is AXIAM 1.9.0; a server older than contract 1.76 is AXIAM 1.8.x or earlier.
 
@@ -18322,7 +18338,7 @@ item D5 of the RADIUS spike) and the Live profile (formerly RADIUS D4; ilpanich/
 model: §5.10 of the STRIDE model — T-457, T-459, T-461 … T-464 and T-468 for the decision, T-478
 onward for the write surface. Operator documentation:
 [`docs/pki/freeradius.md`](../docs/pki/freeradius.md) section 5. **The record of this addition is
-[§34.6](#§346-contract-162--the-110-release) (contract 1.62); this section is the surface it records.**
+[§34.6](#346-contract-162--the-110-release) (contract 1.62); this section is the surface it records.**
 
 AXIAM can decide, for an operator-run FreeRADIUS, which network segment a device that has just
 completed EAP-TLS is placed on, and what the Access-Accept gives it. A tenant administrator
@@ -18619,7 +18635,7 @@ segment, a profile or the cap (§27.4 rule 10). It does not hide the two-version
 write behind a helper that re-reads and retries on `409`: a `409` means another administrator
 wrote, and the administrator decides. And `network` **is** a §27.6 manifest namespace in 1.62, with natural keys: a segment is
 identified by site + kind + name, a profile by its segment, and the policy is a singleton
-([§27.6.2](#§2762-the-network-namespace-in-a-manifest-contract-162) is the text).
+([§27.6.2](#2762-the-network-namespace-in-a-manifest-contract-162) is the text).
 
 ### §36.10 Per-SDK posture
 
@@ -18629,8 +18645,8 @@ each regenerated its §27 surface from the 1.62 `management-registry.json`, carr
 operations and no method for the decision route, and exposes a `409`'s `reason_code` and a `403`'s
 `action` and `resource_id`. **All eleven also implement the §27.6.2 `network` manifest namespace**
 (Kotlin, Swift, C and C++ included, since it is management REST), in the order policy, segments,
-profiles. **None prunes**: pruning is a MAY ([§27.6](#§276-declarative-management--the-manifest) rule 4;
-[§27.10](#§2710-per-sdk-posture) records "no pruning" for all eleven). The Conformance Statement
+profiles. **None prunes**: pruning is a MAY ([§27.6](#276-declarative-management--the-manifest) rule 4;
+[§27.10](#2710-per-sdk-posture) records "no pruning" for all eleven). The Conformance Statement
 names §36 (it states §36 "by name", as it does §30–§32).
 
 ### §36.11 The decision route — not SDK work (informative, except rule 6)
@@ -18747,7 +18763,7 @@ rule 6 into the Access-Accept and what it refuses — is the operator recipe's
 
 **Requirement level: MUST for the eleven SDKs** (the 1.65 ports; D-N30 of
 [`claude_dev/social-login-gap-plan-2026-10-30.md`](../claude_dev/social-login-gap-plan-2026-10-30.md)),
-**SHOULD** for the `native_nonce` helper of [§37.4](#§374-native_nonce--the-pair-the-two-parties-need-should). The operation is
+**SHOULD** for the `native_nonce` helper of [§37.4](#374-native_nonce--the-pair-the-two-parties-need-should). The operation is
 additive and a deployment that never enables native sign-in is untouched by it. The REST-only SDKs
 (Kotlin, Swift, C and C++) implement it too: it is one `POST /oauth2/token`, a §12 operation by
 every measure but its grant.
@@ -18788,7 +18804,7 @@ native_nonce() -> ProviderNonce        # { raw: Sensitive<string>, hashed: strin
 
 `provider`, `id_token` and `nonce` are positional, in that order, and required. `scopes` and
 `resource` are optional and keyword/named where the language has that. The tenant follows
-[§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 4 exactly as `oidc_exchange`
+[§12.3](#123-cross-cutting-rules-normative-identical-in-all-sdks) rule 4 exactly as `oidc_exchange`
 does: an explicit `tenant_id` argument or the client's own UUID form, and a slug-only client raises
 its taxonomy error **client-side with no wire call**. `TokenRequest` gained three optional members in
 `openapi.json` 1.2.0 — `provider`, `id_token` and `nonce` — which a generated model carries; the
@@ -18815,7 +18831,7 @@ An SDK MUST NOT send a field outside that set, and MUST omit (rather than send e
    is compared as one; any other value is compared **exactly** with the slug an operator gave the
    provider. **A provider *kind* name (`google`, `apple`, `facebook`, …) is not accepted here
    unless the operator also chose it as the slug** — the kind-name form belongs to `axiam_idp_hint`
-   ([§12.1](#§121-canonical-operation-set-and-endpoint-map), D-N24) and to no other parameter. The SDK
+   ([§12.1](#121-canonical-operation-set-and-endpoint-map), D-N24) and to no other parameter. The SDK
    sends the string as given: it MUST NOT trim, case-fold, resolve it to a UUID, or call
    `sso_providers` to look it up (the listing carries no slug and does not say whether native
    sign-in is on for a provider). The caller learns the UUID or slug from its own configuration.
@@ -18837,19 +18853,19 @@ An SDK MUST NOT send a field outside that set, and MUST omit (rather than send e
 5. **Client authentication is the client's registered method, as at every token request.** A
    **public** client (`token_endpoint_auth_method: none`, the normal registration of a mobile app)
    sends `client_id` and no credential, and the SDK MUST NOT refuse the call because it holds no
-   secret (the rule of [§14.1](#§141-canonical-operation-set-and-endpoint-map) rule 1). A client the
-   caller configured with a credential sends it by the rules of §12.1 rule 3, [§21.8](#§218-private_key_jwt-client-authentication-contract-116-rfc-7523-§22)
-   or [§21.3](#§213-authenticating-as-an-mtls-client-informative); the SDK sends a credential only
+   secret (the rule of [§14.1](#141-canonical-operation-set-and-endpoint-map) rule 1). A client the
+   caller configured with a credential sends it by the rules of §12.1 rule 3, [§21.8](#218-private_key_jwt-client-authentication-contract-116-rfc-7523-22)
+   or [§21.3](#213-authenticating-as-an-mtls-client-informative); the SDK sends a credential only
    when its caller configured one, and never invents one. The client's registration must also list
    the grant, or the server answers `unauthorized_client` (§37.3).
 6. **Sender binding is whatever the SDK already does at `/oauth2/token`.** A client registered for
    DPoP or certificate-bound tokens must present the proof or the certificate and is given a bound
    token (`token_type: DPoP`, `cnf`). No SDK generates DPoP proofs
-   ([§21.9](#§219-per-sdk-dpop-posture)), so for such a client the helper surfaces the server's `401
-   invalid_client` as any other token request does ([§21.7.3](#§2173-declining-is-a-supported-answer)); an SDK that
+   ([§21.9](#219-per-sdk-dpop-posture)), so for such a client the helper surfaces the server's `401
+   invalid_client` as any other token request does ([§21.7.3](#2173-declining-is-a-supported-answer)); an SDK that
    does generate proofs sends one here, fresh, and reads `token_type` from the response instead of
    assuming `Bearer` (§21.7.1). The same holds for mTLS: the certificate is on the connection
-   ([§21.3](#§213-authenticating-as-an-mtls-client-informative)). A refusal for want of a proof is
+   ([§21.3](#213-authenticating-as-an-mtls-client-informative)). A refusal for want of a proof is
    not retried unbound.
 7. **`scopes` are sent only when the caller names them, and the SDK adds none.** The server treats an
    omitted `scope` as the **empty set**: no `openid`, and so no ID token in the response. That differs
@@ -18863,14 +18879,14 @@ An SDK MUST NOT send a field outside that set, and MUST omit (rather than send e
    `refresh_token`**, and an `id_token` **only when `openid` was granted**. The SDK reads `token_type`
    rather than assuming `Bearer` (§15.2 rule 8), and takes `scope` as the granted set (§12.1, the 1.60
    paragraph on refresh). Where the SDK's `oidc_exchange` validates an ID token and exposes
-   `id_claims`, the helper does the same under [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange),
+   `id_claims`, the helper does the same under [§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange),
    with the **raw** `nonce` the caller passed as the expected nonce: the AXIAM ID token carries the
    request's `nonce` as sent (it is AXIAM's token, not the provider's, so it carries the raw value
    and not the hash). The three secrets are wrapped as §12.3 rule 2 says.
 9. **Adoption and refresh follow the existing postures.** Whether the SDK also adopts the returned
    token set as the client's own credential is the **same MAY** as `login_client_credentials`
-   ([§12.1](#§121-canonical-operation-set-and-endpoint-map)) and `device_login`
-   ([§14.3](#§143-device_login--the-composed-helper) rule 4), and an SDK MUST follow whichever
+   ([§12.1](#121-canonical-operation-set-and-endpoint-map)) and `device_login`
+   ([§14.3](#143-device_login--the-composed-helper) rule 4), and an SDK MUST follow whichever
    posture it already took there rather than inventing a third. Where the SDK's two precedents differ,
    it MAY offer the opt-in either one offers, off by default; it MUST NOT adopt by default (amended
    2026-10-31, C165-12). The refresh token is refreshed through
@@ -18879,7 +18895,7 @@ An SDK MUST NOT send a field outside that set, and MUST omit (rather than send e
 10. **No retry, ever, and no refinement of `invalid_grant` (normative).** The provider's token is
     **single-use across the whole deployment**: the server records it once it has passed the
     signature, claim and nonce checks, and a second presentation, from anyone, is refused. The
-    helper is therefore outside [§16.2](#§162-what-is-eligible-normative)'s eligible list: it MUST
+    helper is therefore outside [§16.2](#162-what-is-eligible-normative)'s eligible list: it MUST
     NOT be retried on any status or transport failure, by the SDK or by a wrapper it ships.
     * `invalid_grant` — the server's **one** answer to every refusal of the provider token: a wrong
       audience, a bad signature, a stale or replayed token, a nonce that does not match, a provider
@@ -18935,7 +18951,7 @@ A `401` from this grant never enters the §9 refresh guard, and an SDK has no se
 it calls it. The `error_description` of a refusal other than `invalid_grant` is the server's own text
 and may be surfaced; the description of `invalid_grant` is surfaced as received and not interpreted.
 
-This deliberately differs from [§14.2](#§142-polling-normative--the-part-implementations-get-wrong)
+This deliberately differs from [§14.2](#142-polling-normative--the-part-implementations-get-wrong)
 rule 6, which governs a poll; an SDK whose shared `/oauth2/*` mapper implements rule 6 may map this
 grant with its own, provided it dispatches on `error` at any status (amended 2026-10-31, C165-19; this
 is the one grant-local mapper §26.3 does not forbid).
@@ -18959,7 +18975,7 @@ When offered, it MUST be built exactly so:
 2. `hashed` is `SHA-256` of the **bytes of `raw` as sent** (its UTF-8 bytes, which are its ASCII
    bytes), encoded as **lower-case hexadecimal**, 64 characters. The server accepts either case; an
    SDK emits lower case, which is what Apple's documentation shows and what the server compares to.
-3. `raw` is wrapped in the SDK's `Sensitive<T>` ([§37.6](#§376-sensitivet-applicability)); `hashed` is a plain string.
+3. `raw` is wrapped in the SDK's `Sensitive<T>` ([§37.6](#376-sensitivet-applicability)); `hashed` is a plain string.
 4. Each call returns a fresh pair. The helper stores nothing (rule 12; §12.3 rule 1).
 
 Fixed vector for the unit test (`SHA-256` of the ASCII string): `n-0S6_WzA2Mj` →
@@ -18985,7 +19001,7 @@ subject to §7 (not reachable through a public getter that returns the plain str
 
 `id_token` (the parameter), the **raw `nonce`** (the parameter, and `ProviderNonce.raw`) and the
 returned `access_token`, `refresh_token` and `id_token` are all wrapped, wherever the SDK has the
-type ([§7](#§7-sensitivet-requirement); §15.5 sets the posture for a token parameter: accept the
+type ([§7](#7-sensitivet-requirement); §15.5 sets the posture for a token parameter: accept the
 wrapper, or accept the string and wrap it on entry, as the SDK's `token_exchange` takes
 `subject_token`). **This differs from §12.3 rule 2, where `nonce` is explicitly not a secret:** that
 nonce is the one inside an ID token the SDK validates, and is public to anyone holding the token. The
@@ -19098,7 +19114,7 @@ of row 3 (`link_provider_id_token`; *contract 1.75:* `start_native_provider_link
 `link_provider_id_token_with_proof`) is a **MUST** for TypeScript (including React Native), Swift
 and Kotlin, the SDKs that sit inside an app, and a **MAY** for the others. `invite_provider_link`
 (row 2) is a §27 `users` operation in the registry and is a **MUST** for all eleven through §27.8
-([§27.1](#§271-namespaces-and-the-canonical-operation-set)). C and C++ are bound by row 2 only
+([§27.1](#271-namespaces-and-the-canonical-operation-set)). C and C++ are bound by row 2 only
 (they only have to tolerate a `link_offer`, §12.1 rule 12d); an SDK that adds rows 1 or 3 later
 follows this section. Every operation is additive, and a deployment
 that configures no federation provider is untouched by it. Operator and API detail:
@@ -19260,7 +19276,7 @@ Rules 1–8 are the server's; rules 9–19 bind an SDK that ships the operations
     Without `state` the operation behaves as in 1.74 (an empty `state` is `400`); new code SHOULD pass
     it.
 17. **Link offers (contract 1.75).** The offer comes from a refused sign-in
-    ([§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 12d). `get_provider_link_offer`
+    ([§12.1](#121-canonical-operation-set-and-endpoint-map) rule 12d). `get_provider_link_offer`
     describes it; the application shows the provider and **both** `external_name` and
     `external_account` before it asks for a password. (`external_account` is the address when there is
     an `external_name`, else the masked subject of rule 3.) The person then signs in with any ordinary
@@ -19279,7 +19295,7 @@ Rules 1–8 are the server's; rules 9–19 bind an SDK that ships the operations
     After `401` with `reason_code` `link_offer_invalid` the offer is not valid any more. A `401` without
     that code is about the password or the step-up token, and the offer is still valid.
 19. **Accounts managed by their provider (contract 1.75; LINK-MANAGED).** An account linked to a provider
-    with `manages_accounts` ([§27.17](#§2717-model-and-behaviour-notes-contract-175) (p)), enabled or
+    with `manages_accounts` ([§27.17](#2717-model-and-behaviour-notes-contract-175) (p)), enabled or
     not, changes none of its links itself, whether it has a password or not. `list_my_provider_links`
     says so with `managed: true`; `managed` is absent from an older server, which means `false`. Start
     (1), its completion, both native operations (3), unlink, the step-up pair,

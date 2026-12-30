@@ -123,6 +123,9 @@ that changes an answer, a default or a public type and therefore needs the maint
   assign that times out can be followed by a 409 to the restore that is reported as "holds NEITHER".
 - `kind: "none"` in the registry for operations that answer with a small JSON confirmation (at least eight:
   the three certificate and key `revoke` operations and five of `privacy`); nothing irreplaceable is lost.
+- Java: the DPoP verifier accepts any RSA algorithm (RS256, PS512); §21.7.2 allows PS256, ES256 and EdDSA, and
+  the server and the other six verifiers accept only these. No forgery; a stricter check can refuse proofs that
+  work today, so it needs a decision.
 - SDK exports: a gzip stream cut by a proxy before framing is returned as a short success in PHP, Python and
   TypeScript; a browser can re-send the single-use `GET` itself; the exports have no size limit.
 - Python: the `httpx` logger writes every request URL at INFO, the export token included, when an application

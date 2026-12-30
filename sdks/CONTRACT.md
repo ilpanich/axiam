@@ -3737,6 +3737,14 @@ verifier, at the `jwks_uri` the discovery document advertises.
    ([§34.2](#342-clarifications-normative-from-159) P11). **Required test:** a `307` from a sign-in and
    from a management write to another host gives `NetworkError`, and that host sees no request.
 
+   **Reads (contract 1.76, normative).** A `GET` or `HEAD` redirect is followed only within the origin of
+   the configured base URL (scheme, host and port), plus one upgrade: the same host from `http` on port 80
+   to `https` on port 443. An SDK MAY follow none. Any other `3xx` is a `NetworkError` that does not show
+   the `Location`. Another port of the host is another service: a redirect there carried the session token,
+   the tenant and CSRF headers, or the URL as `Referer`, and its answer was taken for AXIAM's. A browser owns
+   its redirects; the README says so. **Required test:** a `302` from a management read to another port
+   and to another host gives `NetworkError`, and the target sees no request.
+
    **Rationale amended 2026-09 (contract 1.41, W8).** The rule previously rested on the server
    documenting no alternative. It now documents one: `client_secret_basic` (RFC 6749 §2.3.1) is
    accepted server-side and advertised in `token_endpoint_auth_methods_supported`, for the

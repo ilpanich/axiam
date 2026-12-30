@@ -561,3 +561,8 @@ Main had gained 38 commits: pgp 0.23, SurrealDB 4.1.5, the conformance work, the
 The hashes in this record are those after the rebase. Conflicts were in seven files; both sides are kept. In the SDKs only the changelogs conflicted.
 *Found while merging:* `rollback-stack surrealdb` did not know the encryption format. After a switch it could bring back old values under `envelope_only`,
 which AXIAM then refuses, or new values without the mark that keeps 1.8 from starting on them. Fixed, with a test case for each, seen failing before.
+
+### The 33 low server entries of the audit
+
+Compared with today's code on 2026-12-30: 2 are resolved (H-004, H-108), 2 partly (H-012, H-130), 29 open. None is clearly worse than low, but H-088 and
+H-112 come first in the next round. The list: [residuals-after-1.9.0.md](residuals-after-1.9.0.md).

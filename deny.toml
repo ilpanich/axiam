@@ -46,7 +46,7 @@ unmaintained = "all"
 # audit-only: RUSTSEC-2023-0089 — atomic-polyfill 1.0.3 is unmaintained (merged into
 #   embassy). It sits in Cargo.lock but is not in the resolved graph: `cargo tree -i
 #   atomic-polyfill --target all --all-features` prints "nothing to print". Maintenance
-#   notice, no CVE. Review: 2026-09-04. Drop when it leaves Cargo.lock.
+#   notice, no CVE. Checked 2026-12-30, unchanged. Review: 2027-03-30. Drop when it leaves Cargo.lock.
 ignore = [
     # RUSTSEC-2023-0071: Marvin Attack — potential RSA key recovery through timing sidechannels.
     # Fixed in rsa 0.10.0, and AXIAM's own direct rsa dependencies (axiam-pki RSA-4096 keygen,
@@ -58,11 +58,12 @@ ignore = [
     # Review date: 2027-03-05. DROP when jsonwebtoken moves to rsa 0.10.
     { id = "RUSTSEC-2023-0071", reason = "rsa 0.9.10 only via jsonwebtoken 11 and surrealdb-core's jsonwebtoken 10, neither of which has an rsa 0.10 release; AXIAM's direct rsa deps and pgp are on 0.10. JWT signing uses Ed25519. Review: 2027-03-05" },
     # RUSTSEC-2025-0141: bincode v2.0.1 is unmaintained (team disbanded after harassment incident).
-    # Pulled in transitively by surrealdb-core v3.x; no direct AXIAM dependency; no upstream fix.
+    # Pulled in transitively by SurrealDB (surrealmx, its in-memory store); no direct AXIAM
+    # dependency; no upstream fix.
     # Risk: maintenance only — no known exploitable CVE. Tracked for re-evaluation when surrealdb
     # upgrades or removes bincode dependency.
-    # Review date: 2026-06-04.
-    { id = "RUSTSEC-2025-0141", reason = "Transitive dep via surrealdb-core; no upstream fix; unmaintained only (no CVE). Review: 2026-06-04" },
+    # Review date: 2027-03-30 (checked 2026-12-30: still in the graph through SurrealDB 4.1).
+    { id = "RUSTSEC-2025-0141", reason = "Transitive dep via SurrealDB (surrealmx); no upstream fix; unmaintained only (no CVE). Review: 2027-03-30" },
     # RUSTSEC-2026-0258: h2 accepts and queues empty DATA frames without limit; if streams are not
     # actively drained that grows memory without bound, or panics if the length overflows.
     # Upstream rates it LOW. Solution: upgrade to >=0.4.16.
@@ -79,9 +80,9 @@ ignore = [
     #     silent audit means only the actix path is affected.
     #   * `h2 0.3.27` arrives via actix-http <- actix-web / actix-governor and is what serves the
     #     REST listener. The advisory patches `>=0.4.16` only; there is no 0.3.x backport, and
-    #     `cargo update -p h2@0.3.27` locks 0 packages. actix-http 3.13.3 and actix-web 4.14.1
-    #     (both released 2026-08-09) are the newest versions on crates.io and predate the
-    #     advisory, so there is nothing upstream to pick up yet.
+    #     `cargo update -p h2@0.3.27` locks 0 packages. The newest actix-http,
+    #     3.25.1 on 2026-12-30, still requires h2 ^0.3.27, so there is nothing upstream to pick
+    #     up yet.
     #
     # Exposure, stated rather than assumed: `crates/axiam-server/src/tls.rs:38` advertises
     # ["h2", "http/1.1"] on the rustls bind, and `reject_unsupported_http2_knob` makes startup FAIL
@@ -98,10 +99,10 @@ ignore = [
     # ships a fix can terminate TLS at an edge that does not offer HTTP/2 and leave `server.tls`
     # disabled — see `docs/security-profiles.md` and `benchmarks/targets/axiam/tls/tls13-h1.conf`.
     #
-    # Review date: 2026-08-19. DROP THIS ENTRY as soon as actix-http publishes a release built on
+    # Review date: 2027-03-30. DROP THIS ENTRY as soon as actix-http publishes a release built on
     # h2 0.4.x (watch https://github.com/actix/actix-web/releases) — that is the only reason it is
     # here, and it should not outlive the missing upstream release.
-    { id = "RUSTSEC-2026-0258", reason = "REACHABLE, not theoretical — unlike every other entry here. h2 0.3.27 via actix-http serves the TLS REST listener and has no patched 0.3.x release (patched >=0.4.16 only; actix-http 3.13.3 predates the advisory). The 0.4.x copy IS patched, to 0.4.16. Availability-only, upstream severity low; h1-only edge termination is the interim mitigation. Drop when actix-http moves to h2 0.4. Review: 2026-08-19" },
+    { id = "RUSTSEC-2026-0258", reason = "REACHABLE, not theoretical — unlike every other entry here. h2 0.3.27 via actix-http serves the TLS REST listener and has no patched 0.3.x release (patched >=0.4.16 only; the newest actix-http, 3.25.1, still requires ^0.3.27). The 0.4.x copy IS patched, to 0.4.16. Availability-only, upstream severity low; h1-only edge termination is the interim mitigation. Drop when actix-http moves to h2 0.4. Review: 2027-03-30" },
     # RUSTSEC-2026-0387: crypto-bigint <0.7.6 — timing variability in operations meant to be
     # constant time: subtraction (`borrowing_sub`), trailing-zero count, `div_rem`, `nlimbs`,
     # Montgomery multiplication, `UintRef` equality and `BoxedMontyForm::invert` (the last two
@@ -133,12 +134,14 @@ ignore = [
     # are branch-free in source. The ignore does not rest on that. Keyed by ID: it would also
     # mask a future secret-key use of any 0.13 RustCrypto curve — check here before adding one.
     #
-    # Review date: 2026-12-23. DROP when elliptic-curve 0.13 leaves the graph (jsonwebtoken and
-    # opaque-ke / voprf moving to the crypto-bigint 0.7 generation).
+    # Review date: 2027-03-30. DROP when elliptic-curve 0.13 leaves the graph. Checked 2026-12-30:
+    # pgp 0.23 has left it and jsonwebtoken 12 has moved to elliptic-curve 0.14; SurrealDB
+    # (jsonwebtoken ^11.1 up to surrealdb-core 4.1.5) and the stable opaque-ke 4 / voprf 0.5 have
+    # not, so the advisory stays either way.
     { id = "RUSTSEC-2026-0542", reason = "humantime 2.4.0 unmaintained; no CVE and no successor release. Transitive only, via surrealdb-core (object_store) and surrealdb-rpc; AXIAM never calls it. Drop when SurrealDB moves off humantime. Review: 2027-02-18" },
     { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.45 unmaintained; no CVE and no successor release. A direct dependency of every workspace crate and also pulled by surrealdb, samael and revision, so it cannot be dropped here; a migration (e.g. to jiff or time) is a separate decision. Review: 2027-02-18" },
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3: the AVX-512 backend can miscompute scalar multiplication on an attacker-chosen point. Patched only in 5.1.0, while ed25519-dalek 2 (jsonwebtoken), opaque-ke 4 and voprf all require ^4, so no upgrade path. On 4.0.0-4.1.3 the AVX-512 backend is selected only under cfg(nightly), which its build.rs sets only on a nightly rustc; every AXIAM build uses stable (CI, docker/ rust:1.100), so the affected code is not compiled in, and the serial/AVX2 backends are unaffected. Do not build AXIAM on nightly while this stands. Drop when the graph reaches curve25519-dalek >=5.1.0. Review: 2027-03-04" },
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 via elliptic-curve 0.13 (jsonwebtoken 11, p256/p384, opaque-ke, voprf); no release on >=0.7.6. The one secret-key path (Apple client-secret ES256, reachable from the public OIDC callback, oidc.rs:502) now signs with ring (axiam-federation/src/apple.rs:141-157, pinned by a test). Remaining uses are public-key only: ES256/ES384 is verify-only, OPAQUE is Ristretto255. Review: 2026-12-23" },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 via elliptic-curve 0.13 (jsonwebtoken 11, p256/p384, opaque-ke, voprf); no release on >=0.7.6. The one secret-key path (Apple client-secret ES256, reachable from the public OIDC callback, oidc.rs:502) now signs with ring (axiam-federation/src/apple.rs:141-157, pinned by a test). Remaining uses are public-key only: ES256/ES384 is verify-only, OPAQUE is Ristretto255. Review: 2027-03-30" },
 ]
 
 [licenses]

@@ -470,3 +470,11 @@ unreadable. *Tests:* a gate walks every write of the route map (`403`) and of th
 connections that a refusal arrives although the body was not read (HTTP/1.1, cleartext HTTP/2). On the unfixed code it named 70 routes and 102 operations.
 All 153 test binaries of both crates passed (2,561); after a last change of an error type the affected ones only. The OpenAPI document was unchanged.
 *Not verified:* HTTP/2 over TLS, a reverse proxy.
+
+### T5, dependency exceptions
+
+Three advisory exceptions in `deny.toml` had passed their review date, not one. Checked on 2026-12-30: all still apply, because actix-http 3.25.1 requires
+h2 ^0.3.27, SurrealDB 4.1 brings bincode, and SurrealDB and the stable OPAQUE crates hold crypto-bigint 0.5. The next date is 2027-03-30. `cargo deny` with the version
+and arguments CI uses passes against the advisory database of that day. *Residuals:* pgp 0.23 has left the affected generation and can be taken by an ordinary
+dependency update. The licence exceptions have passed their date (2026-06-04) as well; the one for `actix-governor` (GPL-3.0-or-later in an Apache-2.0
+server) asks for a legal judgement and is the maintainer's to review.

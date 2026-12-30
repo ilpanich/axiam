@@ -4,7 +4,7 @@ name: Coverage
 # reported to Coveralls as a single parallel build.
 #
 # The lcov reports are also handed to SonarQube Cloud (artifacts
-# sonar-coverage-rust / sonar-coverage-frontend, consumed by the `sonarqube`
+# sonar-coverage-rust / -frontend / -python, consumed by the `sonarqube`
 # job at the bottom, which calls .github/workflows/sonarqube.yml).
 #
 # Runs on every PR and on every push to main. The main-branch runs are what
@@ -346,6 +346,59 @@ jobs:
           # Report, not gate: the thresholds in vitest.config.ts are. See rust-coverage.
           fail-on-error: false
 
+  # The Python gates and generators under scripts/ are tested in ci.yml by their
+  # own self-tests, but nothing measured it, so SonarQube counted every new line
+  # of them as untested. This runs the same self-tests and checks under
+  # coverage.py. A failure here is a failure there too.
+  python-coverage:
+    name: coverage.py (scripts) -> SonarQube
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # check-vault-manifest-start.py starts the real Vault image.
+      - name: Docker Hub mirror
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
+
+      - name: Install coverage.py and the JSON schema validator
+        run: >
+          pip install --quiet --only-binary :all: coverage==7.18.1
+          jsonschema==4.26.0 jsonschema-specifications==2025.9.1
+
+      - name: Collect coverage
+        env:
+          COVERAGE_RCFILE: ${{ runner.temp }}/coveragerc
+          COVERAGE_FILE: ${{ runner.temp }}/coverage-data/py
+        run: |
+          mkdir -p "${{ runner.temp }}/coverage-data"
+          printf '[run]\nrelative_files = true\nparallel = true\ninclude = scripts/*\n' > "$COVERAGE_RCFILE"
+          for name in crate-layering crypto-primitives mock-server-wrapper radius-vendors-nothing \
+                      conflict-markers locale-bundle-sync spec-digest audit-ignore-sync \
+                      config-key-coverage docker-context vault-manifest-start; do
+            python3 -m coverage run "scripts/check-$name.py" --self-test
+            python3 -m coverage run "scripts/check-$name.py"
+          done
+          python3 -m coverage run scripts/gen-cbom.py --self-test
+          python3 -m coverage run scripts/gen-management-registry.py --self-test
+          python3 -m coverage run scripts/gen-management-registry.py --check
+          python3 -m coverage run scripts/gen-webhook-vectors.py --check
+          python3 -m coverage run -m unittest discover -s scripts -p 'test_*.py'
+          python3 -m coverage combine
+          python3 -m coverage report
+          python3 -m coverage xml -o python-coverage.xml
+
+      - name: Upload report for SonarQube
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sonar-coverage-python
+          path: python-coverage.xml
+          retention-days: 1
+          if-no-files-found: error
+
   finish:
     name: "Coveralls: finalize parallel build"
     needs: [rust-coverage, frontend-coverage]
@@ -368,7 +421,7 @@ jobs:
   # the Quality Gate with a misleading 0%.
   sonarqube:
     name: SonarQube
-    needs: [rust-coverage, frontend-coverage]
+    needs: [rust-coverage, frontend-coverage, python-coverage]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: read

@@ -492,9 +492,9 @@ mod tests {
     use super::*;
 
     /// The failure of one request to `url`, which carries a secret in its query.
-    async fn send_failure(scheme: &str, port: u16) -> String {
+    async fn send_failure(port: u16) -> String {
         let secret = uuid::Uuid::new_v4().simple().to_string();
-        let url = format!("{scheme}://127.0.0.1:{port}/hook?token={secret}");
+        let url = format!("https://127.0.0.1:{port}/hook?token={secret}");
         let error =
             guarded_fetch_no_redirect(&url, true, |c, u| c.post(u).timeout(Duration::from_secs(2)))
                 .await
@@ -510,7 +510,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         assert_eq!(
-            send_failure("http", port).await,
+            send_failure(port).await,
             "HTTP request failed: connection failed"
         );
     }
@@ -528,7 +528,7 @@ mod tests {
             let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         });
         assert_eq!(
-            send_failure("https", port).await,
+            send_failure(port).await,
             "HTTP request failed: TLS handshake failed"
         );
     }
@@ -537,10 +537,7 @@ mod tests {
     async fn a_silent_receiver_is_a_timeout_and_the_url_left_out() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        assert_eq!(
-            send_failure("http", port).await,
-            "HTTP request failed: timed out"
-        );
+        assert_eq!(send_failure(port).await, "HTTP request failed: timed out");
     }
 
     /// SA-42 — `allow_private` is a loopback test seam; it must never reach a

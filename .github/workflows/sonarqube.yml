@@ -7,7 +7,7 @@ name: SonarQube
 #
 # Reusable workflow, invoked by coverage.yml once both coverage reports exist
 # (pull requests into main, pushes to main, release tags). It downloads the
-# `sonar-coverage-rust` and `sonar-coverage-frontend` artifacts (lcov) and
+# `sonar-coverage-rust`, `-frontend` (lcov) and `-python` artifacts and
 # passes them to Sonar's Rust and JS/TS analyzers. A tag is analysed as the main branch
 # with the tag as the project version, and only when the tagged commit is on
 # main — a tag cut from anywhere else is skipped rather than reported as main.
@@ -71,6 +71,12 @@ jobs:
           name: sonar-coverage-frontend
           path: ${{ runner.temp }}/sonar-coverage/frontend
 
+      - name: Download Python coverage report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sonar-coverage-python
+          path: ${{ runner.temp }}/sonar-coverage/python
+
       # vitest writes SF: paths relative to frontend/ (its root); Sonar resolves
       # them against the repository root. Prefix them, leaving absolute paths
       # and already-prefixed ones alone.
@@ -97,4 +103,5 @@ jobs:
             -Dsonar.projectKey=${{ steps.auth.outputs.project-key }}
             -Dsonar.rust.lcov.reportPaths=${{ runner.temp }}/sonar-coverage/rust/lcov.info
             -Dsonar.javascript.lcov.reportPaths=${{ runner.temp }}/sonar-coverage/frontend/lcov.info
+            -Dsonar.python.coverage.reportPaths=${{ runner.temp }}/sonar-coverage/python/python-coverage.xml
             ${{ steps.target.outputs.args }}

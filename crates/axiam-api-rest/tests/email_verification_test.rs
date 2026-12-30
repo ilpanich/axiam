@@ -43,7 +43,6 @@ mod after_answer;
 use after_answer::{settle, wait_until};
 
 const TEST_PEER: &str = "127.0.0.1:12345";
-const TEST_PASSWORD: &str = "test-only-placeholder-not-a-real-password"; // gitleaks:allow
 type TestDb = surrealdb::engine::local::Db;
 
 /// Generates a fresh Ed25519 JWT signing keypair at test runtime (no literal
@@ -102,7 +101,7 @@ async fn setup() -> Fixture {
             tenant_id: tenant.id,
             username: "pending-user".into(),
             email: "pending-user@example.com".into(),
-            password: TEST_PASSWORD.into(),
+            password: Uuid::new_v4().to_string(),
             metadata: None,
         })
         .await

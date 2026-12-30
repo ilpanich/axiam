@@ -49,14 +49,11 @@ unmaintained = "all"
 #   notice, no CVE. Checked 2026-12-30, unchanged. Review: 2027-03-30. Drop when it leaves Cargo.lock.
 ignore = [
     # RUSTSEC-2023-0071: Marvin Attack — potential RSA key recovery through timing sidechannels.
-    # Fixed in rsa 0.10.0, and AXIAM's own direct rsa dependencies (axiam-pki RSA-4096 keygen,
-    # test keys in axiam-api-rest/axiam-server) are on 0.10. rsa 0.9.10 stays in the graph only
-    # because jsonwebtoken 11 (rust_crypto) and surrealdb-core's jsonwebtoken 10 still require
-    # it, so there is no upgrade path for those edges. pgp left with 0.23, which is on 0.10.
-    # Mitigated: JWT signing uses Ed25519 (not RSA); OpenPGP and X.509 RSA run on 0.10.
-    # The timing side-channel requires a local/remote oracle.
-    # Review date: 2027-03-05. DROP when jsonwebtoken moves to rsa 0.10.
-    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9.10 only via jsonwebtoken 11 and surrealdb-core's jsonwebtoken 10, neither of which has an rsa 0.10 release; AXIAM's direct rsa deps and pgp are on 0.10. JWT signing uses Ed25519. Review: 2027-03-05" },
+    # Fixed in rsa 0.10.0, which every direct AXIAM dependency uses, jsonwebtoken 12 and pgp 0.23
+    # included. rsa 0.9.10 stays in the graph only through surrealdb-core's jsonwebtoken 11.
+    # Mitigated: AXIAM hands SurrealDB no RSA key, so that copy performs no private-key operation.
+    # Review date: 2027-03-05. DROP when SurrealDB moves to a jsonwebtoken with rsa 0.10.
+    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9.10 only via surrealdb-core's jsonwebtoken 11; AXIAM's own RSA (jsonwebtoken 12, pgp 0.23, direct deps) is on 0.10. Drop when SurrealDB moves. Review: 2027-03-05" },
     # RUSTSEC-2025-0141: bincode v2.0.1 is unmaintained (team disbanded after harassment incident).
     # Pulled in transitively by SurrealDB (surrealmx, its in-memory store); no direct AXIAM
     # dependency; no upstream fix.

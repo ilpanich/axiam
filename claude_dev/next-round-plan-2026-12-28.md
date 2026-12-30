@@ -585,3 +585,20 @@ H-112 come first in the next round. The list: [residuals-after-1.9.0.md](residua
 TypeScript 3,119; Java 2,141; Kotlin 1,775; C# 2,303; PHP 3,328. *Not verified:* a real broker, .NET 11, the full Python suite.
 *Upgrade note in the changelogs:* a consumer whose configured tenant is not a UUID does not start.
 
+### Security review of waves 4 and 5, the rebase and the SDK entries
+
+By an agent that wrote none of it, from reading and the scripts' own tests. No exploitable defect in the code, and no conflict between main's changes and
+this round's. One important finding, in the text of the runbook; nine minor.
+
+| Finding | Result |
+|---|---|
+| Important: the runbook changed one setting with calls that replace all of them, so stricter tenant rules would be lost | Runbook corrected |
+| Deleting a passkey ends no session and is refused for the last method | Runbook corrected |
+| The crypto gate missed two spellings of the certificate verification | Fixed, four self-test cases |
+| A crypto library the gate does not know passes | Documented limit; next round |
+| `deny.toml` described jsonwebtoken 10 and 11 | Corrected |
+| VM: rolling back only Vault or only SurrealDB after a key change | Warning in the guide |
+| Rust SDK does not compare the tenant of an event | Known (H-076); with the contract update |
+| Python, C# and Rust middleware take other spellings of a resource id | No bypass; next round |
+| base64url is decoded with different strictness in the SDKs | No effect found; next round |
+| C# dropped a nonce at the last instant its message was accepted | Fixed, C# SDK `197f832` |

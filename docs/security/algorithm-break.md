@@ -88,6 +88,16 @@ who notices. Take a database backup before any change that writes data.
 
 API paths assume an administrator token with the matching permission.
 
+**Changing a setting (3.3, 3.8, 3.9).** `PUT /api/v1/organizations/{org_id}/settings`
+and `PUT /api/v1/tenants/{tenant_id}/settings` **replace the whole object**. A
+field you leave out goes back to its default, or a tenant loses its stricter
+value for it, `mfa_enforced` included. So `GET` it first, keep that answer for
+the way back, change the one field, and send all of the settings back; for a
+tenant, send its own overrides only, not the values it inherits. `DELETE` on the
+tenant's settings removes **every** override; use it only if there is no other.
+The tenant routes work only for the tenant you are signed in to: repeat the step
+in each tenant that has overrides.
+
 ### 3.1 JWT signing
 
 `jwt-signing`, `jwt-key-id`. AXIAM signs access, ID, logout and internal tokens
@@ -167,7 +177,8 @@ copied hashes are of little use.
 1. Protect the database and the pepper, separately.
 2. Raise the password policy (`min_length`, the character rules,
    `hibp_check_enabled`, `max_failed_login_attempts`) in the organization or
-   tenant settings. It applies to passwords set from then on.
+   tenant settings ([these calls replace everything](#3-procedures)). It applies
+   to passwords set from then on.
 3. Ask users to enrol a second factor, or set `mfa_enforced`.
 4. **Pepper exposed:** follow
    [Rotating the pepper](../deployment/README.md#-rotating-axiam__auth__pepper).
@@ -244,7 +255,11 @@ credential records its algorithm (column `webauthn_credential.algorithm`).
    `GET /api/v1/users/{user_id}/mfa-methods`. Empty means unknown (the passkey
    could not be decrypted); treat it as affected.
 2. **Make sure the user has another way in.**
-3. **Remove:** `DELETE /api/v1/users/{user_id}/mfa-methods/{method_id}`.
+3. **Remove:** `DELETE /api/v1/users/{user_id}/mfa-methods/{method_id}`. This
+   leaves the user's sessions open, and it is refused for the last method of a
+   user with MFA. If the passkey may have been misused, or is the only method,
+   call `POST /api/v1/users/{user_id}/reset-mfa` instead: it removes all second
+   factors and ends the sessions.
 
 **Limits.** No policy acts on the algorithm, so a user can register the same
 kind again. Restricting it needs a new release. Until then you can refuse
@@ -347,7 +362,8 @@ accepted only for a provider whose configuration has `allow_sha1_signatures`.
 
 **Outgoing** (AXIAM as identity provider): RSA with SHA-256 only, with an
 RSA-4096 key. If RSA or SHA-256 is broken, this needs a new release; set
-`saml_idp_enabled` to `false` in the settings until then.
+`saml_idp_enabled` to `false` in the settings until then
+([these calls replace everything](#3-procedures)).
 
 **Signing key exposed:** issue a credential into the `next` slot
 (`POST /api/v1/tenants/{tenant_id}/saml/idp-credentials`), give service providers
@@ -367,7 +383,8 @@ needs a new release. OPAQUE is off by default.
 
 1. Set `opaque_mode` to `disabled`, in the organization settings
    (`PUT /api/v1/organizations/{org_id}/settings`) and in every tenant override,
-   which may be stricter (`PUT` or `DELETE /api/v1/tenants/{tenant_id}/settings`).
+   which may be stricter (`PUT /api/v1/tenants/{tenant_id}/settings`). Read
+   [the note on settings](#3-procedures) first: both calls replace everything.
 2. Users then sign in with their password, which the server does see.
 3. If records or the OPAQUE setup key were copied, have users set new passwords.
 4. A weakness in Argon2id as the client's stretching function: `opaque_ksf` can

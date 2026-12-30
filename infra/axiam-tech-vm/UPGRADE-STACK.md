@@ -88,6 +88,10 @@ AXIAM 1.9), an earlier copy of the database can hold values in the old form. AXI
 `envelope`, which reads both forms, also where `envelope_only` was set. Run
 `./run.sh upgrade --encrypt-new-format` again to finish.
 
+If you **changed an encryption key** in the meantime and re-encrypted with `axiam-server rekey`, go
+back with `vault` **and** `surrealdb` together, or with neither. With only one of them, the keys in
+Vault do not fit the values in the database, and AXIAM cannot read its stored secrets.
+
 ## Moving to a newer version later
 
 Change the line in `host/stack-versions.env` (tag **and** digest: `docker buildx imagetools inspect

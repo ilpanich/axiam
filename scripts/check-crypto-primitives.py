@@ -387,7 +387,7 @@ def uses(code: str, names: dict[str, str], modules: set[str]) -> dict[str, list[
         for m in re.finditer(rf"(?<![\w:.]){name}\s*::|<\s*{name}\s*[,>]", rest):
             hit(package, m.start())
     if "x509_parser" in rest or "x509_parser" in code:
-        for m in re.finditer(r"\.\s*verify_signature\s*\(", rest):
+        for m in re.finditer(r"(?<!\bfn )\bverify_signature\s*\(", rest):
             hit("x509-parser", m.start())
     return found
 
@@ -704,6 +704,19 @@ def self_test() -> int:
         ("an ordinary module file is",
          {OWNER: OWNER_USE + "mod inner;",
           "crates/axiam-a/src/owner/inner.rs": "use sha2::Sha512;"}, owned, 1),
+        ("x509-parser's verification as a method fails",
+         {OWNER: OWNER_USE, other: "use x509_parser::prelude::*; fn f() { c.verify_signature(k); }"},
+         owned, 1),
+        ("as an associated function too",
+         {OWNER: OWNER_USE,
+          other: "use x509_parser::prelude::*; fn f() { X509Certificate::verify_signature(&c, k); }"},
+         owned, 1),
+        ("and as a free function",
+         {OWNER: OWNER_USE,
+          other: "fn f() { x509_parser::verify::verify_signature(k, a, s, d); }"}, owned, 1),
+        ("a function of our own by that name passes",
+         {OWNER: OWNER_USE, other: "use x509_parser::prelude::*; fn verify_signature(a: A) {}"},
+         owned, 0),
         ("tests/ is not part of the shipped source",
          {OWNER: OWNER_USE, "crates/axiam-a/tests/t.rs": "use sha2::Sha512;"}, owned, 0),
     ]

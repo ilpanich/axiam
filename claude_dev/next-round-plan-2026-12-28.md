@@ -459,3 +459,14 @@ other waits for the regenerated specification (wave 6). *Not verified:* a browse
 well (for example `new_email` in the address notice, `client_name` and `binding_message` in the approval mail) are not, by decision only the link is;
 `mfa_setup_reminder` is never sent by anything; `TemplateKind::builtin_template` in `axiam-core` is a stale second copy; rows written into the table by hand
 are not checked. *For wave 6:* the eight operations must be added to `scripts/gen-management-registry.py`.
+
+### C16 (accepted residual, "fix the error order"): `a8331aa`
+
+112 handlers (106 REST, 6 SCIM) take the body through `Deferred<E>` (`extractors/body.rs`), which holds the ordinary extractor back until the handler has
+run its guards; a permitted caller gets byte-identical answers. *More than planned:* a session that is over lost to a bad body in the same way (`400` instead
+of `401`), so every authenticated handler is included, self-service ones too. *Still after the body, because it decides the permission:* creating a network segment
+or reply profile, `authz:check_as`, export or erasure of another account; the three network `PUT`s ask the permission separately only when the body is
+unreadable. *Tests:* a gate walks every write of the route map (`403`) and of the OpenAPI document (`401`), scans the source for new handlers and checks over real
+connections that a refusal arrives although the body was not read (HTTP/1.1, cleartext HTTP/2). On the unfixed code it named 70 routes and 102 operations.
+All 153 test binaries of both crates passed (2,561); after a last change of an error type the affected ones only. The OpenAPI document was unchanged.
+*Not verified:* HTTP/2 over TLS, a reverse proxy.

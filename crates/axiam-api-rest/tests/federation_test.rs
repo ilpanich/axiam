@@ -620,6 +620,9 @@ async fn create_saml_config(
 
 // ---------------------------------------------------------------------------
 // SAML-specific tests
+//
+// Those that call a SAML route are compiled only with `saml`: a build without it
+// mounts none, so they would fail, or pass on the 404 and prove nothing.
 // ---------------------------------------------------------------------------
 
 #[actix_rt::test]
@@ -788,6 +791,7 @@ async fn p23w3_08_allow_sha1_signatures_is_saml_only_and_audited_when_turned_on(
     assert_eq!(body["allow_sha1_signatures"], false);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_authn_request_rejects_empty_acs_url() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -815,6 +819,7 @@ async fn saml_authn_request_rejects_empty_acs_url() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_rejects_empty_saml_response() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -848,6 +853,7 @@ async fn saml_acs_rejects_empty_saml_response() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_rejects_empty_acs_url() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -876,6 +882,7 @@ async fn saml_acs_rejects_empty_acs_url() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_metadata_returns_xml() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -930,6 +937,7 @@ async fn saml_metadata_returns_xml() {
     );
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_metadata_rejects_oidc_config() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -961,6 +969,7 @@ async fn saml_metadata_rejects_oidc_config() {
     );
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_authn_request_without_auth_returns_401() {
     let (db, _org_id, _tenant_id) = setup_db().await;
@@ -1974,6 +1983,7 @@ async fn oidc_callback_without_auth_returns_401() {
 // R4: SAML SP flow — nonexistent config / missing-auth arms.
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_authn_request_nonexistent_config_returns_error() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -2000,6 +2010,7 @@ async fn saml_authn_request_nonexistent_config_returns_error() {
     assert!(resp.status().as_u16() >= 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_nonexistent_config_returns_error() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -2025,6 +2036,7 @@ async fn saml_acs_nonexistent_config_returns_error() {
     assert!(resp.status().as_u16() >= 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_without_auth_returns_401() {
     let (db, _org_id, _tenant_id) = setup_db().await;
@@ -2047,6 +2059,7 @@ async fn saml_acs_without_auth_returns_401() {
     assert_eq!(resp.status().as_u16(), 401);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_metadata_rejects_empty_acs_url() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -2070,6 +2083,7 @@ async fn saml_metadata_rejects_empty_acs_url() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_metadata_without_auth_returns_401() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -2093,6 +2107,7 @@ async fn saml_metadata_without_auth_returns_401() {
     assert_eq!(resp.status().as_u16(), 401);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_metadata_nonexistent_config_returns_error() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -2456,6 +2471,7 @@ async fn oidc_callback_public_fails_when_service_not_configured_but_state_exists
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_login_public_rejects_empty_redirect_uri() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -2477,6 +2493,7 @@ async fn saml_login_public_rejects_empty_redirect_uri() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_login_public_rejects_invalid_redirect_uri() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -2498,6 +2515,7 @@ async fn saml_login_public_rejects_invalid_redirect_uri() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_login_public_rejects_missing_org_identifier() {
     let (db, _org_id, tenant_id) = setup_db().await;
@@ -2518,6 +2536,7 @@ async fn saml_login_public_rejects_missing_org_identifier() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_login_public_rejects_unknown_org_slug() {
     let (db, _org_id, tenant_id) = setup_db().await;
@@ -2539,6 +2558,7 @@ async fn saml_login_public_rejects_unknown_org_slug() {
     assert_eq!(resp.status().as_u16(), 401);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_login_public_without_a_tenant_uses_the_organization_scope() {
     // SAML's half of the same deliberate change — see
@@ -2568,6 +2588,7 @@ async fn saml_login_public_without_a_tenant_uses_the_organization_scope() {
     assert_eq!(resp.status().as_u16(), 401);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_login_public_rejects_unknown_tenant_slug() {
     let (db, org_id, _tenant_id) = setup_db().await;
@@ -2589,6 +2610,7 @@ async fn saml_login_public_rejects_unknown_tenant_slug() {
     assert_eq!(resp.status().as_u16(), 401);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_public_rejects_empty_relay_state() {
     let (db, _org_id, _tenant_id) = setup_db().await;
@@ -2608,6 +2630,7 @@ async fn saml_acs_public_rejects_empty_relay_state() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_public_rejects_empty_saml_response() {
     let (db, _org_id, _tenant_id) = setup_db().await;
@@ -2627,6 +2650,7 @@ async fn saml_acs_public_rejects_empty_saml_response() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+#[cfg(feature = "saml")]
 #[actix_rt::test]
 async fn saml_acs_public_rejects_unknown_relay_state() {
     let (db, _org_id, _tenant_id) = setup_db().await;

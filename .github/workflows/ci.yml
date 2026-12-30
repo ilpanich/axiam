@@ -306,6 +306,14 @@ jobs:
       # incompatible system libxml2 (e.g. Arch 2.15.x).
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - run: cargo check -p axiam-federation -p axiam-api-rest -p axiam-server --no-default-features
+      # The federation REST suite is the one that also covers what a build
+      # without SAML keeps (configuration CRUD, the OIDC flows, links); its
+      # SAML route cases are compiled out here. `cargo check` above does not
+      # compile test targets, so nothing else would notice them rotting.
+      - run: cargo test -p axiam-api-rest --no-default-features --test federation_test
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
   conformance-tenant-issuer-paths:
     name: Conformance (tenant issuer paths on)

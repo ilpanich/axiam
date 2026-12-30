@@ -310,6 +310,40 @@ async fn a_body_over_256_kib_is_refused_with_413() {
     );
 }
 
+/// A body held back is refused after the read limit, in the SCIM envelope too.
+#[actix_rt::test]
+async fn a_body_held_back_is_refused_with_408() {
+    let w = setup_tenant().await;
+    let auth = test_auth_config();
+    let authz = make_authz(&w.db);
+    let app = test_app!(w.db, auth, authz);
+    let token = provisioner(&w, &auth).await;
+    let (_sender, payload) = actix_http::h1::Payload::create(false);
+    let request = test::TestRequest::post()
+        .uri("/scim/v2/Groups")
+        .peer_addr(peer())
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Content-Type", "application/scim+json"))
+        .to_request()
+        .replace_payload(actix_http::Payload::H1 { payload })
+        .0;
+    // From here the clock runs ahead whenever nothing else is to be done.
+    tokio::time::pause();
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        test::call_service(&app, request),
+    )
+    .await
+    .expect("the read of the body has a limit");
+    assert_eq!(resp.status().as_u16(), 408);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["status"], "408");
+    assert_eq!(
+        body["schemas"][0],
+        "urn:ietf:params:scim:api:messages:2.0:Error"
+    );
+}
+
 /// N25 validation: more member actions than the cap, within the body limit,
 /// is 400 `tooMany` and applies nothing.
 #[actix_rt::test]

@@ -10,6 +10,7 @@ use crate::authz::{AuthzData, RequirePermission, is_own_resource, user_scope_ten
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
 use crate::extractors::body::DeferredJson;
+use crate::read_optional_or_return;
 use crate::state::AppState;
 
 // -------------------------------------------------------------------
@@ -141,8 +142,7 @@ pub async fn delete_mfa_method<C: Connection + Clone>(
         crate::handlers::auth::require_step_up(
             &state,
             &caller,
-            body.read_optional()
-                .await
+            read_optional_or_return!(body)
                 .as_ref()
                 .map(|b| b.current_password.as_str()),
             "remove an MFA method from your own account",

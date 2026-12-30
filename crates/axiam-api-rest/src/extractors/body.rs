@@ -44,6 +44,16 @@
 //! nothing can fail. [`Deferred::read`] is the second half. The answer to a bad
 //! body is thus `E`'s own, through the configured error handler.
 //!
+//! # A body that is held back
+//!
+//! The guards have decided when the body is read, and nobody asks them again. A
+//! caller that keeps the body back would therefore keep the permission it had
+//! at the start, so the whole read has [`READ_LIMIT`]. After that the answer is
+//! `408 Request Timeout`, in the form [`LateBody`] sets, and the connection
+//! ends. A body the request may leave out is no exception: one that has begun
+//! and does not arrive is not a missing one. The request deadline, where there
+//! is one, includes this time and answers `503` if it ends first.
+//!
 //! # A body nobody reads
 //!
 //! When a guard refuses, the body is dropped with the handler's future and actix
@@ -56,14 +66,52 @@
 
 use std::convert::Infallible;
 use std::future::{Ready, ready};
+use std::time::Duration;
 
 use actix_web::dev::Payload;
+use actix_web::error::InternalError;
+use actix_web::http::ConnectionType;
 use actix_web::{Error, FromRequest, HttpRequest, web};
+
+/// How long reading a body may take, from the moment the handler asks for it.
+pub const READ_LIMIT: Duration = Duration::from_secs(30);
+
+/// Makes the answer to a body that did not arrive within [`READ_LIMIT`]. A
+/// scope whose errors have a form of their own registers one with `app_data`;
+/// the default is the API's `{error, message}`.
+#[derive(Clone, Copy)]
+pub struct LateBody(pub fn() -> Error);
+
+impl Default for LateBody {
+    fn default() -> Self {
+        Self(|| {
+            let message = format!(
+                "the request body did not arrive within {} seconds",
+                READ_LIMIT.as_secs()
+            );
+            let answer = crate::error::request_timeout(message);
+            InternalError::from_response("request body timeout", answer).into()
+        })
+    }
+}
+
+impl LateBody {
+    /// The error, its answer ending the connection: the rest of the body may
+    /// still come.
+    fn refusal(self) -> Error {
+        let mut answer = (self.0)().error_response();
+        answer.head_mut().set_connection_type(ConnectionType::Close);
+        InternalError::from_response("request body timeout", answer).into()
+    }
+}
 
 /// The body extractor `E`, held back until [`read`](Self::read). See the
 /// module documentation for where a handler reads it.
 #[must_use = "a body that is never read is never validated"]
-pub struct Deferred<E: FromRequest>(E::Future);
+pub struct Deferred<E: FromRequest> {
+    body: E::Future,
+    late: LateBody,
+}
 
 /// A JSON body, read after the handler's guards.
 pub type DeferredJson<T> = Deferred<web::Json<T>>;
@@ -73,26 +121,43 @@ impl<E: FromRequest + 'static> FromRequest for Deferred<E> {
     type Future = Ready<Result<Self, Infallible>>;
 
     fn from_request(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
-        ready(Ok(Self(E::from_request(req, payload))))
+        ready(Ok(Self {
+            body: E::from_request(req, payload),
+            late: req.app_data::<LateBody>().copied().unwrap_or_default(),
+        }))
     }
 }
 
 impl<E: FromRequest> Deferred<E> {
+    /// The extractor's own result, or the refusal of a body that is late.
+    async fn within_limit(self) -> Result<Result<E, E::Error>, Error> {
+        tokio::time::timeout(READ_LIMIT, self.body)
+            .await
+            .map_err(|_| self.late.refusal())
+    }
+
     /// Read the body.
     ///
     /// # Errors
     ///
-    /// The error with which `E` itself, in the signature, refuses the body. Its
-    /// answer is `HttpResponse::from_error`, as actix makes it;
+    /// The error with which `E` itself, in the signature, refuses the body, or
+    /// the `408` of one that takes longer than [`READ_LIMIT`]. Its answer is
+    /// `HttpResponse::from_error`, as actix makes it;
     /// [`read_or_return!`](crate::read_or_return) returns that.
     pub async fn read(self) -> Result<E, Error> {
-        self.0.await.map_err(Into::into)
+        self.within_limit().await?.map_err(Into::into)
     }
 
     /// Read a body the request may leave out: `None` for one that is missing or
     /// cannot be read, as `Option<E>` in the signature.
-    pub async fn read_optional(self) -> Option<E> {
-        self.read().await.ok()
+    ///
+    /// # Errors
+    ///
+    /// The `408` of a body that takes longer than [`READ_LIMIT`]: it was not
+    /// left out. [`read_optional_or_return!`](crate::read_optional_or_return)
+    /// returns that.
+    pub async fn read_optional(self) -> Result<Option<E>, Error> {
+        Ok(self.within_limit().await?.ok())
     }
 }
 
@@ -111,11 +176,25 @@ macro_rules! read_or_return {
     };
 }
 
+/// [`read_or_return!`](crate::read_or_return) for a body the request may leave
+/// out: an `Option`, or the request answered because the body did not arrive in
+/// time.
+#[macro_export]
+macro_rules! read_optional_or_return {
+    ($body:expr) => {
+        match $body.read_optional().await {
+            Ok(body) => body,
+            Err(refusal) => return Ok(::actix_web::HttpResponse::from_error(refusal)),
+        }
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use actix_web::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
     use actix_web::{App, HttpResponse, error::JsonPayloadError, test};
+    use futures::StreamExt as _;
     use serde::Deserialize;
 
     #[derive(Deserialize)]
@@ -142,7 +221,7 @@ mod tests {
         HttpResponse::Ok().body(body.map_or("none".into(), |b| b.into_inner().name))
     }
     async fn optional_deferred(body: DeferredJson<Named>) -> HttpResponse {
-        let body = body.read_optional().await;
+        let body = body.read_optional().await.unwrap();
         HttpResponse::Ok().body(body.map_or("none".into(), |b| b.into_inner().name))
     }
 
@@ -269,5 +348,125 @@ mod tests {
         let app = test::init_service(App::new().route("/", web::post().to(refuse))).await;
         let req = test::TestRequest::post().set_payload("{").to_request();
         assert_eq!(test::call_service(&app, req).await.status(), 403);
+    }
+
+    /// A request to `uri` whose body begins and never ends.
+    fn held_back(uri: &str) -> actix_http::Request {
+        let begun = futures::stream::iter([Ok(web::Bytes::from_static(b"{\"name"))]);
+        let payload: actix_http::BoxedPayloadStream =
+            Box::pin(begun.chain(futures::stream::pending()));
+        test::TestRequest::post()
+            .uri(uri)
+            .insert_header((CONTENT_TYPE, "application/json"))
+            .to_request()
+            .replace_payload(Payload::Stream { payload })
+            .0
+    }
+
+    /// A body held back is refused after the limit, optional or not, in the
+    /// form of the API or of the scope, and the connection ends. A request
+    /// deadline that is shorter answers first.
+    #[actix_web::test]
+    async fn a_body_held_back_is_refused_after_the_limit() {
+        use crate::middleware::request_deadline::RequestDeadline;
+
+        async fn optional(body: DeferredJson<Named>) -> Answer {
+            let body = read_optional_or_return!(body);
+            Ok(HttpResponse::Ok().body(body.map_or("none".into(), |b| b.into_inner().name)))
+        }
+        let own: LateBody = LateBody(|| actix_web::error::ErrorImATeapot("late"));
+        let app = test::init_service(
+            App::new()
+                .route("/json", web::post().to(deferred))
+                .route("/bytes", web::post().to(bytes_deferred))
+                .route("/optional", web::post().to(optional))
+                .service(
+                    web::scope("/own")
+                        .app_data(own)
+                        .route("/json", web::post().to(deferred)),
+                )
+                .service(
+                    web::scope("/hurried")
+                        .wrap(RequestDeadline::new(Some(READ_LIMIT / 2)))
+                        .route("/json", web::post().to(deferred)),
+                ),
+        )
+        .await;
+        tokio::time::pause();
+        for (uri, status) in [
+            ("/json", 408),
+            ("/bytes", 408),
+            ("/optional", 408),
+            ("/own/json", 418),
+            ("/hurried/json", 503),
+        ] {
+            let started = tokio::time::Instant::now();
+            let answer =
+                tokio::time::timeout(READ_LIMIT * 2, test::try_call_service(&app, held_back(uri)))
+                    .await
+                    .unwrap_or_else(|_| panic!("{uri}: still waiting for the body"));
+            let resp = match answer {
+                Ok(resp) => resp.into_parts().1.map_into_boxed_body(),
+                Err(error) => error.error_response(),
+            };
+            assert_eq!(resp.status().as_u16(), status, "{uri}");
+            if status == 503 {
+                assert!(started.elapsed() < READ_LIMIT, "{uri}");
+                continue;
+            }
+            assert!(started.elapsed() >= READ_LIMIT, "{uri}");
+            assert_eq!(
+                resp.head().connection_type(),
+                ConnectionType::Close,
+                "{uri}"
+            );
+            if status == 408 {
+                let body = actix_web::body::to_bytes(resp.into_body()).await.unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body["error"], "request_timeout", "{uri}");
+                assert!(body["message"].is_string(), "{uri}");
+            }
+        }
+    }
+
+    /// The same over a socket, where the bytes keep coming: the limit is on the
+    /// whole read, the answer arrives and the connection is closed.
+    #[actix_web::test]
+    async fn a_late_body_ends_the_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn frozen(body: DeferredJson<Named>) -> Answer {
+            // The clock of the server's worker, which then runs ahead on its own.
+            tokio::time::pause();
+            deferred(body).await
+        }
+        let server = actix_web::HttpServer::new(|| App::new().route("/", web::post().to(frozen)))
+            .workers(1)
+            .bind(("127.0.0.1", 0))
+            .unwrap();
+        let addr = server.addrs()[0];
+        let server = server.run();
+        let handle = server.handle();
+        actix_web::rt::spawn(server);
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(
+                b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+                  Content-Length: 100\r\n\r\n{\"name",
+            )
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            stream.read_to_string(&mut answer),
+        )
+        .await
+        .expect("the connection is closed")
+        .unwrap();
+        let answer = answer.to_ascii_lowercase();
+        assert!(answer.starts_with("http/1.1 408 "), "{answer}");
+        assert!(answer.contains("connection: close"), "{answer}");
+        handle.stop(false).await;
     }
 }

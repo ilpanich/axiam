@@ -33,9 +33,9 @@ use crate::middleware::csrf::{
     clear_op_session_cookies, clear_refresh_cookie, csrf_cookie, generate_csrf_token,
     is_csrf_token, refresh_cookie,
 };
-use crate::read_or_return;
 use crate::ssf_emitter::{CredentialDetail, with_cause};
 use crate::state::AppState;
+use crate::{read_optional_or_return, read_or_return};
 use axiam_oauth2::ssf::{ChangeType, CredentialType, InitiatingEntity};
 
 /// Read a blank slug as "not named".
@@ -1839,8 +1839,7 @@ pub async fn reset_mfa<C: Connection + Clone>(
         require_step_up(
             &state,
             &caller,
-            body.read_optional()
-                .await
+            read_optional_or_return!(body)
                 .as_ref()
                 .map(|b| b.current_password.as_str()),
             "reset the MFA methods of your own account",

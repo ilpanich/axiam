@@ -90,8 +90,8 @@ use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
-use crate::read_or_return;
 use crate::state::AppState;
+use crate::{read_optional_or_return, read_or_return};
 
 use super::federation::{random_base64url, validate_redirect_uri, validation_err};
 use super::federation_link_step_up::{
@@ -1670,9 +1670,7 @@ pub async fn unlink<C: Connection + Clone>(
 ) -> Result<HttpResponse, AxiamApiError> {
     let link_id = path.into_inner();
     refuse_if_managed(&state, &http_req, &user).await?;
-    let body = body
-        .read_optional()
-        .await
+    let body = read_optional_or_return!(body)
         .map(web::Json::into_inner)
         .unwrap_or_default();
     let tenant_id = user.principal_tenant_id;

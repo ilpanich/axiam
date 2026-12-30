@@ -84,6 +84,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was answered with `400`, `413` or `415` first, which named the schema to a caller without the permission.
   Creating a network segment or a reply profile still reads the body first, because it names the node the
   permission is asked on. A caller who holds the permission gets the same answers as before.
+- On the same routes the body must arrive within 30 seconds of the permission check, or the answer is
+  `408 Request Timeout` and the connection is closed. Otherwise a caller could hold a body back, lose the
+  permission and complete the write later. On `/scim/v2` the `408` is a SCIM error.
 - The password in `AXIAM__AMQP__URL` no longer appears in the log or in an error when the connection to the
   broker times out, when the URL is refused because it is not `amqps://`, or when it contains an unencoded
   `/` or `#`. If one of these happened with an earlier release, change the password.

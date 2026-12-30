@@ -79,6 +79,7 @@ use crate::extractors::auth::AuthenticatedUser;
 use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
 use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
+use crate::read_optional_or_return;
 use crate::state::AppState;
 
 /// The permission that reads and resolves account-lock reports.
@@ -810,9 +811,7 @@ pub async fn unlock<C: Connection + Clone>(
         .await?;
     user.require_console_sign_in()?;
     let report_id = path.into_inner();
-    let body: UnlockRequest = body
-        .read_optional()
-        .await
+    let body: UnlockRequest = read_optional_or_return!(body)
         .map(|b| b.into_inner())
         .and_then(|v| serde_json::from_value(v).ok())
         .ok_or_else(|| AxiamError::Validation {

@@ -400,6 +400,11 @@ server may close the connection after the answer when it has not received all of
 or a reply profile is the exception, because the body names the node the permission is asked on. Who holds
 the permission gets the same answers as before.
 
+The body must then arrive within 30 seconds, whatever its size, or the answer is `408 Request Timeout` and the
+connection is closed. The limit is not configurable. It can meet a client that starts a request and sends the
+body much later, or a large upload over a very slow line. A client that repeats a `408` over a new connection
+needs no change. A reverse proxy that buffers request bodies (nginx does by default) sends them at once.
+
 **Who is affected.** Clients and tests that send an invalid body without the permission and expect the body
 error, for example to probe the schema of a route.
 

@@ -54,3 +54,96 @@ round (by reading, nothing was run). Paths are relative to `crates/` unless they
 | H-128 | OPEN | axiam-api-rest/src/handlers/roles.rs:620-660 and axiam-db/src/repository/role.rs:1073-1083 check subject and role tenant, not the resource | Assignments naming a missing or foreign resource id are stored; they grant nothing. | Look the resource up in the acting tenant first. | S | yes (new 404/400) |
 | H-129 | OPEN | axiam-api-rest/src/handlers/scopes.rs:90-101; axiam-db/src/repository/scope.rs:71-92 | Scopes can be created under any resource id; inert. | Same lookup before create. | S | yes (new 404) |
 | H-130 | PARTLY | docs/admin/organization-scope.md:59-72 and docs/admin/README.md:479 explain the reach; sdks/openapi.json still says only "across all resources" (Role) or nothing (CreateRoleRequest, UpdateRole); core/src/models/role.rs:16 | API readers can think is_global reaches beyond the tenant. | Add one doc sentence on the three types and regenerate the spec. | S | yes (spec text) |
+
+## 2. Residuals recorded during the round
+
+Found or left open while the round was carried out. None blocks 1.9.0. "Decision" marks an entry
+that changes an answer, a default or a public type and therefore needs the maintainer's word first.
+
+### 2.1 Server: sessions, tokens and accounts
+
+- A token obtained by token exchange through another client lives until its `exp` after the first
+  client is deleted.
+- Suspending a tenant leaves authorization codes, device and CIBA grants and handoff codes to expire.
+- There is no deployment-wide "revoke all sessions and tokens".
+- `POST /api/v1/users/{id}/unlock` sends no `account_enabled` for Inactive to Active, and in one
+  sequence `account_enabled` can appear without an earlier `account_disabled`.
+- Unlocking through a report mails the password reset to the old or new address of that report.
+- Dynamic registration and client metadata documents accept `private_key_jwt` without a usable issuer.
+- RFC 7592 `update_registration` judges the body's size before its token.
+- Federation `allowed_algorithms` accepts unknown names; every sign-in through that provider would then
+  be refused. Fix: answer 400. **Decision.**
+- Reactors: the rule on registering a `listen` reactor (ilpanich/axiam#1123) is checked and then written,
+  without a condition on the write; two simultaneous requests can pass it.
+
+### 2.2 Server: keys, certificates and stored secrets
+
+- `x509-parser` accepts RSA with SHA-1 in device chains, FIDO chains and CSR possession.
+- CRL texts promise identical bytes on every replica; this does not hold for ECDSA CAs.
+- ilpanich/axiam#957 has no check of the signed leaf after signing.
+- A stored CA key leaves no log line when the server stops between the key store and the row.
+- No ordinary operation clears a CA, OpenPGP or OPAQUE setup key that can no longer be opened.
+- The seeder writes a new Vault version even if nothing changed, and mints new keys after
+  `vault kv delete`.
+- `default_cert_validity_days` and `max_cert_validity_days` are not read anywhere.
+- `CreateFederationConfig` and similar request models derive `Debug` over `client_secret`;
+  `LoginOutcome` and `RegistrationOutcome` of `axiam-opaque` over keys.
+- `saml_idp::test_support` is compiled into the server.
+- The crypto gate does not notice a library it does not know.
+- Automatic signing of audit batches (own issue).
+- TLS 1.3 is the floor for everything AXIAM serves; the directory client and the broker connection
+  still accept 1.2, which CLAUDE.md does not say.
+
+### 2.3 Server: messaging, mail and background work
+
+- Dead-letter queues have no length limit (documented); one deleted at run time is not declared again.
+- When eight requesters' reply queues do not confirm, answers to all requesters stop (documented in the
+  deployment guide).
+- A mail that is being queued during shutdown is lost; the minimal profile's queue stops before the
+  last notices.
+- A mail that cannot even be attempted appears only in the server log.
+- Webhook, SCIM, SSF and federation hosts need a certificate from a public CA; there is no setting for
+  a private one (documented). **Decision.**
+- SCIM `POST`/`PATCH`, `/Users` and the native group and user routes flush the decision cache in the
+  request's own future.
+- Mail templates: further placeholders are not enforced, `mfa_setup_reminder` is never sent,
+  `TemplateKind::builtin_template` is stale, there is no audit action of their own, and CSS can hide a
+  required link (documented).
+- The passkey algorithm fill scans at each start; what a 1.8 replica registers is filled at the next.
+- SCIM groups above 64 members are not covered by a test of the batching rule.
+
+### 2.4 SDKs
+
+- An unassign that times out without a cancellation leaves its outcome unknown in all eleven, and an
+  assign that times out can be followed by a 409 to the restore that is reported as "holds NEITHER".
+- Swift raises an `AuthError` where a management call lacks the organization or tenant id; CONTRACT
+  §27.4 rule 3 asks for a `NetworkError`. **Decision** (callers may catch it).
+- The guards accept more than one spelling of a UUID in Python (FastAPI, Django), C#
+  (`AxiamPolicyHandler`), Rust (`authz.rs`) and the Java and Kotlin reactor protocol.
+- base64url decoding is stricter in some SDKs (C, C++, Python, Swift differ).
+- C, C++ and Swift leave no trace for the operator when a token is refused or a key fetch fails.
+- TypeScript: `customCa` replaces the system roots; the browser build on another origin.
+- The tenant id of the mail template calls defaults to the client's in C# and Swift, not in Rust.
+- Rust: `AuthzGuardError::misconfigured` puts the application's message in its 500 body, and wasm32
+  warns about an unused `REFRESH_DEADLINE`.
+- C: `test_ssf_receiver` leaks when an assertion fails; clang reports `-Wcomment`. C++: unused
+  `userinfo` in `src/oidc.cpp`. C#: unused local function in `examples/AccountLifecycle`.
+- A reverse proxy that refuses `%2F` breaks `withdraw_scope_consent` for a client named by a URL.
+
+### 2.5 Tests, tools and documents
+
+- Benchmark scenarios count a refusal as success: `token_introspection.js`, `authz_check_rest.js`,
+  `authz_batch_rest.js`, `device_flow_poll.js` and partly `authz_nested_grpc.js`.
+- `wiremock`'s `MockGuard` can block when dropped, like the mock server of ilpanich/axiam#1129.
+- A test of `axiam-auth` calls `api.pwnedpasswords.com`.
+- Two e2e scripts look for the organization on the first page only; some pass test passwords as
+  arguments.
+- `release.yml` does not check the CBOM against its schema.
+- Counts in section 3 of the design document are stale; `oidc-conformance.md` row 173 is pending.
+- The guide advises to run 1.9 "until you are satisfied" before the at-rest format is switched, while
+  the VM script switches right after its health checks when asked to.
+- Caddy on the VM: without a matching SNI the fallback TLS policy sets neither a floor nor curves, and
+  the template leaves out P-256 and P-384.
+- Licences: the dates of the exceptions in `deny.toml` have passed, and `actix-governor` is
+  GPL-3.0-or-later in an Apache-2.0 project. The second is a legal judgement for the maintainer.
+- ilpanich/axiam#1142 and ilpanich/axiam#1109 stay open.

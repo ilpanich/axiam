@@ -955,6 +955,8 @@ openssl s_client -connect id.axiam.tech:8443 -servername id.axiam.tech -tls1_2 <
 Both must refuse TLS 1.2. With OpenSSL ≥ 3.5,
 `openssl s_client -groups X25519MLKEM768 -connect id.axiam.tech:443 </dev/null 2>&1 | grep -i 'group'`
 shows the hybrid group on 443, and the same command against 8443 shows it on AXIAM's own listener.
+The `verify` stage of `install.sh` checks that the running Caddy prefers the group on 443. In a
+browser, the developer tools' security panel names it.
 
 The edge's response headers (§8.4): HSTS on the backend's paths as well as the console's, and
 neither `Server` nor `Via`:

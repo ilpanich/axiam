@@ -434,6 +434,12 @@ stage_verify() {
         if openssl s_client -connect "$ISSUER_HOST:$p" -servername "$ISSUER_HOST" -tls1_2 </dev/null >/dev/null 2>&1
             then flop ":$p must refuse TLS 1.2"; else pass ":$p refuses TLS 1.2"; fi
     done
+    # Post-quantum key exchange: ask the running Caddy, not the file. Ubuntu 24.04's
+    # openssl cannot offer the group itself (runbook §10 has a check from outside).
+    if curl -fsS http://localhost:2019/config/ 2>/dev/null \
+        | jq -e '[.apps.http.servers[]?.tls_connection_policies[]? | select(.match)]
+            | length > 0 and all(.curves[0] == "x25519mlkem768")' >/dev/null 2>&1
+        then pass ":443 prefers X25519MLKEM768"; else flop ":443 prefers X25519MLKEM768"; fi
     # After an upgrade: the containers run the release install.env names.
     local c img want
     for c in axiam-server axiam-frontend; do

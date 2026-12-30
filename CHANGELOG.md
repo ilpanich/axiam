@@ -193,6 +193,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A device whose certificate was issued by an `EcdsaP521` CA can sign in. Every such sign-in was refused with
+  "certificate chain verify failed", behind a proxy and on the native mTLS listener, because the library used
+  for the check knows no P-521. The same holds for a certificate a P-384 CA signed with SHA-512.
 - Discovery lists `private_key_jwt`, and the signing algorithms of its assertions, only when the deployment
   has an absolute `http(s)` issuer URL. Without one every such assertion was already refused. The same now
   holds for `backchannel_authentication_request_signing_alg_values_supported`, the algorithms of signed CIBA

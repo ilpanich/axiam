@@ -32,7 +32,7 @@ rand = { workspace = true }
 # `jsonwebtoken` still pulls rsa 0.9 in for its own use.
 rsa = "0.10"
 pkcs8 = { version = "0.11", features = ["pem"] }
-# ECDSA CSR self-signature verification (`ca::verify_ec_csr_signature`):
+# ECDSA CSR self-signature verification (`ca::verify_ec_signature`):
 # x509-parser 0.18's verifier knows neither P-521 nor SHA-512 over P-384.
 # Already linked as rcgen's and rustls' backend, so no crate is added.
 aws-lc-rs = "1"

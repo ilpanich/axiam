@@ -890,8 +890,9 @@ pub const REGISTRY: &[CryptoUse] = &[
         ],
     },
     CryptoUse {
-        id: "x509-request-signature",
-        purpose: "Proof of possession in a certificate signing request with an EC key",
+        id: "x509-ec-signature",
+        purpose: "Proof of possession in a certificate signing request with an EC key, and a \
+                  device certificate whose EC CA signed it as x509-parser cannot verify",
         allowed: &[
             Alg::EcdsaP384Sha256,
             Alg::EcdsaP384Sha384,
@@ -937,7 +938,6 @@ pub const REGISTRY: &[CryptoUse] = &[
         owner: &[
             "crates/axiam-pki/src/ca.rs",
             "crates/axiam-pki/src/mds/blob.rs",
-            "crates/axiam-pki/src/mtls.rs",
         ],
     },
     CryptoUse {

@@ -1846,7 +1846,13 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
         None => None,
     };
     let possession = match &ec_key {
-        Some(alg) => verify_ec_csr_signature(&csr, alg),
+        Some(alg) => verify_ec_signature(
+            &csr.certification_request_info.subject_pki,
+            alg,
+            &csr.signature_algorithm,
+            csr.certification_request_info.raw,
+            &csr.signature_value.data,
+        ),
         None => csr.verify_signature().is_ok(),
     };
     if !possession {
@@ -2130,29 +2136,59 @@ pub(crate) fn ec_key_algorithm(
     })
 }
 
-/// Verify an ECDSA certificate signing request's self-signature with aws-lc.
+/// Whether `cert` carries a signature by the holder of `issuer`, the
+/// **issuing CA's** public key.
 ///
-/// Any of SHA-256, SHA-384 and SHA-512 (OpenSSL's `req` signs with SHA-256
-/// unless told otherwise, whatever the curve), DER-encoded `ECDSA-Sig-Value`
-/// as RFC 5480 specifies. Another signature algorithm on an EC key is `false`.
-fn verify_ec_csr_signature(
-    csr: &x509_parser::certification_request::X509CertificationRequest<'_>,
+/// x509-parser decides first. It knows no P-521 at all and no SHA-512 over
+/// P-384 (0.18), so what it calls unsupported is verified with aws-lc when the
+/// issuer's key is on a curve AXIAM issues under. Every other answer stands.
+pub(crate) fn verify_certificate_signature(
+    cert: &X509Certificate<'_>,
+    issuer: &x509_parser::x509::SubjectPublicKeyInfo<'_>,
+) -> bool {
+    use x509_parser::error::X509Error;
+
+    match cert.verify_signature(Some(issuer)) {
+        Ok(()) => true,
+        Err(X509Error::SignatureUnsupportedAlgorithm) => match ec_key_algorithm(issuer) {
+            Some(Ok(key_algorithm)) => verify_ec_signature(
+                issuer,
+                &key_algorithm,
+                &cert.signature_algorithm,
+                cert.tbs_certificate.as_ref(),
+                &cert.signature_value.data,
+            ),
+            _ => false,
+        },
+        Err(_) => false,
+    }
+}
+
+/// Verify an ECDSA signature over `signed` with aws-lc.
+///
+/// Any of SHA-256, SHA-384 and SHA-512 (OpenSSL signs with SHA-256 unless told
+/// otherwise, whatever the curve), DER-encoded `ECDSA-Sig-Value` as RFC 5480
+/// specifies. Another signature algorithm on an EC key is `false`.
+fn verify_ec_signature(
+    spki: &x509_parser::x509::SubjectPublicKeyInfo<'_>,
     key_algorithm: &KeyAlgorithm,
+    signature_algorithm: &x509_parser::x509::AlgorithmIdentifier<'_>,
+    signed: &[u8],
+    signature: &[u8],
 ) -> bool {
     use aws_lc_rs::signature::UnparsedPublicKey;
 
-    let hash = csr.signature_algorithm.algorithm.to_id_string();
-    let Some(verifier) = ec_csr_verifier(key_algorithm, &hash) else {
+    let hash = signature_algorithm.algorithm.to_id_string();
+    let Some(verifier) = ec_verifier(key_algorithm, &hash) else {
         return false;
     };
-    let info = &csr.certification_request_info;
-    UnparsedPublicKey::new(verifier, &info.subject_pki.subject_public_key.data)
-        .verify(info.raw, &csr.signature_value.data)
+    UnparsedPublicKey::new(verifier, &spki.subject_public_key.data)
+        .verify(signed, signature)
         .is_ok()
 }
 
-/// The verifier for an EC key and the OID of a request's signature algorithm.
-fn ec_csr_verifier(
+/// The verifier for an EC key and the OID of a signature algorithm.
+fn ec_verifier(
     key_algorithm: &KeyAlgorithm,
     signature_oid: &str,
 ) -> Option<&'static aws_lc_rs::signature::EcdsaVerificationAlgorithm> {
@@ -2506,7 +2542,7 @@ mod crypto_policy_tests {
     use axiam_core::crypto_policy::{Alg, find};
 
     #[test]
-    fn the_registry_lists_the_ec_request_signatures() {
+    fn the_registry_lists_the_ec_signatures() {
         const SHA: [(&str, &str); 5] = [
             ("1.2.840.10045.4.1", "SHA1"),
             ("1.2.840.10045.4.3.1", "SHA224"),
@@ -2522,7 +2558,7 @@ mod crypto_policy_tests {
             (KeyAlgorithm::Rsa4096, "RSA"),
         ] {
             for (oid, sha) in SHA {
-                if ec_csr_verifier(&key, oid).is_some() {
+                if ec_verifier(&key, oid).is_some() {
                     ours.push(match (curve, sha) {
                         ("P384", "SHA256") => Alg::EcdsaP384Sha256,
                         ("P384", "SHA384") => Alg::EcdsaP384Sha384,
@@ -2535,7 +2571,84 @@ mod crypto_policy_tests {
                 }
             }
         }
-        assert_eq!(ours, find("x509-request-signature").unwrap().allowed);
+        assert_eq!(ours, find("x509-ec-signature").unwrap().allowed);
+    }
+
+    /// An EC CA's signature over a certificate is accepted with every SHA-2
+    /// hash `x509-ec-signature` or `x509-chain-signature` lists, and never
+    /// from another key.
+    #[test]
+    fn a_certificate_of_an_ec_ca_verifies_whatever_sha2_hash_signed_it() {
+        use x509_parser::prelude::parse_x509_certificate;
+
+        let generate = |alg| rcgen::KeyPair::generate_for(alg).unwrap();
+        let leaf_key = generate(&rcgen::PKCS_ED25519);
+        let params = || rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        let accepted = |der: &[u8], ca_key: &rcgen::KeyPair| {
+            use rcgen::PublicKeyData;
+            use x509_parser::x509::SubjectPublicKeyInfo;
+            let spki = ca_key.subject_public_key_info();
+            let (_, spki) = SubjectPublicKeyInfo::from_der(&spki).unwrap();
+            let (_, cert) = parse_x509_certificate(der).unwrap();
+            verify_certificate_signature(&cert, &spki)
+        };
+
+        for alg in [
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+            &rcgen::PKCS_ECDSA_P384_SHA384,
+            &rcgen::PKCS_ECDSA_P521_SHA256,
+            &rcgen::PKCS_ECDSA_P521_SHA384,
+            &rcgen::PKCS_ECDSA_P521_SHA512,
+        ] {
+            let issuer = rcgen::Issuer::new(params(), generate(alg));
+            let cert = params().signed_by(&leaf_key, &issuer).unwrap();
+            assert!(accepted(cert.der(), issuer.key()), "{alg:?}");
+            assert!(
+                !accepted(cert.der(), &generate(alg)),
+                "{alg:?}: another key"
+            );
+        }
+    }
+
+    /// Neither rcgen nor aws-lc signs SHA-512 with a P-384 key, so these two
+    /// certificates were made with `openssl x509 -sha512`; the keys were not
+    /// kept.
+    #[test]
+    fn a_p384_ca_signature_with_sha512_verifies() {
+        use x509_parser::pem::parse_x509_pem;
+
+        const CA: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBxzCCAUygAwIBAgIULT9CW96ezRGxdSxfDo27WeBAXJcwCgYIKoZIzj0EAwQw
+GTEXMBUGA1UEAwwOcDM4NC1zaGE1MTItY2EwIBcNMjYxMjMwMDg0NTE1WhgPMjEy
+NjEyMDYwODQ1MTVaMBkxFzAVBgNVBAMMDnAzODQtc2hhNTEyLWNhMHYwEAYHKoZI
+zj0CAQYFK4EEACIDYgAElP68CL0a20h+xb8trJ1tMI4r86pSwBU9qC+NmT+qCGFg
+hEXFHIwQNDXIgfc/yvOmTo2msk4h9MyNzssTfqaD90tvPZ/dVl8m5p8FtPD2/Bjz
+QEUhe5vm2o6UezfderfSo1MwUTAdBgNVHQ4EFgQU4okiMTeNIeEG02q+Lbz8OgKc
+u1IwHwYDVR0jBBgwFoAU4okiMTeNIeEG02q+Lbz8OgKcu1IwDwYDVR0TAQH/BAUw
+AwEB/zAKBggqhkjOPQQDBANpADBmAjEA6chLLdsXCKaQES1qVDuLYlbP+DJBCsec
+/UD2/GE2VCe/oOVxvRepp9Egu0sJj7MVAjEApJW49WZlm2U6Dpcqum7By0j5AE3F
+Gct9CNYUdKy9jOUCuMvtVUuqTEJOYim5KnlS
+-----END CERTIFICATE-----
+";
+        const LEAF: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBDzCBlQIBATAKBggqhkjOPQQDBDAZMRcwFQYDVQQDDA5wMzg0LXNoYTUxMi1j
+YTAgFw0yNjEyMzAwODQ1MTVaGA8yMTI2MTIwNjA4NDUxNVowGzEZMBcGA1UEAwwQ
+cDM4NC1zaGE1MTItbGVhZjAqMAUGAytlcAMhANeZ0qb5GGV9aLhCoYRTD20ENNNL
+DQcoNyuLuBSbcIlFMAoGCCqGSM49BAMEA2kAMGYCMQCsjb05WUGzsjYr9xMKZFGn
+PDHGfHUir2L1d0rC1jXM4lsKhAdg1yzJ8KOCWlC7tRICMQDb2nnDwzKZO7L//67r
+ObgV38L2/dpS5vlbq+CRETXRrYRP+bHCMN2QJYXCIQ0+6FQ=
+-----END CERTIFICATE-----
+";
+        let (_, ca) = parse_x509_pem(CA.as_bytes()).unwrap();
+        let ca = ca.parse_x509().unwrap();
+        let (_, leaf) = parse_x509_pem(LEAF.as_bytes()).unwrap();
+        let leaf = leaf.parse_x509().unwrap();
+
+        assert!(leaf.verify_signature(Some(ca.public_key())).is_err());
+        assert!(verify_certificate_signature(&leaf, ca.public_key()));
+        assert!(!verify_certificate_signature(&leaf, leaf.public_key()));
     }
 
     /// x509-parser says `SignatureUnsupportedAlgorithm` before it looks at a

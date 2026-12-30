@@ -481,6 +481,27 @@ NAMESPACES: dict[str, dict[str, Any]] = {
             ("test_tenant", "POST", "/api/v1/tenants/{tenant_id}/email-config/test"),
         ],
     },
+    "email_templates": {
+        "doc": "The texts of AXIAM's mails (contract 1.76, §27.18 (f)): the effective "
+               "template of each kind, and its replacement at organization level or "
+               "per tenant.",
+        "operations": [
+            ("list_org", "GET", "/api/v1/organizations/{org_id}/email-templates"),
+            ("get_org", "GET",
+             "/api/v1/organizations/{org_id}/email-templates/{kind}"),
+            ("set_org", "PUT",
+             "/api/v1/organizations/{org_id}/email-templates/{kind}"),
+            ("delete_org", "DELETE",
+             "/api/v1/organizations/{org_id}/email-templates/{kind}"),
+            ("list_tenant", "GET", "/api/v1/tenants/{tenant_id}/email-templates"),
+            ("get_tenant", "GET",
+             "/api/v1/tenants/{tenant_id}/email-templates/{kind}"),
+            ("set_tenant", "PUT",
+             "/api/v1/tenants/{tenant_id}/email-templates/{kind}"),
+            ("delete_tenant", "DELETE",
+             "/api/v1/tenants/{tenant_id}/email-templates/{kind}"),
+        ],
+    },
     "directory": {
         "doc": "A tenant's LDAP / Active Directory identity source (CONTRACT §30): "
                "the one configuration, the explicit act that links an existing "
@@ -648,6 +669,10 @@ NAMESPACES: dict[str, dict[str, Any]] = {
             # because Art. 7(3) asks for it to be as easy as giving, and a
             # right that only the admin console can exercise is not.
             ("list_consents", "GET", "/api/v1/account/consents"),
+            # Contract 1.76 -- what a consent screen shows about the client. A
+            # console sign-in only, as the two writes below.
+            ("get_oidc_consent_client", "GET",
+             "/api/v1/account/consents/oidc-client"),
             ("grant_scope_consent", "POST", "/api/v1/account/consents/oidc-scopes"),
             ("withdraw_scope_consent", "DELETE",
              "/api/v1/account/consents/oidc-scopes/{client_id}"),

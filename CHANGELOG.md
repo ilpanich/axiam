@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-30
+
+No schema migration and no new setting. Read the
+[upgrade notes](docs/deployment/README.md#upgrading-from-180-to-190) if an application of yours signs people out
+through `/oauth2/end_session`: it can now ask them to confirm.
+
 ### Added
 
 - `infra/axiam-tech-vm`: `./run.sh upgrade-stack` replaces SurrealDB, RabbitMQ and Vault on the running VM without a
@@ -31,7 +37,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `infra/axiam-tech-vm`: `axiam-tech-up` and `axiam-tech-data` refuse to run at the same time on the VM.
 - `infra/axiam-tech-vm`: the checks count the server's warnings since its last start only, as they say.
-
 - `just conformance-register` and `conformance-register-basic` work for an administrator with MFA: they ask
   for a TOTP code instead of reporting a failed login.
 - The conformance registrars sign in with OPAQUE where the organization offers or requires it, and give the

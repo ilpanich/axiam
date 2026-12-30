@@ -445,3 +445,17 @@ registration, filled for older passkeys in the background at each start, and sho
 the compliance report and the admin UI. *Tests:* new ones for both failed before; affected suites, 2,103 Vitest tests, clippy and fmt pass. *Not verified:*
 the attested registration path end to end (no fixture); the fill with two replicas or beside a `rekey`; 1.8.0 on the new schema (wave 7). *Residuals:* a
 passkey that a 1.8 replica registers during a rolling upgrade is filled at the next start only; the fill scans the table at each start (no index).
+
+### C10 (#1110): `13553bf`, `66eccc4`
+
+Eight routes under `/organizations/{org_id}/email-templates` and `/tenants/{tenant_id}/email-templates` (list, and `GET`, `PUT`, `DELETE` per kind), with the
+guards and permissions of the mail configuration, because whoever sets the mail server already sees every mail. A read returns the effective text and its
+source. Migration v152 widens the assertion to all twelve kinds; as approved, no data is touched. *Checked on save:* only placeholders the mail really
+receives; the link in both bodies where the built-in text has one; in HTML the link only as the whole address of an `<a>` or as text that stands alone, so
+opening the mail cannot send the secret elsewhere. The check reads a small subset of HTML and refuses what it cannot classify, which may refuse some real
+designs. The raw `{{token}}` is refused. The admin UI has an editor per level, without preview. *Tests:* the kinds test failed before with the five
+kinds; affected suites, clippy, fmt and lint pass. Vitest 2,879 pass; of the 2 failures one was a missing entry for the consent page of C4 (fixed here), the
+other waits for the regenerated specification (wave 6). *Not verified:* a browser, real mail clients. *Residuals:* values that would be good to require as
+well (for example `new_email` in the address notice, `client_name` and `binding_message` in the approval mail) are not, by decision only the link is;
+`mfa_setup_reminder` is never sent by anything; `TemplateKind::builtin_template` in `axiam-core` is a stale second copy; rows written into the table by hand
+are not checked. *For wave 6:* the eight operations must be added to `scripts/gen-management-registry.py`.

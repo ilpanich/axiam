@@ -32,6 +32,33 @@ The registry is **data, not a switch**. No server path reads it, and changing a 
 3. **Tests of the registry itself**: unique ids, `current` allowed and not deprecated, known keys, existing
    files.
 
+## The CBOM
+
+Each release publishes the registry as a cryptographic bill of materials,
+`axiam.cbom.cdx.json` (CycloneDX 1.6), beside the SBOMs.
+
+- `axiam-server --dump-crypto-policy` prints `REGISTRY` as JSON. It needs no
+  configuration and no database.
+- `scripts/gen-cbom.py` adds the crate versions of `Cargo.lock` and writes the
+  document; its header says what is where. The same input gives the same bytes.
+- `release.yml`: the x86_64 leg of `build-binary` dumps the registry from the
+  binary it releases, and the job `sbom` generates the file. It is attested and
+  attached to the release like the SBOMs.
+- `ci.yml`: job **Architecture Invariants** runs the self-test, which fails when an
+  algorithm of the registry has no classification in the script; job **Build**
+  generates the document from the built binary and validates it against the schema
+  vendored in `scripts/schemas/cyclonedx-1.6/`.
+
+**A new algorithm** needs a line in `ALGORITHMS` of `scripts/gen-cbom.py`, in the
+same commit. A new field of `CryptoUse` needs a place in the document; the script
+refuses one it does not know.
+
+**Limits.** The CBOM is the registry, so it covers the server crates only: not the
+admin UI, the SDKs, the database, or the TLS that a library sets up. A crate in
+`Cargo.lock` in two versions is listed with both, without saying which one a use
+compiles against. There is no edge from a library to the algorithms it
+implements, because the registry records both per use only.
+
 ## I got a failure. What now?
 
 - **A file uses a library and no entry owns it.** Look first for a helper that already does it. If the

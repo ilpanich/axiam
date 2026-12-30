@@ -39,7 +39,7 @@ use tracing_subscriber::EnvFilter;
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     // Subcommands. All of them run before tracing init and before the async
-    // stack, so a probe stays lightweight, `--dump-openapi` needs no
+    // stack, so a probe stays lightweight, the `--dump-*` commands need no
     // infrastructure, and nothing a subcommand prints is interleaved with
     // startup logging. The parse itself is `axiam_server::cli`, which is
     // unit-tested; `main.rs` cannot be linked from `tests/`.
@@ -70,6 +70,15 @@ async fn main() -> std::io::Result<()> {
         axiam_server::cli::Command::DumpOpenApi => {
             let json = serde_json::to_string_pretty(&axiam_api_rest::openapi::api_doc())
                 .expect("OpenAPI serialization failed");
+            println!("{json}");
+            std::process::exit(0);
+        }
+
+        // #1107: print the registry of cryptographic algorithms and exit 0.
+        // The release turns it into the CBOM with scripts/gen-cbom.py.
+        axiam_server::cli::Command::DumpCryptoPolicy => {
+            let json = serde_json::to_string_pretty(axiam_core::crypto_policy::REGISTRY)
+                .expect("registry serialization failed");
             println!("{json}");
             std::process::exit(0);
         }

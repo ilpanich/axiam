@@ -72,6 +72,11 @@ jobs:
         run: python3 scripts/check-crypto-primitives.py --self-test
       - name: Every cryptographic primitive is in the registry
         run: python3 scripts/check-crypto-primitives.py
+      # The release's CBOM is made from that registry. The self-test fails when
+      # an algorithm of it has no classification there; job Build makes and
+      # validates the document itself.
+      - name: CBOM generator self-test (fixtures and algorithm names)
+        run: python3 scripts/gen-cbom.py --self-test
 
       # T-454 -- the FreeRADIUS recipe REFERENCES an upstream (GPLv2) image and
       # vendors nothing. radius_e2e.rs pulls the digest and runs; nothing it
@@ -258,6 +263,22 @@ jobs:
       # samael build script fails ("xmlsec1-config not found").
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libxmlsec1-dev libxml2-dev
       - run: cargo build --locked --workspace
+      # CA-05 (#1107): a CBOM that breaks only in release.yml breaks on a tag,
+      # so it is made here from the binary just built and checked against the
+      # vendored CycloneDX 1.6 schema. The self-test runs again for its schema
+      # cases, which need the validator.
+      - name: Install the JSON schema validator
+        run: >
+          pip install --quiet --only-binary :all: jsonschema==4.26.0 jsonschema-specifications==2025.9.1
+          referencing==0.37.0 attrs==26.1.0 rpds-py==2026.9.1 typing_extensions==4.16.0
+      - name: CBOM generator self-test (schema cases)
+        run: python3 scripts/gen-cbom.py --self-test
+      - name: The CBOM of this build is valid CycloneDX 1.6
+        run: |
+          set -euo pipefail
+          ./target/debug/axiam-server --dump-crypto-policy > "$RUNNER_TEMP/crypto-policy.json"
+          python3 scripts/gen-cbom.py --policy "$RUNNER_TEMP/crypto-policy.json" -o "$RUNNER_TEMP/axiam.cbom.cdx.json"
+          python3 scripts/gen-cbom.py --validate "$RUNNER_TEMP/axiam.cbom.cdx.json"
 
   build-no-saml:
     name: Build (SAML off / --no-default-features)

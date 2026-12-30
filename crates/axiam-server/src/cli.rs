@@ -6,7 +6,7 @@
 //! This module is the parse, as a pure function over the arguments, so the
 //! table of what the binary answers to is checkable.
 //!
-//! Deliberately not `clap`. The binary answers to four subcommands and
+//! Deliberately not `clap`. The binary answers to five subcommands and
 //! otherwise serves; a dependency that renders help for an argument surface
 //! this small would be more code than it replaces, and the one thing this has
 //! to get right — an incomplete `setup-token` or `rekey` never silently
@@ -22,6 +22,9 @@ pub enum Command {
     Healthcheck,
     /// `--dump-openapi` — print the OpenAPI document and exit (FND-01).
     DumpOpenApi,
+    /// `--dump-crypto-policy` — print the registry of cryptographic
+    /// algorithms as JSON and exit (#1107); `scripts/gen-cbom.py` reads it.
+    DumpCryptoPolicy,
     /// `setup-token --remint` — replace the bootstrap setup token on a
     /// deployment nobody has bootstrapped yet (DF-019).
     RemintSetupToken,
@@ -94,6 +97,7 @@ pub fn parse(args: &[String]) -> Command {
     match args.get(1).map(String::as_str) {
         Some("healthcheck") => Command::Healthcheck,
         Some("--dump-openapi") => Command::DumpOpenApi,
+        Some("--dump-crypto-policy") => Command::DumpCryptoPolicy,
         // `setup-token` alone must not fall through to `Serve`: an operator
         // who mistypes the flag would otherwise start a second server against
         // the production datastore and read it as the command having done
@@ -129,6 +133,14 @@ mod tests {
     fn the_existing_two_subcommands_are_unchanged() {
         assert_eq!(parse(&argv(&["healthcheck"])), Command::Healthcheck);
         assert_eq!(parse(&argv(&["--dump-openapi"])), Command::DumpOpenApi);
+    }
+
+    #[test]
+    fn dump_crypto_policy_is_recognised() {
+        assert_eq!(
+            parse(&argv(&["--dump-crypto-policy"])),
+            Command::DumpCryptoPolicy
+        );
     }
 
     #[test]

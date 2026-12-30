@@ -5891,7 +5891,7 @@ are logged at startup**, exactly as retention is: an operator opening an
 incident needs to know, before they start reading rows, whether the addresses
 in them are whole.
 
-## Software Bill of Materials (SBOM)
+## Software Bill of Materials (SBOM and CBOM)
 
 Every tagged release (`v*`) publishes a CycloneDX 1.5 SBOM for each Cargo
 workspace member plus one for the frontend's npm dependency tree, generated
@@ -5911,6 +5911,38 @@ This satisfies CRA's SBOM/supply-chain-transparency expectation and ISO
 27001 Annex A.5 asset-inventory theme; see `docs/compliance/FINDINGS.md`
 (#SBOM-01) and `docs/compliance/asvs-l2-checklist.md` (§V14, SBOM-01 row)
 for the compliance disposition.
+
+### The cryptographic bill of materials (CBOM)
+
+The same release page carries `axiam.cbom.cdx.json`: which algorithms
+`axiam-server` uses, for what, which of them are deprecated and why, the names of
+the secrets that key them, and the versions of the crates that implement them.
+It is CycloneDX **1.6** (the first version with cryptographic assets; the SBOMs
+are 1.5), made from the
+[algorithm registry](../../claude_dev/crypto-policy.md#the-cbom) that the
+released binary prints with `axiam-server --dump-crypto-policy`.
+
+To get it and check that it was built by AXIAM's release workflow from the tag
+you asked for:
+
+```bash
+TAG=vX.Y.Z
+gh release download "$TAG" --repo ilpanich/axiam --pattern axiam.cbom.cdx.json
+gh attestation verify axiam.cbom.cdx.json --repo ilpanich/axiam \
+  --signer-workflow ilpanich/axiam/.github/workflows/release.yml \
+  --source-ref "refs/tags/$TAG"
+```
+
+The algorithms of one use, here the signing of tokens:
+
+```bash
+jq -r '.properties[] | select(.name | startswith("axiam:use:jwt-signing:")) | "\(.name)  \(.value)"' \
+  axiam.cbom.cdx.json
+```
+
+It lists what the registry lists, which is the server. It does not cover the admin
+UI, the SDKs, the database, or the TLS that a library sets up for itself, and a
+crate present in two versions in `Cargo.lock` is listed with both.
 
 ## Secrets
 

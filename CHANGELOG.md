@@ -111,6 +111,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Each release publishes a cryptographic bill of materials, `axiam.cbom.cdx.json` (CycloneDX 1.6), beside the
+  SBOMs and attested like them: the algorithms `axiam-server` uses, for what, which are deprecated, the names of
+  the secrets that key them and the versions of the crates behind them. It covers the server only.
+  `axiam-server --dump-crypto-policy` prints the registry it is made from
+  ([#1107](https://github.com/ilpanich/axiam/issues/1107)).
 - A runbook for the break of a cryptographic algorithm, `docs/security/algorithm-break.md`: what is affected,
   what an operator can do by configuration, what needs a new release, and what cannot be repaired
   ([#1108](https://github.com/ilpanich/axiam/issues/1108)).

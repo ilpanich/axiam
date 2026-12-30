@@ -149,6 +149,14 @@ that changes an answer, a default or a public type and therefore needs the maint
   `userinfo` in `src/oidc.cpp`. C#: unused local function in `examples/AccountLifecycle`.
 - A reverse proxy that refuses `%2F` breaks `withdraw_scope_consent` for a client named by a URL.
 
+- lapin 4.13.0 can deadlock when the broker connection breaks while a channel is being opened, for example
+  in a silent network partition: all AMQP work stops until AXIAM restarts, and the process does not end
+  by itself. Older than 1.9.0. Options: a fix in lapin, or a watchdog that ends the process. The ignored
+  test `the_shared_connection_recovers_from_a_broker_restart` hung once, probably for this reason.
+- `verify-email` and `resend-verification` have no limiter of their own (a daily cap per account limits the mails),
+  and the console tells a pending user with an expired link to sign in instead of offering a new link.
+- A notice of an OPAQUE lockout is lost if the process restarts within about 130 s. The lock stands.
+
 ### 2.5 Tests, tools and documents
 
 - Benchmark scenarios count a refusal as success: `token_introspection.js`, `authz_check_rest.js`,

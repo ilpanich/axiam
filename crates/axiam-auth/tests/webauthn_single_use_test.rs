@@ -252,6 +252,7 @@ async fn world_with(config: AuthConfig) -> World {
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap();
@@ -1315,4 +1316,87 @@ async fn a_totp_secret_opens_after_its_confirmation_and_for_its_user_only() {
             }
         }
     }
+}
+
+// #1106: the algorithm column
+
+/// Forget the recorded algorithm, as a row written by 1.8 has none.
+async fn forget_algorithm(w: &World) {
+    w.db.query("UPDATE webauthn_credential SET algorithm = NONE")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+}
+
+async fn algorithm(w: &World) -> Option<String> {
+    w.column("webauthn_credential", "algorithm", w.user_id)
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_backfill_reads_both_forms_and_the_previous_key_once() {
+    for format in [AtRestFormat::Compat18, AtRestFormat::Envelope] {
+        let mut w = world_with(formatted(format)).await;
+        assert_eq!(algorithm(&w).await, None);
+        let sealed = w.stored_passkey().await;
+
+        w.restart(with_new_key(formatted(format)));
+        let done = w.webauthn.backfill_algorithms(1, || false).await.unwrap();
+        assert_eq!((done.filled, done.skipped), (1, 0));
+        assert_eq!(algorithm(&w).await.as_deref(), Some("ES256"));
+        assert_eq!(
+            w.stored_passkey().await,
+            sealed,
+            "the passkey is not rewritten"
+        );
+
+        let again = w.webauthn.backfill_algorithms(1, || false).await.unwrap();
+        assert_eq!((again.filled, again.skipped), (0, 0), "nothing is left");
+        // A sign-in stores the passkey again and leaves the column.
+        assert!(w.sign_in(1).await);
+        assert_eq!(algorithm(&w).await.as_deref(), Some("ES256"));
+    }
+}
+
+/// A passkey that does not open is passed over once per run, and the run ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_backfill_passes_over_a_passkey_that_does_not_open() {
+    let mut w = world().await;
+    let repo = SurrealWebauthnCredentialRepository::new(w.db.clone());
+    for _ in 0..3 {
+        repo.create(CreateWebauthnCredential {
+            tenant_id: w.tenant_id,
+            user_id: Uuid::new_v4(),
+            credential_id: Uuid::new_v4().to_string(),
+            name: "broken".into(),
+            credential_type: WebauthnCredentialType::Passkey,
+            passkey_json: "not-a-sealed-value".into(),
+            aaguid: None,
+            attestation_format: None,
+            attested: false,
+            authenticator_name: None,
+            algorithm: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    let stopped = w.webauthn.backfill_algorithms(2, || true).await.unwrap();
+    assert_eq!((stopped.filled, stopped.skipped), (0, 0), "told to stop");
+
+    for _ in 0..2 {
+        let done = w.webauthn.backfill_algorithms(2, || false).await.unwrap();
+        assert_eq!(done.skipped, 3);
+    }
+    assert_eq!(algorithm(&w).await.as_deref(), Some("ES256"));
+
+    // Without the key there is nothing it can read.
+    forget_algorithm(&w).await;
+    w.restart(AuthConfig {
+        mfa_encryption_key: None,
+        ..config()
+    });
+    let done = w.webauthn.backfill_algorithms(2, || false).await.unwrap();
+    assert_eq!((done.filled, done.skipped), (0, 0));
 }

@@ -63,6 +63,7 @@ fn cred_with_json(passkey_json: &str) -> WebauthnCredential {
         attestation_format: None,
         attested: false,
         authenticator_name: None,
+        algorithm: None,
     }
 }
 
@@ -84,6 +85,7 @@ impl WebauthnCredentialRepository for MockCredRepo {
             attestation_format: input.attestation_format,
             attested: input.attested,
             authenticator_name: input.authenticator_name,
+            algorithm: input.algorithm,
         })
     }
     async fn get_by_id(&self, _t: Uuid, _i: Uuid) -> AxiamResult<WebauthnCredential> {

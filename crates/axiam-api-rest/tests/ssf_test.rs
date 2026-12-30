@@ -3663,6 +3663,7 @@ async fn deleting_a_passkey_reports_a_fido2_credential_change_with_its_aaguid() 
         attestation_format: None,
         attested: false,
         authenticator_name: None,
+        algorithm: None,
     };
     let passkey = credentials
         .create(create(WebauthnCredentialType::Passkey, Some(aaguid)))

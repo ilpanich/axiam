@@ -567,6 +567,15 @@ function ComplianceReportPanel({ tenantId }: { tenantId: string }) {
       ),
     },
     {
+      key: "algorithm",
+      header: "Algorithm",
+      render: (row) => (
+        <span className="font-mono text-xs text-muted-foreground">
+          {row.algorithm ?? "—"}
+        </span>
+      ),
+    },
+    {
       key: "status",
       header: "Status",
       render: (row) => <ComplianceStatusBadge status={complianceStatusOf(row)} />,

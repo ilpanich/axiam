@@ -80,6 +80,9 @@ use crate::messaging::{MailTransportPublisher, OutboundTransport};
 use crate::mtls_anchors::BundleOwner;
 use crate::profile::{self, LeaseTiming, OnLeaseLost};
 
+/// How many passkeys the algorithm backfill (#1106) reads at a time.
+const ALGORITHM_BACKFILL_BATCH: u32 = 200;
+
 /// Returns the default cleanup interval in seconds (5 minutes).
 fn default_cleanup_interval_secs() -> u64 {
     300
@@ -3546,6 +3549,30 @@ where
     // returned, before the gRPC stop and the lease release; after a lost lease
     // the lease-loss stop sends it at the loss as the renewal detects it (#628).
     let (cleanup_shutdown_tx, cleanup_shutdown_rx) = tokio::sync::watch::channel(false);
+    // #1106: record the algorithm of the passkeys an earlier release stored. In
+    // the background, so it delays neither the start nor readiness.
+    {
+        let webauthn = webauthn_service.clone();
+        let shutdown = cleanup_shutdown_rx.clone();
+        tokio::spawn(async move {
+            match webauthn
+                .backfill_algorithms(ALGORITHM_BACKFILL_BATCH, || *shutdown.borrow())
+                .await
+            {
+                Ok(done) if done.filled + done.skipped > 0 => tracing::info!(
+                    filled = done.filled,
+                    skipped = done.skipped,
+                    "recorded the signature algorithm of stored passkeys"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
+                    %error,
+                    "recording the signature algorithm of stored passkeys failed; the next \
+                     start retries"
+                ),
+            }
+        });
+    }
     // #673: the in-process rate-limiter maps (REST and gRPC) are swept once a
     // minute. The task ends on the same signal as the cleanup task, so it stops
     // with the server; it holds nothing a cut could leave half done.

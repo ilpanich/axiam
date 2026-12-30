@@ -432,6 +432,7 @@ async fn values_of_other_crates(
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap();

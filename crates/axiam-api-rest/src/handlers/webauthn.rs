@@ -93,6 +93,11 @@ pub struct CredentialResponse {
     pub credential_type: WebauthnCredentialType,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// The signature algorithm, by name (`ES256`, `EdDSA`, `RS256`, …; an open
+    /// set).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub algorithm: Option<String>,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -529,6 +534,7 @@ pub async fn finish_registration<C: Connection + Clone>(
         credential_type: cred.credential_type,
         created_at: cred.created_at.to_rfc3339(),
         last_used_at: cred.last_used_at.map(|t| t.to_rfc3339()),
+        algorithm: cred.algorithm,
     }))
 }
 

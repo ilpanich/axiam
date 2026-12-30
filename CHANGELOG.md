@@ -102,6 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The signature algorithm of each passkey and security key is recorded and shown: an optional `algorithm`
+  (`ES256`, `EdDSA`, `RS256`, …) on the MFA method list, the registration response and the attestation
+  compliance report, and in the admin UI. Existing credentials are filled in the background at start. Schema
+  migration v151 ([#1106](https://github.com/ilpanich/axiam/issues/1106)).
 - An account-lock report lists the address changes of the seven days before it (`address_history`: time, old
   and new address), oldest first, at most 50, in the API and in the admin console, so a reviewer sees an
   earlier step of a chain and not only the reported change. It is for reading only; the unlock is unchanged.

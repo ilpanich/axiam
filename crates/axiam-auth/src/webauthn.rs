@@ -103,6 +103,7 @@ use url::Url;
 use uuid::Uuid;
 use webauthn_rs::Webauthn;
 use webauthn_rs::prelude::*;
+use webauthn_rs_proto::COSEAlgorithm;
 use webauthn_rs_proto::{ResidentKeyRequirement, UserVerificationPolicy};
 use zeroize::Zeroizing;
 
@@ -183,6 +184,34 @@ pub struct StateIssue {
 // -------------------------------------------------------------------
 // WebauthnService
 // -------------------------------------------------------------------
+
+/// What one [`WebauthnService::backfill_algorithms`] pass did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AlgorithmBackfill {
+    /// Credentials whose algorithm was recorded.
+    pub filled: u64,
+    /// Credentials whose passkey did not open.
+    pub skipped: u64,
+}
+
+/// The name a COSE algorithm is stored and shown by: its name in the IANA
+/// registry where the library's differs.
+fn algorithm_name(algorithm: &COSEAlgorithm) -> &'static str {
+    match algorithm {
+        COSEAlgorithm::ES256 => "ES256",
+        COSEAlgorithm::ES384 => "ES384",
+        COSEAlgorithm::ES521 => "ES512",
+        COSEAlgorithm::RS256 => "RS256",
+        COSEAlgorithm::RS384 => "RS384",
+        COSEAlgorithm::RS512 => "RS512",
+        COSEAlgorithm::PS256 => "PS256",
+        COSEAlgorithm::PS384 => "PS384",
+        COSEAlgorithm::PS512 => "PS512",
+        COSEAlgorithm::EDDSA => "EdDSA",
+        COSEAlgorithm::INSECURE_RS1 => "RS1",
+        COSEAlgorithm::PinUvProtocol => "PinUvProtocol",
+    }
+}
 
 /// Orchestrates WebAuthn registration and authentication ceremonies.
 #[derive(Clone)]
@@ -306,6 +335,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         let credential_id_str = URL_SAFE_NO_PAD.encode(&passkey.cred_id()[..]);
         let passkey_json_enc =
             self.seal_passkey(tenant_id, user_id, &credential_id_str, &passkey)?;
+        let algorithm = Some(algorithm_name(passkey.cred_algorithm()).to_string());
 
         let created = self
             .credential_repo
@@ -325,10 +355,66 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
                 attestation_format: None,
                 attested: false,
                 authenticator_name: None,
+                algorithm,
             })
             .await?;
 
         Ok(created)
+    }
+
+    // ---- Backfill (#1106) ----
+
+    /// Record the algorithm of every credential that has none, `batch` at a
+    /// time, reading each from its sealed passkey. A passkey that does not open
+    /// is counted and passed over; the next start tries it again.
+    ///
+    /// Only the new column is written, and only where it is empty, so replicas
+    /// and `rekey` may run beside it. `stop` is asked between two rows.
+    pub async fn backfill_algorithms(
+        &self,
+        batch: u32,
+        stop: impl Fn() -> bool + Send,
+    ) -> AxiamResult<AlgorithmBackfill> {
+        let mut done = AlgorithmBackfill::default();
+        if self.keyring.is_none() {
+            return Ok(done);
+        }
+        let mut after = None;
+        while !stop() {
+            let page = self
+                .credential_repo
+                .list_without_algorithm(after, batch)
+                .await?;
+            let Some(last) = page.last() else { break };
+            after = Some(last.id);
+            for credential in &page {
+                if stop() {
+                    return Ok(done);
+                }
+                match self.open_passkey(credential.tenant_id, credential.user_id, credential) {
+                    Ok(passkey) => {
+                        let name = algorithm_name(passkey.cred_algorithm());
+                        if self
+                            .credential_repo
+                            .set_algorithm(credential.tenant_id, credential.id, name)
+                            .await?
+                        {
+                            done.filled += 1;
+                        }
+                    }
+                    Err(error) => {
+                        done.skipped += 1;
+                        tracing::warn!(
+                            tenant_id = %credential.tenant_id,
+                            credential_id = %credential.id,
+                            %error,
+                            "the algorithm of a stored passkey cannot be read; left empty"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(done)
     }
 
     // ---- Authentication ceremony ----
@@ -1119,6 +1205,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         let credential_id_str = URL_SAFE_NO_PAD.encode(&passkey.cred_id()[..]);
         let passkey_json_enc =
             self.seal_passkey(tenant_id, user_id, &credential_id_str, &passkey)?;
+        let algorithm = Some(algorithm_name(passkey.cred_algorithm()).to_string());
 
         let created = self
             .credential_repo
@@ -1133,6 +1220,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
                 attestation_format,
                 attested: true,
                 authenticator_name,
+                algorithm,
             })
             .await?;
 
@@ -2126,6 +2214,7 @@ mod tests {
                 attestation_format: None,
                 attested: false,
                 authenticator_name: None,
+                algorithm: None,
             };
             svc.open_passkey(tenant_id, user_id, &credential)
         };

@@ -54,6 +54,11 @@ export interface MfaMethod {
   name: string;
   created_at: string;
   last_used_at?: string | null;
+  /**
+   * The signature algorithm of a passkey or security key (`ES256`, `EdDSA`,
+   * `RS256`, …; an open set). Absent for TOTP, and until the server has read it.
+   */
+  algorithm?: string;
 }
 
 /**

@@ -369,3 +369,12 @@ period at the first full run after the upgrade.
 
 **What to do.** Nothing. For the old timing set `link_deletion_grace_days` to `0` on the directory
 configuration (`PATCH`, or the Directory page).
+
+## The signature algorithm of each passkey is recorded (#1106)
+
+**What changes.** A new column `webauthn_credential.algorithm`. Each server start fills the empty ones in the
+background, reading the sealed passkeys with the MFA key and the previous one; readiness does not wait.
+
+**Who is affected.** Nobody has to act. A credential that cannot be decrypted stays empty, and each start logs
+a warning naming it. Credentials registered by a 1.8 replica during a rolling upgrade are filled at the next
+start of a 1.9 server.

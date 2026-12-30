@@ -877,6 +877,7 @@ async fn sa43_totp_setup_enroll_refuses_an_account_that_holds_a_passkey() {
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap();
@@ -1398,4 +1399,56 @@ async fn a_passkey_setup_that_fails_after_storing_still_announces_the_credential
         assert_eq!(sent[0].0, SsfEventType::CredentialChange.uri());
         assert_eq!(sent[0].1["change_type"], "create");
     }
+}
+
+/// #1106: the COSE algorithm of a registered credential is stored in its own
+/// column and returned where the account's methods are listed.
+#[actix_web::test]
+async fn a_registered_credential_records_and_lists_its_algorithm() {
+    let (db, org_id, tenant_id, user_id) = setup().await;
+    enforce_mfa(&db, org_id).await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+
+    let token = setup_token_for(&app, org_id, tenant_id, "wa-user-a").await;
+    let resp = test::call_service(&app, setup_start(&token).to_request()).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    let challenge = body["challenge"]["publicKey"]["challenge"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let finish = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/webauthn/setup/register/finish")
+        .set_json(json!({
+            "setup_token": token,
+            "state_token": body["state_token"],
+            "credential_name": "key",
+            "response": sa43_none_registration(&challenge),
+        }))
+        .to_request();
+    let resp = test::call_service(&app, finish).await;
+    assert_eq!(resp.status().as_u16(), 200);
+
+    let stored: Vec<Option<String>> = db
+        .query("SELECT VALUE algorithm FROM webauthn_credential")
+        .await
+        .unwrap()
+        .take(0)
+        .unwrap_or_default();
+    assert_eq!(stored, vec![Some("ES256".to_string())]);
+
+    let list = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!("/api/v1/users/{user_id}/mfa-methods"))
+        .insert_header((
+            "Authorization",
+            format!("Bearer {}", mint_token(&auth, user_id, tenant_id, org_id)),
+        ))
+        .to_request();
+    let resp = test::call_service(&app, list).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let methods: Value = test::read_body_json(resp).await;
+    assert_eq!(methods[0]["algorithm"], "ES256");
 }

@@ -22,6 +22,11 @@ pub struct MfaMethodResponse {
     pub name: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// The signature algorithm of a passkey or security key (`ES256`, `EdDSA`,
+    /// `RS256`, …; an open set). Absent for TOTP and while unrecorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub algorithm: Option<String>,
 }
 
 impl From<MfaMethod> for MfaMethodResponse {
@@ -32,6 +37,7 @@ impl From<MfaMethod> for MfaMethodResponse {
             name: m.name,
             created_at: m.created_at.to_rfc3339(),
             last_used_at: m.last_used_at.map(|t| t.to_rfc3339()),
+            algorithm: m.algorithm,
         }
     }
 }

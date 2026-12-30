@@ -5610,6 +5610,7 @@ async fn sa43_register_passkey(
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap();

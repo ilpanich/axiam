@@ -317,6 +317,7 @@ async fn plant_late_credentials(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: 
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap();

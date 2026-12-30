@@ -90,6 +90,10 @@ pub struct ComplianceReportEntry {
     pub name: String,
     pub aaguid: Option<Uuid>,
     pub authenticator_name: Option<String>,
+    /// The signature algorithm, by name; an open set, absent while unrecorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub algorithm: Option<String>,
     /// `false` only for a genuine policy violation
     /// ([`ComplianceStatus::NonCompliant`]) — a credential with no recorded
     /// AAGUID ([`ComplianceStatus::Unknown`], D9's pre-X3 case) is always
@@ -280,6 +284,7 @@ pub async fn compliance_report<C: Connection + Clone>(
             name: cred.name,
             aaguid: cred.aaguid,
             authenticator_name: cred.authenticator_name,
+            algorithm: cred.algorithm,
             compliant,
             reason,
         });

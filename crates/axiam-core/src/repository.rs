@@ -6743,6 +6743,40 @@ pub trait WebauthnCredentialRepository: Send + Sync {
     ) -> impl Future<Output = AxiamResult<Vec<WebauthnCredential>>> + Send {
         async { Ok(Vec::new()) }
     }
+
+    /// Credentials of every tenant that record no algorithm, in id order,
+    /// starting after `after` (#1106). For the server's one-time backfill only.
+    ///
+    /// The default implementation refuses.
+    fn list_without_algorithm(
+        &self,
+        _after: Option<Uuid>,
+        _limit: u32,
+    ) -> impl Future<Output = AxiamResult<Vec<WebauthnCredential>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this credential repository does not record algorithms".into(),
+            ))
+        }
+    }
+
+    /// Record `algorithm` on a credential that records none. Writes that column
+    /// only, so it is safe beside a sign-in and `rekey`. `false` when there was
+    /// nothing to write.
+    ///
+    /// The default implementation refuses.
+    fn set_algorithm(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+        _algorithm: &str,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this credential repository does not record algorithms".into(),
+            ))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

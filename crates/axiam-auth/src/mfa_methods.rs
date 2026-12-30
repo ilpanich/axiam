@@ -81,6 +81,7 @@ impl<
                 name: "TOTP Authenticator".into(),
                 created_at: user.created_at,
                 last_used_at: None,
+                algorithm: None,
             });
         }
 
@@ -100,6 +101,7 @@ impl<
                 name: cred.name,
                 created_at: cred.created_at,
                 last_used_at: cred.last_used_at,
+                algorithm: cred.algorithm,
             });
         }
 

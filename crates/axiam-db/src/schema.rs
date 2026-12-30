@@ -783,6 +783,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "directory_link_deletion_grace",
         sql: SCHEMA_V150,
     },
+    Migration {
+        version: 151,
+        name: "webauthn_credential_algorithm",
+        sql: SCHEMA_V151,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6812,9 +6817,30 @@ DEFINE FIELD IF NOT EXISTS link_deletion_grace_days ON TABLE directory_config \
 DEFINE FIELD IF NOT EXISTS directory_missing_since ON TABLE user TYPE option<datetime>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v151 — #1106: the COSE algorithm of each passkey
+// -----------------------------------------------------------------------
+//
+// The only copy was inside the encrypted passkey. Optional, so a replica of an
+// earlier release keeps writing rows; the server fills the empty ones at start.
+const SCHEMA_V151: &str = "\
+DEFINE FIELD IF NOT EXISTS algorithm ON TABLE webauthn_credential TYPE option<string>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1106 — v151 adds one optional field.
+    #[test]
+    fn v151_is_additive() {
+        assert!(is_additive(SCHEMA_V151));
+        assert_eq!(
+            SCHEMA_V151,
+            "DEFINE FIELD IF NOT EXISTS algorithm ON TABLE webauthn_credential \
+             TYPE option<string>;\n"
+        );
+    }
 
     /// #1121 — v150 adds two optional fields.
     #[test]
@@ -9483,8 +9509,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&150),
-            "v150 is the newest migration (#1121: the optional \
+            Some(&151),
+            "v151 is the newest migration (#1106: the optional \
+             `webauthn_credential.algorithm`, additive, filled by the server at start); \
+             v150 was (#1121: the optional \
              `directory_config.link_deletion_grace_days` and `user.directory_missing_since`, \
              additive, no backfill); v149 was (#1111: the optional \
              `account_lock_report.enabled_signalled_at`, additive, no backfill); \

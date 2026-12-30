@@ -327,6 +327,7 @@ async fn compliance_report_reports_pre_x3_credential_as_unknown_not_a_violation(
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap();

@@ -343,6 +343,7 @@ async fn n14_a_scim_delete_ends_every_credential_of_the_account() {
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap();

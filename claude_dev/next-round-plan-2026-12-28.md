@@ -79,6 +79,7 @@ All taken by the maintainer on 2026-12-28, with the multiple-choice tool. No def
 | Parallel work on main | (2026-12-30, during execution) Rebase before the SDK work and before the pull requests |
 | Failed role restore (K4) | Additive fields in Java, Swift and Kotlin; in C the public structure grows and the SOVERSION goes from 5 to 6 |
 | UUID-typed text parameters in C# and Kotlin (2026-12-30) | Add variants that take text and mark the UUID ones as deprecated; the contract sentence is corrected (§27.4 rule 2) |
+| Defects from the trials with real services (2026-12-30) | All three are fixed in 1.9.0: the activation link and the request for a new one work without a session, the decision cache is trusted again after a broker restart, `account_locked` is sent |
 
 ## 4. Work list
 

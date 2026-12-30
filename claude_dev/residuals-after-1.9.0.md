@@ -153,9 +153,19 @@ that changes an answer, a default or a public type and therefore needs the maint
   in a silent network partition: all AMQP work stops until AXIAM restarts, and the process does not end
   by itself. Older than 1.9.0. Options: a fix in lapin, or a watchdog that ends the process. The ignored
   test `the_shared_connection_recovers_from_a_broker_restart` hung once, probably for this reason.
-- `verify-email` and `resend-verification` have no limiter of their own (a daily cap per account limits the mails),
-  and the console tells a pending user with an expired link to sign in instead of offering a new link.
+- The console tells a pending user with an expired link to sign in instead of offering a new link.
 - A notice of an OPAQUE lockout is lost if the process restarts within about 130 s. The lock stands.
+
+- `verify-email`, `resend-verification` and `reset/confirm` need the limiter that `reset` has. Without it, a caller can
+  use up the daily resend cap of somebody else's address, and can load the database without a brake.
+- An invalidation from another replica that arrives stale (clocks apart by more than the freshness window) or with
+  another signing key is refused with a warning, while the decision cache stays trusted. A revocation then takes
+  effect only when the entry expires (at most 300 s). A stale but correctly signed one could be applied, because it
+  only empties; a wrong signature needs an alert.
+- On a silent network cut the decision cache loses its trust after about 50 s with the defaults, later than three
+  heartbeat intervals. The consumer writes no further log line while it waits for a reconnecting channel.
+- `login.account_locked_out` with OPAQUE: a second row is possible when a refunded lock is followed by a real one within
+  130 s, and none is written when an administrator, a reset or a sign-in ends the lock within that time.
 
 ### 2.5 Tests, tools and documents
 

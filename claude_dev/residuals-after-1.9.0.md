@@ -112,13 +112,18 @@ that changes an answer, a default or a public type and therefore needs the maint
 - The passkey algorithm fill scans at each start; what a 1.8 replica registers is filled at the next.
 - SCIM groups above 64 members are not covered by a test of the batching rule.
 
+- When the broker connection recovers, the reactor's server-named reply queue is declared again by name
+  and refused; the connection is made once more and works. Found in the trials with real services.
+- A broker account without a right that is needed at start ends the server with a panic (`boot.rs`), not
+  with an error line that names the right.
+
 ### 2.4 SDKs
 
 - An unassign that times out without a cancellation leaves its outcome unknown in all eleven, and an
   assign that times out can be followed by a 409 to the restore that is reported as "holds NEITHER".
 - Swift raises an `AuthError` where a management call lacks the organization or tenant id; CONTRACT
   §27.4 rule 3 asks for a `NetworkError`. **Decision** (callers may catch it).
-- TypeScript and PHP (and, where ids are plain strings, Swift, C and C++) send an id that is not a UUID
+- TypeScript, PHP, C and C++ (to be checked: Swift, whose ids are plain strings too) send an id that is not a UUID
   on management routes; CONTRACT §27.4 rule 2 asks for a refusal without a call. Best emitted by the
   generators, for every path value except the three text ones. **Decision** (new refusal).
 - The guards accept more than one spelling of a UUID in Python (FastAPI, Django), C#

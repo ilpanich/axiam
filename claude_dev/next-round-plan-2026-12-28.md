@@ -602,3 +602,27 @@ this round's. One important finding, in the text of the runbook; nine minor.
 | Python, C# and Rust middleware take other spellings of a resource id | No bypass; next round |
 | base64url is decoded with different strictness in the SDKs | No effect found; next round |
 | C# dropped a nonce at the last instant its message was accepted | Fixed, C# SDK `197f832` |
+
+### T1, T3 test infrastructure (#1129), `7a5d6c7`, `548040f`
+
+One mock-server wrapper that closes the server outside the test's runtime, a gate against direct use (52 uses converted), and the federation suite in the
+build without SAML (21 cases that call SAML routes are compiled out; 15 of them had failed). *Differently than expected:* the hang comes from the
+runtime's cooperative budget, not from an open connection. Later: `MockGuard` has the same weakness and is not forbidden; one test calls
+`api.pwnedpasswords.com`.
+
+### The rebased server
+
+Compiled and tested: 3,283 tests of nine crates in one run, then all 133 REST test binaries: 2,429 passed, 9 skipped as always. One failed first: the
+gate's list of public handlers did not name main's sign-out confirmation; it does now. Main moved again (#1144) and is merged, not rebased, so that the
+commits cited here keep their ids. Its section "Upgrading from 1.8.0 to 1.9.0" said there is no migration, setting or contract change; corrected.
+
+### T4, the rest
+
+Moved into the upgrade rehearsal of wave 7: LDAP, SMTP, restricted broker account, Compose, two replicas need the same finished server.
+
+### K1 contract 1.76, Rust (reference)
+
+Commits `0705a99` to `ec6e866`: clauses (a) to (j) and (s), H-076, H-077, #180 compared with the text. Independent review: one important and eight minor
+findings; all fixed but one that the contract accepts. The important one is a question the contract had left open: after a cancelled `apply`, a `close` or a sign-out
+ends the rebind too. Decided in §27.6.1: they win, documented, and an error is logged. Also new there: no restore after a definite refusal. Found on the way:
+text in request paths was not encoded. 1,597 tests, 54 in a browser against a stub.

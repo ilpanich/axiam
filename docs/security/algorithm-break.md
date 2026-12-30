@@ -72,7 +72,7 @@ must do it, and often new SDK versions too.
 |---|---|---|---|---|---|
 | Ed25519 | `jwt-signing`, `client-jws`, `federation-id-token`, `tls-peer-signature`, `x509-issuance`, `x509-chain-signature`, `pgp-signature` | Tokens for any principal; client assertions; certificates | Cut off access ([3.1](#31-jwt-signing)); clients and CAs move to another algorithm | AXIAM's own tokens (there is no second JWT algorithm, [#1109](https://github.com/ilpanich/axiam/issues/1109) is postponed) | Anything a resource server accepted on the strength of a forged token |
 | RSA (PKCS#1 v1.5, PSS) | `client-jws`, `federation-id-token`, `fido-metadata`, `webauthn`, `saml-signature-in`, `saml-signature-out`, `x509-issuance`, `x509-chain-signature`, `tls-peer-signature`, `tls-cipher-suites`, `pgp-signature`, `pgp-session-key` | Forged SAML assertions, ID tokens, certificates; reading OpenPGP exports | Move clients, CAs and OpenPGP keys off RSA; narrow or disable providers; turn the SAML identity provider off | SAML signing (RSA only), incoming SAML algorithms, the metadata signature | Signatures already relied on; exported files |
-| ECDSA | `client-jws`, `federation-id-token`, `apple-client-secret`, `webauthn`, `saml-signature-in`, `x509-issuance`, `x509-request-signature`, `x509-chain-signature`, `tls-peer-signature` | As above, for ECDSA keys; passkey sign-in as the user | Move clients and CAs; remove passkeys | Which passkey algorithms are offered; Sign in with Apple | Passkeys registered again with the same algorithm |
+| ECDSA | `client-jws`, `federation-id-token`, `apple-client-secret`, `webauthn`, `saml-signature-in`, `x509-issuance`, `x509-ec-signature`, `x509-chain-signature`, `tls-peer-signature` | As above, for ECDSA keys; passkey sign-in as the user | Move clients and CAs; remove passkeys | Which passkey algorithms are offered; Sign in with Apple | Passkeys registered again with the same algorithm |
 | SHA-256 as a plain digest | `jwt-key-id`, `native-login-nonce`, `pkce`, `jwk-thumbprint`, `dpop-access-token-hash`, `stored-token-digest`, `revocation-feed`, `content-digest`, `erased-email-placeholder`, `certificate-fingerprint`, `x509-key-identifier`, `client-secret-hash` (old rows) | With preimages: certificate or key substitution, use of copied token digests | Protect the database; end sessions | All of it | Copies of the database |
 | SHA-1 | `breached-password-lookup`, `totp`, `saml-signature-in` (opt-in), `x509-chain-signature`, `x509-key-identifier`, `pgp-encryption` (integrity), `saml-test-support` | Collisions: forged SAML or certificate signatures made with SHA-1 | Keep `allow_sha1_signatures` off; turn off the breached-password check | SHA-1 certificate chains, TOTP, OpenPGP exports | Old exports |
 | HMAC, HKDF | `totp`, `client-secret-hash`, `webhook-signature-v1`, `webhook-signature-v2`, `amqp-signature`, `amqp-key-derivation`, `saml-pairwise-id`, `audit-pseudonym`, `ciba-hint-cap`, `opaque-decoy`, `at-rest-key-id` | Forged webhooks or broker messages; recovered MAC keys | Change the keys; receivers require `v2`; restrict the broker | The MAC itself | Messages already accepted |
@@ -257,7 +257,7 @@ registration altogether.
 
 ### 3.6 X.509 certificates and CAs
 
-`x509-issuance`, `x509-request-signature`, `x509-chain-signature`,
+`x509-issuance`, `x509-ec-signature`, `x509-chain-signature`,
 `x509-key-identifier`, `certificate-fingerprint`. You choose `key_algorithm`:
 `Rsa4096`, `Ed25519`, `EcdsaP384` or `EcdsaP521`
 ([what each works with](../pki/README.md#choosing-a-key-algorithm)). The hash

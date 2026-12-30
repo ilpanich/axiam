@@ -533,3 +533,10 @@ is affected, what cannot be repaired, and a rehearsal. It says plainly where onl
 says. Put to the maintainer. A wrong route in `docs/admin/README.md` is corrected. *Residual:* the text on revocation lists says every replica produces the same
 bytes; for ECDSA CAs, whose signatures are random, this does not hold.
 
+### D4: device sign-in under a P-521 CA (H-106), `b525a59`
+
+x509-parser still decides first. Only what it calls unsupported is verified with aws-lc, and only for an issuing CA key on P-384 or P-521; so nothing that was
+refused for another reason is accepted now. It also covers P-384 with SHA-512. The registry entry is now called `x509-ec-signature`.
+*Tests:* two device sign-ins under a P-521 CA, seen failing with "certificate chain verify failed"; a certificate signed by another P-521 key and a changed
+certificate stay refused. axiam-pki: 162 library tests, 17 + 7 + 5 + 44 in the four related files. *Not verified:* a sign-in against a running server.
+

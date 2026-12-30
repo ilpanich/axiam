@@ -1682,6 +1682,19 @@ All SDKs that consume AXIAM AMQP messages (currently: Rust, TypeScript/Node, Go,
    is computed over it. *(A §22 reactor runtime is not changed by 1.69: protocol rule 4's minimum
    above applies to it as before, with §22's own refusal names.)*
 
+   **The body names the consumer's tenant (contract 1.76, normative).** An SDK's event consumer
+   MUST compare the `tenant_id` of the decoded body with its own configured tenant, as UUIDs and
+   not as strings, and refuse a difference with reason `malformed`. The check belongs to position
+   (5): after the HMAC and the decode, before the v2 gates, so no nonce is recorded. The event's
+   `tenant_id` stays the configured one. Every holder of a tenant's subkey can sign, so the
+   signature alone does not show that the body was meant for that tenant. For the comparison the
+   configured tenant MUST be a UUID, which the subkey derivation (rule 1) needs anyway; an SDK
+   refuses another value when the consumer is created or started, before it reads a message.
+   *Required tests:* a correctly signed body with another tenant's id is nacked without requeue,
+   the handler never runs, the reason is `malformed`, and the same `nonce` is still accepted
+   afterwards in a body with the right tenant; the configured tenant in upper case accepts a body
+   with the lower-case form; a configured tenant that is not a UUID is refused at the start.
+
 **Minimal profile (contract 1.60, informative).** A server running in the minimal profile
 (`AXIAM__AMQP__ENABLED=false`) reads no AMQP queue: it does not consume `axiam.authz.request`
 or `axiam.audit.events`, whatever a broker holds. A broker confirm (a publisher confirm, or the
@@ -4694,6 +4707,11 @@ returns a URL string. The ID token is passed whole and placed in
 user some other way.** There is no such parameter on the wire, and an SDK that
 invented one (a `sub`, a session cookie value) would be encouraging exactly the
 request the server refuses to act on.
+
+*(Contract 1.76, informative:)* the server signs the person out without a question only when the hint is
+valid and belongs to the browser's current session. Otherwise, while that browser still holds a live
+session, it asks first (RP-Initiated Logout 1.0 §2), and the person may stay signed in. So an application
+does not treat its `post_logout_redirect_uri` as certain to be called. The URL `logout_url` builds is unchanged.
 
 #### §12.7.2 `logout_url` rules (normative)
 
@@ -18165,6 +18183,8 @@ contract 1.76? The first one is AXIAM 1.9.0; a server older than contract 1.76 i
 | (p) `401` and `403` are decided before the body is read; a body that takes longer than 30 seconds is a `408` | §2 | informative | nothing to implement | none | correct |
 | (q) SAML metadata of an inherited provider; `500` for a datastore failure (#1118); a SET carries the key of its delivery | §27.18 (h), §32.6 | informative | nothing to implement | none | correct |
 | (r) A removal whose answer never came gets no restore | §27.6.1 | informative; open | nothing to implement | none | as every SDK today |
+| (s) The event consumer refuses a body that names another tenant | §8 rule 4 | normative | the comparison, and tests | the seven AMQP SDKs | **wrong**: it hands over an event of another tenant when the signature verifies |
+| (t) RP-initiated logout asks the person when the hint does not prove the session | §12.7.1 | informative | nothing to implement | none | correct |
 
 **Conformance statements.** An SDK states conformance to contract 1.76 once it has re-vendored the
 artifacts, regenerated its §27 layer, and implemented the normative clauses above that name it, with

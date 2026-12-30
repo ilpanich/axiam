@@ -38,6 +38,7 @@ import { DataTable, type Column } from "@/components/DataTable";
 import { FormDialog } from "@/components/FormDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { OrgEmailConfigPanel } from "./EmailConfigPanel";
+import { OrgEmailTemplatesPanel } from "./EmailTemplatesPanel";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useCanActOnOrganization } from "@/lib/grantReach";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -1853,7 +1854,10 @@ export function OrganizationDetailPage() {
         />
       )}
       {activeTab === "email" && canReadEmail && (
-        <OrgEmailConfigPanel orgId={orgId} />
+        <div className="space-y-6">
+          <OrgEmailConfigPanel orgId={orgId} />
+          <OrgEmailTemplatesPanel orgId={orgId} />
+        </div>
       )}
 
       {/* D-19: in-app navigate-away guard for the Settings tab's own

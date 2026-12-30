@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { tenantService, orgService } from "@/services/organizations";
 import { PageHeader } from "@/components/PageHeader";
 import { TenantEmailConfigPanel } from "./EmailConfigPanel";
+import { TenantEmailTemplatesPanel } from "./EmailTemplatesPanel";
 import { TenantSecurityOverridePanel } from "./SecurityOverridePanel";
 import { SigningCaPanel } from "./SigningCaPanel";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -182,6 +183,16 @@ export function TenantDetailPage() {
       {tenant && can("email_config:read") && (
         <div className="mt-6">
           <TenantEmailConfigPanel tenantId={tenantId} tenantName={tenant.name} />
+        </div>
+      )}
+
+      {/* #1110 — the texts of the mails, guarded as the configuration is. */}
+      {tenant && can("email_config:read") && (
+        <div className="mt-6">
+          <TenantEmailTemplatesPanel
+            tenantId={tenantId}
+            tenantName={tenant.name}
+          />
         </div>
       )}
     </div>

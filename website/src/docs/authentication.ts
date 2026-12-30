@@ -52,6 +52,10 @@ export const AUTHENTICATION_PAGES: DocPage[] = [
       },
       {
         type: "p",
+        text: "Since 1.9.0 a [notification rule](https://github.com/ilpanich/axiam/blob/main/docs/admin/README.md#being-told-that-an-account-is-locked) for **Account locked** mails its recipients once per lockout, and the audit trail has a `login.account_locked_out` row for it. The person signing in still sees the answer for a wrong password.",
+      },
+      {
+        type: "p",
         text: "The owner of an account can also report a change they did not make, from the mail about it, and the account is locked until somebody decides. Since 1.9.0 that report shows the reviewer the address changes of the seven days before it. See [account-lock reports](https://github.com/ilpanich/axiam/blob/main/docs/admin/account-lock-reports.md).",
       },
       {

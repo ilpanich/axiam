@@ -7,6 +7,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::models::account_lockout::AUDIT_LOGIN_ACCOUNT_LOCKED_OUT;
+
 // -----------------------------------------------------------------------
 // Notification event type enum
 // -----------------------------------------------------------------------
@@ -102,8 +104,9 @@ impl NotificationEventType {
     ///
     /// Five arms of this table used to read `/auth/…` while every auth route is
     /// mounted under `/api/v1/auth/…` (see `axiam-api-rest`'s `auth_scope`), so
-    /// `login_failure`, `account_locked`, `password_changed`,
-    /// `password_reset_requested` and `mfa_enrollment_changed` — the five
+    /// `login_failure`, `account_locked` (now an action of its own),
+    /// `password_changed`, `password_reset_requested` and
+    /// `mfa_enrollment_changed` — the five
     /// security events an administrator is most likely to want an alert for —
     /// could never match anything. A prefix that is merely *plausible* is not
     /// checked by the compiler; `notification_event_paths_match_served_routes`
@@ -115,7 +118,9 @@ impl NotificationEventType {
             ("POST /api/v1/auth/login", "Failure") => {
                 vec![Self::LoginFailure]
             }
-            ("POST /api/v1/auth/login", "Denied") => {
+            // Not a request's row: a locked account answers `401`, as a wrong
+            // password does.
+            (AUDIT_LOGIN_ACCOUNT_LOCKED_OUT, "Denied") => {
                 vec![Self::AccountLocked]
             }
             ("POST /api/v1/auth/mfa/enroll", "Success")
@@ -529,17 +534,29 @@ mod tests {
     }
 
     #[test]
+    fn a_lockout_is_an_account_locked_event_and_a_refused_sign_in_is_not() {
+        assert_eq!(
+            NotificationEventType::from_audit_action(AUDIT_LOGIN_ACCOUNT_LOCKED_OUT, "Denied"),
+            vec![NotificationEventType::AccountLocked]
+        );
+        // A `403` of the sign-in route is a suspended tenant or a factor that
+        // must be set up first; a locked account is answered as a wrong
+        // password is.
+        assert!(
+            NotificationEventType::from_audit_action("POST /api/v1/auth/login", "Denied")
+                .is_empty()
+        );
+        // The lock that follows a reported address change is another event.
+        assert!(NotificationEventType::from_audit_action("account.locked", "Success").is_empty());
+    }
+
+    #[test]
     fn every_unauthenticated_security_event_matches_its_served_path() {
-        // The five arms that were unreachable. Each is asserted against the
+        // The arms that were unreachable. Each is asserted against the
         // exact string `AuditMiddleware` builds — `"{method} {path}"` with the
         // path as served — because a plausible-looking prefix is exactly the
         // kind of mistake that compiles and then silently matches nothing.
         for (action, outcome, expected) in [
-            (
-                "POST /api/v1/auth/login",
-                "Denied",
-                NotificationEventType::AccountLocked,
-            ),
             (
                 "POST /api/v1/auth/reset",
                 "Success",

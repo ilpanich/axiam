@@ -154,7 +154,7 @@ const SEALED_SESSION_BLOCK: usize = 768;
 /// How long an `opaque_session` stays openable. Long enough for a client to
 /// run Argon2id on a slow phone, short enough that an abandoned exchange is
 /// not a standing replay target.
-const SESSION_LIFETIME_SECS: i64 = 120;
+pub const SESSION_LIFETIME_SECS: i64 = 120;
 
 /// Sealed-blob format version, so the layout can change without a flag day.
 const SEALED_VERSION: u8 = 1;

@@ -759,8 +759,7 @@ pub async fn login<C: Connection + Clone>(
     // A login carries no access token — proving an identity is the point — so
     // the middleware would otherwise write the entry with a nil tenant, under
     // `ActorType::System`. Notification rules are looked up by tenant, which is
-    // why `login_failure` and `account_locked` rules matched nothing however
-    // they were configured. The pair below is the one this handler just proved
+    // why `login_failure` rules matched nothing however they were configured. The pair below is the one this handler just proved
     // consistent (see the NEW-1 check above), not anything the client claimed.
     req.extensions_mut()
         .insert(axiam_audit::AuditAttribution { tenant_id, org_id });

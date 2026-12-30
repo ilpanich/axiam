@@ -603,7 +603,15 @@ impl<C: Connection + Clone> AppState<C> {
             ..Default::default()
         };
 
-        let user_repo = SurrealUserRepository::new(db.clone());
+        // As the composition root attaches it, without the mails. A lock an
+        // OPAQUE start sets is recorded at once.
+        let user_repo = SurrealUserRepository::new(db.clone()).with_lockout_sink(Arc::new(
+            axiam_audit::AccountLockoutAudit::new(
+                SurrealAuditLogRepository::new(db.clone()),
+                SurrealUserRepository::new(db.clone()),
+                std::time::Duration::ZERO,
+            ),
+        ));
         // G-5 (D-52): the repository reports a revocation to a sink that is bound
         // once the emitter exists (below) and that does nothing until an outbox is
         // wired, so the repository issues the queries it always did.

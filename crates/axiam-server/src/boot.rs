@@ -949,9 +949,16 @@ where
     let provisioning_sink: Arc<
         axiam_core::models::ssf::Late<dyn axiam_core::provisioning::ProvisioningSink>,
     > = Arc::default();
+    // Every path that counts a failed attempt works on a clone of this
+    // repository. Bound once the notification sink exists, before anything is
+    // served.
+    let lockout_sink: Arc<
+        axiam_core::models::ssf::Late<dyn axiam_core::models::account_lockout::AccountLockoutSink>,
+    > = Arc::default();
     let user_repo =
         SurrealUserRepository::with_peppers(pool.handle_for_repo(), config.auth.peppers())
-            .with_provisioning_sink(provisioning_sink.clone());
+            .with_provisioning_sink(provisioning_sink.clone())
+            .with_lockout_sink(lockout_sink.clone());
     let user_repo = match &record_caches {
         Some(c) => user_repo.with_record_caches(Arc::clone(c)),
         None => user_repo,
@@ -2889,6 +2896,20 @@ where
             axiam_db::SurrealNotificationWindowRepository::new(pool.handle_for_repo()),
             mail_outbound_publisher.clone(),
         ));
+
+    // A lockout is not visible in the request's own row, so it is written as a
+    // row of its own, which the rules for `account_locked` match. The extra
+    // seconds cover an exchange finished at the very end of its lifetime.
+    lockout_sink.bind(Arc::new(axiam_audit::AccountLockoutAudit::new(
+        axiam_audit::NotifyingAuditLog::new(
+            audit_repo.clone(),
+            notification_sink.clone(),
+            tenant_repo.clone(),
+            Arc::new(axiam_audit::NotifyEveryRow),
+        ),
+        user_repo.clone(),
+        std::time::Duration::from_secs(axiam_auth::opaque::SESSION_LIFETIME_SECS as u64 + 10),
+    )));
 
     // G-6 / T23.6.2 (D-57) — outbound SCIM provisioning, the third kind of the
     // same dispatcher: one publisher channel (enqueue, and the consumer's

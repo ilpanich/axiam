@@ -454,3 +454,15 @@ decision cache again up to about a minute after the broker is back. Until 1.8 it
 **Who is affected.** Nobody has to act. A runbook that restarts AXIAM after the broker for this reason no longer
 needs to. The log line for a lost consumer now reads "AuthZ cache-invalidation consumer ended" with the reason; an
 alert on the old text ("consumer exited") needs the new one. `AuthZ decision cache UNTRUSTED` is unchanged.
+
+## Notification rules for "Account locked" start to send
+
+**What changes.** A rule for `account_locked` sends a mail when failed attempts lock an account, once per lockout.
+Until 1.8 it never did; it could send one for a sign-in to a suspended tenant instead, which has ended. Each
+lockout also adds one audit row, `login.account_locked_out`.
+
+**Who is affected.** Tenants that have such a rule, perhaps for a long time: its recipients now get mail. An
+account that is locked by an administrator, or after a reported address change, still sends none.
+
+**What to do.** Check the recipients and the window of these rules before the upgrade. During a rolling upgrade a
+lockout on a 1.8 replica is not reported.

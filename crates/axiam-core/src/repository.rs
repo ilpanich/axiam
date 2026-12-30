@@ -498,6 +498,29 @@ pub trait UserRepository: Send + Sync {
         max_lockout_secs: i64,
     ) -> impl Future<Output = AxiamResult<()>> + Send;
 
+    /// [`Self::increment_failed_logins`] for an attempt whose outcome is not
+    /// known yet and which [`Self::refund_failed_login`] may take back. The
+    /// write is the same; only the report of a lockout says so
+    /// ([`crate::models::account_lockout::AccountLockout::charged_in_advance`]).
+    fn increment_failed_logins_in_advance(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        lockout_threshold: u32,
+        base_lockout_secs: i64,
+        backoff_multiplier: f64,
+        max_lockout_secs: i64,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        self.increment_failed_logins(
+            tenant_id,
+            user_id,
+            lockout_threshold,
+            base_lockout_secs,
+            backoff_multiplier,
+            max_lockout_secs,
+        )
+    }
+
     /// Write the row of a locked account that was just refused, without
     /// counting the attempt or touching the lock (S2-R1).
     ///

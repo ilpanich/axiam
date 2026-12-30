@@ -689,6 +689,24 @@ them changes nothing. What applies today:
 The `AXIAM__AUTH__*` settings are process-wide: they hold for every tenant of the
 deployment.
 
+## Being told that an account is locked
+
+When failed attempts lock an account, AXIAM writes one row to the audit trail:
+action `login.account_locked_out`, outcome `Denied`, the account as actor and
+resource, and `metadata.locked_until`. A notification rule for **Account locked**
+(`account_locked`) mails its recipients for that row. Attempts on an account that
+is locked already add nothing; a lock that ran out and is set again is a new one.
+The person signing in is still answered as for a wrong password.
+
+- With OPAQUE, an attempt is counted before AXIAM knows whether the password was
+  right, and a right one takes the lock back. Such a lockout is recorded about two
+  minutes later, once it stands.
+- An account locked by hand (status `Locked`) or after a
+  [reported address change](account-lock-reports.md) is not a lockout; the rule does
+  not mail for it.
+- The mails are limited by the rule's window, as for every event: further lockouts
+  of the tenant within it are counted in the next mail.
+
 ## Lockout while OPAQUE is optional
 
 Under `opaque_mode: optional`, **one mistyped password counts as two failed

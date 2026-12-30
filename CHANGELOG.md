@@ -183,6 +183,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A notification rule for "Account locked" (`account_locked`) sends a mail when failed attempts lock an account:
+  once per lockout, for the password, OPAQUE, the second factor and gRPC `ValidateCredentials`. Until now it
+  matched a sign-in answered `403`, which a locked account never is, so it stayed silent for a lockout and
+  could send one for a suspended tenant. Each lockout is a new row of the audit trail,
+  `login.account_locked_out`. The answer to the attempt is unchanged. **Rules configured earlier start to send.**
 - After a broker restart the authorization decision cache is used again. With
   `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED` it stayed off until AXIAM itself was restarted: decisions were
   correct, but each went to the database. A replica now subscribes again after a lost connection or missing

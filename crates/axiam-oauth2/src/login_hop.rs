@@ -382,8 +382,9 @@ pub fn request_digest(query: &str) -> String {
 /// else stays as the client sent it.
 ///
 /// `scope` is the pushed one, for the consent page, which reads what it asks
-/// about from the `return_to`; the authorization endpoint ignores it beside a
-/// `request_uri`.
+/// about from the `return_to`; `None` when nothing was pushed or another page
+/// follows. The query's own is dropped either way: the authorization endpoint
+/// ignores it beside a `request_uri`, so the page must not ask about it.
 ///
 /// A `redirect_uri` in the query is replaced by the pushed one. Beside a
 /// `request_uri` it only says where a refusal of that `request_uri` is sent, so
@@ -401,8 +402,7 @@ pub fn resume_query(
     let mut names_redirect = false;
     for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
         match name.as_ref() {
-            "request_uri" => {}
-            "scope" if scope.is_some() => {}
+            "request_uri" | "scope" => {}
             "redirect_uri" => names_redirect = true,
             _ => {
                 resumed.append_pair(&name, &value);
@@ -859,7 +859,7 @@ mod tests {
         let query = "client_id=a&request_uri=urn%3Aold&scope=x&tenant_id=t&axiam_login_hop=h";
         assert_eq!(
             resume_query(query, "urn:new", pushed, None),
-            "client_id=a&scope=x&tenant_id=t&axiam_login_hop=h&request_uri=urn%3Anew"
+            "client_id=a&tenant_id=t&axiam_login_hop=h&request_uri=urn%3Anew"
         );
         assert_eq!(
             resume_query(query, "urn:new", pushed, Some("openid email")),

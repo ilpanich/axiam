@@ -176,8 +176,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The consent screen shows the application's name and the origin the sign-in returns to, beside its
   `client_id`. The name of a self-registered application is marked as unchecked. Both come from the
   registration, through the new `GET /api/v1/account/consents/oidc-client`. For a pushed request every
-  registered origin is listed, whatever `redirect_uri` stands beside the `request_uri`. The user can allow
-  once the server has answered
+  registered origin is listed, whatever `redirect_uri` stands beside the `request_uri`, and a `scope` there
+  is not asked about. The user can allow once the server has answered
   ([#1114](https://github.com/ilpanich/axiam/issues/1114)).
 - `GET /api/v1/organizations` lists every organization to a deployment operator signed in to AXIAM itself
   (the conditions of creating one); everyone else still gets their own only. It is a list: another

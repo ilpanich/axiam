@@ -302,7 +302,8 @@ The relying party pushes again and restarts. Two operational consequences:
   the 600 seconds FAPI 2.0 allows. The `request_uri` the client pushed stays
   spent. If AXIAM cannot store it, the relying party gets `server_error` and the
   user sees no sign-in page. For the consent page, the `return_to` also carries
-  the pushed `scope`. A `redirect_uri` the client's query named is replaced in
+  the pushed `scope`, if one was pushed; a `scope` in the client's query is
+  dropped, because it does not count beside a `request_uri`. A `redirect_uri` the client's query named is replaced in
   the `return_to` by the pushed one.
 
 ### A handle that is already dead never reaches the sign-in page

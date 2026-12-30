@@ -2345,6 +2345,87 @@ async fn s2r3_a_pushed_request_survives_the_consent_page() {
     }
 }
 
+/// A client that registered itself pushes no `scope` and names one beside the
+/// `request_uri`. The server ignores it, so the consent page must not ask about
+/// it: the answer would be recorded for scopes nobody requested. Directly, and
+/// after a pushed `prompt=login` that sent a signed-in browser away first.
+#[actix_web::test]
+async fn s2r3_a_scope_that_was_not_pushed_does_not_reach_the_consent_page() {
+    let fx = setup().await;
+    let auth = test_auth_config();
+    let app = test_app!(fx.db, auth);
+    let admin = admin_jwt(&auth, &fx);
+    enable_sensitive_scopes(&fx).await;
+
+    for sent_away in [false, true] {
+        let (client_id, secret) = create_client_with_secret(&app, &admin, sensitive_client()).await;
+        run(&fx, "UPDATE oauth2_client SET managed_by = 'dcr'").await;
+        let prompt = if sent_away { "&prompt=login" } else { "" };
+        let push = base_query(&client_id, "").replace("&scope=", "");
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/oauth2/par?tenant_id={}", fx.tenant_id))
+            .insert_header(("Content-Type", "application/x-www-form-urlencoded"))
+            .set_payload(format!("{push}&client_secret={secret}{prompt}"))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 201);
+        let pushed: serde_json::Value = test::read_body_json(resp).await;
+        let mut query = format!(
+            "client_id={client_id}&scope=openid+address&request_uri={}&tenant_id={}",
+            pushed["request_uri"].as_str().unwrap(),
+            fx.tenant_id
+        );
+
+        let mut token = session_token(&fx, &auth).await;
+        let mut jar = String::new();
+        let mut arrive = async |query: &str, token: &str| {
+            let req = test::TestRequest::get()
+                .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+                .uri(&format!("/oauth2/authorize?{query}"))
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .insert_header(("Cookie", jar.trim_end_matches("; ").to_owned()))
+                .to_request();
+            let resp = test::call_service(&app, req).await;
+            for cookie in resp.response().cookies_0_18() {
+                jar.push_str(&format!("{}={}; ", cookie.name(), cookie.value()));
+            }
+            location(&resp)
+        };
+        let back = |loc: &str| {
+            let return_to = query_param(loc, "return_to").unwrap();
+            return_to.split_once('?').unwrap().1.to_owned()
+        };
+        if sent_away {
+            let loc = arrive(&query, &token).await;
+            assert!(loc.starts_with("/login?"), "{loc}");
+            query = back(&loc);
+            // A sign-in later than the first leg.
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            token = session_token(&fx, &auth).await;
+        }
+        let loc = arrive(&query, &token).await;
+        assert!(
+            loc.starts_with("/consent?"),
+            "sent away: {sent_away}: {loc}"
+        );
+        let query = back(&loc);
+        assert_eq!(
+            query_param(&format!("/?{query}"), "scope"),
+            None,
+            "sent away: {sent_away}: {query}"
+        );
+
+        // What the page then records is what the request is held to.
+        assert_eq!(grant_consent(&app, &token, &client_id, &[]).await, 200);
+        let loc = arrive(&query, &token).await;
+        assert!(
+            loc.starts_with(REDIRECT_URI) && query_param(&loc, "code").is_some(),
+            "sent away: {sent_away}: {loc}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // #1114: what the consent screen may show about a client
 // ---------------------------------------------------------------------------

@@ -483,7 +483,8 @@ the new SDK:
 - **The two exports return their content.** `privacy.download_export` and `tenants.export_audit` returned nothing
   until 1.8, although the personal export's link works only once. Java, Kotlin and C# applications must be
   recompiled; Go and Rust code that uses the old result must be adapted.
-- **C and C++: recompile.** Public structures grew; the C library is `libaxiam.so.6` (was `.5`).
+- **C and C++: recompile.** Public structures grew; the libraries are `libaxiam.so.6` (was `.5`) and
+  `libaxiam_cpp.so.9` (was `.8`).
 - **Generated types have new optional members.** Kotlin code must be recompiled. Go literals without field names,
   Rust struct literals without a rest, and PHP calls that pass optional constructor arguments by position need a
   change.

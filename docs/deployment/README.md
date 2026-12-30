@@ -1142,7 +1142,7 @@ settings. Empty means unset.
 |---|---|---|
 | `AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM` | `jwt_next_public_keys_pem` | Public keys that are published and accepted, and do not sign yet. One or more PEM blocks. |
 | `AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM` | `jwt_previous_public_keys_pem` | Public keys that no longer sign, still published and accepted. One or more PEM blocks. |
-| `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` | plain setting, not a secret | RFC 3339 time, such as `2030-01-31T12:00:00Z`. After it, the previous keys are neither accepted nor published. Unset: until you remove them, with a warning at each start. |
+| `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` | plain setting, not a secret | RFC 3339 time, such as `2030-01-31T12:00:00Z`. After it, the previous keys are neither accepted nor published. Unset: until you remove them, with a warning at each start. Set while no previous key is configured: also a warning at each start, because a date left in place applies to the next change. |
 
 Only **public** keys go into the first two: the server refuses to start with a
 private key there. It also refuses to start when the two halves of the active

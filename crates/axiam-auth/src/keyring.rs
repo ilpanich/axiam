@@ -198,7 +198,21 @@ impl JwtKeyring {
             ));
         }
 
-        if !previous.is_empty() {
+        if previous.is_empty() {
+            match retired_until {
+                None => {}
+                Some(until) if until <= now => warnings.push(format!(
+                    "{PREVIOUS_KEYS_UNTIL_VAR} has passed and no previous key is configured: \
+                     clear it. Left in place, a key moved to {previous_var} at the next change is \
+                     refused at once, and so is every token it signed"
+                )),
+                Some(_) => warnings.push(format!(
+                    "{PREVIOUS_KEYS_UNTIL_VAR} is set and no previous key is configured: clear it, \
+                     or renew it before the next change, at which the previous key is accepted only \
+                     until then"
+                )),
+            }
+        } else {
             match retired_until {
                 None => warnings.push(format!(
                     "{previous_var} is set without {PREVIOUS_KEYS_UNTIL_VAR}: tokens signed with \
@@ -206,7 +220,8 @@ impl JwtKeyring {
                 )),
                 Some(until) if until <= now => warnings.push(format!(
                     "{PREVIOUS_KEYS_UNTIL_VAR} has passed: the keys in {previous_var} are neither \
-                     accepted nor published and can be removed"
+                     accepted nor published and can be removed. Remove the date too: left in \
+                     place, it refuses the old key at once at the next change"
                 )),
                 Some(_) => {}
             }
@@ -753,11 +768,11 @@ mod tests {
         let (active, other) = (pair(), pair());
         let both = format!("{}\n{}", active.1, other.1);
         let until = (Utc::now() + Duration::hours(1)).to_rfc3339();
-        for (next, previous, kept) in [
-            (both.as_str(), "", JwtKeyState::Pending),
-            ("", both.as_str(), JwtKeyState::Retired),
+        for (next, previous, until, kept) in [
+            (both.as_str(), "", "", JwtKeyState::Pending),
+            ("", both.as_str(), until.as_str(), JwtKeyState::Retired),
         ] {
-            let (ring, warnings) = load(&config(&active, next, previous, &until)).unwrap();
+            let (ring, warnings) = load(&config(&active, next, previous, until)).unwrap();
             assert_eq!(states(&ring), [JwtKeyState::Active, kept]);
             assert_eq!(warnings.len(), 1);
             assert!(warnings[0].contains("the active JWT key"));
@@ -814,6 +829,22 @@ mod tests {
             let (_, warnings) = load(&config(&pair(), "", &old.1, &until)).unwrap();
             assert_eq!(warnings.len(), 1);
             assert!(warnings[0].contains(says));
+            assert_eq!(warnings[0].contains("next change"), !until.is_empty());
+        }
+    }
+
+    /// A date left over from an earlier change would end every old token at the
+    /// next one, so the operator hears of it while nothing depends on it yet.
+    #[test]
+    fn an_end_date_without_a_previous_key_is_a_warning() {
+        for (until, says) in [
+            (Utc::now() - Duration::seconds(1), "has passed"),
+            (Utc::now() + Duration::hours(1), "before the next change"),
+        ] {
+            let (_, warnings) = load(&config(&pair(), "", "", &until.to_rfc3339())).unwrap();
+            assert_eq!(warnings.len(), 1, "{says}");
+            assert!(warnings[0].contains(PREVIOUS_KEYS_UNTIL_VAR));
+            assert!(warnings[0].contains("no previous key") && warnings[0].contains(says));
         }
     }
 

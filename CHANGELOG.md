@@ -185,6 +185,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A webhook delivery that failed after the host had resolved (refused connection, TLS, timeout) is logged as
   "the request failed" with that kind, not as "failed to resolve host".
+- The server warns at start when `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` is set and no previous JWT key is
+  configured. A date left over from an earlier change ends every old token at the next one.
 - The text of a failed outbound request no longer holds the URL. The back-channel logout log printed it, query
   included.
 - Benchmarks: `grpc_admin_validate.js` measured a refusal. It signed in as a user, which

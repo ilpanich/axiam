@@ -11816,6 +11816,16 @@ was an `Update`.)*
   - Nothing is restored after a `404` on the unassign (above), nor for a `Remove`.
   - The rule cannot outlive the process or the language's runtime; the README sentence above still
     stands.
+  - A **definite** refusal of the unassign (an answer that says the binding was not removed, or a refusal
+    by the SDK itself) needs no restore, cancelled or not: nothing was removed, and a restore could grant
+    again what somebody else has just taken away.
+  - Closing the client (§18), signing out, or signing in as somebody else ends the pair too: these rules
+    win, and what is left of the pair is refused locally. The README says so, and says that an application
+    which wants to close or sign out waits for `apply` first. An SDK whose cancelled `apply` returns only
+    after the pair has ended meets this by itself for a caller that closes afterwards.
+  - Where nobody receives the result of the pair any more, and it ended without the binding in place or
+    without knowing, the SDK writes one error to its log or telemetry (§19) that names the role, the subject
+    and the resource, when it has either; it holds no token (§7).
   - An SDK whose language or API cannot cancel an `apply` has nothing to implement.
 - **A removal whose answer never came (contract 1.76, informative; no rule).** When the unassign times out
   or its connection breaks without a cancellation, the SDK reports the failure of that step and attempts no

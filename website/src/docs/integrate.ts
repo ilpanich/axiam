@@ -126,6 +126,10 @@ export const INTEGRATE_PAGES: DocPage[] = [
         type: "note",
         text: "A machine-audience token whose `sub_kind` is not `service_account` — an OAuth2 client's, or a user's token narrowed to `axiam:m2m` by token exchange — is refused on these routes with `401`, on `/authz/check` too. The full rule set is in [the API guide](https://github.com/ilpanich/axiam/blob/main/docs/api/README.md#authentication--who-may-call-which-route); creating the account and assigning its roles is on [Service accounts](#/docs/service-accounts).",
       },
+      {
+        type: "p",
+        text: "**The caller is judged before the body.** Since 1.9.0, on every route of `/api/v1`, `/scim/v2`, `/uma2` and `/ssf/v1` that authenticates its caller, a session that is over is `401` and a missing permission is `403` before the body is read. The body must then arrive within 30 seconds, or the answer is `408`.",
+      },
       { type: "h", id: "recent", text: "Endpoints added since 1.0.0-beta12" },
       {
         type: "api",
@@ -1185,7 +1189,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
       { type: "h", id: "sync", text: "Sync, disabling and deleting" },
       {
         type: "p",
-        text: "A job on the server's cleanup schedule keeps accounts in step with the directory while it is enabled. An entry that vanished or was disabled sets the account `Inactive` — never `Deleted` — and revokes its sessions; nothing is ever re-enabled, created or linked by the job. A full run that would deactivate more than 10% of a tenant's directory accounts (and at least 5) applies nothing and reports `safety_valve`. `GET …/directory/sync-status` shows the last result and times.",
+        text: "A job on the server's cleanup schedule keeps accounts in step with the directory while it is enabled. An entry that vanished or was disabled sets the account `Inactive` — never `Deleted` — and revokes its sessions; nothing is ever re-enabled, created or linked by the job. The provider links of an account whose entry vanished are deleted only after it has been missing for `link_deletion_grace_days` (7 by default, 0 to 365; `0` deletes them at the next full run). A full run that would deactivate more than 10% of a tenant's directory accounts (and at least 5) applies nothing and reports `safety_valve`. `GET …/directory/sync-status` shows the last result and times.",
       },
       {
         type: "note",

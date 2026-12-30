@@ -1031,8 +1031,19 @@ export const OAUTH2_PAGES: DocPage[] = [
       {
         type: "api",
         endpoints: [
-          { method: "GET", path: "/oauth2/end_session", summary: "End the session and redirect the browser back.", public: true },
+          { method: "GET", path: "/oauth2/end_session", summary: "Start a logout. Answers `302` to the page below, which finishes it.", public: true },
+          { method: "GET", path: "/oauth2/authorize/logout", summary: "Finish the logout: ask the person if needed, then redirect or show the signed-out page.", public: true },
+          { method: "POST", path: "/oauth2/authorize/logout", summary: "The person's answer to the question.", public: true },
         ],
+      },
+      {
+        type: "p",
+        text: "AXIAM signs the browser out without a question only when `id_token_hint` is valid and names the browser's current session. Otherwise, while the browser still holds a live session, it asks \"Do you want to sign out?\" (RP-Initiated Logout 1.0 §2), and the person may stay signed in, so your `post_logout_redirect_uri` is not certain to be called. When that URI is not registered, the signed-out page says so.",
+      },
+      {
+        type: "code",
+        caption: "a logout with no question",
+        code: "GET /oauth2/end_session?tenant_id={uuid}\n    &id_token_hint={id_token}\n    &post_logout_redirect_uri=https://app.acme.dev/signed-out\n    &state={state}",
       },
       {
         type: "note",
@@ -1114,7 +1125,7 @@ export const OAUTH2_PAGES: DocPage[] = [
       },
       {
         type: "p",
-        text: "A client carrying `require_par` is then refused at `/oauth2/authorize` if it arrives with **no** `request_uri`, so the constraint holds at use as well as at registration. Parameters sent *beside* a `request_uri` are ignored rather than refused — see [Pushed authorization](#/docs/par).",
+        text: "A client carrying `require_par` is then refused at `/oauth2/authorize` if it arrives with **no** `request_uri`, so the constraint holds at use as well as at registration. The refusal is `invalid_request`, redirected to the `redirect_uri` when the client registered it (up to 1.8.0 it was answered in place; any other URI still is). Parameters sent *beside* a `request_uri` are ignored rather than refused — see [Pushed authorization](#/docs/par).",
       },
       {
         type: "note",
@@ -1317,7 +1328,7 @@ Content-Type: application/json
       { type: "h", id: "fapi", text: "Required for FAPI 2.0" },
       {
         type: "p",
-        text: "Registering a client with `profile: \"fapi2\"` forces `require_par`, and a client with `require_par` set is **refused** at `/oauth2/authorize` when it sends **no** `request_uri` at all. A FAPI 2.0 client therefore cannot authorize any other way — which is the intent: the profile is a constraint bundle a client cannot half-apply. Inline parameters sent *beside* a `request_uri` are ignored rather than refused, as above.",
+        text: "Registering a client with `profile: \"fapi2\"` forces `require_par`, and a client with `require_par` set is **refused** at `/oauth2/authorize` when it sends **no** `request_uri` at all: `invalid_request` at its registered `redirect_uri`, or an error page for any other URI. A FAPI 2.0 client therefore cannot authorize any other way — which is the intent: the profile is a constraint bundle a client cannot half-apply. Inline parameters sent *beside* a `request_uri` are ignored rather than refused, as above.",
       },
       { type: "h", id: "sdks", text: "From an SDK" },
       {

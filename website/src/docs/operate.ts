@@ -487,6 +487,11 @@ export const OPERATE_PAGES: DocPage[] = [
             href: "https://github.com/ilpanich/axiam/blob/main/docs/security/algorithm-break.md",
             note: "The incident runbook: what each algorithm protects, what you can do by configuration, and what needs a new release.",
           },
+          {
+            label: "Cryptographic bill of materials (CBOM)",
+            href: "https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#software-bill-of-materials-sbom-and-cbom",
+            note: "Since 1.9.0 each release publishes `axiam.cbom.cdx.json` (CycloneDX 1.6): the algorithms the server uses, for what, and the crates behind them.",
+          },
         ],
       },
       { type: "h", id: "local", text: "Local development" },
@@ -734,6 +739,11 @@ export const OPERATE_PAGES: DocPage[] = [
       {
         type: "note",
         text: "In the admin console the list is edited in three places: the organization's **Settings** tab (the baseline), a tenant's own **Settings** page (shown as the effective list the server reads back), and the tenant detail page's **Security Overrides** panel. In that panel the two states that look alike are not: *Override Server certificate names* unchecked means \"follow the organization\", and checked with no entries means \"this tenant issues none\".",
+      },
+      { type: "h", id: "mail-templates", text: "Mail templates" },
+      {
+        type: "p",
+        text: "Since 1.9.0 an organization and a tenant can read, replace and reset each mail template, in the admin console or under `/api/v1/organizations/{org_id}/email-templates` and `/api/v1/tenants/{tenant_id}/email-templates` (`email_config:read`, `email_config:write`). A save is refused when it uses a placeholder its mail is not given, or drops or misplaces the link its mail needs.",
       },
       {
         type: "links",

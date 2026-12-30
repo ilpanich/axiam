@@ -382,7 +382,10 @@ logout is upstream of the limit: an unverifiable `id_token_hint` ends nothing.
 ## SDK support
 
 `CONTRACT.md` §12.7 specifies the RP side: `logout_url` builds the redirect,
-`verify_logout_token` validates what the OP pushed.
+`verify_logout_token` validates what the OP pushed. Pass `logout_url` the ID
+token of the session being ended: without a valid hint for the browser's current
+session AXIAM [asks the person](#when-the-person-is-asked) (1.9.0), who may stay
+signed in.
 
 ## Errors
 

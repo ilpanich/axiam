@@ -376,9 +376,10 @@ What ships (B5; the discovery fields below are advertised by
 `crates/axiam-oauth2/src/oidc.rs`):
 
 - **RP-Initiated Logout 1.0** — `GET`/`POST /oauth2/end_session`, advertised as
-  `end_session_endpoint`. It ends the session named by `id_token_hint` (or the
-  browser's own AXIAM cookie when there is no verifiable hint) and redirects
-  only to an exact match against the client's `post_logout_redirect_uris`.
+  `end_session_endpoint`. It ends the session named by `id_token_hint` and
+  redirects only to an exact match against the client's
+  `post_logout_redirect_uris`. Without a verifiable hint for the browser's own
+  live session it asks the person first, on `/oauth2/authorize/logout` (1.9.0).
 - **Back-Channel Logout 1.0** — on logout AXIAM POSTs a signed logout token to
   each participating client's registered `backchannel_logout_uri` (one token per
   client, `sid` always present, 120 s lifetime). Discovery advertises

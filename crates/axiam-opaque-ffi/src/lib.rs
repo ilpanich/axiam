@@ -52,6 +52,7 @@ use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use axiam_opaque::{AxiamKsf, ClientLoginState, ClientRegistrationState};
+use zeroize::Zeroize;
 
 thread_local! {
     static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
@@ -99,8 +100,18 @@ unsafe fn read_str<'a>(ptr: *const c_char, label: &str) -> Result<&'a str, Strin
         .map_err(|_| format!("{label} must be valid UTF-8"))
 }
 
-fn to_c_string(value: &str) -> Result<CString, String> {
-    CString::new(value).map_err(|_| "value contained an interior NUL".to_string())
+/// The C copy of a protocol message or key. `value` is wiped: all of them are
+/// derived from the password (CONTRACT §23.4 rule 8).
+fn to_c_string(mut value: String) -> Result<CString, String> {
+    let copy =
+        CString::new(value.as_str()).map_err(|_| "value contained an interior NUL".to_string());
+    value.zeroize();
+    copy
+}
+
+/// Release a string made by [`to_c_string`], wiped.
+fn wipe(value: CString) {
+    value.into_bytes_with_nul().zeroize();
 }
 
 /// Write `value` to an out-parameter the caller supplied, or nothing for a
@@ -114,13 +125,15 @@ unsafe fn write_out(out: *mut *mut c_char, value: *mut c_char) {
     }
 }
 
-/// Hand `value` to the caller through an out-parameter it asked for.
+/// Hand `value` to the caller through an out-parameter it asked for, or wipe it.
 ///
 /// # Safety
 /// As [`write_out`].
 unsafe fn give_out(out: *mut *mut c_char, value: CString) {
     if !out.is_null() {
         unsafe { write_out(out, value.into_raw()) };
+    } else {
+        wipe(value);
     }
 }
 
@@ -128,7 +141,7 @@ unsafe fn give_out(out: *mut *mut c_char, value: CString) {
 // Memory
 // ---------------------------------------------------------------------------
 
-/// Release a string returned by this library.
+/// Wipe and release a string returned by this library.
 ///
 /// Passing `NULL` is a no-op, so a caller can free unconditionally after a
 /// failed call.
@@ -139,7 +152,7 @@ unsafe fn give_out(out: *mut *mut c_char, value: CString) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn axiam_opaque_string_free(ptr: *mut c_char) {
     if !ptr.is_null() {
-        drop(unsafe { CString::from_raw(ptr) });
+        wipe(unsafe { CString::from_raw(ptr) });
     }
 }
 
@@ -240,7 +253,7 @@ pub unsafe extern "C" fn axiam_opaque_registration_start(
         let password = unsafe { read_str(password, "password") }?;
         let (state, request) =
             ClientRegistrationState::start(password).map_err(|e| e.to_string())?;
-        unsafe { give_out(out_request, to_c_string(&request)?) };
+        unsafe { give_out(out_request, to_c_string(request)?) };
         Ok(Box::into_raw(Box::new(AxiamOpaqueRegistration(state))))
     })
 }
@@ -288,8 +301,8 @@ pub unsafe extern "C" fn axiam_opaque_registration_finish(
             .finish(password, response, &ksf.0)
             .map_err(|e| e.to_string())?;
 
-        let record = to_c_string(&outcome.record)?;
-        unsafe { give_out(out_export_key, to_c_string(&outcome.export_key)?) };
+        let record = to_c_string(outcome.record)?;
+        unsafe { give_out(out_export_key, to_c_string(outcome.export_key)?) };
         Ok(record.into_raw())
     })
 }
@@ -329,7 +342,7 @@ pub unsafe extern "C" fn axiam_opaque_login_start(
         }
         let password = unsafe { read_str(password, "password") }?;
         let (state, ke1) = ClientLoginState::start(password).map_err(|e| e.to_string())?;
-        unsafe { give_out(out_ke1, to_c_string(&ke1)?) };
+        unsafe { give_out(out_ke1, to_c_string(ke1)?) };
         Ok(Box::into_raw(Box::new(AxiamOpaqueLogin(state))))
     })
 }
@@ -381,10 +394,10 @@ pub unsafe extern "C" fn axiam_opaque_login_finish(
             .finish(password, ke2, &ksf.0)
             .map_err(|e| e.to_string())?;
 
-        let ke3 = to_c_string(&outcome.ke3)?;
-        let export_key = to_c_string(&outcome.export_key)?;
+        let ke3 = to_c_string(outcome.ke3)?;
+        let export_key = to_c_string(outcome.export_key)?;
         unsafe {
-            give_out(out_session_key, to_c_string(&outcome.session_key)?);
+            give_out(out_session_key, to_c_string(outcome.session_key)?);
             give_out(out_export_key, export_key);
         }
         Ok(ke3.into_raw())

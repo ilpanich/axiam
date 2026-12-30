@@ -577,7 +577,7 @@ H-112 come first in the next round. The list: [residuals-after-1.9.0.md](residua
 | H-076 | Missing in all seven SDKs with AMQP, not in four. Go `729aa9d`, Python `5525dac`, TypeScript `3871eb9`, Java `69b4e68`, C# `942be28`, PHP `14aac67`; Rust with the contract update. New rule in contract 1.76, section 8 |
 | H-077 | Rust, with the contract update |
 | H-081 | Java `d671a7f`; Kotlin had it too, `62ec8e1` |
-| H-095 | C++ `33c33e3`; the shared OPAQUE library is still to be done |
+| H-095 | C++ `33c33e3`. The shared OPAQUE library too, in this repository: a test that watches the allocator failed before and passes now |
 | H-096 | Already fixed before this round |
 | H-115 | The signature header was strict already. Python was lenient in the separate timestamp header, `3c7847d` |
 

@@ -963,7 +963,7 @@ dependencies = [
 name = "axiam-core"
 version = "1.8.0"
 dependencies = [
- "aes-gcm 0.11.1",
+ "aes-gcm",
  "base64 0.23.1",
  "chrono",
  "hmac 0.13.0",
@@ -1155,6 +1155,7 @@ version = "1.8.0"
 dependencies = [
  "axiam-opaque",
  "getrandom 0.4.4",
+ "zeroize",
 ]
 
 [[package]]
@@ -1235,7 +1236,7 @@ dependencies = [
  "actix-rt",
  "actix-tls",
  "actix-web",
- "aes-gcm 0.11.1",
+ "aes-gcm",
  "arc-swap",
  "axiam-amqp",
  "axiam-api-grpc",

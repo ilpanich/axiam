@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The OPAQUE C library (`axiam-opaque-ffi`), which eight SDKs use, wipes its copies of protocol messages and
+  keys before it releases them, in `axiam_opaque_string_free` too. The interface is unchanged.
 - **Breaking.** The server refuses to start when `AXIAM__AUTH__JWT_PRIVATE_KEY_PEM` and
   `AXIAM__AUTH__JWT_PUBLIC_KEY_PEM` are not two halves of one key pair. Until now it started, signed tokens
   and refused every one of them itself. An error about a JWT key names the setting and shows nothing of its

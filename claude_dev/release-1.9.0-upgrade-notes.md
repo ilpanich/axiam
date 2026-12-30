@@ -466,3 +466,34 @@ account that is locked by an administrator, or after a reported address change, 
 
 **What to do.** Check the recipients and the window of these rules before the upgrade. During a rolling upgrade a
 lockout on a 1.8 replica is not reported.
+
+## Known limit: broker work can stop after a network partition
+
+If the connection to RabbitMQ breaks silently at the wrong moment, the broker library can deadlock: queued
+authorization requests, audit events, mails and webhooks of that replica stop. This is so in 1.8.0 too, and the fix
+is planned for a later release.
+
+**What to do.** If they do not start again after a network failure, restart AXIAM.
+
+## SDKs (contract 1.76)
+
+The changelog of each SDK is the full list. An SDK of 1.8 keeps working with AXIAM 1.9.0. When an application takes
+the new SDK:
+
+- **The two exports return their content.** `privacy.download_export` and `tenants.export_audit` returned nothing
+  until 1.8, although the personal export's link works only once. Java, Kotlin and C# applications must be
+  recompiled; Go and Rust code that uses the old result must be adapted.
+- **C and C++: recompile.** Public structures grew; the C library is `libaxiam.so.6` (was `.5`).
+- **Generated types have new optional members.** Kotlin code must be recompiled. Go literals without field names,
+  Rust struct literals without a rest, and PHP calls that pass optional constructor arguments by position need a
+  change.
+- **Redirects.** A read is followed at most within the address of the base URL, or from `http` on port 80 to `https`
+  on port 443 of the same host; some SDKs follow none. Set the base URL to the address that answers.
+- **Broker.** A broker URL without a host is refused; it used to mean `localhost`. A consumer's tenant id must be a
+  UUID.
+- **Swift.** A missing organization or tenant id, and a redirected request for the signing keys, are a network
+  error; they were an authentication error.
+- **C# and Kotlin.** `UUID` forms of three operations whose parameter is a text are deprecated. A build that treats
+  warnings as errors stops there.
+- **Texts.** Answers of the middlewares and callbacks, and error texts, no longer repeat what the server, the link or
+  the application's own resolver said. Do not match on these texts.

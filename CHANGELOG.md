@@ -111,6 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A runbook for the break of a cryptographic algorithm, `docs/security/algorithm-break.md`: what is affected,
+  what an operator can do by configuration, what needs a new release, and what cannot be repaired
+  ([#1108](https://github.com/ilpanich/axiam/issues/1108)).
 - For contributors: `crates/axiam-core/src/crypto_policy.rs` lists every cryptographic algorithm the server
   uses, with its key and the files that use it. Tests and a CI gate keep the list true. No algorithm changed
   ([#1107](https://github.com/ilpanich/axiam/issues/1107)).

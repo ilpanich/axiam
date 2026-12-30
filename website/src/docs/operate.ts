@@ -479,6 +479,16 @@ export const OPERATE_PAGES: DocPage[] = [
         type: "p",
         text: "The construction that *would* defend against that is envelope encryption against a Transit-style API, where the plaintext key never leaves the KMS — at the cost of a network round trip per seal and open. The `SecretProvider` trait is the place to add it, and doing so requires no change to any authentication code.",
       },
+      {
+        type: "links",
+        links: [
+          {
+            label: "When a cryptographic algorithm breaks",
+            href: "https://github.com/ilpanich/axiam/blob/main/docs/security/algorithm-break.md",
+            note: "The incident runbook: what each algorithm protects, what you can do by configuration, and what needs a new release.",
+          },
+        ],
+      },
       { type: "h", id: "local", text: "Local development" },
       {
         type: "code",

@@ -59,6 +59,10 @@ gRPC (Protocol Buffers), and AMQP (AsyncAPI).
   listener's security decisions, and how the benchmark TLS profiles (p0–p3) map
   onto them
 
+- [`security/algorithm-break.md`](./security/algorithm-break.md) — incident
+  runbook: what to do when a cryptographic algorithm AXIAM uses is broken or
+  suspected to be
+
 ## Admin & PKI guides
 
 Task-oriented guides for operators and integrators.

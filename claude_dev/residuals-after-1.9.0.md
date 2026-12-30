@@ -121,6 +121,13 @@ that changes an answer, a default or a public type and therefore needs the maint
 
 - An unassign that times out without a cancellation leaves its outcome unknown in all eleven, and an
   assign that times out can be followed by a 409 to the restore that is reported as "holds NEITHER".
+- `kind: "none"` in the registry for operations that answer with a small JSON confirmation (at least eight:
+  the three certificate and key `revoke` operations and five of `privacy`); nothing irreplaceable is lost.
+- SDK exports: a gzip stream cut by a proxy before framing is returned as a short success in PHP, Python and
+  TypeScript; a browser can re-send the single-use `GET` itself; the exports have no size limit.
+- Python: the `httpx` logger writes every request URL at INFO, the export token included, when an application
+  enables it.
+- The run gates of the SDKs are not re-entrant: a synchronous hook that calls `plan` inside `apply` waits forever.
 - TypeScript: `listAll` does not end when a page's `items` is a string (a malformed answer); the other
   SDKs' walkers are to be checked.
 - Rust: an `apply` future that is kept but not polled holds other runs of the client off (documented).

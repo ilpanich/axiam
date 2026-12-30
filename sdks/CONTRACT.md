@@ -12137,6 +12137,11 @@ personal export is gone after one download, and an audit export opens the way to
 - The body never appears in an error, a log line, telemetry or the debug form of a client type: it holds
   personal data.
 - A transfer that breaks off is an error (`NetworkError`), never a short value.
+- The token of `download_export` is a secret while the link is unspent: no error of the call (text, cause,
+  debug form) and no log line of the SDK holds the token or the request URL. An HTTP library's own text often
+  quotes the URL.
+- The SDK's request timeout covers the transfer where the HTTP stack counts it so; the documentation of both
+  operations then says that a large export can need a longer timeout.
 - Status mapping and refresh are those of any other operation; the error of a failed call may carry the
   server's error message as everywhere else. `download_export` is **never retried** by §16, although it is
   a `GET`: the link is spent once the server has answered, and a retry after a broken transfer would report
@@ -12144,7 +12149,8 @@ personal export is gone after one download, and an audit export opens the way to
   has to be requested when the answer was lost.
 - **Required tests:** a body with a UTF-8 character and a trailing newline arrives byte for byte; a truncated
   body (shorter than its `Content-Length`) is an error where the HTTP stack lets the SDK see it; a `404`
-  maps as usual; `download_export` sends one request when the answer is a `503` or breaks off.
+  maps as usual; `download_export` sends one request when the answer is a `503` or breaks off, and after a refused
+  connection and a broken transfer the token is in no part of the error.
 
 Hand-written, once, per SDK:
 - the namespace handles and their §27.3 naming;

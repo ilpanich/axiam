@@ -582,6 +582,71 @@ captured per cell:
 Against 4.0.1 (what a supported deployment runs) and, for comparability with
 run 6c, 3.3.5.
 
+## 10. Index lookup versus graph arrow (prototype)
+
+An uncached check reads `has_role`, `member_of` and `grants` with
+`FROM edge WHERE in IN $from`, served by each edge table's unique index. The
+graph form is `FROM $from->edge`, which follows the edge pointers stored under
+the source record. Only the ancestor walk uses the graph today.
+
+`proto_authz.index` and `proto_authz.arrow` issue the statements of
+`authorization_inputs` and differ only in those `FROM … WHERE` parts.
+`db-query-bench proto-equal` checks that both return the same rows.
+
+### 10.1 Warm, SurrealDB 4.1.5 on surrealkv
+
+501,378 `has_role` edges, all flushed to SST files (about 280 MB) before the
+server started. HTTP engine, SDK 4.1.2, server on two cores, harness on the
+other two. Medians of five rounds, alternating which variant ran first.
+
+| subject | concurrency | DB CPU µs, index → arrow | p50 ms, index → arrow | checks/s, index → arrow |
+|---|---:|---:|---:|---:|
+| 7 direct roles + 1 via group, 36 grants | 1 | 3,596 → 3,040 (−15%) | 3.9 → 3.4 (−14%) | 250 → 291 |
+| | 16 | 2,580 → 2,357 (−9%) | 20.2 → 18.4 (−9%) | 773 → 845 |
+| 40 direct roles + 1 via group, 201 grants | 1 | 10,440 → 7,640 (−27%) | 11.1 → 8.2 (−26%) | 88 → 117 |
+| | 16 | 9,464 → 7,010 (−26%) | 79.7 → 50.0 (−37%) | 201 → 276 |
+
+For the 8-role subject the ranges of the five rounds overlap, so read −9% as a
+small gain, not as an exact figure. For the 41-role subject they do not.
+On the memory engine at c=16, CPU fell by 10% and 39% on 4.1.5 (101,378 edges,
+five rounds) and by 13% and 25% on 4.0.0 (four rounds).
+
+### 10.2 Cold, same database
+
+Before each pass the server was stopped, the OS page cache dropped and the
+server started again; then 300 random subjects with two roles each were checked
+once, one at a time. Three passes per variant.
+
+| | index | arrow |
+|---|---:|---:|
+| p50 ms per pass | 6.69, 7.13, 6.27 | 6.70, 6.50, 5.88 |
+| read from disk per pass, MB | 59–62 | 64–68 |
+
+No measurable difference: with cold data the time goes into loading blocks,
+which both forms need. The arrow form read slightly more.
+
+**A trap for anyone repeating this.** surrealkv keeps recent writes in memory
+and flushes them at about 90 MB. A small, freshly seeded database reads from
+memory even though it was started with `surrealkv:`; check that
+`sstables/` holds the data before calling a figure an on-disk one.
+
+### 10.3 What adopting it would involve
+
+Tried in a throwaway worktree, in `get_user_role_assignments`,
+`authorization_inputs` and `GRANTS_FOR_ROLES_SQL`; not merged.
+`authorization_inputs_test`, `authz_query_plan_test` and every `axiam-authz`
+suite passed.
+
+- **Row order changes.** The index returns a subject's assignments by role id
+  (UUIDv7, so creation order); the arrow returns them by edge id, which is
+  random. A decision does not depend on it (`evaluate_grants` scans for any
+  deny), but callers that list assignments would need an `ORDER BY`. Changing
+  only one of the two assignment reads fails `authorization_inputs_test` for
+  this reason.
+- **The plan tests must follow.** They hold their own copies of the statements,
+  so they stay green while pinning a form no longer issued.
+- **The unique indexes stay.** They are what refuses a duplicate edge.
+
 ## Appendix A. Upstream reproduction
 
 `tools/db-query-bench/upstream_repro.py`, 2,000 sequential requests per shape

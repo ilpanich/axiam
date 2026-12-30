@@ -478,3 +478,29 @@ h2 ^0.3.27, SurrealDB 4.1 brings bincode, and SurrealDB and the stable OPAQUE cr
 and arguments CI uses passes against the advisory database of that day. *Residuals:* pgp 0.23 has left the affected generation and can be taken by an ordinary
 dependency update. The licence exceptions have passed their date (2026-06-04) as well; the one for `actix-governor` (GPL-3.0-or-later in an Apache-2.0
 server) asks for a legal judgement and is the maintainer's to review.
+
+### Security review of wave 3
+
+Two independent reviews of `e7d45bb..b57a358`, one of the server's request path, one of mails, consent and passkeys. Nothing critical or high; three medium
+and five low findings, all fixed.
+
+- **Held-back body (medium, `0f08b8f`).** After C16 a caller could keep the body back without limit and so keep the permission it had at the start. Reading a
+  body now has 30 seconds, then `408` and the end of the connection; `/scim/v2` answers in its own error form.
+- **Pushed request on the consent page (medium, `d019b93`).** Beside a `request_uri` the page took the return address from the query. It now ignores that
+  copy, and the server replaces it with the pushed address. It is replaced and not dropped, because the authorization endpoint sends a refusal of a dead
+  `request_uri` there. Allow waits for the lookup.
+- **Mail templates (medium and low, `073ee1a`).** Styles that load something, form elements, unchecked conditional comments and characters directly after the
+  link are refused. Stricter than asked: placeholders in styles are refused too, and so is a full stop directly after the link.
+- **CA custody migration (low, `69997dd`; the defect is in 1.8.0 too).** After an ambiguous database error the migration could delete the only copy the row
+  would name a moment later. The copy is now deleted only when the write was certainly refused; otherwise it stays and a `WARN` says what to do. One existing
+  test asserted the old behaviour and was changed.
+- **Passkey fill (low, `5a72145`).** One row that cannot be decoded no longer stops the fill for all others.
+
+*Tests:* each fix has a test that failed on the unfixed code. The affected test files of api-rest, scim, pki, oauth2, email, auth and db pass, and 44 Vitest
+tests. *Not verified:* real mail clients, a real Vault or database fault, a held body over HTTP/2 or behind nginx, several replicas.
+
+### Contract 1.76, text
+
+`e0163cc` describes all client-visible changes of this round in one contract version: section 34.20 has the clause table, section 27.18 the management
+notes. The registry generator knows nine more operations (216 in 30 namespaces). `openapi.json` and `management-registry.json` are regenerated in wave 6,
+until then `gen-management-registry.py --check` fails on this branch.

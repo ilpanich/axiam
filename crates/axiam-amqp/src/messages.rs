@@ -869,3 +869,36 @@ mod tests {
         assert_eq!(beat["heartbeat"], true);
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn a_message_is_signed_as_the_registry_says() {
+        let key: [u8; 32] = *Uuid::new_v4().as_bytes().repeat(2).first_chunk().unwrap();
+        let mut mac = match find("amqp-signature").unwrap().current {
+            Alg::HmacSha256 => <HmacSha256 as hmac::KeyInit>::new_from_slice(&key).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        mac.update(b"{}");
+        assert!(sign_payload(&key, b"{}") == hex::encode(mac.finalize().into_bytes()));
+    }
+
+    #[test]
+    fn a_tenant_key_is_derived_as_the_registry_says() {
+        let (master, tenant) = (Uuid::new_v4(), Uuid::new_v4());
+        let entry = find("amqp-key-derivation").unwrap();
+        let mut key = vec![0; entry.parameter("output_bytes").unwrap() as usize];
+        let info = [DOMAIN_TAG, &[2], tenant.as_bytes()].concat();
+        match entry.current {
+            Alg::HkdfSha256 => Hkdf::<Sha256>::new(Some(APP_SALT), master.as_bytes())
+                .expand(&info, &mut key)
+                .unwrap(),
+            other => panic!("{other:?}"),
+        }
+        assert!(derive_tenant_key(master.as_bytes(), tenant, 2).to_vec() == key);
+    }
+}

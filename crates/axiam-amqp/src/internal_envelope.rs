@@ -751,3 +751,25 @@ pub(crate) mod tests {
         );
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn a_queue_key_is_derived_as_the_registry_says() {
+        let master = Uuid::new_v4();
+        let entry = find("amqp-key-derivation").unwrap();
+        let mut key = vec![0; entry.parameter("output_bytes").unwrap() as usize];
+        let info = [INTERNAL_DOMAIN_TAG, &[2], MAIL_PURPOSE.as_bytes()].concat();
+        match entry.current {
+            Alg::HkdfSha256 => Hkdf::<Sha256>::new(Some(APP_SALT), master.as_bytes())
+                .expand(&info, &mut key)
+                .unwrap(),
+            other => panic!("{other:?}"),
+        }
+        assert!(derive_internal_key(master.as_bytes(), 2, MAIL_PURPOSE).to_vec() == key);
+    }
+}

@@ -244,3 +244,28 @@ mod tests {
         );
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn a_code_is_made_as_the_registry_says() {
+        let entry = find("totp").unwrap();
+        let totp = build(Secret::generate().as_bytes().to_vec(), "AXIAM", "a").unwrap();
+        let algorithm = match totp.algorithm() {
+            Algorithm::SHA1 => Alg::HmacSha1,
+            other => panic!("{other:?} is not in the registry"),
+        };
+        assert_eq!(entry.allowed, [algorithm]);
+        assert_eq!(entry.parameter("digits"), Some(TOTP_DIGITS.into()));
+        assert_eq!(entry.parameter("skew_steps"), Some(TOTP_SKEW.into()));
+        assert_eq!(
+            entry.parameter("step_seconds").map(u64::from),
+            Some(TOTP_STEP_SECS)
+        );
+        assert_eq!(totp.next_step(0), TOTP_STEP_SECS);
+    }
+}

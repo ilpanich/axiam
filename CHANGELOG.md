@@ -111,6 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- For contributors: `crates/axiam-core/src/crypto_policy.rs` lists every cryptographic algorithm the server
+  uses, with its key and the files that use it. Tests and a CI gate keep the list true. No algorithm changed
+  ([#1107](https://github.com/ilpanich/axiam/issues/1107)).
 - Mail templates of an organization and of a tenant can be read, replaced and reset, over REST
   (`/api/v1/organizations/{org_id}/email-templates`, `/api/v1/tenants/{tenant_id}/email-templates`) and in the
   admin UI, under `email_config:read` and `email_config:write`. All twelve kinds can be stored; the database

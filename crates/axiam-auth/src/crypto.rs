@@ -86,3 +86,31 @@ mod tests {
         );
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    /// The MAC the registry names for `id`.
+    fn mac(id: &str, key: &[u8], input: &[u8]) -> Vec<u8> {
+        let mut mac = match find(id).unwrap().current {
+            Alg::HmacSha256 => <HmacSha256 as hmac::KeyInit>::new_from_slice(key).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        mac.update(input);
+        mac.finalize().into_bytes().to_vec()
+    }
+
+    #[test]
+    fn a_pseudonym_is_made_as_the_registry_says() {
+        let pepper: [u8; 32] = rand::random();
+        let (tenant, user) = (Uuid::new_v4(), Uuid::new_v4());
+        let input = [*tenant.as_bytes(), *user.as_bytes()].concat();
+        let id = "audit-pseudonym";
+        let len = find(id).unwrap().parameter("output_bytes").unwrap() as usize;
+        let expected = hex::encode(&mac(id, &pepper, &input)[..len]);
+        assert!(gdpr_pseudonym(&pepper, tenant, user) == format!("DELETED_USER_{expected}"));
+    }
+}

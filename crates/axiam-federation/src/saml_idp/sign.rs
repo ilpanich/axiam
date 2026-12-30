@@ -333,3 +333,33 @@ fn signature_child_references(parent: &libxml::tree::Node, id: &str) -> bool {
     let expected = format!("#{id}");
     matches!(references.as_slice(), [reference] if reference.get_attribute("URI").as_deref() == Some(expected.as_str()))
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn a_message_is_signed_as_the_registry_says() {
+        use openssl::hash::MessageDigest;
+        use samael::crypto::AllowedSignatureAlgorithm as Xml;
+
+        let entry = find("saml-signature-out").unwrap();
+        assert_eq!(entry.allowed, [entry.current]);
+        let (xml, digest) = match entry.current {
+            Alg::RsaPkcs1Sha256 => (Xml::RsaSha256, MessageDigest::sha256()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(SIG_RSA_SHA256, xml.signature_uri());
+        assert_eq!(DIGEST_SHA256, xml.digest_uri());
+
+        let key = openssl::rsa::Rsa::generate(2048)
+            .and_then(openssl::pkey::PKey::from_rsa)
+            .unwrap();
+        let signature = sign_octets("octets", &key.private_key_to_der().unwrap()).unwrap();
+        let mut verifier = openssl::sign::Verifier::new(digest, &key).unwrap();
+        verifier.update(b"octets").unwrap();
+        assert!(verifier.verify(&signature).unwrap());
+    }
+}

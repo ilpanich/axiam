@@ -4779,3 +4779,26 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
         assert_eq!(kid(&from_after), ed25519_jwk_kid(&new.1));
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    /// The digest the registry names for `id`.
+    fn digest(id: &str, input: &[u8]) -> Vec<u8> {
+        match find(id).unwrap().current {
+            Alg::Sha256 => Sha256::digest(input).to_vec(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn stored_tokens_are_digested_as_the_registry_says() {
+        let raw = generate_refresh_token();
+        let expected = hex::encode(digest("stored-token-digest", raw.as_bytes()));
+        assert!(hash_refresh_token(&raw) == expected);
+        assert!(hash_browser_session_token(&raw) == expected);
+    }
+}

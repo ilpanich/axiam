@@ -883,3 +883,38 @@ mod tests {
         }
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    fn mac(id: &str, key: &[u8], input: &[u8]) -> String {
+        match find(id).unwrap().current {
+            Alg::HmacSha256 => {
+                let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(key).unwrap();
+                mac.update(input);
+                hex::encode(mac.finalize().into_bytes())
+            }
+            Alg::HmacSha512 => {
+                let mut mac = <HmacSha512 as hmac::KeyInit>::new_from_slice(key).unwrap();
+                mac.update(input);
+                hex::encode(mac.finalize().into_bytes())
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_delivery_is_signed_as_the_registry_says() {
+        let secret = Uuid::new_v4().to_string();
+        let v1 = mac("webhook-signature-v1", secret.as_bytes(), b"7.{}");
+        let v2 = mac(
+            "webhook-signature-v2",
+            secret.as_bytes(),
+            b"axiam-webhook-v2\n7\nd\ne\n{}",
+        );
+        assert!(signature_header(&[secret], 7, "d", "e", b"{}") == format!("t=7,v1={v1},v2={v2}"));
+    }
+}

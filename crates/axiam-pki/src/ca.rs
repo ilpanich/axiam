@@ -2139,10 +2139,26 @@ fn verify_ec_csr_signature(
     csr: &x509_parser::certification_request::X509CertificationRequest<'_>,
     key_algorithm: &KeyAlgorithm,
 ) -> bool {
-    use aws_lc_rs::signature::{self, EcdsaVerificationAlgorithm, UnparsedPublicKey};
+    use aws_lc_rs::signature::UnparsedPublicKey;
 
     let hash = csr.signature_algorithm.algorithm.to_id_string();
-    let verifier: &'static EcdsaVerificationAlgorithm = match (key_algorithm, hash.as_str()) {
+    let Some(verifier) = ec_csr_verifier(key_algorithm, &hash) else {
+        return false;
+    };
+    let info = &csr.certification_request_info;
+    UnparsedPublicKey::new(verifier, &info.subject_pki.subject_public_key.data)
+        .verify(info.raw, &csr.signature_value.data)
+        .is_ok()
+}
+
+/// The verifier for an EC key and the OID of a request's signature algorithm.
+fn ec_csr_verifier(
+    key_algorithm: &KeyAlgorithm,
+    signature_oid: &str,
+) -> Option<&'static aws_lc_rs::signature::EcdsaVerificationAlgorithm> {
+    use aws_lc_rs::signature;
+
+    Some(match (key_algorithm, signature_oid) {
         // RFC 5758 §3.2 — ecdsa-with-SHA256 / SHA384 / SHA512.
         (KeyAlgorithm::EcdsaP384, "1.2.840.10045.4.3.2") => &signature::ECDSA_P384_SHA256_ASN1,
         (KeyAlgorithm::EcdsaP384, "1.2.840.10045.4.3.3") => &signature::ECDSA_P384_SHA384_ASN1,
@@ -2150,12 +2166,8 @@ fn verify_ec_csr_signature(
         (KeyAlgorithm::EcdsaP521, "1.2.840.10045.4.3.2") => &signature::ECDSA_P521_SHA256_ASN1,
         (KeyAlgorithm::EcdsaP521, "1.2.840.10045.4.3.3") => &signature::ECDSA_P521_SHA384_ASN1,
         (KeyAlgorithm::EcdsaP521, "1.2.840.10045.4.3.4") => &signature::ECDSA_P521_SHA512_ASN1,
-        _ => return false,
-    };
-    let info = &csr.certification_request_info;
-    UnparsedPublicKey::new(verifier, &info.subject_pki.subject_public_key.data)
-        .verify(info.raw, &csr.signature_value.data)
-        .is_ok()
+        _ => return None,
+    })
 }
 
 /// What an imported certificate actually says about itself.
@@ -2484,5 +2496,162 @@ mod import_tests {
         let (inline, locator) = split_stored(StoredCaKey::Referenced("axiam/ca/x".into()));
         assert_eq!(inline, None);
         assert_eq!(locator.as_deref(), Some("axiam/ca/x"));
+    }
+}
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn the_registry_lists_the_ec_request_signatures() {
+        const SHA: [(&str, &str); 5] = [
+            ("1.2.840.10045.4.1", "SHA1"),
+            ("1.2.840.10045.4.3.1", "SHA224"),
+            ("1.2.840.10045.4.3.2", "SHA256"),
+            ("1.2.840.10045.4.3.3", "SHA384"),
+            ("1.2.840.10045.4.3.4", "SHA512"),
+        ];
+        let mut ours = Vec::new();
+        for (key, curve) in [
+            (KeyAlgorithm::EcdsaP384, "P384"),
+            (KeyAlgorithm::EcdsaP521, "P521"),
+            (KeyAlgorithm::Ed25519, "Ed25519"),
+            (KeyAlgorithm::Rsa4096, "RSA"),
+        ] {
+            for (oid, sha) in SHA {
+                if ec_csr_verifier(&key, oid).is_some() {
+                    ours.push(match (curve, sha) {
+                        ("P384", "SHA256") => Alg::EcdsaP384Sha256,
+                        ("P384", "SHA384") => Alg::EcdsaP384Sha384,
+                        ("P384", "SHA512") => Alg::EcdsaP384Sha512,
+                        ("P521", "SHA256") => Alg::EcdsaP521Sha256,
+                        ("P521", "SHA384") => Alg::EcdsaP521Sha384,
+                        ("P521", "SHA512") => Alg::EcdsaP521Sha512,
+                        other => panic!("{other:?} is not in the registry"),
+                    });
+                }
+            }
+        }
+        assert_eq!(ours, find("x509-request-signature").unwrap().allowed);
+    }
+
+    /// x509-parser says `SignatureUnsupportedAlgorithm` before it looks at a
+    /// signature, so a signature of zeros is enough to ask what it supports.
+    #[test]
+    fn the_registry_lists_what_x509_parser_verifies() {
+        use x509_parser::der_parser::asn1_rs::BitString;
+        use x509_parser::error::X509Error;
+        use x509_parser::prelude::FromDer;
+        use x509_parser::x509::{AlgorithmIdentifier, SubjectPublicKeyInfo};
+
+        fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag, u8::try_from(content.len()).unwrap()];
+            out.extend_from_slice(content);
+            out
+        }
+        let algorithm = |oid: &[u8], parameters: &[u8]| {
+            der(0x30, &[der(0x06, oid), parameters.to_vec()].concat())
+        };
+        // RFC 8017: sha*WithRSAEncryption is pkcs-1 and one more byte.
+        let rsa = |last: u8| {
+            let oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, last];
+            algorithm(&oid, &[0x05, 0x00])
+        };
+        // RSASSA-PSS names the hash in its parameters.
+        let pss = |hash: &[u8]| {
+            let oid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a];
+            algorithm(&oid, &der(0x30, &der(0xa0, &algorithm(hash, &[]))))
+        };
+        let sha2 = |last: u8| [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, last];
+        // RFC 5758: ecdsa-with-SHA2 is one arc and one more byte.
+        let ecdsa = |last: u8| algorithm(&[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, last], &[]);
+
+        let key = |alg| {
+            use rcgen::PublicKeyData;
+            rcgen::KeyPair::generate_for(alg)
+                .unwrap()
+                .subject_public_key_info()
+        };
+        let ed25519 = key(&rcgen::PKCS_ED25519);
+        let p256 = key(&rcgen::PKCS_ECDSA_P256_SHA256);
+        let p384 = key(&rcgen::PKCS_ECDSA_P384_SHA384);
+        let p521 = key(&rcgen::PKCS_ECDSA_P521_SHA512);
+
+        // Only the EC rows depend on the key.
+        let candidates = [
+            (Some(Alg::RsaPkcs1Sha256), rsa(0x0b), &ed25519),
+            (Some(Alg::RsaPkcs1Sha384), rsa(0x0c), &ed25519),
+            (Some(Alg::RsaPkcs1Sha512), rsa(0x0d), &ed25519),
+            (Some(Alg::RsaPssSha256), pss(&sha2(1)), &ed25519),
+            (Some(Alg::RsaPssSha384), pss(&sha2(2)), &ed25519),
+            (Some(Alg::RsaPssSha512), pss(&sha2(3)), &ed25519),
+            (Some(Alg::EcdsaP256Sha256), ecdsa(2), &p256),
+            (Some(Alg::EcdsaP256Sha384), ecdsa(3), &p256),
+            (Some(Alg::EcdsaP256Sha512), ecdsa(4), &p256),
+            (Some(Alg::EcdsaP384Sha256), ecdsa(2), &p384),
+            (Some(Alg::EcdsaP384Sha384), ecdsa(3), &p384),
+            (Some(Alg::EcdsaP384Sha512), ecdsa(4), &p384),
+            (Some(Alg::EcdsaP521Sha256), ecdsa(2), &p521),
+            (Some(Alg::EcdsaP521Sha384), ecdsa(3), &p521),
+            (Some(Alg::EcdsaP521Sha512), ecdsa(4), &p521),
+            (
+                Some(Alg::Ed25519),
+                algorithm(&[0x2b, 0x65, 0x70], &[]),
+                &ed25519,
+            ),
+            (Some(Alg::RsaPkcs1Sha1), rsa(0x05), &ed25519),
+            // MD5 and SHA-224 with RSA, and SHA-1 in RSASSA-PSS: no name here.
+            (None, rsa(0x04), &ed25519),
+            (None, rsa(0x0e), &ed25519),
+            (None, pss(&[0x2b, 0x0e, 0x03, 0x02, 0x1a]), &ed25519),
+        ];
+        let mut ours = Vec::new();
+        for (name, algorithm, key) in &candidates {
+            let (_, algorithm) = AlgorithmIdentifier::from_der(algorithm).unwrap();
+            let (_, key) = SubjectPublicKeyInfo::from_der(key).unwrap();
+            let refused = x509_parser::verify::verify_signature(
+                &key,
+                &algorithm,
+                &BitString::new(0, &[0; 64]),
+                b"data",
+            )
+            .unwrap_err();
+            match refused {
+                X509Error::SignatureUnsupportedAlgorithm => {}
+                X509Error::SignatureVerificationError => {
+                    ours.push(name.expect("the registry has no name for it"));
+                }
+                other => panic!("{name:?}: {other}"),
+            }
+        }
+        assert_eq!(ours, find("x509-chain-signature").unwrap().allowed);
+    }
+
+    #[test]
+    fn the_registry_lists_the_forms_of_a_key_identifier() {
+        use aws_lc_rs::digest;
+        let entry = find("x509-key-identifier").unwrap();
+        let len = entry.parameter("output_bytes").unwrap() as usize;
+        let accepted = |alg| {
+            let digest = digest::digest(alg, b"key");
+            let header = [0x04, u8::try_from(len).unwrap()];
+            let octets = [&header, &digest.as_ref()[..len]].concat();
+            is_key_identifier_of(&octets, b"key")
+        };
+        let ours: Vec<_> = [
+            (&digest::SHA256, Some(Alg::Sha256)),
+            (&digest::SHA1_FOR_LEGACY_USE_ONLY, Some(Alg::Sha1)),
+            // No names in the registry: neither is an identifier.
+            (&digest::SHA384, None),
+            (&digest::SHA512, None),
+        ]
+        .into_iter()
+        .filter(|(digest, _)| accepted(digest))
+        .map(|(_, alg)| alg.expect("the registry has no name for it"))
+        .collect();
+        assert_eq!(ours, entry.allowed);
     }
 }

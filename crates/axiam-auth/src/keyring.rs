@@ -1022,3 +1022,38 @@ mod tests {
         assert!(found.is_empty(), "{found:?}");
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn a_token_is_signed_and_named_as_the_registry_says() {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        let config = AuthConfig {
+            jwt_private_key_pem: pair.serialize_pem(),
+            jwt_public_key_pem: pair.public_key_pem(),
+            ..Default::default()
+        };
+        let claims = serde_json::json!({ "sub": "s" });
+        let token = crate::token::sign_logout_token(&claims, &config).unwrap();
+        let header = jsonwebtoken::decode_header(&token).unwrap();
+
+        let signing = find("jwt-signing").unwrap();
+        assert_eq!(signing.allowed, [signing.current]);
+        assert_eq!(
+            Some(format!("{:?}", header.alg).as_str()),
+            signing.current.jose_name()
+        );
+
+        let naming = find("jwt-key-id").unwrap();
+        let digest = match naming.current {
+            Alg::Sha256 => Sha256::digest(pair.public_key_raw()),
+            other => panic!("{other:?}"),
+        };
+        let len = naming.parameter("output_bytes").unwrap() as usize;
+        assert_eq!(header.kid, Some(hex::encode(&digest[..len])));
+    }
+}

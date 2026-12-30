@@ -2508,4 +2508,31 @@ mod tests {
             Poll::Pending => panic!("future awaited I/O; these ceremonies must not"),
         }
     }
+
+    /// The registry (CA-05) lists what a registration offers, in its order.
+    #[test]
+    fn a_registration_offers_the_algorithms_of_the_registry() {
+        use axiam_core::crypto_policy::{Alg, find};
+
+        let (u, _, _) = ids();
+        let (options, _) = registration_service()
+            .webauthn
+            .start_passkey_registration(u, "user", "user", None)
+            .expect("a registration challenge needs no authenticator");
+        let options = serde_json::to_value(&options).unwrap();
+        let offered: Vec<_> = options["publicKey"]["pubKeyCredParams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|param| match param["alg"].as_i64() {
+                Some(-7) => Alg::EcdsaP256Sha256,
+                Some(-35) => Alg::EcdsaP384Sha384,
+                Some(-257) => Alg::RsaPkcs1Sha256,
+                other => panic!("COSE algorithm {other:?} is not in the registry"),
+            })
+            .collect();
+        let entry = find("webauthn").unwrap();
+        assert_eq!(offered, entry.allowed);
+        assert_eq!(offered[0], entry.current);
+    }
 }

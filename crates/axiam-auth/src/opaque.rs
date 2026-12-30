@@ -2112,4 +2112,82 @@ mod tests {
             assert!(!rendered.contains("32"), "no length either: {rendered}");
         }
     }
+
+    // ----- The registry (CA-05) ------------------------------------------
+
+    fn policy(id: &str) -> &'static axiam_core::crypto_policy::CryptoUse {
+        axiam_core::crypto_policy::find(id).unwrap()
+    }
+
+    #[test]
+    fn the_registry_names_the_suite() {
+        use axiam_core::crypto_policy::Alg;
+        // Compiles for the suite of the name only.
+        fn ristretto255_sha512<S>(_: std::marker::PhantomData<S>) -> Alg
+        where
+            S: CipherSuite<
+                    OprfCs = opaque_ke::Ristretto255,
+                    KeyExchange = opaque_ke::TripleDh<opaque_ke::Ristretto255, sha2_v10::Sha512>,
+                >,
+        {
+            Alg::Opaque3dhRistretto255Sha512
+        }
+        let ours = match OpaqueSuite::default() {
+            OpaqueSuite::Ristretto255Sha512 => {
+                ristretto255_sha512(std::marker::PhantomData::<Ristretto255Sha512>)
+            }
+        };
+        assert_eq!(policy("opaque-suite").allowed, [ours]);
+    }
+
+    #[test]
+    fn the_registry_names_the_key_stretching() {
+        use axiam_core::crypto_policy::Alg;
+        let alg = |ksf| match ksf {
+            OpaqueKsf::Argon2id => Alg::Argon2id,
+            OpaqueKsf::Scrypt => Alg::Scrypt,
+        };
+        let entry = policy("opaque-key-stretching");
+        assert_eq!(
+            entry.allowed,
+            [alg(OpaqueKsf::Argon2id), alg(OpaqueKsf::Scrypt)]
+        );
+        assert_eq!(entry.current, alg(OpaqueKsf::default()));
+        let listed = |name| entry.parameter(name).unwrap();
+        assert_eq!(
+            params(),
+            OpaqueKsfParams::Argon2id {
+                memory_kib: listed("memory_kib"),
+                iterations: listed("iterations"),
+                parallelism: listed("parallelism"),
+            }
+        );
+    }
+
+    #[test]
+    fn a_decoy_is_made_as_the_registry_says() {
+        use axiam_core::crypto_policy::Alg;
+        let srv = server();
+        let tenant = Uuid::new_v4();
+        let setup = srv
+            .create_server_setup(tenant, OpaqueSuite::default())
+            .unwrap();
+        let key = srv
+            .keys
+            .setup
+            .open(
+                &Location::opaque_decoy_key(tenant, setup.suite),
+                setup.sealed_decoy_key.as_str(),
+            )
+            .unwrap();
+        let mut mac = match policy("opaque-decoy").current {
+            Alg::HmacSha256 => <HmacSha256 as KeyInit>::new_from_slice(&key).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        mac.update(&[tenant.as_bytes().as_slice(), b"\0ghost"].concat());
+        assert!(
+            srv.decoy_identifier(&setup, tenant, "ghost").unwrap()
+                == mac.finalize().into_bytes().to_vec()
+        );
+    }
 }

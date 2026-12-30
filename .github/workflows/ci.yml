@@ -64,6 +64,15 @@ jobs:
         if: always()
         run: python3 scripts/check-crate-layering.py --graph
 
+      # CA-05 -- crypto_policy.rs lists every use of a cryptographic primitive.
+      # A list nobody has to update is wrong by the next release, so this fails
+      # when a file uses a primitive no entry gives it, and when an entry names
+      # a file with no use left. See claude_dev/crypto-policy.md.
+      - name: Crypto registry gate self-test (fixtures)
+        run: python3 scripts/check-crypto-primitives.py --self-test
+      - name: Every cryptographic primitive is in the registry
+        run: python3 scripts/check-crypto-primitives.py
+
       # T-454 -- the FreeRADIUS recipe REFERENCES an upstream (GPLv2) image and
       # vendors nothing. radius_e2e.rs pulls the digest and runs; nothing it
       # asserts would fail if a Dockerfile or a FROM line entered docker/radius/,

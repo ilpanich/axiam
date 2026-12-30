@@ -246,3 +246,67 @@ mod tests {
         assert!(!config.key_log.will_log("CLIENT_RANDOM"));
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    use rcgen::{CertificateParams, KeyPair};
+    use rustls::{ClientConnection, ProtocolVersion, ServerConfig, ServerConnection};
+
+    /// What we agree on with a directory that offers `version` only.
+    fn agreed(version: &'static rustls::SupportedProtocolVersion) -> Option<ProtocolVersion> {
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["directory.test".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let provider = Arc::new(axiam_core::tls::outbound_crypto_provider(false));
+        let server = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[version])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            )
+            .unwrap();
+        let mut server = ServerConnection::new(Arc::new(server)).unwrap();
+        let config = client_config(&[cert.pem()], false).unwrap();
+        let mut client =
+            ClientConnection::new(config, "directory.test".try_into().unwrap()).unwrap();
+        while client.is_handshaking() {
+            let mut wire = Vec::new();
+            client.write_tls(&mut wire).unwrap();
+            server.read_tls(&mut wire.as_slice()).unwrap();
+            server.process_new_packets().ok()?;
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).unwrap();
+            }
+            let mut wire = wire.as_slice();
+            while !wire.is_empty() {
+                client.read_tls(&mut wire).unwrap();
+                client.process_new_packets().ok()?;
+            }
+        }
+        client.protocol_version()
+    }
+
+    /// rustls has no TLS below 1.2, so these two are all there is to ask.
+    #[test]
+    fn the_registry_lists_the_versions_we_speak_to_a_directory() {
+        let ours: Vec<_> = [&rustls::version::TLS13, &rustls::version::TLS12]
+            .into_iter()
+            .filter_map(agreed)
+            .map(|version| match version {
+                ProtocolVersion::TLSv1_3 => Alg::Tls13,
+                ProtocolVersion::TLSv1_2 => Alg::Tls12,
+                other => panic!("{other:?} is not in the registry"),
+            })
+            .collect();
+        assert_eq!(ours, find("tls-version").unwrap().allowed);
+    }
+}

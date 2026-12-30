@@ -551,3 +551,72 @@ fn the_format_is_one_of_three_and_blank_is_the_default() {
     }
     assert_eq!(AtRestFormat::default(), AtRestFormat::Compat18);
 }
+
+/// The registry (CA-05) says of both forms, and of what an OPAQUE client carries,
+/// what they are.
+#[test]
+fn the_registry_describes_what_is_sealed() {
+    use crate::crypto_policy::{Alg, find};
+
+    let key = random_key();
+    let at = anywhere();
+    let plaintext = b"thirteen byte";
+    let sealed_text = |format| ring(&key, format).seal_text(&at, plaintext).unwrap();
+
+    let legacy = STANDARD
+        .decode(sealed_text(AtRestFormat::Compat18))
+        .unwrap();
+    let envelope = sealed_text(AtRestFormat::Envelope);
+    let parts: Vec<_> = envelope.split(':').collect();
+    let [_, kid, algorithm, body] = parts[..] else {
+        panic!("not four parts");
+    };
+    assert_eq!(algorithm, "A256GCM", "RFC 7518 for AES-256-GCM");
+    let in_transit = ring(&key, AtRestFormat::Envelope)
+        .seal_in_transit(plaintext)
+        .unwrap();
+
+    for (id, sealed, aad) in [
+        ("at-rest-legacy", legacy, Vec::new()),
+        (
+            "at-rest-envelope",
+            STANDARD.decode(body).unwrap(),
+            at.associated_data(kid),
+        ),
+        ("opaque-exchange-state", in_transit, Vec::new()),
+    ] {
+        let entry = find(id).unwrap();
+        let nonce_len = entry.parameter("nonce_bytes").unwrap() as usize;
+        let tag_len = entry.parameter("tag_bytes").unwrap() as usize;
+        assert_eq!(sealed.len(), nonce_len + plaintext.len() + tag_len, "{id}");
+        assert_eq!((nonce_len, tag_len), (NONCE_LEN, TAG_LEN), "{id}");
+
+        assert_eq!(entry.allowed, [entry.current], "{id}");
+        let cipher = match entry.current {
+            Alg::Aes256Gcm => Aes256Gcm::new_from_slice(&key).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let (nonce, ciphertext) = sealed.split_at(nonce_len);
+        let opened = cipher.decrypt(
+            &Nonce::<U12>::try_from(nonce).unwrap(),
+            Payload {
+                msg: ciphertext,
+                aad: &aad,
+            },
+        );
+        assert!(opened.is_ok_and(|opened| opened == plaintext), "{id}");
+    }
+
+    let entry = find("at-rest-key-id").unwrap();
+    let mut mac = match entry.current {
+        Alg::HmacSha256 => <Hmac<Sha256> as KeyInit>::new_from_slice(&key).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    mac.update(b"axiam/at-rest/kid/v1");
+    let len = entry.parameter("output_bytes").unwrap() as usize;
+    let mut expected = String::new();
+    for byte in &mac.finalize().into_bytes()[..len] {
+        write!(expected, "{byte:02x}").unwrap();
+    }
+    assert_eq!(kid, expected);
+}

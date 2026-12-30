@@ -3668,3 +3668,38 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
         }
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    use axiam_core::models::federation::ProviderKind;
+
+    #[test]
+    fn the_registry_lists_what_a_provider_may_sign_with() {
+        let entry = find("federation-id-token").unwrap();
+        // Every name of a JWS algorithm goes in; the registry's come out.
+        let every: Vec<_> = [
+            "none", "HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "ES256", "ES384",
+            "ES512", "ES256K", "EdDSA", "Ed25519", "Ed448", "PS256", "PS384", "PS512",
+        ]
+        .map(String::from)
+        .to_vec();
+        let ours: Vec<_> = map_algorithm_strings(&every)
+            .iter()
+            .map(|alg| format!("{alg:?}"))
+            .collect();
+        let listed: Vec<_> = entry
+            .allowed
+            .iter()
+            .map(|alg: &Alg| alg.jose_name().unwrap())
+            .collect();
+        assert_eq!(ours, listed);
+        assert_eq!(
+            ProviderKind::GenericOidc.default_allowed_algorithms(),
+            [entry.current.jose_name().unwrap()]
+        );
+    }
+}

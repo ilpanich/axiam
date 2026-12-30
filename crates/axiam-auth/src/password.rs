@@ -812,3 +812,53 @@ mod tests {
         assert_eq!(parsed.version, Some(0x13));
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    fn params(id: &str) -> argon2::Params {
+        let entry = find(id).unwrap();
+        assert_eq!(entry.allowed, [Alg::Argon2id]);
+        let value = |name| entry.parameter(name).unwrap();
+        argon2::Params::new(
+            value("memory_kib"),
+            value("iterations"),
+            value("parallelism"),
+            Some(value("output_bytes") as usize),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_password_is_hashed_as_the_registry_says() {
+        let hash = hash_password(&Uuid::new_v4().to_string(), None).unwrap();
+        let parsed = argon2::PasswordHash::new(&hash).unwrap();
+        assert_eq!(parsed.algorithm.as_str(), "argon2id");
+        let listed = params("password-hash");
+        let used = argon2::Params::try_from(&parsed).unwrap();
+        assert_eq!(
+            (used.m_cost(), used.t_cost(), used.p_cost()),
+            (listed.m_cost(), listed.t_cost(), listed.p_cost())
+        );
+        assert_eq!(parsed.hash.map(|output| output.len()), listed.output_len());
+    }
+
+    #[test]
+    fn a_pepper_is_named_as_the_registry_says() {
+        let pepper = Uuid::new_v4().to_string();
+        let listed = params("password-pepper-version");
+        let mut version = vec![0u8; listed.output_len().unwrap()];
+        argon2id(None, listed)
+            .unwrap()
+            .hash_password_into(
+                pepper.as_bytes(),
+                b"axiam password pepper version",
+                &mut version,
+            )
+            .unwrap();
+        assert!(pepper_tag(&pepper).unwrap() == format!("{TAG_PREFIX}{}", hex::encode(version)));
+    }
+}

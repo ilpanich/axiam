@@ -312,3 +312,47 @@ mod tests {
         assert_ne!(fp_a, fp_b);
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn the_registry_lists_the_keys_we_generate() {
+        let entry = find("x509-issuance").unwrap();
+        let all = [
+            KeyAlgorithm::Rsa4096,
+            KeyAlgorithm::Ed25519,
+            KeyAlgorithm::EcdsaP384,
+            KeyAlgorithm::EcdsaP521,
+        ];
+        let mut ours = Vec::new();
+        for algorithm in &all {
+            let key = generate_keypair(algorithm).unwrap();
+            let (alg, signer) = match algorithm {
+                KeyAlgorithm::Rsa4096 => {
+                    let bits = 8 * (key.public_key_raw().len() / 128 * 128) as u32;
+                    assert_eq!(entry.parameter("rsa_modulus_bits"), Some(bits));
+                    (Alg::RsaPkcs1Sha256, &rcgen::PKCS_RSA_SHA256)
+                }
+                KeyAlgorithm::Ed25519 => (Alg::Ed25519, &rcgen::PKCS_ED25519),
+                KeyAlgorithm::EcdsaP384 => (Alg::EcdsaP384Sha384, &rcgen::PKCS_ECDSA_P384_SHA384),
+                KeyAlgorithm::EcdsaP521 => (Alg::EcdsaP521Sha512, &rcgen::PKCS_ECDSA_P521_SHA512),
+            };
+            assert!(key.is_compatible(signer), "{algorithm:?}");
+            ours.push(alg);
+        }
+        assert_eq!(ours, entry.allowed);
+    }
+
+    #[test]
+    fn the_registry_names_the_digest_of_a_fingerprint() {
+        let digest = match find("certificate-fingerprint").unwrap().current {
+            Alg::Sha256 => Sha256::digest(b"der"),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(compute_fingerprint(b"der"), hex::encode(digest));
+    }
+}

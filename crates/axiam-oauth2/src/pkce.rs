@@ -81,3 +81,25 @@ mod tests {
         assert!(!verify_pkce(verifier, "anything"));
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    /// The digest the registry names for `id`.
+    fn digest(id: &str, input: &[u8]) -> Vec<u8> {
+        match find(id).unwrap().current {
+            Alg::Sha256 => Sha256::digest(input).to_vec(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_challenge_is_verified_as_the_registry_says() {
+        let verifier = "a".repeat(43);
+        let challenge = URL_SAFE_NO_PAD.encode(digest("pkce", verifier.as_bytes()));
+        assert!(verify_pkce(&verifier, &challenge));
+    }
+}

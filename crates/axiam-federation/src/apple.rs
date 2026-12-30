@@ -304,3 +304,29 @@ mod tests {
         assert!(err.to_string().contains("PKCS#8"), "{err}");
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn a_client_secret_is_signed_as_the_registry_says() {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let token = mint_client_secret(
+            "ABCDE12345",
+            "KEYID67890",
+            "com.example.svc",
+            &key.serialize_pem(),
+        )
+        .unwrap();
+        let entry = find("apple-client-secret").unwrap();
+        assert_eq!(entry.allowed, [Alg::EcdsaP256Sha256], "the key above");
+        let header = jsonwebtoken::decode_header(&token).unwrap();
+        assert_eq!(
+            Some(format!("{:?}", header.alg).as_str()),
+            entry.current.jose_name()
+        );
+    }
+}

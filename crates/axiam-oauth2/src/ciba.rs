@@ -2767,3 +2767,23 @@ mod tests {
         assert!(n <= 4, "{admitted:?}");
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn the_hint_cap_uses_the_mac_the_registry_names() {
+        use hmac::{KeyInit, Mac};
+        let key: [u8; 32] = rand::random();
+        let mut mac = match find("ciba-hint-cap").unwrap().current {
+            Alg::HmacSha256 => <hmac::Hmac<sha2::Sha256> as KeyInit>::new_from_slice(&key).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        mac.update(&4u64.to_be_bytes());
+        mac.update(b"hint");
+        assert!(hmac_sha256(&key, &[b"hint"]).to_vec() == mac.finalize().into_bytes().to_vec());
+    }
+}

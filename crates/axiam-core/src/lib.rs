@@ -4,6 +4,7 @@
 pub mod at_rest;
 pub mod audit_minimisation;
 pub mod ca_keys;
+pub mod crypto_policy;
 pub mod error;
 pub mod forwarded_for;
 pub mod id;

@@ -81,6 +81,7 @@ All taken by the maintainer on 2026-12-28, with the multiple-choice tool. No def
 | UUID-typed text parameters in C# and Kotlin (2026-12-30) | Add variants that take text and mark the UUID ones as deprecated; the contract sentence is corrected (§27.4 rule 2) |
 | Defects from the trials with real services (2026-12-30) | All three are fixed in 1.9.0: the activation link and the request for a new one work without a session, the decision cache is trusted again after a broker restart, `account_locked` is sent |
 | Personal data export and audit export in the SDKs (2026-12-30) | Fix in 1.9.0 in all eleven: `privacy.download_export` and `tenants.export_audit` return the content (registry kind `bytes`). Java, Kotlin and C# applications recompile |
+| Deadlock of the broker library lapin after a network partition (2026-12-30) | Next round. No watchdog in 1.9.0; recorded in the residuals, with an issue |
 | C# message consumer (2026-12-30) | An overload with a private CA and a client certificate |
 | Swift error type (2026-12-30) | A missing organization or tenant id becomes a network error, with an upgrade note |
 

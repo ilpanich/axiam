@@ -4973,6 +4973,14 @@ rule 1 is the same discipline for the relying party.
    request); with the option set, the token request carries it as `tenant_id`; where the SDK resolves a
    tenant at login, the same client after that login carries the resolved UUID.
 
+6. **What a failed callback says (contract 1.76, normative).** Anybody can write a link to the callback,
+   and its `error` is read before the binding is checked. The answer therefore repeats nothing of the
+   query except an `error` that is one of the codes of RFC 6749 §4.1.2.1 or §5.2, compared exactly; any
+   other value, and every `error_description`, is replaced by a fixed text. The status and the `error`
+   member of the body stay as they are. The glue MAY log what it received, with control characters
+   removed or escaped. **Required test:** `error=x&error_description=<text>` answers `401`, and the body
+   contains neither value; `error=access_denied` may be named.
+
 This section obliges the seven SDKs that ship login glue — TypeScript, Python, Java, Kotlin, C#,
 PHP and Go (Go's `middleware.OidcLoginHandler` and `OidcCallbackHandler`; as of contract 1.72
 the sentence names it). Rust, Swift, C and C++ ship none, and are bound by it if they add one.
@@ -11832,6 +11840,10 @@ was an `Update`.)*
   - Nothing is restored after a `404` on the unassign (above), nor for a `Remove`.
   - The rule cannot outlive the process or the language's runtime; the README sentence above still
     stands.
+  - Where a cancelled `apply` returns **before** the pair has ended (it runs on by itself), the next `plan`
+    or `apply` of the same client waits for the pair first. Otherwise it reads the gap, plans a `Create`
+    without the binding's `tenant_scope` and widens the role. **Required test:** the mock holds the
+    unassign, the caller is cancelled and applies again at once; the binding ends with its `tenant_scope`.
   - A **definite** refusal of the unassign (an answer that says the binding was not removed, or a refusal
     by the SDK itself) needs no restore, cancelled or not: nothing was removed, and a restore could grant
     again what somebody else has just taken away.
@@ -11847,8 +11859,9 @@ was an `Update`.)*
   or its connection breaks without a cancellation, the SDK reports the failure of that step and attempts no
   restore, although the server may have carried the removal out. In all eleven SDKs the subject can
   then hold no such binding until the next `apply`, whose plan shows it as a `Create`. That `Create`
-  carries no `tenant_scope` when the subject no longer holds the role anywhere (below). After such a
-  failure, run `plan` and look before running `apply` again. This version sets no rule for the case.
+  carries no `tenant_scope` when the subject no longer holds the role anywhere (below). The same holds after
+  an `Update` whose assign and restore both failed. After such a failure, run `plan` and look before running
+  `apply` again; the README says so. This version sets no rule for the case.
 - **`tenant_scope` is not part of a manifest binding**, and a stated binding is silent about it
   (rule 3). *(Contract 1.75, replaces 1.51's single-assignment wording.)* Being silent MUST
   NOT widen anybody's reach (§5.2.3), so:

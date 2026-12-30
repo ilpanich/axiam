@@ -51,9 +51,7 @@ pub use uuid::Uuid;
 pub use wiremock::matchers::{body_string_contains, header, method, path};
 pub use wiremock::{Mock, ResponseTemplate};
 
-#[path = "mock_idp.rs"]
-mod mock_idp;
-use mock_idp::MockServer;
+use axiam_test_support::MockServer;
 
 pub type TestDb = surrealdb::engine::local::Db;
 

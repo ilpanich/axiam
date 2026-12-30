@@ -59,6 +59,7 @@ use axiam_db::{
     SurrealEmailConfigRepository, SurrealEmailTemplateRepository, SurrealOrganizationRepository,
     SurrealUserRepository,
 };
+use axiam_test_support::MockServer;
 use chrono::Utc;
 use lapin::options::{
     BasicGetOptions, BasicNackOptions, BasicPublishOptions, ExchangeDeclareOptions,
@@ -71,7 +72,7 @@ use surrealdb::engine::local::Db;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use wiremock::matchers::method;
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 use broker::{
     Account, Outage, PATIENCE, connect, connect_as, delete, eventually, exists, master_key,

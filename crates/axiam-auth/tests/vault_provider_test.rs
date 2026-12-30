@@ -18,9 +18,10 @@ use axiam_auth::secrets::{VaultConfig, VaultSecretProvider};
 use axiam_core::secrets::{
     AUTH_PEPPER, JWT_PRIVATE_KEY_PEM, OPAQUE_SESSION_KEY, OPAQUE_SETUP_KEY, SecretProvider,
 };
+use axiam_test_support::MockServer;
 use serde_json::json;
 use wiremock::matchers::{header, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 /// A key minted per call rather than written as a literal.
 fn a_key() -> [u8; 32] {

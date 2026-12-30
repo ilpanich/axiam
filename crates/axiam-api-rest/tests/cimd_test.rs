@@ -56,6 +56,7 @@ use axiam_db::repository::{
     SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_oauth2::cimd::ClientMetadataCache;
+use axiam_test_support::MockServer;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
@@ -66,7 +67,7 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 type TestDb = surrealdb::engine::local::Db;
 

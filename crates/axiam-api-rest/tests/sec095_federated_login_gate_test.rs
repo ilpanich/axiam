@@ -75,9 +75,7 @@ use wiremock::{Mock, ResponseTemplate};
 #[path = "support/returning_user.rs"]
 mod returning_user;
 
-#[path = "support/mock_idp.rs"]
-mod mock_idp;
-use mock_idp::MockServer;
+use axiam_test_support::MockServer;
 
 type TestDb = surrealdb::engine::local::Db;
 
@@ -521,7 +519,7 @@ async fn run_oidc_sso_with(
         .to_request();
     let resp = test::call_service(&app, callback_req).await;
 
-    let outcome = OidcOutcome {
+    OidcOutcome {
         status: resp.status().as_u16(),
         has_access_cookie: resp
             .response()
@@ -529,13 +527,7 @@ async fn run_oidc_sso_with(
             .any(|c| c.name() == "axiam_access"),
         sessions: session_count(&db).await,
         payloads: login_calls(&seen),
-    };
-    // `MockServer`'s drop blocks this thread on a tokio lock. Dropped by a task
-    // that has used up its cooperative budget, the lock answers "pending" and
-    // waits for a runtime that this very thread is blocking. Yielding first
-    // starts a fresh budget.
-    tokio::task::yield_now().await;
-    outcome
+    }
 }
 
 #[actix_rt::test]

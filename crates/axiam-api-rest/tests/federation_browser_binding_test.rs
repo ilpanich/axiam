@@ -38,6 +38,7 @@ use axiam_db::repository::{
 };
 use axiam_federation::jwks_cache::JwksCache;
 use axiam_federation::oidc::OidcFederationService;
+use axiam_test_support::MockServer;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -50,7 +51,7 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 type TestDb = surrealdb::engine::local::Db;
 
@@ -263,30 +264,12 @@ const BINDING_COOKIE: &str = "__Host-axiam_fed_bind";
 const WELL_FORMED: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
 
 struct Idp {
-    /// Read through `server()`; an `Option` only so that `drop` can move it.
-    server: Option<MockServer>,
+    server: MockServer,
     keys: TestKeys,
     client_id: &'static str,
 }
 
-// `MockServer::drop` verifies inside `block_on`, which hangs for ever if this
-// task's tokio budget is nearly spent; a new thread has no budget to spend.
-impl Drop for Idp {
-    fn drop(&mut self) {
-        let server = self.server.take();
-        if let Err(unmet) = std::thread::spawn(move || drop(server)).join()
-            && !std::thread::panicking()
-        {
-            std::panic::resume_unwind(unmet);
-        }
-    }
-}
-
 impl Idp {
-    fn server(&self) -> &MockServer {
-        self.server.as_ref().expect("taken only by `drop`")
-    }
-
     async fn start() -> Self {
         let server = MockServer::start().await;
         let keys = TestKeys::generate("mock-idp-kid");
@@ -307,7 +290,7 @@ impl Idp {
             .mount(&server)
             .await;
         Self {
-            server: Some(server),
+            server,
             keys,
             client_id: "mock-idp-client",
         }
@@ -319,7 +302,7 @@ impl Idp {
         let now = now_secs();
         let mut claims = json!({
             "sub": "fed-bind-subject",
-            "iss": self.server().uri(),
+            "iss": self.server.uri(),
             "aud": self.client_id,
             "exp": now + 3600,
             "iat": now,
@@ -340,7 +323,7 @@ impl Idp {
             })))
             .up_to_n_times(expect.max(1))
             .expect(expect)
-            .mount(self.server())
+            .mount(&self.server)
             .await;
     }
 }
@@ -371,7 +354,7 @@ macro_rules! fixture {
             .set_json(json!({
                 "provider": "MockIdP",
                 "protocol": "OidcConnect",
-                "metadata_url": format!("{}/.well-known/openid-configuration", $idp.server().uri()),
+                "metadata_url": format!("{}/.well-known/openid-configuration", $idp.server.uri()),
                 "client_id": $idp.client_id,
                 "client_secret": "mock-idp-secret",
             }))

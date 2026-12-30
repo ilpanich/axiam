@@ -1046,6 +1046,7 @@ version = "1.8.0"
 dependencies = [
  "axiam-core",
  "axiam-pki",
+ "axiam-test-support",
  "chrono",
  "lettre",
  "reqwest 0.12.28",
@@ -1068,6 +1069,7 @@ dependencies = [
  "axiam-core",
  "axiam-db",
  "axiam-pki",
+ "axiam-test-support",
  "base64 0.23.1",
  "chrono",
  "flate2",
@@ -1106,6 +1108,7 @@ dependencies = [
  "axiam-db",
  "axiam-federation",
  "axiam-oauth2",
+ "axiam-test-support",
  "base64 0.23.1",
  "chrono",
  "hex",
@@ -1162,6 +1165,7 @@ dependencies = [
  "aws-lc-rs",
  "axiam-core",
  "axiam-db",
+ "axiam-test-support",
  "base64 0.23.1",
  "chrono",
  "criterion",
@@ -1291,7 +1295,9 @@ dependencies = [
 name = "axiam-test-support"
 version = "1.8.0"
 dependencies = [
+ "tokio",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]

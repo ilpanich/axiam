@@ -54,6 +54,8 @@ zeroize = { workspace = true }
 verify-probe = []
 
 [dev-dependencies]
+# `MockServer`, safe to drop inside a test's runtime (#1129).
+axiam-test-support = { workspace = true, features = ["wiremock"] }
 axiam-oauth2 = { path = ".", features = ["verify-probe"] }
 # T21.5 — the CIMD tests serve client metadata documents from a loopback mock
 # server, the same way `axiam-federation`'s OIDC tests serve a JWKS. Same

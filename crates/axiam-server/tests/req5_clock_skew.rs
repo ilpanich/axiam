@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axiam_federation::error::FederationError;
 use axiam_federation::jwks_cache::JwksCache;
 use axiam_federation::oidc::{OidcDiscoveryDocument, OidcFederationService};
+use axiam_test_support::MockServer;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -24,7 +25,7 @@ use rsa::traits::PublicKeyParts;
 use serde_json::json;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 fn now_secs() -> u64 {
     SystemTime::now()

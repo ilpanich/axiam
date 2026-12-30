@@ -16,9 +16,9 @@ use axiam_core::repository::{CaCertificateRepository, PaginatedResult, Paginatio
 use axiam_db::repository::SurrealCaCertificateRepository;
 use axiam_pki::ca::{CaService, PkiConfig};
 use axiam_pki::{CaKeyCustodians, DatabaseCaKeyStore, VaultCaKeyConfig, VaultCaKeyStore};
+use axiam_test_support::MockServer;
 use chrono::{DateTime, Utc};
 use serde_json::json;
-use support::VaultServer;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use uuid::Uuid;
@@ -259,8 +259,8 @@ async fn database() -> Surreal<Db> {
 }
 
 /// A Vault KV engine that accepts writes and answers a delete with `deleted`.
-async fn vault(deleted: u16) -> VaultServer {
-    let server = VaultServer::start().await;
+async fn vault(deleted: u16) -> MockServer {
+    let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path_regex("^/v1/secret/data/.*"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {}})))
@@ -277,7 +277,7 @@ async fn vault(deleted: u16) -> VaultServer {
 /// The service over `row`, with `default` as the deployment's custodian.
 fn service(
     db: &Surreal<Db>,
-    server: &VaultServer,
+    server: &MockServer,
     default: CaKeyCustody,
     row: Row,
 ) -> CaService<Repo> {
@@ -324,7 +324,7 @@ fn new_ca(organization_id: Uuid) -> CreateCaCertificate {
 }
 
 /// The CA ids of the keys written, and of the keys deleted, at Vault.
-async fn written_and_deleted(server: &VaultServer) -> (Vec<String>, Vec<String>) {
+async fn written_and_deleted(server: &MockServer) -> (Vec<String>, Vec<String>) {
     let requests = server.received_requests().await.expect("recorded");
     let ids = |verb: &str| {
         requests

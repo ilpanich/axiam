@@ -1368,8 +1368,8 @@ fn newest_secret() -> &'static str {
 }
 
 /// A loopback receiver that keeps every request it is sent.
-async fn recording_receiver() -> wiremock::MockServer {
-    let server = wiremock::MockServer::start().await;
+async fn recording_receiver() -> axiam_test_support::MockServer {
+    let server = axiam_test_support::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::any())
         .respond_with(wiremock::ResponseTemplate::new(200))
         .mount(&server)
@@ -1429,7 +1429,7 @@ macro_rules! put_webhook {
 /// Deliver one `user.created` and return the request the receiver got.
 async fn delivered(
     db: &Surreal<TestDb>,
-    receiver: &wiremock::MockServer,
+    receiver: &axiam_test_support::MockServer,
     tenant_id: Uuid,
     webhook_id: Uuid,
     delivery_id: Uuid,

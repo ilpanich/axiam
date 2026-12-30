@@ -48,7 +48,7 @@ webauthn-rs-proto = { workspace = true }
 [dev-dependencies]
 # Test-only: the decryption of 1.8.0, frozen in axiam-core's tests.
 aes-gcm = { workspace = true }
-axiam-test-support = { workspace = true }
+axiam-test-support = { workspace = true, features = ["wiremock"] }
 axiam-db = { workspace = true }
 rcgen = { workspace = true }
 criterion = { version = "0.8.2", features = ["html_reports"] }

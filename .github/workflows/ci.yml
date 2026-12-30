@@ -78,6 +78,15 @@ jobs:
       - name: CBOM generator self-test (fixtures and algorithm names)
         run: python3 scripts/gen-cbom.py --self-test
 
+      # #1129 -- dropping `wiremock::MockServer` inside a test's runtime can
+      # block it for ever. The shared wrapper drops it on a thread of its own,
+      # and this refuses wiremock's type anywhere else: the next new test file
+      # would otherwise hang one day, on an unrelated change.
+      - name: Mock server gate self-test (fixtures)
+        run: python3 scripts/check-mock-server-wrapper.py --self-test
+      - name: Tests use the mock server wrapper
+        run: python3 scripts/check-mock-server-wrapper.py
+
       # T-454 -- the FreeRADIUS recipe REFERENCES an upstream (GPLv2) image and
       # vendors nothing. radius_e2e.rs pulls the digest and runs; nothing it
       # asserts would fail if a Dockerfile or a FROM line entered docker/radius/,

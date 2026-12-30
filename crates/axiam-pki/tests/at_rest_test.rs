@@ -16,6 +16,7 @@ use axiam_db::repository::{SurrealCaCertificateRepository, SurrealPgpKeyReposito
 use axiam_pki::ca::{CaService, PkiConfig};
 use axiam_pki::pgp::PgpService;
 use axiam_pki::{CaKeyCustodians, DatabaseCaKeyStore, VaultCaKeyConfig, VaultCaKeyStore};
+use axiam_test_support::MockServer;
 use release_1_8::random_key;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
@@ -205,7 +206,7 @@ async fn a_custody_move_opens_the_previous_key_and_seals_with_the_current_one() 
         .certificate;
     let pem = ca_key(&store(old, None, Compat18), &ca).await;
 
-    let server = support::VaultServer::start().await;
+    let server = MockServer::start().await;
     let answers = [
         ("POST", serde_json::json!({ "data": { "version": 1 } })),
         (

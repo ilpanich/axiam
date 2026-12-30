@@ -1720,8 +1720,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     /// mirrors onto the internal `DiscoveryCache` automatically.
     #[tokio::test]
     async fn discover_second_call_within_ttl_does_not_refetch() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -2310,8 +2311,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn exchange_code_non_success_status_maps_to_token_exchange_failed() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -2343,8 +2345,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     /// public HTTPS host the IdP's token endpoint redirects to".
     #[tokio::test]
     async fn exchange_code_refuses_a_redirect_and_the_second_server_sees_nothing() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let elsewhere = MockServer::start().await;
         Mock::given(wiremock::matchers::any())
@@ -2419,8 +2422,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn exchange_code_invalid_json_maps_to_token_exchange_failed() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -2447,8 +2451,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn exchange_code_success_returns_id_token() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let body = serde_json::json!({
@@ -2480,8 +2485,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     /// rejected rather than fully buffered (CQ-B23).
     #[tokio::test]
     async fn exchange_code_oversized_success_body_maps_to_token_exchange_failed() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         // Comfortably over the 256 KiB cap.
@@ -2758,8 +2764,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     /// This test still exercises the real end-to-end error propagation path.
     #[tokio::test]
     async fn build_authorization_url_rejects_invalid_authorization_endpoint() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -2800,8 +2807,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn build_authorization_url_succeeds_and_includes_params() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -2962,8 +2970,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn handle_callback_rejects_config_incomplete_when_secret_missing() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -3001,8 +3010,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn handle_callback_rejects_missing_id_token_in_token_response() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -3053,8 +3063,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     /// provisioning — end to end through the real service methods.
     #[tokio::test]
     async fn handle_callback_full_success_provisions_new_user() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -3132,8 +3143,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn handle_callback_rejects_nonce_mismatch() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -3201,8 +3213,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     #[tokio::test]
     async fn handle_callback_rejects_missing_nonce_claim() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -3471,8 +3484,9 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     /// unreachable).
     #[tokio::test]
     async fn verify_id_token_service_method_forced_refetch_finds_key_and_succeeds() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();

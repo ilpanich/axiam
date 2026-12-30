@@ -56,6 +56,8 @@ pem = { workspace = true }
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false }
 
 [dev-dependencies]
+# `MockServer`, safe to drop inside a test's runtime (#1129).
+axiam-test-support = { workspace = true, features = ["wiremock"] }
 # Test-only: the decryption of 1.8.0, frozen in axiam-core's tests.
 aes-gcm = { workspace = true }
 axiam-db = { workspace = true }

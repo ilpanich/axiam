@@ -25,5 +25,7 @@ thiserror = { workspace = true }
 lettre = { workspace = true }
 
 [dev-dependencies]
+# `MockServer`, safe to drop inside a test's runtime (#1129).
+axiam-test-support = { workspace = true, features = ["wiremock"] }
 tokio-test = { workspace = true }
 wiremock = "0.6"

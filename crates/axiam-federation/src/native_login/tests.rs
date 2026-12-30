@@ -22,6 +22,7 @@ use axiam_db::{
     SurrealOrganizationRepository, SurrealProviderIdTokenReplayRepository, SurrealTenantRepository,
     SurrealUserRepository,
 };
+use axiam_test_support::MockServer;
 use base64::Engine;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use ring::signature::KeyPair;
@@ -30,7 +31,7 @@ use std::sync::Arc;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 use crate::jwks_cache::JwksCache;
 

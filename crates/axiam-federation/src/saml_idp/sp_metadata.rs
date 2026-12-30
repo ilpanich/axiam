@@ -1187,8 +1187,9 @@ mod tests {
 #[cfg(test)]
 mod fetch_tests {
     use super::*;
+    use axiam_test_support::MockServer;
     use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{Mock, ResponseTemplate};
 
     fn marker() -> String {
         format!("internal-{}", uuid::Uuid::new_v4().simple())

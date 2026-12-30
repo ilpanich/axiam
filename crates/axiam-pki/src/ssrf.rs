@@ -867,8 +867,9 @@ mod tests {
 
     // -- D-53 (9): one guarded hop that returns a redirect instead of following it --
 
+    use axiam_test_support::MockServer;
     use wiremock::matchers::method;
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{Mock, ResponseTemplate};
 
     #[tokio::test]
     async fn no_redirect_returns_a_3xx_and_never_fetches_its_target() {

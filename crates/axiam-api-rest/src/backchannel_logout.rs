@@ -409,8 +409,9 @@ mod tests {
     /// second server, which the first one names, sees nothing.
     #[tokio::test]
     async fn a_redirect_from_the_rp_is_not_followed() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::method;
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let elsewhere = MockServer::start().await;
         Mock::given(method("POST"))
@@ -442,8 +443,9 @@ mod tests {
     /// and not a harness fault.
     #[tokio::test]
     async fn a_2xx_delivers_the_token_as_a_form_post() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::method;
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let rp = MockServer::start().await;
         Mock::given(method("POST"))

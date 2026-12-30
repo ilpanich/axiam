@@ -26,13 +26,13 @@ use axiam_pki::{
     CaKeyCustodians, DatabaseCaKeyStore, VaultCaKeyConfig, VaultCaKeyStore, VaultPkiCaKeyStore,
     VaultPkiConfig, VaultPkiIssuer, VaultPkiLocator,
 };
+use axiam_test_support::MockServer;
 use serde_json::json;
-use support::VaultServer;
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 use wiremock::matchers::{any, method, path_regex};
-use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+use wiremock::{Mock, Request, Respond, ResponseTemplate};
 
 type TestDb = surrealdb::engine::local::Db;
 
@@ -126,7 +126,7 @@ async fn mount_vault_accepts_writes(server: &MockServer, pem_readback: &str) {
 
 #[tokio::test]
 async fn migrating_a_database_ca_into_vault_moves_the_key_and_re_keys_the_row() {
-    let server = VaultServer::start().await;
+    let server = MockServer::start().await;
     mount_vault_accepts_writes(&server, "unused").await;
     Mock::given(method("DELETE"))
         .respond_with(ResponseTemplate::new(204))
@@ -199,7 +199,7 @@ async fn a_release_failure_still_completes_the_migration() {
     // the operation and leave the row pointing at a custodian that no longer
     // has it. Migrating Vault -> database with Vault's DELETE refusing is the
     // way to drive that arm: the database store's own delete cannot fail.
-    let server = VaultServer::start().await;
+    let server = MockServer::start().await;
     let db = setup_db().await;
     let org = Uuid::new_v4();
 
@@ -297,7 +297,7 @@ async fn migrating_an_imported_trust_anchor_is_refused() {
     // An imported trust anchor is a certificate AXIAM holds no private key
     // for. There is nothing to move, and the message has to say so — an
     // operator reading "migration failed" would reasonably retry it.
-    let server = VaultServer::start().await;
+    let server = MockServer::start().await;
     mount_vault_accepts_writes(&server, "unused").await;
     let db = setup_db().await;
     let org = Uuid::new_v4();
@@ -344,8 +344,8 @@ async fn migrating_an_unknown_ca_is_not_found() {
 // ---------------------------------------------------------------------------
 
 /// Vault writes and deletes accepted, and a database-custody CA to move.
-async fn database_ca_and_vault() -> (VaultServer, Surreal<TestDb>, Uuid, Uuid) {
-    let server = VaultServer::start().await;
+async fn database_ca_and_vault() -> (MockServer, Surreal<TestDb>, Uuid, Uuid) {
+    let server = MockServer::start().await;
     mount_vault_accepts_writes(&server, "unused").await;
     Mock::given(method("DELETE"))
         .respond_with(ResponseTemplate::new(204))
@@ -412,7 +412,7 @@ async fn migrating_an_expired_ca_is_refused() {
 /// update must lose, and the copy already written to the target is released.
 #[tokio::test]
 async fn a_ca_revoked_while_its_key_is_being_copied_is_not_moved() {
-    let server = VaultServer::start().await;
+    let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path_regex(r"^/v1/secret/data/.*"))
         .respond_with(
@@ -482,8 +482,8 @@ struct PkiEngine {
 }
 
 impl PkiEngine {
-    async fn start(&self) -> VaultServer {
-        let server = VaultServer::start().await;
+    async fn start(&self) -> MockServer {
+        let server = MockServer::start().await;
         Mock::given(any())
             .respond_with(self.clone())
             .mount(&server)

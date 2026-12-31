@@ -324,6 +324,16 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-00 — Baseline and lead validation
 
+> **EXECUTED** 2026-12-31. Baseline: `cargo check --workspace --all-targets --locked` passes; `cargo deny check` (0.22.3): advisories, bans, licenses and sources ok; the invariant scripts (layering, crypto primitives, config keys, locale bundles, doc links) pass. Lead checks used throw-away tests (not committed); each reproduced lead failed its secure expectation on 1.9.0.
+> - **V-01 reproduced:** `SmtpProvider::send` still pending at 120 s (silent STARTTLS and implicit TLS, dripped greeting); one tenant's mail also held another's in the in-process worker (broker consumer and `FatalStop` not run). lettre 0.11.26 `timeout` bounds only the TCP connect.
+> - **V-02 reproduced:** `%6cogin` (401), an escaped id digit and `urn:uuid:<id>` (204) reach the handlers, keep their spelling in the action and map to no event.
+> - **V-03 reproduced on Linux** (Swift 6.2): payload `1`, `"x"`, `null` abort in `JSONSerialization` (signal 4); `{}` answers `badSignature`. macOS blocked.
+> - **V-04 reproduced** (gRPC `required`, REST `optional` and `optional_self_signed`): an expired leaf is accepted on repeated resumption; `authenticate_mtls_client` still accepts its thumbprint. Token endpoint over HTTP not run.
+> - **V-05 reproduced:** `authn-request` answers 200 for a foreign `acs_url` and the answering assertion links to the caller. Whether an IdP posts there: blocked (test installation).
+> - **V-06 reproduced:** a foreign Issuer, and a Response Issuer differing from the Assertion's, are accepted and provision a user. Which IdPs share keys: blocked.
+> - **V-07 reproduced:** the self-written `externalId` and `userName` are SCIM's only match and a group push gives the account the group's role. Provider behaviour: blocked.
+> - **Header tables (`amq-protocol-types` 10.7.0):** nesting is capped at 64 (`MAX_FIELD_NESTING`); header frames up to 131 KB on a 2 MiB stack are refused, no crash.
+
 **Origin:** all needs-validation records. **Where:** axiam. **Size:** M. **Model:** Sonnet (runs prepared test plans; decides nothing).
 
 **Do:** Create one GitHub issue per confirmed finding. Build the workspace with the real crates. Run the local plan of each needs-validation record (§10.2) and record the outcome. Read the source of `amq-protocol-types` for the depth of nested header tables: is a deeply nested table refused before the stack ends?

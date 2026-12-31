@@ -103,6 +103,12 @@ Test-only outward edges are allowed but must be declared in
 [`claude_dev/crate-layering.md`](claude_dev/crate-layering.md) for the rationale
 behind each placement.
 
+### Cryptographic algorithms (enforced)
+
+`crates/axiam-core/src/crypto_policy.rs` lists every use of a primitive: algorithms, key, owner files.
+A new or moved use needs its entry in the same commit (`scripts/check-crypto-primitives.py`, job
+**Architecture Invariants**); see [`claude_dev/crypto-policy.md`](claude_dev/crypto-policy.md).
+
 The eleven client SDKs are **not** in this repository — each lives in its own
 `ilpanich/axiam-<lang>-sdk` repo (rust, typescript, python, java, kotlin, csharp,
 php, go, swift, c, cplusplus) and vendors a copy of `sdks/CONTRACT.md`,

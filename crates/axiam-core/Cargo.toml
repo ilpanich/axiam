@@ -30,8 +30,13 @@ base64 = { workspace = true }
 # pins to the set the ring provider accepted.
 rustls = { workspace = true, optional = true }
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["aws-lc-rs", "std"], optional = true }
+# `at-rest` feature only: the one encryption of stored secrets (`src/at_rest.rs`).
+# In layer 0 because axiam-auth and axiam-pki, both in layer 1, need the same one.
+aes-gcm = { workspace = true, features = ["zeroize"], optional = true }
+hmac = { workspace = true, optional = true }
 
 [features]
+at-rest = ["dep:aes-gcm", "dep:hmac"]
 tls = ["dep:rustls", "dep:webpki"]
 
 [dev-dependencies]

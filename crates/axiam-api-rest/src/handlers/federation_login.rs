@@ -1548,11 +1548,18 @@ pub(crate) async fn workspace_for_tenant<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
 ) -> Result<Workspace, AxiamApiError> {
-    let tenant = state.tenant_repo.get_by_id(tenant_id).await.map_err(|_| {
-        AxiamApiError(AxiamError::AuthenticationFailed {
-            reason: "invalid federation request".into(),
-        })
-    })?;
+    // Only a tenant that is not there refuses the request. A datastore failure
+    // is the server's own, and is answered as one.
+    let tenant = state
+        .tenant_repo
+        .get_by_id(tenant_id)
+        .await
+        .map_err(|e| match e {
+            AxiamError::NotFound { .. } => AxiamError::AuthenticationFailed {
+                reason: "invalid federation request".into(),
+            },
+            other => other,
+        })?;
     Ok(Workspace {
         organization_id: tenant.organization_id,
         tenant_id,
@@ -1998,5 +2005,28 @@ mod tests {
         ] {
             assert!(require_spa_origin(ISSUER, &[], uri).is_err(), "{uri}");
         }
+    }
+}
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    /// The digest the registry names for `id`.
+    fn digest(id: &str, input: &[u8]) -> Vec<u8> {
+        match find(id).unwrap().current {
+            Alg::Sha256 => Sha256::digest(input).to_vec(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_registry_names_the_stored_digest() {
+        assert_eq!(
+            hash_handoff_code("value"),
+            hex::encode(digest("stored-token-digest", b"value"))
+        );
     }
 }

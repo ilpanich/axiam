@@ -201,7 +201,14 @@ spec:
       containers:
         - name: vault
           image: hashicorp/vault:1.20
-          args: ["server", "-config=/vault/config/vault.hcl"]
+          # `command`, not `args`: this skips the image's entrypoint, which
+          # cannot work here (#1133). It calls `setcap`, which needs a
+          # capability this pod drops, and exits. It also puts its own
+          # `-config=/vault/config` in front of ours, loading vault.hcl twice
+          # ("address already in use"). Nothing else it does is needed: the
+          # user is set below and no mount needs a chown.
+          # `scripts/check-vault-manifest-start.py` starts this spec in CI.
+          command: ["vault", "server", "-config=/vault/config/vault.hcl"]
           securityContext:
             runAsNonRoot: true
             runAsUser: 100
@@ -222,8 +229,6 @@ spec:
               value: "https://127.0.0.1:8200"
             - name: VAULT_API_ADDR
               value: "https://vault.axiam.svc.cluster.local:8200"
-            - name: SKIP_CHOWN
-              value: "true"
           ports:
             - name: https
               containerPort: 8200
@@ -237,6 +242,9 @@ spec:
               mountPath: /vault/data
             - name: tmp
               mountPath: /tmp
+          # A sealed or uninitialised Vault answers 503 or 501, so the pod shows
+          # Running but not Ready, and the Service does not send it traffic.
+          # `kubectl exec` and `port-forward` still reach it to unseal.
           readinessProbe:
             httpGet:
               path: /v1/sys/health

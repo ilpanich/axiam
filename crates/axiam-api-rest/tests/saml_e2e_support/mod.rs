@@ -331,7 +331,7 @@ fn build_state(
 ) {
     let mut state = AppState::for_test(db.clone(), auth.clone());
     let custodians = Arc::new(
-        axiam_pki::ca_key_store::custodians_from(Some(runtime_bytes()), &|_| None).unwrap(),
+        axiam_pki::ca_key_store::custodians_from(Some(runtime_bytes().into()), &|_| None).unwrap(),
     );
     let pki_config = axiam_pki::PkiConfig::default();
     state.saml_idp.credential_service = axiam_pki::saml_signing::SamlIdpCredentialService::new(
@@ -540,7 +540,12 @@ pub async fn install_idp_credential(w: &World) {
         .custodians
         .store_for(CaKeyCustody::Database)
         .unwrap()
-        .store(w.org_id, id, &idp_material().pkcs8_pem)
+        .store(
+            axiam_core::ca_keys::KeyPurpose::SamlIdp,
+            w.org_id,
+            id,
+            &idp_material().pkcs8_pem,
+        )
         .await
         .unwrap();
     let StoredCaKey::Inline(ciphertext) = sealed else {

@@ -365,6 +365,11 @@ rows shed up to 4,000 req/s where v1.3.1 shed 40–84% on 4.0.1.
 - Scoped checks keep their separate scope read (4 → 2 round trips); the
   coalesced batch path is unchanged.
 
+- Since 1.9.0 (#1113) the same request reads the subject's status first, two
+  statements by record id, and derives from it the records whose edges it reads.
+  The check stays one round trip; the edge reads keep their index scans
+  (`authz_query_plan_test`).
+
 Tests: `axiam-authz/tests/batch_coalescing_test.rs` (an uncached check is one
 round trip and none of the three reads; without the method, three; both paths
 decide alike, and an unrelated role's grant never applies);

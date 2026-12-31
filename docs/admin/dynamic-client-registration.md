@@ -422,9 +422,10 @@ it, and an administrator deletes the client through the admin API.
 
 **Deletion.** `DELETE` removes the client, revokes its refresh tokens, deletes
 its outstanding authorization codes and pushed requests, and frees its place
-under `dcr_max_clients`. Access tokens already issued keep
-working until they expire (the access-token lifetime, 15 minutes by default),
-exactly as when an administrator deletes a client. The end user's own sessions
+under `dcr_max_clients`. AXIAM refuses the access tokens issued through it, to
+the client and to users, within about five seconds; a resource server that only
+verifies signatures accepts them until they expire (15 minutes by default). All of
+this is the same when an administrator deletes a client. The end user's own sessions
 are not touched, and the consent records users gave the client stay theirs to
 withdraw. The token dies with the client; a second `DELETE` is `401`.
 
@@ -448,7 +449,7 @@ recorded in any form.
 | `token_endpoint_auth_method` | `none`, `client_secret_basic`, `client_secret_post`, `private_key_jwt`. Defaults to `client_secret_basic` (RFC 7591 §2's default, not AXIAM's). |
 | `jwks` / `jwks_uri` | At most one, and required for `private_key_jwt`. A `jwks_uri` must be absolute `https`. |
 | `scope` | Space-delimited, within `dcr_allowed_scopes`. Omitted means no scopes. |
-| `client_name` | Optional. Shown on the consent screen, so give it one. |
+| `client_name` | Optional. Shown on the consent screen, marked as unchecked, so give it one. |
 | `software_statement` | **Refused** with `invalid_software_statement`. |
 | everything else | Ignored, per RFC 7591 §2. `client_uri`, `logo_uri`, `contacts`, `tos_uri`, `policy_uri` and the localised `client_name#xx` forms all arrive from real clients and are dropped. |
 
@@ -517,11 +518,26 @@ the client asked for. Nobody at your deployment decided this application should
 exist; the only person who can decide whether it may act as somebody is that
 somebody.
 
-The page shows the `client_id` as the application sent it, says that the
-application registered itself and that no administrator has verified it, and
+The page shows the application's name, its `client_id` and the address the
+sign-in returns to, says that the application registered itself, that no
+administrator has verified it and that nobody has checked the name, and
 lists every scope the request asks for: `openid`, `profile`, `email` and `roles`
 in words, any other by its name. **Allow** records the whole set; **Not now**
 records nothing, and the application receives `access_denied`.
+
+**What the name and address are.** The page asks the server
+(`GET /api/v1/account/consents/oidc-client`, the signed-in user's own console
+session, own tenant only). The name is the one the client registered, without
+control or text-direction characters and at most 100 characters. The address is
+the origin of the **registered** redirect URI that the request names; for a
+pushed request, and when it matches none, every registered origin is listed. A
+`redirect_uri` beside a `request_uri` is not looked at: the sign-in returns to
+the pushed one. Nothing from the page's own URL is shown as either. **Allow** is
+disabled until the server has answered. If the lookup fails, the page shows the
+`client_id` alone and says so.
+
+A name is the application's own claim: anyone can register one called like a
+product your users trust. The address the sign-in returns to is what to check.
 
 The grant is recorded through the existing OIDC-scope consent records, so the
 end user withdraws it from the account page exactly as they withdraw any other:

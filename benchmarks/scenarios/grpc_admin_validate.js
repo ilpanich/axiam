@@ -7,50 +7,34 @@
 // because this RPC performs an **Argon2id verification** — it is a CPU guard,
 // and an unchecked CPU guard is the one you find out about in production.
 //
-// Deliberately *invalid* credentials: a wrong password still costs the full
-// Argon2id verification (the handler must not short-circuit — that would be a
-// timing oracle), so this drives the exact cost the ceiling is sized for
-// without minting sessions as a side effect. `valid: false` is the expected
-// business outcome; the gRPC status is still OK, and OK-vs-RESOURCE_EXHAUSTED
-// is what the limiter check reads.
+// # What this cell measures
 //
-// # STATUS: refused with the seeded user, and not by the limiter
+// One SUCCESSFUL credential check: the bench user's real password, asked by a
+// service account that holds `users:validate_credentials` and nothing else
+// (runner/seed.sh creates it). Argon2id verification dominates the cost; the
+// rest is the authorization check, the user lookup, the lock re-check and one
+// audit append. No session and no token is created for the user.
 //
-// Since the RPC was restricted (SA-12), it answers PERMISSION_DENIED to every
-// caller but a service account that was granted `users:validate_credentials`,
-// which the seeder gives to no role. setup() below still signs in as the bench
-// USER, so against such a server this cell measures a refusal, not Argon2id.
-// It needs a seeded service account with that permission.
+// An iteration succeeds only if the RPC says `valid: true`. The gRPC status
+// alone proves nothing: a refused credential also answers OK.
 //
-// # REQUIRES a neutralized account lockout — do not run this cell without it
+// The password is correct, so no failed attempt accrues and the account lockout
+// is never reached. The `grpc_admin` rate limit is: under rl=prod the calls
+// over the ceiling answer RESOURCE_EXHAUSTED and count as throttled, which is
+// what runner/rl_prod_check.py reads.
 //
-// "No session side effects" is true; "no side effects" is not. Every iteration
-// here is a failed credential check against the seeded user, and D-06 accrual
-// (crates/axiam-auth/src/lockout.rs) is shared by the REST and gRPC paths, so
-// at the shipped threshold (5 attempts / 900s, backoff x2, cap 3600s) this
-// scenario LOCKS THE BENCHMARK'S ONLY USER about five iterations in. Two
-// consequences, both found by the alpha25 dry run:
+// # Earlier figures are NOT comparable
 //
-//   - Every later login-based cell fails 401 for up to an hour, and a re-seed
-//     does not clear it (create_or_find finds the locked user untouched). In
-//     that run it took out oauth2_password_login, token_exchange,
-//     token_refresh, uma_ticket_grant, userinfo and userinfo_grpc.
-//   - This scenario stops measuring what it is for. `validate_credentials`
-//     returns `invalid` BEFORE `verify_password` once `locked_until > now`
-//     (crates/axiam-api-grpc/src/services/user.rs), so post-lock iterations
-//     skip Argon2id, still answer gRPC OK, and still count as `bench_ok`. The
-//     cell reported p95 2ms where a genuine Argon2id verify costs ~34ms — a
-//     green cell measuring the lockout short-circuit.
-//
-// `targets/axiam/docker-compose.yml` therefore pins
-// AXIAM__AUTH__MAX_FAILED_LOGIN_ATTEMPTS high for the bench posture. If you
-// ever see this cell report a single-digit-millisecond p95, suspect that the
-// neutralization is not in effect rather than that AXIAM got fast.
+// Until 1.9.0 this scenario signed in as the bench user and sent a wrong
+// password. Against a server that restricts the RPC to service accounts it
+// measured the PERMISSION_DENIED refusal; before that restriction, a wrong
+// password (and, once the account locked, the lockout path).
 import grpc from 'k6/net/grpc';
-import { check } from 'k6';
-import { cfg, loadStages, thresholds, tlsOptions, grpcConnectParams, requireSeed } from './lib/config.js';
+import http from 'k6/http';
+import { check, fail } from 'k6';
+import { cfg, baseUrl, loadStages, thresholds, tlsOptions, grpcConnectParams, requireSeed } from './lib/config.js';
 import { recordGrpcResult } from './lib/metrics.js';
-import { loginSession, jwtClaims } from './lib/auth.js';
+import { jwtClaims } from './lib/auth.js';
 
 const client = new grpc.Client();
 client.load([__ENV.BENCH_PROTO_ROOT || '../proto'], 'axiam/v1/user.proto');
@@ -66,18 +50,49 @@ export const options = Object.assign(
   tlsOptions(),
 );
 
-// Never a real password: this must not accidentally authenticate, and it must
-// not be mistakable for a credential if it leaks into a log or a results tree.
-const WRONG_PASSWORD = 'bench-invalid-password-do-not-use';
+function validate(data) {
+  return client.invoke(
+    'axiam.v1.UserService/ValidateCredentials',
+    { tenant_id: data.tenant_id, username_or_email: cfg.username, password: cfg.password },
+    { metadata: { authorization: `Bearer ${data.access_token}` } },
+  );
+}
+
+function isValid(res) {
+  return !!(res && res.status === grpc.StatusOK && res.message && res.message.valid === true);
+}
+
+// A client_credentials token of the seeded validator service account. Not the
+// shared adapter's request: that one asks for `openid`, which a service account
+// may not.
+function validatorToken() {
+  const clientId = __ENV.BENCH_VALIDATOR_CLIENT_ID;
+  const clientSecret = __ENV.BENCH_VALIDATOR_CLIENT_SECRET;
+  if (!clientId || !clientSecret) {
+    fail('BENCH_VALIDATOR_CLIENT_ID/SECRET are not set: re-run runner/seed.sh axiam and source its seed env');
+  }
+  const res = http.post(`${baseUrl()}/oauth2/token?tenant_id=${cfg.tenantId}`, {
+    grant_type: 'client_credentials',
+    client_id: clientId,
+    client_secret: clientSecret,
+  });
+  if (res.status !== 200) fail(`validator client_credentials failed (status ${res.status}): re-seed`);
+  return res.json().access_token;
+}
 
 export function setup() {
   requireSeed();
-  const s = loginSession();
-  const claims = jwtClaims(s.access_token);
-  return {
-    access_token: s.access_token,
-    tenant_id: claims.tenant_id || cfg.tenantId,
-  };
+  const access_token = validatorToken();
+  const data = { access_token, tenant_id: jwtClaims(access_token).tenant_id || cfg.tenantId };
+  // Fail before the measured window if the fixture cannot produce `valid: true`.
+  client.connect(cfg.grpcAddr, grpcConnectParams());
+  const res = validate(data);
+  client.close();
+  if (!isValid(res)) {
+    const valid = res && res.message ? res.message.valid : undefined;
+    fail(`ValidateCredentials preflight failed (grpc status ${res && res.status}, valid=${valid}): re-seed`);
+  }
+  return data;
 }
 
 export default function (data) {
@@ -85,15 +100,7 @@ export default function (data) {
     client.connect(cfg.grpcAddr, grpcConnectParams());
   }
   const start = Date.now();
-  const res = client.invoke(
-    'axiam.v1.UserService/ValidateCredentials',
-    {
-      tenant_id: data.tenant_id,
-      username_or_email: cfg.username,
-      password: WRONG_PASSWORD,
-    },
-    { metadata: { authorization: `Bearer ${data.access_token}` } },
-  );
-  const ok = check(res, { 'grpc status OK': (r) => r && r.status === grpc.StatusOK });
+  const res = validate(data);
+  const ok = check(res, { 'credentials reported valid': isValid });
   recordGrpcResult(res, Date.now() - start, ok);
 }

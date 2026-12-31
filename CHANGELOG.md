@@ -7,8 +7,145 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- The organization and tenant settings `access_token_lifetime_secs`, `refresh_token_lifetime_secs`,
+  `mfa_challenge_lifetime_secs`, `email_verification_required`,
+  `email_verification_grace_period_hours` and `admin_notifications_enabled` are stored and returned
+  but not read by the server. The admin console, the website, the admin guide and the schema
+  descriptions now say so and name what applies instead: the deployment's `AXIAM__AUTH__*`
+  settings, and for mail the tenant's notification rules. No behaviour changes.
+
+### Security
+
+- The OPAQUE C library (`axiam-opaque-ffi`), which eight SDKs use, wipes its copies of protocol messages and
+  keys before it releases them, in `axiam_opaque_string_free` too. The interface is unchanged.
+- **Breaking.** The server refuses to start when `AXIAM__AUTH__JWT_PRIVATE_KEY_PEM` and
+  `AXIAM__AUTH__JWT_PUBLIC_KEY_PEM` are not two halves of one key pair. Until now it started, signed tokens
+  and refused every one of them itself. An error about a JWT key names the setting and shows nothing of its
+  content ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
+- A token whose header names a signing key (`kid`) is verified with that key only, and refused when the
+  server does not know the key. Until now the name was not looked at. Every access and ID token of 1.8
+  carries the right one; the short-lived internal tokens still carry none
+  ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
+- **Breaking.** The `https` origins of `AXIAM__SERVER__CORS_ALLOWED_ORIGINS`, and `http` ones on the
+  loopback, now get credentialed access: they may send the session cookies, name a tenant (`X-Tenant-ID`,
+  `X-Axiam-Tenant`) and read `X-CSRF-Token` and `Retry-After`, so the list must hold trusted origins only.
+  Other `http` origins are answered as before. The list is still empty by default, and nothing changes
+  without it. `null` in the list is ignored. A browser keeps a preflight answer for 5 minutes instead of
+  an hour. `GET /api/v1/auth/me` returns `X-CSRF-Token` to a
+  cookie session and is `Cache-Control: no-store`
+  ([axiam-rust-sdk#180](https://github.com/ilpanich/axiam-rust-sdk/issues/180)).
+- **Breaking.** A permission check about a user who is locked, inactive, deleted or anonymized, or about a
+  service account that is not active, is denied on REST, gRPC, AMQP and UMA, whatever roles the account
+  holds. The temporary lockout after wrong passwords changes nothing. Every change of such a status, by the
+  directory sync, an unlock and an erasure request too, now drops the account's cached decisions
+  ([#1113](https://github.com/ilpanich/axiam/issues/1113)).
+- **Breaking.** An access token that names an OAuth2 client ends with the client: deleting the client, by an
+  administrator, by itself (RFC 7592) or by the unused-client sweep, ends users' tokens issued through it on
+  REST and gRPC, at userinfo, introspection, token exchange and as a UMA `claim_token`, within about five
+  seconds. Rotating a service account's secret ends every token the account held before, in the same places;
+  the new optional field `tokens_valid_after` of a service account shows from when. A UMA permission token
+  (RPT) now carries the `client_id` of the client that redeemed the ticket, and ends with it too.
+  gRPC `ValidateToken` still checks the token alone. Schema migration v146
+  ([#1112](https://github.com/ilpanich/axiam/issues/1112)).
+- **Breaking.** A request with a body is judged by its caller first: on every route of `/api/v1`, `/scim/v2`,
+  `/uma2` and `/ssf/v1` that authenticates its caller, a session that is over is `401` and a missing
+  permission is `403` before the body is read. Until now an unreadable body (malformed, too large, not JSON)
+  was answered with `400`, `413` or `415` first, which named the schema to a caller without the permission.
+  Creating a network segment or a reply profile still reads the body first, because it names the node the
+  permission is asked on. A caller who holds the permission gets the same answers as before.
+- On the same routes the body must arrive within 30 seconds of the permission check, or the answer is
+  `408 Request Timeout` and the connection is closed. Otherwise a caller could hold a body back, lose the
+  permission and complete the write later. On `/scim/v2` the `408` is a SCIM error.
+- The password in `AXIAM__AMQP__URL` no longer appears in the log or in an error when the connection to the
+  broker times out, when the URL is refused because it is not `amqps://`, or when it contains an unencoded
+  `/` or `#`. If one of these happened with an earlier release, change the password.
+- `POST /api/v1/auth/resend-verification` answers before it mints the link and queues the mail, as
+  `POST /api/v1/auth/reset` does. Only an address with an unverified account caused that work, so with a
+  slow broker the time of the answer told it from an unknown address. A database error while the link is
+  minted is logged and no longer answered with `500`.
+- A log line or a panic message that prints the server's or the authentication configuration no longer shows
+  the JWT private key, the peppers and the encryption keys. No such line is known in AXIAM itself
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- The Vault seeder (`scripts/vault-seed.sh`, so also `just prod-up`) writes nothing when only one of
+  `JWT_PRIVATE_KEY_PEM` and `JWT_PUBLIC_KEY_PEM` is set, or when the supplied public key is listed in
+  `jwt_previous_public_keys_pem`; it prints both key ids when it replaces the stored pair
+  ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
+- Deployment scripts no longer pass Vault tokens, unseal keys, secret bodies or passwords as command
+  arguments, and the seeder keeps no temporary file.
+- Documentation: a leaked JWT signing key is enough to take over accounts. The runbook now ends every
+  session, refresh token and pending grant and lists what to review.
+- Documentation: audit entries are signed only on request and no signature is stored; threat model 2.51.0
+  reopens T-19, T-103 and T-111 ([#1142](https://github.com/ilpanich/axiam/issues/1142)).
+- Documentation: corrected the JWT key rollover steps and the format each `axiam-server rekey` mode needs.
+
 ### Added
 
+- Each release publishes a cryptographic bill of materials, `axiam.cbom.cdx.json` (CycloneDX 1.6), beside the
+  SBOMs and attested like them: the algorithms `axiam-server` uses, for what, which are deprecated, the names of
+  the secrets that key them and the versions of the crates behind them. It covers the server only.
+  `axiam-server --dump-crypto-policy` prints the registry it is made from
+  ([#1107](https://github.com/ilpanich/axiam/issues/1107)).
+- A runbook for the break of a cryptographic algorithm, `docs/security/algorithm-break.md`: what is affected,
+  what an operator can do by configuration, what needs a new release, and what cannot be repaired
+  ([#1108](https://github.com/ilpanich/axiam/issues/1108)).
+- For contributors: `crates/axiam-core/src/crypto_policy.rs` lists every cryptographic algorithm the server
+  uses, with its key and the files that use it. Tests and a CI gate keep the list true. No algorithm changed
+  ([#1107](https://github.com/ilpanich/axiam/issues/1107)).
+- Mail templates of an organization and of a tenant can be read, replaced and reset, over REST
+  (`/api/v1/organizations/{org_id}/email-templates`, `/api/v1/tenants/{tenant_id}/email-templates`) and in the
+  admin UI, under `email_config:read` and `email_config:write`. All twelve kinds can be stored; the database
+  refused five of them (schema migration v152). A save is refused when it uses a placeholder its mail is not
+  given, or drops or misplaces the link its mail needs. A mail with a link may not contain forms, or styles
+  that load something (`url()`, `@font-face`)
+  ([#1110](https://github.com/ilpanich/axiam/issues/1110)).
+- The signature algorithm of each passkey and security key is recorded and shown: an optional `algorithm`
+  (`ES256`, `EdDSA`, `RS256`, …) on the MFA method list, the registration response and the attestation
+  compliance report, and in the admin UI. Existing credentials are filled in the background at start. Schema
+  migration v151 ([#1106](https://github.com/ilpanich/axiam/issues/1106)).
+- An account-lock report lists the address changes of the seven days before it (`address_history`: time, old
+  and new address), oldest first, at most 50, in the API and in the admin console, so a reviewer sees an
+  earlier step of a chain and not only the reported change. It is for reading only; the unlock is unchanged.
+  A change away from an unverified address is not recorded. Reports filed before have an empty list
+  (schema v148) ([#1102](https://github.com/ilpanich/axiam/issues/1102)).
+- The key that signs JWTs can be replaced without signing anybody out. Two optional settings hold public
+  keys that are published and accepted beside it: `AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM` before the switch
+  and `AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM` after it, the latter until
+  `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` if that is set. `/oauth2/jwks` then lists several keys, the signing
+  one first. Without the settings nothing changes, the bytes of `/oauth2/jwks` included. The deployment
+  guide has the procedure ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
+- Every secret AXIAM encrypts in the database can be stored in a new encrypted form: MFA secrets, passkeys,
+  OPAQUE server setups, CA, SAML and OpenPGP private keys, webhook, federation, mail, directory, SCIM and SSF
+  credentials, CIBA ping data and data exports. It names its key, so that the key can be changed, and is bound
+  to the row and column it belongs to, so that a value copied elsewhere in the database does not open. AXIAM
+  reads the old and the new form and writes the old one unless `AXIAM__AUTH__AT_REST_FORMAT` is set to
+  `envelope` or `envelope_only`; 1.8 cannot read the new form. `envelope_only` also refuses values in the old
+  form and federation client secrets that were never encrypted
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- A key that encrypts these values can be changed without losing them: `mfa_encryption_key_previous`,
+  `pki_encryption_key_previous`, `federation_encryption_key_previous`, `email_encryption_key_previous`,
+  `directory_encryption_key_previous`, `opaque_setup_key_previous` and `opaque_session_key_previous` name the
+  other key while a change lasts. A blank one counts as unset
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- `axiam-server rekey` re-encrypts the stored values beside a running server: into the new form under the
+  current key, or with `--to-legacy` back into the form 1.8 reads. `--status` counts the values per table and
+  names the rows that no configured key opens; `--dry-run` writes nothing; `--table` limits it to one table. A
+  row it cannot do is named and does not stop the others. Under `envelope_only` it refuses values in the old
+  form, as the servers do. Exit code 3 means that rows kept changing: run it again
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- `infra/axiam-tech-vm`: `./run.sh upgrade --encrypt-new-format [<version>]` switches the VM to the new at-rest
+  encryption format during an upgrade or later (checks, backup, upgrade, switch, `rekey`, status);
+  `./run.sh upgrade --encrypt-old-format` (which takes a backup first) is the way back. A plain upgrade leaves
+  the format as it is. `rollback --keep-data` and `install` refuse a release before 1.9 while values in the new
+  format may be left. New `install.env` setting `AT_REST_FORMAT`
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- Schema migration v147 fills required columns that rows from early releases lack in the tables of users,
+  passkeys, CA certificates, mail settings and federation configurations, with the value AXIAM has assumed for
+  them. The database refused every update of such a row, `axiam-server rekey` included
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- The server warns at start when a next or previous JWT public key is set in the environment only, while
+  another secret provider is configured ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
 - `infra/axiam-tech-vm`: `./run.sh upgrade-stack` replaces SurrealDB, RabbitMQ and Vault on the running VM without a
   new AXIAM release, and `rollback-stack` puts the earlier versions back with their data. See
   [UPGRADE-STACK.md](infra/axiam-tech-vm/UPGRADE-STACK.md).
@@ -17,6 +154,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking.** The provider links of a directory account whose entry vanished are no longer deleted at the
+  next full sync run but after a grace period, 7 days by default, set per directory with the new optional field
+  `link_deletion_grace_days` (0 to 365; `0` keeps the old behaviour). The account is deactivated at once, as
+  before. The period is counted from the first full run that did not find the entry, and starts anew after the
+  entry was seen again. Schema migration v150 ([#1121](https://github.com/ilpanich/axiam/issues/1121)).
+- The consent screen shows the application's name and the origin the sign-in returns to, beside its
+  `client_id`. The name of a self-registered application is marked as unchecked. Both come from the
+  registration, through the new `GET /api/v1/account/consents/oidc-client`. For a pushed request every
+  registered origin is listed, whatever `redirect_uri` stands beside the `request_uri`, and a `scope` there
+  is not asked about. The user can allow once the server has answered
+  ([#1114](https://github.com/ilpanich/axiam/issues/1114)).
+- `GET /api/v1/organizations` lists every organization to a deployment operator signed in to AXIAM itself
+  (the conditions of creating one); everyone else still gets their own only. It is a list: another
+  organization cannot be opened or changed. `search` now works, by name, slug or ID, and `total` counts the
+  matches. The admin console shows other organizations without a link or controls
+  ([#1116](https://github.com/ilpanich/axiam/issues/1116)).
 - `/oauth2/end_session` asks "Do you want to sign out?" when the `id_token_hint` is missing, invalid or for another
   session and the browser still holds a live one, as RP-Initiated Logout 1.0 §2 requires. It used to sign the
   browser out without asking. Send a valid `id_token_hint` for a logout with no question. See
@@ -30,7 +183,132 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A notification rule for "Account locked" (`account_locked`) sends a mail when failed attempts lock an account:
+  once per lockout, for the password, OPAQUE, the second factor and gRPC `ValidateCredentials`. Until now it
+  matched a sign-in answered `403`, which a locked account never is, so it stayed silent for a lockout and
+  could send one for a suspended tenant. Each lockout is a new row of the audit trail,
+  `login.account_locked_out`. The answer to the attempt is unchanged. **Rules configured earlier start to send.**
+- After a broker restart the authorization decision cache is used again. With
+  `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED` it stayed off until AXIAM itself was restarted: decisions were
+  correct, but each went to the database. A replica now subscribes again after a lost connection or missing
+  heartbeats and starts from an empty cache. An interruption too short for the heartbeat empties the cache as
+  well; until now it kept entries whose invalidation it may have missed.
+- The activation link and the request for a new one (`POST /api/v1/auth/verify-email`,
+  `POST /api/v1/auth/resend-verification`) work in a browser that is not signed in. The server answered `403` for
+  want of a CSRF token, which only a session has.
+- The OpenAPI document declares the bodies of `GET /api/v1/account/export/{token}` (JSON) and
+  `POST /api/v1/organizations/{org_id}/tenants/{tenant_id}/audit-export` (NDJSON) as binary. It named none, so the
+  SDKs' `privacy.download_export` and `tenants.export_audit` returned nothing, and a personal export was lost
+  with its single-use link. In `sdks/management-registry.json` both have the new response kind `bytes`; the
+  generator now stops at a success body it cannot classify. The server's answers are unchanged.
+- A webhook delivery that failed after the host had resolved (refused connection, TLS, timeout) is logged as
+  "the request failed" with that kind, not as "failed to resolve host".
+- The server warns at start when `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` is set and no previous JWT key is
+  configured. A date left over from an earlier change ends every old token at the next one.
+- The text of a failed outbound request no longer holds the URL. The back-channel logout log printed it, query
+  included.
+- Benchmarks: `grpc_admin_validate.js` measured a refusal. It signed in as a user, which
+  `ValidateCredentials` does not answer. It now calls as a seeded service account holding
+  `users:validate_credentials` and requires `valid: true`; the gRPC `CheckAccess` and
+  `BatchCheckAccess` cells require an allow decision. Earlier figures of the
+  `grpc_admin_validate` cell are not comparable ([#1128](https://github.com/ilpanich/axiam/issues/1128)).
+- A device whose certificate was issued by an `EcdsaP521` CA can sign in. Every such sign-in was refused with
+  "certificate chain verify failed", behind a proxy and on the native mTLS listener, because the library used
+  for the check knows no P-521. The same holds for a certificate a P-384 CA signed with SHA-512.
+- Discovery lists `private_key_jwt`, and the signing algorithms of its assertions, only when the deployment
+  has an absolute `http(s)` issuer URL. Without one every such assertion was already refused. The same now
+  holds for `backchannel_authentication_request_signing_alg_values_supported`, the algorithms of signed CIBA
+  requests ([#1115](https://github.com/ilpanich/axiam/issues/1115)).
+- `axiam-server healthcheck` uses AXIAM's TLS provider, so it offers the post-quantum key exchange, and it
+  accepts TLS 1.3 only. It no longer panics in a build with debug assertions
+  ([#1127](https://github.com/ilpanich/axiam/issues/1127)).
+- A server that stops waits, within the same stop budget, for the address-change notices a directory sync
+  has not sent yet. Until now they were dropped, and the next run had nothing to report.
+- Moving a CA's signing key to another custodian no longer deletes the new copy when the database reports an
+  error that does not say whether the row was written (a timeout, a lost connection). The row could still come
+  to name that copy, and the CA then had no key. The copy is kept and named in the log; run the move again.
+- A CA whose database row is refused no longer leaves its private key at Vault. The key is deleted only
+  when a read confirms there is no row; otherwise it is kept and named in the log
+  ([#1125](https://github.com/ilpanich/axiam/issues/1125)).
+- A forced first-factor enrolment sends the SSF `credential-change` as soon as the factor is stored. Until now a
+  TOTP setup whose sign-in then failed, and a passkey setup whose account could not be marked as requiring
+  MFA, stored the factor and told no receiver ([#1122](https://github.com/ilpanich/axiam/issues/1122)).
+- Activating an account that was already `Locked` when its account-lock report was filed now sends the SSF
+  `account-enabled` that answers the report's `account-disabled`, once, whether the user routes or SCIM
+  activate it (schema v149) ([#1111](https://github.com/ilpanich/axiam/issues/1111)).
+- `jwks_uri` in `/.well-known/uma2-configuration` names `/oauth2/jwks`, where the keys are, as the OpenID
+  document does. It named `/.well-known/jwks.json`, which does not exist.
+- A message the broker could not route is no longer counted as sent. Publishes to AXIAM's queues are
+  `mandatory`; until now the broker acknowledged and dropped a message for a missing queue, so a webhook
+  (or SSF, SCIM, CIBA) retry, a queued mail or an authorization answer on `axiam.authz.response` could be
+  lost without a trace. A delivery whose retry copy cannot be queued now stays queued and is tried again,
+  with a wait that grows to 30 seconds; a mail retry is acked only once its copy is confirmed.
+- gRPC `CreateReactor` and `UpdateReactor` refuse an enabled `listen` reactor with `UNAVAILABLE`, as REST
+  does with `503`. Nothing dispatches to listeners, so such a registration received nothing. Stored rows
+  are read as before and can be disabled or deleted
+  ([#1123](https://github.com/ilpanich/axiam/issues/1123)).
+- Creating a federation provider stores it and its encrypted client secret in one write. A failure between
+  the two writes used to leave a provider that existed and could not work
+  ([#1117](https://github.com/ilpanich/axiam/issues/1117)).
+- The two origin lists (`AXIAM__SERVER__CORS_ALLOWED_ORIGINS`, `AXIAM__AUTH__SSO_SPA_ORIGINS`) are checked
+  when the configuration is loaded. An entry that cannot work (a trailing slash, a path, a default port, upper
+  case, no scheme) is named in a warning with the form to write. `*` and unparsable CORS entries, which
+  stopped the listener already, now stop the start before any consumer or job runs.
+- A datastore failure while a federation request reads the caller's tenant is answered `500`, not `401`.
+- `GET /api/v1/federation/saml/metadata` answers for a SAML provider a tenant inherits from its
+  organization, instead of `404`. It is resolved as at sign-in
+  ([#1118](https://github.com/ilpanich/axiam/issues/1118)).
+- A queue deleted while the server runs is declared again
+  ([#1124](https://github.com/ilpanich/axiam/issues/1124)): the outbound queues and their dead-letter
+  queues, `axiam.mail.outbound` on publish, `axiam.authz.response` and reactor queues, with the same
+  arguments as at start. See the deployment guide for what each deletion does.
+- A consumer of the message queues whose channel the broker closes no longer waits forever: it starts again
+  or, for authorization requests, audit events and mail, stops the server as any lost consumer does
+  ([#1124](https://github.com/ilpanich/axiam/issues/1124)). The same happens now when the broker stays away
+  longer than the reconnect attempts last, or refuses the server's queues after a restart.
+- Audit events and authorization requests the server refuses are kept in `axiam.audit.events.dlq` and
+  `axiam.authz.request.dlq`, as documented; the broker dropped them, because the exchange their queues
+  name was never declared. Both queues grow until an operator empties them. Failed mail is still dropped,
+  because it holds addresses and live links, and the documentation now says so.
+- An authorization request or audit event that the broker delivers again after a lost connection is
+  processed, not refused as a replay of itself. An audit event can therefore be recorded twice.
+- A failed webhook, SSF, SCIM or CIBA delivery stays queued while its dead-letter queue is missing and
+  cannot be declared; it was dropped.
+- A publish to the broker on behalf of a request ends after 10 seconds at the latest. With a broker that
+  kept the connection open and answered nothing, as it does with a memory or disk alarm, a password reset,
+  a resent verification mail, an account deletion request, linking, unlinking or inviting to link a
+  provider, and a change of roles or permissions waited without a limit
+  ([#1124](https://github.com/ilpanich/axiam/issues/1124)). An authorization answer to a requester's own
+  queue that never confirms no longer stops authorization over AMQP for everybody.
+- A cache invalidation the broker does not confirm is kept and sent again until it does. After a directory
+  sync or an account erasure a failed one was only logged, so the other replicas could answer from their
+  decision cache until its time to live ended. A change that answered `503` still does. This concerns
+  deployments with `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED=true` only
+  ([#1120](https://github.com/ilpanich/axiam/issues/1120)).
+- A SCIM group `PUT` drops the cached decisions of the members it adds or removes, and none when it changes
+  no membership. It emptied the tenant's decision cache every time. It still does so when more than 64 members
+  change, and for the first `PUT` after one that failed with a datastore error. A client that
+  disconnects no longer keeps the changed members' decisions in the cache. After a `503` over an
+  unconfirmed broadcast, a repeated `PUT` can answer `200` while the server is still repeating the
+  broadcast ([#1119](https://github.com/ilpanich/axiam/issues/1119)).
+- Broker outages no longer use up channel numbers, and one reactor queue the server may not declare no
+  longer fails the round trips of other reactors.
+- The Kubernetes Vault StatefulSet (`k8s/vault/statefulset.yml`) starts
+  ([#1133](https://github.com/ilpanich/axiam/issues/1133)). It runs `vault` directly: the image's
+  entrypoint needs a capability the pod drops, and loaded the configuration twice. CI now starts the
+  container as the manifest describes it. Applying the change replaces the pod, so Vault has to be
+  unsealed again.
+- A stored passkey that cannot be decrypted is reported in the server log, with the tenant, the user and the
+  credential id. It still is not offered at sign-in, but until now it vanished without a trace
+  ([#1105](https://github.com/ilpanich/axiam/issues/1105)).
+- `scripts/vault-seed.sh` no longer deletes fields from the KV v2 secret. Each run wrote back only the fields it
+  listed, so `directory_encryption_key`, `saml_pairwise_key` and any field an operator added were removed from
+  the current version. Every field is now carried over, and the seeder refuses a write that would drop one.
+  `vault-status` knows both keys. If you use the seeder, see the upgrade notes
+  ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
 - `infra/axiam-tech-vm`: `axiam-tech-up` and `axiam-tech-data` refuse to run at the same time on the VM.
+- `infra/axiam-tech-vm`: `rollback-stack surrealdb` respects the encryption format of the copy it puts back: AXIAM can read
+  its values, and 1.8 is not started on new ones.
 - `infra/axiam-tech-vm`: the checks count the server's warnings since its last start only, as they say.
 - `just conformance-register` and `conformance-register-basic` work for an administrator with MFA: they ask
   for a TOTP code instead of reporting a failed login.

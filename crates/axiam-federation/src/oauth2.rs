@@ -37,6 +37,7 @@
 //! See `claude_dev/federation-sso-login-design.md` §3.
 
 use axiam_auth::new_account::NewAccountGate;
+use axiam_core::at_rest::Location;
 use axiam_core::models::federation::{FederationConfig, FederationProtocol, ProviderKind};
 use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
 use axiam_core::repository::{
@@ -292,6 +293,7 @@ where
 
         let client_secret = decrypt_client_secret_or_legacy(
             self.encryption_key_ref(),
+            &Location::federation_client_secret(config.tenant_id, config.id),
             config.client_secret_nonce.as_deref(),
             config.client_secret_ciphertext.as_deref(),
             &config.client_secret,

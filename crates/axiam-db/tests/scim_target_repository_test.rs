@@ -57,7 +57,7 @@ async fn setup() -> Surreal<Db> {
 }
 
 fn targets(db: &Surreal<Db>) -> SurrealScimTargetRepository<Db> {
-    SurrealScimTargetRepository::new(db.clone(), Some(sealing()))
+    SurrealScimTargetRepository::new(db.clone(), Some(sealing().into()))
 }
 
 fn links(db: &Surreal<Db>) -> SurrealScimTargetLinkRepository<Db> {
@@ -215,7 +215,7 @@ async fn a_credential_sealed_under_another_key_does_not_open() {
     let created = targets(&db).create(bearer_input(tenant)).await.unwrap();
     let mut other = sealing();
     other[0] ^= 0xff;
-    let wrong = SurrealScimTargetRepository::new(db.clone(), Some(other));
+    let wrong = SurrealScimTargetRepository::new(db.clone(), Some(other.into()));
     assert!(matches!(
         wrong.decrypt_credential(tenant, created.id).await,
         Err(AxiamError::Crypto(_))

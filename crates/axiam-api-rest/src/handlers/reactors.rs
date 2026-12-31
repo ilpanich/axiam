@@ -14,7 +14,7 @@ use axiam_amqp::reactor::gate::{
 };
 use axiam_core::models::reactor::{
     CreateReactor, DEFAULT_TIMEOUT_MS, EVENT_REGISTRY, FailurePolicy, Reactor, ReactorMode,
-    UpdateReactor, default_failure_policy_for, validate_registration,
+    UpdateReactor, default_failure_policy_for, require_dispatched_mode, validate_registration,
 };
 use axiam_core::repository::{PaginatedResult, Pagination, ReactorRepository};
 use chrono::{DateTime, Utc};
@@ -25,6 +25,8 @@ use uuid::Uuid;
 use crate::AuthenticatedUser;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -273,17 +275,8 @@ fn require_dispatchable_transport<C: Connection + Clone>(
         .into());
     }
 
-    if mode == ReactorMode::Listen {
-        return Err(axiam_core::error::AxiamError::ServiceUnavailable(
-            "listen-mode reactors are not dispatched to yet: the transport can publish a \
-             listen event, but no hook site fans out to listeners, so this registration \
-             would receive nothing and — being a listener — would produce no outcome in \
-             which you could notice. Register the reactor with mode 'intercept', or create \
-             it with enabled: false until the listener fan-out ships."
-                .into(),
-        )
-        .into());
-    }
+    require_dispatched_mode(mode, would_be_enabled)
+        .map_err(|why| axiam_core::error::AxiamError::ServiceUnavailable(why.into()))?;
 
     Ok(())
 }
@@ -343,7 +336,7 @@ pub async fn list_events<C: Connection + Clone>(
         (status = 201, description = "Reactor registered", body = ReactorResponse),
         (status = 400, description = "Unknown event, non-interceptable event, or out-of-range timeout"),
         (status = 409, description = "The registration would be enabled in the minimal profile (AXIAM__AMQP__ENABLED=false), which has no reactor transport; register it with enabled: false"),
-        (status = 503, description = "This build composes no reactor transport, so an enabled registration is refused"),
+        (status = 503, description = "An enabled registration is refused: this build composes no reactor transport, or its mode is listen, which nothing is dispatched to"),
     ),
     security(("bearer" = []))
 )]
@@ -351,12 +344,12 @@ pub async fn create<C: Connection + Clone>(
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateReactorRequest>,
+    body: DeferredJson<CreateReactorRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("reactors:create", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     // SEC-101: before anything is validated or written.
     require_dispatchable_transport(state.get_ref(), req.enabled, req.mode)?;
@@ -477,7 +470,7 @@ pub async fn get<C: Connection + Clone>(
         (status = 200, description = "Reactor updated", body = ReactorResponse),
         (status = 400, description = "The merged registration is invalid"),
         (status = 409, description = "The merged registration would be enabled in the minimal profile (AXIAM__AMQP__ENABLED=false), which has no reactor transport"),
-        (status = 503, description = "This build composes no reactor transport, so an enabled registration is refused"),
+        (status = 503, description = "An enabled registration is refused: this build composes no reactor transport, or its mode is listen, which nothing is dispatched to"),
     ),
     security(("bearer" = []))
 )]
@@ -486,13 +479,13 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
-    body: web::Json<UpdateReactorRequest>,
+    body: DeferredJson<UpdateReactorRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("reactors:update", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let id = path.into_inner();
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
 
     // Validate the MERGED registration, not the request.
     //

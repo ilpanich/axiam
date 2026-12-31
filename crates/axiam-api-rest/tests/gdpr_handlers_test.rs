@@ -11,8 +11,8 @@ use axiam_api_rest::authz::{AllowAllAuthzChecker, AuthzChecker, DenyAllAuthzChec
 use axiam_api_rest::register_api_v1_routes;
 use axiam_api_rest::state::AppState;
 use axiam_auth::config::AuthConfig;
-use axiam_auth::crypto::encrypt_separate;
 use axiam_auth::token::{AUD_USER, issue_access_token};
+use axiam_core::at_rest::{AtRestFormat, AtRestKeyring, Location, SealedSplit};
 use axiam_core::models::gdpr::CreateExportJob;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
@@ -169,12 +169,27 @@ macro_rules! test_app {
     };
 }
 
+/// What the export sweep stores for the job `id`.
+fn sealed_export(tenant_id: Uuid, id: Uuid, plaintext: &[u8]) -> SealedSplit {
+    sealed_export_as(EMAIL_KEY.into(), tenant_id, id, plaintext)
+}
+
+fn sealed_export_as(
+    ring: AtRestKeyring,
+    tenant_id: Uuid,
+    id: Uuid,
+    plaintext: &[u8],
+) -> SealedSplit {
+    ring.seal_split(&Location::export_blob(tenant_id, id), plaintext)
+        .unwrap()
+}
+
 /// Same as `test_app!` but with a caller-supplied `email_encryption_key` on
 /// the AppState, needed for `download_account_export`'s decrypt step.
 macro_rules! test_app_with_key {
     ($db:expr, $auth:expr) => {{
         let mut state = AppState::for_test($db.clone(), $auth.clone());
-        state.mail.email_encryption_key = Some(EMAIL_KEY);
+        state.mail.email_encryption_key = Some(EMAIL_KEY.into());
         test::init_service(
             App::new()
                 .app_data(web::Data::new($auth.clone()))
@@ -395,14 +410,14 @@ async fn download_not_ready_job_is_forbidden() {
 
     let raw_token = "already-downloaded-token";
     let token_hash = sha256_hex(raw_token);
-    let (nonce_b64, ct_b64) = encrypt_separate(&EMAIL_KEY, b"{}").unwrap();
+    let SealedSplit { nonce, ciphertext } = sealed_export(job.tenant_id, job.id, b"{}");
     job_repo
         .set_ready(
             job.id,
             token_hash,
-            Some(ct_b64),
+            Some(ciphertext),
             None,
-            Some(nonce_b64),
+            nonce,
             Utc::now() + Duration::hours(24),
         )
         .await
@@ -422,6 +437,55 @@ async fn download_not_ready_job_is_forbidden() {
     assert_eq!(resp.status().as_u16(), 403);
 }
 
+/// #1105: an export file in the new form is served, and one that was sealed for
+/// another job is not.
+#[actix_web::test]
+async fn download_opens_an_envelope_of_its_own_job_only() {
+    let f = setup().await;
+    let job_repo = SurrealExportJobRepository::new(f.db.clone());
+    let auth = test_auth_config();
+    let bearer_token = mint_token(&auth, f.user_id, f.tenant_id, f.org_id);
+    let app = test_app_with_key!(f.db, auth);
+    let plaintext = br#"{"export": "data"}"#;
+
+    for (own, status) in [(true, 200), (false, 500)] {
+        let job = job_repo
+            .create(CreateExportJob {
+                tenant_id: f.tenant_id,
+                user_id: f.user_id,
+            })
+            .await
+            .unwrap();
+        let sealed_for = if own { job.id } else { Uuid::new_v4() };
+        let ring = AtRestKeyring::from(EMAIL_KEY).with_format(AtRestFormat::Envelope);
+        let SealedSplit { nonce, ciphertext } =
+            sealed_export_as(ring, f.tenant_id, sealed_for, plaintext);
+        assert!(nonce.is_none());
+        let raw_token = Uuid::new_v4().to_string();
+        job_repo
+            .set_ready(
+                job.id,
+                sha256_hex(&raw_token),
+                Some(ciphertext),
+                None,
+                nonce,
+                Utc::now() + Duration::hours(24),
+            )
+            .await
+            .unwrap();
+
+        let (bearer, header) = auth_headers(&bearer_token);
+        let req = test::TestRequest::get()
+            .uri(&format!("/api/v1/account/export/{raw_token}"))
+            .insert_header((header, bearer))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), status);
+        let body = test::read_body(resp).await;
+        assert_eq!(own, body[..] == plaintext[..]);
+    }
+}
+
 #[actix_web::test]
 async fn download_success_then_second_download_is_not_found() {
     let f = setup().await;
@@ -437,15 +501,15 @@ async fn download_success_then_second_download_is_not_found() {
     let raw_token = "single-use-download-token";
     let token_hash = sha256_hex(raw_token);
     let plaintext = br#"{"export": "data"}"#;
-    let (nonce_b64, ct_b64) = encrypt_separate(&EMAIL_KEY, plaintext).unwrap();
+    let SealedSplit { nonce, ciphertext } = sealed_export(job.tenant_id, job.id, plaintext);
 
     job_repo
         .set_ready(
             job.id,
             token_hash,
-            Some(ct_b64),
+            Some(ciphertext),
             None,
-            Some(nonce_b64),
+            nonce,
             Utc::now() + Duration::hours(24),
         )
         .await
@@ -488,15 +552,15 @@ async fn download_expired_job_is_forbidden() {
 
     let raw_token = "expired-download-token";
     let token_hash = sha256_hex(raw_token);
-    let (nonce_b64, ct_b64) = encrypt_separate(&EMAIL_KEY, b"{}").unwrap();
+    let SealedSplit { nonce, ciphertext } = sealed_export(job.tenant_id, job.id, b"{}");
 
     job_repo
         .set_ready(
             job.id,
             token_hash,
-            Some(ct_b64),
+            Some(ciphertext),
             None,
-            Some(nonce_b64),
+            nonce,
             Utc::now() - Duration::hours(1),
         )
         .await
@@ -539,14 +603,14 @@ async fn download_other_users_job_denied_without_permission() {
         .unwrap();
     let raw_token = "someone-elses-token";
     let token_hash = sha256_hex(raw_token);
-    let (nonce_b64, ct_b64) = encrypt_separate(&EMAIL_KEY, b"{}").unwrap();
+    let SealedSplit { nonce, ciphertext } = sealed_export(job.tenant_id, job.id, b"{}");
     job_repo
         .set_ready(
             job.id,
             token_hash,
-            Some(ct_b64),
+            Some(ciphertext),
             None,
-            Some(nonce_b64),
+            nonce,
             Utc::now() + Duration::hours(24),
         )
         .await
@@ -557,7 +621,7 @@ async fn download_other_users_job_denied_without_permission() {
 
     // Reconstruct the app with a DenyAll checker + the email key set.
     let mut state = AppState::for_test(f.db.clone(), auth.clone());
-    state.mail.email_encryption_key = Some(EMAIL_KEY);
+    state.mail.email_encryption_key = Some(EMAIL_KEY.into());
     let app = test::init_service(
         App::new()
             .app_data(web::Data::new(auth.clone()))

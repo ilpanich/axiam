@@ -126,6 +126,10 @@ export const INTEGRATE_PAGES: DocPage[] = [
         type: "note",
         text: "A machine-audience token whose `sub_kind` is not `service_account` — an OAuth2 client's, or a user's token narrowed to `axiam:m2m` by token exchange — is refused on these routes with `401`, on `/authz/check` too. The full rule set is in [the API guide](https://github.com/ilpanich/axiam/blob/main/docs/api/README.md#authentication--who-may-call-which-route); creating the account and assigning its roles is on [Service accounts](#/docs/service-accounts).",
       },
+      {
+        type: "p",
+        text: "**The caller is judged before the body.** Since 1.9.0, on every route of `/api/v1`, `/scim/v2`, `/uma2` and `/ssf/v1` that authenticates its caller, a session that is over is `401` and a missing permission is `403` before the body is read. The body must then arrive within 30 seconds, or the answer is `408`.",
+      },
       { type: "h", id: "recent", text: "Endpoints added since 1.0.0-beta12" },
       {
         type: "api",
@@ -133,8 +137,8 @@ export const INTEGRATE_PAGES: DocPage[] = [
           { method: "POST", path: "/oauth2/userinfo", summary: "The OIDC claims, with the token in a header or (POST only) an access_token form field.", public: true },
           { method: "GET", path: "/oauth2/revocations", summary: "Hashed ids of sessions revoked within the last access-token lifetime. Optional, off by default, public by argument.", public: true },
           { method: "GET", path: "/api/v1/account/consents", summary: "The signed-in subject's own OIDC scope consents." },
+          { method: "GET", path: "/api/v1/account/consents/oidc-client", summary: "The name, return origin and verification standing of a client asking for consent." },
           { method: "POST", path: "/api/v1/account/consents/oidc-scopes", summary: "Consent to a client and an exact scope set." },
-          { method: "DELETE", path: "/api/v1/account/consents/oidc-scopes", summary: "Withdraw every OIDC scope consent." },
           { method: "DELETE", path: "/api/v1/account/consents/oidc-scopes/{client_id}", summary: "Withdraw it for one client." },
           { method: "GET", path: "/api/v1/users/{user_id}/sessions", summary: "A user's sessions with their refresh-replay counters." },
           { method: "POST", path: "/api/v1/certificates/sign-csr", summary: "Issue an end-entity certificate from a CSR you bring; no key is generated and none is returned.", },
@@ -152,7 +156,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
       },
       {
         type: "note",
-        text: "The three consent endpoints take **no** `user_id`: consent is the data subject's own (GDPR Art. 4(11)), so there is nothing for an administrator to give on somebody's behalf. `GET /api/v1/users/{user_id}/sessions` carries the `refresh_replay_verdict`, `refresh_replay_grace_accepted`, `refresh_replay_refused` and `refresh_replay_at` fields the admin UI's **Sessions** badges are drawn from — see [Authentication & sessions](#/docs/auth).",
+        text: "The consent endpoints take **no** `user_id`: consent is the data subject's own (GDPR Art. 4(11)), so there is nothing for an administrator to give on somebody's behalf. `GET /api/v1/users/{user_id}/sessions` carries the `refresh_replay_verdict`, `refresh_replay_grace_accepted`, `refresh_replay_refused` and `refresh_replay_at` fields the admin UI's **Sessions** badges are drawn from — see [Authentication & sessions](#/docs/auth).",
       },
       { type: "h", id: "acting-tenant", text: "Acting on another tenant" },
       {
@@ -478,7 +482,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
           ["axiam.authz.response", "The decisions for requests that name no `reply_to` queue, or one that is not honoured. The latter are dropped after 60 seconds, once no older unread answer without an expiration waits before them. A requester lets the broker name an exclusive reply queue, or the operator lists its name in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`.", "—"],
           ["axiam.audit.events", "Audit ingestion, off the request hot path.", "`axiam.audit.events.dlq`"],
           ["axiam.notifications", "Notification-rule delivery.", "—"],
-          ["axiam.mail.outbound", "Outbound mail — verification, reset, alerts.", "`axiam.mail.outbound.dlq`"],
+          ["axiam.mail.outbound", "Outbound mail — verification, reset, alerts.", "— (a failed mail is dropped)"],
           ["axiam.webhook", "Webhook delivery.", "`axiam.webhook.dlq`"],
           [
             "axiam.webhook.retry",
@@ -492,7 +496,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
       },
       {
         type: "note",
-        text: "Dead-lettering is per queue, not universal. Seven queues have a DLQ; `axiam.authz.response` and `axiam.notifications` do not, and each `.retry` queue dead-letters *forward* into its primary queue as its delay mechanism rather than as a failure path. Messages that reach a `.dlq` are real and replayable — they are not silently dropped. The three newer ones — `axiam.ssf_push.dlq`, `axiam.scim_push.dlq` and `axiam.ciba_ping.dlq` — are bounded: a message there can identify a person, so the broker discards it after seven days, and it is replayable until then.",
+        text: "Dead-lettering is per queue, not universal. Six queues have a DLQ; `axiam.authz.response` and `axiam.notifications` do not. A mail that cannot be delivered is dropped on purpose, because it holds an address and often a live link; once its attempts are used up the audit log has `email.delivery_failed`. Each `.retry` queue dead-letters *forward* into its primary queue as its delay mechanism rather than as a failure path. Messages that reach a `.dlq` are real and replayable — they are not silently dropped. `axiam.audit.events.dlq`, `axiam.authz.request.dlq` and `axiam.webhook.dlq` have no limit: they grow until an operator empties them or sets a broker policy. The three newer ones — `axiam.ssf_push.dlq`, `axiam.scim_push.dlq` and `axiam.ciba_ping.dlq` — are bounded: a message there can identify a person, so the broker discards it after seven days, and it is replayable until then.",
       },
       { type: "h", id: "exchanges", text: "Exchanges" },
       {
@@ -509,6 +513,11 @@ export const INTEGRATE_PAGES: DocPage[] = [
             "axiam.mtls.trust_anchors.reload",
             "fanout",
             "Tells every replica to re-read the CAs flagged as mTLS trust anchors from the database, after one was flagged, un-flagged or revoked. The message carries no anchors. Used by AXIAM only.",
+          ],
+          [
+            "axiam.audit.events.dlq, axiam.authz.request.dlq",
+            "fanout",
+            "Lead what the server refused from the two queues to the dead-letter queues of the same names. Declared at start; a broker account that may not declare or bind them is an error in the log, and those messages are then dropped.",
           ],
           [
             "axiam.reactor.events",
@@ -1180,7 +1189,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
       { type: "h", id: "sync", text: "Sync, disabling and deleting" },
       {
         type: "p",
-        text: "A job on the server's cleanup schedule keeps accounts in step with the directory while it is enabled. An entry that vanished or was disabled sets the account `Inactive` — never `Deleted` — and revokes its sessions; nothing is ever re-enabled, created or linked by the job. A full run that would deactivate more than 10% of a tenant's directory accounts (and at least 5) applies nothing and reports `safety_valve`. `GET …/directory/sync-status` shows the last result and times.",
+        text: "A job on the server's cleanup schedule keeps accounts in step with the directory while it is enabled. An entry that vanished or was disabled sets the account `Inactive` — never `Deleted` — and revokes its sessions; nothing is ever re-enabled, created or linked by the job. The provider links of an account whose entry vanished are deleted only after it has been missing for `link_deletion_grace_days` (7 by default, 0 to 365; `0` deletes them at the next full run). A full run that would deactivate more than 10% of a tenant's directory accounts (and at least 5) applies nothing and reports `safety_valve`. `GET …/directory/sync-status` shows the last result and times.",
       },
       {
         type: "note",

@@ -448,3 +448,129 @@ async fn pgp_sign_audit_batch_without_encryption_key_errors() {
         "error must mention the missing encryption key config, got: {err_msg}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The registry of algorithms (CA-05)
+// ---------------------------------------------------------------------------
+
+async fn service_with_key(
+    algorithm: PgpKeyAlgorithm,
+    purpose: PgpKeyPurpose,
+) -> (
+    PgpService<SurrealPgpKeyRepository<TestDb>>,
+    axiam_core::models::pgp_key::GeneratedPgpKey,
+) {
+    let svc = PgpService::new(
+        SurrealPgpKeyRepository::new(setup_db().await),
+        test_pki_config(),
+        std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+    );
+    let key = svc
+        .generate(CreatePgpKey {
+            tenant_id: uuid::Uuid::new_v4(),
+            name: "Registry".into(),
+            email: "registry@axiam.dev".into(),
+            algorithm,
+            purpose,
+        })
+        .await
+        .expect("a key");
+    (svc, key)
+}
+
+/// The modulus of an RSA key, in bits.
+fn modulus_bits(armored: &str) -> u32 {
+    use pgp::composed::{Deserializable, SignedPublicKey};
+    use pgp::ser::Serialize;
+    use pgp::types::{KeyDetails, PublicParams};
+    let (key, _) = SignedPublicKey::from_string(armored).unwrap();
+    let PublicParams::RSA(rsa) = key.primary_key.public_params() else {
+        panic!("not RSA");
+    };
+    // The modulus comes first, and an OpenPGP integer starts with its length in bits.
+    let bytes = rsa.to_bytes().unwrap();
+    u16::from_be_bytes([bytes[0], bytes[1]]).into()
+}
+
+#[tokio::test]
+async fn the_registry_lists_the_signatures_of_an_audit_batch() {
+    use axiam_core::crypto_policy::{Alg, find};
+    use pgp::composed::Message;
+    use pgp::crypto::{hash::HashAlgorithm, public_key::PublicKeyAlgorithm};
+
+    let entry = find("pgp-signature").unwrap();
+    let mut ours = Vec::new();
+    for algorithm in [PgpKeyAlgorithm::Rsa4096, PgpKeyAlgorithm::Ed25519] {
+        let rsa = algorithm == PgpKeyAlgorithm::Rsa4096;
+        let (svc, key) = service_with_key(algorithm, PgpKeyPurpose::AuditSigning).await;
+        if rsa {
+            assert_eq!(
+                entry.parameter("rsa_modulus_bits"),
+                Some(modulus_bits(&key.key.public_key_armored))
+            );
+        }
+        let tenant_id = key.key.tenant_id;
+        let batch = svc
+            .sign_audit_batch(tenant_id, make_audit_entries(tenant_id))
+            .await
+            .unwrap();
+        let (mut message, _) = Message::from_string(&batch.signature_armored).unwrap();
+        message.as_data_vec().unwrap();
+        let Message::Signed { reader, .. } = &message else {
+            panic!("not signed");
+        };
+        let signature = reader.signature(0).unwrap().expect("one signature");
+        let config = signature.config().unwrap();
+        ours.push(match (config.pub_alg, config.hash_alg) {
+            (PublicKeyAlgorithm::RSA, HashAlgorithm::Sha256) => Alg::RsaPkcs1Sha256,
+            (PublicKeyAlgorithm::EdDSALegacy, HashAlgorithm::Sha256) => Alg::Ed25519,
+            other => panic!("{other:?} is not in the registry"),
+        });
+    }
+    assert_eq!(ours, entry.allowed);
+}
+
+#[tokio::test]
+async fn the_registry_names_the_encryption_of_an_export() {
+    use axiam_core::crypto_policy::{Alg, find};
+    use pgp::composed::{Deserializable, Edata, Esk, Message, SignedSecretKey};
+    use pgp::crypto::{public_key::PublicKeyAlgorithm, sym::SymmetricKeyAlgorithm};
+    use pgp::types::{DecryptionKey, EskType, Password};
+
+    let (svc, key) = service_with_key(PgpKeyAlgorithm::Rsa4096, PgpKeyPurpose::Export).await;
+    let session_key = find("pgp-session-key").unwrap();
+    assert_eq!(
+        session_key.parameter("rsa_modulus_bits"),
+        Some(modulus_bits(&key.key.public_key_armored))
+    );
+    let export = svc
+        .encrypt_for_export(key.key.tenant_id, key.key.id, b"payload")
+        .await
+        .unwrap();
+    let (message, _) = Message::from_string(&export.ciphertext_armored).unwrap();
+    let Message::Encrypted { esk, edata, .. } = message else {
+        panic!("not encrypted");
+    };
+    let [Esk::PublicKeyEncryptedSessionKey(esk)] = &esk[..] else {
+        panic!("one session key, for a public key");
+    };
+    let wrapped = match esk.algorithm().unwrap() {
+        PublicKeyAlgorithm::RSA => Alg::RsaesPkcs1,
+        other => panic!("{other:?} is not in the registry"),
+    };
+    assert_eq!(session_key.allowed, [wrapped]);
+
+    let (secret, _) = SignedSecretKey::from_string(&key.private_key_armored.unwrap()).unwrap();
+    let plain = secret
+        .primary_key
+        .decrypt(&Password::empty(), esk.values().unwrap(), EskType::V3_4)
+        .unwrap()
+        .unwrap();
+    // A V3_4 session key opens version 1 of the packet, which is CFB.
+    assert!(matches!(edata, Edata::SymEncryptedProtectedData { .. }));
+    let content = match plain.sym_algorithm() {
+        Some(SymmetricKeyAlgorithm::AES256) => Alg::Aes256Cfb,
+        other => panic!("{other:?} is not in the registry"),
+    };
+    assert_eq!(find("pgp-encryption").unwrap().allowed, [content]);
+}

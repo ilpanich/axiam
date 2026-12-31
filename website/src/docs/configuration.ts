@@ -161,7 +161,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__SERVER__CORS_ALLOWED_ORIGINS",
-            "Allowed CORS origins, separated by commas (a TOML array in `config/default.toml`); empty disables cross-origin requests (restrictive default). The supported topologies serve the admin UI and the API from one origin, so this stays empty in both.",
+            "Allowed CORS origins, separated by commas (a TOML array in `config/default.toml`); empty disables cross-origin requests (restrictive default). A listed `https` origin (or `http` on the loopback) is trusted with its users' sessions: its pages may send the session cookies and read `X-CSRF-Token`, so list only origins you control. `*` stops the server from starting and `null` is ignored. The supported topologies serve the admin UI and the API from one origin, so this stays empty in both.",
             "https://admin.acme.dev",
           ],
           [
@@ -210,6 +210,21 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "-----BEGIN PUBLIC KEY----- …",
           ],
           [
+            "AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM",
+            "Optional, only during a signing-key rollover: public keys (PEM, one or more) that are published and accepted and do not sign yet (field `jwt_next_public_keys_pem` in Vault or a mounted Secret). See [Rotating the JWT signing key](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#rotating-the-jwt-signing-key).",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM",
+            "Optional, only during a rollover: public keys (PEM, one or more) that no longer sign and still verify (field `jwt_previous_public_keys_pem`).",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL",
+            "Optional, RFC 3339. After this moment the previous keys are neither accepted nor published. Not a secret.",
+            "2030-01-31T12:00:00Z",
+          ],
+          [
             "AXIAM__AUTH__MFA_ENCRYPTION_KEY",
             "AES-256-GCM key (32-byte hex) encrypting TOTP MFA secrets at rest.",
             "<64 hex chars>",
@@ -233,6 +248,46 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY",
             "Optional. AES-256-GCM key (hex) encrypting each tenant's LDAP / Active Directory bind secret at rest; without it the directory feature is unavailable and saving a directory configuration is refused.",
             "<64 hex chars>",
+          ],
+          [
+            "AXIAM__AUTH__AT_REST_FORMAT",
+            "The form new encrypted database values are written in: `compat_1_8` (readable by 1.8), `envelope` (names its key and is bound to its row) or `envelope_only` (also refuses the old form). All read the new form. Switch only once every replica runs 1.9. See [Encryption at rest](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#encryption-at-rest-the-new-format-and-its-keys).",
+            "compat_1_8",
+          ],
+          [
+            "AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS",
+            "Optional, only while the key is being changed: the other key of the two (32-byte hex). Empty means unset. The order of the steps matters: see [Changing an encryption key](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#changing-an-encryption-key).",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__PKI_ENCRYPTION_KEY_PREVIOUS",
+            "The same for `AXIAM__AUTH__PKI_ENCRYPTION_KEY`.",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY_PREVIOUS",
+            "The same for `AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY`.",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__EMAIL_ENCRYPTION_KEY_PREVIOUS",
+            "The same for `AXIAM__AUTH__EMAIL_ENCRYPTION_KEY`.",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY_PREVIOUS",
+            "The same for `AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY`.",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__OPAQUE_SETUP_KEY_PREVIOUS",
+            "The same for `AXIAM__AUTH__OPAQUE_SETUP_KEY`.",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__OPAQUE_SESSION_KEY_PREVIOUS",
+            "The same for `AXIAM__AUTH__OPAQUE_SESSION_KEY`.",
+            "unset",
           ],
           [
             "AXIAM__AUTH__SAML_PAIRWISE_KEY",

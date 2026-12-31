@@ -16,10 +16,12 @@ use webauthn_rs_proto::{
 
 use crate::error::AxiamApiError;
 use crate::extractors::auth::ConsoleSignIn;
+use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::{client_ip, user_agent};
 use crate::middleware::csrf::{
     HEADER_CSRF, access_cookie, csrf_cookie, generate_csrf_token, refresh_cookie,
 };
+use crate::read_or_return;
 use crate::state::AppState;
 
 // -------------------------------------------------------------------
@@ -93,6 +95,11 @@ pub struct CredentialResponse {
     pub credential_type: WebauthnCredentialType,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// The signature algorithm, by name (`ES256`, `EdDSA`, `RS256`, …; an open
+    /// set).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub algorithm: Option<String>,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -447,9 +454,9 @@ async fn enforce_mds_freshness<C: Connection + Clone>(
 pub async fn finish_registration<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
-    body: web::Json<FinishRegistrationRequest>,
+    body: DeferredJson<FinishRegistrationRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let b = body.into_inner();
+    let b = read_or_return!(body).into_inner();
     // The caller's own account — same rule as `start_registration` above.
     let scope = user.principal_tenant_id;
     // SB-08 (audit lead N1) and its wave-3 review (H1): a passkey is a way
@@ -529,6 +536,7 @@ pub async fn finish_registration<C: Connection + Clone>(
         credential_type: cred.credential_type,
         created_at: cred.created_at.to_rfc3339(),
         last_used_at: cred.last_used_at.map(|t| t.to_rfc3339()),
+        algorithm: cred.algorithm,
     }))
 }
 
@@ -747,6 +755,10 @@ pub async fn setup_finish_registration<C: Connection + Clone>(
         )
         .await?;
 
+    // G-5 (D-52): the first factor of a forced enrolment. Announced now that it
+    // is stored: what follows may still fail (#1122).
+    emit_registered(&state, tenant_id, user_id, &cred).await;
+
     // Unlike `finish_registration`, a failure here **is** the request's
     // failure. There, the credential is registered from a profile page the user
     // is already signed in to, so leaving `mfa_enabled` off is a state the next
@@ -761,9 +773,6 @@ pub async fn setup_finish_registration<C: Connection + Clone>(
         .mfa_method_service
         .enable_after_enrollment(tenant_id, user_id)
         .await?;
-
-    // G-5 (D-52): the first factor of a forced enrolment.
-    emit_registered(&state, tenant_id, user_id, &cred).await;
 
     // The tenant's user-verification policy decides whether `user` is
     // truthful, and it is read again rather than carried from `start`: the

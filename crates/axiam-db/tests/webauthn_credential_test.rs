@@ -34,6 +34,7 @@ fn make_input(
         attestation_format: None,
         attested: false,
         authenticator_name: None,
+        algorithm: None,
     }
 }
 
@@ -386,4 +387,83 @@ async fn delete_by_user_on_a_user_with_no_credentials_reports_zero() {
         .await
         .unwrap();
     assert_eq!(evicted, 0);
+}
+
+/// #1106: the backfill's listing pages over every tenant, and the column is
+/// written once, without touching the rest of the row.
+#[tokio::test]
+async fn credentials_without_an_algorithm_are_paged_and_written_once() {
+    let db = setup().await;
+    let repo = SurrealWebauthnCredentialRepository::new(db);
+    let mut ids = Vec::new();
+    for name in ["a", "b", "c"] {
+        let input = make_input(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            name,
+            WebauthnCredentialType::Passkey,
+        );
+        ids.push(repo.create(input).await.unwrap());
+    }
+    let mut recorded = make_input(
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        "new",
+        WebauthnCredentialType::Passkey,
+    );
+    recorded.algorithm = Some("EdDSA".into());
+    let recorded = repo.create(recorded).await.unwrap();
+    assert_eq!(recorded.algorithm.as_deref(), Some("EdDSA"));
+
+    let first = repo.list_without_algorithm(None, 2).await.unwrap();
+    assert_eq!((first.credentials.len(), first.undecodable), (2, 0));
+    let rest = repo
+        .list_without_algorithm(first.next.clone(), 2)
+        .await
+        .unwrap();
+    assert_eq!(rest.credentials.len(), 1);
+    let end = repo
+        .list_without_algorithm(rest.next.clone(), 2)
+        .await
+        .unwrap();
+    assert!(end.credentials.is_empty() && end.next.is_none());
+    let mut seen: Vec<Uuid> = first
+        .credentials
+        .iter()
+        .chain(&rest.credentials)
+        .map(|c| c.id)
+        .collect();
+    seen.sort();
+    let mut expected: Vec<Uuid> = ids.iter().map(|c| c.id).collect();
+    expected.sort();
+    assert_eq!(seen, expected);
+
+    let one = &ids[0];
+    assert!(
+        !repo
+            .set_algorithm(Uuid::new_v4(), one.id, "ES256")
+            .await
+            .unwrap(),
+        "another tenant"
+    );
+    assert!(
+        repo.set_algorithm(one.tenant_id, one.id, "ES256")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .set_algorithm(one.tenant_id, one.id, "RS256")
+            .await
+            .unwrap()
+    );
+    // A sign-in rewrites the passkey and leaves the algorithm.
+    assert!(
+        repo.advance_sign_count(one.tenant_id, one.id, 1, "resealed".into())
+            .await
+            .unwrap()
+    );
+    let after = repo.get_by_id(one.tenant_id, one.id).await.unwrap();
+    assert_eq!(after.algorithm.as_deref(), Some("ES256"));
+    assert_eq!(after.passkey_json, "resealed");
 }

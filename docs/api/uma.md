@@ -169,8 +169,8 @@ its user:
 
 A client that wants further permissions, or an exchange, presents the user's own
 access token. Introspection still reads an RPT, over REST and gRPC, for a caller
-with a credential of its own, and reports it inactive once its session ends. A
-resource server that validates tokens over gRPC should call `IntrospectToken`:
+with a credential of its own, and reports it inactive once its session ends or its
+client is deleted. A resource server that validates tokens over gRPC should call `IntrospectToken`:
 `ValidateToken` answers `valid: true` for an RPT and has no field that says it
 is one.
 
@@ -180,9 +180,15 @@ single-use exists to prevent.
 
 ### Lifetime
 
-`min(claim_token's remaining life, configured ceiling, 300 s)`. The RPT carries the claim_token's session as `sid`, so it ends when that session does. An RPT must
-never outlive the token that authorised it. There is **no refresh token** —
-re-run the grant.
+`min(claim_token's remaining life, configured ceiling, 300 s)`. An RPT must never
+outlive the token that authorised it. There is **no refresh token** — re-run the
+grant.
+
+The RPT carries the claim_token's session as `sid`, and the client that redeemed
+the ticket as `client_id`. It ends with either: introspection reports it inactive
+once the session has ended or, within about five seconds, once the client is
+deleted. An RPT issued before 1.9 has no `client_id` and ends with its session or
+at its `exp`.
 
 ### Reactors
 
@@ -210,7 +216,7 @@ POST /oauth2/introspect?tenant_id=<uuid>
 ```
 
 ```json
-{ "active": true, "permissions": [ { "resource_id": "…", "resource_scopes": ["view"], "exp": 1760000000 } ] }
+{ "active": true, "client_id": "oa_…", "permissions": [ { "resource_id": "…", "resource_scopes": ["view"], "exp": 1760000000 } ] }
 ```
 
 The shape is Keycloak's, so a resource server migrating from Keycloak reads it

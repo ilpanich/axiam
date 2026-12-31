@@ -9,7 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 axiam-auth = { workspace = true }
-axiam-core = { workspace = true }
+axiam-core = { workspace = true, features = ["at-rest"] }
 axiam-db = { workspace = true }
 # D2 (X3): the shared SSRF guard now lives in axiam-pki (it also backs the
 # MDS BLOB fetch path); re-exported as `axiam_federation::ssrf` in lib.rs so
@@ -76,6 +76,8 @@ default = ["saml"]
 saml = ["dep:samael", "dep:libxml", "dep:openssl"]
 
 [dev-dependencies]
+# `MockServer`, safe to drop inside a test's runtime (#1129).
+axiam-test-support = { workspace = true, features = ["wiremock"] }
 rcgen = { workspace = true }
 # SAML IdP tests (T23.2.2): an RSA-4096 signing key generated at runtime, once
 # per test binary. OpenSSL rather than the pure-Rust `rsa` crate because a

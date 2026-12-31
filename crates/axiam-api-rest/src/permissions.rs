@@ -1318,6 +1318,48 @@ pub const ROUTE_PERMISSION_MAP: &[(&str, &str, &str)] = &[
         "/api/v1/tenants/{tenant_id}/email-config/test",
         "email_config:write",
     ),
+    // Mail templates (#1110): guarded as the mail configuration is, since
+    // whoever controls the mail server already sees every mail.
+    (
+        "GET",
+        "/api/v1/organizations/{org_id}/email-templates",
+        "email_config:read",
+    ),
+    (
+        "GET",
+        "/api/v1/organizations/{org_id}/email-templates/{kind}",
+        "email_config:read",
+    ),
+    (
+        "PUT",
+        "/api/v1/organizations/{org_id}/email-templates/{kind}",
+        "email_config:write",
+    ),
+    (
+        "DELETE",
+        "/api/v1/organizations/{org_id}/email-templates/{kind}",
+        "email_config:write",
+    ),
+    (
+        "GET",
+        "/api/v1/tenants/{tenant_id}/email-templates",
+        "email_config:read",
+    ),
+    (
+        "GET",
+        "/api/v1/tenants/{tenant_id}/email-templates/{kind}",
+        "email_config:read",
+    ),
+    (
+        "PUT",
+        "/api/v1/tenants/{tenant_id}/email-templates/{kind}",
+        "email_config:write",
+    ),
+    (
+        "DELETE",
+        "/api/v1/tenants/{tenant_id}/email-templates/{kind}",
+        "email_config:write",
+    ),
     // Directory — LDAP / Active Directory identity source (G-3, T23.3.8)
     (
         "GET",

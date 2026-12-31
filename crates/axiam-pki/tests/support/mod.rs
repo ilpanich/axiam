@@ -2,6 +2,7 @@
 
 /// The AES-256-GCM key a test deployment wraps CA keys with: random per
 /// process, stable within one, so no key-shaped literal appears in the source.
+#[allow(dead_code)]
 pub fn test_key() -> [u8; 32] {
     static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
     *KEY.get_or_init(|| {
@@ -84,40 +85,3 @@ pub const O: &str = "2.5.4.10";
 pub const OU: &str = "2.5.4.11";
 #[allow(dead_code)]
 pub const CN: &str = "2.5.4.3";
-
-/// A `MockServer` that is dropped on a thread of its own.
-///
-/// wiremock verifies its expectations in `Drop`, blocking the thread on a tokio
-/// lock. A task that has spent its cooperative budget is not given that lock
-/// before it yields, which it cannot do while it blocks: the test hangs. How
-/// much of the budget is left depends on what the test did last. No budget
-/// applies on another thread, and a failed expectation still fails the test.
-#[allow(dead_code)] // not every test binary that includes this module has a Vault
-pub struct VaultServer(Option<wiremock::MockServer>);
-
-#[allow(dead_code)]
-impl VaultServer {
-    pub async fn start() -> Self {
-        Self(Some(wiremock::MockServer::start().await))
-    }
-}
-
-impl std::ops::Deref for VaultServer {
-    type Target = wiremock::MockServer;
-
-    fn deref(&self) -> &Self::Target {
-        self.0.as_ref().expect("present until dropped")
-    }
-}
-
-impl Drop for VaultServer {
-    fn drop(&mut self) {
-        let server = self.0.take();
-        let verified = std::thread::spawn(move || drop(server)).join();
-        if let Err(unmet) = verified
-            && !std::thread::panicking()
-        {
-            std::panic::resume_unwind(unmet);
-        }
-    }
-}

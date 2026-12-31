@@ -32,6 +32,7 @@ fn fresh_secret() -> String {
 
 async fn webhook(repo: &Repo, tenant_id: Uuid, secret: &str) -> Uuid {
     repo.create(CreateWebhook {
+        id: None,
         tenant_id,
         url: "https://hooks.example.test/axiam".into(),
         events: vec!["user.created".into()],

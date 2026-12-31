@@ -423,6 +423,57 @@ dependency bump that makes the name available.
 |---|---|
 | `AXIAM__DB__ALLOW_MEMORY_ENGINE` | **Development only.** `true` lets the server start against a positively-identified `memory` datastore instead of refusing. Never set it in a deployment; single-use redemption is not guaranteed when it is honoured. Unset (the default) fails closed. |
 
+## Browser applications on another origin (CORS)
+
+The admin UI and the supported topologies serve pages and API from one origin, and
+`AXIAM__SERVER__CORS_ALLOWED_ORIGINS` stays empty (the default): no preflight succeeds and no page on
+another origin can read an answer. This is not a filter on requests. A request that needs no
+preflight, such as a plain `GET` or a form post, is still processed; what protects those are the
+`SameSite=Strict` cookies and the CSRF token.
+
+Set it for an application of your own on another origin, `https://app.example.com` calling
+`https://iam.example.com`.
+
+> **A listed `https` origin is trusted with its users' sessions.** Its pages send requests with the
+> session cookies, read the answers and read the CSRF token, so they can do whatever the signed-in
+> user can. List only origins you control as tightly as AXIAM itself.
+
+Only `https` origins, and `http` origins on the loopback (`localhost`, `*.localhost`, `127.0.0.0/8`,
+`[::1]`), get the session. Any other `http` origin can be served by whoever is on the network path:
+it stays listed, its pages can read answers to requests they authenticate themselves (a bearer
+token), and it gets no credentials, no tenant headers and no `X-CSRF-Token`.
+
+For an origin that gets the session, and only for it, the server sends `Access-Control-Allow-Credentials: true`,
+allows the request headers `Authorization`, `Content-Type`, `Accept`, `X-CSRF-Token`, `X-Tenant-ID`
+and `X-Axiam-Tenant`, and exposes `X-CSRF-Token` and `Retry-After`. `*` stops the server from
+starting, and `null` is ignored with a warning. Entries are compared as written: scheme, host and
+port, in lower case, without a default port or a trailing slash. The server checks this list and
+`AXIAM__AUTH__SSO_SPA_ORIGINS` when it starts, and warns about every entry that cannot work.
+
+**To take an origin's access away**, remove it from the list, restart every replica and end the
+sessions of the users who used it (revoke their sessions; a password reset does it too). A browser
+keeps a preflight answer for up to five minutes, and whatever the origin read before, a CSRF token
+included, it still has.
+
+A session with cookies needs more than the list:
+
+- **Both origins on one site**, the same scheme and registrable domain. The cookies are
+  `SameSite=Strict`, so a browser sends none from another site, listed or not. Two names under a
+  public suffix (two `*.github.io` pages) are two sites.
+- **HTTPS**, because the cookies are `Secure`.
+- **`credentials: 'include'`** on every request, sign-in included.
+- **The CSRF token from the header.** The `axiam_csrf` cookie belongs to the API's host and the page
+  cannot read it. Sign-in and refresh answer with `X-CSRF-Token`, and after a reload
+  `GET /api/v1/auth/me` does (for cookie sessions, with `Cache-Control: no-store`). Send it on every
+  request that changes something.
+
+A session whose access token has expired cannot be renewed after a reload: `/auth/me` answers `401`,
+and the refresh needs the token the page no longer has. The user only **looks** signed out: the
+session is still alive and the refresh cookie is still in the browser, and this page cannot end it.
+Where the application shows its sign-in form, link to the sign-out on AXIAM's own origin too. A
+federated sign-in
+that returns to the application also needs `AXIAM__AUTH__SSO_SPA_ORIGINS`.
+
 ## Schema migrations at startup
 
 Every replica runs the schema migrations when it starts, before it serves a
@@ -540,19 +591,26 @@ never in git):
 | `AXIAM__DB__PASSWORD` | SurrealDB password |
 | `AXIAM__AUTH__JWT_PRIVATE_KEY_PEM` | Ed25519 JWT signing private key (PEM). Generate with `openssl genpkey -algorithm ed25519` (see `just prod-up` for the exact commands). |
 | `AXIAM__AUTH__JWT_PUBLIC_KEY_PEM` | Ed25519 JWT verification public key (PEM), paired with the private key above. |
+| `AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM` | **Optional**, only during a rollover of the pair above: public keys (PEM) that are published and accepted and do not sign yet. See [Rotating the JWT signing key](#rotating-the-jwt-signing-key). |
+| `AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM` | **Optional**, only during a rollover: public keys (PEM) that no longer sign and still verify. |
+| `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` | **Optional.** RFC 3339 time after which the previous keys are neither accepted nor published. Not a secret. |
 | `AXIAM__AUTH__MFA_ENCRYPTION_KEY` | AES-256-GCM key (32 bytes, hex) encrypting TOTP MFA secrets at rest. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__PKI_ENCRYPTION_KEY` | AES-256-GCM key (32 bytes, hex) encrypting CA signing private keys at rest. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY` | AES-256-GCM key (32 bytes, hex) encrypting SAML/OIDC federation client secrets at rest (SECHRD-09). Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__EMAIL_ENCRYPTION_KEY` | AES-256-GCM key (32 bytes, hex) encrypting email/SMTP provider secrets at rest. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY` | **Optional.** AES-256-GCM key (32 bytes, hex) encrypting each tenant's LDAP / Active Directory bind secret at rest. Without it the directory feature is unavailable: a directory write that carries a bind secret (every create, every move of the connection) is refused with `503`, the log line — not the response — names this key, reads, `DELETE` and the sync status still answer, and the server still starts. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__SAML_PAIRWISE_KEY` | **Optional, and must never change once set.** HMAC-SHA256 key (32 bytes, hex) deriving the persistent, pairwise SAML `NameID` the SAML identity provider gives each user at each service provider (D-22). Without it a sign-on to a service provider whose `NameID` policy is the persistent default is refused (`Responder`); an `emailAddress` service provider still works, and the server still starts. **Rotating or losing it gives every user a new, unknown account at every such service provider** — treat it like a database you cannot rebuild, and back it up with the secret store. Independent of the SAML signing credential, so rotating the credential changes no identifier. Generate with `openssl rand -hex 32`. |
+| `AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS`, `…__FEDERATION_ENCRYPTION_KEY_PREVIOUS`, `…__EMAIL_ENCRYPTION_KEY_PREVIOUS`, `…__DIRECTORY_ENCRYPTION_KEY_PREVIOUS`, `…__PKI_ENCRYPTION_KEY_PREVIOUS`, `…__OPAQUE_SETUP_KEY_PREVIOUS`, `…__OPAQUE_SESSION_KEY_PREVIOUS` | **Optional**, only while that key is being changed: the other key of the two, 32 bytes hex. Empty means unset. The server refuses to start on a malformed one, or on one without its current key. See [Changing an encryption key](#changing-an-encryption-key). |
 | `AXIAM__AUTH__GDPR_PSEUDONYM_PEPPER` | HMAC-SHA256 pepper (32 bytes, hex) used to pseudonymize audit-log actor identities on GDPR erasure. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__PEPPER` | Server pepper (plain string). The secret input of Argon2id password hashing, **and** the key of client-secret hashing (OBS-1). **Mandatory in a release build** — the server refuses to start without it. **Replacing it without `AXIAM__AUTH__PEPPER_PREVIOUS` invalidates every stored password hash and client secret** — read [Rotating `AXIAM__AUTH__PEPPER`](#-rotating-axiam__auth__pepper) first. Generate a long random string, e.g. `openssl rand -base64 32`. |
 | `AXIAM__AUTH__PEPPER_PREVIOUS` | Second pepper, **verify-only**, for passwords and for client and service-account secrets, set for the duration of a pepper rotation. Doubles the cost of every password check. Unset outside a rotation. See below. |
 | `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT` | `true` keeps storing password hashes in the form that 1.7 and earlier read. Default `false`. Set it **before** the first 1.8 replica starts if you may have to go back, and unset it afterwards: read [Going back to 1.7](#going-back-to-17-password-hashes). |
 
-One more setting decides who may do something, rather than how a secret is
-kept. It is no secret: set it in the ConfigMap or the Compose file.
+Two more settings are no secrets: set them in the ConfigMap or the Compose
+file. `AXIAM__AUTH__AT_REST_FORMAT` (`compat_1_8` by default, `envelope` or
+`envelope_only`) decides the form new encrypted values are written in, see
+[Encryption at rest](#encryption-at-rest-the-new-format-and-its-keys). The other
+decides who may do something:
 
 | Key | Purpose |
 |---|---|
@@ -573,8 +631,11 @@ deployment, not one organization. Only a **deployment operator** can do it:
 No API, role or permission makes anyone an operator. Being one is not enough
 either: the account must also belong to an organization's own scope, hold
 `organizations:create` there (its `super-admin` role does) and not be disabled,
-locked by an administrator or deleted. An operator gets no other right, and
-sees no other organization.
+locked by an administrator or deleted. Besides creating one, an operator may
+**list** every organization (`GET /api/v1/organizations`, with `search` by name,
+slug or ID), under the same conditions: everyone else is listed their own only.
+That is a list and nothing more: an operator cannot open, change or delete
+another organization, and gets no other right.
 
 It also takes the operator's **own sign-in to AXIAM**: the admin console, or a
 script that signs in through `/api/v1/auth/login`. A token that an application
@@ -957,8 +1018,18 @@ read-only against the directory and **cannot grant anything**.
 - **What happens to linked identities.** An `Inactive` account cannot sign in
   through a linked provider either, but a **disabled** account keeps its links,
   so re-enabling it restores them. When a full run finds that the entry of an
-  account that was **already `Inactive`** is gone, it deletes the account's
-  links (`directory.account_links_deleted`), whoever deactivated the account.
+  account that was **already `Inactive`** is gone **and has been missing for
+  `link_deletion_grace_days`** (7 by default, 0 to 365), it deletes the account's
+  links (`directory.account_links_deleted`), whoever deactivated the account. The
+  period starts at the first full run that does not find the entry (for an account
+  an earlier release deactivated: the first run of this one) and is forgotten when
+  any run sees the entry again, so the next disappearance gets the whole period.
+  With `0` the links go at the next full run after the deactivation. A run that
+  fails, finds no entry at all or trips the safety valve neither starts nor uses a
+  period. Reactivating an account needs no link. The period also runs while the
+  sync is paused: an entry that came back and vanished again in that time was never
+  seen, and its account's links are deleted at the first full run after the pause if
+  the period is over by then.
   They are kept when the run found no entry for any account (a wrong `base_dn`)
   and when, together with the run's deactivations, they exceed the safety
   valve's thresholds below; `link_deletions_withheld` in the
@@ -1058,6 +1129,693 @@ each with a SCIM `PATCH` (it does not read the old hash), or restore the backup.
 The `PATCH` needs a SCIM client, and 1.7 refuses it, as 1.8 does, where the
 tenant requires OPAQUE. 1.7 also skips the entries of the password history that
 have the new form, so those passwords can be used again there.
+
+### Rotating the JWT signing key
+
+AXIAM signs every token with one Ed25519 key pair. Writing a new pair over the
+old one still works, but every access and ID token signed by the old key stops
+verifying, and while the replicas restart one after the other they reject each
+other's tokens. The **rollover** below avoids both. It uses three optional
+settings. Empty means unset.
+
+| Setting | Name in Vault or as a file | What it holds |
+|---|---|---|
+| `AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM` | `jwt_next_public_keys_pem` | Public keys that are published and accepted, and do not sign yet. One or more PEM blocks. |
+| `AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM` | `jwt_previous_public_keys_pem` | Public keys that no longer sign, still published and accepted. One or more PEM blocks. |
+| `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` | plain setting, not a secret | RFC 3339 time, such as `2030-01-31T12:00:00Z`. After it, the previous keys are neither accepted nor published. Unset: until you remove them, with a warning at each start. Set while no previous key is configured: also a warning at each start, because a date left in place applies to the next change. |
+
+Only **public** keys go into the first two: the server refuses to start with a
+private key there. It also refuses to start when the two halves of the active
+pair do not match. A key listed both as next and as previous counts as next:
+it has no end date, and the server logs a warning at start.
+
+**Before you start**, every replica runs a release that reads these settings
+(1.9 or later). A 1.8 replica ignores them and would reject the new key.
+
+The server reads all of this once, at start. "Roll" below means: replace every
+replica and wait until the last old one is gone (`kubectl rollout restart
+deploy/axiam-server -n axiam && kubectl rollout status deploy/axiam-server -n
+axiam`, or recreate the Compose service).
+
+#### Step 1: publish the new key
+
+Generate the new pair on a machine you trust:
+
+```bash
+umask 077
+openssl genpkey -algorithm ed25519 -out jwt_new.pem
+openssl pkey -in jwt_new.pem -pubout -out jwt_new.pub.pem
+# The key ID (kid) under which AXIAM publishes this key
+openssl pkey -pubin -in jwt_new.pub.pem -outform DER | tail -c 32 \
+    | openssl dgst -sha256 -r | cut -c1-16
+```
+
+Set `jwt_next_public_keys_pem` to `jwt_new.pub.pem`, change nothing else, and
+roll (the commands for each way of storing secrets are
+[below](#where-to-write-the-values)). Then check the published key set. It must
+list two keys, one of them with the `kid` printed above:
+
+```bash
+curl -fsS https://id.example.com/oauth2/jwks | jq -r '.keys[].kid'
+```
+
+**Wait before step 2**, counted from the end of the roll: at least **15
+minutes**, and **24 hours** if third parties verify your tokens themselves.
+Whoever verifies a token locally works from a cached copy of the key set, and
+must have the new key before the first token signed with it arrives. AXIAM
+allows a cache for 300 s (`AXIAM__OAUTH2__JWKS_CACHE_MAX_AGE_SECS`; add the
+difference if you raised it), and the AXIAM SDKs may hold a set for up to 600 s.
+You do not control how long other software holds it.
+
+#### Step 2: switch the signing key
+
+First save the outgoing **public** key, which the new configuration needs:
+
+```bash
+openssl pkey -in jwt_old.pem -pubout -out jwt_old.pub.pem   # or copy jwt_public_key_pem
+```
+
+**Check `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` first.** A date left over from
+an earlier change makes every replica refuse the old key as soon as it becomes
+"previous", so every token that key signed stops verifying at once. Unset it, or
+set it as [step 3](#step-3-retire-the-old-key) says.
+
+Then change all of this **in one write**, and roll:
+
+- `jwt_private_key_pem` and `jwt_public_key_pem`: the new pair;
+- `jwt_previous_public_keys_pem`: the old public key;
+- `jwt_next_public_keys_pem`: empty.
+
+One write matters: a replica that restarts between two writes starts with a
+mixture. During the roll, old replicas sign with the old key and accept the new
+one (as "next"), and new replicas sign with the new key and accept the old one
+(as "previous"), so every token works everywhere. This is why step 1 cannot be
+skipped.
+
+Check that the new key signs: the `kid` in the header of a freshly issued access
+token (`$TOKEN`) is the new one, and the key set still lists both.
+
+```bash
+printf '%s' "$TOKEN" | cut -d. -f1 | tr '_-' '/+' | jq -rR '@base64d | fromjson | .kid'
+```
+
+**Keep the old private key for now**, as protected as the new one. It is what
+the way back needs, until [step 3](#step-3-retire-the-old-key) is done.
+
+To go back to the old key inside 1.9 (the new one does not sign, or does not
+match its public half), write this in one write and roll: the old pair as
+`jwt_private_key_pem` and `jwt_public_key_pem`, the new **public** key as
+`jwt_next_public_keys_pem` (tokens it already signed keep working), and
+`jwt_previous_public_keys_pem` empty. On the Compose stack of `just prod-up`,
+put the old pair back in `docker/.secrets/` too.
+
+#### Step 3: retire the old key
+
+**Wait** after the end of the roll for at least the access-token lifetime
+(`AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`, 900 s by default) plus 60 s of
+clock leeway, plus a margin: with the default, **20 minutes** or more. By then
+every access token and ID token the old key signed has expired. The other
+tokens it signs live 300 s at most by default; the sign-in ones (MFA and passkey
+steps) follow `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS`, so if you raised that
+above the access-token lifetime, wait that long instead.
+
+Then empty `jwt_previous_public_keys_pem`, clear
+`AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` (or renew it at the next rollover, before
+step 2), and roll. Alternatively, set `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` to a
+time already in step 2; every replica drops the key at that moment, without a
+restart. Count that time from the expected **end** of the roll: end of the roll,
+plus the token lifetime above, plus 60 s, plus a margin. If the roll stalls past
+it, the new replicas refuse the tokens the old ones still sign, so move the time
+before it passes. The `max-age` of the published key set gets shorter as that
+moment approaches. A time in the past is no answer to a leaked key, because ID
+token hints are still read after it (below); only emptying
+`jwt_previous_public_keys_pem` is.
+
+Two things outlive the access-token lifetime:
+
+- **Security event tokens** (Shared Signals) have no expiry. AXIAM signs each
+  one when it is delivered or polled, not when the event happens, so events
+  still waiting are signed with the new key. A receiver that stores what it
+  received and verifies it later needs the old key until it has done so: cover
+  that delay in the margin.
+- **ID token hints** (`id_token_hint` at logout, authorization and CIBA) are
+  read after the token expired. A hint signed by the old key is read as long as
+  the key is configured, even after the `UNTIL` time. Keep the key configured,
+  with `UNTIL` set, for as long as your clients send old hints.
+
+**Then destroy the old private key**, once the new one has signed and verified
+everywhere and you will not go back. Delete the file copies. In Vault, writing a
+new value does not remove the old one: KV v2 keeps older versions (10 by
+default), and the server's token can read them. Those versions are also how a
+lost field is recovered, so first check that the current version is complete
+([`vault.md`](vault.md#getting-back-a-field-an-earlier-seeder-removed)). **They
+may also hold the only copy of a retired encryption key that old backups need**
+([below](#backups-and-old-keys)): store it elsewhere first. Then destroy every
+version that holds the old pair:
+
+```bash
+vault kv metadata get -mount=secret axiam        # current_version
+old=$(openssl pkey -pubin -in jwt_old.pub.pem -outform DER | sha256sum)
+for v in $(seq 1 12); do                         # 12: current_version
+    k=$(vault kv get -mount=secret -version="$v" -field=jwt_public_key_pem axiam 2>/dev/null \
+        | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum)
+    [ "$k" = "$old" ] && echo "$v"
+done
+vault kv destroy -mount=secret -versions=1,2,3 axiam    # the versions printed above
+```
+
+Backups of Vault, and the git history of a sealed or encrypted Secret, still
+hold the old key. Treat them as holding a key, or delete them.
+
+#### Where to write the values
+
+**Vault** ([`vault.md`](vault.md#6-rotation)). `vault kv patch` changes the
+named fields in one new version and keeps the others:
+
+```bash
+# Step 1
+vault kv patch -mount=secret axiam jwt_next_public_keys_pem=@jwt_new.pub.pem
+# Step 2
+vault kv patch -mount=secret axiam \
+    jwt_private_key_pem=@jwt_new.pem \
+    jwt_public_key_pem=@jwt_new.pub.pem \
+    jwt_previous_public_keys_pem=@jwt_old.pub.pem \
+    jwt_next_public_keys_pem=
+# Step 3
+vault kv patch -mount=secret axiam jwt_previous_public_keys_pem=
+```
+
+`AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` is not read from Vault: set it in the
+ConfigMap or the Compose environment. On the Compose stack of `just prod-up`,
+also move the new pair to `docker/.secrets/jwt_ed25519.pem` and
+`jwt_ed25519.pub.pem` in step 2: each run writes the pair on disk into Vault, so
+a stale file would bring the old key back. The seeder writes nothing when that
+file holds a key listed as previous, and prints both key ids when it replaces
+the stored pair; after step 3, or after a leak, only that message shows it. Keep
+a copy of the old public key.
+
+**Kubernetes Secret, mounted as files** (`axiam-key-material`, the `file`
+provider). Each command writes once:
+
+The patch goes through a pipe, so that no key appears in a command line, which
+other processes on the machine can read:
+
+```bash
+# Step 1
+jq -n --rawfile next jwt_new.pub.pem '{stringData: {jwt_next_public_keys_pem: $next}}' \
+    | kubectl patch secret axiam-key-material -n axiam --type=merge --patch-file /dev/stdin
+# Step 2
+jq -n --rawfile priv jwt_new.pem --rawfile pub jwt_new.pub.pem --rawfile old jwt_old.pub.pem \
+    '{stringData: {jwt_private_key_pem: $priv, jwt_public_key_pem: $pub,
+                   jwt_previous_public_keys_pem: $old, jwt_next_public_keys_pem: ""}}' \
+    | kubectl patch secret axiam-key-material -n axiam --type=merge --patch-file /dev/stdin
+# Step 3
+kubectl patch secret axiam-key-material -n axiam --type=merge \
+    -p '{"stringData": {"jwt_previous_public_keys_pem": ""}}'
+```
+
+With sealed-secrets or an external-secrets operator, make the same changes at
+the source, or the operator puts the old values back.
+
+**Environment variables** (the `env` provider). Set the variables of the table
+above where you set the current pair, change them in one edit of that file or
+object, and roll. Each takes the PEM text itself:
+
+```bash
+export AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM="$(cat jwt_new.pub.pem)"   # step 1
+```
+
+The Compose files pass the three settings through from the shell that runs
+`docker compose` (or `just prod-up`, `just minimal-up`) and do not remember
+them: export them again for every later run while the rollover lasts. In step 2
+on those stacks, also replace the pair in `docker/.secrets/`.
+
+#### If the private key leaked
+
+**The key alone is enough to take over accounts**, not only to make tokens that
+expire in minutes. Whoever held it may have signed in as users or acted as
+service accounts, and what they obtained that way (sessions, refresh tokens,
+second factors, credentials) does not depend on the key and survives its change.
+So do not roll over, and do not stop at changing the key: replace it with no
+grace, end **every** session and refresh token, and review what was done.
+Expect an outage of a few minutes, and everybody signs in again.
+
+1. **Generate a new pair**, as in step 1.
+2. **Stop every replica.** A rolling update is not enough: an old replica accepts
+   the leaked key until it is gone.
+
+   ```bash
+   # Kubernetes
+   kubectl -n axiam scale deployment/axiam-server --replicas=0
+   kubectl -n axiam wait --for=delete pod -l app=axiam,component=server --timeout=5m
+   # Compose
+   docker stop axiam-server
+   ```
+
+3. **End every session, refresh token and sign-in in progress**, in all
+   organizations and tenants, in the datastore. No API call does this for the
+   whole deployment. Suspending a tenant ends that tenant's sessions and refresh
+   tokens, but the organization tenant cannot be suspended, and codes and grants
+   already issued stay.
+
+   ```bash
+   tr '\n' ' ' <<'SQL' | docker exec -i axiam-surrealdb /surreal sql \
+       --endpoint ws://127.0.0.1:8000 --ns axiam --db axiam --hide-welcome
+   BEGIN TRANSACTION;
+   DELETE session;
+   DELETE oauth2_refresh_token;
+   DELETE oauth2_auth_code;
+   DELETE device_grant;
+   DELETE ciba_request;
+   DELETE sso_handoff_code;
+   DELETE pushed_auth_request;
+   DELETE permission_ticket;
+   DELETE oauth2_login_hop;
+   DELETE saml_authn_request;
+   DELETE federation_login_state;
+   DELETE federation_link_invitation;
+   DELETE federation_link_offer;
+   DELETE federation_link_step_up;
+   DELETE password_reset_token;
+   DELETE email_verification_token;
+   COMMIT TRANSACTION;
+   SELECT count() FROM session GROUP ALL;
+   SELECT count() FROM oauth2_refresh_token GROUP ALL;
+   SQL
+   ```
+
+   The answer is one list that ends with two counts of 0. If it reports an
+   error or another number, do not start the server. The command takes the
+   datastore's user and password from the container's own environment. On the
+   minimal stack the containers are `axiam-minimal-server` and
+   `axiam-minimal-surrealdb`; on Kubernetes use
+   `kubectl -n axiam exec -i surrealdb-0 -- /surreal sql` with the same options.
+   Use your `AXIAM__DB__NAMESPACE` and `AXIAM__DB__DATABASE` if you changed them.
+   Invitations and reset or verification mails still unused are void afterwards.
+
+4. **Write the new key** ([where](#where-to-write-the-values)): the new pair,
+   `jwt_previous_public_keys_pem` **and** `jwt_next_public_keys_pem` empty, and
+   no `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL`. In Vault that is step 2's command
+   with `jwt_previous_public_keys_pem=`. **On the Compose stack of
+   `just prod-up`, replace the files in `docker/.secrets/` before you run it
+   again:** each run writes the pair on disk into Vault, so the old files would
+   make the leaked key the signing key again. Then start the server
+   (`kubectl -n axiam scale deployment/axiam-server --replicas=2`, or your
+   number).
+5. **Make verifiers drop the old key.** Services that verify tokens locally
+   accept it until their cached key set expires (see step 1); restart them or
+   flush the cache. Applications that keep their own session after signing a user
+   in through AXIAM: end those sessions too.
+6. **Review everything since the earliest moment the key could have leaked**, in
+   the audit log of every tenant and the system log, and undo what you cannot
+   account for:
+   - second factors and passkeys enrolled: remove them
+     (`/api/v1/users/{user_id}/mfa-methods`, `reset-mfa`);
+   - passwords and e-mail addresses changed, and federation links added;
+   - users, service accounts and OAuth2 clients created, and every client
+     secret, service-account secret, SCIM token and registration token created
+     or rotated: replace them;
+   - roles, permissions, group memberships and role assignments;
+   - certificates issued or bound: revoke them;
+   - webhooks, reactors, notification rules, SCIM targets, event streams,
+     identity providers, SAML service providers, directory and other settings.
+
+   Whoever held the key may also have read personal data; check whether you have
+   a breach to report. If they could also write to the datastore, the audit log
+   is not proof: audit entries are not signed automatically.
+
+If only the **next** private key leaked (between steps 1 and 2), it is as
+dangerous as the active one: every replica accepts what it signs, and
+`AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` does not end it. Empty
+`jwt_next_public_keys_pem`, start over with another pair, and do everything else
+in this section. For this reason, keep the new private key off shared machines
+while you wait after step 1.
+
+If more than the key leaked (the rest of the Vault secret, the datastore), this
+section is not enough: see [Encryption at rest](#encryption-at-rest-the-new-format-and-its-keys)
+and [Rotating `AXIAM__AUTH__PEPPER`](#-rotating-axiam__auth__pepper).
+
+#### Going back to 1.8
+
+No stored data changes. 1.8 uses the active pair as before and ignores the
+three settings. After step 2 it therefore rejects the tokens the old key signed:
+clients renew their access tokens or sign in again, once.
+
+### Encryption at rest: the new format and its keys
+
+AXIAM encrypts some database values itself: MFA secrets and passkeys, OPAQUE
+server setups, webhook, federation, mail, directory, SCIM and SSF credentials,
+and CA, SAML and OpenPGP private keys. Each is sealed with AES-256-GCM under one
+of the `*_encryption_key` secrets or `opaque_setup_key`.
+
+1.9 adds a second form for these values. It names the key it was sealed with, so
+a key can be changed, and it is bound to the row and column it belongs to, so a
+value copied elsewhere does not open. **1.9 reads both forms. It writes the old
+one until you say otherwise**, with `AXIAM__AUTH__AT_REST_FORMAT`:
+
+| Value | Writes | Reads |
+|---|---|---|
+| `compat_1_8` (default) | the 1.8 form | both |
+| `envelope` | the new form | both |
+| `envelope_only` | the new form | the new form only; an old value is refused, and so is a federation client secret that was never encrypted |
+
+Any other value stops the start. The setting is read once, at start, on every
+replica. Data that only travels with a request (the passkey ceremony state and
+the OPAQUE exchange state) keeps its format whatever the setting.
+
+"Roll" below means what it means for the
+[JWT signing key](#rotating-the-jwt-signing-key): replace every replica and wait
+until the last old one is gone.
+
+#### Running rekey
+
+`axiam-server rekey` re-encrypts stored values. It reads the same configuration
+and secrets as the server, works beside a running server, and keeps no state of
+its own: stopped or run twice, it can simply be run again.
+
+| Command | What it does |
+|---|---|
+| `rekey --status` | Opens every value and counts, per table: `current`, the new form under the current key; `legacy`, the 1.8 form under the current key; `other`, either form under another key, and values that no key opens. Changes nothing. |
+| `rekey --dry-run` | Says what a run would do. Writes nothing. |
+| `rekey` | Rewrites every value that is not already in the new form under the current key. |
+| `rekey --to-legacy` | Rewrites every value into the 1.8 form, under the current key. |
+| `--table <name>` | Added to any of the above: that table only, by its database name (`user`, `webauthn_credential`, `webhook`, …). |
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Done. `--status` ends with it when every value opens, whatever its form: read its counts. |
+| `1` | An error, or values that could not be done: no configured key opens them, their key is not configured (both also for `--status`), they have the old form under `envelope_only` (not for `--status`), or the database refuses the update of their row. |
+| `2` | Refused, or a command line it does not know. Nothing changed. |
+| `3` | Some rows changed each of the three times `rekey` came to them. Run it again. |
+
+With `1`, each value is listed by table, row ID and column, never with its
+content. It is not changed; the other values of its row and all other rows are
+done, unless the database refused the row or the connection was lost, which stops
+the run. The counts go to standard output, everything else to standard error.
+
+- **Only with 1.9 or later.** An older server ignores the arguments and starts
+  serving.
+- Which format it must run in depends on the command. `rekey` needs
+  `AT_REST_FORMAT` to be `envelope` or `envelope_only`. `rekey --to-legacy` needs
+  `compat_1_8`. `--status` and `--dry-run` run in any format.
+- It needs the datastore and the secret provider, not the broker, and it applies
+  no migration: run it once the new release has started. That start matters: a
+  1.9 migration fills columns that rows from early releases lack, and without it
+  the database refuses to update such a row.
+- It leaves GDPR export files (`export_job`) and CIBA ping data (`ciba_request`)
+  alone: they expire, after 24 hours and after minutes.
+- A value that changes while it runs keeps the change, and the same run comes back
+  to the row. Saving mail settings, changing a webhook secret and confirming an
+  MFA enrolment work beside it. Under constant changes to the same row, one of
+  these can fail once. Retry it.
+
+**Docker Compose.** Run it inside the server container, which already has the
+configuration, the secrets and the network
+(`axiam-minimal-server` on the minimal profile):
+
+```bash
+docker exec axiam-server /usr/local/bin/axiam-server rekey --status
+```
+
+After you change a key or a setting, recreate the container first, or the
+command still sees the old values.
+
+**Kubernetes.** [`k8s/server/rekey-job.yml`](../../k8s/server/rekey-job.yml) is a
+Job with the Deployment's configuration and secrets. Its network policies come
+with the kustomization (`network-policy/allow-rekey.yml`); apply that first.
+Give the Job the Deployment's image; as shipped it runs `--status`:
+
+```bash
+IMAGE=$(kubectl get deploy axiam-server -n axiam \
+    -o jsonpath='{.spec.template.spec.containers[0].image}')
+kubectl delete job axiam-rekey -n axiam --ignore-not-found
+sed "s#image: .*#image: $IMAGE#" k8s/server/rekey-job.yml | kubectl apply -f -
+kubectl logs -n axiam -f job/axiam-rekey      # once the pod has started
+kubectl get job axiam-rekey -n axiam          # complete or failed
+```
+
+For another run, change the arguments in the same `sed`: add
+`-e 's#"--status"#"--dry-run"#'`, or `-e 's#, "--status"##'` for the real run.
+
+**A plain host.** Run the same binary with the same environment and from the same
+working directory as the service (`config/default.*` is read from there), for
+example from the environment file of your service unit:
+
+```bash
+(set -a; . /etc/axiam/axiam.env; set +a; axiam-server rekey --status)
+```
+
+That path is an example. The file must be one your shell can read as written.
+
+#### Switching to the new format
+
+Switch only when **every replica runs 1.9** and you do not expect to go back.
+1.8 cannot read the new form: a TOTP or OPAQUE sign-in fails, and so does every
+webhook, SCIM, SSF, federation, mail, directory or signing operation on a value
+written that way. **Passkeys are the worst case.** Every passkey sign-in rewrites
+its row, so within minutes of a 1.9 replica writing the new form, a 1.8 replica
+silently stops showing those users' passkeys. That is why the switch is not part
+of the upgrade itself.
+
+1. **Upgrade every replica to 1.9** and let it run until you are satisfied.
+2. **Take a backup** of the database, and check that the keys are backed up.
+3. **Set `AXIAM__AUTH__AT_REST_FORMAT=envelope` and roll.** While the roll lasts,
+   some replicas still write the old form; all of them read both.
+4. **Run `rekey --dry-run`, then `rekey`**, only after the roll has finished, or a
+   replica still on `compat_1_8` writes old values behind it.
+5. **Check `rekey --status`**: no value in the old form and none under another
+   key. `export_job` and `ciba_request` may still show some until they expire.
+6. **Wait 24 hours from the end of the roll in step 3**, so that the last export
+   file written in the old form has expired. Check `--status` again.
+7. **Set `envelope_only` and roll.** Do not set it while `--status` still counts
+   old values: each of them would stop working. A federation client secret that
+   was never encrypted would be refused too. A start with `envelope` encrypts it;
+   under `envelope_only` the start only warns about it.
+
+**Old values under `envelope_only`**, for example after restoring a backup from
+before the switch, are refused, by `rekey` too. If you know where they come from,
+set `envelope`, roll, run `rekey`, check `--status`, and set `envelope_only`
+again. If you do not, find out first: in `envelope`, `rekey` accepts every
+old-form value that is stored at that moment, also one that somebody moved
+there.
+
+**Only `envelope_only` gives the full protection against moved values.** Until
+then, somebody who can write to the database can still put an old-form value of
+one row into another, and it opens. Even then, the binding has limits: it does
+not stop an earlier value of the *same* row and column from being put back (the
+current and pending MFA secret of a user count as one column, as do a webhook's
+current and previous secret), it protects only the encrypted columns, and it
+does not help against somebody who has the key.
+
+Where to set it: the ConfigMap `axiam-config`; on the `just prod-up` stack export
+it for every run; on the `just minimal-up` stack add the `export` line to
+`docker/.secrets/minimal-credentials.env`.
+
+#### Changing an encryption key
+
+This needs the new format (`envelope` or `envelope_only`): `rekey` is what moves
+the stored values, and in `compat_1_8` it refuses to. Change one key at a time.
+The steps use the MFA key; the others are the same with their names. Do not
+write a new value over a key without them: what was sealed with the old one
+becomes unreadable.
+
+```bash
+umask 077
+openssl rand -hex 32 > mfa_new.hex
+vault kv get -mount=secret -field=mfa_encryption_key axiam > mfa_old.hex
+```
+
+1. **Add the new key as `_previous` and roll.** Nothing is written with it yet.
+   Every replica learns to read it *before* any replica writes with it.
+
+   ```bash
+   vault kv patch -mount=secret axiam mfa_encryption_key_previous=@mfa_new.hex
+   ```
+
+2. **Swap the two in one write and roll.** One write, so that no replica can
+   start with the same key twice or without the old one. During the roll each
+   replica reads what the others write, because of step 1.
+
+   ```bash
+   vault kv patch -mount=secret axiam \
+       mfa_encryption_key=@mfa_new.hex mfa_encryption_key_previous=@mfa_old.hex
+   ```
+
+3. **Run `rekey`**, after the roll has finished: a replica still on the old
+   current key would write values under it behind the command.
+4. **Run `rekey --status`** until no value is under another key or in the old
+   form. Run `rekey` again if some are left. Two tables are exceptions, because
+   `rekey` leaves them alone: `export_job` (email key) still counts values under
+   the old key for up to 24 hours, `ciba_request` (PKI key) for minutes.
+5. **Wait before you remove the old key.** At least the record cache's lifetime
+   (`AXIAM__DB__RECORD_CACHE_TTL_SECS`, 5 seconds by default), because `rekey`
+   does not clear the replicas' caches and a replica can still hold the old
+   value. For the email key, **24 hours**: export files are not re-encrypted.
+   For the PKI key, until the CIBA requests under way have expired. A few minutes
+   cover a passkey ceremony (MFA key) and an OPAQUE exchange (session key) that
+   began before step 2.
+6. **Empty `_previous` and roll.**
+
+   ```bash
+   vault kv patch -mount=secret axiam mfa_encryption_key_previous=
+   ```
+
+7. **Store the old key** where you keep keys for [old
+   backups](#backups-and-old-keys), if a backup needs it. Do this first: step 8
+   may destroy its last copy.
+8. **Remove the old key from where the server reads it.** In Vault, step 6 did
+   not do that: KV v2 keeps older versions (10 by default), and the server's
+   token can read them. Check that the current version is complete
+   ([`vault.md`](vault.md#getting-back-a-field-an-earlier-seeder-removed)) and
+   that no older version holds the only copy of another key you still need. Then
+   destroy those that hold the old key:
+
+   ```bash
+   vault kv metadata get -mount=secret axiam        # current_version
+   old=$(tr -d '[:space:]' < mfa_old.hex | sha256sum)
+   for v in $(seq 1 12); do                         # 12: current_version
+       for f in mfa_encryption_key mfa_encryption_key_previous; do
+           k=$(vault kv get -mount=secret -version="$v" -field="$f" axiam 2>/dev/null \
+               | tr -d '[:space:]' | sha256sum)
+           [ "$k" = "$old" ] && echo "$v"
+       done
+   done | sort -nu
+   vault kv destroy -mount=secret -versions=1,2,3 axiam    # the versions printed above
+   ```
+
+   If the current version is among them, step 6 is not done: do not destroy it.
+   Elsewhere: delete old copies of the environment file, and treat backups of
+   Vault or etcd and the git history of a sealed or encrypted Secret as holding
+   the key.
+9. **Delete `mfa_new.hex` and `mfa_old.hex`.**
+
+`opaque_session_key` seals only exchanges in flight, so it needs no `rekey`: do
+steps 1 and 2, wait two minutes, do steps 6, 8 and 9.
+
+**Where to write the values** otherwise:
+
+- **Kubernetes Secret mounted as files** (`axiam-key-material`): the same fields,
+  with `kubectl patch secret … --type=merge` and `stringData`, as for the
+  [JWT keys](#where-to-write-the-values).
+- **Environment variables**: the upper-case names with `AXIAM__AUTH__` in front,
+  where you set the current key. On the `just minimal-up` stack that is
+  `docker/.secrets/minimal-credentials.env`, which overrides your shell.
+- **`just prod-up`**: Vault, as above. `scripts/vault-seed.sh` keeps the
+  `_previous` fields and never creates one.
+
+#### Rows that rekey cannot rewrite
+
+`rekey` ends with exit code 1 and lists each such value by table, row ID and
+column. The listed values are the cause; the other values of the same rows and all
+other rows are done. A line that says `the database refused the update` names the
+field the database does not accept, and nothing in that row was changed: start the
+new release once, so that its migrations run, then run `rekey` again. After any
+other database error, run it again.
+For a value that no key opens, running it again changes nothing. AXIAM cannot
+use that value either, so go through this in order:
+
+1. **Is its key lost or retired?** Look where you keep old keys. If you find it,
+   set it as `<name>_previous`, roll and run `rekey` again. Nothing is lost.
+   Many rows of the same kind point to this.
+2. **Otherwise replace the value** through AXIAM. The ID in the paths is the
+   listed row ID, unless the table says otherwise.
+
+   | Table | What to do | What it costs |
+   |---|---|---|
+   | `user` | `POST /api/v1/users/{user_id}/reset-mfa` | The user's second factors, **all** passkeys and all sessions. They enrol again |
+   | `webauthn_credential` | `DELETE /api/v1/users/{user_id}/mfa-methods/{id}`. If AXIAM refuses because it is the last method: `reset-mfa` | That passkey |
+   | `webhook` | `PUT /api/v1/webhooks/{id}` with a new `secret` **and** `"secret_grace_secs": 0`. Without the `0`, the damaged value is kept as the previous secret | The receiver needs the new secret |
+   | `federation_config` | `PUT /api/v1/federation-configs/{id}` with `client_secret` | Nothing, if you enter the same secret again |
+   | `email_config` | `PUT /api/v1/organizations/{org_id}/email-config` or `/api/v1/tenants/{tenant_id}/email-config`, with the password or API key. Left empty, the damaged one stays | Nothing, as above |
+   | `directory_config` | `PATCH /api/v1/tenants/{tenant_id}/directory` with `bind_secret` | Nothing, as above |
+   | `scim_target` | `PUT /api/v1/scim-targets/{id}` with the whole object from `GET`, plus `credential` (the `PUT` replaces the object) | Nothing, as above |
+   | `ssf_stream` | `PUT /api/v1/tenants/{tenant_id}/ssf/streams/{id}` with the whole object from `GET`, plus `authorization_header` (the `PUT` replaces the object) | Nothing, as above |
+   | `saml_idp_credential` | If the row is `active`: create a credential in the `next` slot, then `POST /api/v1/tenants/{tenant_id}/saml/idp-credentials/{new id}/promote`, which retires the damaged one. If it is `next`: `POST .../{id}/retire` | Service providers need the new certificate |
+
+3. **Three kinds have no such way**: the key of a CA, of an OpenPGP key and the
+   OPAQUE setup of a tenant. Nor has a `saml_idp_credential` whose tenant no
+   longer exists. **Take a backup of the database first and check that it
+   restores.** Then:
+
+   | Table | First | Statement | What is lost for good |
+   |---|---|---|---|
+   | `ca_certificate` | Create a new CA and revoke this one | `UPDATE type::record('ca_certificate', '<id>') SET encrypted_private_key = NONE;` | The CA can never sign again. Certificates it issued must be replaced |
+   | `pgp_key` | Create a new key and revoke this one | `UPDATE type::record('pgp_key', '<id>') SET encrypted_private_key = NONE;` | Nothing more can be signed or decrypted with it |
+   | `opaque_server_setup` | Tell the tenant's users | `DELETE type::record('opaque_server_setup', '<id>');` | **Every OPAQUE registration of that tenant.** AXIAM makes a new setup; users who sign in with OPAQUE need a password reset |
+   | `saml_idp_credential` without a tenant | Check that the tenant is gone | `DELETE type::record('saml_idp_credential', '<id>');` | Nothing that is still in use |
+
+   ```bash
+   echo "<statement>" | docker exec -i axiam-surrealdb /surreal sql \
+       --endpoint ws://127.0.0.1:8000 --ns axiam --db axiam --hide-welcome
+   ```
+
+   Names on the minimal stack and on Kubernetes: as
+   [for a leaked signing key](#if-the-private-key-leaked), step 3.
+4. **Run `rekey` again** (or `rekey --to-legacy`, if that listed the row), then
+   `--status`.
+
+#### Going back to the 1.8 format
+
+With the format never changed from `compat_1_8`, there is nothing to do here:
+start 1.8 with the same keys. Otherwise:
+
+1. **Finish any key change first.** 1.8 knows only the current key.
+2. **Set `AXIAM__AUTH__AT_REST_FORMAT=compat_1_8` on every replica and roll**, so
+   that no replica writes the new form any more.
+3. **Run `rekey --to-legacy`**, after the roll has finished, in that same
+   configuration: it needs `compat_1_8`, so do not override the format. Recreate
+   the Compose container first if you have not, or the command still sees the old
+   value:
+
+   ```bash
+   # Compose
+   docker exec axiam-server /usr/local/bin/axiam-server rekey --to-legacy
+   # Kubernetes (IMAGE as above)
+   kubectl delete job axiam-rekey -n axiam --ignore-not-found
+   sed -e "s#image: .*#image: $IMAGE#" -e 's#"--status"#"--to-legacy"#' \
+       k8s/server/rekey-job.yml \
+     | kubectl apply -f -
+   # A plain host: as for `--status` above, with `--to-legacy`.
+   ```
+
+4. **Run `rekey --status`** the same way: every count of new-form values must be
+   zero. If not, run step 3 again.
+5. **Export files** written in the new form are not converted. Wait 24 hours, or
+   those users ask for their export again.
+6. **Start 1.8** with the same current keys. It ignores the format setting and
+   the `_previous` keys.
+
+A database **backup** taken while the new form was being written cannot be read
+by 1.8, and `--to-legacy` helps only the live database. Restore it under 1.9 and
+do the steps above.
+
+#### If an encryption key leaked
+
+Change it as above without delay. Leaving out `_previous` does not speed this up:
+it makes the stored values unreadable. `opaque_session_key` is the exception:
+write the new key over it and set no `_previous`, because whoever holds it can
+make exchange state the server accepts. The cost is the exchanges of the last two
+minutes.
+
+**Re-encrypting does not take back what was read.** Somebody with the old key and
+a copy of the database, or of a backup, still has every secret in it. Replace the
+secrets themselves: MFA key, have users enrol TOTP again; PKI key, revoke the CAs
+and SAML and OpenPGP keys and change webhook, SCIM and SSF credentials; email,
+federation and directory keys, change those passwords, client secrets and API
+keys at the other end; OPAQUE setup key, treat the tenants' OPAQUE setups as
+exposed and have users set new passwords. Until `_previous` is empty, the old key
+is still accepted, and until step 8 the server's Vault token can read it. Do not
+skip that step.
+
+#### Backups and old keys
+
+A backup holds values under the keys of its day, and `rekey` never touches it.
+**Keep every retired key for as long as you keep a backup that needs it**, noted
+with the dates it was in use. To restore such a backup, set the old key as
+`_previous` (the current key stays), start, and run `rekey`. A backup from before
+the switch holds old-form values: restore it with `envelope`, not
+`envelope_only`, and run `rekey`. Destroying a leaked key makes the backups that
+need it useless too.
 
 ### ⚠ Rotating `AXIAM__AUTH__PEPPER`
 
@@ -1180,9 +1938,11 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 
 ## Upgrading from 1.8.0 to 1.9.0
 
-1.9.0 has no schema migration, no new setting and no contract change; the SDKs
-need no update. Take the usual backup, then replace the replicas. From an older
-release, read [Upgrading from 1.7.1 to 1.8.0](#upgrading-from-171-to-180) first.
+1.9.0 migrates the schema (v146 to v152) at its first start, adds optional
+settings and implements contract 1.76. Take the usual backup, then read the
+[upgrade notes](../../claude_dev/release-1.9.0-upgrade-notes.md): they say for each
+change who is affected and what to do. From an older release, read
+[Upgrading from 1.7.1 to 1.8.0](#upgrading-from-171-to-180) first.
 
 Two answers of the OAuth2 endpoints changed:
 
@@ -1377,7 +2137,9 @@ define fields, tables and indexes.
   resource set, changing the latter, and a SCIM group `PUT` can answer `503` while
   the broadcast to the other replicas is not confirmed. A repeated request then
   broadcasts again; its `404` or `409` means that the change is in force
-  everywhere.
+  everywhere. Since 1.9.0 a group `PUT` is different: AXIAM repeats its broadcast
+  itself, and a repeated `PUT` that answers `200` does not mean that every other
+  replica has it yet.
 - **ORG-1.** `GET /api/v1/organizations` honours `offset`: the second page is
   empty.
 
@@ -1703,8 +2465,9 @@ define fields, tables and indexes.
   first. An entry that may not be listed stops the server at start. See
   [Reply queues of authorization requests](#reply-queues-of-authorization-requests-h-034).
 - **H-036.** An event on the audit queue for a suspended, deleted or unknown tenant, or
-  one sent while the tenant cannot be read, goes to the dead-letter queue. To send
-  it again it must be signed anew.
+  one sent while the tenant cannot be read, is refused. To send it again it must be
+  signed anew. (Up to 1.8 the broker dropped it; since 1.9 the dead-letter queue
+  [keeps it](#messages-the-server-refused).)
 
 #### Webhooks
 
@@ -2024,7 +2787,7 @@ producers and consumers together (SA-14), keep
 `AXIAM__AUTH__REQUIRE_ACCESS_TOKEN_TYP=false` for the length of a mixed-version
 rollout only (SA-03), and re-sync the SDKs afterwards: the SDK contract is
 1.69 (1.68 plus the logout-token `kid` and the AMQP requester rules of
-[§34.13](../../sdks/CONTRACT.md#§3413-contract-169--the-logout-token-kid-and-the-authz-requester-rules))
+[§34.13](../../sdks/CONTRACT.md#3413-contract-169--the-logout-token-kid-and-the-authz-requester-rules))
 and every SDK ships it as 1.4.0.
 
 ### SA-01 — bootstrap needs the setup token on every path
@@ -2543,8 +3306,16 @@ permission.)
 
 | When | What happens | Why |
 |---|---|---|
-| The broker does not confirm an invalidation broadcast | The **mutation returns 503** (`service_unavailable`) | The database write is durable, but the other replicas were not told. Reporting success would be a lie, and would silently hand back the TTL window you enabled this to remove. These mutations are idempotent in the narrowing direction — **retry is safe**; a retry that finds the row already gone broadcasts again before it answers `404`. |
-| A replica's invalidation consumer is not connected (startup, broker outage, network partition) | That replica **stops serving from its cache** and evaluates every check against the database — correct, just slower — until it reconnects | Serving allows it can no longer invalidate is the security hole; hard-failing every authorization check would be a worse availability regression than the slowdown. |
+| The broker does not confirm an invalidation broadcast | The **mutation returns 503** (`service_unavailable`) | The database write is durable, but the other replicas were not told. Reporting success would be a lie, and would silently hand back the TTL window you enabled this to remove. These mutations are idempotent in the narrowing direction — **retry is safe**; a retry that finds the row already gone broadcasts again before it answers `404`. AXIAM also repeats the broadcast itself until the broker confirms it, so a SCIM group `PUT` sent again can answer `200` without a broadcast of its own. What is still unconfirmed when the process ends is lost; the cache lifetime then bounds it. |
+| A replica's invalidation consumer is not connected (startup, broker outage, network partition) | That replica **stops serving from its cache** and evaluates every check against the database — correct, just slower — until it has subscribed again, and then starts from an empty cache. After a broker outage AXIAM does this by itself, up to about a minute after the broker is back | Serving allows it can no longer invalidate is the security hole; hard-failing every authorization check would be a worse availability regression than the slowdown. |
+
+A replica sees a closed broker connection within a second, however short the
+interruption was. A connection that only goes silent, or a queue that is no longer
+bound to the exchange, is noticed by its heartbeat after about 30 s (three missed
+intervals of 10 s); until then it can serve a cached allow, for no longer than the
+cache lifetime (`AXIAM__AUTHZ__DECISION_CACHE_TTL_SECS`, 5 s by default). After
+such a silence the replica subscribes again and uses its cache once a heartbeat
+has come back.
 
 **Both degraded modes are loud, not silent:**
 
@@ -3186,7 +3957,7 @@ first group still gets another one.
 - **What does not.** AXIAM's REST and gRPC listeners: there the client's order
   decides, so a client that lists SecP384r1MLKEM1024 first gets it without any
   setting. `axiam-server healthcheck` ignores the setting too, and offers
-  classical groups only; it probes the server on the same host. The frontend's
+  X25519MLKEM768 first; it probes the server on the same host. The frontend's
   nginx and your TLS edge have settings of their own.
 - **When it matters.** Without it, a server on OpenSSL 3.5 that has
   SecP384r1MLKEM1024 and X25519, but not X25519MLKEM768, can choose X25519, which
@@ -3307,7 +4078,8 @@ healthcheck:
   test: ["CMD", "/usr/local/bin/axiam-server", "healthcheck"]
 ```
 
-It requests `/health` and exits `0` on a 2xx, `1` otherwise. **The scheme
+It requests `/health` and exits `0` on a 2xx, `1` otherwise. Over `https` it
+accepts TLS 1.3 only. **The scheme
 follows the listener**: `https` when the server terminates TLS itself
 (`AXIAM__SERVER__TLS__ENABLED=true` *and* a certificate path set), `http`
 otherwise, on `AXIAM__SERVER__PORT` (default `8090`). A proxy-terminated
@@ -3452,7 +4224,7 @@ The default covers, with room to spare:
 Raise it if your mail or outbound consumers can be down longer than that, or
 you raise `MAX_ATTEMPTS` or the backoff ceiling a long way; the cost is one
 replay-store row per message for that long. An unsigned, tampered, stale or
-replayed message is dead-lettered and recorded in the system audit log as
+replayed message is dead-lettered (a mail is dropped) and recorded in the system audit log as
 `amqp.internal_message_rejected`, with the queue and the reason.
 
 **A redelivery is not a replay.** RabbitMQ delivers at least once: a consumer
@@ -3699,6 +4471,126 @@ permission model where RabbitMQ can express it. Mapping AXIAM roles onto the
 plugin's `scope` grammar in a token is a *possible* third option, and it means
 minting a second, RabbitMQ-shaped token; it is not what these variables
 configure and it is not covered here.
+
+### The rights of the broker account
+
+On AXIAM's vhost these are enough:
+
+| Right | Pattern |
+|---|---|
+| configure | `^(axiam\..*\|amq\.gen-.*)$` |
+| write | `^(axiam\..*\|amq\.default)$` |
+| read | `^(axiam\..*\|amq\.gen-.*)$` |
+
+```sh
+rabbitmqctl set_permissions -p axiam <user> '^(axiam\..*|amq\.gen-.*)$' '^(axiam\..*|amq\.default)$' '^(axiam\..*|amq\.gen-.*)$'
+```
+
+`axiam` is the vhost of the Kubernetes manifests; name yours. Without write on
+`amq.default`, the default exchange through which every queue is reached, the
+server does not start. Without configure and read on `amq.gen-.*`, the queues
+the broker names, the reactor transport fails again and again.
+
+### A queue deleted while the server runs
+
+Every publish to a queue is `mandatory`: a message that no queue takes is an
+error, not a success. A delivery whose retry copy cannot be queued stays on its
+queue and is tried again, after a wait that grows from 1 s to 30 s.
+
+What is deleted decides what happens next:
+
+| Deleted queue | What happens |
+|---|---|
+| An outbound queue (`axiam.webhook`, `axiam.ssf_push`, `axiam.scim_push`, `axiam.ciba_ping`, their `.retry` and `.dlq`), `axiam.authz.response`, or a reactor's queue | Declared again when it is next needed: by the consumer within seconds of the deletion, or by the publisher or consumer at the next message. |
+| `axiam.mail.outbound` | The mail publisher declares it again. The mail consumer is cancelled, and the server stops as for any lost consumer; the restart brings it back. |
+| `axiam.authz.request`, `axiam.audit.events` | The server stops, and declares the queue when it starts again. |
+| `axiam.authz.request.dlq`, `axiam.audit.events.dlq`, or the exchange of either name | Declared when the server starts. Until then the broker drops refused messages. |
+
+The messages that were **in** a deleted queue are gone; nothing brings them
+back. All of this needs the `configure` right on the queues, which starting the
+server needs too. An account that lost it after the start keeps consuming the
+queues that exist, and a publish to a missing one fails.
+
+Two cases to know about:
+
+- **A missing primary queue.** The copies in a `.retry` queue go back to the
+  primary queue when their delay ends. One whose delay ends while the primary
+  queue is missing is dropped by the broker. The consumer first finishes the
+  deliveries it already has (up to ten by default, each as long as its receiver
+  takes), then declares the queue again within about a second.
+- **A missing dead-letter queue that cannot be declared.** A failed delivery is
+  not given up: it goes back to its queue and is attempted again, after a wait of
+  up to 30 s, until the dead-letter queue is there or the message is older than
+  `AXIAM__AMQP__INTERNAL_QUEUES__MAX_AGE_SECS`. The consumer of that kind handles
+  one message at a time, so its other deliveries wait too. The log says
+  `No dead-letter queue to keep a failed delivery in`. The same wait applies
+  while a retry copy cannot be queued.
+
+### Messages the server refused
+
+| Queue | What becomes of a refused or failed message |
+|---|---|
+| `axiam.audit.events`, `axiam.authz.request` | Kept in `axiam.audit.events.dlq` and `axiam.authz.request.dlq`. |
+| `axiam.webhook`, `axiam.ssf_push`, `axiam.scim_push`, `axiam.ciba_ping` | Kept in the `.dlq` of that name; all but the webhook one drop it after seven days. |
+| `axiam.mail.outbound` | **Dropped.** A mail holds an address and often a link that still works. A mail given up after its attempts is `email.delivery_failed` in the tenant's audit log, a refused message `amqp.internal_message_rejected` in the system one. A mail that could not be attempted (no usable email configuration, or its user cannot be read) is only in the server log. `axiam.mail.outbound.dlq` is declared and stays empty. |
+
+`axiam.audit.events.dlq` and `axiam.authz.request.dlq` (and `axiam.webhook.dlq`)
+have **no limit**: they grow until an operator empties them. Watch their length,
+and set a limit with a broker policy, which needs no change of the queue. Limit
+the size too: a message is as large as its sender made it. With a limit the
+oldest messages are dropped first. `-p` names AXIAM's vhost (`axiam` in the
+Kubernetes manifests); without it the policy lands on `/` and does nothing for
+another vhost.
+
+```sh
+rabbitmqctl set_policy -p axiam axiam-refused '^axiam\.(audit\.events|authz\.request)\.dlq$' \
+  '{"message-ttl": 604800000, "max-length": 100000, "max-length-bytes": 268435456}' \
+  --apply-to queues
+rabbitmqctl purge_queue -p axiam axiam.audit.events.dlq   # empties it at once
+```
+
+Set an alert on the length and the size of both queues (`rabbitmqctl list_queues
+-p axiam name messages message_bytes`), with or without a policy: a full disk stops every
+publish to the broker, and a queue that grows means that something sends messages
+the server refuses.
+
+They hold whatever was published, so also unsigned messages, and audit events can
+name people and addresses. A message in them cannot be published again after the
+replay window (`AXIAM__AMQP__REPLAY_SKEW_SECS`); its producer signs a new one.
+
+The two are reached through exchanges of the same names, which the server
+declares at start. The broker account needs `configure`, `write` and `read` on
+both names. If the broker refuses, the server starts all the same, logs
+`Refused messages will be DROPPED`, and refused messages are dropped as they were
+up to 1.8.
+
+### After a lost connection to the broker
+
+The server reconnects by itself. A message a consumer had taken and not yet
+settled is delivered again, marked as redelivered by the broker, and is processed
+again rather than refused as a replay. So a delivery, a mail, an authorization
+decision or an audit row can exist twice. A copy that somebody publishes does not
+carry the mark and is still refused.
+
+A publish on behalf of a request waits at most 10 seconds for the broker, also
+while a memory or disk alarm makes the broker stop answering. After that it counts
+as failed, although the message may still arrive: a mail that is then asked for
+again can arrive twice. The consumers have no such limit. They wait until the
+broker confirms a retry copy or an answer on `axiam.authz.response`, or until the
+connection is lost, and handle nothing else meanwhile.
+
+An authorization answer to a requester's own queue (`reply_to`) is the exception,
+because one queue that never confirms must not stop authorization for everybody.
+The server waits 10 seconds for it, and one second while another such queue has
+not confirmed. Then the request counts as answered: it is neither repeated nor
+dead-lettered. While an answer to a queue is unconfirmed, further answers to that
+queue are not sent; with eight such queues, none to any requester's queue are.
+The requesters time out. Answers on `axiam.authz.response` are not affected. The
+log says `not confirmed in time` or `Authz answer not sent`, with the queue.
+
+If the broker stays away for longer than the reconnect attempts last, or closes
+the channel of the authorization, audit or mail consumer, the server stops so
+that it is started again.
 
 ### Configuration reference
 
@@ -4323,7 +5215,7 @@ jq -r '(if has("entry") then .entry else . end) as $e
   + "metadata = $m; };"' \
     gdpr-audit-dlq.jsonl \
   | docker exec -i axiam-minimal-surrealdb /surreal sql --endpoint ws://127.0.0.1:8000 \
-      --user "$AXIAM__DB__USERNAME" --pass "$AXIAM__DB__PASSWORD" --ns axiam --db axiam --hide-welcome
+      --ns axiam --db axiam --hide-welcome
 ```
 
 On Kubernetes the pipeline is the same with two substitutions. Read the file from
@@ -4333,7 +5225,8 @@ the pod with an ephemeral container that shares the server's process namespace
 (the namespace enforces Pod Security `restricted`, so add `--profile=restricted` where
 your `kubectl` has it). And pipe the statements into
 `kubectl -n axiam exec -i surrealdb-0 -- /surreal sql …` with the datastore's
-credentials. Do this for **each replica's** file. This path was not exercised against a cluster;
+credentials. Those come from the container's own environment, so no password
+appears in a command line. Do this for **each replica's** file. This path was not exercised against a cluster;
 the statements are the same ones the test below checks.
 
 The format and the statement are checked by `gdpr_audit_dlq_test.rs`
@@ -4566,6 +5459,10 @@ The exception applies to the first hop only; redirect targets are always
 validated strictly, and cloud metadata endpoints stay unreachable even for an
 allowlisted host. Every use is logged.
 
+The exception is about the address only. The certificate of such a host must
+chain to a public CA: a private CA is not accepted for webhooks, SCIM, SSF,
+federation or mail, and `SSL_CERT_FILE` does not change that.
+
 **Guarded fetches do not use an egress proxy.** These fetches ignore
 `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (and their lowercase forms) even
 when the server process has them set. The guard validates one resolved address
@@ -4641,7 +5538,10 @@ fragment, which is what RFC 8414 §2 requires of an issuer identifier.
 If it is unset the server falls back to `AXIAM__AUTH__JWT_ISSUER`, which is a
 bare identifier rather than a URL. That is enough to sign tokens and not enough
 to publish a conformant discovery document, so set it on any deployment a third
-party talks to.
+party talks to. Without an absolute `http(s)` issuer URL every `private_key_jwt`
+client assertion and every signed CIBA request is refused, and discovery lists neither the method, its
+`…_endpoint_auth_signing_alg_values_supported` members nor
+`backchannel_authentication_request_signing_alg_values_supported`.
 
 ### Two ways to name a tenant
 
@@ -4694,7 +5594,7 @@ across every organization), SSF is inactive for every tenant, exactly as if
 `ssf_enabled` were off, and turning `ssf_enabled` on is refused with `400`. The
 tenant count is re-read at least once a minute, and at once on the instance that
 creates a tenant. A single-tenant deployment keeps the root issuer. See
-[contract §32.3 rule 13](../../sdks/CONTRACT.md#§323-server-rules-every-sdk-can-observe-normative).
+[contract §32.3 rule 13](../../sdks/CONTRACT.md#323-server-rules-every-sdk-can-observe-normative).
 
 ### The three discovery forms
 
@@ -5052,7 +5952,7 @@ are logged at startup**, exactly as retention is: an operator opening an
 incident needs to know, before they start reading rows, whether the addresses
 in them are whole.
 
-## Software Bill of Materials (SBOM)
+## Software Bill of Materials (SBOM and CBOM)
 
 Every tagged release (`v*`) publishes a CycloneDX 1.5 SBOM for each Cargo
 workspace member plus one for the frontend's npm dependency tree, generated
@@ -5072,6 +5972,38 @@ This satisfies CRA's SBOM/supply-chain-transparency expectation and ISO
 27001 Annex A.5 asset-inventory theme; see `docs/compliance/FINDINGS.md`
 (#SBOM-01) and `docs/compliance/asvs-l2-checklist.md` (§V14, SBOM-01 row)
 for the compliance disposition.
+
+### The cryptographic bill of materials (CBOM)
+
+The same release page carries `axiam.cbom.cdx.json`: which algorithms
+`axiam-server` uses, for what, which of them are deprecated and why, the names of
+the secrets that key them, and the versions of the crates that implement them.
+It is CycloneDX **1.6** (the first version with cryptographic assets; the SBOMs
+are 1.5), made from the
+[algorithm registry](../../claude_dev/crypto-policy.md#the-cbom) that the
+released binary prints with `axiam-server --dump-crypto-policy`.
+
+To get it and check that it was built by AXIAM's release workflow from the tag
+you asked for:
+
+```bash
+TAG=vX.Y.Z
+gh release download "$TAG" --repo ilpanich/axiam --pattern axiam.cbom.cdx.json
+gh attestation verify axiam.cbom.cdx.json --repo ilpanich/axiam \
+  --signer-workflow ilpanich/axiam/.github/workflows/release.yml \
+  --source-ref "refs/tags/$TAG"
+```
+
+The algorithms of one use, here the signing of tokens:
+
+```bash
+jq -r '.properties[] | select(.name | startswith("axiam:use:jwt-signing:")) | "\(.name)  \(.value)"' \
+  axiam.cbom.cdx.json
+```
+
+It lists what the registry lists, which is the server. It does not cover the admin
+UI, the SDKs, the database, or the TLS that a library sets up for itself, and a
+crate present in two versions in `Cargo.lock` is listed with both.
 
 ## Secrets
 

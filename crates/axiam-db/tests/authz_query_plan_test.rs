@@ -523,3 +523,45 @@ async fn one_round_trip_grant_lookup_is_index_satisfied() {
         "one-round-trip inherited has_role lookup",
     );
 }
+
+/// #1113: the subject's records are derived from its status inside the request.
+/// The edge reads must still see record ids on the right of `IN`, and the status
+/// reads are by record id.
+#[tokio::test]
+async fn the_edge_reads_of_a_check_are_index_satisfied_by_derived_subjects() {
+    let (db, tenant_id, user_id) = seeded_db().await;
+
+    let mut res = db
+        .query(
+            "LET $user_acts = (SELECT VALUE status NOT IN ['Locked'] \
+                 FROM type::record('user', $user_id) WHERE tenant_id = $tenant_id); \
+             LET $subject_records = array::concat(\
+                 IF $user_acts = [true] { [type::record('user', $user_id)] } ELSE { [] }, []); \
+             SELECT meta::id(out.id) AS record_id FROM has_role \
+                 WHERE in IN $subject_records AND out.tenant_id = $tenant_id EXPLAIN; \
+             SELECT VALUE out FROM member_of \
+                 WHERE in IN $subject_records AND out.tenant_id = $tenant_id EXPLAIN; \
+             SELECT VALUE status FROM type::record('user', $user_id) \
+                 WHERE tenant_id = $tenant_id EXPLAIN; \
+             RETURN $subject_records;",
+        )
+        .bind(("user_id", user_id.to_string()))
+        .bind(("tenant_id", tenant_id.to_string()))
+        .await
+        .unwrap();
+
+    let subjects: Vec<RecordId> = res.take(5).unwrap();
+    assert_eq!(subjects.len(), 1, "the seeded user acts");
+    let direct: Vec<Json> = res.take(2).unwrap();
+    assert_no_table_scan(&direct, "direct has_role lookup");
+    assert_uses_index(
+        &direct,
+        "idx_has_role_scope_unique",
+        "direct has_role lookup",
+    );
+    let groups: Vec<Json> = res.take(3).unwrap();
+    assert_no_table_scan(&groups, "member_of lookup");
+    assert_uses_index(&groups, "idx_member_of_unique", "member_of lookup");
+    let status: Vec<Json> = res.take(4).unwrap();
+    assert_no_table_scan(&status, "status read");
+}

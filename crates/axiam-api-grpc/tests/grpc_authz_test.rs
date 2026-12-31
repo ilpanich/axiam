@@ -16,7 +16,7 @@ use axiam_core::models::resource::CreateResource;
 use axiam_core::models::role::{AssignmentScope, CreateRole};
 use axiam_core::models::service_account::{CreateServiceAccount, UpdateServiceAccount};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::{CreateUser, UserStatus};
+use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     OAuth2ClientRepository, OrganizationRepository, PermissionRepository, ResourceRepository,
     RoleRepository, ServiceAccountRepository, TenantRepository, UserRepository,
@@ -91,8 +91,6 @@ fn test_auth_config() -> AuthConfig {
         webauthn_rp_id: "localhost".into(),
         webauthn_rp_origin: "http://localhost:8090".into(),
         webauthn_rp_name: "AXIAM-Test".into(),
-        jwt_encoding_key: None,
-        jwt_decoding_key: None,
         hibp_breaker_threshold: 5,
         hibp_breaker_cooldown_secs: 30,
         max_concurrent_hashes: 0,
@@ -683,6 +681,58 @@ async fn batch_check_access_returns_mixed_results() {
     );
 }
 
+/// #1113: neither RPC allows anything to a subject that is locked, whatever
+/// roles it holds.
+#[tokio::test]
+async fn a_locked_subject_is_denied_by_both_rpcs() {
+    let (db, tenant_id, user_id) = setup().await;
+    let resource = create_resource(&db, tenant_id, "svc-locked").await;
+    grant_user_role_permission(
+        &db,
+        tenant_id,
+        user_id,
+        "viewer",
+        false,
+        "read",
+        Some(resource),
+    )
+    .await;
+    let auth_config = test_auth_config();
+    let token = mint_test_token(tenant_id, user_id, &auth_config);
+    let (endpoint, _shutdown) = start_test_server(make_engine(&db), auth_config).await;
+    let mut client = authed_client!(endpoint, token);
+    let check = CheckAccessRequest {
+        tenant_id: tenant_id.to_string(),
+        subject_id: user_id.to_string(),
+        action: "read".into(),
+        resource_id: resource.to_string(),
+        scope: None,
+    };
+
+    for (status, allowed) in [(UserStatus::Active, true), (UserStatus::Locked, false)] {
+        SurrealUserRepository::new(db.clone())
+            .update(
+                tenant_id,
+                user_id,
+                UpdateUser {
+                    status: Some(status.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let single = client.check_access(check.clone()).await.unwrap();
+        assert_eq!(single.into_inner().allowed, allowed, "{status:?}");
+        let batch = client
+            .batch_check_access(BatchCheckAccessRequest {
+                requests: vec![check.clone()],
+            })
+            .await
+            .unwrap();
+        assert_eq!(batch.into_inner().results[0].allowed, allowed, "{status:?}");
+    }
+}
+
 /// T19.2 — concurrent check_access from >=8 tasks all resolve correctly.
 /// T-07-11: exercises AuthorizationEngine Arc Send+Sync thread-safety.
 #[tokio::test]
@@ -1217,6 +1267,92 @@ async fn check_access_refuses_a_disabled_accounts_and_a_deleted_clients_token() 
     assert!(admitted.is_empty(), "{admitted:?}");
 }
 
+/// #1112 on this transport: a user's token ends with the OAuth2 client it names,
+/// and a service account's with the secret that was rotated. `CheckAccess`
+/// refuses both, `IntrospectToken` reports them inactive, and `ValidateToken`
+/// stays a check of the claims alone.
+#[tokio::test]
+async fn a_deleted_clients_user_token_and_a_token_from_before_a_rotation_end() {
+    use axiam_api_grpc::proto::token_service_server::TokenService;
+    use axiam_api_grpc::proto::{IntrospectTokenRequest, ValidateTokenRequest};
+    use axiam_api_grpc::services::TokenServiceImpl;
+    use axiam_auth::token::{AccessTokenSpec, validate_access_token};
+
+    let (db, tenant_id, user_id) = setup().await;
+    let resource_id = create_resource(&db, tenant_id, "svc-read").await;
+    let auth_config = test_auth_config();
+    let accounts = SurrealServiceAccountRepository::new(db.clone());
+    let clients = SurrealOAuth2ClientRepository::new(db.clone());
+    let account = create_service_account(&db, tenant_id).await;
+    let (client, _secret) = clients
+        .create(
+            serde_json::from_value(serde_json::json!({
+                "tenant_id": tenant_id,
+                "name": "app",
+                "redirect_uris": ["https://app.example.test/cb"],
+                "grant_types": ["authorization_code"],
+                "scopes": [],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let jti = || Uuid::new_v4().to_string();
+    let user_token = AccessTokenSpec::user(user_id, tenant_id, Uuid::nil(), jti())
+        .client_id(Some(&client.client_id))
+        .issue(&auth_config)
+        .unwrap();
+    let account_token = AccessTokenSpec::service_account(account, tenant_id, Uuid::nil(), jti())
+        .issue(&auth_config)
+        .unwrap();
+
+    let principals = MachinePrincipals::new(accounts.clone(), clients.clone());
+    let tokens = TokenServiceImpl::new(
+        auth_config.clone(),
+        SurrealUserRepository::new(db.clone()),
+        std::sync::Arc::new(principals),
+    );
+    let (endpoint, _shutdown) = start_admitting_test_server(&db, auth_config.clone()).await;
+    // Whether `CheckAccess` admits the token, `IntrospectToken` calls it active
+    // and `ValidateToken` valid.
+    let answers = async |token: &str| {
+        let claims = validate_access_token(token, &auth_config).unwrap();
+        let admitted = match check_own_access(&endpoint, token, tenant_id, resource_id).await {
+            Ok(_) => true,
+            Err(status) => {
+                assert_eq!(status.code(), tonic::Code::Unauthenticated, "{status:?}");
+                false
+            }
+        };
+        let mut introspect = tonic::Request::new(IntrospectTokenRequest {
+            access_token: token.to_owned(),
+        });
+        introspect.extensions_mut().insert(claims.clone());
+        let active = tokens.introspect_token(introspect).await.unwrap();
+        let mut validate = tonic::Request::new(ValidateTokenRequest {
+            access_token: token.to_owned(),
+        });
+        validate.extensions_mut().insert(claims);
+        let valid = tokens.validate_token(validate).await.unwrap();
+        (
+            admitted,
+            active.into_inner().active,
+            valid.into_inner().valid,
+        )
+    };
+    assert_eq!(answers(&user_token).await, (true, true, true));
+    assert_eq!(answers(&account_token).await, (true, true, true));
+
+    clients.delete(tenant_id, client.id).await.unwrap();
+    accounts.rotate_secret(tenant_id, account).await.unwrap();
+    assert_eq!(answers(&user_token).await, (false, false, true), "client");
+    assert_eq!(
+        answers(&account_token).await,
+        (false, false, true),
+        "rotation"
+    );
+}
+
 /// H-026 fails closed: a principal that cannot be read is not admitted, and the
 /// answer is retryable.
 #[tokio::test]
@@ -1230,8 +1366,7 @@ async fn an_unreadable_machine_principal_is_unavailable() {
         fn admit<'a>(
             &'a self,
             _tenant_id: Uuid,
-            _kind: axiam_auth::token::SubjectKind,
-            _subject: &'a str,
+            _principal: axiam_auth::machine::TokenPrincipal<'a>,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>,
         > {

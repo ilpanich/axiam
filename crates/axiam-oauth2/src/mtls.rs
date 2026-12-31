@@ -1858,3 +1858,28 @@ mod tests {
         );
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    /// The digest the registry names for `id`.
+    fn digest(id: &str, input: &[u8]) -> Vec<u8> {
+        match find(id).unwrap().current {
+            Alg::Sha256 => Sha256::digest(input).to_vec(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_certificate_is_named_as_the_registry_says() {
+        let der = b"stands for a certificate";
+        assert_eq!(
+            thumbprint_s256(der),
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(digest("certificate-fingerprint", der))
+        );
+    }
+}

@@ -151,6 +151,7 @@ function ConfigSummary({ config, groups }: { config: DirectoryConfig; groups: Gr
         )}
       </InfoRow>
       <InfoRow label="Sync interval">{config.sync_interval_secs} s</InfoRow>
+      <InfoRow label="Link grace period">{config.link_deletion_grace_days} days</InfoRow>
       <InfoRow label="Provisioning">
         <Badge variant={config.jit_provisioning ? "default" : "secondary"}>
           {config.jit_provisioning ? "Just-in-time on" : "Just-in-time off"}
@@ -448,6 +449,18 @@ function DirectoryEditor({
             inputMode="numeric"
             value={form.syncIntervalSecs}
             onChange={(e) => onChange("syncIntervalSecs", e.target.value)}
+          />
+        </Field>
+        <Field
+          id="dir-link-grace"
+          label="Link grace period (days)"
+          hint="0 to 365. How long the sign-in links of an account are kept after its entry is gone from the directory. The account is deactivated at once."
+        >
+          <Input
+            id="dir-link-grace"
+            inputMode="numeric"
+            value={form.linkDeletionGraceDays}
+            onChange={(e) => onChange("linkDeletionGraceDays", e.target.value)}
           />
         </Field>
       </div>

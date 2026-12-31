@@ -2406,7 +2406,7 @@ const S3B_EXPORT_BODY: &[u8] = br#"{"export":"s3b"}"#;
 macro_rules! test_app_with_export_key {
     ($db:expr, $auth:expr) => {{
         let mut state = AppState::for_test($db.clone(), $auth.clone());
-        state.mail.email_encryption_key = Some(S3B_EXPORT_KEY);
+        state.mail.email_encryption_key = Some(S3B_EXPORT_KEY.into());
         test::init_service(
             App::new()
                 .app_data(web::Data::new($auth.clone()))
@@ -2436,14 +2436,18 @@ async fn seed_ready_export(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid)
         .create(CreateExportJob { tenant_id, user_id })
         .await
         .unwrap();
-    let (nonce, ciphertext) =
-        axiam_auth::crypto::encrypt_separate(&S3B_EXPORT_KEY, S3B_EXPORT_BODY).unwrap();
+    let sealed = axiam_core::at_rest::AtRestKeyring::from(S3B_EXPORT_KEY)
+        .seal_split(
+            &axiam_core::at_rest::Location::export_blob(tenant_id, job.id),
+            S3B_EXPORT_BODY,
+        )
+        .unwrap();
     repo.set_ready(
         job.id,
         s3b_token_hash(S3B_DOWNLOAD_TOKEN),
-        Some(ciphertext),
+        Some(sealed.ciphertext),
         None,
-        Some(nonce),
+        sealed.nonce,
         chrono::Utc::now() + chrono::Duration::hours(24),
     )
     .await

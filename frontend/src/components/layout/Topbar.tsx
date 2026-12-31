@@ -120,10 +120,11 @@ export function Topbar({ onMenuClick }: TopbarProps) {
 
   // The tenants the caller can see.
   //
-  // Organization-level: `orgService.list()` returns only the caller's own
-  // organization, so resolving its id from the slug the auth store carries
-  // costs one request. Fetched only while the menu is open: an operator who
-  // never switches tenants should not pay for this on every page.
+  // Organization-level: the caller's own organization is picked out of
+  // `orgService.list()` (a deployment operator is listed every one, #1116) by
+  // the id from `/auth/me`, or else by the slug the auth store carries. Fetched
+  // only while the menu is open: an operator who never switches tenants should
+  // not pay for this on every page.
   //
   // Tenant-level: listing organizations is refused to most of these callers, so
   // the id comes from `/auth/me`. Fetched up front, because the answer decides
@@ -138,7 +139,11 @@ export function Topbar({ onMenuClick }: TopbarProps) {
     queryFn: async () => {
       if (!isOrgLevel) return tenantService.list(user!.org_id!);
       const orgs = await orgService.list();
-      const org = orgSlug ? orgs.find((o) => o.slug === orgSlug) : orgs[0];
+      const org = user?.org_id
+        ? orgs.find((o) => o.id === user.org_id)
+        : orgSlug
+          ? orgs.find((o) => o.slug === orgSlug)
+          : orgs[0];
       if (!org) return [];
       return tenantService.list(org.id);
     },

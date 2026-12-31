@@ -45,3 +45,23 @@ export const DYNAMIC_REGISTRATION_HELP: Record<DynamicRegistrationMode, string> 
     "RFC 7591 §1.2's \"open\" profile — the one MCP Inspector, Claude Code and VS Code use. " +
     "Refused while Allowed audiences is empty (D3, below).",
 };
+
+/**
+ * Settings that are stored and returned but that nothing in the server reads.
+ * Shown next to each field, with what applies instead. Remove an entry when the
+ * server starts to read the setting.
+ */
+export const NOT_IN_EFFECT = {
+  accessTokenLifetime:
+    "Stored, but not in effect yet. The deployment setting AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS applies (default 900 seconds).",
+  refreshTokenLifetime:
+    "Stored, but not in effect yet. The deployment setting AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS applies (default 2592000 seconds).",
+  mfaChallengeLifetime:
+    "Stored, but not in effect yet. The deployment setting AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS applies (default 300 seconds).",
+  emailVerificationRequired:
+    "Stored, but not in effect yet. Whatever this says, password sign-in refuses an unverified account after the deployment's AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS (default 24).",
+  emailVerificationGracePeriod:
+    "Stored, but not in effect yet. The deployment setting AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS applies (default 24 hours).",
+  adminNotifications:
+    "Stored, but not in effect yet. No deployment setting replaces it: the tenant's notification rules decide what is mailed.",
+} as const;

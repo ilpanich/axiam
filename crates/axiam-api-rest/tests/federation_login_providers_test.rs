@@ -32,10 +32,16 @@ use axiam_api_rest::register_api_v1_routes;
 use axiam_api_rest::state::AppState;
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::issue_access_token;
+#[cfg(feature = "saml")]
+use axiam_core::models::federation::UpdateFederationConfig;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::CreateUser;
+#[cfg(feature = "saml")]
+use axiam_core::repository::FederationConfigRepository;
 use axiam_core::repository::{OrganizationRepository, TenantRepository, UserRepository};
+#[cfg(feature = "saml")]
+use axiam_db::repository::SurrealFederationConfigRepository;
 use axiam_db::repository::{
     SurrealOrganizationRepository, SurrealTenantRepository, SurrealUserRepository,
 };
@@ -48,9 +54,7 @@ use uuid::Uuid;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
-#[path = "support/mock_idp.rs"]
-mod mock_idp;
-use mock_idp::MockServer;
+use axiam_test_support::MockServer;
 
 /// #837 — the browser-binding cookie a start response set, to be carried to
 /// the completion as a browser (or an SDK's cookie jar) would.
@@ -225,7 +229,7 @@ macro_rules! test_app {
                         state.user_repo.clone(),
                         state.http_client.clone(),
                         Arc::clone(&state.jwks_cache),
-                        TEST_FED_ENC_KEY,
+                        TEST_FED_ENC_KEY.into(),
                     ));
                     state.auth_service = state.auth_service.clone().with_reactor_gate($gate);
                     state
@@ -3540,4 +3544,250 @@ async fn a_mock_provider_is_dropped_safely_with_a_spent_budget() {
     }
     let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(idp)));
     assert!(dropped.is_err(), "the unmet expectation is still reported");
+}
+
+// ---------------------------------------------------------------------------
+// SP metadata of an inherited SAML provider (#1118)
+// ---------------------------------------------------------------------------
+
+/// The body of a SAML provider whose SP entity id is `client_id`.
+#[cfg(feature = "saml")]
+fn saml_provider(client_id: &str, inheritable: bool) -> Value {
+    json!({
+        "provider": "Corporate IdP",
+        "provider_kind": "generic_saml",
+        "provider_slug": "corp",
+        "protocol": "Saml",
+        "metadata_url": "https://idp.example.com/metadata",
+        "client_id": client_id,
+        "client_secret": Uuid::new_v4().to_string(),
+        "allow_tenant_inheritance": inheritable,
+    })
+}
+
+/// `GET /api/v1/federation/saml/metadata` as a user of `tenant_id`.
+#[cfg(feature = "saml")]
+macro_rules! sp_metadata {
+    ($app:expr, $auth:expr, $db:expr, $org_id:expr, $tenant_id:expr, $username:expr, $config_id:expr) => {{
+        let user = admin_in(&$db, $tenant_id, $username).await;
+        let token = mint_token(&$auth, user, $tenant_id, $org_id);
+        let req = test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!(
+                "/api/v1/federation/saml/metadata?config_id={}\
+                 &acs_url=https%3A%2F%2Fspa.example.test%2Facs",
+                $config_id
+            ))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request();
+        let resp = test::call_service(&$app, req).await;
+        let status = resp.status().as_u16();
+        let body = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
+        (status, body)
+    }};
+}
+
+#[cfg(feature = "saml")]
+#[actix_rt::test]
+async fn metadata_is_served_for_an_inherited_saml_provider() {
+    let f = setup("metadata-inherited").await;
+    let auth = test_auth_config();
+    let app = test_app!(f.db, auth);
+
+    let (status, config) = create_config!(
+        app,
+        auth,
+        f.db,
+        f.org_id,
+        f.org_tenant_id,
+        "org-admin",
+        saml_provider("https://sp.example.test/org", true)
+    );
+    assert_eq!(status, 201);
+    let id = config["id"].as_str().unwrap();
+
+    let (status, xml) = sp_metadata!(app, auth, f.db, f.org_id, f.tenant_id, "member", id);
+    assert_eq!(status, 200, "a tenant signs in through this provider");
+    assert!(xml.contains("https://sp.example.test/org"));
+}
+
+#[cfg(feature = "saml")]
+#[actix_rt::test]
+async fn metadata_of_a_provider_the_tenant_cannot_sign_in_with_is_not_found() {
+    let f = setup("metadata-hidden").await;
+    let auth = test_auth_config();
+    let app = test_app!(f.db, auth);
+
+    // An organization provider that is not inheritable.
+    let (status, private) = create_config!(
+        app,
+        auth,
+        f.db,
+        f.org_id,
+        f.org_tenant_id,
+        "org-admin",
+        saml_provider("https://sp.example.test/private", false)
+    );
+    assert_eq!(status, 201);
+    let private_id = private["id"].as_str().unwrap().to_string();
+    let (status, _) = sp_metadata!(app, auth, f.db, f.org_id, f.tenant_id, "member", private_id);
+    assert_eq!(status, 404, "not inheritable");
+
+    // Inheritable, then disabled by the organization.
+    SurrealFederationConfigRepository::new(f.db.clone())
+        .update(
+            f.org_tenant_id,
+            private_id.parse().unwrap(),
+            UpdateFederationConfig {
+                allow_tenant_inheritance: Some(true),
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (status, _) = sp_metadata!(
+        app,
+        auth,
+        f.db,
+        f.org_id,
+        f.tenant_id,
+        "member2",
+        private_id
+    );
+    assert_eq!(status, 404, "disabled");
+
+    // A provider of a sibling tenant is nobody else's.
+    let sibling = SurrealTenantRepository::new(f.db.clone())
+        .create(CreateTenant {
+            organization_id: f.org_id,
+            kind: TenantKind::Standard,
+            name: "Sibling".into(),
+            slug: "sibling".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let (status, theirs) = create_config!(
+        app,
+        auth,
+        f.db,
+        f.org_id,
+        sibling.id,
+        "sibling-admin",
+        saml_provider("https://sp.example.test/sibling", true)
+    );
+    assert_eq!(status, 201);
+    let id = theirs["id"].as_str().unwrap();
+    let (status, _) = sp_metadata!(app, auth, f.db, f.org_id, f.tenant_id, "member3", id);
+    assert_eq!(status, 404, "another tenant");
+
+    // So is an inheritable provider of another organization.
+    let other = SurrealOrganizationRepository::new(f.db.clone())
+        .create(CreateOrganization {
+            name: "Other Org".into(),
+            slug: "metadata-other-org".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let other_scope = SurrealTenantRepository::new(f.db.clone())
+        .create(CreateTenant::organization_scope(other.id))
+        .await
+        .unwrap();
+    let (status, foreign) = create_config!(
+        app,
+        auth,
+        f.db,
+        other.id,
+        other_scope.id,
+        "other-admin",
+        saml_provider("https://sp.example.test/foreign", true)
+    );
+    assert_eq!(status, 201);
+    let id = foreign["id"].as_str().unwrap();
+    let (status, _) = sp_metadata!(app, auth, f.db, f.org_id, f.tenant_id, "member4", id);
+    assert_eq!(status, 404, "another organization");
+}
+
+#[cfg(feature = "saml")]
+#[actix_rt::test]
+async fn a_disabled_override_shadows_the_inherited_metadata_and_keeps_its_own() {
+    let f = setup("metadata-shadowed").await;
+    let auth = test_auth_config();
+    let app = test_app!(f.db, auth);
+
+    let (status, inherited) = create_config!(
+        app,
+        auth,
+        f.db,
+        f.org_id,
+        f.org_tenant_id,
+        "org-admin",
+        saml_provider("https://sp.example.test/org", true)
+    );
+    assert_eq!(status, 201);
+    let (status, own) = create_config!(
+        app,
+        auth,
+        f.db,
+        f.org_id,
+        f.tenant_id,
+        "tenant-admin",
+        saml_provider("https://sp.example.test/own", false)
+    );
+    assert_eq!(status, 201);
+    let own_id = own["id"].as_str().unwrap().to_string();
+    SurrealFederationConfigRepository::new(f.db.clone())
+        .update(
+            f.tenant_id,
+            own_id.parse().unwrap(),
+            UpdateFederationConfig {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let id = inherited["id"].as_str().unwrap();
+    let (status, _) = sp_metadata!(app, auth, f.db, f.org_id, f.tenant_id, "member", id);
+    assert_eq!(status, 404, "shadowed, as at sign-in");
+
+    // A tenant's own provider is still described while it is disabled, so it
+    // can be registered at the identity provider before it is switched on.
+    let (status, xml) = sp_metadata!(app, auth, f.db, f.org_id, f.tenant_id, "member2", own_id);
+    assert_eq!(status, 200);
+    assert!(xml.contains("https://sp.example.test/own"));
+}
+
+/// L3 — a datastore error while the caller's tenant is read is the server's
+/// failure, not a refusal of the credentials.
+#[cfg(feature = "saml")]
+#[actix_rt::test]
+async fn an_unreadable_tenant_is_not_reported_as_a_failed_sign_in() {
+    let f = setup("metadata-broken").await;
+    let auth = test_auth_config();
+    let app = test_app!(f.db, auth);
+    let user = admin_in(&f.db, f.tenant_id, "member").await;
+    let token = mint_token(&auth, user, f.tenant_id, f.org_id);
+
+    f.db.query("UPDATE type::record('tenant', $id) SET organization_id = 'not-a-uuid'")
+        .bind(("id", f.tenant_id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/api/v1/federation/saml/metadata?config_id={}\
+             &acs_url=https%3A%2F%2Fspa.example.test%2Facs",
+            Uuid::new_v4()
+        ))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .to_request();
+    let status = test::call_service(&app, req).await.status().as_u16();
+    assert_eq!(status, 500);
 }

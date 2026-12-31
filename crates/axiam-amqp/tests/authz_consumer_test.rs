@@ -8,7 +8,7 @@
 //! HMAC, key_version below minimum, stale/future `issued_at`, nonce replay,
 //! and a nonce-store error (via a mock nonce repo).
 
-use axiam_amqp::authz_consumer::{AuthzOutcome, process_authz_request};
+use axiam_amqp::authz_consumer::{AuthzOutcome, process_authz_delivery, process_authz_request};
 use axiam_amqp::messages::{AuthzRequest, CURRENT_KEY_VERSION, derive_tenant_key, sign_payload};
 use axiam_authz::AuthorizationEngine;
 use axiam_core::error::{AxiamError, AxiamResult};
@@ -18,7 +18,7 @@ use axiam_core::models::resource::CreateResource;
 use axiam_core::models::role::AssignmentScope;
 use axiam_core::models::role::CreateRole;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::CreateUser;
+use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     AmqpNonceRepository, OrganizationRepository, PermissionRepository, ResourceRepository,
     RoleRepository, TenantRepository, UserRepository,
@@ -286,6 +286,50 @@ async fn valid_request_without_grant_publishes_deny() {
     }
 }
 
+/// #1113: roles do not outlive the account they were assigned to.
+#[tokio::test]
+async fn a_disabled_subject_is_denied() {
+    let db = setup_db().await;
+    let (tenant_id, user_id) = seed_tenant_user(&db).await;
+    let resource_id = grant(&db, tenant_id, user_id, "read").await;
+    SurrealUserRepository::new(db.clone())
+        .update(
+            tenant_id,
+            user_id,
+            UpdateUser {
+                status: Some(UserStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let now = Utc::now();
+    let raw = signed_request(
+        tenant_id,
+        user_id,
+        resource_id,
+        "read",
+        CURRENT_KEY_VERSION,
+        now,
+        Uuid::new_v4(),
+    );
+    let outcome = process_authz_request(
+        &raw,
+        &make_engine(&db),
+        MASTER,
+        &SurrealAmqpNonceRepository::new(db.clone()),
+        &tenants(&db),
+        skew(),
+        now,
+    )
+    .await;
+    match outcome {
+        AuthzOutcome::Publish(payload) => assert!(!allowed_field(&payload)),
+        other => panic!("expected Publish(Deny), got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn malformed_json_is_nackdropped() {
     let db = setup_db().await;
@@ -514,6 +558,22 @@ async fn duplicate_nonce_replay_is_nackdropped() {
     )
     .await;
     assert!(matches!(second, AuthzOutcome::NackDrop));
+
+    // The broker's own redelivery of them is no replay, but must be fresh.
+    for (later, answered) in [(Duration::zero(), true), (skew() * 2, false)] {
+        let redelivery = process_authz_delivery(
+            &raw,
+            &engine,
+            MASTER,
+            &nonce_repo,
+            &tenants(&db),
+            skew(),
+            now + later,
+            true,
+        )
+        .await;
+        assert_eq!(matches!(redelivery, AuthzOutcome::Publish(_)), answered);
+    }
 }
 
 #[tokio::test]

@@ -18,7 +18,8 @@ use crate::messaging::MailTransportPublisher;
 use axiam_api_rest::handlers::gdpr::{AuditWriteSink, write_audit_with_dead_letter};
 use axiam_api_rest::ssf_emitter::{InitiatingEntity, with_cause};
 use axiam_auth::AuthService;
-use axiam_auth::crypto::{encrypt_separate, gdpr_pseudonym};
+use axiam_auth::crypto::gdpr_pseudonym;
+use axiam_core::at_rest::{AtRestKeyring, Location, SealedSplit};
 use axiam_core::error::AxiamError;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::gdpr::CreateErasureProof;
@@ -151,7 +152,7 @@ pub struct CleanupTask<C: Connection> {
     mail_publisher: Arc<MailTransportPublisher>,
     // Keys (None = skip the respective sweep with a warning).
     gdpr_pepper: Option<[u8; 32]>,
-    export_encryption_key: Option<[u8; 32]>,
+    export_encryption_key: Option<AtRestKeyring>,
     interval: Duration,
     /// Audit retention (T-119). `None` = never prune.
     audit_retention: Option<chrono::Duration>,
@@ -459,7 +460,8 @@ pub async fn erase_oauth2_refresh_tokens<RT: axiam_core::repository::RefreshToke
 /// Flushes one subject's cached authorization decisions, locally and, when the
 /// broadcast is on, on every replica (D7): the composition root's
 /// `AuthzChecker::invalidate_subject`, which logs a broadcast it cannot
-/// confirm. The erasure's role pass calls it (#802).
+/// confirm; the broadcaster retries it (#1120). The erasure's role pass calls
+/// it (#802).
 pub type SubjectFlush = Arc<
     dyn Fn(Uuid, Uuid) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
         + Send
@@ -3495,7 +3497,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         session_repo: Arc<SurrealSessionRepository<C>>,
         mail_publisher: Arc<MailTransportPublisher>,
         gdpr_pepper: Option<[u8; 32]>,
-        export_encryption_key: Option<[u8; 32]>,
+        export_encryption_key: Option<AtRestKeyring>,
         interval: Duration,
         // A required parameter rather than a builder setter, despite the
         // already-long list: `None` means "never prune", so a forgotten setter
@@ -4826,7 +4828,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
     ///
     /// Returns the count of jobs processed.
     async fn sweep_pending_exports(&self) -> Result<u64, AxiamError> {
-        let key = match self.export_encryption_key {
+        let key = match &self.export_encryption_key {
             Some(k) => k,
             None => {
                 tracing::warn!(
@@ -4881,15 +4883,15 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         job_id: Uuid,
         tenant_id: Uuid,
         user_id: Uuid,
-        key: [u8; 32],
+        key: &AtRestKeyring,
     ) -> Result<(), AxiamError> {
         // (a)/(b) Aggregate Art. 15 inventory into one sectioned JSON.
         let export_json = self.aggregate_export_data(tenant_id, user_id).await?;
         let export_bytes = export_json.to_string().into_bytes();
 
         // (c) Encrypt the blob (D-12).
-        let (nonce_b64, ct_b64) = encrypt_separate(&key, &export_bytes)
-            .map_err(|e| AxiamError::Internal(format!("export encrypt failed: {e}")))?;
+        let SealedSplit { nonce, ciphertext } =
+            key.seal_split(&Location::export_blob(tenant_id, job_id), &export_bytes)?;
 
         // (d) Generate single-use 24h download token (D-13).
         //
@@ -4909,9 +4911,9 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             .set_ready(
                 job_id,
                 token_hash,
-                Some(ct_b64),
+                Some(ciphertext),
                 None, // file_path: stored as DB blob
-                Some(nonce_b64),
+                nonce,
                 expires_at,
             )
             .await?;

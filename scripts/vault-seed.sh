@@ -44,28 +44,35 @@ elif [[ "${VAULT_SKIP_VERIFY:-}" == "true" ]]; then
     TLS_OPTS+=(--insecure)
 fi
 
-CURL=(curl --silent --show-error "${TLS_OPTS[@]}" --header "X-Vault-Token: ${VAULT_TOKEN}")
+# No secret is ever an argument of a command: /proc/<pid>/cmdline is readable by
+# every user of the host. The token reaches curl through a config file on a
+# descriptor, bodies through stdin (`printf` is a builtin), and nothing is
+# written to a file, which a killed script would leave behind.
+case "$VAULT_TOKEN" in
+    *[\"\\]* | *$'\n'*)
+        echo "✗ VAULT_TOKEN holds a quote, a backslash or a line break" >&2
+        exit 1
+        ;;
+esac
+CURL=(curl --silent --show-error "${TLS_OPTS[@]}")
 
-# The body of the last `vault_request`. A file rather than a second return
-# value: a Vault error body may span lines, and `read` would silently truncate
-# it — which is the class of bug this whole script is being hardened against.
-BODY_FILE="$(mktemp)"
-trap 'rm -f "$BODY_FILE"' EXIT
-
-# Run a request; echo the HTTP status and leave the body in $BODY_FILE.
+# Run a request; set $STATUS to the HTTP status and $BODY to the reply. The
+# optional third argument is the request body.
 # A transport failure — connection refused, a TLS trust error — yields `000`,
 # which every caller treats as "no answer" rather than as a negative answer.
 vault_request() {
-    local method="$1" url="$2"
-    local args=("${CURL[@]}" --request "$method" --output "$BODY_FILE" --write-out '%{http_code}')
+    local method="$1" url="$2" reply
+    local args=("${CURL[@]}" --request "$method" --write-out '\n%{http_code}')
     if [[ $# -ge 3 ]]; then
-        args+=(--data "$3")
+        args+=(--data @-)
     fi
-    : > "$BODY_FILE"
-    local status
-    status="$("${args[@]}" "$url" 2>/dev/null || true)"
-    [[ "$status" =~ ^[0-9]{3}$ ]] || status="000"
-    printf '%s\n' "$status"
+    reply="$(printf '%s' "${3:-}" | "${args[@]}" \
+        --config <(printf 'header = "X-Vault-Token: %s"\n' "$VAULT_TOKEN") \
+        "$url" 2>/dev/null || true)"
+    # The status is the last line; a reply may span several.
+    STATUS="${reply##*$'\n'}"
+    BODY="${reply%$'\n'*}"
+    [[ "$STATUS" =~ ^[0-9]{3}$ ]] || STATUS="000"
 }
 
 # ---------------------------------------------------------------------------
@@ -114,20 +121,22 @@ fi
 # Only acted on when Vault answers positively that the mount is absent. A 403
 # means the seeding token cannot read `sys/mounts` — legitimate for a narrowly
 # scoped credential — so the mount is left alone and the read below decides.
-mount_status="$(vault_request GET "${VAULT_ADDR}/v1/sys/mounts/${MOUNT}")"
+vault_request GET "${VAULT_ADDR}/v1/sys/mounts/${MOUNT}"
+mount_status="$STATUS"
 case "$mount_status" in
     200) ;;
     400 | 404)
         echo "→ Enabling KV v2 at ${MOUNT}/"
-        enable_status="$(vault_request POST "${VAULT_ADDR}/v1/sys/mounts/${MOUNT}" \
-            '{"type":"kv","options":{"version":"2"}}')"
+        vault_request POST "${VAULT_ADDR}/v1/sys/mounts/${MOUNT}" \
+            '{"type":"kv","options":{"version":"2"}}'
+        enable_status="$STATUS"
         # 400 here is "path is already in use", which is success for our
         # purposes — something else got there first.
         case "$enable_status" in
             200 | 204 | 400) ;;
             *)
                 echo "✗ Could not enable KV v2 at ${MOUNT}/: HTTP ${enable_status}" >&2
-                cat "$BODY_FILE" >&2
+                printf '%s\n' "$BODY" >&2
                 exit 1
                 ;;
         esac
@@ -137,7 +146,7 @@ case "$mount_status" in
         ;;
     *)
         echo "✗ Could not determine whether ${MOUNT}/ is mounted: HTTP ${mount_status}" >&2
-        cat "$BODY_FILE" >&2
+        printf '%s\n' "$BODY" >&2
         exit 1
         ;;
 esac
@@ -145,28 +154,28 @@ esac
 # ---------------------------------------------------------------------------
 # 3. Read what is already there — and refuse to guess
 # ---------------------------------------------------------------------------
-read_status="$(vault_request GET "${VAULT_ADDR}/v1/${MOUNT}/data/${SECRET_PATH}")"
-read_body="$(cat "$BODY_FILE")"
+vault_request GET "${VAULT_ADDR}/v1/${MOUNT}/data/${SECRET_PATH}"
 
 # The payload decision — which secrets to keep, which to mint, and which version
 # the write is pinned to — lives in `vault_seed_payload.py` so it can be
 # unit-tested. This script does the I/O. A status other than 200 or 404 makes
 # the builder exit non-zero, and `set -e` stops here with nothing written.
-PAYLOAD="$(JWT_PRIVATE_KEY_PEM="${JWT_PRIVATE_KEY_PEM:-}" \
-           JWT_PUBLIC_KEY_PEM="${JWT_PUBLIC_KEY_PEM:-}" \
-           python3 "${HERE}/vault_seed_payload.py" \
-               --http-status "$read_status" "$read_body")"
+PAYLOAD="$(printf '%s' "$BODY" \
+    | JWT_PRIVATE_KEY_PEM="${JWT_PRIVATE_KEY_PEM:-}" \
+      JWT_PUBLIC_KEY_PEM="${JWT_PUBLIC_KEY_PEM:-}" \
+      python3 "${HERE}/vault_seed_payload.py" --http-status "$STATUS")"
 
 # ---------------------------------------------------------------------------
 # 4. Write, pinned to the version that was read
 # ---------------------------------------------------------------------------
-write_status="$(vault_request POST "${VAULT_ADDR}/v1/${MOUNT}/data/${SECRET_PATH}" "$PAYLOAD")"
+vault_request POST "${VAULT_ADDR}/v1/${MOUNT}/data/${SECRET_PATH}" "$PAYLOAD"
+write_status="$STATUS"
 case "$write_status" in
     200 | 204) ;;
     *)
         echo "✗ Writing ${MOUNT}/${SECRET_PATH} failed: HTTP ${write_status}" >&2
-        cat "$BODY_FILE" >&2
-        if [[ "$write_status" == "400" ]] && grep -q "check-and-set" "$BODY_FILE"; then
+        printf '%s\n' "$BODY" >&2
+        if [[ "$write_status" == "400" && "$BODY" == *check-and-set* ]]; then
             echo "  The secret changed between this seeder's read and its write." >&2
             echo "  Nothing was overwritten. Re-run it." >&2
         fi

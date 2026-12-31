@@ -87,7 +87,7 @@ async fn a_failing_message_is_retried_in_process_then_leaves_one_audit_row() {
             .unwrap()
             .id
     };
-    SurrealEmailConfigRepository::new(db.clone(), email_key())
+    SurrealEmailConfigRepository::new(db.clone(), email_key().into())
         .set_org_config(
             org_id,
             SetOrgEmailConfig {
@@ -105,7 +105,7 @@ async fn a_failing_message_is_retried_in_process_then_leaves_one_audit_row() {
     let _worker = spawn_in_process_mail_worker(
         queue,
         EmailEgress::default(),
-        SurrealEmailConfigRepository::new(db.clone(), email_key()),
+        SurrealEmailConfigRepository::new(db.clone(), email_key().into()),
         SurrealAuditLogRepository::new(db.clone()),
         SurrealUserRepository::new(db.clone()),
         SurrealEmailTemplateRepository::new(db.clone()),

@@ -376,9 +376,10 @@ What ships (B5; the discovery fields below are advertised by
 `crates/axiam-oauth2/src/oidc.rs`):
 
 - **RP-Initiated Logout 1.0** — `GET`/`POST /oauth2/end_session`, advertised as
-  `end_session_endpoint`. It ends the session named by `id_token_hint` (or the
-  browser's own AXIAM cookie when there is no verifiable hint) and redirects
-  only to an exact match against the client's `post_logout_redirect_uris`.
+  `end_session_endpoint`. It ends the session named by `id_token_hint` and
+  redirects only to an exact match against the client's
+  `post_logout_redirect_uris`. Without a verifiable hint for the browser's own
+  live session it asks the person first, on `/oauth2/authorize/logout` (1.9.0).
 - **Back-Channel Logout 1.0** — on logout AXIAM POSTs a signed logout token to
   each participating client's registered `backchannel_logout_uri` (one token per
   client, `sid` always present, 120 s lifetime). Discovery advertises
@@ -527,7 +528,7 @@ AXIAM integrates with GnuPG (GNU Privacy Guard) for data encryption and signing 
 
 | Use Case | Description |
 |----------|-------------|
-| **Audit log signing** | Each audit log batch is signed with the tenant's GnuPG key, providing tamper-evidence |
+| **Audit log signing** | On request, the tenant's OpenPGP key signs the entries named (`POST /api/v1/pgp-keys/sign-audit-batch`); the signature is returned, not stored. Automatic signing is planned (ilpanich/axiam#1142), so tamper-evidence is not provided today |
 | **Data export encryption** | GDPR data exports can be encrypted with the requesting user's PGP public key |
 | **Credential encryption** | Sensitive configuration values (e.g., federation secrets) encrypted at rest |
 | **Identity attestation** | Users and service accounts can register PGP public keys for signed identity assertions |
@@ -604,6 +605,12 @@ Examples:
 | `max_certificate_validity_days` | u32 | Org/Tenant | 365 |
 | `admin_notifications_enabled` | bool | Org/Tenant | false |
 
+Not in effect yet: `email_verification_required`, the grace period
+(`email_verification_grace_period_hours` in the code), `admin_notifications_enabled` and the
+access token, refresh token and MFA challenge lifetimes are stored, merged and returned, but the
+server does not read them. The deployment's `AXIAM__AUTH__*` settings apply; notification mail
+follows the tenant's notification rules.
+
 ### 8a.3 Password Policy
 
 Password policies are enforced at org/tenant level and are **not applicable** for federated or social login users.
@@ -640,7 +647,7 @@ Provider configuration is set at org level; tenants inherit but can override wit
 
 ### 8b.3 Mail Verification Flow
 
-When email verification is enforced (org/tenant setting), the following flow applies:
+The following flow applies to an account pending email verification. The grace period is the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`; the org/tenant settings are not read yet (8a.2):
 
 ```
 User Registration
@@ -729,10 +736,10 @@ Organizations and tenant admins can subscribe to email notifications for critica
 |---------------|----------|
 | **Security** | Repeated login failures, account lockouts, brute-force attempts |
 | **Access** | Privilege escalation, role changes on sensitive resources |
-| **Compliance** | Certificate expiry warnings, audit log signing failures |
+| **Compliance** | Certificate expiry warnings, audit log signing failures (planned with ilpanich/axiam#1142; not built) |
 | **User Lifecycle** | User creation/deletion, MFA enrollment/reset, password changes |
 
-Notification rules are configurable per org/tenant. Notifications are delivered via the email service (Section 8b).
+Notification rules are configurable per org/tenant. Notifications are delivered via the email service (Section 8b). The rules alone decide what is mailed: the `admin_notifications_enabled` setting is not read yet.
 
 **One mail per rule, event and window** (`1.0.0`, #551, T-117). Each rule has a window, `window_minutes` (1 to 1440, 15 by default; the API refuses a value outside the bounds). `NotificationDispatcher` claims the window of (tenant, rule, event) before it publishes: the first event of a window mails each of the rule's recipients, every later one inside it is counted and not mailed, and the first mail after the window carries the count (`suppressed_count`, with a sentence in `window_note`, both rendered by the built-in template). The claim is one conditional `UPSERT` on `notification_window` (schema v85; one row per triple, deleted with its rule), so every replica sees the same window; a claim that fails mails nobody. It is not written once per event (R1W2-01): a replica that learns a window is open counts the events inside it in memory and adds the count with one write (`add_uncounted`) at its next claim and every ten seconds, and a claim that loses a write conflict four times writes nothing and is counted the same way, since a conflict means the window was just written. The rules run on a task and bounded queue of their own beside the audit middleware's worker (`AuditEventSink`, `SINK_FLUSH_INTERVAL`), which appends a row and offers it without waiting: a full queue drops the notification, counted and logged, never the audit row. A background process's event — today `scim_delivery_failed` — keeps the `NotificationGate` its producer applies (one per target per hour, D-73) and is not windowed again. The count of a burst is reported when that event next occurs; the audit log keeps every row.
 

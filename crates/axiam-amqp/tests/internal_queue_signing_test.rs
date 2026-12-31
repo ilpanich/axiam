@@ -19,12 +19,13 @@ use axiam_db::{
     SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_email::EmailEgress;
+use axiam_test_support::MockServer;
 use chrono::Utc;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use uuid::Uuid;
 use wiremock::matchers::method;
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 async fn setup_db() -> Surreal<Db> {
     let db = Surreal::new::<Mem>(()).await.unwrap();

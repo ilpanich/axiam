@@ -11,7 +11,9 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{CountRow, classify_write_error, paginate, take_first_or_not_found};
+use crate::helpers::{
+    CountRow, classify_write_error, paginate, search_bind, search_filter, take_first_or_not_found,
+};
 
 /// `THROW`n by the organization delete when no such organization is stored.
 const ORGANIZATION_GONE: &str = "organization not found";
@@ -442,10 +444,15 @@ impl<C: Connection> OrganizationRepository for SurrealOrganizationRepository<C> 
     }
 
     async fn list(&self, pagination: Pagination) -> AxiamResult<PaginatedResult<Organization>> {
+        // Applied to both queries, so `total` counts matches.
+        let filter = search_filter(&pagination, &["name", "slug"]);
         let mut count_result = self
             .db
             .current()
-            .query("SELECT count() AS total FROM organization GROUP ALL")
+            .query(format!(
+                "SELECT count() AS total FROM organization WHERE true{filter} GROUP ALL"
+            ))
+            .bind(("search", search_bind(&pagination)))
             .await
             .map_err(DbError::from)?;
         let count_rows: Vec<CountRow> = count_result.take(0).map_err(DbError::from)?;
@@ -453,12 +460,14 @@ impl<C: Connection> OrganizationRepository for SurrealOrganizationRepository<C> 
         let mut result = self
             .db
             .current()
-            .query(
+            .query(format!(
                 "SELECT meta::id(id) AS record_id, * \
                  FROM organization \
+                 WHERE true{filter} \
                  ORDER BY created_at ASC \
-                 LIMIT $limit START $offset",
-            )
+                 LIMIT $limit START $offset"
+            ))
+            .bind(("search", search_bind(&pagination)))
             .bind(("limit", pagination.limit))
             .bind(("offset", pagination.offset))
             .await

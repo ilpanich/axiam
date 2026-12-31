@@ -22,6 +22,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+/// The days a vanished entry's sign-in links are kept when the configuration
+/// does not say (also how a row written before the column reads).
+pub const LINK_DELETION_GRACE_DAYS_DEFAULT: u16 = 7;
+
+const fn default_link_deletion_grace_days() -> u16 {
+    LINK_DELETION_GRACE_DAYS_DEFAULT
+}
+
 /// Which kind of directory server a configuration points at.
 ///
 /// It drives **defaults only**: the external-id attribute, the group-membership
@@ -219,6 +227,12 @@ pub struct DirectoryConfig {
     /// Seconds between incremental sync runs.
     #[schema(minimum = 300, maximum = 86400)]
     pub sync_interval_secs: u64,
+    /// Days the sign-in links of an account are kept after the sync first
+    /// found its entry gone. `0`: the next full run deletes them. The account
+    /// is deactivated at once either way.
+    #[serde(default = "default_link_deletion_grace_days")]
+    #[schema(minimum = 0, maximum = 365)]
+    pub link_deletion_grace_days: u16,
     /// Provision an AXIAM user on first successful directory sign-in.
     pub jit_provisioning: bool,
     /// PEM CA certificates that anchor trust in the directory's server
@@ -276,6 +290,8 @@ pub struct NewDirectoryConfig {
     pub group_mappings: Vec<GroupMapping>,
     /// See [`DirectoryConfig::sync_interval_secs`].
     pub sync_interval_secs: u64,
+    /// See [`DirectoryConfig::link_deletion_grace_days`].
+    pub link_deletion_grace_days: u16,
     /// See [`DirectoryConfig::jit_provisioning`].
     pub jit_provisioning: bool,
     /// See [`DirectoryConfig::trust_anchors_pem`].
@@ -307,6 +323,7 @@ impl fmt::Debug for NewDirectoryConfig {
             .field("group_nesting_depth", &self.group_nesting_depth)
             .field("group_mappings", &self.group_mappings.len())
             .field("sync_interval_secs", &self.sync_interval_secs)
+            .field("link_deletion_grace_days", &self.link_deletion_grace_days)
             .field("jit_provisioning", &self.jit_provisioning)
             .field("trust_anchors_pem", &self.trust_anchors_pem.len())
             .finish()
@@ -681,6 +698,7 @@ mod tests {
             group_nesting_depth: 5,
             group_mappings: vec![],
             sync_interval_secs: 3600,
+            link_deletion_grace_days: 7,
             jit_provisioning: true,
             trust_anchors_pem: vec![],
         };

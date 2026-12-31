@@ -69,6 +69,24 @@ export const gdprService = {
     api.get<ConsentRecord[]>("/api/v1/account/consents").then((r) => r.data),
 
   /**
+   * `GET /api/v1/account/consents/oidc-client` — what the consent screen may
+   * show about the client asking: its registered name, where the sign-in
+   * returns to, and whether an administrator registered it.
+   */
+  consentClient: (
+    clientId: string,
+    redirectUri?: string,
+  ): Promise<ConsentClient> =>
+    api
+      .get<ConsentClient>("/api/v1/account/consents/oidc-client", {
+        params: {
+          client_id: clientId,
+          ...(redirectUri ? { redirect_uri: redirectUri } : {}),
+        },
+      })
+      .then((r) => r.data),
+
+  /**
    * `POST /api/v1/account/consents/oidc-scopes` — record consent to release
    * `address` / `phone` to one relying party, or, for a client that registered
    * itself, to let it act for the user with the whole scope set it asked for.
@@ -100,6 +118,16 @@ export const gdprService = {
       )
       .then((r) => r.data),
 };
+
+/** `GET /api/v1/account/consents/oidc-client`. */
+export interface ConsentClient {
+  client_id: string;
+  name: string;
+  /** Origins of registered redirect URIs: the matching one, or all of them. */
+  redirect_origins: string[];
+  /** `false` for a client that registered itself: nobody checked its name. */
+  verified: boolean;
+}
 
 /** One row of `GET /api/v1/account/consents`. */
 export interface ConsentRecord {

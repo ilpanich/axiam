@@ -12,6 +12,7 @@ pub mod provider;
 pub mod providers;
 pub mod service;
 pub mod template;
+pub mod template_check;
 
 // Re-exports for convenience.
 pub use egress::EmailEgress;

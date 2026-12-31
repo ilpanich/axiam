@@ -28,8 +28,9 @@
 //!
 //! This is the one place AXIAM performs an ECDSA *secret-key* operation, and an
 //! unauthenticated caller can make it happen: every OIDC callback for an Apple
-//! config mints a secret before the code exchange. `jsonwebtoken`'s
-//! `rust_crypto` backend signs ES256 with `p256` 0.13, whose scalar arithmetic
+//! config mints a secret before the code exchange. When this was written,
+//! `jsonwebtoken`'s `rust_crypto` backend signed ES256 with `p256` 0.13 (version
+//! 12, used now, is on 0.14), whose scalar arithmetic
 //! (`add_mod`, `sub_mod`, `sbb`, `mul_wide`) is `crypto-bigint` 0.5.5 —
 //! RUSTSEC-2026-0387, timing variability in operations meant to be constant
 //! time, fixed only in 0.7.6, which no `p256` 0.13 release can take. So the JWS
@@ -259,7 +260,7 @@ mod tests {
     }
 
     /// Pins the RUSTSEC-2026-0387 mitigation. `jsonwebtoken`'s `rust_crypto`
-    /// backend (`p256` on `crypto-bigint` 0.5.5) signs ES256 deterministically
+    /// backend signs ES256 deterministically
     /// per RFC 6979, so the same message under the same key always yields the
     /// same bytes; `ring` mixes fresh randomness into every nonce. Two distinct
     /// signatures that both verify therefore show the secret key is not being
@@ -301,5 +302,31 @@ mod tests {
         let sec1 = "-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----\n";
         let err = mint_client_secret("ABCDE12345", "KEYID67890", "svc", sec1).unwrap_err();
         assert!(err.to_string().contains("PKCS#8"), "{err}");
+    }
+}
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn a_client_secret_is_signed_as_the_registry_says() {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let token = mint_client_secret(
+            "ABCDE12345",
+            "KEYID67890",
+            "com.example.svc",
+            &key.serialize_pem(),
+        )
+        .unwrap();
+        let entry = find("apple-client-secret").unwrap();
+        assert_eq!(entry.allowed, [Alg::EcdsaP256Sha256], "the key above");
+        let header = jsonwebtoken::decode_header(&token).unwrap();
+        assert_eq!(
+            Some(format!("{:?}", header.alg).as_str()),
+            entry.current.jose_name()
+        );
     }
 }

@@ -73,11 +73,11 @@ const DOMAINS = [
     label: "Organizations & tenants",
     blurb:
       "The tenancy boundary itself, the first-run bootstrap that creates it, and the settings and mail configuration that hang off it.",
-    tags: ["admin", "organizations", "tenants", "settings", "email-config"],
+    tags: ["admin", "organizations", "tenants", "settings", "email-config", "email-templates"],
   },
   {
     label: "PKI & certificates",
-    blurb: "Certificate authorities, issued certificates, each issuing CA's revocation list, and the OpenPGP keys audit exports are signed with.",
+    blurb: "Certificate authorities, issued certificates, each issuing CA's revocation list, and the OpenPGP keys that sign chosen audit entries and encrypt data on request.",
     tags: ["ca-certificates", "certificates", "pki", "pgp-keys"],
   },
   {

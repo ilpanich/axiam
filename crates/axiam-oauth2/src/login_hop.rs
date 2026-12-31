@@ -382,15 +382,36 @@ pub fn request_digest(query: &str) -> String {
 /// else stays as the client sent it.
 ///
 /// `scope` is the pushed one, for the consent page, which reads what it asks
-/// about from the `return_to`; the authorization endpoint ignores it beside a
-/// `request_uri`.
+/// about from the `return_to`; `None` when nothing was pushed or another page
+/// follows. The query's own is dropped either way: the authorization endpoint
+/// ignores it beside a `request_uri`, so the page must not ask about it.
+///
+/// A `redirect_uri` in the query is replaced by the pushed one. Beside a
+/// `request_uri` it only says where a refusal of that `request_uri` is sent, so
+/// a client may name another of its addresses there, and the consent page must
+/// not take that one for the place the sign-in returns to. One the client did
+/// not send is not added.
 #[must_use]
-pub fn resume_query(query: &str, request_uri: &str, scope: Option<&str>) -> String {
+pub fn resume_query(
+    query: &str,
+    request_uri: &str,
+    redirect_uri: &str,
+    scope: Option<&str>,
+) -> String {
     let mut resumed = url::form_urlencoded::Serializer::new(String::new());
-    resumed.extend_pairs(
-        url::form_urlencoded::parse(query.as_bytes())
-            .filter(|(name, _)| name != "request_uri" && !(name == "scope" && scope.is_some())),
-    );
+    let mut names_redirect = false;
+    for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match name.as_ref() {
+            "request_uri" | "scope" => {}
+            "redirect_uri" => names_redirect = true,
+            _ => {
+                resumed.append_pair(&name, &value);
+            }
+        }
+    }
+    if names_redirect {
+        resumed.append_pair("redirect_uri", redirect_uri);
+    }
     resumed.append_pair("request_uri", request_uri);
     if let Some(scope) = scope {
         resumed.append_pair("scope", scope);
@@ -833,15 +854,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_resumed_query_replaces_the_request_uri_and_the_scope_only() {
+    fn a_resumed_query_replaces_the_request_uri_the_redirect_uri_and_the_scope_only() {
+        let pushed = "https://a.example/cb";
         let query = "client_id=a&request_uri=urn%3Aold&scope=x&tenant_id=t&axiam_login_hop=h";
         assert_eq!(
-            resume_query(query, "urn:new", None),
-            "client_id=a&scope=x&tenant_id=t&axiam_login_hop=h&request_uri=urn%3Anew"
+            resume_query(query, "urn:new", pushed, None),
+            "client_id=a&tenant_id=t&axiam_login_hop=h&request_uri=urn%3Anew"
         );
         assert_eq!(
-            resume_query(query, "urn:new", Some("openid email")),
+            resume_query(query, "urn:new", pushed, Some("openid email")),
             "client_id=a&tenant_id=t&axiam_login_hop=h&request_uri=urn%3Anew&scope=openid+email"
+        );
+        assert_eq!(
+            resume_query(
+                "client_id=a&redirect%5Furi=https%3A%2F%2Fb.example&request_uri=urn%3Aold",
+                "urn:new",
+                pushed,
+                None
+            ),
+            "client_id=a&redirect_uri=https%3A%2F%2Fa.example%2Fcb&request_uri=urn%3Anew"
         );
     }
 
@@ -1735,5 +1766,28 @@ mod tests {
             build_interaction_redirect(GOOD, crate::honour::Reason::PromptAsked, None, &fresh);
         assert!(login.starts_with(LOGIN_PATH), "{login}");
         assert!(login.ends_with("&fresh=1"), "{login}");
+    }
+}
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    /// The digest the registry names for `id`.
+    fn digest(id: &str, input: &[u8]) -> Vec<u8> {
+        match find(id).unwrap().current {
+            Alg::Sha256 => Sha256::digest(input).to_vec(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_request_is_digested_as_the_registry_says() {
+        assert_eq!(
+            request_digest("a=1&b=2"),
+            hex::encode(digest("content-digest", b"a=1&b=2"))
+        );
     }
 }

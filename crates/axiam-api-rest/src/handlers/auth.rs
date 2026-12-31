@@ -1,6 +1,8 @@
 //! Authentication endpoints — login, logout, refresh, and MFA.
 
+use actix_web::http::header;
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
+use axiam_auth::carrier::{Carrier, access_token_carrier};
 use axiam_auth::config::AuthConfig;
 use axiam_auth::service::{LoginInput, LoginOutput, RefreshInput, VerifyMfaInput};
 use axiam_auth::token::{AccessTokenSpec, CnfClaim, validate_access_token};
@@ -22,15 +24,18 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission, is_own_resource, user_scope_tenant};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
+use crate::extractors::body::DeferredJson;
 use crate::extractors::cert_auth::CertificateAuthenticated;
 use crate::extractors::client_info::{client_ip, user_agent};
 use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use crate::middleware::csrf::{
-    HEADER_CSRF, access_cookie, clear_access_cookie, clear_csrf_cookie, clear_op_session_cookies,
-    clear_refresh_cookie, csrf_cookie, generate_csrf_token, refresh_cookie,
+    COOKIE_ACCESS, COOKIE_CSRF, HEADER_CSRF, access_cookie, clear_access_cookie, clear_csrf_cookie,
+    clear_op_session_cookies, clear_refresh_cookie, csrf_cookie, generate_csrf_token,
+    is_csrf_token, refresh_cookie,
 };
 use crate::ssf_emitter::{CredentialDetail, with_cause};
 use crate::state::AppState;
+use crate::{read_optional_or_return, read_or_return};
 use axiam_oauth2::ssf::{ChangeType, CredentialType, InitiatingEntity};
 
 /// Read a blank slug as "not named".
@@ -754,8 +759,7 @@ pub async fn login<C: Connection + Clone>(
     // A login carries no access token — proving an identity is the point — so
     // the middleware would otherwise write the entry with a nil tenant, under
     // `ActorType::System`. Notification rules are looked up by tenant, which is
-    // why `login_failure` and `account_locked` rules matched nothing however
-    // they were configured. The pair below is the one this handler just proved
+    // why `login_failure` rules matched nothing however they were configured. The pair below is the one this handler just proved
     // consistent (see the NEW-1 check above), not anything the client claimed.
     req.extensions_mut()
         .insert(axiam_audit::AuditAttribution { tenant_id, org_id });
@@ -1073,8 +1077,9 @@ pub async fn enroll_mfa<C: Connection + Clone>(
 pub async fn confirm_mfa<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
-    body: web::Json<MfaConfirmRequest>,
+    body: DeferredJson<MfaConfirmRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
+    let body = read_or_return!(body);
     // SB-08 (audit lead N1) and its wave-3 review (H1): confirming adds a
     // factor, or replaces the confirmed one, so it needs the current password,
     // as a password change does — the FIRST factor included. Checked before
@@ -1300,7 +1305,7 @@ pub async fn device_auth<C: Connection + Clone>(
 ) -> Result<HttpResponse, AxiamApiError> {
     let cert_auth = CertificateAuthenticated::extract::<C>(&req).await?;
 
-    let (tenant, account) = admit_device(&req, &state, &cert_auth).await?;
+    let (tenant, mut account) = admit_device(&req, &state, &cert_auth).await?;
 
     // H-152: the certificate is the credential, so this is a sign-in and it
     // mints a token: both events are asked, before the token exists.
@@ -1360,8 +1365,10 @@ pub async fn device_auth<C: Connection + Clone>(
             }
             return Err(error);
         }
-        admit_device(&req, &state, &cert_auth).await?;
+        (_, account) = admit_device(&req, &state, &cert_auth).await?;
     }
+    // #1112: a token issued in the second of a secret rotation is refused.
+    axiam_auth::machine::await_token_validity(&account).await?;
 
     // S-3 / DF-014: bind the token to the certificate that obtained it
     // (RFC 8705 §3.1). The device has just proved possession of a private key;
@@ -1469,34 +1476,29 @@ pub async fn setup_confirm_mfa<C: Connection + Clone>(
     // WebAuthn setup twins. A pending TOTP enrolment is not a factor, so the
     // confirmation of the enrolment this token started is still admitted.
     crate::handlers::webauthn::setup_token_registration_context(&state, &b.setup_token).await?;
-    let out = state
+    let spent = state
         .auth_service
-        .confirm_mfa_with_setup_token(
-            &b.setup_token,
-            &b.totp_code,
-            client_ip(&req),
-            user_agent(&req),
-        )
+        .store_totp_with_setup_token(&b.setup_token, &b.totp_code)
         .await?;
     // G-5 (D-52): the first factor of a forced enrolment, a TOTP authenticator.
-    // The token was just accepted above, so decoding it again names the same
-    // account; a failure here is not the request's failure.
-    if let Ok((user_id, tenant_id, _org_id)) =
-        state.auth_service.decode_setup_token(&b.setup_token).await
-    {
-        state
-            .ssf
-            .emitter
-            .credential_changed(
-                tenant_id,
-                user_id,
-                CredentialType::App,
-                ChangeType::Create,
-                InitiatingEntity::User,
-                CredentialDetail::default(),
-            )
-            .await;
-    }
+    // Announced now that it is stored: the sign-in below may still be refused
+    // (#1122).
+    state
+        .ssf
+        .emitter
+        .credential_changed(
+            spent.tenant_id(),
+            spent.user_id(),
+            CredentialType::App,
+            ChangeType::Create,
+            InitiatingEntity::User,
+            CredentialDetail::default(),
+        )
+        .await;
+    let out = state
+        .auth_service
+        .complete_totp_setup_login(spent, client_ip(&req), user_agent(&req))
+        .await?;
 
     cookie_response_from_output(
         &out,
@@ -1508,21 +1510,44 @@ pub async fn setup_confirm_mfa<C: Connection + Clone>(
     .await
 }
 
+/// The request's CSRF token, when a cookie session asks and the cookie holds a
+/// value AXIAM issues.
+fn session_csrf_token(req: &HttpRequest) -> Option<String> {
+    let access = req.cookie_0_18(COOKIE_ACCESS);
+    // The cookie wins over an `Authorization` header, so a request that
+    // carries it was authenticated by it.
+    if !matches!(
+        access_token_carrier(access.as_ref().map(|c| c.value()), None),
+        Some((Carrier::Cookie, _))
+    ) {
+        return None;
+    }
+    req.cookie_0_18(COOKIE_CSRF)
+        .map(|c| c.value().to_owned())
+        .filter(|value| is_csrf_token(value))
+}
+
 /// `GET /api/v1/auth/me`
 ///
-/// Returns the authenticated user's profile. Requires a valid session cookie.
+/// Returns the authenticated user's profile. For a cookie session the answer
+/// also carries `X-CSRF-Token`, the value of the `axiam_csrf` cookie: a page on
+/// another origin of the CORS list cannot read the cookie, and has no other way
+/// to learn the token after a reload.
 #[utoipa::path(
     get,
     path = "/api/v1/auth/me",
     tag = "auth",
     responses(
-        (status = 200, description = "Authenticated user info", body = MeResponse),
+        (status = 200, description = "Authenticated user info", body = MeResponse,
+         headers(("X-CSRF-Token" = String,
+                  description = "The CSRF token of the session; cookie sessions only"))),
         (status = 401, description = "Unauthorized"),
     ),
     security(("bearer" = []))
 )]
 #[allow(clippy::too_many_arguments)] // Actix DI extractors
 pub async fn me<C: Connection + Clone>(
+    http_req: HttpRequest,
     user: AuthenticatedUser,
     state: web::Data<AppState<C>>,
 ) -> Result<HttpResponse, AxiamApiError> {
@@ -1682,7 +1707,14 @@ pub async fn me<C: Connection + Clone>(
     // got it there.
     let principal_tenant = state.tenant_repo.get_by_id(principal_tenant_id).await.ok();
 
-    Ok(HttpResponse::Ok().json(MeResponse {
+    let mut response = HttpResponse::Ok();
+    // The answer is personal and may carry the token: it is not to be stored.
+    response.insert_header((header::CACHE_CONTROL, "no-store"));
+    if let Some(token) = session_csrf_token(&http_req) {
+        response.insert_header((HEADER_CSRF, token));
+    }
+
+    Ok(response.json(MeResponse {
         user: LoginUserInfo {
             id: user.user_id,
             username: u.username,
@@ -1766,7 +1798,7 @@ pub async fn reset_mfa<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: Option<web::Json<StepUpRequest>>,
+    body: DeferredJson<StepUpRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let target_user_id = path.into_inner();
     if is_own_resource(&caller, target_user_id) {
@@ -1806,7 +1838,9 @@ pub async fn reset_mfa<C: Connection + Clone>(
         require_step_up(
             &state,
             &caller,
-            body.as_ref().map(|b| b.current_password.as_str()),
+            read_optional_or_return!(body)
+                .as_ref()
+                .map(|b| b.current_password.as_str()),
             "reset the MFA methods of your own account",
         )
         .await?;
@@ -1911,10 +1945,11 @@ pub async fn change_password<C: Connection + Clone>(
     http_req: HttpRequest,
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
-    body: web::Json<ChangePasswordRequest>,
+    body: DeferredJson<ChangePasswordRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     use axiam_core::repository::{SettingsRepository, TenantRepository};
 
+    let body = read_or_return!(body);
     // DoS guard: reject oversized new-password before any crypto work.
     if body.new_password.len() > 1024 {
         return Err(axiam_core::error::AxiamError::Validation {

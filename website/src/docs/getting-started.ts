@@ -48,11 +48,11 @@ export const GETTING_STARTED_PAGES: DocPage[] = [
           ],
           [
             "Machine identity",
-            "Per-tenant X.509 issuance under an organization CA, mTLS authentication terminated in-process, certificate-bound access tokens, and OpenPGP keys for audit signing and encrypted exports.",
+            "Per-tenant X.509 issuance under an organization CA, mTLS authentication terminated in-process, certificate-bound access tokens, and OpenPGP keys that sign chosen audit entries and encrypt data on request.",
           ],
           [
             "Operations",
-            "Append-only signed audit log, webhooks, Reactors (external hook actors on the AMQP bus), pluggable secret providers including HashiCorp Vault, and GDPR export/erasure endpoints.",
+            "Append-only audit log (signed on request), webhooks, Reactors (external hook actors on the AMQP bus), pluggable secret providers including HashiCorp Vault, and GDPR export/erasure endpoints.",
           ],
         ],
       },
@@ -204,7 +204,7 @@ export const GETTING_STARTED_PAGES: DocPage[] = [
       { type: "h", id: "curl", text: "The same thing over plain HTTP" },
       {
         type: "p",
-        text: "No SDK required — every capability is reachable with an HTTP client. Two things to know before you start: **login returns no token in its body**. It sets three cookies — `axiam_access`, `axiam_refresh` and a non-`httpOnly` `axiam_csrf` — so a raw HTTP client needs a cookie jar. And every state-changing request must echo the CSRF cookie back in an `X-CSRF-Token` header; `/auth/login`, the OPAQUE start endpoints and everything under `/oauth2/` are exempt, because their callers have no CSRF cookie yet.",
+        text: "No SDK required — every capability is reachable with an HTTP client. Two things to know before you start: **login returns no token in its body**. It sets three cookies — `axiam_access`, `axiam_refresh` and a non-`httpOnly` `axiam_csrf` — so a raw HTTP client needs a cookie jar. And every state-changing request must echo the CSRF cookie back in an `X-CSRF-Token` header; `/auth/login`, the OPAQUE start endpoints, the activation and password-reset links and everything under `/oauth2/` are exempt, because their callers have no CSRF cookie yet.",
       },
       {
         type: "code",
@@ -582,7 +582,7 @@ export const GETTING_STARTED_PAGES: DocPage[] = [
           },
           {
             title: "Review the settings baseline",
-            body: "Password policy, lockout, token lifetimes, MFA enforcement and the OPAQUE mode all default at the organization and are tightened per tenant.",
+            body: "Password policy, lockout, MFA enforcement and the OPAQUE mode all default at the organization and are tightened per tenant. Token lifetimes are stored there too, but not read yet: the deployment's `AXIAM__AUTH__*_LIFETIME_SECS` settings apply.",
             code: "GET /api/v1/organizations/{org_id}/settings",
           },
           {
@@ -683,7 +683,7 @@ export const GETTING_STARTED_PAGES: DocPage[] = [
       { type: "h", id: "audit", text: "Everything is audited" },
       {
         type: "p",
-        text: "Every authentication, authorization decision and administrative mutation is written to an append-only, cryptographically signed audit log. There are no UPDATE or DELETE paths on it. This is a property of the platform rather than a feature you enable.",
+        text: "Every authentication, authorization decision and administrative mutation is written to an append-only audit log: no API edits or deletes an entry. This is a property of the platform rather than a feature you enable. Entries are not signed automatically; see [Audit logging](#/docs/audit).",
       },
       {
         type: "cards",

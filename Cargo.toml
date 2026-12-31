@@ -124,19 +124,14 @@ surrealdb = "4"
 arc-swap = "1"
 
 # Authentication & Crypto
-# jsonwebtoken 11 removed implicit per-optional-dependency Cargo features
-# (`dep:` syntax) — previously this crate silently piggybacked on the
-# `rust_crypto`/`aws_lc_rs` features enabled transitively via feature
-# unification with `surrealdb-core`'s (still-10.x) `jsonwebtoken` dependency.
-# Now that axiam and surrealdb-core resolve to two independent major
-# versions, that free ride is gone and the crate's own `default` feature set
-# (`use_pem` only) ships with no crypto backend at all — every `encode`/
-# `decode` call panics at runtime via `CryptoProvider::from_crate_features`.
-# We need EdDSA (primary token algorithm), RSA/PS* and ES* (federation OIDC
-# IdPs), and HMAC — all covered by the pure-Rust `rust_crypto` backend, so
-# select it explicitly. Do NOT also enable `aws_lc_rs`: jsonwebtoken only
-# auto-selects a default provider when *exactly one* of the two backend
-# features is active; enabling both re-triggers the same panic.
+# Since jsonwebtoken 11 there are no implicit per-optional-dependency features,
+# and the crate's `default` set (`use_pem` only) has no crypto backend: every
+# `encode`/`decode` call panics at runtime (`CryptoProvider::from_crate_features`).
+# Do not count on unification with `surrealdb-core`'s `jsonwebtoken`, which is
+# another major version. We need EdDSA (primary token algorithm), RSA/PS* and ES*
+# (federation OIDC IdPs), and HMAC, all covered by the pure-Rust `rust_crypto`
+# backend, so select it explicitly. Do NOT also enable `aws_lc_rs`: a default
+# provider is only auto-selected when *exactly one* backend feature is active.
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 # default-features off so the wasm build (axiam-opaque-wasm, via axiam-opaque)
 # can take the raw KDF alone. argon2 0.6 made `getrandom` a default feature,
@@ -209,8 +204,9 @@ pgp = "0.23"
 pem = "4"
 # ES256 for the Sign in with Apple client secret (axiam-federation/src/apple.rs).
 # Already in Cargo.lock as the rustls / tokio-rustls provider, so no crate enters
-# the graph. Used instead of jsonwebtoken's `rust_crypto` signer because that one
-# runs on p256 0.13 -> crypto-bigint 0.5.5 (RUSTSEC-2026-0387).
+# the graph. Used instead of jsonwebtoken's `rust_crypto` signer, which was on
+# p256 0.13 -> crypto-bigint 0.5.5 (RUSTSEC-2026-0387) when this was written;
+# jsonwebtoken 12 is on p256 0.14.
 ring = "0.17"
 
 # SAML

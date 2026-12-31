@@ -241,6 +241,12 @@ services:
       # be named. Without it the fetch fails at the TLS handshake with a bare
       # "error sending request", which says nothing about trust.
       AXIAM__AUTH__VAULT_CA_CERT_PATH: "/etc/axiam/vault-tls/ca.pem"
+      # The form new encrypted values are written in: compat_1_8 (readable by
+      # 1.8), envelope or envelope_only. Change it only as "Encryption at rest"
+      # in docs/deployment/README.md says, and export it for every later run:
+      # without it the stack is back on compat_1_8. The `_previous` keys of a
+      # key change go into Vault, beside the current ones.
+      AXIAM__AUTH__AT_REST_FORMAT: "${AXIAM__AUTH__AT_REST_FORMAT:-compat_1_8}"
       # Upgrading from 1.7: 1.7 cannot read the password hashes 1.8 writes. To
       # keep the way back open, set this BEFORE the first 1.8 server starts and
       # remove it once going back is ruled out ("Going back to 1.7" in
@@ -256,6 +262,12 @@ services:
       # AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX: "true"
       AXIAM__AUTH__JWT_PRIVATE_KEY_PEM: "${AXIAM__AUTH__JWT_PRIVATE_KEY_PEM:?JWT private key missing - run 'just prod-up' instead of raw docker compose}"
       AXIAM__AUTH__JWT_PUBLIC_KEY_PEM: "${AXIAM__AUTH__JWT_PUBLIC_KEY_PEM:?JWT public key missing - run 'just prod-up' instead of raw docker compose}"
+      # Only during a rollover of the JWT signing key ("Rotating the JWT signing
+      # key" in docs/deployment/README.md). Public keys, one or more PEM blocks;
+      # empty means unset.
+      AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM: "${AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM:-}"
+      AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM: "${AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM:-}"
+      AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL: "${AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL:-}"
       # -- Rate-limit keying -------------------------------------------------
       #
       # trusted_hops = (reverse proxies between the client and the server) - 1,

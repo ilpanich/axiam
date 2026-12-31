@@ -343,11 +343,14 @@ async fn n14_a_scim_delete_ends_every_credential_of_the_account() {
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap();
     let config = SurrealFederationConfigRepository::new(w.db.clone())
         .create(CreateFederationConfig {
+            id: None,
+            encrypted_client_secret: None,
             tenant_id: w.tenant_id,
             provider: "Google".into(),
             protocol: FederationProtocol::OidcConnect,

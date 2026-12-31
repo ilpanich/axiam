@@ -104,9 +104,10 @@ services:
       # --- Account lockout: NEUTRALIZED for benchmarking (D-06) -------------------
       # The shipped posture is max_failed_login_attempts=5, lockout_duration_secs=900,
       # backoff x2, capped at 3600 (crates/axiam-auth/src/config.rs). The harness has
-      # ONE seeded user, and `scenarios/grpc_admin_validate.js` deliberately drives
+      # ONE seeded user, and until 1.9.0 `scenarios/grpc_admin_validate.js` drove
       # `UserService/ValidateCredentials` with a WRONG password for that user ~10k
-      # times per cell — Argon2id cost is the whole point of that scenario. D-06
+      # times per cell (it sends the right one now; the setting stays as a guard
+      # against any failed-check flood locking the only user). D-06
       # accrual is always-on and shared by the REST and gRPC credential paths
       # (crates/axiam-auth/src/lockout.rs), so at the shipped threshold the account
       # locks about five iterations in. Two things then break:

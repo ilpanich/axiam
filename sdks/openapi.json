@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.8.0",
-    "x-axiam-spec-digest": "sha256:037bb8b91c6868d0a9a8d1ae48816ec02aacfeb23d027fb97627acd6f2ded250"
+    "x-axiam-spec-digest": "sha256:74f49ef66e73d3058e4a68c92a41ecfc264f4d6175aa42aeb4d65bd16c0565e4"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -350,6 +350,13 @@
                           "lock_incomplete"
                         ],
                         "properties": {
+                          "address_history": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/components/schemas/AddressChange"
+                            },
+                            "description": "The address changes of the seven days before the report, oldest first\n(#1102), at most 50. For the reviewer to read; the unlock takes no\naddress from it. Empty for a report filed before schema v148."
+                          },
                           "change_id": {
                             "type": "string",
                             "format": "uuid",
@@ -624,6 +631,62 @@
         ]
       }
     },
+    "/api/v1/account/consents/oidc-client": {
+      "get": {
+        "tags": [
+          "gdpr"
+        ],
+        "summary": "`GET /api/v1/account/consents/oidc-client` — what the consent screen shows.",
+        "description": "The client is looked up in the caller's own tenant, so another tenant's\nclient is answered exactly like an unknown one. A [`ConsoleSignIn`], like the\ngrant the screen goes on to record.",
+        "operationId": "get_oidc_consent_client",
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "query",
+            "description": "The `client_id` of the authorization request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "redirect_uri",
+            "in": "query",
+            "description": "The request's `redirect_uri`, if it carries one. Only matched against\nthe registration; never echoed.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The client's name, origins and standing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentClientInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "The token is not a console sign-in's: AXIAM minted it for an OAuth2 client"
+          },
+          "404": {
+            "description": "No such client in the caller's tenant"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/account/consents/oidc-scopes": {
       "post": {
         "tags": [
@@ -792,7 +855,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Export JSON"
+            "description": "The personal data export, a JSON document. The link is spent once this answer is sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountExportFile"
+                }
+              }
+            }
           },
           "401": {
             "description": "Not authenticated"
@@ -1861,11 +1931,19 @@
           "auth"
         ],
         "summary": "`GET /api/v1/auth/me`",
-        "description": "Returns the authenticated user's profile. Requires a valid session cookie.",
+        "description": "Returns the authenticated user's profile. For a cookie session the answer\nalso carries `X-CSRF-Token`, the value of the `axiam_csrf` cookie: a page on\nanother origin of the CORS list cannot read the cookie, and has no other way\nto learn the token after a reload.",
         "operationId": "me",
         "responses": {
           "200": {
             "description": "Authenticated user info",
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The CSRF token of the session; cookie sessions only"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4766,6 +4844,14 @@
                             "type": "string",
                             "format": "uuid"
                           },
+                          "tokens_valid_after": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time",
+                            "description": "Set by a rotation of the secret: a token of this account issued in this\nsecond or before is refused. Absent while the secret was never rotated."
+                          },
                           "updated_at": {
                             "type": "string",
                             "format": "date-time"
@@ -6825,6 +6911,7 @@
           "organizations"
         ],
         "summary": "`GET /api/v1/organizations`",
+        "description": "Lists the caller's own organization. A caller that may create one (a\ndeployment operator signed in to AXIAM itself, as `POST` requires) is listed\nevery organization. It is a list only: another organization cannot be opened\nor changed. `search` narrows either list by name, slug or ID.",
         "operationId": "list",
         "parameters": [
           {
@@ -6862,7 +6949,7 @@
         ],
         "responses": {
           "200": {
-            "description": "List of organizations",
+            "description": "The caller's own organization; every organization for a deployment operator's own sign-in to AXIAM. `search` matches name, slug or ID, and `total` counts matches",
             "content": {
               "application/json": {
                 "schema": {
@@ -6934,6 +7021,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "`authorization_denied`: the caller lacks `organizations:list` or is not a super-admin"
           }
         },
         "security": [
@@ -7800,6 +7890,211 @@
         ]
       }
     },
+    "/api/v1/organizations/{org_id}/email-templates": {
+      "get": {
+        "tags": [
+          "email-templates"
+        ],
+        "summary": "`GET /api/v1/organizations/{org_id}/email-templates`",
+        "operationId": "list_org_email_templates",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "description": "Organization ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The effective template of every kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EmailTemplateView"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an organization-level principal of this organization with an unrestricted reach, or lacks `email_config:read`"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/organizations/{org_id}/email-templates/{kind}": {
+      "get": {
+        "tags": [
+          "email-templates"
+        ],
+        "summary": "`GET /api/v1/organizations/{org_id}/email-templates/{kind}`",
+        "operationId": "get_org_email_template",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "description": "Organization ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "Template kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TemplateKind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The effective template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailTemplateView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an organization-level principal of this organization with an unrestricted reach, or lacks `email_config:read`"
+          },
+          "404": {
+            "description": "No such template kind"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "email-templates"
+        ],
+        "summary": "`PUT /api/v1/organizations/{org_id}/email-templates/{kind}`",
+        "operationId": "set_org_email_template",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "description": "Organization ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "Template kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TemplateKind"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetEmailTemplateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The template was saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailTemplateView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The texts are refused; the message names each field and rule"
+          },
+          "403": {
+            "description": "The caller is not an organization-level principal of this organization with an unrestricted reach, or lacks `email_config:write`"
+          },
+          "404": {
+            "description": "No such template kind"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "email-templates"
+        ],
+        "summary": "`DELETE /api/v1/organizations/{org_id}/email-templates/{kind}`",
+        "operationId": "delete_org_email_template",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "description": "Organization ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "Template kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TemplateKind"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The inherited texts apply again"
+          },
+          "403": {
+            "description": "The caller is not an organization-level principal of this organization with an unrestricted reach, or lacks `email_config:write`"
+          },
+          "404": {
+            "description": "No such template kind"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/organizations/{org_id}/settings": {
       "get": {
         "tags": [
@@ -8293,7 +8588,11 @@
           "200": {
             "description": "Newline-delimited audit entries, then a manifest line",
             "content": {
-              "application/x-ndjson": {}
+              "application/x-ndjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditExportFile"
+                }
+              }
             }
           },
           "403": {
@@ -9490,7 +9789,7 @@
             "description": "The registration would be enabled in the minimal profile (AXIAM__AMQP__ENABLED=false), which has no reactor transport; register it with enabled: false"
           },
           "503": {
-            "description": "This build composes no reactor transport, so an enabled registration is refused"
+            "description": "An enabled registration is refused: this build composes no reactor transport, or its mode is listen, which nothing is dispatched to"
           }
         },
         "security": [
@@ -9613,7 +9912,7 @@
             "description": "The merged registration would be enabled in the minimal profile (AXIAM__AMQP__ENABLED=false), which has no reactor transport"
           },
           "503": {
-            "description": "This build composes no reactor transport, so an enabled registration is refused"
+            "description": "An enabled registration is refused: this build composes no reactor transport, or its mode is listen, which nothing is dispatched to"
           }
         },
         "security": [
@@ -11875,6 +12174,14 @@
                             "type": "string",
                             "format": "uuid"
                           },
+                          "tokens_valid_after": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time",
+                            "description": "Set by a rotation of the secret: a token of this account issued in this\nsecond or before is refused. Absent while the secret was never rotated."
+                          },
                           "updated_at": {
                             "type": "string",
                             "format": "date-time"
@@ -12137,6 +12444,7 @@
           "service-accounts"
         ],
         "summary": "`POST /api/v1/service-accounts/{sa_id}/rotate-secret`",
+        "description": "Issues a new client secret and ends the old one. Every access token the\naccount holds ends too, within about five seconds, whichever credential it\nwas issued for; a caller that rotates its own secret has to sign in again. A\nsign-in within the next two seconds is answered once those have passed.",
         "operationId": "rotate_secret",
         "parameters": [
           {
@@ -12800,6 +13108,211 @@
           },
           "500": {
             "description": "The provider could not be reached or did not accept the message"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tenants/{tenant_id}/email-templates": {
+      "get": {
+        "tags": [
+          "email-templates"
+        ],
+        "summary": "`GET /api/v1/tenants/{tenant_id}/email-templates`",
+        "operationId": "list_tenant_email_templates",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "Tenant ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The effective template of every kind",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EmailTemplateView"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Another tenant, or `email_config:read` is missing"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tenants/{tenant_id}/email-templates/{kind}": {
+      "get": {
+        "tags": [
+          "email-templates"
+        ],
+        "summary": "`GET /api/v1/tenants/{tenant_id}/email-templates/{kind}`",
+        "operationId": "get_tenant_email_template",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "Tenant ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "Template kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TemplateKind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The effective template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailTemplateView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Another tenant, or `email_config:read` is missing"
+          },
+          "404": {
+            "description": "No such template kind"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "email-templates"
+        ],
+        "summary": "`PUT /api/v1/tenants/{tenant_id}/email-templates/{kind}`",
+        "operationId": "set_tenant_email_template",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "Tenant ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "Template kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TemplateKind"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetEmailTemplateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The template was saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailTemplateView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The texts are refused; the message names each field and rule"
+          },
+          "403": {
+            "description": "Another tenant, or `email_config:write` is missing"
+          },
+          "404": {
+            "description": "No such template kind"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "email-templates"
+        ],
+        "summary": "`DELETE /api/v1/tenants/{tenant_id}/email-templates/{kind}`",
+        "operationId": "delete_tenant_email_template",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "Tenant ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "Template kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TemplateKind"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The inherited texts apply again"
+          },
+          "403": {
+            "description": "Another tenant, or `email_config:write` is missing"
+          },
+          "404": {
+            "description": "No such template kind"
           }
         },
         "security": [
@@ -16606,7 +17119,7 @@
           "oidc"
         ],
         "summary": "`GET /oauth2/jwks` -- JSON Web Key Set.",
-        "description": "Returns the public signing keys used by the authorization server\nso that relying parties can verify JWTs without sharing a secret.\n\nB3: served from an in-process cache (`state.oauth2_jwks_cache`) keyed by\na hash of the source PEM, with a `Cache-Control: public, max-age=<n>`\nheader (configurable, default 300s) and a strong `ETag`. Clients that\nsend a matching `If-None-Match` get `304 Not Modified` with no body;\nclients that ignore caching headers entirely still get the identical\n`200 OK` + JWKS body they always did -- this is a pure additive change.\nSee `axiam_oauth2::jwks_cache` module docs for the cache design and the\ndocumented limitations (no key-rotation mechanism exists yet; the\nendpoint serves one global, not per-tenant, key set).",
+        "description": "Returns the public signing keys used by the authorization server\nso that relying parties can verify JWTs without sharing a secret.\n\nUsually one key. While the operator changes the signing key there are more:\nthe next or the previous one beside the key that signs, which comes first.\nChoose the key by the token's `kid`, never by its position.\n\nB3: served from an in-process cache (`state.oauth2_jwks_cache`) keyed by\nthe published keys, with a `Cache-Control: public, max-age=<n>`\nheader (configurable, default 300s) and a strong `ETag`. Clients that\nsend a matching `If-None-Match` get `304 Not Modified` with no body;\nclients that ignore caching headers entirely still get the identical\n`200 OK` + JWKS body they always did -- this is a pure additive change.\n`max-age` is lower while a previous key is about to end.\nSee `axiam_oauth2::jwks_cache` module docs for the cache design and the\ndocumented limitation (the endpoint serves one global, not per-tenant,\nkey set).",
         "operationId": "jwks",
         "responses": {
           "200": {
@@ -18018,6 +18531,11 @@
   },
   "components": {
     "schemas": {
+      "AccountExportFile": {
+        "type": "string",
+        "format": "binary",
+        "description": "The body of a personal data export as the OpenAPI document names it: raw\nbytes, so that a generated client hands the file over as it was sent."
+      },
       "AccountLockReport": {
         "type": "object",
         "description": "A report filed by the owner of an old address through an email-change\nnotice: \"this change was not me, lock the account\".",
@@ -18035,6 +18553,13 @@
           "lock_incomplete"
         ],
         "properties": {
+          "address_history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressChange"
+            },
+            "description": "The address changes of the seven days before the report, oldest first\n(#1102), at most 50. For the reviewer to read; the unlock takes no\naddress from it. Empty for a report filed before schema v148."
+          },
           "change_id": {
             "type": "string",
             "format": "uuid",
@@ -18257,6 +18782,30 @@
           }
         }
       },
+      "AddressChange": {
+        "type": "object",
+        "description": "One address change, as copied onto a report when it was filed (#1102).\n\nTaken from the email-change notices, which are recorded only for a change\naway from a **verified** address: every `old_email` here was verified, and a\nchange away from an unverified address is not listed.",
+        "required": [
+          "changed_at",
+          "old_email",
+          "new_email"
+        ],
+        "properties": {
+          "changed_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the change was made."
+          },
+          "new_email": {
+            "type": "string",
+            "description": "The address the change wrote."
+          },
+          "old_email": {
+            "type": "string",
+            "description": "The verified address the account had before the change."
+          }
+        }
+      },
       "ApiProviderConfig": {
         "type": "object",
         "description": "API-based provider configuration (SendGrid, Postmark, Resend, Brevo).\n\n`api_key` follows the same write-only + omit-preserving contract as\n[`SmtpConfig::password`] (D-01/D-02).",
@@ -18441,6 +18990,11 @@
           "groups",
           "roles"
         ]
+      },
+      "AuditExportFile": {
+        "type": "string",
+        "format": "binary",
+        "description": "The body of an audit export as the OpenAPI document names it: raw bytes,\nbecause the manifest line vouches for the exact bytes before it."
       },
       "AuditLogEntry": {
         "type": "object",
@@ -19529,6 +20083,10 @@
             ],
             "format": "uuid"
           },
+          "algorithm": {
+            "type": "string",
+            "description": "The signature algorithm, by name; an open set, absent while unrecorded."
+          },
           "authenticator_name": {
             "type": [
               "string",
@@ -19589,6 +20147,36 @@
           },
           "token": {
             "type": "string"
+          }
+        }
+      },
+      "ConsentClientInfo": {
+        "type": "object",
+        "description": "What a consent screen may show about a client.",
+        "required": [
+          "client_id",
+          "name",
+          "redirect_origins",
+          "verified"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "The registered name, without control or direction characters and at\nmost 100 characters. A self-registered client chose it itself."
+          },
+          "redirect_origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The origin of the registered redirect URI matching `redirect_uri`, or\nevery registered origin when none matches or none was given."
+          },
+          "verified": {
+            "type": "boolean",
+            "description": "`true` only for a client an administrator registered."
           }
         }
       },
@@ -20989,6 +21577,10 @@
           "created_at"
         ],
         "properties": {
+          "algorithm": {
+            "type": "string",
+            "description": "The signature algorithm, by name (`ES256`, `EdDSA`, `RS256`, …; an open\nset)."
+          },
           "created_at": {
             "type": "string"
           },
@@ -21269,6 +21861,13 @@
             "$ref": "#/components/schemas/DirectoryKind",
             "description": "The kind of directory, which selects defaults."
           },
+          "link_deletion_grace_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days the sign-in links of an account are kept after the sync first\nfound its entry gone. `0`: the next full run deletes them. The account\nis deactivated at once either way.",
+            "maximum": 365,
+            "minimum": 0
+          },
           "start_tls": {
             "type": "boolean",
             "description": "Upgrade an `ldap://` connection with StartTLS before any bind."
@@ -21515,6 +22114,58 @@
           "brevo"
         ]
       },
+      "EmailTemplateView": {
+        "type": "object",
+        "description": "The effective mail template of one kind, at one level.",
+        "required": [
+          "kind",
+          "source",
+          "subject",
+          "html_body",
+          "text_body",
+          "placeholders",
+          "required_placeholders"
+        ],
+        "properties": {
+          "html_body": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TemplateKind"
+          },
+          "placeholders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The `{{name}}` placeholders this mail is given."
+          },
+          "required_placeholders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The placeholders a replacement must keep in both bodies."
+          },
+          "source": {
+            "$ref": "#/components/schemas/TemplateSource"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "text_body": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the stored texts were last saved; absent for the built-in."
+          }
+        }
+      },
       "EmailTestResult": {
         "type": "object",
         "description": "What a test send did.",
@@ -21551,10 +22202,12 @@
           "email_verification_grace_period_hours": {
             "type": "integer",
             "format": "int32",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` applies.",
             "minimum": 0
           },
           "email_verification_required": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Stored and returned by the settings API, but not read by the server:\npassword sign-in refuses an unverified account after the deployment's\n`AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`, whatever this says."
           }
         }
       },
@@ -23166,6 +23819,10 @@
           "created_at"
         ],
         "properties": {
+          "algorithm": {
+            "type": "string",
+            "description": "The signature algorithm of a passkey or security key (`ES256`, `EdDSA`,\n`RS256`, …; an open set). Absent for TOTP and while unrecorded."
+          },
           "created_at": {
             "type": "string"
           },
@@ -23206,6 +23863,7 @@
           "mfa_challenge_lifetime_secs": {
             "type": "integer",
             "format": "int64",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies.",
             "minimum": 0
           },
           "mfa_enforced": {
@@ -23978,7 +24636,8 @@
         ],
         "properties": {
           "admin_notifications_enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe tenant's notification rules decide what is mailed."
           }
         }
       },
@@ -24608,7 +25267,6 @@
           "backchannel_authentication_endpoint",
           "backchannel_token_delivery_modes_supported",
           "backchannel_user_code_parameter_supported",
-          "backchannel_authentication_request_signing_alg_values_supported",
           "end_session_endpoint",
           "backchannel_logout_supported",
           "backchannel_logout_session_supported",
@@ -24627,10 +25285,7 @@
           "claims_parameter_supported",
           "acr_values_supported",
           "dpop_signing_alg_values_supported",
-          "code_challenge_methods_supported",
-          "token_endpoint_auth_signing_alg_values_supported",
-          "revocation_endpoint_auth_signing_alg_values_supported",
-          "introspection_endpoint_auth_signing_alg_values_supported"
+          "code_challenge_methods_supported"
         ],
         "properties": {
           "acr_values_supported": {
@@ -24656,7 +25311,7 @@
             "items": {
               "type": "string"
             },
-            "description": "CIBA Core §4 — the algorithms a signed authentication request\n(§7.1.1) may use: `PS256`, `ES256`, `EdDSA`. Never `none`."
+            "description": "CIBA Core §4 — the algorithms a signed authentication request\n(§7.1.1) may use: `PS256`, `ES256`, `EdDSA`. Never `none`. Omitted\nwithout a usable issuer, where every signed request is refused (#1115)."
           },
           "backchannel_logout_session_supported": {
             "type": "boolean",
@@ -24834,7 +25489,7 @@
             "items": {
               "type": "string"
             },
-            "description": "RFC 8414 §2 — the JWS algorithms AXIAM accepts on a `private_key_jwt`\nclient assertion.\n\nDerived from [`crate::jose::permitted_algorithm_names`] rather than\nwritten out here, so the advertisement cannot drift from the verifier\nthat has to honour it.\n\nAlso absent until the first conformance run named it\n(`FAPI2CheckDiscEndpointTokenEndpointAuthSigningAlgValuesSupported`).\nThe member is required once an assertion-based method is advertised,\nand `token_endpoint_auth_methods_supported` above advertises\n`private_key_jwt` unconditionally."
+            "description": "RFC 8414 §2 — the JWS algorithms AXIAM accepts on a `private_key_jwt`\nclient assertion.\n\nDerived from [`crate::jose::permitted_algorithm_names`] rather than\nwritten out here, so the advertisement cannot drift from the verifier\nthat has to honour it.\n\nAlso absent until the first conformance run named it\n(`FAPI2CheckDiscEndpointTokenEndpointAuthSigningAlgValuesSupported`).\nThe member is required once an assertion-based method is advertised,\nand `token_endpoint_auth_methods_supported` above advertises\n`private_key_jwt` wherever the issuer is usable. Without one (#1115)\nneither the method nor these three members are published."
           },
           "userinfo_endpoint": {
             "type": "string"
@@ -28388,6 +29043,14 @@
             "type": "string",
             "format": "uuid"
           },
+          "tokens_valid_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set by a rotation of the secret (#1112): a token of this account whose\n`iat` is not in a later second is refused. `None` while the secret was\nnever rotated, or only by a release before 1.9."
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time"
@@ -28483,6 +29146,14 @@
           "tenant_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "tokens_valid_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set by a rotation of the secret: a token of this account issued in this\nsecond or before is refused. Absent while the secret was never rotated."
           },
           "updated_at": {
             "type": "string",
@@ -28650,6 +29321,16 @@
             "$ref": "#/components/schemas/DirectoryKind",
             "description": "Chooses defaults only."
           },
+          "link_deletion_grace_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Days the sign-in links of an account whose entry vanished are kept;\n`0` deletes them at the next full sync run. Defaults to 7.",
+            "maximum": 365,
+            "minimum": 0
+          },
           "start_tls": {
             "type": "boolean",
             "description": "Upgrade an `ldap://` connection with StartTLS before any bind."
@@ -28693,6 +29374,26 @@
           "user_filter": {
             "type": "string",
             "description": "One `{username}` placeholder in value position."
+          }
+        }
+      },
+      "SetEmailTemplateRequest": {
+        "type": "object",
+        "description": "The texts of a replacement template.",
+        "required": [
+          "subject",
+          "html_body",
+          "text_body"
+        ],
+        "properties": {
+          "html_body": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "text_body": {
+            "type": "string"
           }
         }
       },
@@ -28768,10 +29469,12 @@
           "access_token_lifetime_secs": {
             "type": "integer",
             "format": "int64",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies.",
             "minimum": 0
           },
           "admin_notifications_enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe tenant's notification rules decide what is mailed."
           },
           "cimd": {
             "$ref": "#/components/schemas/CimdPolicy",
@@ -28826,10 +29529,12 @@
           "email_verification_grace_period_hours": {
             "type": "integer",
             "format": "int32",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` applies.",
             "minimum": 0
           },
           "email_verification_required": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Stored and returned by the settings API, but not read by the server:\npassword sign-in refuses an unverified account after the deployment's\n`AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`, whatever this says."
           },
           "external_client_allowed_resources": {
             "type": "array",
@@ -28867,6 +29572,7 @@
           "mfa_challenge_lifetime_secs": {
             "type": "integer",
             "format": "int64",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies.",
             "minimum": 0
           },
           "mfa_enforced": {
@@ -28901,6 +29607,7 @@
           "refresh_token_lifetime_secs": {
             "type": "integer",
             "format": "int64",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies.",
             "minimum": 0
           },
           "require_digits": {
@@ -30097,6 +30804,33 @@
         ],
         "description": "A name to put in a `Server` certificate's `subjectAltName`.\n\nStated explicitly in the request, never read from a CSR: a CSR asking for a\n`subjectAltName` extension is still refused. URI and e-mail names are not\noffered — nothing in AXIAM consumes them yet."
       },
+      "TemplateKind": {
+        "type": "string",
+        "description": "Which email template this is.",
+        "enum": [
+          "activation",
+          "password_reset",
+          "mfa_setup_reminder",
+          "admin_notification",
+          "deletion_scheduled",
+          "export_ready",
+          "ciba_approval",
+          "email_change_notice",
+          "federation_linked",
+          "federation_link_invitation",
+          "federation_unlinked",
+          "password_changed"
+        ]
+      },
+      "TemplateSource": {
+        "type": "string",
+        "description": "Where the effective texts of a kind come from.",
+        "enum": [
+          "tenant",
+          "organization",
+          "builtin"
+        ]
+      },
       "Tenant": {
         "type": "object",
         "description": "A tenant is an isolated context within an organization.\n\nEach tenant has its own set of users, roles, permissions, resources,\ncertificates, and configuration. Tenants can represent environments\n(dev/staging/prod) or separate business contexts.",
@@ -30167,13 +30901,15 @@
               "null"
             ],
             "format": "int64",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies.",
             "minimum": 0
           },
           "admin_notifications_enabled": {
             "type": [
               "boolean",
               "null"
-            ]
+            ],
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe tenant's notification rules decide what is mailed."
           },
           "cimd": {
             "oneOf": [
@@ -30255,13 +30991,15 @@
               "null"
             ],
             "format": "int32",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` applies.",
             "minimum": 0
           },
           "email_verification_required": {
             "type": [
               "boolean",
               "null"
-            ]
+            ],
+            "description": "Stored and returned by the settings API, but not read by the server:\npassword sign-in refuses an unverified account after the deployment's\n`AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`, whatever this says."
           },
           "external_client_allowed_resources": {
             "type": [
@@ -30323,6 +31061,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies.",
             "minimum": 0
           },
           "mfa_enforced": {
@@ -30382,6 +31121,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies.",
             "minimum": 0
           },
           "require_digits": {
@@ -30685,11 +31425,13 @@
           "access_token_lifetime_secs": {
             "type": "integer",
             "format": "int64",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies.",
             "minimum": 0
           },
           "refresh_token_lifetime_secs": {
             "type": "integer",
             "format": "int64",
+            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies.",
             "minimum": 0
           }
         }
@@ -31132,6 +31874,16 @@
                 "type": "null"
               }
             ]
+          },
+          "link_deletion_grace_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "See [`SetDirectoryConfig::link_deletion_grace_days`].",
+            "maximum": 365,
+            "minimum": 0
           },
           "start_tls": {
             "type": [
@@ -32933,6 +33685,10 @@
     {
       "name": "email-config",
       "description": "Organization and tenant email provider configuration"
+    },
+    {
+      "name": "email-templates",
+      "description": "Organization and tenant mail templates"
     },
     {
       "name": "saml",

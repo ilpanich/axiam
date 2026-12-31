@@ -138,7 +138,8 @@ pub struct AuthzConfig {
     ///   503.** The database write is durable, but the fan-out did not happen,
     ///   so it is reported as a failure rather than silently falling back to
     ///   the TTL window this switch exists to eliminate. These mutations are
-    ///   idempotent in the narrowing direction; retry is safe.
+    ///   idempotent in the narrowing direction; retry is safe. The server also
+    ///   retries the broadcast itself until the broker confirms it.
     /// * **A replica whose invalidation consumer is not connected stops
     ///   serving from its cache entirely** (falls back to full database
     ///   evaluation — correct, slower) until it reconnects, rather than

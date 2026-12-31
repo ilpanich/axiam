@@ -762,6 +762,7 @@ dependencies = [
  "hkdf 0.13.0",
  "hmac 0.13.0",
  "lapin",
+ "reqwest 0.12.28",
  "rustls",
  "serde",
  "serde_json",
@@ -962,8 +963,10 @@ dependencies = [
 name = "axiam-core"
 version = "1.8.0"
 dependencies = [
+ "aes-gcm",
  "base64 0.23.1",
  "chrono",
+ "hmac 0.13.0",
  "rustls",
  "rustls-webpki",
  "serde",
@@ -1043,6 +1046,7 @@ version = "1.8.0"
 dependencies = [
  "axiam-core",
  "axiam-pki",
+ "axiam-test-support",
  "chrono",
  "lettre",
  "reqwest 0.12.28",
@@ -1065,6 +1069,7 @@ dependencies = [
  "axiam-core",
  "axiam-db",
  "axiam-pki",
+ "axiam-test-support",
  "base64 0.23.1",
  "chrono",
  "flate2",
@@ -1103,6 +1108,7 @@ dependencies = [
  "axiam-db",
  "axiam-federation",
  "axiam-oauth2",
+ "axiam-test-support",
  "base64 0.23.1",
  "chrono",
  "hex",
@@ -1149,6 +1155,7 @@ version = "1.8.0"
 dependencies = [
  "axiam-opaque",
  "getrandom 0.4.4",
+ "zeroize",
 ]
 
 [[package]]
@@ -1159,6 +1166,7 @@ dependencies = [
  "aws-lc-rs",
  "axiam-core",
  "axiam-db",
+ "axiam-test-support",
  "base64 0.23.1",
  "chrono",
  "criterion",
@@ -1228,6 +1236,7 @@ dependencies = [
  "actix-rt",
  "actix-tls",
  "actix-web",
+ "aes-gcm",
  "arc-swap",
  "axiam-amqp",
  "axiam-api-grpc",
@@ -1271,6 +1280,7 @@ dependencies = [
  "tokio-test",
  "tokio-util",
  "tonic",
+ "totp-rs",
  "tracing",
  "tracing-actix-web",
  "tracing-log",
@@ -1286,7 +1296,9 @@ dependencies = [
 name = "axiam-test-support"
 version = "1.8.0"
 dependencies = [
+ "tokio",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]
@@ -7021,6 +7033,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-util",
+ "h2 0.4.21",
  "http 1.6.0",
  "http-body",
  "http-body-util",

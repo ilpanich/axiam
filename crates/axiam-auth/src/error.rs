@@ -150,6 +150,12 @@ pub enum AuthError {
     WebauthnAttestationUnavailable,
 }
 
+impl From<axiam_core::at_rest::AtRestError> for AuthError {
+    fn from(error: axiam_core::at_rest::AtRestError) -> Self {
+        Self::Crypto(error.to_string())
+    }
+}
+
 impl From<AuthError> for AxiamError {
     fn from(err: AuthError) -> Self {
         match err {

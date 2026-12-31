@@ -8,7 +8,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-axiam-core = { workspace = true }
+axiam-core = { workspace = true, features = ["at-rest"] }
 axiam-auth = { workspace = true }
 axiam-authz = { workspace = true }
 axiam-db = { workspace = true }
@@ -78,7 +78,7 @@ default = ["saml"]
 saml = ["axiam-federation/saml"]
 
 [dev-dependencies]
-axiam-test-support = { workspace = true }
+axiam-test-support = { workspace = true, features = ["wiremock"] }
 actix-rt = { workspace = true }
 actix-http = { workspace = true }
 surrealdb = { workspace = true, features = ["kv-mem", "kv-surrealkv"] }
@@ -107,3 +107,5 @@ pkcs1 = { version = "0.8", features = ["pem"] }
 rcgen = { workspace = true }
 axiam-opaque = { path = "../axiam-opaque" }
 getrandom = "0.4.3"
+# permission_before_body_test.rs: an HTTP/2 client for a refused upload.
+reqwest = { workspace = true, features = ["http2"] }

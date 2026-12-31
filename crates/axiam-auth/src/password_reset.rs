@@ -823,6 +823,8 @@ mod tests {
         let fed_config_repo = SurrealFederationConfigRepository::new(db.clone());
         let fed_config = fed_config_repo
             .create(CreateFederationConfig {
+                id: None,
+                encrypted_client_secret: None,
                 tenant_id: tid,
                 provider: "google".into(),
                 protocol: FederationProtocol::OidcConnect,
@@ -1843,6 +1845,8 @@ mod tests {
         let fed_config_repo = SurrealFederationConfigRepository::new(db.clone());
         let fed_config = fed_config_repo
             .create(CreateFederationConfig {
+                id: None,
+                encrypted_client_secret: None,
                 tenant_id: tid,
                 provider: "google".into(),
                 protocol: FederationProtocol::OidcConnect,
@@ -2115,6 +2119,8 @@ mod tests {
         let fed_config_repo = SurrealFederationConfigRepository::new(db.clone());
         let fed_config = fed_config_repo
             .create(CreateFederationConfig {
+                id: None,
+                encrypted_client_secret: None,
                 tenant_id: tid,
                 provider: "google".into(),
                 protocol: FederationProtocol::OidcConnect,

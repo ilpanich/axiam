@@ -103,7 +103,8 @@ fn is_true(value: Option<&str>) -> bool {
 /// surface it.
 #[must_use]
 pub fn run(probe: &Probe) -> bool {
-    let mut builder = reqwest::blocking::Client::builder();
+    let mut builder =
+        reqwest::blocking::Client::builder().min_tls_version(reqwest::tls::Version::TLS_1_3);
 
     if let Some(path) = &probe.trust_anchors {
         let pem = match std::fs::read(path) {

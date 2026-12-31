@@ -80,6 +80,7 @@ use axiam_db::repository::{
     SurrealOAuth2ClientRepository, SurrealOrganizationRepository, SurrealSettingsRepository,
     SurrealTenantRepository, SurrealUserRepository,
 };
+use axiam_test_support::MockServer;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
@@ -90,7 +91,7 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+use wiremock::{Mock, Request, ResponseTemplate};
 
 type TestDb = surrealdb::engine::local::Db;
 
@@ -504,31 +505,13 @@ impl wiremock::Match for AudienceIs {
 
 /// The MCP server the tenant fronts.
 struct McpStub {
-    /// Always `Some` until [`Drop`] takes it.
-    server: Option<MockServer>,
+    /// Held so that the stub serves for as long as this value lives.
+    _server: MockServer,
     /// `{base}/mcp` — the RFC 9728 `resource`, and the `aud` a usable token must
     /// carry.
     resource: String,
     /// Where the `401`'s `resource_metadata` points.
     metadata_url: String,
-}
-
-/// `MockServer::drop` verifies its mocks with a nested
-/// `futures::executor::block_on` over a `tokio::sync::RwLock`. Dropped on the
-/// test's actix (tokio) task, that acquisition is subject to the task's
-/// cooperative budget: once a long stretch of request handling has spent it,
-/// tokio defers the wake-up to a scheduler the blocked thread will never
-/// return to, and the test hangs after its last assertion. A plain thread has
-/// no tokio context and no budget, so the server is dropped (and verified)
-/// there.
-impl Drop for McpStub {
-    fn drop(&mut self) {
-        if let Some(server) = self.server.take() {
-            std::thread::spawn(move || drop(server))
-                .join()
-                .expect("the stub MCP server's verification did not panic");
-        }
-    }
 }
 
 /// Start a stub MCP server that behaves the way RFC 9728 and the MCP
@@ -589,7 +572,7 @@ async fn mcp_stub(issuer: &str) -> McpStub {
         .await;
 
     McpStub {
-        server: Some(server),
+        _server: server,
         resource,
         metadata_url,
     }

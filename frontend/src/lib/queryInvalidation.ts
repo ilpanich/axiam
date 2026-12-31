@@ -135,6 +135,8 @@ export const INVALIDATION_GRAPH: Record<string, readonly string[]> = {
   settings: ["settings", "org-settings", "tenant-settings-override"],
   "tenant-settings-override": ["tenant-settings-override", "settings"],
   "org-email-config": ["org-email-config", "tenant-email-config"],
+  // A tenant inherits the organization's mail texts until it replaces them.
+  "org-email-templates": ["org-email-templates", "tenant-email-templates"],
 
   // The compliance report is DERIVED from the attestation policy — it is the
   // server's verdict on whether the tenant's registered authenticators satisfy

@@ -117,6 +117,44 @@ pub const GDPR_PSEUDONYM_PEPPER: &str = "gdpr_pseudonym_pepper";
 /// the tenant's signing key.
 pub const SAML_PAIRWISE_KEY: &str = "saml_pairwise_key";
 
+/// The previous [`MFA_ENCRYPTION_KEY`], which still opens stored values while the
+/// key is being changed (#1105). As for every key in [`PREVIOUS_KEYS`]: optional,
+/// absent outside a key change, and blank means absent.
+pub const MFA_ENCRYPTION_KEY_PREVIOUS: &str = "mfa_encryption_key_previous";
+
+/// The previous [`FEDERATION_ENCRYPTION_KEY`].
+pub const FEDERATION_ENCRYPTION_KEY_PREVIOUS: &str = "federation_encryption_key_previous";
+
+/// The previous [`EMAIL_ENCRYPTION_KEY`].
+pub const EMAIL_ENCRYPTION_KEY_PREVIOUS: &str = "email_encryption_key_previous";
+
+/// The previous [`DIRECTORY_ENCRYPTION_KEY`].
+pub const DIRECTORY_ENCRYPTION_KEY_PREVIOUS: &str = "directory_encryption_key_previous";
+
+/// The previous [`PKI_ENCRYPTION_KEY`].
+pub const PKI_ENCRYPTION_KEY_PREVIOUS: &str = "pki_encryption_key_previous";
+
+/// The previous [`OPAQUE_SETUP_KEY`]. **Losing the setup key before every tenant's
+/// setup is rewritten under the new one is still a password reset for everyone.**
+pub const OPAQUE_SETUP_KEY_PREVIOUS: &str = "opaque_setup_key_previous";
+
+/// The previous [`OPAQUE_SESSION_KEY`], so that exchanges under way survive a
+/// change of it. Nothing under this key is stored.
+pub const OPAQUE_SESSION_KEY_PREVIOUS: &str = "opaque_session_key_previous";
+
+/// The keys that exist only while another one is being changed. A provider answers
+/// `None` for a blank one: outside a change, the template of a Secret has nothing
+/// to put there. A blank value of any other key stays an error.
+pub const PREVIOUS_KEYS: &[&str] = &[
+    MFA_ENCRYPTION_KEY_PREVIOUS,
+    FEDERATION_ENCRYPTION_KEY_PREVIOUS,
+    EMAIL_ENCRYPTION_KEY_PREVIOUS,
+    DIRECTORY_ENCRYPTION_KEY_PREVIOUS,
+    PKI_ENCRYPTION_KEY_PREVIOUS,
+    OPAQUE_SETUP_KEY_PREVIOUS,
+    OPAQUE_SESSION_KEY_PREVIOUS,
+];
+
 /// Every 256-bit key this port defines, for providers that preload.
 pub const ALL_KEYS: &[&str] = &[
     OPAQUE_SESSION_KEY,
@@ -129,6 +167,13 @@ pub const ALL_KEYS: &[&str] = &[
     PKI_ENCRYPTION_KEY,
     AMQP_SIGNING_KEY,
     SAML_PAIRWISE_KEY,
+    MFA_ENCRYPTION_KEY_PREVIOUS,
+    FEDERATION_ENCRYPTION_KEY_PREVIOUS,
+    EMAIL_ENCRYPTION_KEY_PREVIOUS,
+    DIRECTORY_ENCRYPTION_KEY_PREVIOUS,
+    PKI_ENCRYPTION_KEY_PREVIOUS,
+    OPAQUE_SETUP_KEY_PREVIOUS,
+    OPAQUE_SESSION_KEY_PREVIOUS,
 ];
 
 /// The password pepper, Argon2id's `secret` input.
@@ -152,6 +197,16 @@ pub const JWT_PRIVATE_KEY_PEM: &str = "jwt_private_key_pem";
 /// The matching public key, PEM-encoded. Not secret, but it travels with the
 /// private key and a mismatched pair is a confusing outage.
 pub const JWT_PUBLIC_KEY_PEM: &str = "jwt_public_key_pem";
+
+/// The public half of the **next** JWT signing key, one or more PEM blocks
+/// (#1104). Optional, and absent outside a key change. Not secret; it is here so
+/// that a key change is one write to the store that holds the active pair.
+pub const JWT_NEXT_PUBLIC_KEYS_PEM: &str = "jwt_next_public_keys_pem";
+
+/// The public half of the **previous** JWT signing key, one or more PEM blocks
+/// (#1104). Optional, as [`JWT_NEXT_PUBLIC_KEYS_PEM`]. Never the private half,
+/// which can be destroyed as soon as nothing signs with it.
+pub const JWT_PREVIOUS_PUBLIC_KEYS_PEM: &str = "jwt_previous_public_keys_pem";
 
 /// The SurrealDB username AXIAM signs in with.
 ///
@@ -182,6 +237,8 @@ pub const ALL_SECRETS: &[&str] = &[
     AUTH_PEPPER_PREVIOUS,
     JWT_PRIVATE_KEY_PEM,
     JWT_PUBLIC_KEY_PEM,
+    JWT_NEXT_PUBLIC_KEYS_PEM,
+    JWT_PREVIOUS_PUBLIC_KEYS_PEM,
     DB_USERNAME,
     DB_PASSWORD,
     AMQP_URL,
@@ -292,6 +349,23 @@ mod credential_tests {
         }
     }
 
+    /// Absent from `ALL_KEYS`, a previous key would never be fetched from Vault,
+    /// and a key change there would lose every value of the old key.
+    #[test]
+    fn every_previous_key_belongs_to_a_key_and_is_preloaded() {
+        for name in PREVIOUS_KEYS {
+            let current = name.strip_suffix("_previous").unwrap();
+            assert!(ALL_KEYS.contains(&current), "{name}");
+            assert!(ALL_KEYS.contains(name), "{name}");
+        }
+        // The five that encrypt stored values, and the two of OPAQUE.
+        assert_eq!(PREVIOUS_KEYS.len(), 7);
+        assert_eq!(
+            env_var_name(MFA_ENCRYPTION_KEY_PREVIOUS),
+            "AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS"
+        );
+    }
+
     /// The three are in `ALL_SECRETS`, which is what makes a preloading
     /// provider fetch them in the round trip it already makes. Absent from
     /// that list, a Vault deployment would answer `None` for all three and
@@ -311,6 +385,8 @@ mod credential_tests {
             AUTH_PEPPER_PREVIOUS,
             JWT_PRIVATE_KEY_PEM,
             JWT_PUBLIC_KEY_PEM,
+            JWT_NEXT_PUBLIC_KEYS_PEM,
+            JWT_PREVIOUS_PUBLIC_KEYS_PEM,
         ] {
             assert!(ALL_SECRETS.contains(&name));
         }

@@ -34,11 +34,14 @@ else here.
 | `opaque_session_key` | 32-byte hex | In-flight OPAQUE exchanges (120 s) are invalidated. Cheap to rotate — deliberately separate from the setup key for exactly this reason. |
 | `mfa_encryption_key` | 32-byte hex | Stored TOTP secrets become undecryptable. |
 | `federation_encryption_key` | 32-byte hex | Stored IdP client secrets become undecryptable. |
-| `email_encryption_key` | 32-byte hex | Stored email addresses become undecryptable. |
+| `email_encryption_key` | 32-byte hex | Stored SMTP and mail API credentials and GDPR export files become undecryptable. |
 | `directory_encryption_key` | 32-byte hex | **Optional** — only needed for the LDAP / Active Directory identity source. Stored directory bind secrets become undecryptable and must be re-entered (the directory itself is untouched). Absent, the directory feature is unavailable and the server still starts. |
+| `<key>_previous` | 32-byte hex | **Optional**, for the `*_encryption_key` fields, `opaque_setup_key` and `opaque_session_key`, only while [that key is being changed](README.md#changing-an-encryption-key). Removed too early, what was still sealed with it can no longer be opened. Never minted; `just vault-seed` keeps it. |
 | `gdpr_pseudonym_pepper` | 32-byte hex | Existing audit pseudonyms stop linking to new ones; the audit trail breaks. |
 | `amqp_signing_key` | 32-byte hex | AMQP message signing is mandatory and has no unsigned path, so a release build **refuses to start** without it. Rotating it needs producers and consumers moved together. |
-| `jwt_public_key_pem` | Ed25519 PEM | Not secret, but a mismatched pair is a confusing outage. |
+| `jwt_public_key_pem` | Ed25519 PEM | Not secret, but a mismatched pair is a confusing outage. The server refuses to start with one. |
+| `jwt_next_public_keys_pem` | Ed25519 public PEM, one or more | **Optional**, only during a [rollover](README.md#rotating-the-jwt-signing-key). Replicas reject the tokens of the next key. Never minted; `just vault-seed` keeps it. |
+| `jwt_previous_public_keys_pem` | Ed25519 public PEM, one or more | **Optional**, only during a rollover. Tokens signed by the old key stop verifying. Never minted; `just vault-seed` keeps it. |
 
 `just vault-status` prints which of these your Vault holds — presence only,
 never values.
@@ -495,10 +498,12 @@ To make it fail rather than warn — in a deployment smoke test, say — add
 `--strict`:
 
 ```sh
-curl -fsS -H "X-Vault-Token: $VAULT_TOKEN" -X POST \
+# The token is read from a descriptor, so that it is not in any command line.
+hdr() { printf 'header = "X-Vault-Token: %s"\n' "$VAULT_TOKEN"; }
+curl -fsS --config <(hdr) -X POST \
     --data "$(python3 scripts/vault-status.py --print-paths)" \
     "$VAULT_ADDR/v1/sys/capabilities-self" > caps.json
-curl -fsS -H "X-Vault-Token: $VAULT_TOKEN" "$VAULT_ADDR/v1/secret/data/axiam" \
+curl -fsS --config <(hdr) "$VAULT_ADDR/v1/secret/data/axiam" \
     | python3 scripts/vault-status.py --capabilities caps.json --strict
 ```
 
@@ -550,6 +555,41 @@ step it is:
 misbehaves in each of those ways and asserts on what was written, because the
 failure this prevents lived in the shell around a correct pure function, not in
 the function.
+
+Every run writes a new version of the whole secret with **every field that was
+there**, including fields the script does not know.
+
+#### Getting back a field an earlier seeder removed
+
+Up to and including 1.8.0, each run of the seeder (`just vault-seed`, and every
+`just prod-up`) removed the fields it did not know from the new version, among
+them `directory_encryption_key` and `saml_pairwise_key`. The older versions
+still hold them, but KV v2 keeps only 10 by default and every run adds one, so
+look before you run anything again. These commands print names, never values:
+
+```bash
+vault kv metadata get -mount=secret axiam                  # current_version, max_versions
+cur=12                                                     # current_version from above
+for v in $(seq "$cur" -1 1); do
+    printf 'version %s: ' "$v"
+    vault kv get -mount=secret -version="$v" -format=json axiam \
+        | jq -r '.data.data // {} | keys | join(" ")'
+done
+```
+
+Copy each missing field from the newest version that has it (here 7), without
+showing it, then restart the server:
+
+```bash
+vault kv get -mount=secret -version=7 -field=saml_pairwise_key axiam \
+    | vault kv patch -mount=secret axiam saml_pairwise_key=-
+```
+
+If somebody has set a **new** value for the field since, decide first: putting
+the old `directory_encryption_key` back makes the bind secrets saved under the
+new one unreadable, and the two `saml_pairwise_key` values give users different
+identifiers. If no version holds the field any more, restore it from a backup of
+Vault.
 
 ### 5.6 Authenticate AXIAM — prefer Kubernetes auth over a static token
 
@@ -621,15 +661,37 @@ splits them rather than using one key for everything.
 | Secret | Cost | Procedure |
 |---|---|---|
 | `opaque_session_key` | Invalidates in-flight exchanges (≤120 s). | Write the new value, restart. Do it whenever you like. |
-| `jwt_private_key_pem` | All existing access tokens become invalid. | Write, restart, accept one wave of re-authentication. Consider doing it during a maintenance window. |
+| `jwt_private_key_pem` | None with a rollover; written over in one go, all existing access and ID tokens become invalid. | [Below](#rolling-over-the-jwt-signing-key). |
 | `auth_pepper` | None, with the old value kept in `auth_pepper_previous`; without it, **every stored password hash and client secret is invalidated.** | Follow [Rotating `AXIAM__AUTH__PEPPER`](README.md#-rotating-axiam__auth__pepper). Passwords are rewritten as their owners sign in, and password checks cost twice as much until `auth_pepper_previous` is removed. |
-| `opaque_setup_key` | **Every OPAQUE record in every tenant becomes unopenable.** | Same. There is no re-encryption path, because the server cannot decrypt what it never had. |
-| `mfa`/`federation`/`email`/`pki` keys | Existing ciphertext becomes undecryptable. | Requires re-encrypting the affected rows; no tooling ships for this today. |
+| `opaque_setup_key`, `mfa`/`federation`/`email`/`directory`/`pki` keys | None with the old value kept as `<name>_previous` and the stored values re-encrypted; written over in one go, **what was sealed with the old key can no longer be opened.** | [Changing an encryption key](README.md#changing-an-encryption-key): `<name>_previous`, a swap in one write, `axiam-server rekey`. |
+
+The `<name>_previous` fields are optional, exist only during such a change and
+are never minted; `just vault-seed` keeps them.
 
 The asymmetry is the reason `opaque_session_key` and `opaque_setup_key` are two
 keys rather than one: sharing them would put the cheap rotation and the
 catastrophic one on the same schedule, and an operator faced with that does
 neither.
+
+### Rolling over the JWT signing key
+
+Three writes, each followed by a restart of every replica. The reasons, the
+checks, the leaked-key case (which also means ending every session), the
+destruction of old versions, the way back and the return to 1.8 are in
+[Rotating the JWT signing key](README.md#rotating-the-jwt-signing-key).
+
+| Step | One write (`vault kv patch -mount=secret axiam …`) | Then wait |
+|---|---|---|
+| 1. Publish the new key | `jwt_next_public_keys_pem=@jwt_new.pub.pem` | 15 minutes; 24 hours with third-party verifiers. Their cached key sets must hold the new key before it signs. |
+| 2. Switch (first unset or renew `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL`: a date left from an earlier change refuses the old key at once) | `jwt_private_key_pem=@jwt_new.pem jwt_public_key_pem=@jwt_new.pub.pem jwt_previous_public_keys_pem=@jwt_old.pub.pem jwt_next_public_keys_pem=` | The access-token lifetime plus 60 s and a margin (20 minutes by default): until then, tokens of the old key are live. |
+| 3. Retire the old key | `jwt_previous_public_keys_pem=`, and clear `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` (not a Vault field) | |
+
+With the default mount and path; use `AXIAM__AUTH__VAULT_MOUNT` and
+`AXIAM__AUTH__VAULT_PATH` if you changed them. `scripts/vault-seed.sh` keeps
+the two rollover fields, but a `JWT_PRIVATE_KEY_PEM` and `JWT_PUBLIC_KEY_PEM`
+you pass to it replace the active pair; it prints both key ids. It writes
+nothing when only one of the two is set, or when the public key passed is listed
+in `jwt_previous_public_keys_pem` (a stale file of the retired key).
 
 **Back up `opaque_setup_key` and `jwt_private_key_pem` separately from your
 database backups.** A restore that brings back records without the key that
@@ -721,7 +783,8 @@ over your PKCS#11 library and select it in
 | `vault: ... answered 403 Forbidden on read` for a CA that used to work | Same cause seen from the other side — the write succeeded under a wider policy that has since been narrowed. The key is still in Vault; restore `read` on `secret/data/axiam/ca-keys/*`. |
 | `... answered 503` | Vault is sealed. See §5.3 — if this happened after a restart, you need auto-unseal. |
 | Vault restart-loops with `Error initializing storage of type raft: failed to create fsm: failed to open bolt file: open /vault/data/vault.db: permission denied` | The Raft volume is owned by `root` and Vault runs as `vault`. Compose fixes this with the `vault-data-perms` service (§4); if you removed it, or you mount `/vault/data` from the host, `chown -R 100:1000` the directory. In Kubernetes this is `fsGroup: 1000` on the pod. |
-| `chown: /vault/config: Read-only file system`, then `Could not chown /vault/config` | Cosmetic. The image entrypoint chowns `/vault/config` on every start and that mount is read-only on purpose. Set `SKIP_CHOWN=true` (both the Compose stack and `k8s/vault/statefulset.yml` do). It is never the reason Vault failed to start — look further down the log. |
+| `chown: /vault/config: Read-only file system`, then `Could not chown /vault/config` | Cosmetic. The image entrypoint chowns `/vault/config` on every start and that mount is read-only on purpose. Set `SKIP_CHOWN=true` (the Compose stack does; `k8s/vault/statefulset.yml` calls `vault` directly and never runs the entrypoint). It is never the reason Vault failed to start — look further down the log. |
+| `vault-0` crash-looping with `unable to set CAP_SETFCAP effective capability: Operation not permitted` | A `k8s/vault/statefulset.yml` from 1.8.0 or earlier: the image entrypoint needs a capability the pod drops. Apply the current manifest, which sets `command:`, then `kubectl -n axiam delete pod vault-0` (a StatefulSet does not replace a broken pod by itself) and unseal. Setting `SKIP_SETCAP` alone is not enough: the entrypoint then loads the config twice and Vault stops with `address already in use`. |
 | OPAQUE endpoints return `503` | One or both OPAQUE keys are absent. `just vault-status`, or check the startup warning naming which half is missing. |
 | `... must be 64 hex characters` | A secret in Vault is truncated or not hex. Caught at startup deliberately, rather than at the first login that needs it. |
 | Startup succeeds but a key is silently absent | Check the `secret provider ready` log line names the provider you expect. `env` is the default and a typo in `AXIAM__AUTH__SECRET_PROVIDER` would have been refused — but an unset variable falls back to `env` quietly by design. |

@@ -22,21 +22,16 @@
 //! and invalidates itself based on the input key material rather than a
 //! wall-clock TTL. The two are unrelated and live in different crates.
 //!
-//! ## Known limitations (documented per B3, not fixed here)
+//! ## What it is keyed by
 //!
-//! - **No key-rotation mechanism exists today.** `AuthConfig` loads
-//!   `jwt_public_key_pem` once at process startup from config/env and it
-//!   never changes for the life of the process — there is no reachable
-//!   code path that swaps it at runtime. In practice this cache is
-//!   therefore built exactly once per process. It is still keyed by a hash
-//!   of the input PEM (rather than being unconditionally "build once and
-//!   never touch again") so that IF a future rotation mechanism starts
-//!   swapping the PEM string held by the caller between calls, this cache
-//!   picks the change up automatically on the very next [`JwksCache::get`]
-//!   call — no code in that future rotation path needs to know this cache
-//!   exists or call anything special. [`JwksCache::invalidate`] is also
-//!   provided for a caller that wants to force an eager rebuild instead of
-//!   waiting for the input hash to differ.
+//! The `kid`s published at the moment of the request. The keys themselves are
+//! read once at start, but the published set can still shrink while the server
+//! runs: a previous signing key has an optional end date (#1104). A request
+//! after that moment finds another set and rebuilds, so the cache never serves
+//! a key past its end, and `max-age` never reaches past it either.
+//!
+//! ## Known limitation
+//!
 //! - **The endpoint is not actually per-tenant.** `GET /oauth2/jwks` serves
 //!   ONE global key set sourced from the server-wide `AuthConfig`, despite
 //!   living under the tenant-aware API surface. Every tenant is served the
@@ -47,6 +42,9 @@ use std::sync::RwLock;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+
+use axiam_auth::keyring::JwtKeyring;
+use chrono::{DateTime, Utc};
 
 use crate::oidc::build_jwks;
 
@@ -98,19 +96,31 @@ impl JwksCacheConfig {
     pub fn cache_control_header(&self) -> String {
         format!("public, max-age={}", self.max_age_secs)
     }
+
+    /// [`Self::cache_control_header`] for the key set of `ring` at `now`: while a
+    /// previous key is about to end, `max-age` is at most the time it has left.
+    pub fn cache_control_header_at(&self, ring: &JwtKeyring, now: DateTime<Utc>) -> String {
+        let left = ring.publication_ends_at(now).map_or(u64::MAX, |end| {
+            u64::try_from((end - now).num_seconds()).unwrap_or(0)
+        });
+        Self {
+            max_age_secs: self.max_age_secs.min(left),
+            ..self.clone()
+        }
+        .cache_control_header()
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Cache
 // ---------------------------------------------------------------------------
 
-/// A cached, pre-serialized JWKS response plus the hash of the PEM it was
-/// built from (the self-invalidation key).
+/// A cached, pre-serialized JWKS response plus the names of the keys in it (the
+/// self-invalidation key).
 struct CacheEntry {
-    /// SHA-256 of the source PEM this entry was built from. When a `get()`
-    /// call is made with a PEM that hashes differently, the entry is stale
-    /// and gets rebuilt.
-    pem_hash: [u8; 32],
+    /// The `kid`s this entry publishes, in order. When a `get()` call would
+    /// publish others, the entry is stale and gets rebuilt.
+    kids: Vec<String>,
     /// Pre-serialized JSON body of the `JwksDocument`, cached verbatim so
     /// repeat requests skip `serde_json` re-serialization too.
     body: String,
@@ -133,10 +143,8 @@ pub enum JwksCacheResponse {
 /// response (see module docs for the distinction from
 /// `axiam_federation::jwks_cache::JwksCache`).
 ///
-/// Self-invalidates when the input PEM changes (compared by SHA-256 hash,
-/// not by string equality, to keep the stored key small and avoid retaining
-/// PEM copies longer than necessary). [`JwksCache::invalidate`] forces an
-/// eager rebuild on the next `get()` regardless of whether the PEM changed.
+/// Self-invalidates when the published keys change. [`JwksCache::invalidate`]
+/// forces a rebuild on the next `get()` regardless of whether they did.
 pub struct JwksCache {
     inner: RwLock<Option<CacheEntry>>,
 }
@@ -156,48 +164,47 @@ impl JwksCache {
 
     /// Drop the cached entry unconditionally. The next [`JwksCache::get`]
     /// call will rebuild from scratch (still hitting the fast path again on
-    /// every subsequent call, as long as the PEM does not change).
+    /// every subsequent call, as long as the published keys do not change).
     pub fn invalidate(&self) {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         *guard = None;
     }
 
-    /// Get the (possibly cached) JWKS response for `pem`, honoring an
-    /// optional `If-None-Match` request header value.
+    /// Get the (possibly cached) JWKS response for the keys `ring` publishes at
+    /// `now`, honoring an optional `If-None-Match` request header value.
     ///
-    /// - Cache hit (PEM hash unchanged): served from the cached, already
-    ///   serialized body — no re-parsing, no re-serialization.
-    /// - Cache miss (first call, PEM changed, or after [`JwksCache::invalidate`]):
-    ///   rebuilds via [`build_jwks`], serializes once, computes the ETag,
-    ///   and stores the new entry. On a build error (malformed PEM), the
-    ///   error is returned and the existing cache entry (if any) is left
-    ///   untouched — a bad key never evicts a previously good one.
+    /// - Cache hit (same keys): served from the cached, already serialized body.
+    /// - Cache miss (first call, another set of keys, or after
+    ///   [`JwksCache::invalidate`]): rebuilds via [`build_jwks`], serializes
+    ///   once, computes the ETag, and stores the new entry.
     ///
     /// `if_none_match` is compared per RFC 7232 §3.2: a `*` always matches;
     /// a comma-separated list of (optionally `W/`-prefixed) entity-tags
     /// matches if any entry equals the current strong ETag once its `W/`
     /// prefix (if any) is stripped.
-    pub fn get(&self, pem: &str, if_none_match: Option<&str>) -> Result<JwksCacheResponse, String> {
-        let pem_hash = sha256(pem.as_bytes());
-
-        // Fast path: an existing entry built from the same PEM.
+    pub fn get(
+        &self,
+        ring: &JwtKeyring,
+        if_none_match: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<JwksCacheResponse, String> {
+        // Fast path: an existing entry of the same keys.
         {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = guard.as_ref()
-                && entry.pem_hash == pem_hash
+                && ring.published(now).map(|key| key.kid()).eq(&entry.kids)
             {
                 return Ok(respond(entry, if_none_match));
             }
         }
 
-        // Slow path: (re)build. Do NOT touch the cache until this succeeds,
-        // so a malformed key never evicts a previously-good cached entry.
-        let doc = build_jwks(pem)?;
+        // Slow path: (re)build.
+        let doc = build_jwks(ring, now);
         let body = serde_json::to_string(&doc).map_err(|e| format!("JWKS serialize: {e}"))?;
         let etag = format!("\"{}\"", hex::encode(&sha256(body.as_bytes())[..16]));
 
         let entry = CacheEntry {
-            pem_hash,
+            kids: doc.keys.into_iter().map(|key| key.kid).collect(),
             body,
             etag,
         };
@@ -267,6 +274,60 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
 MCowBQYDK2VwAyEAAGCxCNpcTHjOYiJ3r54SLgtpqvhkRvAcFNq0MrqpoMU=
 -----END PUBLIC KEY-----";
 
+    fn ring(pem: &str, previous: &str, until: &str) -> std::sync::Arc<JwtKeyring> {
+        axiam_auth::AuthConfig {
+            jwt_public_key_pem: pem.into(),
+            jwt_previous_public_keys_pem: previous.into(),
+            jwt_previous_keys_until: until.into(),
+            ..Default::default()
+        }
+        .keyring()
+        .expect("good keys")
+    }
+
+    fn get(cache: &JwksCache, pem: &str, if_none_match: Option<&str>) -> JwksCacheResponse {
+        cache
+            .get(&ring(pem, "", ""), if_none_match, Utc::now())
+            .unwrap()
+    }
+
+    /// One cache around the end of a previous key: served before it, gone at
+    /// it, with an ETag of its own; and no copy may be kept beyond it.
+    #[test]
+    fn a_previous_key_is_not_served_past_its_end() {
+        let until = DateTime::parse_from_rfc3339("2030-01-31T12:00:00Z")
+            .unwrap()
+            .to_utc();
+        let ring = ring(PEM_B, PEM_A, &until.to_rfc3339());
+        let old_x = "cweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs";
+        let cache = JwksCache::new();
+        let at = |secs| until - chrono::Duration::seconds(secs);
+        let mut etags = Vec::new();
+        for (secs, keys) in [(3600, 2), (1, 2), (0, 1), (-60, 1)] {
+            let JwksCacheResponse::Fresh { body, etag } = cache.get(&ring, None, at(secs)).unwrap()
+            else {
+                panic!("no condition was sent");
+            };
+            assert_eq!(body.matches("\"kid\"").count(), keys);
+            assert_eq!(body.contains(old_x), keys == 2);
+            etags.push(etag);
+        }
+        assert_eq!(etags[0], etags[1]);
+        assert_ne!(etags[1], etags[2]);
+        assert!(matches!(
+            cache.get(&ring, Some(&etags[0]), at(-60)).unwrap(),
+            JwksCacheResponse::Fresh { .. }
+        ));
+
+        let cfg = JwksCacheConfig::default();
+        for (secs, max_age) in [(3600, 300), (300, 300), (299, 299), (1, 1), (0, 300)] {
+            assert_eq!(
+                cfg.cache_control_header_at(&ring, at(secs)),
+                format!("public, max-age={max_age}")
+            );
+        }
+    }
+
     #[test]
     fn default_max_age_is_300() {
         let cfg = JwksCacheConfig::default();
@@ -286,7 +347,7 @@ MCowBQYDK2VwAyEAAGCxCNpcTHjOYiJ3r54SLgtpqvhkRvAcFNq0MrqpoMU=
     #[test]
     fn fresh_response_has_body_and_etag_with_no_if_none_match() {
         let cache = JwksCache::new();
-        let resp = cache.get(PEM_A, None).unwrap();
+        let resp = get(&cache, PEM_A, None);
         match resp {
             JwksCacheResponse::Fresh { body, etag } => {
                 assert!(body.contains("\"kty\":\"OKP\""));
@@ -301,63 +362,63 @@ MCowBQYDK2VwAyEAAGCxCNpcTHjOYiJ3r54SLgtpqvhkRvAcFNq0MrqpoMU=
     #[test]
     fn fresh_response_on_non_matching_if_none_match() {
         let cache = JwksCache::new();
-        let resp = cache.get(PEM_A, Some("\"not-the-etag\"")).unwrap();
+        let resp = get(&cache, PEM_A, Some("\"not-the-etag\""));
         assert!(matches!(resp, JwksCacheResponse::Fresh { .. }));
     }
 
     #[test]
     fn not_modified_on_matching_etag() {
         let cache = JwksCache::new();
-        let etag = match cache.get(PEM_A, None).unwrap() {
+        let etag = match get(&cache, PEM_A, None) {
             JwksCacheResponse::Fresh { etag, .. } => etag,
             _ => unreachable!(),
         };
-        let resp = cache.get(PEM_A, Some(&etag)).unwrap();
+        let resp = get(&cache, PEM_A, Some(&etag));
         assert_eq!(resp, JwksCacheResponse::NotModified { etag });
     }
 
     #[test]
     fn not_modified_on_weak_prefixed_matching_etag() {
         let cache = JwksCache::new();
-        let etag = match cache.get(PEM_A, None).unwrap() {
+        let etag = match get(&cache, PEM_A, None) {
             JwksCacheResponse::Fresh { etag, .. } => etag,
             _ => unreachable!(),
         };
         let weak = format!("W/{etag}");
-        let resp = cache.get(PEM_A, Some(&weak)).unwrap();
+        let resp = get(&cache, PEM_A, Some(&weak));
         assert_eq!(resp, JwksCacheResponse::NotModified { etag });
     }
 
     #[test]
     fn not_modified_on_wildcard() {
         let cache = JwksCache::new();
-        cache.get(PEM_A, None).unwrap();
-        let resp = cache.get(PEM_A, Some("*")).unwrap();
+        get(&cache, PEM_A, None);
+        let resp = get(&cache, PEM_A, Some("*"));
         assert!(matches!(resp, JwksCacheResponse::NotModified { .. }));
     }
 
     #[test]
     fn not_modified_on_comma_separated_list_containing_the_etag() {
         let cache = JwksCache::new();
-        let etag = match cache.get(PEM_A, None).unwrap() {
+        let etag = match get(&cache, PEM_A, None) {
             JwksCacheResponse::Fresh { etag, .. } => etag,
             _ => unreachable!(),
         };
         let header = format!("\"deadbeef\", {etag}, \"other\"");
-        let resp = cache.get(PEM_A, Some(&header)).unwrap();
+        let resp = get(&cache, PEM_A, Some(&header));
         assert_eq!(resp, JwksCacheResponse::NotModified { etag });
     }
 
     #[test]
     fn etag_changes_on_key_rotation_and_stale_etag_no_longer_304s() {
         let cache = JwksCache::new();
-        let etag_a = match cache.get(PEM_A, None).unwrap() {
+        let etag_a = match get(&cache, PEM_A, None) {
             JwksCacheResponse::Fresh { etag, .. } => etag,
             _ => unreachable!(),
         };
 
         // Simulate rotation: caller now passes a different PEM.
-        let etag_b = match cache.get(PEM_B, None).unwrap() {
+        let etag_b = match get(&cache, PEM_B, None) {
             JwksCacheResponse::Fresh { etag, .. } => etag,
             _ => unreachable!(),
         };
@@ -369,18 +430,18 @@ MCowBQYDK2VwAyEAAGCxCNpcTHjOYiJ3r54SLgtpqvhkRvAcFNq0MrqpoMU=
 
         // The pre-rotation ETag must no longer produce a 304 against the
         // now-current (post-rotation) cache state.
-        let resp = cache.get(PEM_B, Some(&etag_a)).unwrap();
+        let resp = get(&cache, PEM_B, Some(&etag_a));
         assert!(matches!(resp, JwksCacheResponse::Fresh { .. }));
 
         // But the fresh, post-rotation ETag still 304s.
-        let resp = cache.get(PEM_B, Some(&etag_b)).unwrap();
+        let resp = get(&cache, PEM_B, Some(&etag_b));
         assert_eq!(resp, JwksCacheResponse::NotModified { etag: etag_b });
     }
 
     #[test]
     fn invalidate_forces_rebuild_and_still_serves_correctly() {
         let cache = JwksCache::new();
-        let etag_before = match cache.get(PEM_A, None).unwrap() {
+        let etag_before = match get(&cache, PEM_A, None) {
             JwksCacheResponse::Fresh { etag, .. } => etag,
             _ => unreachable!(),
         };
@@ -389,34 +450,14 @@ MCowBQYDK2VwAyEAAGCxCNpcTHjOYiJ3r54SLgtpqvhkRvAcFNq0MrqpoMU=
 
         // Same PEM, same deterministic kid/etag — invalidation just forces
         // a rebuild, it does not change the computed result.
-        let etag_after = match cache.get(PEM_A, None).unwrap() {
+        let etag_after = match get(&cache, PEM_A, None) {
             JwksCacheResponse::Fresh { etag, .. } => etag,
             _ => unreachable!(),
         };
         assert_eq!(etag_before, etag_after);
 
         // And conditional requests against the rebuilt entry still work.
-        let resp = cache.get(PEM_A, Some(&etag_after)).unwrap();
+        let resp = get(&cache, PEM_A, Some(&etag_after));
         assert_eq!(resp, JwksCacheResponse::NotModified { etag: etag_after });
-    }
-
-    #[test]
-    fn malformed_key_errors_without_poisoning_the_cache() {
-        let cache = JwksCache::new();
-
-        // Seed the cache with a good entry.
-        let good_etag = match cache.get(PEM_A, None).unwrap() {
-            JwksCacheResponse::Fresh { etag, .. } => etag,
-            _ => unreachable!(),
-        };
-
-        // A malformed PEM (not valid base64 / wrong length) must error...
-        let err = cache.get("not a real pem", None);
-        assert!(err.is_err());
-
-        // ...and must NOT have evicted the previously-good entry: the same
-        // good PEM still round-trips through the cache correctly afterward.
-        let resp = cache.get(PEM_A, Some(&good_etag)).unwrap();
-        assert_eq!(resp, JwksCacheResponse::NotModified { etag: good_etag });
     }
 }

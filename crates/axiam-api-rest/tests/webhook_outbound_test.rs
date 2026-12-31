@@ -70,8 +70,12 @@ async fn create_webhook(
 ) -> Uuid {
     // The stored secret is generated, not a literal.
     let plaintext = Uuid::new_v4().to_string();
-    let stored = service.encrypt_secret(&plaintext).expect("encrypt");
+    let id = Uuid::new_v4();
+    let stored = service
+        .encrypt_secret(tenant_id, id, &plaintext)
+        .expect("encrypt");
     repo.create(CreateWebhook {
+        id: Some(id),
         tenant_id,
         url: url.into(),
         events: vec![event.into()],
@@ -121,7 +125,7 @@ fn outbound_message(tenant_id: Uuid, target_id: Uuid) -> OutboundMessage {
 async fn emit_enqueues_one_webhook_message_per_matching_webhook() {
     let (db, tenant_id) = setup_db().await;
     let repo = SurrealWebhookRepository::new(db.clone());
-    let service = WebhookDeliveryService::new(repo.clone(), Some(enc_key()));
+    let service = WebhookDeliveryService::new(repo.clone(), Some(enc_key().into()));
 
     let a = create_webhook(
         &repo,
@@ -189,7 +193,7 @@ async fn emit_enqueues_one_webhook_message_per_matching_webhook() {
 async fn emit_survives_a_publisher_failure() {
     let (db, tenant_id) = setup_db().await;
     let repo = SurrealWebhookRepository::new(db.clone());
-    let service = WebhookDeliveryService::new(repo.clone(), Some(enc_key()));
+    let service = WebhookDeliveryService::new(repo.clone(), Some(enc_key().into()));
     create_webhook(
         &repo,
         &service,
@@ -217,7 +221,8 @@ async fn emit_survives_a_publisher_failure() {
 #[actix_rt::test]
 async fn the_service_is_the_webhook_deliverer() {
     let (db, _tenant_id) = setup_db().await;
-    let service = WebhookDeliveryService::new(SurrealWebhookRepository::new(db), Some(enc_key()));
+    let service =
+        WebhookDeliveryService::new(SurrealWebhookRepository::new(db), Some(enc_key().into()));
     let deliverer: Arc<dyn OutboundDeliverer> = Arc::new(service);
     assert_eq!(deliverer.kind(), OutboundKind::Webhook);
 }
@@ -229,7 +234,7 @@ async fn the_service_is_the_webhook_deliverer() {
 async fn a_blocked_target_is_a_retry() {
     let (db, tenant_id) = setup_db().await;
     let repo = SurrealWebhookRepository::new(db.clone());
-    let service = WebhookDeliveryService::new(repo.clone(), Some(enc_key()));
+    let service = WebhookDeliveryService::new(repo.clone(), Some(enc_key().into()));
     let id = create_webhook(
         &repo,
         &service,
@@ -252,7 +257,8 @@ async fn a_blocked_target_is_a_retry() {
 #[actix_rt::test]
 async fn an_unknown_webhook_is_a_retry() {
     let (db, tenant_id) = setup_db().await;
-    let service = WebhookDeliveryService::new(SurrealWebhookRepository::new(db), Some(enc_key()));
+    let service =
+        WebhookDeliveryService::new(SurrealWebhookRepository::new(db), Some(enc_key().into()));
 
     let outcome = service
         .deliver_attempt(&outbound_message(tenant_id, Uuid::new_v4()))

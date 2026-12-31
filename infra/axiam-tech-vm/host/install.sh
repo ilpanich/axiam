@@ -46,8 +46,14 @@ SWAP_GB="${SWAP_GB:-2}"
 DEPLOYMENT_OPERATORS="${DEPLOYMENT_OPERATORS:-}"
 PASSWORD_HASH_1_7_COMPAT="${PASSWORD_HASH_1_7_COMPAT:-}"
 AMQP_AUTHZ_REPLY_QUEUES="${AMQP_AUTHZ_REPLY_QUEUES:-}"
+JWT_PREVIOUS_KEYS_UNTIL="${JWT_PREVIOUS_KEYS_UNTIL:-}"
 AXIAM_DIR="$OP_HOME/axiam"
 CONF_DIR="$OP_HOME/axiam-tech"
+# shellcheck source-path=SCRIPTDIR source=at-rest.sh
+source "$HERE/at-rest.sh"
+# The form of the values AXIAM encrypts itself. Empty keeps what the VM has: a
+# line lost from install.env must not switch a VM back.
+AT_REST_FORMAT="${AT_REST_FORMAT:-$(at_rest_configured "$CONF_DIR")}"
 HOSTS=("$ISSUER_HOST" "$APEX_HOST" "www.$APEX_HOST")
 export DEBIAN_FRONTEND=noninteractive
 
@@ -58,15 +64,39 @@ render() { # render <template> <dest>: replace @VAR@ placeholders
         -e "s|@DEPLOYMENT_OPERATORS@|$DEPLOYMENT_OPERATORS|g" \
         -e "s|@PASSWORD_HASH_1_7_COMPAT@|$PASSWORD_HASH_1_7_COMPAT|g" \
         -e "s|@AMQP_AUTHZ_REPLY_QUEUES@|$AMQP_AUTHZ_REPLY_QUEUES|g" \
+        -e "s|@JWT_PREVIOUS_KEYS_UNTIL@|$JWT_PREVIOUS_KEYS_UNTIL|g" \
+        -e "s|@AT_REST_FORMAT@|$AT_REST_FORMAT|g" \
         -e '/: ""  # optional$/d' "$1" > "$2"
+}
+
+# envelope_only refuses every value in the 1.8 form, so a VM moves to it only
+# when none is left. One without a database has none.
+check_envelope_only() {
+    [[ "$AT_REST_FORMAT" == envelope_only && "$(at_rest_configured "$CONF_DIR")" != envelope_only ]] || return 0
+    local volumes
+    volumes="$(docker volume ls -q)" || die "Docker does not answer. Nothing was changed."
+    grep -qx docker_surrealdb-data <<<"$volumes" || return 0
+    as_op bash "$HERE/axiam-tech-data" format left new \
+        || die "AT_REST_FORMAT=envelope_only: the VM may still hold values in the 1.8 form (above), which would stop working. Nothing was changed.
+  Set AT_REST_FORMAT=\"envelope\" in host/install.env and run ./run.sh upgrade --encrypt-new-format.
+  When it reports that none is left, set envelope_only again."
 }
 
 # A value the server refuses would stop it at start, after the database has been
 # migrated. So the same rules are applied here, before anything changes.
 check_optional_settings() {
-    python3 - "$DEPLOYMENT_OPERATORS" "$PASSWORD_HASH_1_7_COMPAT" "$AMQP_AUTHZ_REPLY_QUEUES" <<'PY' || die "install.env: fix the setting named above. Nothing was changed."
-import re, sys, uuid
-operators, compat, queues = sys.argv[1:]
+    at_rest_check "$AT_REST_FORMAT" "$AXIAM_IMAGE_TAG" || die "install.env: fix AT_REST_FORMAT. Nothing was changed."
+    python3 - "$DEPLOYMENT_OPERATORS" "$PASSWORD_HASH_1_7_COMPAT" "$AMQP_AUTHZ_REPLY_QUEUES" "$JWT_PREVIOUS_KEYS_UNTIL" <<'PY' || die "install.env: fix the setting named above. Nothing was changed."
+import datetime, re, sys, uuid
+operators, compat, queues, until = sys.argv[1:]
+if until:
+    try:
+        ok = (re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)", until)
+              and datetime.datetime.fromisoformat(until))
+    except ValueError:
+        ok = None
+    if not ok:
+        sys.exit(f"JWT_PREVIOUS_KEYS_UNTIL: {until!r} is not an RFC 3339 time such as 2030-01-31T12:00:00Z")
 if operators:
     for entry in operators.split(","):
         if not re.fullmatch(r"\s*[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\s*", entry) or uuid.UUID(entry.strip()).int == 0:
@@ -279,7 +309,11 @@ stage_images() {
 # ── stack configuration (runbook §9.2, §9.3) ────────────────────────────────
 stage_config() {
     say "Stack configuration"
+    at_rest_guard "$CONF_DIR" "$AXIAM_IMAGE_TAG" || die "Nothing was changed."
+    check_envelope_only
     install -d -o "$OPERATOR" -g "$OPERATOR" -m 0700 "$CONF_DIR"
+    at_rest_mark "$CONF_DIR" "$AT_REST_FORMAT"   # before the setting that writes new values
+    [[ ! -f "$CONF_DIR/at-rest-new" ]] || chown "$OPERATOR:" "$CONF_DIR/at-rest-new"
     render "$HERE/compose.override.yml.tmpl" "$CONF_DIR/compose.override.yml"
     install -m 0644 "$HERE/window.override.yml" "$CONF_DIR/window.override.yml"
     # Read by Vault (another uid) once upgrade-stack has replaced it.
@@ -298,6 +332,7 @@ stage_config() {
     chown "$OPERATOR:" "$CONF_DIR/settings.env"; chmod 0600 "$CONF_DIR/settings.env"
     install -m 0755 "$HERE/axiam-tech-up" /usr/local/bin/axiam-tech-up
     install -m 0755 "$HERE/axiam-tech-data" /usr/local/bin/axiam-tech-data
+    install -m 0644 "$HERE/at-rest.sh" /usr/local/bin/at-rest.sh   # sourced by axiam-tech-data
 
     # client-ca.pem must exist and parse while client certificates are accepted.
     # Until the conformance CA arrives (runbook §11.2), it names a CA whose key
@@ -399,6 +434,12 @@ stage_verify() {
         if openssl s_client -connect "$ISSUER_HOST:$p" -servername "$ISSUER_HOST" -tls1_2 </dev/null >/dev/null 2>&1
             then flop ":$p must refuse TLS 1.2"; else pass ":$p refuses TLS 1.2"; fi
     done
+    # Post-quantum key exchange: ask the running Caddy, not the file. Ubuntu 24.04's
+    # openssl cannot offer the group itself (runbook §10 has a check from outside).
+    if curl -fsS http://localhost:2019/config/ 2>/dev/null \
+        | jq -e '[.apps.http.servers[]?.tls_connection_policies[]? | select(.match)]
+            | length > 0 and all(.curves[0] == "x25519mlkem768")' >/dev/null 2>&1
+        then pass ":443 prefers X25519MLKEM768"; else flop ":443 prefers X25519MLKEM768"; fi
     # After an upgrade: the containers run the release install.env names.
     local c img want
     for c in axiam-server axiam-frontend; do

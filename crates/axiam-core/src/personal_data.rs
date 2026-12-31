@@ -390,6 +390,15 @@ pub const USER_COLUMNS: &[UserColumn] = &[
                `directory_external_id` it belongs to the directory link, and \
                the account's status says the same.",
     },
+    UserColumn {
+        name: "directory_missing_since",
+        erasure: Some(Erasure::ToNone),
+        export: None,
+        note: "#1121 (schema v150): when a full directory sync first found \
+               the account's entry gone, written only by the server; the \
+               sign-in links are deleted a grace period later. Both erasure \
+               paths clear it. Not exported, like `directory_withdrawn_at`.",
+    },
 ];
 
 /// What erasing an account does to a store outside the `user` row.
@@ -592,7 +601,8 @@ mod tests {
              directory_external_id = NONE, \
              federation_provisioned_at = NONE, \
              no_password_version = NONE, \
-             directory_withdrawn_at = NONE"
+             directory_withdrawn_at = NONE, \
+             directory_missing_since = NONE"
         );
     }
 

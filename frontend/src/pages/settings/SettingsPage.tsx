@@ -61,7 +61,7 @@ import { DcrPolicyFields, DcrPolicySummary } from "./dcrPolicy";
 import { CimdPolicyFields, CimdPolicySummary } from "./cimdPolicy";
 import { ServerNamesFields, ServerNamesSummary } from "./serverNamesPolicy";
 import { SurfaceSwitches } from "./surfaceSwitches";
-import { SURFACE_LABELS } from "./policyText";
+import { NOT_IN_EFFECT, SURFACE_LABELS } from "./policyText";
 import { useAuthStore } from "@/stores/auth";
 
 // ─── Flat editable view-model (minutes where presented as minutes) ────────────
@@ -307,6 +307,7 @@ interface ToggleFieldProps {
   id: string;
   label: string;
   description?: string;
+  descriptionId?: string;
   checked: boolean;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
@@ -316,6 +317,7 @@ function ToggleField({
   id,
   label,
   description,
+  descriptionId,
   checked,
   disabled,
   onChange,
@@ -330,13 +332,14 @@ function ToggleField({
         type="checkbox"
         checked={checked}
         disabled={disabled}
+        aria-describedby={descriptionId}
         onChange={(e) => onChange(e.target.checked)}
         className="mt-0.5 h-4 w-4 rounded border-primary/40 bg-white/5 text-primary focus:ring-primary/40 disabled:opacity-50 disabled:cursor-not-allowed"
       />
       <div className="min-w-0">
         <span className="text-sm text-foreground">{label}</span>
         {description && (
-          <p className="text-xs text-muted-foreground mt-0.5">
+          <p id={descriptionId} className="text-xs text-muted-foreground mt-0.5">
             {description}
           </p>
         )}
@@ -758,6 +761,7 @@ export function SettingsPage() {
                 </Label>
                 <Input
                   id="access_token_lifetime_min"
+                  aria-describedby="access_token_lifetime_min-note"
                   type="number"
                   min={1}
                   max={1440}
@@ -769,6 +773,9 @@ export function SettingsPage() {
                     )
                   }
                 />
+                <p id="access_token_lifetime_min-note" className="text-xs text-muted-foreground">
+                  {NOT_IN_EFFECT.accessTokenLifetime}
+                </p>
               </div>
 
               <div className="space-y-2">
@@ -777,6 +784,7 @@ export function SettingsPage() {
                 </Label>
                 <Input
                   id="refresh_token_lifetime_days"
+                  aria-describedby="refresh_token_lifetime_days-note"
                   type="number"
                   min={1}
                   max={365}
@@ -788,6 +796,9 @@ export function SettingsPage() {
                     )
                   }
                 />
+                <p id="refresh_token_lifetime_days-note" className="text-xs text-muted-foreground">
+                  {NOT_IN_EFFECT.refreshTokenLifetime}
+                </p>
               </div>
             </div>
           ) : (
@@ -802,16 +813,26 @@ export function SettingsPage() {
                 value={data.lockout_duration_min}
                 unit="minutes"
               />
-              <NumberDisplay
-                label="Access token lifetime"
-                value={data.access_token_lifetime_min}
-                unit="minutes"
-              />
-              <NumberDisplay
-                label="Refresh token lifetime"
-                value={data.refresh_token_lifetime_days}
-                unit="days"
-              />
+              <div>
+                <NumberDisplay
+                  label="Access token lifetime"
+                  value={data.access_token_lifetime_min}
+                  unit="minutes"
+                />
+                <p className="text-xs text-muted-foreground">
+                  {NOT_IN_EFFECT.accessTokenLifetime}
+                </p>
+              </div>
+              <div>
+                <NumberDisplay
+                  label="Refresh token lifetime"
+                  value={data.refresh_token_lifetime_days}
+                  unit="days"
+                />
+                <p className="text-xs text-muted-foreground">
+                  {NOT_IN_EFFECT.refreshTokenLifetime}
+                </p>
+              </div>
             </div>
           )}
         </CardContent>
@@ -841,6 +862,7 @@ export function SettingsPage() {
                 </Label>
                 <Input
                   id="mfa_challenge_lifetime_min"
+                  aria-describedby="mfa_challenge_lifetime_min-note"
                   type="number"
                   min={1}
                   max={60}
@@ -852,16 +874,24 @@ export function SettingsPage() {
                     )
                   }
                 />
+                <p id="mfa_challenge_lifetime_min-note" className="text-xs text-muted-foreground">
+                  {NOT_IN_EFFECT.mfaChallengeLifetime}
+                </p>
               </div>
             </div>
           ) : (
             <div className="grid gap-4 sm:grid-cols-2">
               <BooleanDisplay label="MFA required" enabled={data.mfa_enforced} />
-              <NumberDisplay
-                label="MFA challenge lifetime"
-                value={data.mfa_challenge_lifetime_min}
-                unit="minutes"
-              />
+              <div>
+                <NumberDisplay
+                  label="MFA challenge lifetime"
+                  value={data.mfa_challenge_lifetime_min}
+                  unit="minutes"
+                />
+                <p className="text-xs text-muted-foreground">
+                  {NOT_IN_EFFECT.mfaChallengeLifetime}
+                </p>
+              </div>
             </div>
           )}
         </CardContent>
@@ -986,7 +1016,8 @@ export function SettingsPage() {
               <ToggleField
                 id="email_verification_required"
                 label="Require email verification"
-                description="Users must verify their email address before full access."
+                description={NOT_IN_EFFECT.emailVerificationRequired}
+                descriptionId="email_verification_required-note"
                 checked={data.email_verification_required}
                 onChange={(v) => setField("email_verification_required", v)}
               />
@@ -1011,26 +1042,37 @@ export function SettingsPage() {
               <ToggleField
                 id="admin_notifications_enabled"
                 label="Admin notifications"
-                description="Send security and system event notifications to admins."
+                description={NOT_IN_EFFECT.adminNotifications}
+                descriptionId="admin_notifications_enabled-note"
                 checked={data.admin_notifications_enabled}
                 onChange={(v) => setField("admin_notifications_enabled", v)}
               />
             </div>
           ) : (
             <div className="grid gap-4 sm:grid-cols-2">
-              <BooleanDisplay
-                label="Email verification required"
-                enabled={data.email_verification_required}
-              />
+              <div>
+                <BooleanDisplay
+                  label="Email verification required"
+                  enabled={data.email_verification_required}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {NOT_IN_EFFECT.emailVerificationRequired}
+                </p>
+              </div>
               <NumberDisplay
                 label="Default certificate validity"
                 value={data.default_cert_validity_days}
                 unit="days"
               />
-              <BooleanDisplay
-                label="Admin notifications"
-                enabled={data.admin_notifications_enabled}
-              />
+              <div>
+                <BooleanDisplay
+                  label="Admin notifications"
+                  enabled={data.admin_notifications_enabled}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {NOT_IN_EFFECT.adminNotifications}
+                </p>
+              </div>
             </div>
           )}
         </CardContent>

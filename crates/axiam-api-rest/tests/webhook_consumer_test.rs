@@ -221,9 +221,10 @@ async fn webhook_consumer_retries_then_dlqs_and_audits_end_to_end() {
 
     let webhook_repo = SurrealWebhookRepository::new(db.clone());
     let webhook_delivery =
-        WebhookDeliveryService::new(webhook_repo.clone(), Some(TEST_WEBHOOK_ENC_KEY));
+        WebhookDeliveryService::new(webhook_repo.clone(), Some(TEST_WEBHOOK_ENC_KEY.into()));
+    let id = Uuid::new_v4();
     let encrypted_secret = webhook_delivery
-        .encrypt_secret("test-webhook-secret")
+        .encrypt_secret(tenant_id, id, "test-webhook-secret")
         .expect("encrypt test secret");
 
     // Deliberately a loopback URL — `deliver_once`'s SSRF guard
@@ -232,6 +233,7 @@ async fn webhook_consumer_retries_then_dlqs_and_audits_end_to_end() {
     // any externally-reachable sink (see module docs).
     let webhook = webhook_repo
         .create(CreateWebhook {
+            id: Some(id),
             tenant_id,
             url: "https://127.0.0.1:9/webhook-consumer-test".into(),
             events: vec!["user.created".into()],

@@ -10,7 +10,9 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::extractors::body::DeferredJson;
 use crate::network_gate::{self, CacheFlush};
+use crate::read_or_return;
 use crate::state::AppState;
 use axiam_authz::network_gate::NetworkWrite;
 
@@ -53,12 +55,12 @@ pub async fn create<C: Connection + Clone>(
     principal: AuthenticatedPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateResourceRequest>,
+    body: DeferredJson<CreateResourceRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("resources:create", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     // §4.1: the reserved `/network` subtree is written only through the network
     // routes — no `network_*` type, nothing under a reserved node.
     let _cleared = network_gate::authorize(
@@ -194,12 +196,12 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<UpdateResourceRequest>,
+    body: DeferredJson<UpdateResourceRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("resources:update", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let resource_id = path.into_inner();
     // §4.1: moving a resource is the one way to change access under
     // deny-override without changing a rule, so nothing moves into, out of or

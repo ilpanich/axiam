@@ -154,6 +154,7 @@ async fn create_webauthn(
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap();

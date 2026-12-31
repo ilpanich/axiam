@@ -107,7 +107,9 @@ impl InvalidationEvent {
 ///    event did **not** reach the broker (no publisher confirm). The caller —
 ///    `AuthorizationEngine::invalidate_*` — propagates that to the mutation
 ///    handler, which turns it into a 503. A revocation whose fan-out did not
-///    happen must not be reported to the operator as a success.
+///    happen must not be reported to the operator as a success. The event is
+///    retried by [`RetryingBroadcaster`](crate::RetryingBroadcaster), which
+///    `axiam-server` puts around the transport.
 /// 3. **Authenticate.** The event is a control-plane instruction; sign it
 ///    rather than trusting broker ACLs alone.
 ///

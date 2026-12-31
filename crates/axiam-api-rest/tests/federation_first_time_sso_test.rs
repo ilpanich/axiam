@@ -80,9 +80,7 @@ use wiremock::{Mock, ResponseTemplate};
 mod returning_user;
 use returning_user::ReturningUser;
 
-#[path = "support/mock_idp.rs"]
-mod mock_idp;
-use mock_idp::MockServer;
+use axiam_test_support::MockServer;
 
 type TestDb = surrealdb::engine::local::Db;
 
@@ -273,7 +271,7 @@ macro_rules! test_app {
                             state.user_repo.clone(),
                             state.http_client.clone(),
                             std::sync::Arc::clone(&state.jwks_cache),
-                            TEST_FED_ENC_KEY,
+                            TEST_FED_ENC_KEY.into(),
                         )
                         // #877: as the composition root attaches it.
                         .with_tenant_admission(Arc::new(state.tenant_repo.clone())),

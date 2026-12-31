@@ -208,3 +208,46 @@ async fn what_the_row_carried_before_the_upgrade_is_disregarded() {
         .unwrap();
     assert!(w.read(&user).await.locked_until.is_some());
 }
+
+/// The accounts a repository reports as locked.
+#[derive(Default)]
+struct Reported(std::sync::Mutex<Vec<(Uuid, bool)>>);
+
+impl axiam_core::models::account_lockout::AccountLockoutSink for Reported {
+    fn locked_out(&self, lockout: axiam_core::models::account_lockout::AccountLockout) {
+        assert!(lockout.locked_until > chrono::Utc::now());
+        self.0
+            .lock()
+            .unwrap()
+            .push((lockout.user_id, lockout.charged_in_advance));
+    }
+}
+
+/// A lockout is reported by the attempt that causes it and by no later one,
+/// never for an account that cannot be locked, and with whether the attempt
+/// was charged in advance.
+#[tokio::test]
+async fn a_lockout_is_reported_once_by_the_attempt_that_causes_it() {
+    let mut f = World::new().await;
+    let reported = std::sync::Arc::new(Reported::default());
+    f.users = f.users.clone().with_lockout_sink(reported.clone());
+    let owner = f.user("owner").await;
+    let provisioned = f.provisioned("provisioned").await;
+
+    f.fail(&owner, THRESHOLD - 1).await;
+    f.fail(&provisioned, THRESHOLD + 2).await;
+    assert!(reported.0.lock().unwrap().is_empty());
+    f.fail(&owner, 3).await;
+    assert_eq!(*reported.0.lock().unwrap(), [(owner.id, false)]);
+
+    let second = f.user("second").await;
+    f.fail(&second, THRESHOLD - 1).await;
+    f.users
+        .increment_failed_logins_in_advance(f.tenant_id, second.id, THRESHOLD, 900, 2.0, 3600)
+        .await
+        .unwrap();
+    assert_eq!(
+        *reported.0.lock().unwrap(),
+        [(owner.id, false), (second.id, true)]
+    );
+}

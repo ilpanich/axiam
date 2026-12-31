@@ -13,7 +13,7 @@ use actix_web::dev::Payload;
 use actix_web::web;
 use actix_web::{HttpMessage, HttpRequest};
 use axiam_auth::config::AuthConfig;
-use axiam_auth::machine::MachineAdmission;
+use axiam_auth::machine::{MachineAdmission, TokenPrincipal};
 use axiam_auth::token::{
     AUD_M2M, AUD_USER, AccessTokenClaims, CachedUserIdentity, SubjectKind, ValidatedClaims,
     validate_access_token,
@@ -422,26 +422,29 @@ pub(crate) async fn admit_principal_tenant(
 }
 
 /// The registered [`MachineAdmission`], if any.
-fn machine_admission_of(req: &HttpRequest) -> Option<Arc<dyn MachineAdmission>> {
+pub(crate) fn machine_admission_of(req: &HttpRequest) -> Option<Arc<dyn MachineAdmission>> {
     req.app_data::<web::Data<Arc<dyn MachineAdmission>>>()
         .map(|d| d.get_ref().clone())
 }
 
-/// H-026: refuse a machine token whose service account is disabled or gone, or
-/// whose OAuth2 client is deleted ([`axiam_auth::machine`]).
+/// H-026, #1112: refuse a token whose service account is disabled or gone or had
+/// its secret rotated since, and any token, a user's too, whose OAuth2 client is
+/// deleted ([`axiam_auth::machine`]).
 ///
-/// The machine counterpart of the session check: no session backs these tokens,
-/// so without it one stays good until its `exp`. A datastore error refuses too.
+/// The machine counterpart of the session check: no session backs a machine
+/// token, and a deleted client does not end the user's session, so without it
+/// such a token stays good until its `exp`. `tenant_id` is the principal's own
+/// tenant, not the one a request acts on. A datastore error refuses too.
 /// Without a registered check nothing is asked, as the session check is skipped
 /// without a validator; the composition root registers both.
-async fn admit_machine_principal(
+pub(crate) async fn admit_machine_principal(
     machines: Option<&Arc<dyn MachineAdmission>>,
     tenant_id: Uuid,
     claims: &AccessTokenClaims,
 ) -> Result<(), AxiamApiError> {
     match machines {
         Some(machines) => Ok(machines
-            .admit(tenant_id, claims.sub_kind, &claims.sub)
+            .admit(tenant_id, TokenPrincipal::of(claims))
             .await?),
         None => Ok(()),
     }
@@ -456,19 +459,13 @@ async fn admit_machine_principal(
 pub(crate) async fn admit_client_token(
     req: &HttpRequest,
     tenant_id: Uuid,
-    client_id: &str,
+    claims: &AccessTokenClaims,
 ) -> Result<(), AxiamApiError> {
     let tenants = req
         .app_data::<web::Data<Arc<dyn TenantScopeResolver>>>()
         .map(|d| d.get_ref().clone());
-    let machines = machine_admission_of(req);
     admit_principal_tenant(tenants.as_ref(), tenant_id).await?;
-    if let Some(machines) = machines {
-        machines
-            .admit(tenant_id, SubjectKind::OAuth2Client, client_id)
-            .await?;
-    }
-    Ok(())
+    admit_machine_principal(machine_admission_of(req).as_ref(), tenant_id, claims).await
 }
 
 /// Object-safe lookup of how far a principal's roles reach across the tenants
@@ -637,7 +634,8 @@ impl actix_web::FromRequest for AuthenticatedUser {
 /// **not** mint for an OAuth2 client (T-447, #681).
 ///
 /// For an approval surface — the device verification page, the OIDC
-/// scope-consent grant and withdraw (`/account/consents/oidc-scopes`, S-3),
+/// scope-consent grant and withdraw (`/account/consents/oidc-scopes`, S-3), the
+/// consent screen's client lookup (`/account/consents/oidc-client`, #1114),
 /// and the GDPR export request, export download and erasure request
 /// (`/account/export`, `/account/export/{token}`, `/account/delete`, S-3b), and
 /// the credential-management routes (WebAuthn registration start and finish,
@@ -694,6 +692,7 @@ enum Admit {
 struct RequestScopeHandles {
     validator: Option<Arc<dyn SessionValidator>>,
     tenants: Option<Arc<dyn TenantScopeResolver>>,
+    machines: Option<Arc<dyn MachineAdmission>>,
     reach: Option<Arc<dyn PrincipalReachResolver>>,
     requested_tenant: Option<Uuid>,
     /// SA-13 (OD-13b): what the request would do to the tenant it acts on.
@@ -722,6 +721,7 @@ impl RequestScopeHandles {
             tenants: req
                 .app_data::<web::Data<Arc<dyn TenantScopeResolver>>>()
                 .map(|d| d.get_ref().clone()),
+            machines: machine_admission_of(req),
             reach: req
                 .app_data::<web::Data<Arc<dyn PrincipalReachResolver>>>()
                 .map(|d| d.get_ref().clone()),
@@ -752,6 +752,7 @@ impl RequestScopeHandles {
         let Self {
             validator,
             tenants,
+            machines,
             reach,
             requested_tenant,
             request_kind,
@@ -765,17 +766,24 @@ impl RequestScopeHandles {
         // credential itself, so its refusal is recorded on the request for the
         // shared rate-limit counter's refund. The active-tenant decision below
         // is about a principal already admitted, and is not.
-        let account = match admit_credential(
-            &user,
-            admit,
-            dpop,
-            replay_guard,
-            validator,
-            prefetch_account,
-            tenants.as_ref(),
-        )
-        .await
-        {
+        let admitted = async {
+            let account = admit_credential(
+                &user,
+                admit,
+                dpop,
+                replay_guard,
+                validator,
+                prefetch_account,
+                tenants.as_ref(),
+            )
+            .await?;
+            // #1112: a token issued through a client that is deleted since.
+            admit_machine_principal(machines.as_ref(), user.principal_tenant_id, &user.claims.0)
+                .await?;
+            Ok(account)
+        }
+        .await;
+        let account = match admitted {
             Ok(account) => account,
             Err(refusal) => return Err(refused(&request, refusal)),
         };
@@ -2054,7 +2062,6 @@ impl actix_web::FromRequest for AuthenticatedPrincipal {
         // Read after `extract_principal` has run, which is the order the user
         // extractor establishes: the DPoP stash does not exist before it.
         let handles = RequestScopeHandles::read(req);
-        let machines = machine_admission_of(req);
 
         Box::pin(async move {
             match start? {
@@ -2079,7 +2086,7 @@ impl actix_web::FromRequest for AuthenticatedPrincipal {
                         .await
                         .map_err(|e| mark_refused(&request, e))?;
                     admit_machine_principal(
-                        machines.as_ref(),
+                        handles.machines.as_ref(),
                         principal.principal_tenant_id,
                         &principal.claims.0,
                     )
@@ -2140,6 +2147,11 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
             opaque_session_key: None,
             opaque_setup_key: None,
             federation_encryption_key: None,
+            mfa_encryption_key_previous: None,
+            federation_encryption_key_previous: None,
+            opaque_session_key_previous: None,
+            opaque_setup_key_previous: None,
+            at_rest_format: Default::default(),
             allow_missing_aud_as_user: true,
             cookie_secure: true,
             mfa_challenge_lifetime_secs: 300,
@@ -2161,8 +2173,10 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
             webauthn_rp_id: "localhost".into(),
             webauthn_rp_origin: "http://localhost:8090".into(),
             webauthn_rp_name: "AXIAM-Test".into(),
-            jwt_encoding_key: None,
-            jwt_decoding_key: None,
+            jwt_keyring: None,
+            jwt_next_public_keys_pem: String::new(),
+            jwt_previous_public_keys_pem: String::new(),
+            jwt_previous_keys_until: String::new(),
             hibp_breaker_threshold: 5,
             hibp_breaker_cooldown_secs: 30,
             max_concurrent_hashes: 0,

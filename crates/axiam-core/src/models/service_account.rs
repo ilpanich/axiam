@@ -28,6 +28,11 @@ pub struct ServiceAccount {
     /// HMAC-SHA256 hashed client secret.
     pub client_secret_hash: String,
     pub status: UserStatus,
+    /// Set by a rotation of the secret (#1112): a token of this account whose
+    /// `iat` is not in a later second is refused. `None` while the secret was
+    /// never rotated, or only by a release before 1.9.
+    #[serde(default)]
+    pub tokens_valid_after: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

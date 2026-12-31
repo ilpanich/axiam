@@ -342,6 +342,11 @@ code after the password. A code is accepted once, so each command needs a fresh 
 needs a browser: an administrator with only a passkey must enrol TOTP as well, or provision with
 a bearer in `AXIAM_ADMIN_TOKEN`.
 
+### Expired client certificates
+
+The conformance client certificates last 30 days. `just conformance-renew-certs` renews the expired
+ones and updates the thumbprint registered for the self-signed client.
+
 ### The CIBA hint cap, and a CIBA run
 
 A run that drives CIBA — a FAPI-CIBA plan (none is in `conformance/plans/` yet;

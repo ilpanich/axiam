@@ -337,6 +337,16 @@ export function MfaManagementPage() {
       header: "Name",
     },
     {
+      key: "algorithm",
+      header: "Algorithm",
+      render: (row) => (
+        <span className="text-muted-foreground text-xs font-mono">
+          {row.algorithm ?? "—"}
+        </span>
+      ),
+      width: "w-28",
+    },
+    {
       key: "created_at",
       header: "Added",
       render: (row) => (

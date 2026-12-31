@@ -1,0 +1,70 @@
+# The `axiam-server rekey` Job (k8s/server/rekey-job.yml) needs the datastore and
+# Vault, and nothing else. It has a label of its own, not `component: server`, so
+# that the Service never sends it traffic; so it needs both ends of both paths
+# here (SEC-053). DNS egress is already open to every pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rekey-egress
+  namespace: axiam
+spec:
+  podSelector:
+    matchLabels:
+      component: rekey
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              component: surrealdb
+      ports:
+        - protocol: TCP
+          port: 8000
+    - to:
+        - podSelector:
+            matchLabels:
+              component: vault
+      ports:
+        - protocol: TCP
+          port: 8200
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-rekey-to-surrealdb
+  namespace: axiam
+spec:
+  podSelector:
+    matchLabels:
+      component: surrealdb
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              component: rekey
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-rekey-to-vault
+  namespace: axiam
+spec:
+  podSelector:
+    matchLabels:
+      component: vault
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              component: rekey
+      ports:
+        - protocol: TCP
+          port: 8200

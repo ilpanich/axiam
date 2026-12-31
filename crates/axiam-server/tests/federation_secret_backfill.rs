@@ -8,6 +8,7 @@
 //! 4. Is idempotent — second invocation returns 0 migrations.
 //! 5. Decryption round-trips correctly.
 
+use axiam_core::at_rest::Location;
 use axiam_db::{SurrealAuditLogRepository, SurrealFederationConfigRepository, run_migrations};
 use axiam_federation::secrets::{
     current_key_version, decrypt_client_secret, migrate_plaintext_federation_secrets,
@@ -108,7 +109,7 @@ async fn backfill_encrypts_plaintext_secret_and_is_idempotent() {
     assert!(before.client_secret_key_version.is_none());
 
     // --- Run the migration ---
-    let migrated = migrate_plaintext_federation_secrets(&fed_repo, &audit_repo, &TEST_KEY)
+    let migrated = migrate_plaintext_federation_secrets(&fed_repo, &audit_repo, &TEST_KEY.into())
         .await
         .expect("migration must succeed");
     assert_eq!(migrated, 1, "exactly 1 row should be migrated");
@@ -150,16 +151,18 @@ async fn backfill_encrypts_plaintext_secret_and_is_idempotent() {
     );
 
     // Decryption must round-trip correctly.
-    let decrypted =
-        decrypt_client_secret(&TEST_KEY, nonce, ciphertext).expect("decryption must succeed");
+    let at = Location::federation_client_secret(tenant_id, config_id);
+    let decrypted = decrypt_client_secret(&TEST_KEY.into(), &at, Some(nonce), ciphertext)
+        .expect("decryption must succeed");
     assert_eq!(
         decrypted, "supersecret",
         "decrypted value must match original"
     );
 
     // --- Idempotency: second run returns 0 ---
-    let migrated_again = migrate_plaintext_federation_secrets(&fed_repo, &audit_repo, &TEST_KEY)
-        .await
-        .expect("second migration must succeed");
+    let migrated_again =
+        migrate_plaintext_federation_secrets(&fed_repo, &audit_repo, &TEST_KEY.into())
+            .await
+            .expect("second migration must succeed");
     assert_eq!(migrated_again, 0, "second run must be a no-op");
 }

@@ -50,6 +50,8 @@ use zeroize::Zeroizing;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::body::DeferredJson;
+use crate::read_or_return;
 use crate::state::AppState;
 
 /// Audit action: a stream was registered.
@@ -577,14 +579,14 @@ pub async fn create_stream<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
-    body: web::Json<SsfStreamInput>,
+    body: DeferredJson<SsfStreamInput>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("ssf_streams:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let tenant_id = path.into_inner();
     require_own_tenant(&user, tenant_id, "register an SSF stream")?;
-    let input = body.into_inner();
+    let input = read_or_return!(body).into_inner();
     if input.clear_authorization_header {
         return Err(validation(
             "clear_authorization_header applies to an update only",
@@ -707,14 +709,14 @@ pub async fn update_stream<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<(Uuid, Uuid)>,
-    body: web::Json<SsfStreamInput>,
+    body: DeferredJson<SsfStreamInput>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("ssf_streams:write", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let (tenant_id, stream_id) = path.into_inner();
     require_own_tenant(&user, tenant_id, "replace an SSF stream")?;
-    let input = body.into_inner();
+    let input = read_or_return!(body).into_inner();
     let checked = check_values(&input)?;
     let old = state.ssf.stream_repo.get(tenant_id, stream_id).await?;
     if input.receiver_client_id != old.receiver_client_id {

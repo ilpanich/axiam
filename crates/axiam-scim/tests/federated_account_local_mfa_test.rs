@@ -179,6 +179,8 @@ async fn admin(db: &Surreal<TestDb>, tenant_id: Uuid) -> Uuid {
 async fn link_to_idp(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid) {
     let config = SurrealFederationConfigRepository::new(db.clone())
         .create(CreateFederationConfig {
+            id: None,
+            encrypted_client_secret: None,
             tenant_id,
             provider: "Google".into(),
             protocol: FederationProtocol::OidcConnect,

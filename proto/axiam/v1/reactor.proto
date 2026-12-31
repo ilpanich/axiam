@@ -74,7 +74,8 @@ message CreateReactorRequest {
   string description = 2;
   // Event names from the registry (`ListReactorEvents`).
   repeated string events = 3;
-  // "intercept" | "listen".
+  // "intercept" | "listen". An enabled "listen" registration is refused
+  // (UNAVAILABLE): nothing is sent to listeners yet.
   string mode = 4;
   int32 priority = 5;
   // 0 (unset) takes the 500 ms server default. Refused outside 1..=5000.
@@ -118,6 +119,8 @@ message UpdateReactorRequest {
   // list is meaningfully different from leaving it alone.
   repeated string events = 4;
   bool events_set = 5;
+  // As in CreateReactorRequest: a result that is an enabled "listen"
+  // registration is refused.
   optional string mode = 6;
   optional int32 priority = 7;
   optional uint32 timeout_ms = 8;

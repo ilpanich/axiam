@@ -348,7 +348,7 @@ impl World {
     }
 
     fn repo(&self) -> SurrealScimTargetRepository<TestDb> {
-        SurrealScimTargetRepository::new(self.db.clone(), Some(self.sealing))
+        SurrealScimTargetRepository::new(self.db.clone(), Some(self.sealing.into()))
     }
 
     fn states(&self) -> SurrealScimTargetStateRepository<TestDb> {

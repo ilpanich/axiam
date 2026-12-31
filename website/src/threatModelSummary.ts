@@ -61,18 +61,18 @@ export interface ThreatModelSummary {
 }
 
 export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
- "version": "2.50.0",
+ "version": "2.51.0",
  "diagramCount": 10,
  "total": 578,
- "open": 22,
- "mitigated": 546,
+ "open": 25,
+ "mitigated": 543,
  "notApplicable": 10,
  "areas": [
   {
    "id": 0,
    "title": "System diagram",
    "total": 42,
-   "open": 2,
+   "open": 3,
    "notApplicable": 0
   },
   {
@@ -107,14 +107,14 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
    "id": 5,
    "title": "PKI, certificates & IoT device identity",
    "total": 39,
-   "open": 1,
+   "open": 2,
    "notApplicable": 0
   },
   {
    "id": 6,
    "title": "Audit, webhooks, email & notifications",
    "total": 60,
-   "open": 2,
+   "open": 3,
    "notApplicable": 0
   },
   {
@@ -149,7 +149,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   {
    "name": "Tampering",
    "total": 104,
-   "open": 1,
+   "open": 4,
    "notApplicable": 2
   },
   {
@@ -187,13 +187,13 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   {
    "name": "High",
    "total": 217,
-   "open": 10,
+   "open": 12,
    "notApplicable": 6
   },
   {
    "name": "Medium",
    "total": 258,
-   "open": 8,
+   "open": 9,
    "notApplicable": 3
   },
   {
@@ -235,6 +235,16 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
    "residualRisk": "Not addressed by AXIAM itself. Deployment guidance: encrypt backups at rest, restrict snapshot IAM, and treat backup media as in-scope for the same access review as the live cluster."
   },
   {
+   "number": 19,
+   "title": "Audit record tampering or selective deletion",
+   "category": "Tampering",
+   "severity": "High",
+   "diagramId": 0,
+   "area": "System diagram",
+   "element": "Audit log (append-only)",
+   "residualRisk": "**Open** (reopened 2026-12-29, model 2.51.0; automatic signing is planned, ilpanich/axiam#1142). What exists: AXIAM offers no operation that edits or deletes an audit entry. Rows are removed only by the retention sweep and by the purge of a deleted tenant, and rewritten only by the Art. 17 erasure, which replaces the erased person's identifiers. The table permissions of `audit_log` do not bind the root sign-in the server uses (`crates/axiam-db/src/connection.rs`), so whoever holds the datastore credential or can write to the database can change or remove entries, and nothing in AXIAM detects it. Nothing is signed automatically: `POST /api/v1/pgp-keys/sign-audit-batch` signs the entries it is asked for and returns a signed message holding them, which AXIAM does not store. Until #1142: request signatures on a schedule and keep the responses, and a copy of the signing public key, outside AXIAM, and ship the audit log to a write-once store. The earlier text of this entry said that the table permissions and signed batches made a change detectable; neither was so."
+  },
+  {
    "number": 94,
    "title": "Key extracted from device firmware or flash",
    "category": "Spoofing",
@@ -243,6 +253,16 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
    "area": "PKI, certificates & IoT device identity",
    "element": "IoT device",
    "residualRisk": "Outside AXIAM's control: private keys are generated for the device and returned once, never stored server-side, but hardware protection is the integrator's responsibility. AXIAM limits the blast radius with per-device certificates, a maximum validity policy and immediate revocation."
+  },
+  {
+   "number": 103,
+   "title": "Substituted PGP key invalidates audit tamper-evidence",
+   "category": "Tampering",
+   "severity": "High",
+   "diagramId": 5,
+   "area": "PKI, certificates & IoT device identity",
+   "element": "OpenPGP key service (signing and encryption on request)",
+   "residualRisk": "**Open** (reopened 2026-12-29, model 2.51.0; automatic signing is planned, ilpanich/axiam#1142). What exists: generating and revoking PGP keys is permissioned (`pgp_keys:generate`, `pgp_keys:revoke`), scoped to the tenant and recorded in the audit log like other state-changing requests, and a signature verifies only against the key that made it. What does not: AXIAM verifies no batch and pins no key fingerprint. It signs with the tenant's newest active audit-signing key, so an account allowed to generate keys can replace the signer, and the rows that record it are in the log T-19 describes. Until #1142: record the public key and its fingerprint outside AXIAM when the key is created, verify every kept batch against that copy, treat a batch signed by another key as an incident, and grant `pgp_keys:generate` narrowly. The earlier text of this entry said that verification pins the fingerprint recorded with the batch; AXIAM has no such verification."
   },
   {
    "number": 124,
@@ -333,6 +353,16 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
    "area": "System diagram",
    "element": "Ingress / TLS 1.3 termination",
    "residualRisk": "Partly outside the application boundary: AXIAM enforces per-IP and per-user rate limits and Argon2 backpressure, but edge-level protection (WAF, connection limits, autoscaling) is a deployment responsibility and is not shipped with AXIAM."
+  },
+  {
+   "number": 111,
+   "title": "Signing gap leaves a batch unattested",
+   "category": "Tampering",
+   "severity": "Medium",
+   "diagramId": 6,
+   "area": "Audit, webhooks, email & notifications",
+   "element": "Audit batch signing (on request)",
+   "residualRisk": "**Open** (reopened 2026-12-29, model 2.51.0; automatic signing is planned, ilpanich/axiam#1142). Nothing signs audit entries automatically, so every entry is unattested until somebody requests a signature for it. The signature is not stored (the `audit_signature` table is defined and nothing writes it), and no notification or report names entries that were never signed. A signing request that fails answers its caller with an error and raises no notification; the earlier text of this entry said it raised a compliance notification, and no such notification exists. Until #1142: run the signing on a schedule of your own, record which `entry_ids` each kept response covers, and alert on that job's failures."
   },
   {
    "number": 123,

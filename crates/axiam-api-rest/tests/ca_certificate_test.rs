@@ -844,8 +844,9 @@ async fn a_ca_revocation_vault_refuses_still_stands_and_is_audited() {
     use axiam_core::ca_keys::CaKeyCustody;
     use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
     use axiam_core::repository::CaCertificateRepository;
+    use axiam_test_support::MockServer;
     use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{Mock, ResponseTemplate};
 
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();

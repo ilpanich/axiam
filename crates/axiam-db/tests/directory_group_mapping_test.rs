@@ -51,7 +51,7 @@ async fn setup() -> Surreal<Db> {
 }
 
 fn config_repo(db: &Surreal<Db>) -> SurrealDirectoryConfigRepository<Db> {
-    SurrealDirectoryConfigRepository::new(db.clone(), Some(key()))
+    SurrealDirectoryConfigRepository::new(db.clone(), Some(key().into()))
 }
 
 fn input(tenant_id: Uuid, mappings: Vec<GroupMapping>) -> NewDirectoryConfig {
@@ -72,6 +72,7 @@ fn input(tenant_id: Uuid, mappings: Vec<GroupMapping>) -> NewDirectoryConfig {
         group_nesting_depth: 3,
         group_mappings: mappings,
         sync_interval_secs: 900,
+        link_deletion_grace_days: 7,
         jit_provisioning: true,
         trust_anchors_pem: vec![],
     }

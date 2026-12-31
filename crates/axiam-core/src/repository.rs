@@ -74,7 +74,7 @@ use crate::models::{
     user::{
         CreateDirectoryAccount, CreateUser, IdentityCollision, ReplacedAddress, UpdateUser, User,
     },
-    webauthn_credential::{CreateWebauthnCredential, WebauthnCredential},
+    webauthn_credential::{CreateWebauthnCredential, WebauthnCredential, WebauthnCredentialPage},
     webauthn_policy::WebauthnAttestationPolicy,
     webhook::{CreateWebhook, UpdateWebhook, Webhook},
 };
@@ -497,6 +497,29 @@ pub trait UserRepository: Send + Sync {
         backoff_multiplier: f64,
         max_lockout_secs: i64,
     ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// [`Self::increment_failed_logins`] for an attempt whose outcome is not
+    /// known yet and which [`Self::refund_failed_login`] may take back. The
+    /// write is the same; only the report of a lockout says so
+    /// ([`crate::models::account_lockout::AccountLockout::charged_in_advance`]).
+    fn increment_failed_logins_in_advance(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        lockout_threshold: u32,
+        base_lockout_secs: i64,
+        backoff_multiplier: f64,
+        max_lockout_secs: i64,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        self.increment_failed_logins(
+            tenant_id,
+            user_id,
+            lockout_threshold,
+            base_lockout_secs,
+            backoff_multiplier,
+            max_lockout_secs,
+        )
+    }
 
     /// Write the row of a locked account that was just refused, without
     /// counting the attempt or touching the lock (S2-R1).
@@ -1073,11 +1096,62 @@ pub trait UserRepository: Send + Sync {
         }
     }
 
+    /// The tenant's directory accounts whose entry a full run has found gone,
+    /// with when it first did (#1121).
+    ///
+    /// The default implementation refuses.
+    fn list_missing_directory_accounts(
+        &self,
+        _tenant_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<Vec<(Uuid, DateTime<Utc>)>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
+    /// Record that the entry `external_id` was not found at `seen_at`, unless a
+    /// time is recorded already, and return the recorded one. `None` when the
+    /// account no longer carries that marker.
+    ///
+    /// The default implementation refuses.
+    fn mark_directory_account_missing(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+        _external_id: &str,
+        _seen_at: DateTime<Utc>,
+    ) -> impl Future<Output = AxiamResult<Option<DateTime<Utc>>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
+    /// The entry is there again: forget when it was found gone.
+    ///
+    /// The default implementation refuses.
+    fn clear_directory_account_missing(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
     /// Delete the federation links of a directory account whose entry has
     /// vanished (H-135), returning how many went. Decided inside the
     /// transaction that deletes: nothing goes unless the account still carries
-    /// the marker `external_id` the directory was asked about **and** is still
-    /// `Inactive`, so an account re-enabled meanwhile keeps its links.
+    /// the marker `external_id` the directory was asked about, is still
+    /// `Inactive` **and** still records `missing_since`, the time the caller
+    /// read, so an account re-enabled or an entry seen again meanwhile keeps
+    /// its links.
     ///
     /// The default implementation refuses.
     fn delete_links_of_vanished_directory_account(
@@ -1085,6 +1159,7 @@ pub trait UserRepository: Send + Sync {
         _tenant_id: Uuid,
         _user_id: Uuid,
         _external_id: &str,
+        _missing_since: DateTime<Utc>,
     ) -> impl Future<Output = AxiamResult<usize>> + Send {
         async {
             Err(AxiamError::Internal(
@@ -1121,8 +1196,9 @@ pub trait UserRepository: Send + Sync {
 /// reaches the tenant, no role applies) and never made the read.
 #[derive(Debug)]
 pub struct AuthorizationInputs {
-    /// As [`RoleRepository::get_user_role_assignments`] returns them.
-    pub assignments: Vec<RoleAssignment>,
+    /// As [`RoleRepository::acting_role_assignments`] returns them: `None` for a
+    /// subject whose account may not act.
+    pub assignments: Option<Vec<RoleAssignment>>,
     /// As [`ResourceRepository::get_ancestors`] returns them, error included
     /// (a hierarchy deeper than the cap is refused as a possible cycle).
     pub ancestors: AxiamResult<Vec<Resource>>,
@@ -1197,10 +1273,31 @@ pub trait RoleRepository: Send + Sync {
         user_id: Uuid,
     ) -> impl Future<Output = AxiamResult<Vec<RoleAssignment>>> + Send;
 
+    /// The role assignments an authorization check may count for `subject_id`
+    /// (#1113): those of [`Self::get_user_role_assignments`], if the account may
+    /// act.
+    ///
+    /// `Ok(None)` when it may not: a user whose status [shuts it out], or a
+    /// service account that is not `Active`. A subject that has no record in
+    /// `tenant_id` has no assignments, whatever edges still name it. A lockout
+    /// after wrong passwords is not a status, and changes nothing here.
+    ///
+    /// For a decision only. A caller that manages or cleans up the assignments
+    /// of an account that may not act needs [`Self::get_user_role_assignments`].
+    /// Required, without a default, so that no implementation can leave the
+    /// status out unnoticed.
+    ///
+    /// [shuts it out]: crate::models::user::UserStatus::shuts_out
+    fn acting_role_assignments(
+        &self,
+        tenant_id: Uuid,
+        subject_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<Option<Vec<RoleAssignment>>>> + Send;
+
     /// Everything one uncached authorization check reads, in one round trip.
     ///
     /// The same three reads the engine otherwise makes in sequence —
-    /// [`Self::get_user_role_assignments`] in `assignment_tenant_id`,
+    /// [`Self::acting_role_assignments`] in `assignment_tenant_id`,
     /// [`ResourceRepository::get_ancestors`] of `resource_id` in `tenant_id`,
     /// and [`PermissionRepository::get_role_permission_grants_for_roles`] in
     /// `assignment_tenant_id` — answered by one request to the datastore. The
@@ -1668,7 +1765,8 @@ pub trait ServiceAccountRepository: Send + Sync {
         tenant_id: Uuid,
         pagination: Pagination,
     ) -> impl Future<Output = AxiamResult<PaginatedResult<ServiceAccount>>> + Send;
-    /// Regenerate client credentials; returns the new raw secret.
+    /// Regenerate client credentials; returns the new raw secret. Sets
+    /// [`ServiceAccount::tokens_valid_after`], which ends the tokens issued before.
     fn rotate_secret(
         &self,
         tenant_id: Uuid,
@@ -3527,12 +3625,13 @@ pub trait FederationConfigRepository: Send + Sync {
     /// (D-11) and clear the legacy plaintext column.
     ///
     /// Writes `client_secret_nonce`, `client_secret_ciphertext`,
-    /// `client_secret_key_version`, and sets `client_secret = NONE`.
+    /// `client_secret_key_version`, and empties `client_secret`. The nonce is
+    /// `None` beside an envelope.
     fn set_encrypted_secret(
         &self,
         tenant_id: Uuid,
         config_id: Uuid,
-        nonce_b64: String,
+        nonce_b64: Option<String>,
         ciphertext_b64: String,
         key_version: i64,
     ) -> impl Future<Output = AxiamResult<()>> + Send;
@@ -6667,6 +6766,42 @@ pub trait WebauthnCredentialRepository: Send + Sync {
     ) -> impl Future<Output = AxiamResult<Vec<WebauthnCredential>>> + Send {
         async { Ok(Vec::new()) }
     }
+
+    /// Credentials of every tenant that record no algorithm, at most `limit` in
+    /// id order, starting after `after`, the `next` of the page before (#1106).
+    /// A row that cannot be decoded is counted and keeps no other from being
+    /// read. For the server's one-time backfill only.
+    ///
+    /// The default implementation refuses.
+    fn list_without_algorithm(
+        &self,
+        _after: Option<String>,
+        _limit: u32,
+    ) -> impl Future<Output = AxiamResult<WebauthnCredentialPage>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this credential repository does not record algorithms".into(),
+            ))
+        }
+    }
+
+    /// Record `algorithm` on a credential that records none. Writes that column
+    /// only, so it is safe beside a sign-in and `rekey`. `false` when there was
+    /// nothing to write.
+    ///
+    /// The default implementation refuses.
+    fn set_algorithm(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+        _algorithm: &str,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this credential repository does not record algorithms".into(),
+            ))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -7038,6 +7173,17 @@ pub trait AccountLockReportRepository: Send + Sync {
     /// Whether `user_id` of `tenant_id` has an OPEN report (O-7b, D-a): while
     /// it does, only the report's own unlock reactivates the account.
     fn has_open_report(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send;
+
+    /// Take the `account-enabled` owed for `user_id` (#1111): the report of an
+    /// account that was already `Locked` announced `account-disabled`, and its
+    /// unlock left the lock. Stamps every such report of the account that has no
+    /// stamp yet, in one write, and answers whether there was one. Of two
+    /// concurrent callers one gets `true`.
+    fn claim_enabled_signal(
         &self,
         tenant_id: Uuid,
         user_id: Uuid,

@@ -20,6 +20,7 @@ import {
 } from "@/pages/settings/serverNamesPolicy";
 import { DcrPolicyFields } from "@/pages/settings/dcrPolicy";
 import { SurfaceSwitches } from "@/pages/settings/surfaceSwitches";
+import { NOT_IN_EFFECT } from "@/pages/settings/policyText";
 import {
   MAX_DELETION_GRACE_PERIOD_DAYS,
   type SecuritySettings,
@@ -309,6 +310,7 @@ function NumField({
   id,
   label,
   hint,
+  note,
   value,
   min,
   max,
@@ -318,6 +320,8 @@ function NumField({
   id: string;
   label: string;
   hint?: string;
+  /** A second helper line, tied to the input with `aria-describedby`. */
+  note?: string;
   value: number;
   min?: number;
   max?: number;
@@ -334,9 +338,15 @@ function NumField({
         max={max}
         step={step}
         value={value}
+        aria-describedby={note ? `${id}-note` : undefined}
         onChange={(e) => onChange(Number(e.target.value))}
       />
       {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+      {note && (
+        <p id={`${id}-note`} className="text-xs text-muted-foreground">
+          {note}
+        </p>
+      )}
     </div>
   );
 }
@@ -344,25 +354,35 @@ function NumField({
 function BoolField({
   id,
   label,
+  note,
   checked,
   onChange,
 }: {
   id: string;
   label: string;
+  note?: string;
   checked: boolean;
   onChange: (v: boolean) => void;
 }) {
   return (
-    <label htmlFor={id} className="flex items-center gap-2.5 cursor-pointer">
-      <input
-        id={id}
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="w-3.5 h-3.5 accent-cyan-400 cursor-pointer"
-      />
-      <span className="text-sm text-foreground/80">{label}</span>
-    </label>
+    <div>
+      <label htmlFor={id} className="flex items-center gap-2.5 cursor-pointer">
+        <input
+          id={id}
+          type="checkbox"
+          checked={checked}
+          aria-describedby={note ? `${id}-note` : undefined}
+          onChange={(e) => onChange(e.target.checked)}
+          className="w-3.5 h-3.5 accent-cyan-400 cursor-pointer"
+        />
+        <span className="text-sm text-foreground/80">{label}</span>
+      </label>
+      {note && (
+        <p id={`${id}-note`} className="text-xs text-muted-foreground">
+          {note}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -606,6 +626,7 @@ export function TenantSecurityOverridePanel({
               />
               <NumField
                 id="tso-mfa-lifetime"
+                note={NOT_IN_EFFECT.mfaChallengeLifetime}
                 label="Challenge lifetime (seconds)"
                 hint="May be shortened, not lengthened."
                 min={1}
@@ -669,6 +690,7 @@ export function TenantSecurityOverridePanel({
             <div className="ml-6 space-y-3">
               <NumField
                 id="tso-access-lifetime"
+                note={NOT_IN_EFFECT.accessTokenLifetime}
                 label="Access token lifetime (seconds)"
                 hint="May be shortened, not lengthened."
                 min={1}
@@ -677,6 +699,7 @@ export function TenantSecurityOverridePanel({
               />
               <NumField
                 id="tso-refresh-lifetime"
+                note={NOT_IN_EFFECT.refreshTokenLifetime}
                 label="Refresh token lifetime (seconds)"
                 hint="May be shortened, not lengthened."
                 min={1}
@@ -698,12 +721,14 @@ export function TenantSecurityOverridePanel({
             <div className="ml-6 space-y-3">
               <BoolField
                 id="tso-email-required"
+                note={NOT_IN_EFFECT.emailVerificationRequired}
                 label="Require a verified email address"
                 checked={form.email_verification_required}
                 onChange={(v) => setField("email_verification_required", v)}
               />
               <NumField
                 id="tso-email-grace"
+                note={NOT_IN_EFFECT.emailVerificationGracePeriod}
                 label="Verification grace period (hours)"
                 hint="May be shortened, not lengthened."
                 min={0}
@@ -752,6 +777,7 @@ export function TenantSecurityOverridePanel({
             <div className="ml-6">
               <BoolField
                 id="tso-admin-notifications"
+                note={NOT_IN_EFFECT.adminNotifications}
                 label="Send admin notifications for this tenant"
                 checked={form.admin_notifications_enabled}
                 onChange={(v) => setField("admin_notifications_enabled", v)}

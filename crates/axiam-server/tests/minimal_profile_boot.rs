@@ -520,15 +520,19 @@ async fn the_server_boots_without_a_broker_and_serves_login_webhook_and_ssf_push
     let hook_receiver = Receiver::start().await;
     let ssf_receiver = Receiver::start().await;
 
-    let sealer =
-        WebhookDeliveryService::new(SurrealWebhookRepository::new(db.clone()), Some(sealing));
+    let sealer = WebhookDeliveryService::new(
+        SurrealWebhookRepository::new(db.clone()),
+        Some(sealing.into()),
+    );
+    let id = Uuid::new_v4();
     let webhook = SurrealWebhookRepository::new(db.clone())
         .create(CreateWebhook {
+            id: Some(id),
             tenant_id: tenant.id,
             url: hook_receiver.url("/hook"),
             events: vec!["user.created".into()],
             secret: sealer
-                .encrypt_secret(&axiam_test_support::other_password())
+                .encrypt_secret(tenant.id, id, &axiam_test_support::other_password())
                 .unwrap(),
             retry_policy: None,
         })
@@ -536,7 +540,7 @@ async fn the_server_boots_without_a_broker_and_serves_login_webhook_and_ssf_push
         .unwrap();
 
     let audience = format!("https://rp.example.test/aud/{}", Uuid::new_v4().simple());
-    let stream = SurrealSsfStreamRepository::new(db.clone(), Some(sealing))
+    let stream = SurrealSsfStreamRepository::new(db.clone(), Some(sealing.into()))
         .create(NewSsfStream {
             tenant_id: tenant.id,
             receiver_client_id: "receiver".into(),
@@ -1488,15 +1492,19 @@ async fn a_retry_asleep_at_the_stop_leaves_a_delivery_abandoned_row() {
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         probe.local_addr().unwrap().port()
     };
-    let sealer =
-        WebhookDeliveryService::new(SurrealWebhookRepository::new(db.clone()), Some(sealing));
+    let sealer = WebhookDeliveryService::new(
+        SurrealWebhookRepository::new(db.clone()),
+        Some(sealing.into()),
+    );
+    let id = Uuid::new_v4();
     let webhook = SurrealWebhookRepository::new(db.clone())
         .create(CreateWebhook {
+            id: Some(id),
             tenant_id: tenant.id,
             url: format!("http://127.0.0.1:{dead_port}/hook"),
             events: vec!["user.created".into()],
             secret: sealer
-                .encrypt_secret(&axiam_test_support::other_password())
+                .encrypt_secret(tenant.id, id, &axiam_test_support::other_password())
                 .unwrap(),
             retry_policy: None,
         })

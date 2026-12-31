@@ -4,6 +4,7 @@ use actix_web::{HttpResponse, ResponseError, web};
 use surrealdb::Connection;
 
 use axiam_api_rest::config::RateLimitConfig;
+use axiam_api_rest::extractors::body::{LateBody, READ_LIMIT};
 use axiam_api_rest::middleware::authz::AuthzMiddleware;
 use axiam_api_rest::middleware::rate_limit_shared::RateLimitShared;
 use axiam_api_rest::server::build_governor;
@@ -64,6 +65,7 @@ pub fn scim_routes_with_rate_limits<C: Connection + Clone>(
             // 2 MiB default. A refusal
             // is a SCIM-shaped 413, not actix's plain-text one.
             .app_data(scim_json_config())
+            .app_data(LateBody(late_body))
             .wrap(AuthzMiddleware)
             .wrap(build_governor(scim_per_min))
             .wrap(RateLimitShared::<C>::new(SCIM_BUCKET, scim_per_min))
@@ -134,6 +136,14 @@ fn scim_json_config() -> web::JsonConfig {
             };
             scim.into()
         })
+}
+
+fn late_body() -> actix_web::Error {
+    ScimError::request_timeout(format!(
+        "request body did not arrive within {} seconds",
+        READ_LIMIT.as_secs()
+    ))
+    .into()
 }
 
 async fn bulk_not_supported() -> HttpResponse {

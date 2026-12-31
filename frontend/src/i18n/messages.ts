@@ -143,6 +143,12 @@ const en = {
     "An application asks for access to your account. It gets access only if you allow it. It calls itself:",
   consentClientUnverified:
     "This application registered itself. Your administrator has not verified it.",
+  consentAppName: "Application name",
+  consentNameUnchecked: "Nobody has checked this name. Check the address you return to.",
+  consentAppId: "Identifier",
+  consentReturnsTo: "After you answer, you go back to",
+  consentReturnsToOneOf: "After you answer, you go back to one of these",
+  consentNameUnavailable: "The name of this application could not be loaded. Treat it as unverified.",
   consentClientScopes: "It asks for:",
   consentClientNoScopes:
     "It asks for no specific permission, only to act for you.",
@@ -288,6 +294,12 @@ const it: Bundle = {
     "Un'applicazione chiede di accedere al tuo account. Ottiene l'accesso solo se lo consenti. Si identifica così:",
   consentClientUnverified:
     "Questa applicazione si è registrata da sola. Il tuo amministratore non l'ha verificata.",
+  consentAppName: "Nome dell'applicazione",
+  consentNameUnchecked: "Nessuno ha verificato questo nome. Controlla l'indirizzo a cui torni.",
+  consentAppId: "Identificativo",
+  consentReturnsTo: "Dopo la risposta torni a",
+  consentReturnsToOneOf: "Dopo la risposta torni a uno di questi indirizzi",
+  consentNameUnavailable: "Impossibile caricare il nome di questa applicazione. Considerala non verificata.",
   consentClientScopes: "Chiede:",
   consentClientNoScopes: "Non chiede permessi specifici, solo di agire per te.",
   consentClientWithdrawNote:
@@ -430,6 +442,12 @@ const fr: Bundle = {
     "Une application demande l'accès à votre compte. Elle ne l'obtient que si vous l'autorisez. Elle s'identifie ainsi :",
   consentClientUnverified:
     "Cette application s'est enregistrée elle-même. Votre administrateur ne l'a pas vérifiée.",
+  consentAppName: "Nom de l'application",
+  consentNameUnchecked: "Personne n'a vérifié ce nom. Vérifiez l'adresse à laquelle vous retournez.",
+  consentAppId: "Identifiant",
+  consentReturnsTo: "Après votre réponse, vous retournez à",
+  consentReturnsToOneOf: "Après votre réponse, vous retournez à l'une de ces adresses",
+  consentNameUnavailable: "Impossible de charger le nom de cette application. Considérez-la comme non vérifiée.",
   consentClientScopes: "Elle demande :",
   consentClientNoScopes:
     "Elle ne demande aucune autorisation particulière, seulement d'agir pour vous.",
@@ -576,6 +594,12 @@ const de: Bundle = {
     "Eine Anwendung möchte auf Ihr Konto zugreifen. Ohne Ihre Zustimmung erhält sie keinen Zugriff. Sie nennt sich:",
   consentClientUnverified:
     "Diese Anwendung hat sich selbst registriert. Ihr Administrator hat sie nicht geprüft.",
+  consentAppName: "Name der Anwendung",
+  consentNameUnchecked: "Niemand hat diesen Namen geprüft. Prüfen Sie die Adresse, zu der Sie zurückkehren.",
+  consentAppId: "Kennung",
+  consentReturnsTo: "Nach Ihrer Antwort kehren Sie zurück zu",
+  consentReturnsToOneOf: "Nach Ihrer Antwort kehren Sie zu einer dieser Adressen zurück",
+  consentNameUnavailable: "Der Name dieser Anwendung konnte nicht geladen werden. Behandeln Sie sie als ungeprüft.",
   consentClientScopes: "Sie fordert an:",
   consentClientNoScopes:
     "Sie fordert keine bestimmte Berechtigung an, nur für Sie zu handeln.",
@@ -718,6 +742,12 @@ const es: Bundle = {
     "Una aplicación solicita acceso a tu cuenta. Solo lo obtiene si lo autorizas. Se identifica así:",
   consentClientUnverified:
     "Esta aplicación se registró a sí misma. Tu administrador no la ha verificado.",
+  consentAppName: "Nombre de la aplicación",
+  consentNameUnchecked: "Nadie ha comprobado este nombre. Comprueba la dirección a la que vuelves.",
+  consentAppId: "Identificador",
+  consentReturnsTo: "Después de responder, vuelves a",
+  consentReturnsToOneOf: "Después de responder, vuelves a una de estas direcciones",
+  consentNameUnavailable: "No se pudo cargar el nombre de esta aplicación. Trátala como no verificada.",
   consentClientScopes: "Solicita:",
   consentClientNoScopes:
     "No solicita ningún permiso concreto, solo actuar por ti.",

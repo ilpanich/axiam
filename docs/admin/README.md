@@ -15,7 +15,7 @@ webhook vs. listener Reactor, failure-policy implications),
 change sends to the previous address, the lock its link applies, and the
 reviewer's unlock under `users:review_lock_reports`),
 [Email delivery](email-delivery.md) (org/tenant inheritance, the delivery
-self-test, per-provider sender-domain requirements),
+self-test, per-provider sender-domain requirements, mail templates),
 [Federation providers](federation-providers.md) (the redirect / callback URL
 to register at each identity provider, and the answer for an email that
 already belongs to a local account),
@@ -155,7 +155,7 @@ configuration, unreachable datastore).
 
 If the deployment *has* been bootstrapped and you have lost the admin
 credentials too, this is a password-reset problem, not a bootstrap one: use
-`POST /api/v1/auth/password-reset/request`, or restore from a backup.
+`POST /api/v1/auth/reset`, or restore from a backup.
 
 There is deliberately no `--print`: the plaintext is not stored, and storing it
 so that it could be printed would be the wrong fix.
@@ -607,6 +607,20 @@ it.
   and says so; if even that fails, it says the subject no longer holds the
   role rather than leaving it to be discovered.
 
+### An account that may not act is refused
+
+A check about a user who is `Locked`, `Inactive`, `Deleted` or `Anonymized`, or
+about a service account that is not `Active`, is denied whatever roles the
+account holds (since 1.9.0). This holds for REST, gRPC and AMQP checks, for UMA
+tickets, and whoever asks: the caller's own token need not be the subject's. The
+answer is an ordinary refusal with `reason_code` `no_grant`. The roles stay
+assigned, so an account made active again has them back.
+
+Two states are **not** a refusal: a user who has not verified the address yet
+(`PendingVerification`), and the temporary lockout after wrong passwords, which
+stops a sign-in and nothing else. A stranger who types a wrong password often
+enough must not be able to take a person's access away.
+
 ### Service accounts hold roles too
 
 A service account is a principal like any other: the authorization engine
@@ -656,6 +670,42 @@ assignment specifically, not every assignment of that role.
 
 In the admin UI: **Roles → (a role) → Assignments → Service accounts**, and
 **Groups → (a group) → Service Accounts**.
+
+## Settings that are stored but not in effect yet
+
+The organization and tenant settings API stores, merges and returns the fields
+below, and the console shows them, but the server does not read them. Setting
+them changes nothing. What applies today:
+
+| Setting | What applies instead |
+|---|---|
+| `access_token_lifetime_secs` | `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` (default 900) |
+| `refresh_token_lifetime_secs` | `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` (default 2592000) |
+| `mfa_challenge_lifetime_secs` | `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` (default 300) |
+| `email_verification_required` | Nothing turns it off: an unverified account is refused at password sign-in after the grace period below |
+| `email_verification_grace_period_hours` | `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` (default 24; `0` means no grace) |
+| `admin_notifications_enabled` | The tenant's notification rules decide what is mailed |
+
+The `AXIAM__AUTH__*` settings are process-wide: they hold for every tenant of the
+deployment.
+
+## Being told that an account is locked
+
+When failed attempts lock an account, AXIAM writes one row to the audit trail:
+action `login.account_locked_out`, outcome `Denied`, the account as actor and
+resource, and `metadata.locked_until`. A notification rule for **Account locked**
+(`account_locked`) mails its recipients for that row. Attempts on an account that
+is locked already add nothing; a lock that ran out and is set again is a new one.
+The person signing in is still answered as for a wrong password.
+
+- With OPAQUE, an attempt is counted before AXIAM knows whether the password was
+  right, and a right one takes the lock back. Such a lockout is recorded about two
+  minutes later, once it stands.
+- An account locked by hand (status `Locked`) or after a
+  [reported address change](account-lock-reports.md) is not a lockout; the rule does
+  not mail for it.
+- The mails are limited by the rule's window, as for every event: further lockouts
+  of the tenant within it are counted in the next mail.
 
 ## Lockout while OPAQUE is optional
 
@@ -733,7 +783,9 @@ Header format and verification:
 Audit events reach the log two ways: the server writes its own rows, and
 external services publish signed events to `axiam.audit.events`. An event for a
 suspended or deleted tenant (or one whose tenant cannot be read) is not
-appended: it is dead-lettered to `axiam.audit.events.dlq`. The consumer
+appended: it is dead-lettered to `axiam.audit.events.dlq`, where it stays until
+an operator [removes it](../deployment/README.md#messages-the-server-refused).
+The consumer
 stamps every row it persists from the second path with
 `metadata.ingested_via = "amqp"`. It writes the stamp after the producer's
 metadata is merged, so a producer cannot supply, change or clear it; metadata
@@ -830,8 +882,10 @@ directly into the mutation handlers:
 | Mutation | Invalidation |
 | --- | --- |
 | Unassign role from user; remove user from group; delete user or service account | Targeted — that one subject |
+| Change the status of a user or service account: over REST or SCIM, by the directory sync, an account-lock report, an unlock, an erasure request or its cancellation | Targeted — that one subject |
 | Assign role to user; add user to group (widening) | Targeted — that one subject |
-| Unassign role from group; revoke grant from role; delete/update role or permission; assign role to group or grant to role; create/update/delete resource; rename/delete scope; delete group; delete network segment; update/delete UMA resource set; SCIM `PUT` of a group and SCIM `PATCH` removing all its members | Per-tenant flush (affected-subject set not known without a query) |
+| SCIM `PUT` of a group | Targeted — the members it added or removed; per-tenant when they are more than 64, or when the last `PUT` of the group failed with a datastore error |
+| Unassign role from group; revoke grant from role; delete/update role or permission; assign role to group or grant to role; create/update/delete resource; rename/delete scope; delete group; delete network segment; update/delete UMA resource set; SCIM `PATCH` removing all members of a group | Per-tenant flush (affected-subject set not known without a query) |
 
 A per-tenant flush is the conservative fallback for coarse mutations; it can
 never leave a stale allow. **The security guarantee is: on the replica that
@@ -889,7 +943,12 @@ key.
    revocation has not fully taken effect and the API says so rather than
    reporting success. The response body contains *"could not be broadcast to
    other replicas"*. Every such mutation is idempotent in the narrowing
-   direction — **retry it**.
+   direction — **retry it**. AXIAM also keeps the broadcast and repeats it on its
+   own, waiting at most 10 seconds in between, until the broker confirms it; this includes the
+   changes nobody sees a 503 for, such as a directory sync or an erasure. When
+   very many are waiting, those of a tenant are replaced by one flush of the whole
+   tenant. The waiting ones are held in memory: if the process ends first, the TTL
+   bounds the other replicas, and the server logs how many were lost.
 2. **A replica whose invalidation consumer is disconnected stops using its
    cache.** It falls back to full database evaluation — correct, just slower —
    rather than serving allows it can no longer invalidate. This also covers the
@@ -921,10 +980,13 @@ alert conditions:**
 
 | Signal | Meaning | Action |
 | --- | --- | --- |
-| `trusted=false`, or `bypassed` rising | This replica cannot hear invalidations and is evaluating every check against the database. Correct, but at uncached latency. | Check broker connectivity from that pod. It recovers on its own once the consumer reconnects. |
+| `trusted=false`, or `bypassed` rising | This replica cannot hear invalidations and is evaluating every check against the database. Correct, but at uncached latency. | Check broker connectivity from that pod. It recovers on its own, up to about a minute after the broker is back. |
 | `AuthZ decision cache UNTRUSTED …` at **ERROR** | The moment it lost the invalidation stream. | As above. |
 | `AuthZ decision cache TRUSTED again …` at INFO | Recovered; the cache restarts from empty. | None. |
-| 503 with *"could not be broadcast to other replicas"* on a mutation | The broker, not the database, refused. The write landed; the fan-out did not. | Retry the mutation until it no longer answers 503. A retried removal broadcasts again before it answers, so a 404 (or, for an addition, a 409 that the row exists) means the fan-out is confirmed. |
+| 503 with *"could not be broadcast to other replicas"* on a mutation | The broker, not the database, refused. The write landed; the fan-out did not. | Retry the mutation until it no longer answers 503. A retried removal broadcasts again before it answers, so a 404 (or, for an addition, a 409 that the row exists) means the fan-out is confirmed. A repeated SCIM group `PUT` finds nothing left to change and answers 200 without a broadcast of its own; the server is repeating the first one. |
+| `a cache invalidation was not confirmed by the broker; it is kept …` at WARN | The first broadcast that failed after a time without failures. The server repeats it. | Check the broker. |
+| `the pending cache invalidations are confirmed` at INFO | Every kept broadcast went out. | None. |
+| `cache invalidations the broker never confirmed end with this process` at ERROR | The server stopped with that many (`lost`) still waiting. | None after the TTL: the other replicas' entries have expired by then. |
 
 ### Bounded-staleness backstop
 

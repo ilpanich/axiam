@@ -5305,6 +5305,14 @@ async fn the_erasures_role_pass_flushes_the_accounts_cached_decisions() {
 
     for (name, with_flush) in [("flushed", true), ("control", false)] {
         let user = user_due_for_erasure(&db, tenant_id, name).await;
+        // An allow from before the request: since #1113 the account that is due
+        // for erasure is not active, so a check of it is denied and none is cached.
+        db.query("UPDATE type::record('user', $id) SET status = 'Active'")
+            .bind(("id", user.id.to_string()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
         SurrealRoleRepository::new(db.clone())
             .assign_to_user(tenant_id, user.id, role, AssignmentScope::global())
             .await

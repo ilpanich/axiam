@@ -35,7 +35,7 @@
 //! `min_verification_interval` (`429`) besides the route's bucket.
 
 use actix_web::{HttpRequest, HttpResponse, web};
-use axiam_auth::token::SubjectKind;
+use axiam_auth::token::{AccessTokenClaims, SubjectKind};
 use axiam_core::error::AxiamError;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::ssf::{
@@ -58,7 +58,9 @@ use surrealdb::Connection;
 use uuid::Uuid;
 
 use crate::error::AxiamApiError;
+use crate::extractors::body::{Deferred, DeferredJson};
 use crate::extractors::client_info::client_ip;
+use crate::read_or_return;
 use crate::state::AppState;
 
 /// Audit action: a receiver changed its stream's configuration.
@@ -233,7 +235,9 @@ fn forbidden(reason: &str) -> AxiamApiError {
     })
 }
 
-fn extract_receiver(req: &HttpRequest) -> Result<SsfReceiverToken, AxiamApiError> {
+fn extract_receiver(
+    req: &HttpRequest,
+) -> Result<(SsfReceiverToken, AccessTokenClaims), AxiamApiError> {
     let claims = crate::extractors::auth::parse_validated_claims(req)?.0;
     if claims.sub_kind != SubjectKind::OAuth2Client {
         return Err(forbidden(
@@ -254,10 +258,11 @@ fn extract_receiver(req: &HttpRequest) -> Result<SsfReceiverToken, AxiamApiError
             reason: "invalid tenant_id claim".into(),
         })
     })?;
-    Ok(SsfReceiverToken {
-        client_id: claims.sub,
+    let token = SsfReceiverToken {
+        client_id: claims.sub.clone(),
         tenant_id,
-    })
+    };
+    Ok((token, claims))
 }
 
 impl actix_web::FromRequest for SsfReceiverToken {
@@ -271,7 +276,7 @@ impl actix_web::FromRequest for SsfReceiverToken {
         let req = req.clone();
         Box::pin(async move {
             let admitted = async {
-                let receiver = extract_receiver(&req)?;
+                let (receiver, claims) = extract_receiver(&req)?;
                 // RFC 9449 §11.1: the proof `parse_validated_claims` verified
                 // is made single-use here, after the token is accepted, the
                 // same write the user, service-account and principal
@@ -283,12 +288,8 @@ impl actix_web::FromRequest for SsfReceiverToken {
                 // request: a suspended tenant's token is refused
                 // `403 tenant_suspended` for the rest of its lifetime. H-026:
                 // so is a deleted client's, `401`.
-                crate::extractors::auth::admit_client_token(
-                    &req,
-                    receiver.tenant_id,
-                    &receiver.client_id,
-                )
-                .await?;
+                crate::extractors::auth::admit_client_token(&req, receiver.tenant_id, &claims)
+                    .await?;
                 Ok(receiver)
             }
             .await;
@@ -562,8 +563,9 @@ pub async fn patch_stream_configuration<C: Connection + Clone>(
     receiver: SsfReceiverToken,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<ReceiverStreamUpdate>,
+    body: DeferredJson<ReceiverStreamUpdate>,
 ) -> Result<HttpResponse, AxiamApiError> {
+    let body = read_or_return!(body);
     update_with(
         receiver,
         state,
@@ -597,8 +599,9 @@ pub async fn replace_stream_configuration<C: Connection + Clone>(
     receiver: SsfReceiverToken,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<ReceiverStreamUpdate>,
+    body: DeferredJson<ReceiverStreamUpdate>,
 ) -> Result<HttpResponse, AxiamApiError> {
+    let body = read_or_return!(body);
     update_with(
         receiver,
         state,
@@ -717,9 +720,9 @@ pub async fn update_stream_status<C: Connection + Clone>(
     receiver: SsfReceiverToken,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<SsfStatusUpdate>,
+    body: DeferredJson<SsfStatusUpdate>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let body = body.into_inner();
+    let body = read_or_return!(body).into_inner();
     let status = SsfStreamStatus::from_wire(&body.status).ok_or_else(|| {
         AxiamApiError(AxiamError::Validation {
             message: "status must be enabled, paused or disabled".into(),
@@ -809,9 +812,9 @@ pub async fn request_verification<C: Connection + Clone>(
     receiver: SsfReceiverToken,
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
-    body: web::Json<SsfVerificationRequest>,
+    body: DeferredJson<SsfVerificationRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let body = body.into_inner();
+    let body = read_or_return!(body).into_inner();
     let stream = owned_stream(&state, &receiver, Some(&body.stream_id)).await?;
     if body
         .state
@@ -968,7 +971,7 @@ pub async fn poll_events<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<String>,
-    body: web::Bytes,
+    body: Deferred<web::Bytes>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let raw_id = path.into_inner();
     let mut stream = owned_stream(&state, &receiver, Some(&raw_id)).await?;
@@ -977,6 +980,7 @@ pub async fn poll_events<C: Connection + Clone>(
             message: "this stream delivers by push; there is nothing to poll".into(),
         }));
     }
+    let body = read_or_return!(body);
     if body.len() > POLL_MAX_BODY_BYTES {
         return Ok(HttpResponse::PayloadTooLarge().finish());
     }

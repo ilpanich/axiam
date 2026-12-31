@@ -96,7 +96,7 @@ async fn world() -> World {
     axiam_db::run_migrations(&db).await.unwrap();
     let auth = config();
     World {
-        streams: SurrealSsfStreamRepository::new(db.clone(), Some(sealing())),
+        streams: SurrealSsfStreamRepository::new(db.clone(), Some(sealing().into())),
         buffer: SurrealSsfEventBufferRepository::new(db.clone()),
         gate: Arc::new(SsfIssuerGate::new(
             auth.tenant_issuer_paths,

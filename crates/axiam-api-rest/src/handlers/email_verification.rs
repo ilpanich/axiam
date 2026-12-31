@@ -212,44 +212,53 @@ pub async fn resend_verification<C: Connection + Clone>(
 ) -> Result<HttpResponse, AxiamApiError> {
     let req = body.into_inner();
 
-    // QUAL-07: EmailVerificationService is now a hoisted AppState singleton.
-    match state
+    let found = state
         .mail
         .email_verification_service
-        .resend_verification(req.tenant_id, &req.email)
-        .await
-    {
-        Ok(Some((raw_token, user_id, expires_at))) => {
-            // The mail carries the token the capped mint above made — one
-            // token per mail — through the same helper account creation sends
-            // with, so a resent activation email is byte-for-byte the first one:
-            // same URL shape, same context keys, same template.
-            send_verification_email(
-                &state,
-                req.tenant_id,
-                user_id,
-                &req.email,
-                &raw_token,
-                expires_at,
-            )
-            .await;
-        }
-        Ok(None) => {
-            // User not found or already verified — silently ignore (D-15).
-            tracing::debug!(
-                email = %req.email,
-                "resend-verification: no action (unknown or verified)"
-            );
-        }
-        Err(AxiamError::RateLimited) => {
-            // Swallow rate-limit to prevent user enumeration via
-            // differential 429 responses (D-15).
-            tracing::debug!(
-                email = %req.email,
-                "resend-verification: rate-limited (suppressed)"
-            );
-        }
-        Err(e) => return Err(e.into()),
+        .find_resendable(req.tenant_id, &req.email)
+        .await?;
+
+    if let Some(user) = found {
+        // Only an account that waits for its verification causes this work, so
+        // the answer does not wait for it: its duration would name the account
+        // (D-15). Its outcome is logged, never returned.
+        let state = state.clone();
+        actix_web::rt::spawn(async move {
+            match state
+                .mail
+                .email_verification_service
+                .mint_resend(&user)
+                .await
+            {
+                // The mail carries the token the capped mint above made — one
+                // token per mail — through the same helper account creation
+                // sends with, so a resent activation email is byte-for-byte the
+                // first one: same URL shape, same context keys, same template.
+                Ok(Some((raw_token, user_id, expires_at))) => {
+                    send_verification_email(
+                        &state,
+                        user.tenant_id,
+                        user_id,
+                        &req.email,
+                        &raw_token,
+                        expires_at,
+                    )
+                    .await;
+                }
+                Ok(None) | Err(AxiamError::RateLimited) => {
+                    tracing::debug!("resend-verification: no action");
+                }
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        tenant_id = %user.tenant_id,
+                        "resend-verification: no link was minted"
+                    );
+                }
+            }
+        });
+    } else {
+        tracing::debug!("resend-verification: no action");
     }
 
     // Always return identical 200 regardless of outcome (D-15).

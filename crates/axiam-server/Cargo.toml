@@ -102,7 +102,7 @@ jemalloc = ["dep:tikv-jemallocator"]
 
 [dev-dependencies]
 rand = { workspace = true }
-axiam-test-support = { workspace = true }
+axiam-test-support = { workspace = true, features = ["wiremock"] }
 # The in-process test directory of axiam-directory's tests, shared by path
 # (tests/directory_address_notice.rs).
 ldap3_proto = "0.9.0"
@@ -116,7 +116,11 @@ surrealdb = { workspace = true, features = ["kv-mem", "kv-surrealkv"] }
 tempfile = "3"
 surrealdb-types = "4"
 tokio-test = { workspace = true }
+# Codes for the MFA enrolment that meets rekey (tests/rekey_test.rs).
+totp-rs = { workspace = true }
 base64 = { workspace = true }
+# The frozen 1.8.0 decryption (axiam-core/tests/at_rest), read by tests/rekey_test.rs.
+aes-gcm = { workspace = true }
 jsonwebtoken = { workspace = true }
 wiremock = "0.6"
 # 0.10 for the Marvin fix (GHSA-c38w-74pg-36hr); `pkcs1/pem` is what

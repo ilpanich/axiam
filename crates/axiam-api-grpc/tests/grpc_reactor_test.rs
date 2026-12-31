@@ -13,11 +13,13 @@ use axiam_auth::token::issue_access_token;
 use axiam_authz::AuthorizationEngine;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::permission::CreatePermission;
+use axiam_core::models::reactor::{CreateReactor, ReactorMode};
 use axiam_core::models::role::CreateRole;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::CreateUser;
 use axiam_core::repository::{
-    OrganizationRepository, PermissionRepository, RoleRepository, TenantRepository, UserRepository,
+    OrganizationRepository, PermissionRepository, ReactorRepository, RoleRepository,
+    TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
     SurrealAuditLogRepository, SurrealGroupRepository, SurrealOrganizationRepository,
@@ -588,4 +590,122 @@ async fn create_reactor_refuses_an_rpt_of_a_permitted_user() {
         .create_reactor(create_request("by-user", false))
         .await
         .expect("the user's own token may create a reactor");
+}
+
+// ---------------------------------------------------------------------------
+// #1123 — nothing dispatches to listeners, so an enabled one is refused
+// ---------------------------------------------------------------------------
+
+fn listen_request(name: &str, enabled: Option<bool>) -> CreateReactorRequest {
+    CreateReactorRequest {
+        mode: "listen".into(),
+        enabled,
+        ..create_request(name, true)
+    }
+}
+
+fn mode_update(id: String, mode: Option<&str>, enabled: Option<bool>) -> UpdateReactorRequest {
+    UpdateReactorRequest {
+        id,
+        name: None,
+        description: None,
+        events: vec![],
+        events_set: false,
+        mode: mode.map(Into::into),
+        priority: None,
+        timeout_ms: None,
+        failure_policy: None,
+        enabled,
+    }
+}
+
+/// The REST twin answers `503` to every one of these.
+#[tokio::test]
+async fn an_enabled_listen_registration_is_refused_on_create_and_update() {
+    let (db, tenant_id, user_id) = setup().await;
+    grant_all_reactor_permissions(&db, tenant_id, user_id).await;
+    let auth_config = test_auth_config();
+    let token = mint_token(tenant_id, user_id, &auth_config);
+    let (endpoint, _shutdown) = start_test_server(&db, make_engine(&db), auth_config).await;
+    let mut client = authed_client!(endpoint, token);
+
+    // Omitted `enabled` means enabled.
+    for enabled in [Some(true), None] {
+        let status = client
+            .create_reactor(listen_request("observer", enabled))
+            .await
+            .expect_err("an enabled listener would receive nothing");
+        assert_eq!(status.code(), tonic::Code::Unavailable);
+    }
+
+    let listener = client
+        .create_reactor(listen_request("observer-off", Some(false)))
+        .await
+        .expect("a disabled listener is accepted")
+        .into_inner()
+        .reactor
+        .unwrap();
+    let status = client
+        .update_reactor(mode_update(listener.id.clone(), None, Some(true)))
+        .await
+        .expect_err("enabling a listener");
+    assert_eq!(status.code(), tonic::Code::Unavailable);
+
+    let interceptor = client
+        .create_reactor(create_request("interceptor", true))
+        .await
+        .unwrap()
+        .into_inner()
+        .reactor
+        .unwrap();
+    let status = client
+        .update_reactor(mode_update(interceptor.id, Some("listen"), None))
+        .await
+        .expect_err("turning an enabled interceptor into a listener");
+    assert_eq!(status.code(), tonic::Code::Unavailable);
+}
+
+/// A row stored before the rule reads as before, and can be disabled or
+/// deleted.
+#[tokio::test]
+async fn a_stored_enabled_listener_is_still_read_and_can_be_disabled() {
+    let (db, tenant_id, user_id) = setup().await;
+    grant_all_reactor_permissions(&db, tenant_id, user_id).await;
+    let stored = SurrealReactorRepository::new(db.clone())
+        .create(CreateReactor {
+            tenant_id,
+            name: "old-observer".into(),
+            description: String::new(),
+            events: vec!["login.post_auth".into()],
+            mode: ReactorMode::Listen,
+            priority: 0,
+            timeout_ms: None,
+            failure_policy: None,
+            enabled: true,
+        })
+        .await
+        .unwrap();
+    let auth_config = test_auth_config();
+    let token = mint_token(tenant_id, user_id, &auth_config);
+    let (endpoint, _shutdown) = start_test_server(&db, make_engine(&db), auth_config).await;
+    let mut client = authed_client!(endpoint, token);
+    let id = stored.id.to_string();
+
+    let read = client
+        .get_reactor(GetReactorRequest { id: id.clone() })
+        .await
+        .unwrap()
+        .into_inner()
+        .reactor
+        .unwrap();
+    assert!(read.enabled && read.mode == "listen");
+
+    client
+        .update_reactor(mode_update(id.clone(), None, Some(false)))
+        .await
+        .expect("disabling is the way out");
+    client
+        .delete_reactor(DeleteReactorRequest { id })
+        .await
+        .expect("deleting is never refused");
 }

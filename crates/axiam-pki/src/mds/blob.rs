@@ -17,6 +17,9 @@ use axiam_core::models::mds::{MdsBlobMeta, MdsEntry, MdsStatusReport};
 use super::MdsError;
 use super::load_root_anchor;
 
+/// The one algorithm FIDO signs the blob with.
+const BLOB_ALGORITHM: Algorithm = Algorithm::RS256;
+
 /// Header `alg` values accepted for an MDS3 BLOB (D4 step 2). Exactly one —
 /// `none` and every other algorithm are rejected with a distinct error, and
 /// this is the *only* place `alg` is ever read from: it never influences
@@ -340,7 +343,7 @@ pub fn verify_and_parse_with_anchor(
     // --- Step 6: verify the JWT signature with the leaf's RSA public key ---
     let spki = leaf.public_key();
     let decoding_key = DecodingKey::from_rsa_der(spki.subject_public_key.data.as_ref());
-    let mut validation = Validation::new(Algorithm::RS256);
+    let mut validation = Validation::new(BLOB_ALGORITHM);
     validation.validate_exp = false;
     validation.validate_aud = false;
     validation.required_spec_claims.clear();
@@ -1019,5 +1022,19 @@ mod tests {
         let blob = result.expect("real BLOB must verify against the vendored anchor");
         assert!(blob.meta.no > 0);
         assert!(!blob.entries.is_empty());
+    }
+}
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn the_registry_names_the_algorithm_of_the_blob() {
+        let allowed: &[Alg] = find("fido-metadata").unwrap().allowed;
+        let listed: Vec<_> = allowed.iter().map(|alg| alg.jose_name().unwrap()).collect();
+        assert_eq!(listed, [format!("{BLOB_ALGORITHM:?}")]);
     }
 }

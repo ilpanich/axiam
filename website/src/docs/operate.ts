@@ -390,6 +390,14 @@ export const OPERATE_PAGES: DocPage[] = [
           ],
         ],
       },
+      {
+        type: "p",
+        text: "The signing key can be replaced without signing anyone out: publish the new public key as `jwt_next_public_keys_pem`, then switch the pair and keep the old public key as `jwt_previous_public_keys_pem` until its tokens have expired. A leaked key is different: it is enough to take over accounts, so it is switched without the last part, every session and refresh token is ended in the datastore, and what was done since the leak is reviewed. Follow [Rotating the JWT signing key](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#rotating-the-jwt-signing-key).",
+      },
+      {
+        type: "p",
+        text: "An encryption key can be changed without losing what it sealed: keep the old one as `<name>_previous` and re-encrypt with `axiam-server rekey`. This needs the new at-rest format, which 1.9 reads and writes only once `AXIAM__AUTH__AT_REST_FORMAT` says so, after every replica runs 1.9. Backups taken before still need the old key. Follow [Encryption at rest](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#encryption-at-rest-the-new-format-and-its-keys).",
+      },
       { type: "h", id: "providers", text: "Three providers" },
       {
         type: "p",
@@ -470,6 +478,21 @@ export const OPERATE_PAGES: DocPage[] = [
       {
         type: "p",
         text: "The construction that *would* defend against that is envelope encryption against a Transit-style API, where the plaintext key never leaves the KMS — at the cost of a network round trip per seal and open. The `SecretProvider` trait is the place to add it, and doing so requires no change to any authentication code.",
+      },
+      {
+        type: "links",
+        links: [
+          {
+            label: "When a cryptographic algorithm breaks",
+            href: "https://github.com/ilpanich/axiam/blob/main/docs/security/algorithm-break.md",
+            note: "The incident runbook: what each algorithm protects, what you can do by configuration, and what needs a new release.",
+          },
+          {
+            label: "Cryptographic bill of materials (CBOM)",
+            href: "https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#software-bill-of-materials-sbom-and-cbom",
+            note: "Since 1.9.0 each release publishes `axiam.cbom.cdx.json` (CycloneDX 1.6): the algorithms the server uses, for what, and the crates behind them.",
+          },
+        ],
       },
       { type: "h", id: "local", text: "Local development" },
       {
@@ -611,10 +634,10 @@ export const OPERATE_PAGES: DocPage[] = [
         type: "table",
         headers: ["Field", "Meaning"],
         rows: [
-          ["access_token_lifetime_secs", "How long an access token is valid. Shorter is better; 15 minutes is the default."],
-          ["refresh_token_lifetime_secs", "How long a refresh token remains usable before re-authentication."],
+          ["access_token_lifetime_secs", "Stored and returned by the settings API, but not read by the server: the deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies (default 900, 15 minutes)."],
+          ["refresh_token_lifetime_secs", "Stored and returned by the settings API, but not read by the server: the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies (default 2592000, 30 days)."],
           ["mfa_enforced", "Require a second factor for every user in scope."],
-          ["mfa_challenge_lifetime_secs", "How long an issued MFA challenge stays answerable."],
+          ["mfa_challenge_lifetime_secs", "Stored and returned by the settings API, but not read by the server: the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies (default 300, 5 minutes)."],
         ],
       },
       { type: "h", id: "other", text: "Email, certificate, WebAuthn & OPAQUE policy" },
@@ -622,8 +645,9 @@ export const OPERATE_PAGES: DocPage[] = [
         type: "table",
         headers: ["Field", "Meaning"],
         rows: [
-          ["email_verification_required", "Whether an unverified address blocks sign-in."],
-          ["email_verification_grace_period_hours", "How long an unverified account can still sign in with a password before verification blocks it. It governs new password sign-ins only: a session already open keeps refreshing, and federated accounts, which stay unverified for life, are not held to it."],
+          ["email_verification_required", "Stored and returned by the settings API, but not read by the server: an unverified account is refused at password sign-in once the deployment's grace period (next row) has passed, whatever this says."],
+          ["email_verification_grace_period_hours", "Stored and returned by the settings API, but not read by the server: the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` applies (default 24, `0` means no grace). That is how long an unverified account can still sign in with a password. It governs new password sign-ins only: a session already open keeps refreshing, and federated accounts, which stay unverified for life, are not held to it."],
+          ["admin_notifications_enabled", "Stored and returned by the settings API, but not read by the server: the tenant's notification rules decide what is mailed."],
           ["default_cert_validity_days", "Stored and returned by the settings API, but not read at issuance: every issuance request states its own `validity_days`."],
           ["max_cert_validity_days", "Stored and returned by the settings API, but not read at issuance. The ceiling issuance enforces is the tenant's `max_certificate_validity_days` metadata key — 365 days when unset, never more than 825."],
           ["webauthn_user_verification", "`discouraged` | `preferred` | `required` — whether a WebAuthn ceremony must prove user *verification* and not only presence. Default `preferred`, ordered `required` > `preferred` > `discouraged` for the tighten-only rule. See [Passkeys & WebAuthn](#/docs/passkeys#uv-policy)."],
@@ -716,6 +740,11 @@ export const OPERATE_PAGES: DocPage[] = [
         type: "note",
         text: "In the admin console the list is edited in three places: the organization's **Settings** tab (the baseline), a tenant's own **Settings** page (shown as the effective list the server reads back), and the tenant detail page's **Security Overrides** panel. In that panel the two states that look alike are not: *Override Server certificate names* unchecked means \"follow the organization\", and checked with no entries means \"this tenant issues none\".",
       },
+      { type: "h", id: "mail-templates", text: "Mail templates" },
+      {
+        type: "p",
+        text: "Since 1.9.0 an organization and a tenant can read, replace and reset each mail template, in the admin console or under `/api/v1/organizations/{org_id}/email-templates` and `/api/v1/tenants/{tenant_id}/email-templates` (`email_config:read`, `email_config:write`). A save is refused when it uses a placeholder its mail is not given, or drops or misplaces the link its mail needs.",
+      },
       {
         type: "links",
         links: [
@@ -745,7 +774,7 @@ export const OPERATE_PAGES: DocPage[] = [
     navLabel: "PKI & certificates",
     title: "PKI & certificates",
     intro:
-      "Per-tenant X.509 issuance under an organization CA, for users, services and IoT devices — plus the OpenPGP keys that sign the audit trail.",
+      "Per-tenant X.509 issuance under an organization CA, for users, services and IoT devices — plus the OpenPGP keys that sign chosen audit entries on request.",
     verifiedRelease: DOCS_VERIFIED_RELEASE,
     blocks: [
       { type: "h", id: "hierarchy", text: "Certificate hierarchy" },
@@ -993,7 +1022,7 @@ export const OPERATE_PAGES: DocPage[] = [
       { type: "h", id: "gnupg", text: "OpenPGP keys" },
       {
         type: "p",
-        text: "PGP keys managed through the PKI layer sign the audit trail and encrypt data exports, so exported data and audit records are verifiable and confidential end to end.",
+        text: "PGP keys managed through the PKI layer do two things, both only when asked: sign the audit entries you name, and encrypt a payload you send to a key's recipient. AXIAM signs no audit entry by itself, and a GDPR export job encrypts its file with AES-256-GCM under a server key, not with OpenPGP.",
       },
       {
         type: "api",
@@ -1002,7 +1031,7 @@ export const OPERATE_PAGES: DocPage[] = [
           { method: "POST", path: "/api/v1/pgp-keys", summary: "Create one." },
           { method: "POST", path: "/api/v1/pgp-keys/{id}/encrypt", summary: "Encrypt a payload to a key." },
           { method: "POST", path: "/api/v1/pgp-keys/{id}/revoke", summary: "Revoke it." },
-          { method: "POST", path: "/api/v1/pgp-keys/sign-audit-batch", summary: "Sign a batch of audit records." },
+          { method: "POST", path: "/api/v1/pgp-keys/sign-audit-batch", summary: "Sign the named audit entries; the result is not stored." },
         ],
       },
       {
@@ -1454,7 +1483,7 @@ export const OPERATE_PAGES: DocPage[] = [
           },
           {
             label: "SDK contract §36 — the network namespace",
-            href: `${GH_BLOB}/sdks/CONTRACT.md#§36-network-segments-reply-profiles-and-the-radius-decision-contract-162`,
+            href: `${GH_BLOB}/sdks/CONTRACT.md#36-network-segments-reply-profiles-and-the-radius-decision-contract-162`,
             note: "The twelve management operations every SDK implements, their shapes, conflict codes and errors, and why the decision route is not SDK surface.",
           },
           {
@@ -1501,22 +1530,30 @@ export const OPERATE_PAGES: DocPage[] = [
     navLabel: "Audit logging",
     title: "Audit logging",
     intro:
-      "An append-only record of every privileged action, with OpenPGP-signed batches — tamper-evident rather than merely tamper-resistant.",
+      "An append-only record of every privileged action, with OpenPGP signatures on request.",
     verifiedRelease: DOCS_VERIFIED_RELEASE,
     blocks: [
       { type: "h", id: "appendonly", text: "Append-only by design" },
       {
         type: "p",
-        text: "The `audit_log` table grants no UPDATE and no DELETE at the SurrealDB permission level, and nothing changes a record after the append except the two paths this page describes — the erasure pseudonymisation and the retention sweep. Batches of records can be signed, so an alteration or removal of a signed batch is detectable after the fact rather than silent.",
+        text: "No AXIAM API edits or deletes an audit record. The server itself rewrites one only to pseudonymise an erased user, and removes rows only in the retention sweep and in the purge of a deleted tenant. The table also carries SurrealDB permissions, but they do not bind the root sign-in the server uses: whoever holds the datastore credential can change or remove records.",
       },
       {
         type: "p",
         text: "Ingestion runs asynchronously — through an in-process queue for AXIAM's own events, and over AMQP for events other services publish — so that writing an audit record never slows down the operation being audited, and never fails it. Every authentication, authorization decision and administrative mutation across every tenant flows through the same pipeline.",
       },
-      { type: "h", id: "signing", text: "Cryptographic signing" },
+      { type: "h", id: "signing", text: "Signing on request" },
       {
         type: "p",
-        text: "Batches of entries are signed, on request (`POST /api/v1/pgp-keys/sign-audit-batch`), with the tenant's OpenPGP key managed by the PKI layer, which gives you a record verifiable independently of AXIAM itself. That is what makes the log tamper-*evident*: an attacker who can write to the database still cannot rewrite a signed batch without breaking its signature. Records are not chained to one another, so what a signature covers is the batch it was made over.",
+        text: "Nothing signs audit records automatically. `POST /api/v1/pgp-keys/sign-audit-batch` signs the entries you name with the tenant's newest active audit-signing key and returns a signed message holding them. AXIAM does not store it, does not verify it later and does not report unsigned entries. A change made with database access is therefore not detected, except against a copy you kept. Records are not chained to one another. Automatic signing is planned ([#1142](https://github.com/ilpanich/axiam/issues/1142)).",
+      },
+      {
+        type: "list",
+        items: [
+          "Create an audit-signing key, and keep a copy of its public key and fingerprint outside AXIAM.",
+          "Request signatures on your own schedule, keep each response outside AXIAM, and alert when the job fails.",
+          "Ship the audit log (`GET /api/v1/audit-logs`) to a write-once store.",
+        ],
       },
       { type: "h", id: "reading", text: "Reading it" },
       {
@@ -1842,7 +1879,7 @@ export const OPERATE_PAGES: DocPage[] = [
           [
             "CORS names your actual admin origins",
             "`AXIAM__SERVER__CORS_ALLOWED_ORIGINS`",
-            "Origins separated by commas. Empty disables cross-origin requests, which is the safe default — so the risk is over-broadening it, not forgetting it.",
+            "Origins separated by commas. Empty disables cross-origin requests, which is the safe default — so the risk is over-broadening it, not forgetting it. A listed `https` origin gets credentialed access to its users' sessions.",
           ],
           [
             "Proxy hop count is accurate — and check the counter says so",

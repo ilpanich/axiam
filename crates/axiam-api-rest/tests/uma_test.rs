@@ -520,6 +520,19 @@ async fn discovery_advertises_only_the_endpoints_v1_actually_serves() {
         doc["resource_registration_endpoint"],
         "https://id.test.example/uma2/rreg/resource_set"
     );
+    // Fetched, not compared with a constant: the address has to answer.
+    let jwks_path = doc["jwks_uri"]
+        .as_str()
+        .and_then(|uri| uri.strip_prefix("https://id.test.example"))
+        .expect("jwks_uri under the issuer");
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(jwks_path)
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 200, "{jwks_path} must be served");
+    let jwks: Value = test::read_body_json(resp).await;
+    assert_eq!(jwks["keys"].as_array().map(Vec::len), Some(1));
     assert!(
         doc.get("claims_interaction_endpoint").is_none(),
         "claims-gathering is deferred to v2 and must not be advertised"
@@ -598,6 +611,42 @@ async fn permission_endpoint_refuses_the_pat_of_a_deleted_client() {
     clients.delete(f.tenant_id, client.id).await.unwrap();
     let (status, body) = perm!(app, f, pat(&f, &f.rs_client_id), ask.clone());
     assert_eq!(status, 401, "a deleted client's PAT: {body}");
+}
+
+/// #1112: a PAT obtained by a token exchange names the exchanging client in
+/// `client_id`, and ends with it, as it does at every other door, although the
+/// client it speaks for is still registered.
+#[actix_web::test]
+async fn permission_endpoint_refuses_a_pat_whose_exchanging_client_is_deleted() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let clients = SurrealOAuth2ClientRepository::new(f.db.clone());
+    let (exchanging, _secret) = clients
+        .create(
+            serde_json::from_value(json!({
+                "tenant_id": f.tenant_id,
+                "name": "exchanging",
+                "redirect_uris": [],
+                "grant_types": ["client_credentials"],
+                "scopes": ["uma_protection"],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let token =
+        axiam_auth::token::AccessTokenSpec::oauth2_client(&f.rs_client_id, f.tenant_id, f.org_id)
+            .scopes(&["uma_protection".to_owned()])
+            .client_id(Some(&exchanging.client_id))
+            .issue(&f.auth)
+            .unwrap();
+    let ask = json!([{ "resource_id": f.resource_id, "resource_scopes": ["view"] }]);
+
+    let (status, _) = perm!(app, f, token, ask.clone());
+    assert_eq!(status, 201, "both clients are registered");
+    clients.delete(f.tenant_id, exchanging.id).await.unwrap();
+    let (status, _) = perm!(app, f, token, ask.clone());
+    assert_eq!(status, 401, "the exchanging client is deleted");
 }
 
 /// A scope the resource never declared is refused at mint time. The resource
@@ -1574,6 +1623,73 @@ macro_rules! introspect {
     }};
 }
 
+/// #1112: an RPT names the client that redeemed the ticket and ends with it,
+/// before its own `exp`. One without the claim, as 1.8 issued them, does not.
+#[actix_web::test]
+async fn an_rpt_names_its_client_and_ends_with_it() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let clients = SurrealOAuth2ClientRepository::new(f.db.clone());
+    let (asking, secret) = clients
+        .create(
+            serde_json::from_value(json!({
+                "tenant_id": f.tenant_id,
+                "name": "asking",
+                "redirect_uris": [],
+                "grant_types": ["client_credentials"],
+                "scopes": [],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let introspect = async |token: &str| -> Value {
+        let form = format!(
+            "token={token}&client_id={}&client_secret={secret}",
+            asking.client_id
+        );
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/oauth2/introspect?tenant_id={}", f.tenant_id))
+            .insert_header(("content-type", "application/x-www-form-urlencoded"))
+            .set_payload(form)
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 200);
+        test::read_body_json(resp).await
+    };
+
+    let ticket = mint_view_ticket!(app, f);
+    let claim = user_token(&f);
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, ticket, claim);
+    assert_eq!(status, 200);
+    let rpt = body["access_token"].as_str().unwrap();
+    let from_1_8 = axiam_auth::token::issue_rpt(
+        f.user_id,
+        f.tenant_id,
+        f.org_id,
+        vec![],
+        300,
+        Some(f.session_id),
+        &f.auth,
+        None,
+    )
+    .unwrap();
+
+    let state = introspect(rpt).await;
+    assert_eq!(state["active"], true);
+    assert_eq!(state["client_id"], f.rs_client_id);
+    assert_eq!(introspect(&from_1_8).await["active"], true);
+
+    let client = clients
+        .get_by_client_id(f.tenant_id, &f.rs_client_id)
+        .await
+        .unwrap();
+    clients.delete(f.tenant_id, client.id).await.unwrap();
+    assert_eq!(introspect(rpt).await["active"], false);
+    assert_eq!(introspect(&from_1_8).await["active"], true);
+}
+
 /// **N3.** A logged-out user's still-unexpired access token must not be
 /// accepted as the `claim_token`: REST admission, introspection and every
 /// other grant refuse it, and an RPT minted from it would introspect active.
@@ -1595,6 +1711,47 @@ async fn the_grant_refuses_a_claim_token_whose_session_is_revoked() {
         status, 400,
         "a claim_token of a revoked session minted an RPT: {body}"
     );
+    assert_eq!(body["error"], "invalid_grant");
+}
+
+/// #1112: a `claim_token` issued through a client that has since been deleted
+/// is refused as one whose session is revoked.
+#[actix_web::test]
+async fn the_grant_refuses_a_claim_token_of_a_deleted_client() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let clients = SurrealOAuth2ClientRepository::new(f.db.clone());
+    let (client, _secret) = clients
+        .create(
+            serde_json::from_value(json!({
+                "tenant_id": f.tenant_id,
+                "name": "app",
+                "redirect_uris": ["https://app.example.test/cb"],
+                "grant_types": ["authorization_code"],
+                "scopes": [],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let claim = axiam_auth::token::AccessTokenSpec::user(
+        f.user_id,
+        f.tenant_id,
+        f.org_id,
+        Uuid::new_v4().to_string(),
+    )
+    .client_id(Some(&client.client_id))
+    .session(Some(f.session_id))
+    .issue(&f.auth)
+    .unwrap();
+    let ticket = mint_view_ticket!(app, f);
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, ticket, claim);
+    assert_eq!(status, 200, "the client is registered: {body}");
+
+    clients.delete(f.tenant_id, client.id).await.unwrap();
+    let ticket = mint_view_ticket!(app, f);
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, ticket, claim);
+    assert_eq!(status, 400, "the client is deleted");
     assert_eq!(body["error"], "invalid_grant");
 }
 

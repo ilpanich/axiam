@@ -121,6 +121,12 @@ impl ScimError {
         Self::new(StatusCode::PAYLOAD_TOO_LARGE, detail)
     }
 
+    /// 408 — the request body did not arrive in time
+    /// ([`axiam_api_rest::extractors::body`]). No `scimType`, as for 413.
+    pub fn request_timeout(detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::REQUEST_TIMEOUT, detail)
+    }
+
     /// RFC 7644 §3.12: 501 Not Implemented — bulk operations and complex
     /// filters are explicitly out of scope for this crate (B4). The RFC does
     /// not define a `scimType` for 501, so `scim_type` stays `None`.

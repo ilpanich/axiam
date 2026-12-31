@@ -951,3 +951,212 @@ async fn mtls_refuses_a_ca_row_whose_parent_chain_is_a_cycle() {
          corrupt rather than merely unanchored; got: {err}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Every CA key algorithm — the issuer's signature is verified whatever it is
+// ---------------------------------------------------------------------------
+
+/// A CA of one key algorithm, flagged as an mTLS trust anchor, and a tenant.
+struct Anchor {
+    db: Surreal<TestDb>,
+    org_id: uuid::Uuid,
+    tenant_id: uuid::Uuid,
+    ca_id: uuid::Uuid,
+}
+
+async fn anchor(key_algorithm: KeyAlgorithm) -> Anchor {
+    let db = setup_db().await;
+    let org_id = uuid::Uuid::new_v4();
+    let ca_repo = SurrealCaCertificateRepository::new(db.clone());
+    let ca = CaService::new(
+        ca_repo.clone(),
+        test_pki_config(),
+        std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+        test_ca_custodians(),
+    )
+    .generate(CreateCaCertificate {
+        organization_id: org_id,
+        subject: "Algorithm CA".into(),
+        key_algorithm,
+        validity_days: 365,
+        intermediate_subject: None,
+        intermediate_validity_days: None,
+        issue_from_root: false,
+    })
+    .await
+    .expect("CA generation must succeed");
+    ca_repo
+        .set_mtls_trust_anchor(org_id, ca.certificate.id, true)
+        .await
+        .expect("enabling the trust anchor must succeed");
+    Anchor {
+        db,
+        org_id,
+        tenant_id: uuid::Uuid::new_v4(),
+        ca_id: ca.certificate.id,
+    }
+}
+
+impl Anchor {
+    /// A device leaf the CA issues: its PEM and row ID.
+    async fn issue(&self, key_algorithm: KeyAlgorithm) -> (String, uuid::Uuid) {
+        let leaf = CertService::new(
+            SurrealCaCertificateRepository::new(self.db.clone()),
+            SurrealCertificateRepository::new(self.db.clone()),
+            test_pki_config(),
+            std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            test_ca_custodians(),
+        )
+        .generate(
+            self.org_id,
+            IssuingScope::Organization,
+            CreateCertificate {
+                tenant_id: self.tenant_id,
+                issuer_ca_id: self.ca_id,
+                subject: "CN=algorithm-device".into(),
+                cert_type: CertificateType::Device,
+                key_algorithm,
+                validity_days: 30,
+                metadata: None,
+                subject_alt_names: vec![],
+                user_id: None,
+            },
+            None,
+            &[],
+        )
+        .await
+        .expect("leaf generation must succeed");
+        (leaf.certificate.public_cert_pem, leaf.certificate.id)
+    }
+
+    /// Records `der` as a certificate of this CA, whoever really signed it.
+    async fn register(&self, der: &[u8]) -> uuid::Uuid {
+        let now = Utc::now();
+        SurrealCertificateRepository::new(self.db.clone())
+            .create(StoreCertificate {
+                tenant_id: self.tenant_id,
+                issuer_ca_id: self.ca_id,
+                subject: "CN=registered-device".into(),
+                public_cert_pem: pem::encode(&pem::Pem::new("CERTIFICATE", der.to_vec())),
+                fingerprint: hex::encode(Sha256::digest(der)),
+                cert_type: CertificateType::Device,
+                key_algorithm: KeyAlgorithm::Ed25519,
+                not_before: now - Duration::minutes(1),
+                not_after: now + Duration::days(30),
+                metadata: serde_json::json!({}),
+                user_id: None,
+            })
+            .await
+            .expect("storing the certificate must succeed")
+            .id
+    }
+
+    /// Binds the certificate to a new service account and signs in with it.
+    async fn sign_in(&self, der: &[u8], certificate_id: uuid::Uuid) -> Result<(), String> {
+        let (sa, _secret) = SurrealServiceAccountRepository::new(self.db.clone())
+            .create(CreateServiceAccount {
+                tenant_id: self.tenant_id,
+                name: "Algorithm SA".into(),
+                description: None,
+            })
+            .await
+            .expect("service account creation must succeed");
+        let certs = SurrealCertificateRepository::new(self.db.clone());
+        certs
+            .bind_to_service_account(self.tenant_id, certificate_id, sa.id)
+            .await
+            .expect("cert bind must succeed");
+        let identity =
+            DeviceAuthService::new(certs, SurrealCaCertificateRepository::new(self.db.clone()))
+                .authenticate_der(der)
+                .await
+                .map_err(|e| e.to_string())?;
+        assert_eq!(identity.service_account_id, sa.id);
+        assert_eq!(identity.certificate_id, certificate_id);
+        Ok(())
+    }
+}
+
+fn der_of(pem_text: &str) -> Vec<u8> {
+    pem::parse(pem_text)
+        .expect("the service returns PEM")
+        .into_contents()
+}
+
+async fn assert_issued_leaf_signs_in(ca: KeyAlgorithm, leaf: KeyAlgorithm) {
+    let anchor = anchor(ca.clone()).await;
+    let (pem_text, id) = anchor.issue(leaf.clone()).await;
+    if let Err(e) = anchor.sign_in(&der_of(&pem_text), id).await {
+        panic!("a {leaf:?} leaf under a {ca:?} CA must sign in: {e}");
+    }
+}
+
+#[tokio::test]
+async fn a_device_under_a_p521_ca_signs_in() {
+    assert_issued_leaf_signs_in(KeyAlgorithm::EcdsaP521, KeyAlgorithm::EcdsaP521).await;
+}
+
+#[tokio::test]
+async fn a_leaf_of_another_key_type_under_a_p521_ca_signs_in() {
+    assert_issued_leaf_signs_in(KeyAlgorithm::EcdsaP521, KeyAlgorithm::Ed25519).await;
+}
+
+#[tokio::test]
+async fn a_device_under_a_p384_ca_signs_in() {
+    assert_issued_leaf_signs_in(KeyAlgorithm::EcdsaP384, KeyAlgorithm::EcdsaP384).await;
+}
+
+#[tokio::test]
+async fn a_device_under_an_rsa_4096_ca_signs_in() {
+    assert_issued_leaf_signs_in(KeyAlgorithm::Rsa4096, KeyAlgorithm::Ed25519).await;
+}
+
+/// The CA's name and nothing else of it: another P-521 key signs the leaf.
+#[tokio::test]
+async fn a_leaf_signed_by_another_p521_key_is_refused() {
+    let anchor = anchor(KeyAlgorithm::EcdsaP521).await;
+    let other_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P521_SHA512).expect("keygen");
+    let mut other_params = CertificateParams::new(Vec::<String>::new()).expect("params");
+    other_params
+        .distinguished_name
+        .push(DnType::CommonName, "Algorithm CA");
+    let other_ca = rcgen::Issuer::new(other_params, other_key);
+    let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("keygen");
+    let forged = CertificateParams::new(Vec::<String>::new())
+        .expect("params")
+        .signed_by(&leaf_key, &other_ca)
+        .expect("signing");
+    let id = anchor.register(forged.der()).await;
+
+    let err = anchor
+        .sign_in(forged.der(), id)
+        .await
+        .expect_err("another key's signature must be refused");
+    assert!(err.contains("chain verify failed"), "got: {err}");
+}
+
+/// The CA's own signature over other bytes than the ones presented.
+#[tokio::test]
+async fn an_altered_leaf_of_a_p521_ca_is_refused() {
+    let anchor = anchor(KeyAlgorithm::EcdsaP521).await;
+    let (pem_text, _) = anchor.issue(KeyAlgorithm::Ed25519).await;
+    let mut der = der_of(&pem_text);
+    // The serial number: a signed field, and one that keeps the altered copy a
+    // different row from the certificate the CA did issue.
+    let serial = {
+        let (_, cert) = x509_parser::parse_x509_certificate(&der).expect("the issued leaf");
+        cert.raw_serial().to_vec()
+    };
+    let at = der
+        .windows(serial.len())
+        .position(|w| w == serial)
+        .expect("the serial is in the certificate");
+    der[at + serial.len() - 1] ^= 0x01;
+    let id = anchor.register(&der).await;
+
+    let err = anchor
+        .sign_in(&der, id)
+        .await
+        .expect_err("an altered certificate must be refused");
+    assert!(err.contains("chain verify failed"), "got: {err}");
+}

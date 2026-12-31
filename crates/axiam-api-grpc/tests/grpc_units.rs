@@ -89,8 +89,7 @@ impl axiam_auth::machine::MachineAdmission for Answering {
     fn admit<'a>(
         &'a self,
         _tenant_id: Uuid,
-        _kind: axiam_auth::token::SubjectKind,
-        _subject: &'a str,
+        _principal: axiam_auth::machine::TokenPrincipal<'a>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AxiamResult<()>> + Send + 'a>> {
         Box::pin(std::future::ready((self.0)()))
     }

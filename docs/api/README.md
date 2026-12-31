@@ -207,7 +207,7 @@ a `registration_access_token` (RFC 7592). The token authorizes
 `GET`, `PUT` and `DELETE /oauth2/register/{client_id}` for that one
 registration and nothing else, is accepted only in the `Authorization` header
 (the spec's `registration_access_token` scheme), and is rotated by every `PUT`.
-The SDK rules are [contract §28.12](../../sdks/CONTRACT.md#§2812-rfc-7592-client-configuration-operations-contract-153);
+The SDK rules are [contract §28.12](../../sdks/CONTRACT.md#2812-rfc-7592-client-configuration-operations-contract-153);
 the walkthrough is [the client configuration endpoint](../admin/dynamic-client-registration.md#the-client-configuration-endpoint-rfc-7592).
 
 ## OAuth2 device flow
@@ -324,7 +324,7 @@ on another device (CIBA Core 1.0, poll and ping modes; no push mode).
   (tag `ciba`) — the console page `/ciba/approve` the user decides on; not SDK
   surface, nor is the list
 
-Contract [§33](../../sdks/CONTRACT.md#§33-ciba--client-initiated-backchannel-authentication-contract-158);
+Contract [§33](../../sdks/CONTRACT.md#33-ciba--client-initiated-backchannel-authentication-contract-158);
 website [CIBA (backchannel authentication)](https://ilpanich.github.io/axiam/#/docs/ciba).
 
 ## Shared Signals Framework
@@ -341,10 +341,10 @@ push (RFC 8935) or poll (RFC 8936). Two tags:
   `/ssf/v1/status` (`GET`, `POST`), `POST /ssf/v1/verify` and
   `POST /ssf/v1/poll/{stream_id}`. These are not management surface: an SDK
   generates no client for them beyond the receiver helper's `poll`
-  ([§32.6](../../sdks/CONTRACT.md#§326-the-receiver-protocol-informative-for-sdks-normative-for-the-server),
+  ([§32.6](../../sdks/CONTRACT.md#326-the-receiver-protocol-informative-for-sdks-normative-for-the-server),
   §32.9)
 
-Contract [§32](../../sdks/CONTRACT.md#§32-ssf-stream-registration-and-the-receiver-helper-contract-156);
+Contract [§32](../../sdks/CONTRACT.md#32-ssf-stream-registration-and-the-receiver-helper-contract-156);
 website [Shared Signals (SSF) transmitter](https://ilpanich.github.io/axiam/#/docs/ssf).
 
 ## SAML identity provider
@@ -358,7 +358,7 @@ contract's [OpenAPI Export Feature Flag](../../sdks/CONTRACT.md#openapi-export-f
 note. The management routes (tag `saml`) are in every build and in the spec:
 `…/saml/idp`, `…/saml/service-providers[/{sp_id}]`, `…/saml/parse-sp-metadata`
 and `…/saml/idp-credentials[/{credential_id}/promote|retire]`, all under
-`/api/v1/tenants/{tenant_id}`. Contract [§29](../../sdks/CONTRACT.md#§29-saml-service-provider-registration-management-api-contract-155);
+`/api/v1/tenants/{tenant_id}`. Contract [§29](../../sdks/CONTRACT.md#29-saml-service-provider-registration-management-api-contract-155);
 website [AXIAM as a SAML identity provider](https://ilpanich.github.io/axiam/#/docs/saml-idp).
 
 ## Outbound SCIM targets
@@ -376,7 +376,7 @@ and a target changed since is a `409` (reload and retry) instead of a silent
 overwrite of another administrator's edit; omitted, the write is conditional only
 on the version the server reads during the request, so the last writer wins.
 
-Contract [§31](../../sdks/CONTRACT.md#§31-outbound-scim-targets-management-api-contract-157);
+Contract [§31](../../sdks/CONTRACT.md#31-outbound-scim-targets-management-api-contract-157);
 website [Outbound SCIM provisioning](https://ilpanich.github.io/axiam/#/docs/scim-outbound).
 
 ## Directory
@@ -390,7 +390,7 @@ route — a directory account uses the same login. The configuration (tag
   account to its directory entry
 - `GET /api/v1/tenants/{tenant_id}/directory/sync-status`
 
-Contract [§30](../../sdks/CONTRACT.md#§30-directory-configuration-management-api-contract-154);
+Contract [§30](../../sdks/CONTRACT.md#30-directory-configuration-management-api-contract-154);
 website [LDAP and Active Directory](https://ilpanich.github.io/axiam/#/docs/directory); operations in
 [the deployment guide](../deployment/README.md#what-a-tenants-directory-needs-ldap--active-directory).
 

@@ -1,11 +1,17 @@
 //! Shared fixtures for AXIAM's test suites.
 //!
-//! Dev-dependency only, and deliberately a leaf: it pulls in `uuid` and
-//! nothing else, so no crate under test can ever cycle back through it.
+//! Dev-dependency only, and deliberately a leaf: it pulls in no AXIAM crate
+//! (`uuid`, and `wiremock` behind the feature of that name), so no crate under
+//! test can ever cycle back through it.
 
 use std::sync::OnceLock;
 
 use uuid::Uuid;
+
+#[cfg(feature = "wiremock")]
+mod mock_server;
+#[cfg(feature = "wiremock")]
+pub use mock_server::MockServer;
 
 static TEST_PASSWORD: OnceLock<String> = OnceLock::new();
 

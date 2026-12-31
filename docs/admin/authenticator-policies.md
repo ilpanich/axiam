@@ -333,7 +333,15 @@ CA change):
 `GET /api/v1/tenants/{tenant_id}/webauthn/compliance-report` re-evaluates
 every credential already registered in the tenant against the **current**
 policy and returns, per credential: `{credential_id, user_id, name, aaguid,
-authenticator_name, compliant, reason}`.
+authenticator_name, algorithm, compliant, reason}`.
+
+`algorithm` is the credential's signature algorithm by its COSE name (`ES256`,
+`EdDSA`, `RS256`, …), also returned by `GET /api/v1/users/{user_id}/mfa-methods`
+and shown on the MFA pages. It is stored in the
+`webauthn_credential.algorithm` column, so a weakened algorithm can be scoped
+with a query. The server fills it for credentials registered before 1.9 in the
+background at each start; one whose passkey cannot be decrypted stays empty,
+and the log names it. No policy acts on it.
 
 Three things to know before you read the results:
 

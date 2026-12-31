@@ -845,8 +845,6 @@ async fn a_self_email_change_spends_the_old_address_verification_and_reset_links
     let req = test::TestRequest::post()
         .insert_header(("X-Forwarded-For", "127.0.0.1"))
         .uri("/api/v1/auth/verify-email")
-        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
-        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(serde_json::json!({ "tenant_id": tenant_id, "token": verify_raw }))
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 400);

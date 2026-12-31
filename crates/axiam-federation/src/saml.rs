@@ -1958,7 +1958,7 @@ pub(crate) mod tests {
             &self,
             _: Uuid,
             _: Uuid,
-            _: String,
+            _: Option<String>,
             _: String,
             _: i64,
         ) -> axiam_core::error::AxiamResult<()> {
@@ -2441,7 +2441,7 @@ pub(crate) mod tests {
             &self,
             _: Uuid,
             _: Uuid,
-            _: String,
+            _: Option<String>,
             _: String,
             _: i64,
         ) -> axiam_core::error::AxiamResult<()> {
@@ -4519,5 +4519,78 @@ mod claim_extraction_tests {
             .read_to_end(&mut out)
             .expect("raw deflate round-trips");
         assert_eq!(out, original);
+    }
+}
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    use samael::crypto::AllowedSignatureAlgorithm as Xml;
+
+    const SHA2: [(Alg, Xml); 6] = [
+        (Alg::RsaPkcs1Sha256, Xml::RsaSha256),
+        (Alg::RsaPkcs1Sha384, Xml::RsaSha384),
+        (Alg::RsaPkcs1Sha512, Xml::RsaSha512),
+        (Alg::EcdsaSha256, Xml::EcdsaSha256),
+        (Alg::EcdsaSha384, Xml::EcdsaSha384),
+        (Alg::EcdsaSha512, Xml::EcdsaSha512),
+    ];
+
+    /// By default: the registry's list without the deprecated ones.
+    #[test]
+    fn the_registry_lists_the_signatures_admitted_by_default() {
+        let entry = find("saml-signature-in").unwrap();
+        let old: Vec<_> = entry.deprecated.iter().map(|d| d.alg).collect();
+        let listed: Vec<_> = entry
+            .allowed
+            .iter()
+            .filter(|alg| !old.contains(alg))
+            .map(|alg| {
+                SHA2.iter()
+                    .find(|(a, _)| a == alg)
+                    .unwrap()
+                    .1
+                    .signature_uri()
+            })
+            .collect();
+        let ours: Vec<_> = ALLOWED_XML_SIGNATURE_ALGORITHMS
+            .iter()
+            .map(|a| a.signature_uri())
+            .collect();
+        assert_eq!(ours, listed);
+    }
+
+    /// With `allow_sha1_signatures`: the whole list, and nothing else.
+    #[test]
+    fn the_registry_lists_what_the_sha1_opt_in_admits() {
+        let entry = find("saml-signature-in").unwrap();
+        let admitted = |uri: &str| {
+            let xml = format!(
+                r##"<r xmlns:ds="{XMLNS_DSIG}"><ds:Signature><ds:SignedInfo><ds:SignatureMethod Algorithm="{uri}"/><ds:Reference URI="#a"><ds:DigestMethod Algorithm="{XMLDSIG_SHA1}"/></ds:Reference></ds:SignedInfo></ds:Signature></r>"##
+            );
+            let doc = libxml::parser::Parser::default()
+                .parse_string(xml.as_bytes())
+                .unwrap();
+            check_sha1_escape_hatch_algorithms(&doc).is_ok()
+        };
+        let sha1 = [
+            (Alg::RsaPkcs1Sha1, XMLDSIG_RSA_SHA1),
+            (Alg::EcdsaSha1, XMLDSIG_ECDSA_SHA1),
+        ];
+        let known = SHA2.iter().map(|(alg, xml)| (*alg, xml.signature_uri()));
+        for (alg, uri) in known.chain(sha1) {
+            assert_eq!(admitted(uri), entry.allowed.contains(&alg), "{alg:?}");
+        }
+        assert_eq!(entry.allowed.len(), SHA2.len() + sha1.len());
+        assert_eq!(entry.deprecated.len(), sha1.len());
+        for other in ["rsa-md5", "rsa-sha224", "hmac-sha256"] {
+            assert!(
+                !admitted(&format!("http://www.w3.org/2001/04/xmldsig-more#{other}")),
+                "{other}"
+            );
+        }
     }
 }

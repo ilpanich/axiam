@@ -170,6 +170,8 @@ export interface ComplianceReportEntry {
   name: string;
   aaguid: string | null;
   authenticator_name: string | null;
+  /** The credential's signature algorithm; absent until the server has read it. */
+  algorithm?: string;
   /** `false` only for a genuine policy violation. A credential with no
    * recorded AAGUID is always `true` here — never reported as a violation. */
   compliant: boolean;

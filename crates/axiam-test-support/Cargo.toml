@@ -9,5 +9,14 @@ rust-version.workspace = true
 description = "Shared fixtures for AXIAM's test suites. Not published; dev-dependency only."
 publish = false
 
+[features]
+# `MockServer`, for the suites that run a `wiremock` server (#1129).
+wiremock = ["dep:wiremock"]
+
 [dependencies]
 uuid.workspace = true
+wiremock = { version = "0.6", optional = true }
+
+[dev-dependencies]
+# tests/mock_server_test.rs spends the runtime's cooperative budget by hand.
+tokio.workspace = true

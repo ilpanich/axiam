@@ -172,3 +172,24 @@ fn thumbprint_s256(der: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(der))
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    #[test]
+    fn a_certificate_is_named_as_the_registry_says() {
+        use base64::Engine as _;
+        use sha2::{Digest, Sha256};
+        let digest = match find("certificate-fingerprint").unwrap().current {
+            Alg::Sha256 => Sha256::digest(b"der"),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            thumbprint_s256(b"der"),
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+        );
+    }
+}

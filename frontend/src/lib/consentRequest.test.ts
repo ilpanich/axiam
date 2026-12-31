@@ -113,4 +113,21 @@ describe("parseConsentRequest", () => {
         ?.scopes,
     ).toEqual(["phone"]);
   });
+
+  /**
+   * Beside a `request_uri` the server uses the pushed address and ignores the
+   * query's own, so this page must not name an origin from it.
+   */
+  it("reads the redirect_uri of a plain request, and none beside a request_uri", () => {
+    const redirect = "&redirect_uri=https%3A%2F%2Fapp.example%2Fcb";
+    const plain = authorize(`client_id=oa_shop&scope=openid${redirect}`);
+    expect(parseConsentRequest(plain)?.redirectUri).toBe(
+      "https://app.example/cb",
+    );
+    const pushed = parseConsentRequest(
+      `${plain}&request_uri=urn%3Aietf%3Aparams%3Aoauth%3Arequest_uri%3Ax`,
+    );
+    expect(pushed?.clientId).toBe("oa_shop");
+    expect(pushed?.redirectUri).toBeUndefined();
+  });
 });

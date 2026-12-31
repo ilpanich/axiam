@@ -13,6 +13,18 @@ unable to start until a human unseals it. `statefulset.yml` carries the
 commented `seal` blocks and `docs/deployment/vault.md` §5.3 explains why this
 is the step most often deferred and most expensive to defer.
 
+## How the container is started
+
+The StatefulSet sets `command: ["vault", "server", ...]`, so the image's
+entrypoint does not run: it needs a capability the pod drops, and it would load
+the configuration twice. CI starts the container the way the manifest describes
+it, initialises, unseals and restarts it (`scripts/check-vault-manifest-start.py`,
+which needs docker). A new field in the pod spec has to be taught to that script.
+
+Until Vault is initialised and unsealed, `vault-0` shows `Running` but not
+`Ready`: the readiness probe asks `/v1/sys/health`, which answers 501 or 503.
+`kubectl exec` and `port-forward` reach it all the same.
+
 ## `disable_mlock = true`, and why only here
 
 The config in `statefulset.yml` sets `disable_mlock = true`; the Compose copy

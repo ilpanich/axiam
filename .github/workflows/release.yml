@@ -799,6 +799,21 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release -p axiam-server
 
+      # CA-05 (#1107): the CBOM in the `sbom` job is made from what the released
+      # binary itself prints, so the two cannot differ. The registry is the same
+      # on every architecture; one leg is enough.
+      - name: Dump the cryptographic algorithm registry
+        if: matrix.arch == 'x86_64'
+        run: target/release/axiam-server --dump-crypto-policy > crypto-policy.json
+
+      - name: Upload the algorithm registry
+        if: matrix.arch == 'x86_64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: crypto-policy
+          path: crypto-policy.json
+          if-no-files-found: error
+
       - name: Strip binary
         run: strip target/release/axiam-server
 
@@ -825,9 +840,17 @@ jobs:
   # license key, so one format keeps both SBOMs consistent. Tool versions are
   # pinned below for reproducibility, same as the other supply-chain steps in
   # ci.yml (cargo-deny-action, actions-rust-lang/audit).
+  #
+  # The same job writes the CBOM, `axiam.cbom.cdx.json` (CA-05, #1107): which
+  # algorithms axiam-server uses, for what, and which are deprecated. It is
+  # CycloneDX 1.6, the first version with `cryptographic-asset` components,
+  # while the SBOMs stay 1.5, the newest cargo-cyclonedx writes. Its input is the
+  # registry the x86_64 binary printed in `build-binary`, hence the `needs:`;
+  # nothing is compiled here. ci.yml (job Build) generates and validates it on
+  # every pull request.
   sbom:
-    name: Generate SBOMs (CycloneDX)
-    needs: verify-tag-on-main
+    name: Generate SBOMs and CBOM (CycloneDX)
+    needs: [verify-tag-on-main, build-binary]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -878,6 +901,15 @@ jobs:
       - name: Generate frontend SBOM
         working-directory: frontend
         run: npx --yes --ignore-scripts @cyclonedx/cyclonedx-npm@1.20.0 --output-format json --spec-version 1.5 --output-file ../sbom/frontend.cdx.json
+
+      - name: Download the algorithm registry
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: crypto-policy
+          path: crypto-policy
+
+      - name: Generate the CBOM
+        run: python3 scripts/gen-cbom.py --policy crypto-policy/crypto-policy.json -o sbom/axiam.cbom.cdx.json
 
       - name: Upload SBOM artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

@@ -37,12 +37,11 @@ const SKIP_PATHS: &[&str] = &["/health", "/ready"];
 /// no usable access token.
 ///
 /// The middleware normally learns this from the verified JWT. The requests that
-/// matter most to a security notification rule — a failed login, a lockout, a
+/// matter most to a security notification rule — a failed login, a
 /// password reset — have no token by definition: the whole point is that the
 /// caller did not authenticate. Those entries were therefore written with
 /// `ActorType::System` and a **nil** tenant id, which is why a notification rule
-/// for `login_failure` or `account_locked` could never match one: rules are
-/// looked up by tenant.
+/// for `login_failure` could never match one: rules are looked up by tenant.
 ///
 /// A handler that has established which tenant a request is about — `/auth/login`
 /// proves the tenant∈organization binding before it touches a credential —

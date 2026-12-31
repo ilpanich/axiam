@@ -15,7 +15,9 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::extractors::body::DeferredJson;
 use crate::network_gate::CacheFlush;
+use crate::read_or_return;
 use crate::state::AppState;
 
 // -----------------------------------------------------------------------
@@ -43,6 +45,10 @@ pub struct ServiceAccountResponse {
     pub description: Option<String>,
     pub client_id: String,
     pub status: UserStatus,
+    /// Set by a rotation of the secret: a token of this account issued in this
+    /// second or before is refused. Absent while the secret was never rotated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_valid_after: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -56,6 +62,7 @@ impl From<ServiceAccount> for ServiceAccountResponse {
             description: sa.description,
             client_id: sa.client_id,
             status: sa.status,
+            tokens_valid_after: sa.tokens_valid_after,
             created_at: sa.created_at,
             updated_at: sa.updated_at,
         }
@@ -101,12 +108,12 @@ pub async fn create<C: Connection + Clone>(
     principal: AuthenticatedPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<CreateServiceAccountRequest>,
+    body: DeferredJson<CreateServiceAccountRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("service_accounts:create", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     let input = CreateServiceAccount {
         tenant_id: principal.tenant_id,
         name: req.name,
@@ -203,12 +210,12 @@ pub async fn update<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<UpdateServiceAccount>,
+    body: DeferredJson<UpdateServiceAccount>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("service_accounts:update", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     // Both statuses say that the account was erased, which an update does not do
     // (S2-R5). The store takes neither, and would answer with a `500`.
     if matches!(
@@ -222,9 +229,15 @@ pub async fn update<C: Connection + Clone>(
         }
         .into());
     }
-    let sa = state
+    let id = path.into_inner();
+    let written = state
         .service_account_repo
-        .update(principal.tenant_id, path.into_inner(), req)
+        .update(principal.tenant_id, id, req)
+        .await;
+    // D7 (REVOCATION, security critical): a check reads the account's status
+    // (#1113), so a decision cached before the change must not outlive it.
+    let sa = CacheFlush::Subject(id)
+        .after(authz.get_ref().as_ref(), principal.tenant_id, written)
         .await?;
     Ok(HttpResponse::Ok().json(ServiceAccountResponse::from(sa)))
 }
@@ -263,6 +276,11 @@ pub async fn delete<C: Connection + Clone>(
 }
 
 /// `POST /api/v1/service-accounts/{sa_id}/rotate-secret`
+///
+/// Issues a new client secret and ends the old one. Every access token the
+/// account holds ends too, within about five seconds, whichever credential it
+/// was issued for; a caller that rotates its own secret has to sign in again. A
+/// sign-in within the next two seconds is answered once those have passed.
 #[utoipa::path(
     post,
     path = "/api/v1/service-accounts/{sa_id}/rotate-secret",

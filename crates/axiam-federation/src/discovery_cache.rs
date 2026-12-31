@@ -366,8 +366,9 @@ mod tests {
 
     #[tokio::test]
     async fn cold_fetch_populates_cache_then_serves_from_cache() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -396,8 +397,9 @@ mod tests {
 
     #[tokio::test]
     async fn ttl_expired_entry_triggers_refetch() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -427,8 +429,9 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_non_success_status_propagates_error() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -453,8 +456,9 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_invalid_json_propagates_parse_error() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();
@@ -479,8 +483,9 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_oversized_body_is_rejected() {
+        use axiam_test_support::MockServer;
         use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use wiremock::{Mock, ResponseTemplate};
 
         let server = MockServer::start().await;
         let base = server.uri();

@@ -1,11 +1,13 @@
 //! Shared repository utilities: common row types and helper functions
 //! that were previously duplicated across every repo module.
 
+use axiam_core::at_rest::{AtRestKeyring, Location, Stored};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::repository::{PaginatedResult, Pagination};
 use surrealdb::Connection;
 use surrealdb_types::SurrealValue;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::error::DbError;
 
@@ -55,6 +57,20 @@ pub(crate) fn thrown(combined: &str, marker: &str) -> bool {
 pub fn parse_uuid(s: &str, field: &str) -> Result<Uuid, DbError> {
     s.parse::<Uuid>()
         .map_err(|e| DbError::Serialization(format!("invalid {field} UUID: {e}")))
+}
+
+/// Open a text secret of a nonce and a ciphertext column. The ciphertext tells
+/// whether there is a secret: beside an envelope the nonce column is empty.
+pub(crate) fn open_text(
+    keyring: &AtRestKeyring,
+    at: &Location,
+    nonce: Option<&str>,
+    ciphertext: &str,
+) -> AxiamResult<Zeroizing<String>> {
+    let plaintext = keyring.open(at, Stored::Split { nonce, ciphertext })?;
+    std::str::from_utf8(&plaintext)
+        .map(|text| Zeroizing::new(text.to_owned()))
+        .map_err(|_| AxiamError::Crypto(format!("{at}: the decrypted value is not valid UTF-8")))
 }
 
 // ---------------------------------------------------------------------------

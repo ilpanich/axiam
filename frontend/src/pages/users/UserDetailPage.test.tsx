@@ -142,6 +142,24 @@ beforeEach(() => {
 });
 
 describe("UserDetailPage", () => {
+  it("shows the signature algorithm of a passkey that records one", async () => {
+    routeGet(
+      defaults({
+        [URLS.mfa]: [
+          {
+            method_id: "m2",
+            method_type: "Passkey",
+            name: "Laptop",
+            created_at: "2026-01-01T00:00:00Z",
+            algorithm: "EdDSA",
+          },
+        ],
+      }),
+    );
+    renderPage();
+    expect(await screen.findByText("EdDSA")).toBeInTheDocument();
+  });
+
   it("shows an error state when the user fails to load", async () => {
     apiMock.get.mockImplementation((url: string) => {
       if (url === URLS.user) return Promise.reject(new Error("nope"));

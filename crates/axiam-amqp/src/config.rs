@@ -255,20 +255,20 @@ impl std::fmt::Debug for AmqpConfig {
 ///
 /// Deliberately string surgery rather than a URL parser: this runs on an error
 /// path, and a value that fails to parse is exactly the value most likely to be
-/// being logged. An unparseable input must still redact — so anything with an
-/// `@` before the first `/` of the authority loses everything up to it,
-/// whatever else is wrong with it.
-fn redact_amqp_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
+/// being logged. An unparseable input must still redact, so everything up to
+/// the last `@` is dropped: a password may contain an `@`, a `/` or a `#` that
+/// nobody encoded.
+pub(crate) fn redact_amqp_url(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) if scheme.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            match rest.rsplit_once('@') {
+                Some((_userinfo, host)) => format!("{scheme}://<redacted>@{host}"),
+                None => url.to_owned(),
+            }
+        }
         // Not a URL at all. It may still be a credential somebody pasted into
         // the wrong variable, so it does not get printed.
-        return "<unparseable>".to_owned();
-    };
-    let authority_end = rest.find('/').unwrap_or(rest.len());
-    let (authority, path) = rest.split_at(authority_end);
-    match authority.rsplit_once('@') {
-        Some((_userinfo, host)) => format!("{scheme}://<redacted>@{host}{path}"),
-        None => format!("{scheme}://{authority}{path}"),
+        _ => "<unparseable>".to_owned(),
     }
 }
 
@@ -402,7 +402,7 @@ impl AmqpConfig {
                  option and no build profile in which one exists; run \
                  `scripts/gen-broker-tls.sh` to mint broker TLS material, or point \
                  AXIAM__AMQP__TLS__CA_CERT_PATH at your own CA bundle.",
-                self.url
+                redact_amqp_url(&self.url)
             )));
         }
 
@@ -755,7 +755,7 @@ mod redaction_tests {
     }
 
     /// A password containing an `@` or a `:` still redacts: the split is on
-    /// the LAST `@` of the authority, so userinfo that itself contains one
+    /// the last `@`, so userinfo that itself contains one
     /// cannot walk the boundary backwards.
     #[test]
     fn a_password_containing_an_at_sign_still_redacts() {

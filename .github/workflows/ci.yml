@@ -64,6 +64,29 @@ jobs:
         if: always()
         run: python3 scripts/check-crate-layering.py --graph
 
+      # CA-05 -- crypto_policy.rs lists every use of a cryptographic primitive.
+      # A list nobody has to update is wrong by the next release, so this fails
+      # when a file uses a primitive no entry gives it, and when an entry names
+      # a file with no use left. See claude_dev/crypto-policy.md.
+      - name: Crypto registry gate self-test (fixtures)
+        run: python3 scripts/check-crypto-primitives.py --self-test
+      - name: Every cryptographic primitive is in the registry
+        run: python3 scripts/check-crypto-primitives.py
+      # The release's CBOM is made from that registry. The self-test fails when
+      # an algorithm of it has no classification there; job Build makes and
+      # validates the document itself.
+      - name: CBOM generator self-test (fixtures and algorithm names)
+        run: python3 scripts/gen-cbom.py --self-test
+
+      # #1129 -- dropping `wiremock::MockServer` inside a test's runtime can
+      # block it for ever. The shared wrapper drops it on a thread of its own,
+      # and this refuses wiremock's type anywhere else: the next new test file
+      # would otherwise hang one day, on an unrelated change.
+      - name: Mock server gate self-test (fixtures)
+        run: python3 scripts/check-mock-server-wrapper.py --self-test
+      - name: Tests use the mock server wrapper
+        run: python3 scripts/check-mock-server-wrapper.py
+
       # T-454 -- the FreeRADIUS recipe REFERENCES an upstream (GPLv2) image and
       # vendors nothing. radius_e2e.rs pulls the digest and runs; nothing it
       # asserts would fail if a Dockerfile or a FROM line entered docker/radius/,
@@ -183,6 +206,22 @@ jobs:
       - name: Vault seeder never overwrites an existing secret
         run: python3 -m unittest discover -s scripts -p 'test_*.py' --verbose
 
+      # #1133 -- the Vault StatefulSet shipped for months without starting:
+      # nothing ran it. This starts the image with the command, user, security
+      # context, volumes and probe READ FROM THE MANIFEST, initialises and
+      # unseals it, replaces the container and reads a stored value back. A
+      # manifest field the script does not translate fails it. The image comes
+      # from Docker Hub, hence the mirror.
+      - name: Docker Hub mirror
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
+      - name: Vault manifest check self-test (fixtures)
+        run: python3 scripts/check-vault-manifest-start.py --self-test
+      - name: Vault starts, unseals and restarts as the StatefulSet describes
+        run: python3 scripts/check-vault-manifest-start.py
+
       # The conformance workflow's gate (P23W5-11) decides a run's verdict, and
       # runs only when a human dispatches the workflow; its rules are pinned here
       # so a change to them is seen on a pull request, not at the next dispatch.
@@ -209,6 +248,16 @@ jobs:
       - name: Conformance registrars sign in with MFA and OPAQUE
         run: bash conformance/scripts/tests/admin_login_test.sh
 
+      # The axiam.tech VM scripts run against a real VM only by hand. Their
+      # switch of the encryption format rewrites stored secrets, so its order,
+      # its stops and its way back are pinned here, with docker, ssh and the
+      # server faked.
+      - name: VM scripts parse
+        run: |
+          for f in infra/axiam-tech-vm/run.sh infra/axiam-tech-vm/host/{*.sh,axiam-*}; do bash -n "$f"; done
+      - name: VM encryption-format switch (fakes)
+        run: bash infra/axiam-tech-vm/tests/encrypt_format_test.sh
+
   build:
     name: Build
     runs-on: ubuntu-latest
@@ -223,6 +272,22 @@ jobs:
       # samael build script fails ("xmlsec1-config not found").
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libxmlsec1-dev libxml2-dev
       - run: cargo build --locked --workspace
+      # CA-05 (#1107): a CBOM that breaks only in release.yml breaks on a tag,
+      # so it is made here from the binary just built and checked against the
+      # vendored CycloneDX 1.6 schema. The self-test runs again for its schema
+      # cases, which need the validator.
+      - name: Install the JSON schema validator
+        run: >
+          pip install --quiet --only-binary :all: jsonschema==4.26.0 jsonschema-specifications==2025.9.1
+          referencing==0.37.0 attrs==26.1.0 rpds-py==2026.9.1 typing_extensions==4.16.0
+      - name: CBOM generator self-test (schema cases)
+        run: python3 scripts/gen-cbom.py --self-test
+      - name: The CBOM of this build is valid CycloneDX 1.6
+        run: |
+          set -euo pipefail
+          ./target/debug/axiam-server --dump-crypto-policy > "$RUNNER_TEMP/crypto-policy.json"
+          python3 scripts/gen-cbom.py --policy "$RUNNER_TEMP/crypto-policy.json" -o "$RUNNER_TEMP/axiam.cbom.cdx.json"
+          python3 scripts/gen-cbom.py --validate "$RUNNER_TEMP/axiam.cbom.cdx.json"
 
   build-no-saml:
     name: Build (SAML off / --no-default-features)
@@ -241,6 +306,14 @@ jobs:
       # incompatible system libxml2 (e.g. Arch 2.15.x).
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - run: cargo check -p axiam-federation -p axiam-api-rest -p axiam-server --no-default-features
+      # The federation REST suite is the one that also covers what a build
+      # without SAML keeps (configuration CRUD, the OIDC flows, links); its
+      # SAML route cases are compiled out here. `cargo check` above does not
+      # compile test targets, so nothing else would notice them rotting.
+      - run: cargo test -p axiam-api-rest --no-default-features --test federation_test
+        env:
+          CARGO_INCREMENTAL: 0
+          CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
   conformance-tenant-issuer-paths:
     name: Conformance (tenant issuer paths on)
@@ -314,8 +387,8 @@ jobs:
       #     resolve: the 0.4.x copy (reqwest/tonic/hyper) IS patched — Cargo.lock pins 0.4.16 — but
       #     `h2 0.3.27` arrives via actix-http <- actix-web/actix-governor and serves the REST
       #     listener, and the advisory patches >=0.4.16 only, with no 0.3.x backport
-      #     (`cargo update -p h2@0.3.27` locks 0 packages). actix-http 3.13.3 / actix-web 4.15.0
-      #     are the newest releases and predate the 2026-08-17 advisory. Availability-only,
+      #     (`cargo update -p h2@0.3.27` locks 0 packages). The newest actix-http (3.25.1 on
+      #     2026-12-30) still requires h2 ^0.3.27. Availability-only,
       #     upstream severity low. Drop this ID the moment actix-http ships on h2 0.4.
       #     Full reachability analysis and the interim operator mitigation: deny.toml.
       #
@@ -329,9 +402,8 @@ jobs:
       #     upstream zip were compromised. Full note in deny.toml. Tracking: ilpanich/axiam#719.
       #     Drop all three when utoipa-swagger-ui moves to zip >=9.
       #
-      #   RUSTSEC-2026-0387 — crypto-bigint 0.5.5 timing variability. No release on >=0.7.6:
-      #     elliptic-curve 0.13 and cx448 0.1.1 (pgp 0.21.0, jsonwebtoken 11, p256/p384, voprf)
-      #     hold it. Ignored ONLY because the one secret-key path, the Sign in with Apple
+      #   RUSTSEC-2026-0387 — crypto-bigint 0.5.5 timing variability. elliptic-curve 0.13 and
+      #     cx448 0.1.1 (pgp 0.22, SurrealDB's jsonwebtoken 11, p256/p384, voprf) hold it. Ignored ONLY because the one secret-key path, the Sign in with Apple
       #     client-secret ES256 reachable from the public OIDC callback, now signs with ring
       #     (crates/axiam-federation/src/apple.rs). Every other use is public-key only. Full
       #     reachability note in deny.toml. Drop when elliptic-curve 0.13 leaves the graph.
@@ -694,9 +766,6 @@ jobs:
             docker compose -f docker/docker-compose.ci-broker.yml logs rabbitmq
             exit 1
           fi
-      - name: Broker log on failure
-        if: failure()
-        run: docker compose -f docker/docker-compose.ci-broker.yml logs rabbitmq
       # libxmlsec1-dev / libxml2-dev are required by the `saml` feature
       # (→ samael → libxmlsec1), which is on by default. Without them the
       # samael build script fails ("xmlsec1-config not found").
@@ -705,6 +774,10 @@ jobs:
       # pass (the suite only began running once libxmlsec1 was installed, so
       # surfacing the whole picture at once is far cheaper than one-per-run).
       - run: cargo test --workspace --no-fail-fast
+        env:
+          # `axiam-server rekey` is tested against the server started above;
+          # without this its tests use the embedded engine.
+          AXIAM_TEST_SURREALDB_URL: http://localhost:8000
       # The bulk of that 104G is, by construction, the linked test executables —
       # one per integration-test target across the workspace, most of them
       # carrying the SurrealDB tree. The step prints `target/debug` before
@@ -780,6 +853,38 @@ jobs:
         run: |
           cargo test -p axiam-amqp --test reactor_containerized_test \
             -- --ignored --test-threads=1 --nocapture
+      # H-034: which queue an authorization decision reaches.
+      - name: Build the reply queue test
+        run: cargo test -p axiam-amqp --test authz_reply_queue_broker_test --no-run
+      - timeout-minutes: 10
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          cargo test -p axiam-amqp --test authz_reply_queue_broker_test \
+            -- --ignored --test-threads=1 --nocapture
+      # What a publish no queue takes and a queue deleted at run time do, on the
+      # same broker (#1124). The tests delete the server's queues, so they run
+      # one at a time and after everything else that uses the broker.
+      - name: Build the queue repair test
+        run: cargo test -p axiam-amqp --test topology_repair_broker_test --no-run
+      - timeout-minutes: 10
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          cargo test -p axiam-amqp --test topology_repair_broker_test \
+            -- --ignored --test-threads=1 --nocapture
+      - name: Build the broker failure test
+        run: cargo test -p axiam-amqp --test broker_failure_test --no-run
+      - timeout-minutes: 10
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          cargo test -p axiam-amqp --test broker_failure_test \
+            -- --ignored --test-threads=1 --nocapture
+      # After every step that uses the broker.
+      - name: Broker log on failure
+        if: failure()
+        run: docker compose -f docker/docker-compose.ci-broker.yml logs rabbitmq
 
   frontend-quality:
     name: Frontend Lint + Type Check

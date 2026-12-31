@@ -516,7 +516,7 @@ async fn n2_deleting_an_organization_ends_its_scope_and_its_cas() {
             }
         }))
         .unwrap();
-    axiam_db::SurrealEmailConfigRepository::new(fx.db.clone(), [7u8; 32]) // gitleaks:allow
+    axiam_db::SurrealEmailConfigRepository::new(fx.db.clone(), [7u8; 32].into()) // gitleaks:allow
         .set_org_config(fx.org_id, mail)
         .await
         .unwrap();

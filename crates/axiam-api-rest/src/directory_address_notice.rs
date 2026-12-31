@@ -9,8 +9,10 @@
 //!
 //! The mails are sent by tasks of their own, a few at a time, so that neither a
 //! slow mail queue nor a move of a whole company to a new domain holds up the
-//! run. What is still waiting when the server stops is lost: the address is
-//! written by then, and the next run finds nothing to change.
+//! run. An orderly stop waits for them within its budget
+//! ([`crate::network_gate::NetworkWriteTasks`]). What is still waiting then is
+//! lost: the address is written by then, and the next run finds nothing to
+//! change.
 
 use std::sync::Arc;
 
@@ -45,9 +47,11 @@ impl<C: Connection + Clone> DirectoryAddressNotices<C> {
 impl<C: Connection + Clone> AddressChangeSink for DirectoryAddressNotices<C> {
     fn address_changed(&self, replaced: ReplacedAddress, after: &User) {
         let state = self.state.clone();
+        let tasks = state.network_writes.clone();
         let permits = Arc::clone(&self.permits);
         let after = after.clone();
-        tokio::spawn(async move {
+        // Tracked, so that a stop waits for it.
+        tasks.spawn(async move {
             let Ok(_permit) = permits.acquire().await else {
                 return;
             };

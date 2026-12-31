@@ -1,7 +1,9 @@
 //! OpenID Connect Discovery, JWKS, and UserInfo types.
 
+use axiam_auth::keyring::{JwtKey, JwtKeyring, JwtPublicKey};
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -118,7 +120,9 @@ pub struct OidcDiscoveryDocument {
     /// CIBA Core §4 — `false`: AXIAM accepts no `user_code`.
     pub backchannel_user_code_parameter_supported: bool,
     /// CIBA Core §4 — the algorithms a signed authentication request
-    /// (§7.1.1) may use: `PS256`, `ES256`, `EdDSA`. Never `none`.
+    /// (§7.1.1) may use: `PS256`, `ES256`, `EdDSA`. Never `none`. Omitted
+    /// without a usable issuer, where every signed request is refused (#1115).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub backchannel_authentication_request_signing_alg_values_supported: Vec<String>,
     /// OIDC RP-Initiated Logout 1.0 §3 — B5.
     pub end_session_endpoint: String,
@@ -213,12 +217,16 @@ pub struct OidcDiscoveryDocument {
     /// (`FAPI2CheckDiscEndpointTokenEndpointAuthSigningAlgValuesSupported`).
     /// The member is required once an assertion-based method is advertised,
     /// and `token_endpoint_auth_methods_supported` above advertises
-    /// `private_key_jwt` unconditionally.
+    /// `private_key_jwt` wherever the issuer is usable. Without one (#1115)
+    /// neither the method nor these three members are published.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub token_endpoint_auth_signing_alg_values_supported: Vec<String>,
     /// RFC 8414 §2 — the `private_key_jwt` assertion algorithms at the
     /// revocation endpoint; required because the method is listed there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub revocation_endpoint_auth_signing_alg_values_supported: Vec<String>,
     /// RFC 8414 §2 — as for revocation, at the introspection endpoint.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub introspection_endpoint_auth_signing_alg_values_supported: Vec<String>,
     /// RFC 8705 §5 — the mTLS-specific endpoint URLs, when this deployment
     /// terminates mutual TLS somewhere other than the issuer's own host.
@@ -461,10 +469,28 @@ pub fn build_discovery_document_for(
     } = capabilities;
     let issuer = issuer.trim_end_matches('/');
     let mtls_endpoint_aliases = build_mtls_aliases(mtls_base_url, tenant_id)?;
+    // #1115 — a `private_key_jwt` assertion names this server in `aud`, so
+    // without an absolute issuer URL the verifier refuses every one
+    // (`private_key_jwt::JwksAssertionVerifier`, H-014).
+    let assertions_verifiable = crate::private_key_jwt::is_usable_issuer(issuer);
+    // RFC 8414 §3.2: a member with no values is omitted, so an empty list here
+    // leaves the three signing-alg members out.
+    // A signed CIBA request names the issuer in `aud` too
+    // (`ciba_signed_request`), so the same applies to its algorithms.
+    let ciba_signing_algorithms = if assertions_verifiable {
+        crate::ciba_signed_request::supported_algorithm_names()
+    } else {
+        Vec::new()
+    };
+    let assertion_algorithms = if assertions_verifiable {
+        crate::jose::permitted_algorithm_names()
+    } else {
+        Vec::new()
+    };
     // The order is the operator's recommendation, and the three endpoints that
     // authenticate a client with it publish it (or, for introspection, all of
     // it but `none`) below.
-    let token_endpoint_auth_methods: Vec<String> = vec![
+    let mut token_endpoint_auth_methods: Vec<String> = vec![
         "client_secret_post".into(),
         // W8 / RFC 6749 §2.3.1. Advertised unconditionally, like the two
         // mTLS methods and for a narrower version of the same reason:
@@ -489,10 +515,9 @@ pub fn build_discovery_document_for(
         // other on a multi-listener deployment.
         "tls_client_auth".into(),
         "self_signed_tls_client_auth".into(),
-        // X5.1 second half / RFC 7523 §2.2. Unlike the two mTLS methods
-        // this one needs nothing from the deployment's listeners at all,
-        // so advertising it carries no caveat: every AXIAM deployment can
-        // serve it.
+        // X5.1 second half / RFC 7523 §2.2. Needs nothing from the
+        // deployment's listeners, only a usable issuer: removed below
+        // without one (#1115).
         "private_key_jwt".into(),
         // T21.2 / RFC 6749 §2.1, OIDC Core §9. Listed LAST, because the
         // order is the operator's recommendation and no deployment should
@@ -509,6 +534,8 @@ pub fn build_discovery_document_for(
         // the truthful answer was no.
         "none".into(),
     ];
+    token_endpoint_auth_methods
+        .retain(|method| assertions_verifiable || method != "private_key_jwt");
     let mut doc = OidcDiscoveryDocument {
         issuer: issuer.to_string(),
         // `tenant_scoped` on everything that authenticates a client, and its
@@ -518,7 +545,7 @@ pub fn build_discovery_document_for(
         authorization_endpoint: tenant_scoped(format!("{issuer}/oauth2/authorize"), tenant_id),
         token_endpoint: tenant_scoped(endpoint!(issuer, "/oauth2/token"), tenant_id),
         userinfo_endpoint: endpoint!(issuer, "/oauth2/userinfo"),
-        jwks_uri: format!("{issuer}/oauth2/jwks"),
+        jwks_uri: jwks_uri(issuer),
         revocation_endpoint: tenant_scoped(endpoint!(issuer, "/oauth2/revoke"), tenant_id),
         introspection_endpoint: tenant_scoped(endpoint!(issuer, "/oauth2/introspect"), tenant_id),
         device_authorization_endpoint: tenant_scoped(
@@ -537,8 +564,7 @@ pub fn build_discovery_document_for(
         ),
         backchannel_token_delivery_modes_supported: vec!["poll".into(), "ping".into()],
         backchannel_user_code_parameter_supported: false,
-        backchannel_authentication_request_signing_alg_values_supported:
-            crate::ciba_signed_request::supported_algorithm_names(),
+        backchannel_authentication_request_signing_alg_values_supported: ciba_signing_algorithms,
         end_session_endpoint: tenant_scoped(format!("{issuer}/oauth2/end_session"), tenant_id),
         backchannel_logout_supported: true,
         backchannel_logout_session_supported: true,
@@ -663,13 +689,11 @@ pub fn build_discovery_document_for(
         tls_client_certificate_bound_access_tokens: true,
         dpop_signing_alg_values_supported: vec!["PS256".into(), "ES256".into(), "EdDSA".into()],
         code_challenge_methods_supported: vec!["S256".into()],
-        token_endpoint_auth_signing_alg_values_supported: crate::jose::permitted_algorithm_names(),
+        token_endpoint_auth_signing_alg_values_supported: assertion_algorithms.clone(),
         // RFC 8414 §2 requires these once `private_key_jwt` is listed for the
         // endpoint, and the assertion is verified by the same code.
-        revocation_endpoint_auth_signing_alg_values_supported:
-            crate::jose::permitted_algorithm_names(),
-        introspection_endpoint_auth_signing_alg_values_supported:
-            crate::jose::permitted_algorithm_names(),
+        revocation_endpoint_auth_signing_alg_values_supported: assertion_algorithms.clone(),
+        introspection_endpoint_auth_signing_alg_values_supported: assertion_algorithms,
         mtls_endpoint_aliases,
         // T21.4. `tenant_scoped` like every other endpoint that needs to know
         // which tenant it is acting for: the registration endpoint takes
@@ -711,56 +735,34 @@ pub struct JwksDocument {
     pub keys: Vec<Jwk>,
 }
 
-/// Build a JWKS document from an Ed25519 public key in PEM format.
-///
-/// The PEM must contain a SubjectPublicKeyInfo structure (44 bytes
-/// when DER-decoded: 12-byte OID header + 32-byte raw Ed25519 key).
-/// The `kid` is derived deterministically as the first 16 hex
-/// characters (64 bits) of the SHA-256 hash of the raw public key bytes.
-pub fn build_jwks(public_key_pem: &str) -> Result<JwksDocument, String> {
-    // Strip PEM headers, trim whitespace (handles CRLF / trailing
-    // spaces from env vars or Windows-formatted PEMs), and decode.
-    let b64: String = public_key_pem
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with("-----"))
-        .collect();
-    let der = STANDARD
-        .decode(&b64)
-        .map_err(|e| format!("PEM decode: {e}"))?;
-
-    // Ed25519 SubjectPublicKeyInfo is exactly 44 bytes:
-    // 12-byte ASN.1/OID header + 32-byte raw public key.
-    if der.len() != 44 {
-        return Err(format!("expected 44-byte Ed25519 SPKI, got {}", der.len()));
+impl From<&JwtKey> for Jwk {
+    fn from(key: &JwtKey) -> Self {
+        match key.public() {
+            JwtPublicKey::Ed25519(raw) => Self {
+                kty: "OKP".into(),
+                crv: "Ed25519".into(),
+                x: URL_SAFE_NO_PAD.encode(raw),
+                kid: key.kid().to_owned(),
+                use_: "sig".into(),
+                alg: "EdDSA".into(),
+            },
+        }
     }
-    let raw_key = &der[12..44];
+}
 
-    // Base64url-encode the raw key bytes for the JWK `x` parameter.
-    let x = URL_SAFE_NO_PAD.encode(raw_key);
+/// The address of the deployment's key set under `issuer`: the `jwks_uri` of
+/// every discovery document (OpenID, SSF, UMA).
+pub fn jwks_uri(issuer: &str) -> String {
+    format!("{issuer}/oauth2/jwks")
+}
 
-    // Deterministic kid: first 16 hex chars of SHA-256(raw_key).
-    //
-    // X7 §1.3 — derived by `axiam_auth::token::ed25519_jwk_kid`, which is also
-    // what stamps the `kid` into every signed header. One definition, because
-    // a JWKS advertising one `kid` while the tokens name another is worse than
-    // no `kid` at all: the relying party looks up a key that is not there and
-    // rejects a good signature. The PEM has already been validated above, so
-    // the `None` arm is unreachable in practice and is answered with the same
-    // message the length check would have given.
-    let kid = axiam_auth::token::ed25519_jwk_kid(public_key_pem)
-        .ok_or_else(|| "expected a 44-byte Ed25519 SPKI".to_owned())?;
-
-    Ok(JwksDocument {
-        keys: vec![Jwk {
-            kty: "OKP".into(),
-            crv: "Ed25519".into(),
-            x,
-            kid,
-            use_: "sig".into(),
-            alg: "EdDSA".into(),
-        }],
-    })
+/// The JWKS document at `now`: the active signing key first, then the next and
+/// the previous ones around a key change (#1104). Exactly the keys whose tokens
+/// the server accepts, each under the `kid` it stamps into a token's header.
+pub fn build_jwks(ring: &JwtKeyring, now: DateTime<Utc>) -> JwksDocument {
+    JwksDocument {
+        keys: ring.published(now).map(Jwk::from).collect(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1306,6 +1308,36 @@ mod tests {
         );
     }
 
+    /// #1115 — without an absolute issuer URL the token endpoint refuses every
+    /// `private_key_jwt` assertion, so discovery must not offer the method,
+    /// nor the signing algorithms that only exist for it.
+    #[test]
+    fn private_key_jwt_is_listed_only_with_a_usable_issuer() {
+        for issuer in ["axiam:local", "localhost:8090", "urn:axiam"] {
+            let json = serde_json::to_value(
+                build_discovery_document(issuer, None).expect("document builds"),
+            )
+            .expect("document serialises");
+            for endpoint in ["token", "revocation", "introspection"] {
+                let methods = json[format!("{endpoint}_endpoint_auth_methods_supported")]
+                    .as_array()
+                    .expect("methods are an array");
+                assert!(
+                    !methods.iter().any(|m| m == "private_key_jwt"),
+                    "{endpoint} with issuer {issuer:?}"
+                );
+                assert!(methods.iter().any(|m| m == "client_secret_post"));
+                // RFC 8414 §3.2: a member with no values is omitted.
+                let algs = format!("{endpoint}_endpoint_auth_signing_alg_values_supported");
+                assert!(json.get(&algs).is_none(), "{algs} with issuer {issuer:?}");
+            }
+            // A signed CIBA request names the issuer in `aud` too, so none is
+            // accepted without one.
+            let ciba = "backchannel_authentication_request_signing_alg_values_supported";
+            assert!(json.get(ciba).is_none(), "{ciba} with issuer {issuer:?}");
+        }
+    }
+
     /// Both members must survive serialisation as JSON arrays. RFC 8414 gives
     /// neither a default, so a client reads absence as "unsupported" — which
     /// is exactly the failure this pair of members was added to fix, and would
@@ -1506,13 +1538,35 @@ mod tests {
         }
     }
 
+    fn jwks_of(pem: &str) -> JwksDocument {
+        let config = axiam_auth::AuthConfig {
+            jwt_public_key_pem: pem.into(),
+            ..Default::default()
+        };
+        build_jwks(&config.keyring().expect("a good key"), Utc::now())
+    }
+
+    /// Without the settings of a key change the document is, byte for byte, the
+    /// one 1.8 serves for this key.
+    #[test]
+    fn a_single_key_is_published_as_in_1_8() {
+        let pem = "\
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
+-----END PUBLIC KEY-----";
+        assert_eq!(
+            serde_json::to_string(&jwks_of(pem)).unwrap(),
+            r#"{"keys":[{"kty":"OKP","crv":"Ed25519","x":"cweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs","kid":"2f3403f5b7be848d","use":"sig","alg":"EdDSA"}]}"#
+        );
+    }
+
     #[test]
     fn jwks_parses_ed25519_pem() {
         let pem = "\
 -----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
 -----END PUBLIC KEY-----";
-        let jwks = build_jwks(pem).unwrap();
+        let jwks = jwks_of(pem);
         assert_eq!(jwks.keys.len(), 1);
         assert_eq!(jwks.keys[0].kty, "OKP");
         assert_eq!(jwks.keys[0].crv, "Ed25519");
@@ -1528,8 +1582,8 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
 -----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
 -----END PUBLIC KEY-----";
-        let jwks1 = build_jwks(pem).unwrap();
-        let jwks2 = build_jwks(pem).unwrap();
+        let jwks1 = jwks_of(pem);
+        let jwks2 = jwks_of(pem);
         assert_eq!(jwks1.keys[0].kid, jwks2.keys[0].kid);
     }
 
@@ -1622,7 +1676,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
 -----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
 -----END PUBLIC KEY-----";
-        let published = build_jwks(pem).unwrap().keys[0].kid.clone();
+        let published = jwks_of(pem).keys[0].kid.clone();
         let stamped =
             axiam_auth::token::ed25519_jwk_kid(pem).expect("a valid Ed25519 SPKI yields a kid");
         assert_eq!(published, stamped);
@@ -1631,9 +1685,8 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
         assert!(published.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
-    /// A PEM the signer cannot derive a `kid` from is not an outage: the
-    /// header simply goes unnamed, exactly as it did before X7. It is the
-    /// JWKS endpoint's job to complain about the key.
+    /// A PEM that is no key has no `kid` and no key ring, so nothing is
+    /// published or signed with it.
     #[test]
     fn an_unusable_pem_yields_no_kid_rather_than_an_error() {
         for bad in [
@@ -1642,10 +1695,11 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
         ] {
             assert_eq!(axiam_auth::token::ed25519_jwk_kid(bad), None, "{bad:?}");
-            assert!(
-                build_jwks(bad).is_err(),
-                "{bad:?} must still fail at the JWKS endpoint"
-            );
+            let config = axiam_auth::AuthConfig {
+                jwt_public_key_pem: bad.into(),
+                ..Default::default()
+            };
+            assert!(config.keyring().is_err(), "{bad:?} must publish nothing");
         }
     }
 }

@@ -86,8 +86,6 @@ fn test_config() -> AuthConfig {
         webauthn_rp_id: "localhost".into(),
         webauthn_rp_origin: "http://localhost:8090".into(),
         webauthn_rp_name: "AXIAM-Test".into(),
-        jwt_encoding_key: None,
-        jwt_decoding_key: None,
         // T21.5: the spread. T21.6 added `tenant_issuer_paths` and
         // `request_issuer` to `AuthConfig` without updating this initializer,
         // so this test has not compiled since; both take their `Default`
@@ -2286,6 +2284,8 @@ async fn login_mfa_enforced_local_password_of_federated_user_is_held_at_mfa_setu
     let fed_config_repo = SurrealFederationConfigRepository::new(db.clone());
     let fed_config = fed_config_repo
         .create(CreateFederationConfig {
+            id: None,
+            encrypted_client_secret: None,
             tenant_id,
             provider: "Google".into(),
             protocol: FederationProtocol::OidcConnect,
@@ -2553,9 +2553,14 @@ async fn reset_mfa_clears_state_and_revokes_sessions() {
     // We need the raw secret — re-enroll is not possible since MFA is
     // already enabled, so we use the service's MFA infrastructure:
     // decode the encryption key, decrypt the stored secret.
-    let encryption_key = test_config().mfa_encryption_key.unwrap();
-    let encrypted = user.mfa_secret.as_ref().unwrap();
-    let secret_bytes = axiam_auth::totp::decrypt_secret(&encryption_key, encrypted).unwrap();
+    let encrypted = user.mfa_secret.as_deref().unwrap();
+    let at = axiam_core::at_rest::Location::mfa_secret(tenant_id, user_id);
+    let secret_bytes = test_config()
+        .mfa_keyring()
+        .unwrap()
+        .open(&at, encrypted)
+        .unwrap()
+        .to_vec();
     let totp = totp_rs::Builder::new()
         .with_algorithm(totp_rs::Algorithm::SHA1)
         .with_digits(6)
@@ -5605,6 +5610,7 @@ async fn sa43_register_passkey(
             attestation_format: None,
             attested: false,
             authenticator_name: None,
+            algorithm: None,
         })
         .await
         .unwrap();

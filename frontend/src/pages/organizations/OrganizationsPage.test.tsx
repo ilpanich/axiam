@@ -212,7 +212,7 @@ describe("OrganizationsPage", () => {
     apiMock.get.mockResolvedValue(res(orgs));
     apiMock.put.mockRejectedValue(new Error("Failed to update"));
     renderWithProviders(<OrganizationsPage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Edit Beta LLC" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Acme Corp" }));
     const dialog = screen.getByRole("dialog");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
     expect(await screen.findByText("Failed to update")).toBeInTheDocument();
@@ -222,11 +222,11 @@ describe("OrganizationsPage", () => {
     apiMock.get.mockResolvedValue(res(orgs));
     apiMock.delete.mockResolvedValue(res(undefined));
     renderWithProviders(<OrganizationsPage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Delete Beta LLC" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Delete Acme Corp" }));
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText(/Beta LLC/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Acme Corp/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/organizations/o2"));
+    await waitFor(() => expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/organizations/o1"));
   });
 
   it("shows the server's refusal when the organization still has tenants", async () => {
@@ -242,7 +242,7 @@ describe("OrganizationsPage", () => {
       },
     });
     renderWithProviders(<OrganizationsPage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Delete Beta LLC" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Delete Acme Corp" }));
     const dialog = screen.getByRole("dialog");
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
@@ -354,5 +354,29 @@ describe("OrganizationsPage", () => {
     expect(apiMock.post).not.toHaveBeenCalled();
     expect(apiMock.put).not.toHaveBeenCalled();
     expect(apiMock.delete).not.toHaveBeenCalled();
+  });
+
+  it("lists another organization without a link or controls, and says why", async () => {
+    apiMock.get.mockResolvedValue(res(orgs));
+    renderWithProviders(<OrganizationsPage />);
+
+    expect(await screen.findByText("Beta LLC")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Beta LLC" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit Beta LLC" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete Beta LLC" })).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/can be opened or changed only by an account of its own/),
+    ).toBeInTheDocument();
+    // The caller's own organization keeps both.
+    expect(screen.getByRole("button", { name: "Acme Corp" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit Acme Corp" })).toBeInTheDocument();
+  });
+
+  it("says nothing about other organizations when only the own one is listed", async () => {
+    apiMock.get.mockResolvedValue(res([orgs[0]]));
+    renderWithProviders(<OrganizationsPage />);
+
+    expect(await screen.findByText("Acme Corp")).toBeInTheDocument();
+    expect(screen.queryByText(/can be opened or changed only by/)).not.toBeInTheDocument();
   });
 });

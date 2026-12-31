@@ -132,6 +132,16 @@ adds 999 others: one read of the group's member ids, one `DELETE` statement per
 the size of the group. If that fails half way the answer is an error, and
 sending the same request again finishes it.
 
+A `PUT` drops the cached authorization decisions of the members it added or
+removed, or of the whole tenant when they are more than 64. One that changes no
+membership drops none, so pushing unchanged groups often does not cost the
+decision cache. With the cross-replica broadcast on, a `PUT` whose broadcast the
+broker does not confirm answers `503`: the change is stored and in force on the
+replica that answered, and AXIAM repeats the broadcast itself. Sending the `PUT`
+again is safe. It can answer `200` before the other replicas have heard of the
+change; until then they may use a cached decision for at most
+`AXIAM__AUTHZ__DECISION_CACHE_TTL_SECS`.
+
 ### A group shows at most 1,000 members
 
 The `members` array of a group, in every answer that carries one, holds the

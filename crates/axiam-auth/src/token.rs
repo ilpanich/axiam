@@ -4,7 +4,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::Utc;
-use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use jsonwebtoken::{Algorithm, Header, TokenData, Validation};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -13,6 +14,7 @@ use axiam_core::models::uma::RptPermission;
 
 use crate::config::AuthConfig;
 use crate::error::AuthError;
+use crate::keyring::JwtPublicKey;
 
 /// Audience value for user-facing access tokens (issued by the login/refresh
 /// flow — `sub` is a user UUID).
@@ -26,7 +28,7 @@ pub const AUD_M2M: &str = "axiam:m2m";
 // JOSE `typ` — what kind of token a signature over the deployment key is (SA-03)
 // ---------------------------------------------------------------------------
 //
-// One Ed25519 key signs every JWT AXIAM issues: access tokens, ID tokens, the
+// One key at a time signs every JWT AXIAM issues: access tokens, ID tokens, the
 // WebAuthn ceremony state, the MFA challenge and setup tokens, back-channel
 // logout tokens and SSF SETs. Before SA-03 only the SET was explicitly typed,
 // and a WebAuthn state token carried every claim `AccessTokenClaims` requires,
@@ -46,6 +48,8 @@ pub const TYP_MFA_CHALLENGE: &str = "axiam-mfa-challenge+jwt";
 pub const TYP_MFA_SETUP: &str = "axiam-mfa-setup+jwt";
 /// OIDC Back-Channel Logout 1.0 §2.4 — the `typ` of a logout token.
 pub const TYP_LOGOUT_TOKEN: &str = "logout+jwt";
+/// RFC 8417 §2.3 — the `typ` of a security event token (SET).
+pub const TYP_SECURITY_EVENT: &str = "secevent+jwt";
 
 /// Whether a header `typ` names `expected`: case-insensitive, with the
 /// optional `application/` media-type prefix of RFC 7515 §4.1.9 removed.
@@ -75,7 +79,11 @@ fn is_untyped(typ: Option<&str>) -> bool {
 const NEVER_IN_AN_ID_TOKEN: [&str; 4] = ["jti", "purpose", "scope", "client_id"];
 
 /// Verify an `id_token_hint` with `validation` and return its claims, or
-/// `None` when it is not an ID token this key signed.
+/// `None` when it is not an ID token this deployment signed.
+///
+/// A previous signing key counts for as long as it is configured, past its end
+/// date too ([`crate::keyring::JwtKeyring::decode_hint`]): a hint names a session
+/// or a user, authenticates nothing, and is routinely older than any live token.
 ///
 /// Two rules beyond the signature, applied by both hint decoders
 /// (end-session and `/oauth2/authorize`, CIBA):
@@ -90,12 +98,14 @@ const NEVER_IN_AN_ID_TOKEN: [&str; 4] = ["jti", "purpose", "scope", "client_id"]
 ///    refuses nothing an ID token has ever contained.
 pub fn decode_id_token_hint_claims(
     token: &str,
-    key: &DecodingKey,
+    config: &AuthConfig,
     validation: &Validation,
 ) -> Option<IdTokenClaims> {
-    let data =
-        jsonwebtoken::decode::<serde_json::Map<String, serde_json::Value>>(token, key, validation)
-            .ok()?;
+    let data = config
+        .keyring()
+        .ok()?
+        .decode_hint::<serde_json::Map<String, serde_json::Value>>(token, validation)
+        .ok()?;
     if !is_untyped(data.header.typ.as_deref()) {
         return None;
     }
@@ -718,68 +728,38 @@ pub const MAX_ACT_CHAIN_DEPTH: usize = 3;
 // Signing — one tail, one place (F4)
 // ---------------------------------------------------------------------------
 
-/// Sign `claims` with the tenant-independent AXIAM Ed25519 signing key.
-///
-/// Every token this module issues ended with a byte-identical copy of this:
-/// resolve the pre-parsed key or fall back to parsing the PEM, build an EdDSA
-/// header, encode. Five copies, and the algorithm choice repeated in each --
-/// so "AXIAM signs with EdDSA" was a fact you had to confirm five times and
-/// could have changed in four.
+/// Sign `claims` with the deployment's active key, naming it in the header.
 ///
 /// Generic over the claim type so the ID token, whose claims are a different
 /// struct entirely, signs through the same path as the access tokens rather
 /// than past it.
 ///
-/// # Cost
-///
-/// None. `config.jwt_encoding_key` is the same pre-parsed key cache (CQ-B14)
-/// the inline copies read; the PEM fallback is unchanged and still only taken
-/// when the cache is absent.
+/// The `kid` (X7 §1.3) is the one the JWKS publishes for the key: both come from
+/// [`JwtPublicKey::kid`], so they cannot be configured apart. It is what lets a
+/// key change publish two keys without a relying party guessing between them.
 fn sign_claims<T: Serialize>(
     claims: &T,
     typ: &str,
     config: &AuthConfig,
 ) -> Result<String, AuthError> {
-    // X7 §1.3 — name the verifying key in the header.
-    //
-    // The JWKS at `/oauth2/jwks` has always published a `kid`; the tokens
-    // signed by that key have never carried one, so every relying party has
-    // had to try the whole (one-element) set. Naming it is additive, costs a
-    // hash of the public key at issuance, and is what lets a rotation publish
-    // two keys without every RP guessing between them.
-    //
-    // Derived from the *public* key rather than configured, so the header and
-    // the JWKS cannot be configured apart. A key AXIAM cannot derive a `kid`
-    // from is not an error here: `build_jwks` will refuse it at the JWKS
-    // endpoint with a message about the PEM, and failing token issuance with
-    // the same complaint would turn a metadata problem into an outage.
-    let kid = ed25519_jwk_kid(&config.jwt_public_key_pem);
-    sign_with_header(claims, typ, kid, config)
+    sign_with_header(claims, typ, true, config)
 }
 
-/// The one encoder behind [`sign_claims`] and [`sign_purpose_token`]: the
-/// deployment key, EdDSA, the given `typ` and (optionally) `kid`.
+/// The one encoder behind every token AXIAM signs: the active key, its
+/// algorithm, the given `typ` and, when `named`, the key's `kid`.
 fn sign_with_header<T: Serialize>(
     claims: &T,
     typ: &str,
-    kid: Option<String>,
+    named: bool,
     config: &AuthConfig,
 ) -> Result<String, AuthError> {
-    // CQ-B14: Use pre-parsed key cache when available; fall back to PEM parsing.
-    let owned;
-    let key: &EncodingKey = if let Some(ref cached) = config.jwt_encoding_key {
-        cached.as_ref()
-    } else {
-        owned = EncodingKey::from_ed_pem(config.jwt_private_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad private key: {e}")))?;
-        &owned
-    };
-
-    let mut header = Header::new(Algorithm::EdDSA);
+    let ring = config.keyring()?;
+    let (key, private) = ring.signer()?;
+    let mut header = Header::new(key.public().algorithm());
     // SA-03 — every token names its kind; see `TYP_ACCESS_TOKEN`.
     header.typ = Some(typ.to_owned());
-    header.kid = kid;
-    jsonwebtoken::encode(&header, claims, key)
+    header.kid = named.then(|| key.kid().to_owned());
+    jsonwebtoken::encode(&header, claims, private)
         .map_err(|e| AuthError::Crypto(format!("JWT encode: {e}")))
 }
 
@@ -787,8 +767,8 @@ fn sign_with_header<T: Serialize>(
 /// deployment key, under its own `typ` (SA-03).
 ///
 /// The same key as the access and ID tokens, but **no `kid`** (S-8): only
-/// AXIAM reads a purpose token back, and it verifies with its own configured
-/// key, never by JWKS lookup. A relying party that selects keys strictly by
+/// AXIAM reads a purpose token back, and [`verify_purpose_token`] tries its own
+/// one to three configured keys, never a JWKS lookup. A relying party that selects keys strictly by
 /// `kid` therefore finds no key for a purpose token, which is the one
 /// separation such verifiers relied on before purpose tokens were typed (N14).
 /// `typ` must not be [`TYP_ACCESS_TOKEN`]: the whole point of the header is
@@ -803,7 +783,7 @@ pub fn sign_purpose_token<T: Serialize>(
             "a purpose token cannot be typed {typ}"
         )));
     }
-    sign_with_header(claims, typ, None, config)
+    sign_with_header(claims, typ, false, config)
 }
 
 /// Sign an OIDC back-channel logout token (`typ: logout+jwt`) with the
@@ -827,23 +807,24 @@ pub fn sign_logout_token<T: Serialize>(
     sign_claims(claims, TYP_LOGOUT_TOKEN, config)
 }
 
-/// The `kid` of an Ed25519 public key: the first 16 hex characters (64 bits)
-/// of SHA-256 over the raw 32-byte key.
+/// Sign a security event token (`typ: secevent+jwt`) with the deployment key,
+/// naming that key's JWKS `kid`: its receiver selects the key by it.
+/// `axiam_oauth2::ssf::sign_set` decides what may be signed.
+pub fn sign_security_event_token<T: Serialize>(
+    claims: &T,
+    config: &AuthConfig,
+) -> Result<String, AuthError> {
+    sign_claims(claims, TYP_SECURITY_EVENT, config)
+}
+
+/// The JWKS `kid` of the Ed25519 public key in `public_key_pem`, or `None` when
+/// the PEM is not a well-formed Ed25519 `SubjectPublicKeyInfo` (exactly 44 DER
+/// bytes: a 12-byte OID header and the 32-byte key).
 ///
-/// **The single definition of AXIAM's `kid`.** `axiam_oauth2::oidc::build_jwks`
-/// calls this rather than repeating the derivation, because a JWKS that
-/// publishes one `kid` and a token header that names another is worse than a
-/// token header with no `kid` at all — the RP would look up a key that is not
-/// there and reject a perfectly good signature.
-///
-/// `None` when the PEM is not a well-formed Ed25519 `SubjectPublicKeyInfo`
-/// (exactly 44 DER bytes: a 12-byte OID header and the 32-byte key). The
-/// caller decides what an unusable key means; for [`sign_claims`] it means an
-/// unnamed header, which is exactly what AXIAM emitted before this existed.
+/// The derivation is [`JwtPublicKey::kid`]. Issuance and the JWKS take it from
+/// the keyring; this is for a caller that holds a PEM.
 pub fn ed25519_jwk_kid(public_key_pem: &str) -> Option<String> {
-    use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
-    use sha2::{Digest, Sha256};
 
     let b64: String = public_key_pem
         .lines()
@@ -854,9 +835,8 @@ pub fn ed25519_jwk_kid(public_key_pem: &str) -> Option<String> {
     if der.len() != 44 {
         return None;
     }
-    let mut h = Sha256::new();
-    h.update(&der[12..44]);
-    Some(hex::encode(h.finalize())[..16].to_string())
+    let raw = <[u8; 32]>::try_from(&der[12..]).ok()?;
+    Some(JwtPublicKey::Ed25519(raw).kid())
 }
 
 // ---------------------------------------------------------------------------
@@ -1657,8 +1637,9 @@ pub fn issue_rpt(
 }
 
 /// The [`AccessTokenSpec`] [`issue_rpt`] signs, for a caller that adds to it
-/// first — the UMA ticket grant adds the `ext` claims a `token.pre_issue`
-/// reactor contributed (X1, SB-18) before signing.
+/// first — the UMA ticket grant adds the client that redeemed the ticket (#1112)
+/// and the `ext` claims a `token.pre_issue` reactor contributed (X1, SB-18)
+/// before signing.
 pub fn rpt_spec(
     subject_id: Uuid,
     tenant_id: Uuid,
@@ -2100,6 +2081,59 @@ fn enforce_issuer(
     Ok(claims)
 }
 
+/// `token` verified with the keyring and with one refusal per outcome.
+fn decode_with_keyring<T: DeserializeOwned>(
+    token: &str,
+    validation: &Validation,
+    config: &AuthConfig,
+) -> Result<TokenData<T>, AuthError> {
+    config
+        .keyring()?
+        .decode(token, validation, Utc::now())
+        .map_err(|e| match e.kind() {
+            jsonwebtoken::errors::ErrorKind::ExpiredSignature => AuthError::TokenExpired,
+            _ => AuthError::TokenInvalid(e.to_string()),
+        })
+}
+
+/// The common tail of the two access-token decoders, which differ only in the
+/// `validation` they pass.
+fn verified_access_claims(
+    token: &str,
+    validation: &Validation,
+    config: &AuthConfig,
+) -> Result<AccessTokenClaims, AuthError> {
+    let data = decode_with_keyring::<AccessTokenClaims>(token, validation, config)?;
+    // SA-03 (N10) — only an access token is an access token.
+    check_access_token_type(&data.header, token, config)?;
+    enforce_issuer(data.claims, config)
+}
+
+/// Verify a purpose token (WebAuthn state, MFA challenge, MFA setup): signature,
+/// issuer, expiry and its own `typ` (SA-03 rule 6). The caller checks the
+/// `purpose` claim.
+///
+/// # Errors
+///
+/// [`AuthError::Crypto`] when the configured keys are unusable,
+/// [`AuthError::TokenExpired`], or [`AuthError::TokenInvalid`], which carries
+/// `wrong_kind` for a genuine token of another kind.
+pub(crate) fn verify_purpose_token<T: DeserializeOwned>(
+    token: &str,
+    typ: &str,
+    wrong_kind: &str,
+    config: &AuthConfig,
+) -> Result<T, AuthError> {
+    let mut validation = Validation::new(Algorithm::EdDSA);
+    validation.set_issuer(&[&config.jwt_issuer]);
+    validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
+    let data = decode_with_keyring::<T>(token, &validation, config)?;
+    if !purpose_token_typ_accepted(data.header.typ.as_deref(), typ, config) {
+        return Err(AuthError::TokenInvalid(wrong_kind.to_owned()));
+    }
+    Ok(data.claims)
+}
+
 /// Decode and verify an AXIAM access token: signature, issuer, expiry, `aud`
 /// (when present, `axiam:user` or `axiam:m2m`) and token type.
 ///
@@ -2113,16 +2147,6 @@ pub fn decode_access_token(
     token: &str,
     config: &AuthConfig,
 ) -> Result<AccessTokenClaims, AuthError> {
-    // CQ-B14: Use pre-parsed key cache when available; fall back to PEM parsing.
-    let owned;
-    let key: &DecodingKey = if let Some(ref cached) = config.jwt_decoding_key {
-        cached.as_ref()
-    } else {
-        owned = DecodingKey::from_ed_pem(config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-        &owned
-    };
-
     let mut validation = Validation::new(Algorithm::EdDSA);
     // T21.6 — `set_issuer` pins ONE string, which is the right check for a
     // deployment with one issuer and cannot express "the root issuer or any
@@ -2141,16 +2165,7 @@ pub fn decode_access_token(
     validation.set_audience(&[AUD_USER, AUD_M2M]);
     validation.leeway = 60;
 
-    let data =
-        jsonwebtoken::decode::<AccessTokenClaims>(token, key, &validation).map_err(|e| match e
-            .kind()
-        {
-            jsonwebtoken::errors::ErrorKind::ExpiredSignature => AuthError::TokenExpired,
-            _ => AuthError::TokenInvalid(e.to_string()),
-        })?;
-    // SA-03 (N10) — only an access token is an access token.
-    check_access_token_type(&data.header, token, config)?;
-    enforce_issuer(data.claims, config)
+    verified_access_claims(token, &validation, config)
 }
 
 /// Decode and verify an access token **without pinning its audience** (T21.3).
@@ -2184,15 +2199,6 @@ pub fn decode_access_token_any_audience(
     token: &str,
     config: &AuthConfig,
 ) -> Result<AccessTokenClaims, AuthError> {
-    let owned;
-    let key: &DecodingKey = if let Some(ref cached) = config.jwt_decoding_key {
-        cached.as_ref()
-    } else {
-        owned = DecodingKey::from_ed_pem(config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-        &owned
-    };
-
     let mut validation = Validation::new(Algorithm::EdDSA);
     // Identical to `decode_access_token` in every respect but one: the issuer
     // is still pinned (a token AXIAM did not mint is not AXIAM's to describe),
@@ -2210,16 +2216,7 @@ pub fn decode_access_token_any_audience(
     validation.validate_aud = false;
     validation.leeway = 60;
 
-    let data =
-        jsonwebtoken::decode::<AccessTokenClaims>(token, key, &validation).map_err(|e| match e
-            .kind()
-        {
-            jsonwebtoken::errors::ErrorKind::ExpiredSignature => AuthError::TokenExpired,
-            _ => AuthError::TokenInvalid(e.to_string()),
-        })?;
-    // SA-03 (N10) — only an access token is an access token.
-    check_access_token_type(&data.header, token, config)?;
-    enforce_issuer(data.claims, config)
+    verified_access_claims(token, &validation, config)
 }
 
 /// Validated JWT claims — a newtype proving the token was verified.
@@ -2500,6 +2497,7 @@ pub fn hash_browser_session_token(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jsonwebtoken::{DecodingKey, EncodingKey};
 
     /// Generate an Ed25519 key pair in PEM format for testing.
     fn test_keypair() -> (String, String) {
@@ -2526,6 +2524,11 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             jwt_issuer: "axiam-test".into(),
             pepper: None,
             pepper_previous: None,
+            mfa_encryption_key_previous: None,
+            federation_encryption_key_previous: None,
+            opaque_session_key_previous: None,
+            opaque_setup_key_previous: None,
+            at_rest_format: Default::default(),
             password_hash_1_7_compat: false,
             min_password_length: 12,
             mfa_encryption_key: None,
@@ -2553,8 +2556,10 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             webauthn_rp_id: "localhost".into(),
             webauthn_rp_origin: "http://localhost:8090".into(),
             webauthn_rp_name: "AXIAM-Test".into(),
-            jwt_encoding_key: None,
-            jwt_decoding_key: None,
+            jwt_keyring: None,
+            jwt_next_public_keys_pem: String::new(),
+            jwt_previous_public_keys_pem: String::new(),
+            jwt_previous_keys_until: String::new(),
             hibp_breaker_threshold: 5,
             hibp_breaker_cooldown_secs: 30,
             max_concurrent_hashes: 0,
@@ -4185,32 +4190,25 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
         assert_eq!(ed25519_jwk_kid(&messy).as_deref(), Some(a.as_str()));
     }
 
-    /// A key AXIAM cannot derive a `kid` from must not fail token issuance:
-    /// that would turn a metadata problem into an outage. The header simply
-    /// goes unnamed, exactly as it did before X7.
+    /// A public key that cannot be read has no `kid`, and nothing is signed
+    /// beside it: no verifier could check the token. A resolved configuration
+    /// does not get here, because the server does not start with one (#1104).
     #[test]
-    fn an_underivable_kid_leaves_the_header_unnamed_rather_than_failing() {
+    fn nothing_is_signed_beside_an_unusable_public_key() {
         for bad in [
             "",
             "not a pem",
             "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----",
         ] {
             assert_eq!(ed25519_jwk_kid(bad), None, "{bad:?}");
+            let mut config = test_config();
+            config.jwt_public_key_pem = bad.into();
+            assert!(matches!(
+                AccessTokenSpec::user(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), "j")
+                    .issue(&config),
+                Err(AuthError::Crypto(_))
+            ));
         }
-
-        let mut config = test_config();
-        config.jwt_public_key_pem = "not a pem".into();
-        let token = issue_access_token(
-            Uuid::new_v4(),
-            Uuid::new_v4(),
-            Uuid::new_v4(),
-            &[],
-            &config,
-            Uuid::new_v4().to_string(),
-            AUD_USER,
-        )
-        .expect("an unusable public key must not stop the private key signing");
-        assert_eq!(jsonwebtoken::decode_header(&token).unwrap().kid, None);
     }
 
     // -----------------------------------------------------------------------
@@ -4642,5 +4640,165 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             jsonwebtoken::decode::<serde_json::Value>(&token, &key, &validation)
                 .unwrap_or_else(|e| panic!("a kid-less {typ} token must still verify: {e}"));
         }
+    }
+
+    // -- #1104: several keys ------------------------------------------------
+
+    /// A fresh Ed25519 pair: `(private PEM, public PEM)`.
+    fn fresh_pair() -> (String, String) {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("an Ed25519 key");
+        (pair.serialize_pem(), pair.public_key_pem())
+    }
+
+    fn config_with(active: &(String, String), next: &str, previous: &str) -> AuthConfig {
+        let mut config = AuthConfig {
+            jwt_private_key_pem: active.0.clone(),
+            jwt_public_key_pem: active.1.clone(),
+            jwt_next_public_keys_pem: next.into(),
+            jwt_previous_public_keys_pem: previous.into(),
+            ..test_config()
+        };
+        config.resolve_keys().expect("good keys");
+        config
+    }
+
+    fn access_token(config: &AuthConfig) -> String {
+        AccessTokenSpec::user(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), "j")
+            .issue(config)
+            .expect("issues")
+    }
+
+    /// A token that names another key than the one that signed it is refused.
+    #[test]
+    fn a_token_naming_another_key_is_refused() {
+        let (one, two) = (fresh_pair(), fresh_pair());
+        let config = config_with(&one, &two.1, "");
+        for (signer, named, accepted) in [
+            (&one, Some(&one), true),
+            (&two, Some(&two), true),
+            (&one, None, true),
+            (&two, None, true),
+            (&one, Some(&two), false),
+            (&two, Some(&one), false),
+            (&one, Some(&fresh_pair()), false),
+        ] {
+            let mut header = Header::new(Algorithm::EdDSA);
+            header.typ = Some(TYP_ACCESS_TOKEN.into());
+            header.kid = named.map(|pair| ed25519_jwk_kid(&pair.1).unwrap());
+            let token = jsonwebtoken::encode(
+                &header,
+                &access_shaped_claims(),
+                &EncodingKey::from_ed_pem(signer.0.as_bytes()).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(decode_access_token(&token, &config).is_ok(), accepted);
+            assert_eq!(
+                decode_access_token_any_audience(&token, &config).is_ok(),
+                accepted
+            );
+        }
+    }
+
+    /// The end date holds on the request path too, without a restart: the keys
+    /// are resolved once, before it, and the same configuration refuses the
+    /// token once it has passed.
+    #[test]
+    fn a_retired_key_past_its_end_date_is_refused() {
+        let (old, new) = (fresh_pair(), fresh_pair());
+        let token = access_token(&config_with(&old, "", ""));
+        let mut config = config_with(&new, "", &old.1);
+        let until = Utc::now() + chrono::Duration::seconds(3);
+        config.jwt_previous_keys_until = until.to_rfc3339();
+        config.resolve_keys().unwrap();
+        assert!(decode_access_token(&token, &config).is_ok());
+        assert!(decode_access_token_any_audience(&token, &config).is_ok());
+
+        while Utc::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(decode_access_token(&token, &config).is_err());
+        assert!(decode_access_token_any_audience(&token, &config).is_err());
+    }
+
+    /// A key change with several replicas: those before the switch and those
+    /// after it accept each other's access and purpose tokens. Without the
+    /// step that announces the new key first, they do not.
+    #[test]
+    fn replicas_before_and_after_the_switch_accept_each_other() {
+        let (old, new) = (fresh_pair(), fresh_pair());
+        let before = config_with(&old, &new.1, "");
+        let after = config_with(&new, "", &old.1);
+        let unprepared = config_with(&old, "", "");
+        let finished = config_with(&new, "", "");
+
+        let from_before = access_token(&before);
+        let from_after = access_token(&after);
+        for config in [&before, &after] {
+            for token in [&from_before, &from_after] {
+                assert!(decode_access_token(token, config).is_ok());
+                assert!(decode_access_token_any_audience(token, config).is_ok());
+            }
+        }
+        assert!(decode_access_token(&from_after, &unprepared).is_err());
+        assert!(decode_access_token(&from_before, &finished).is_err());
+        assert!(decode_access_token_any_audience(&from_before, &finished).is_err());
+
+        // Purpose tokens name no key and are accepted the same way, and as an
+        // access token under no key of either ring.
+        let now = Utc::now().timestamp();
+        for typ in [TYP_WEBAUTHN_STATE, TYP_MFA_CHALLENGE, TYP_MFA_SETUP] {
+            let mut claims = access_shaped_claims();
+            claims.as_object_mut().unwrap().remove("aud");
+            claims["exp"] = (now + 300).into();
+            let verify = |token: &str, config: &AuthConfig| {
+                verify_purpose_token::<serde_json::Value>(token, typ, "another kind", config)
+            };
+            for issuer in [&before, &after] {
+                let token = sign_purpose_token(&claims, typ, issuer).unwrap();
+                for config in [&before, &after] {
+                    assert!(verify(&token, config).is_ok());
+                    assert!(decode_access_token(&token, config).is_err());
+                    assert!(
+                        verify_purpose_token::<serde_json::Value>(
+                            &token,
+                            "axiam-other+jwt",
+                            "another kind",
+                            config
+                        )
+                        .is_err()
+                    );
+                }
+            }
+            let of_old = sign_purpose_token(&claims, typ, &before).unwrap();
+            assert!(verify(&of_old, &finished).is_err());
+        }
+
+        // The pending key never signs.
+        let kid = |token: &str| jsonwebtoken::decode_header(token).unwrap().kid;
+        assert_eq!(kid(&from_before), ed25519_jwk_kid(&old.1));
+        assert_eq!(kid(&from_after), ed25519_jwk_kid(&new.1));
+    }
+}
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use axiam_core::crypto_policy::{Alg, find};
+
+    /// The digest the registry names for `id`.
+    fn digest(id: &str, input: &[u8]) -> Vec<u8> {
+        match find(id).unwrap().current {
+            Alg::Sha256 => Sha256::digest(input).to_vec(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn stored_tokens_are_digested_as_the_registry_says() {
+        let raw = generate_refresh_token();
+        let expected = hex::encode(digest("stored-token-digest", raw.as_bytes()));
+        assert!(hash_refresh_token(&raw) == expected);
+        assert!(hash_browser_session_token(&raw) == expected);
     }
 }

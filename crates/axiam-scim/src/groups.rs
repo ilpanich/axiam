@@ -19,6 +19,9 @@
 //! per-handler calls, so `/scim/v2/Groups/*` is audited exactly like
 //! `/api/v1/groups/*` regardless.
 
+use std::collections::{BTreeSet, HashSet};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::AxiamError;
 use axiam_core::models::group::{CreateGroup, Group, UpdateGroup};
@@ -28,8 +31,10 @@ use serde_json::{Value, json};
 use surrealdb::Connection;
 use uuid::Uuid;
 
-use axiam_api_rest::authz::AuthzData;
-use axiam_api_rest::network_gate::CacheFlush;
+use axiam_api_rest::authz::{AuthzChecker, AuthzData};
+use axiam_api_rest::extractors::body::DeferredJson;
+use axiam_api_rest::network_gate::{CacheFlush, flush_subjects};
+use axiam_api_rest::read_or_return;
 use axiam_api_rest::state::AppState;
 
 use crate::auth::{ScimPrincipal, require_scim_provision};
@@ -255,10 +260,10 @@ pub async fn create<C: Connection + Clone>(
     user: ScimPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
-    body: web::Json<ScimGroupWrite>,
+    body: DeferredJson<ScimGroupWrite>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     refuse_too_many_members(&req)?;
 
     let created = state
@@ -294,6 +299,130 @@ pub async fn create<C: Connection + Clone>(
         .json(scim_group))
 }
 
+/// The groups whose last `PUT` failed without saying whether its membership
+/// write landed, as `(tenant, group)`, in this process.
+///
+/// Such a write can still land after the `PUT` has flushed. The retry then finds
+/// nothing to change and could not name the members it has to flush.
+struct UnsettledWrites {
+    groups: BTreeSet<(Uuid, Uuid)>,
+    /// More than [`MAX_UNSETTLED`]: from then on it is every group.
+    all: bool,
+}
+
+/// It takes that many groups a failing datastore and no successful `PUT` of
+/// theirs since.
+const MAX_UNSETTLED: usize = 10_000;
+
+static UNSETTLED: Mutex<UnsettledWrites> = Mutex::new(UnsettledWrites {
+    groups: BTreeSet::new(),
+    all: false,
+});
+
+fn unsettled() -> MutexGuard<'static, UnsettledWrites> {
+    UNSETTLED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The membership write of one `PUT`. Unsettled again when dropped before
+/// [`Self::settled`].
+struct MembershipWrite {
+    group: (Uuid, Uuid),
+    follows_unsettled: bool,
+    settled: bool,
+}
+
+impl MembershipWrite {
+    fn begin(tenant_id: Uuid, group_id: Uuid) -> Self {
+        let group = (tenant_id, group_id);
+        let mut unsettled = unsettled();
+        // Taken, not read: another `PUT` of the group that fails while this one
+        // runs leaves an entry of its own, which this one must not clear.
+        let taken = unsettled.groups.remove(&group);
+        Self {
+            group,
+            follows_unsettled: taken || unsettled.all,
+            settled: false,
+        }
+    }
+
+    fn settled(mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for MembershipWrite {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        let mut unsettled = unsettled();
+        if unsettled.groups.len() < MAX_UNSETTLED {
+            unsettled.groups.insert(self.group);
+        } else {
+            unsettled.all = true;
+        }
+    }
+}
+
+/// Make `requested` the group's user members, and flush the cached decisions of
+/// those that were added or removed (D7, #1119).
+///
+/// They are flushed when the write failed, too, before that is answered: a part
+/// of it may have landed. The tenant is flushed in one case only, after a `PUT`
+/// of the group that left it unknown what landed ([`UnsettledWrites`]).
+///
+/// A broadcast that is not confirmed answers `503`. This replica is flushed by
+/// then, and the broadcaster retries the event for the others
+/// (`axiam_authz::RetryingBroadcaster`, #1120); so a repeated request, which
+/// finds nothing left to change, need not flush again.
+async fn replace_members<G: GroupRepository>(
+    group_repo: G,
+    authz: std::sync::Arc<dyn AuthzChecker>,
+    tenant_id: Uuid,
+    group_id: Uuid,
+    requested: HashSet<Uuid>,
+) -> Result<(), AxiamError> {
+    let write = MembershipWrite::begin(tenant_id, group_id);
+    // Every member, not a page of them (SCIM-1000): one that is not seen here
+    // keeps the rights of the group, or is added a second time.
+    let current: HashSet<Uuid> = group_repo
+        .get_member_ids(tenant_id, group_id)
+        .await?
+        .into_iter()
+        .collect();
+    let to_add: Vec<Uuid> = requested.difference(&current).copied().collect();
+    let to_remove: Vec<Uuid> = current.difference(&requested).copied().collect();
+
+    let written = async {
+        for member in &to_add {
+            group_repo.add_member(tenant_id, *member, group_id).await?;
+        }
+        group_repo
+            .remove_members(tenant_id, group_id, &to_remove)
+            .await
+    }
+    .await;
+
+    let flushed = if write.follows_unsettled {
+        authz.invalidate_tenant(tenant_id).await
+    } else {
+        flush_subjects(authz.as_ref(), tenant_id, &[to_add, to_remove].concat()).await
+    };
+    // The errors by which the datastore says that the statement wrote nothing;
+    // what went before it is flushed above.
+    if matches!(
+        written,
+        Ok(())
+            | Err(AxiamError::NotFound { .. }
+                | AxiamError::AlreadyExists { .. }
+                | AxiamError::WriteContention)
+    ) {
+        write.settled();
+    }
+    flushed?;
+    written
+}
+
 /// `PUT /scim/v2/Groups/{id}` — full replace, including membership
 /// (RFC 7644 §3.5.1): the requested `members` array becomes the group's
 /// entire membership, computed as an add/remove diff against the current
@@ -304,11 +433,11 @@ pub async fn replace<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<ScimGroupWrite>,
+    body: DeferredJson<ScimGroupWrite>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let id = path.into_inner();
-    let req = body.into_inner();
+    let req = read_or_return!(body).into_inner();
     refuse_too_many_members(&req)?;
     let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
 
@@ -333,44 +462,27 @@ pub async fn replace<C: Connection + Clone>(
         )
         .await?;
 
-    // Every member, not a page of them (SCIM-1000): one that is not seen here
-    // keeps the rights of the group, or is added a second time.
-    let current_member_ids: std::collections::HashSet<Uuid> = state
-        .group_repo
-        .get_member_ids(user.tenant_id(), id)
-        .await?
-        .into_iter()
-        .collect();
-    let requested_ids: std::collections::HashSet<Uuid> =
-        req.members.iter().map(|m| m.value).collect();
-
-    let written = async {
-        for to_add in requested_ids.difference(&current_member_ids) {
-            state
-                .group_repo
-                .add_member(user.tenant_id(), *to_add, id)
-                .await?;
+    // A task of its own: actix drops this future when the client goes away, and
+    // a write that landed without its flush could not be made good by a retry,
+    // which finds nothing to change (#1119).
+    let requested = req.members.iter().map(|m| m.value).collect();
+    let task = state.network_writes.spawn(replace_members(
+        state.group_repo.clone(),
+        std::sync::Arc::clone(authz.get_ref()),
+        user.tenant_id(),
+        id,
+        requested,
+    ));
+    match task.await {
+        Ok(replaced) => replaced?,
+        Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
+        Err(join) => {
+            return Err(AxiamError::Internal(format!(
+                "a group membership write was cancelled by the runtime: {join}"
+            ))
+            .into());
         }
-        let to_remove: Vec<Uuid> = current_member_ids
-            .difference(&requested_ids)
-            .copied()
-            .collect();
-        state
-            .group_repo
-            .remove_members(user.tenant_id(), id, &to_remove)
-            .await
     }
-    .await;
-    // D7 (REVOCATION): the tenant and not the members above, on every `PUT`.
-    // One whose broadcast was not confirmed is retried, and the retry finds
-    // them gone and cannot name them (S2 review N1). Before a failed write is
-    // answered, too: the ones ahead of it landed.
-    authz
-        .get_ref()
-        .as_ref()
-        .invalidate_tenant(user.tenant_id())
-        .await?;
-    written?;
 
     let members = scim_members(&state, user.tenant_id(), id).await?;
     Ok(HttpResponse::Ok().json(ScimGroup::build(&updated, members, &http_req)))
@@ -389,10 +501,11 @@ pub async fn patch<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: web::Json<PatchRequest>,
+    body: DeferredJson<PatchRequest>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let id = path.into_inner();
+    let body = read_or_return!(body);
     let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
     let delta: GroupPatchDelta = parse_group_patch(&body.into_inner())?;
 
@@ -440,7 +553,9 @@ pub async fn patch<C: Connection + Clone>(
             }
             MemberAction::RemoveAll => {
                 let written = remove_all_members(&state, user.tenant_id(), id).await;
-                // The tenant, for the reason `replace` gives.
+                // D7 (REVOCATION): the tenant. The members were read before the
+                // write, and a retry finds them gone and cannot name them
+                // (S2 review N1).
                 authz
                     .get_ref()
                     .as_ref()

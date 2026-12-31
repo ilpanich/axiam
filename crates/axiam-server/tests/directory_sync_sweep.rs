@@ -55,7 +55,8 @@ async fn fixture() -> Fixture {
     db.use_ns("test").use_db("test").await.expect("use ns/db");
     run_migrations(&db).await.expect("migrations");
 
-    let config = SurrealDirectoryConfigRepository::new(db.clone(), Some(encryption_material()));
+    let config =
+        SurrealDirectoryConfigRepository::new(db.clone(), Some(encryption_material().into()));
     let authenticator = Arc::new(RepositoryDirectoryAuthenticator::with_client(
         config.clone(),
         Arc::new(
@@ -117,6 +118,7 @@ async fn configure_unreachable_directory(
             group_nesting_depth: 5,
             group_mappings: vec![],
             sync_interval_secs: 3600,
+            link_deletion_grace_days: 7,
             jit_provisioning: false,
             trust_anchors_pem: vec![],
         })

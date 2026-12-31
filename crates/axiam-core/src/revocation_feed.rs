@@ -154,3 +154,27 @@ mod tests {
         }
     }
 }
+
+/// This file and the registry agree (CA-05).
+#[cfg(test)]
+mod crypto_policy_tests {
+    use super::*;
+    use crate::crypto_policy::{Alg, find};
+
+    #[test]
+    fn the_registry_names_the_digest_of_an_entry() {
+        let entry = find("revocation-feed").unwrap();
+        let digest = match entry.current {
+            Alg::Sha256 => Sha256::digest(b"a session id"),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            revocation_hash_of("a session id"),
+            URL_SAFE_NO_PAD.encode(digest)
+        );
+        assert_eq!(
+            entry.current.name().replace('-', "").to_lowercase(),
+            REVOCATION_HASH_ALG.replace('-', "").to_lowercase()
+        );
+    }
+}

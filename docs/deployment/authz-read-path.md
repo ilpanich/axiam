@@ -15,6 +15,7 @@ these **sequential** SurrealDB round-trips:
 | # | Operation | Query shape | Plan |
 |---|---|---|---|
 | 0 | Session-revocation check (**REST only**) | `SELECT * FROM session:<jti> WHERE tenant_id = …` | Direct record fetch |
+| 1 | Status of the subject (#1113) | `SELECT VALUE status … FROM user:<subject>` and `… FROM service_account:<subject>` | Two direct record fetches, in the request of 1a and 1b |
 | 1a | Direct role assignments | `SELECT … FROM has_role WHERE in = user:<subject> AND out.tenant_id = …` | `IndexScan idx_has_role_scope_unique` |
 | 1b | Group-inherited role assignments | `LET $group_records = (SELECT VALUE out FROM member_of WHERE in = user:<subject>); SELECT … FROM has_role WHERE in IN $group_records AND …` | `IndexScan idx_member_of_unique` + `IndexScan idx_has_role_scope_unique` |
 | 2 | Resource ancestors | `…->child_of->(resource WHERE tenant_id = …)` recursive walk | Graph traversal (index-free by construction) |
@@ -57,7 +58,7 @@ new hot query.
 | Round-trip | Removed by |
 |---|---|
 | 0 (session) | `AXIAM__AUTH__SESSION_VALIDATION_CACHE_TTL_SECS` |
-| 1a/1b, 2, 3, 4 | `AXIAM__AUTHZ__DECISION_CACHE_ENABLED` |
+| 1, 1a/1b, 2, 3, 4 | `AXIAM__AUTHZ__DECISION_CACHE_ENABLED` |
 
 Both caches are process-local *by default*, and both then carry the same
 multi-replica caveat: a revocation handled by one replica is not seen by the

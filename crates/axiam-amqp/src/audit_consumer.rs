@@ -125,6 +125,43 @@ where
     N: AmqpNonceRepository,
     T: TenantAdmission + ?Sized,
 {
+    process_audit_delivery(
+        raw,
+        audit_repo,
+        master_signing_key,
+        nonce_repo,
+        tenants,
+        replay_skew,
+        now,
+        false,
+    )
+    .await
+}
+
+/// [`process_audit_event`] for a delivery the broker may mark `redelivered`.
+///
+/// Such an event was handed out before and never settled: its consumer lost the
+/// connection, perhaps after it had recorded the nonce and before it had
+/// written the row. It is recorded now rather than refused as a replay of
+/// itself, so an event whose row was written is in the log twice: better than
+/// not at all. Every other check stays. Only the broker sets the mark: a copy
+/// somebody publishes arrives without it.
+#[allow(clippy::too_many_arguments)]
+pub async fn process_audit_delivery<A, N, T>(
+    raw: &[u8],
+    audit_repo: &A,
+    master_signing_key: &[u8],
+    nonce_repo: &N,
+    tenants: &T,
+    replay_skew: chrono::Duration,
+    now: chrono::DateTime<Utc>,
+    redelivered: bool,
+) -> AuditIngestOutcome
+where
+    A: AuditLogRepository,
+    N: AmqpNonceRepository,
+    T: TenantAdmission + ?Sized,
+{
     let mut msg: AuditEventMessage = match serde_json::from_slice(raw) {
         Ok(m) => m,
         Err(e) => {
@@ -241,6 +278,9 @@ where
         .await
     {
         Ok(()) => {}
+        Err(AxiamError::ReplayDetected) if redelivered => {
+            info!(%tenant_id, "Recording a redelivered audit event");
+        }
         Err(AxiamError::ReplayDetected) => {
             warn!(
                 tenant_id = %tenant_id,
@@ -319,7 +359,9 @@ where
 /// rejected (nack, requeue:false) when its `key_version` is below
 /// [`MIN_ACCEPTED_KEY_VERSION`], its `issued_at` is outside the ±`replay_skew`
 /// freshness window, or its `nonce` has already been consumed (a duplicate in
-/// the durable `nonce_repo` store is a replay). There is no v1 grace path.
+/// the durable `nonce_repo` store is a replay, unless the broker marks the
+/// delivery as redelivered: [`process_audit_delivery`]). There is no v1 grace
+/// path.
 ///
 /// `tenants` is the tenant lifecycle check [`process_audit_event`] applies to
 /// every verified event.
@@ -357,17 +399,18 @@ pub async fn start_audit_consumer<A, N, T>(
         let delivery = match delivery_result {
             Ok(d) => d,
             Err(e) => {
-                error!(error = %e, "Error receiving audit event delivery");
-                continue;
+                // lapin reports a closed channel once and then nothing.
+                error!(error = %e, "Audit event consumer channel is closed");
+                break;
             }
         };
 
         let tag = delivery.delivery_tag;
 
         // Decode/verify/replay-check/parse/persist off the channel (broker-free,
-        // unit-tested via `process_audit_event`). The loop only translates the
+        // unit-tested via `process_audit_delivery`). The loop only translates the
         // returned outcome into channel I/O below.
-        match process_audit_event(
+        match process_audit_delivery(
             &delivery.data,
             &audit_repo,
             &master_signing_key,
@@ -375,6 +418,7 @@ pub async fn start_audit_consumer<A, N, T>(
             &tenants,
             replay_skew,
             Utc::now(),
+            delivery.redelivered,
         )
         .await
         {

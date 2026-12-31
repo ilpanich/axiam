@@ -74,6 +74,23 @@ afterEach(() => {
 });
 
 describe("MfaManagementPage", () => {
+  it("shows the signature algorithm of a passkey that records one", async () => {
+    apiMock.get.mockResolvedValue(
+      res([
+        ...methods,
+        {
+          method_id: "m2",
+          method_type: "Passkey",
+          name: "Laptop",
+          created_at: "2026-01-01T00:00:00Z",
+          algorithm: "ES256",
+        },
+      ]),
+    );
+    renderWithProviders(<MfaManagementPage />);
+    expect(await screen.findByText("ES256")).toBeInTheDocument();
+  });
+
   it("renders registered MFA methods", async () => {
     apiMock.get.mockResolvedValue(res(methods));
     renderWithProviders(<MfaManagementPage />);

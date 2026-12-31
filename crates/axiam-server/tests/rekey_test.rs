@@ -921,8 +921,15 @@ async fn an_interrupted_run_is_simply_run_again() {
             assert!(webhook.opens(db, &ring).await);
         }
 
+        // Rows are written one by one. The one whose update was already sent when
+        // the run was stopped can still land after `part` was read.
         let rest = run(config, to).await.unwrap();
-        assert_eq!(rest.rewritten, 450 - part);
+        let left = 450 - part;
+        assert!(
+            (left - 1..=left).contains(&rest.rewritten),
+            "{left} rows were left, {} were rewritten",
+            rest.rewritten
+        );
         assert_eq!(done(&status(db, config).await["webhook"]), 450);
         for webhook in &webhooks {
             assert!(webhook.opens(db, &ring).await);

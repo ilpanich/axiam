@@ -1178,6 +1178,12 @@ async fn a_passkey_of_1_8_survives_a_key_change() {
 /// the log says which row and why, without a value.
 #[tokio::test]
 async fn a_passkey_that_does_not_open_is_refused_and_logged() {
+    // Global, not `set_default`: tracing caches for the whole process whether a
+    // callsite is enabled. A test on a thread without a subscriber that got to
+    // this warning first would switch it off here too.
+    let log = Log::default();
+    tracing::subscriber::set_global_default(log.clone())
+        .expect("no other test of this binary installs a subscriber");
     let w = world_with(formatted(AtRestFormat::Envelope)).await;
     let credential_id = URL_SAFE_NO_PAD.encode(&w.authenticator.cred_id);
     let ring = formatted(AtRestFormat::Envelope).mfa_keyring().unwrap();
@@ -1204,18 +1210,17 @@ async fn a_passkey_that_does_not_open_is_refused_and_logged() {
             .unwrap()
             .check()
             .unwrap();
-        let log = Log::default();
-        let guard = tracing::subscriber::set_default(log.clone());
+        let before = log.lines().len();
         assert!(!w.sign_in(1).await);
-        drop(guard);
 
-        let lines = log.lines();
+        // The other tests of this binary log here too: only this user's lines.
+        let lines = log.lines().split_off(before);
         let line = lines
             .iter()
+            .filter(|line| line.contains(&w.user_id.to_string()))
             .find(|line| line.contains("a stored passkey cannot be decrypted"))
             .expect("the passkey is not left out silently");
         assert!(line.starts_with("WARN"));
-        assert!(line.contains(&w.user_id.to_string()));
         assert!(line.contains(ring.current_kid()));
         let content = value.rsplit(':').next().unwrap();
         assert!(!line.contains(content), "the log shows the stored value");

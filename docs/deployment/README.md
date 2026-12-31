@@ -390,13 +390,13 @@ The shipped deployments already satisfy this — `docker-compose.dev.yml`,
 argument over.
 
 **The version is pinned too.** From 1.1.0 the shipped Compose files, the
-Kubernetes StatefulSet and CI run `surrealdb/surrealdb:v4.0.0`, not the floating
+Kubernetes StatefulSet and CI run `surrealdb/surrealdb:v4.1.5`, not the floating
 `v4` tag. 1.1.0's race fixes go further than the three redemptions above: every
 write that is decided on an earlier read also writes one row that a conflicting
 write must write too, and relies on SurrealDB's write-write conflict detection
 to let only one of them commit. That property is measured, not documented, so it
 is re-measured for every engine version (`tools/surreal-race-probe/RESULTS.md`;
-4.0.0 is the current row). If you override the image, stay on 4.0.x, and re-run
+4.1.5 is the current row). If you override the image, stay on 4.1.x, and re-run
 the race tests before you move to another line.
 
 **Upgrading a SurrealDB 3 datastore.** AXIAM now needs SurrealDB 4.0, and a 3.x
@@ -405,7 +405,7 @@ datastore needs nothing. For an existing one, SurrealDB's in-place upgrade is
 experimental and one-way: take and verify a `surreal export` first, upgrade the
 3.x server to the latest 3.3 release, then start 4.0.0 once with
 `SURREAL_EXPERIMENTAL_UPGRADE_FROM_3X=true`. After that the data cannot be opened
-by 3.x. SurrealDB recommends waiting for 4.1 for production datastores; see its
+by 3.x. Then move from 4.0.0 to the pinned 4.1.5. See SurrealDB's
 [3.x to 4.0 guide](https://surrealdb.com/docs/build/migrating/from-old-surrealdb-versions/3x-to-4x).
 
 **The server cannot verify this for you.** SurrealDB exposes no datastore
@@ -1943,6 +1943,12 @@ settings and implements contract 1.76. Take the usual backup, then read the
 [upgrade notes](../../claude_dev/release-1.9.0-upgrade-notes.md): they say for each
 change who is affected and what to do. From an older release, read
 [Upgrading from 1.7.1 to 1.8.0](#upgrading-from-171-to-180) first.
+
+The shipped Compose files and the Kubernetes StatefulSet now run SurrealDB
+4.1.5 instead of 4.0.0. It opens a 4.0.0 `surrealkv` datastore as it is, with no
+flag and no export. **Take the backup before** the database restarts: the first
+start marks the datastore as 4.1.5, and SurrealDB does not support going back to
+an older release on the same files. If you pin the image yourself, move it to 4.1.5.
 
 Two answers of the OAuth2 endpoints changed:
 

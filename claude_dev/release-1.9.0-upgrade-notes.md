@@ -21,6 +21,17 @@ manifest overwrites that change.
    `kubectl -n axiam delete pod vault-0`. A StatefulSet does not replace a pod that is not Ready.
 4. Unseal (a Vault that never ran needs `vault operator init` first).
 
+## The shipped manifests run SurrealDB 4.1.5
+
+**What changes.** The Compose files and `k8s/surrealdb/statefulset.yml` name
+`surrealdb/surrealdb:v4.1.5` in place of `v4.0.0`.
+
+**Who is affected.** Deployments that apply those files. The VM recipe pins 4.1.5 already.
+
+**What to do.** Take the backup, then apply. 4.1.5 opens a 4.0.0 `surrealkv` datastore as it is, with
+no flag and no export. Its first start marks the datastore as 4.1.5, and SurrealDB does not support
+going back to an older release on the same files: to go back, restore the backup.
+
 ## Permission checks about an account that may not act are denied (#1113)
 
 **What changes.** A check whose subject is a user who is `Locked`, `Inactive`, `Deleted` or

@@ -814,7 +814,7 @@ no shell, so write the dump to stdout; the container already holds the credentia
     --endpoint http://127.0.0.1:8000 --namespace axiam --database axiam - > axiam.surql)
 ```
 
-Both stacks run SurrealDB 4.0. If yours runs another version, **check the flags
+Both stacks run SurrealDB 4.1. If yours runs another version, **check the flags
 against that image before you rely on this** — they have changed between majors.
 
 **Everything else** — DuckDNS, the router, the five IdP registrations, the

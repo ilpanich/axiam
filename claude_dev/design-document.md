@@ -258,16 +258,22 @@ AXIAM uses a two-level hierarchy for multi-tenancy:
 | `child_of` | `resource` | `resource` | Resource hierarchy |
 | `signed_by` | `certificate` | `ca_certificate` | Certificate chain of trust |
 
-Using graph edges allows efficient traversal queries such as:
+An authorization check follows these edges from the subject:
 ```surql
--- Direct role assignments
-SELECT ->has_role->role->grants->permission->on_resource->resource
-FROM user:$uid;
+-- Direct role assignments; the same from each group for the inherited ones
+SELECT out, resource_id, tenant_scope, inherit FROM $subject->has_role
+WHERE out.tenant_id = $tenant_id;
 
--- Roles inherited via group membership
-SELECT ->member_of->group->has_role->role->grants->permission
-FROM user:$uid;
+-- Ancestors of the resource, nearest first
+type::record('resource', $id).{..50+path}(->child_of->(resource WHERE tenant_id = $tenant_id));
+
+-- Grants of the roles found
+SELECT out.action, scope_ids, effect FROM $roles->grants
+WHERE out.tenant_id = $tenant_id;
 ```
+Which roles apply, and deny-override, are decided in Rust (`axiam-authz`).
+`on_resource` is defined but never written. Measurements:
+[`db-query-optimization.md`](db-query-optimization.md) §10.
 
 ### 3.5 Key Design Decisions
 

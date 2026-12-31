@@ -257,6 +257,37 @@ async fn matches_the_three_reads_on_a_resource_with_ancestors() {
     assert_eq!(one.ancestors.as_ref().unwrap().len(), 2, "mid, root");
 }
 
+/// Assignments come back in a stable order — direct before group-inherited,
+/// each oldest role first — although the edges carry random ids.
+#[tokio::test]
+async fn assignments_are_ordered_by_role() {
+    let w = world().await;
+    let roles = SurrealRoleRepository::new(w.db.clone());
+    let expected: Vec<Uuid> = [0, 1, 2, 4, 3].map(|i| w.roles[i]).to_vec();
+
+    let three = roles
+        .get_user_role_assignments(w.tenant, w.user)
+        .await
+        .unwrap();
+    assert_eq!(
+        three.iter().map(|a| a.role.id).collect::<Vec<_>>(),
+        expected
+    );
+    let one = roles
+        .authorization_inputs(w.tenant, w.user, w.tenant, w.leaf)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        one.assignments
+            .expect("the subject may act")
+            .iter()
+            .map(|a| a.role.id)
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
 #[tokio::test]
 async fn matches_the_three_reads_on_an_unknown_resource_and_subject() {
     let w = world().await;

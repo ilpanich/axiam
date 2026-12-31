@@ -9,6 +9,7 @@
 //! db-query-bench seed                      # DEFINE NS/DB, migrate, seed, write fixture
 //! db-query-bench bench  [filter]           # every scenario, TSV on stdout
 //! db-query-bench explain                   # EXPLAIN of every hot statement
+//! db-query-bench proto-equal               # index and arrow authz reads return the same rows
 //! db-query-bench audit-shed <rows/s> <s>   # the real audit worker against the server
 //! ```
 //!
@@ -684,6 +685,105 @@ const GRANTS_FOR: &str = "SELECT meta::id(in) AS role_id, meta::id(out.id) AS re
          out.tenant_id AS tenant_id, out.action AS action, out.description AS description, \
          out.created_at AS created_at, out.updated_at AS updated_at, scope_ids, effect \
      FROM grants WHERE in IN $role_records AND out.tenant_id = $tenant_id";
+
+// --- index lookup versus graph arrow (claude_dev/db-query-optimization.md §10) -
+
+/// How an edge table is reached from the records in a variable.
+#[derive(Clone, Copy, PartialEq)]
+enum EdgeRead {
+    /// `FROM edge WHERE in IN $from` — what the repositories issued up to 1.8.0.
+    Index,
+    /// `FROM $from->edge` — the graph traversal, what they issue since.
+    Arrow,
+}
+
+impl EdgeRead {
+    /// `FROM … WHERE …` over the edges `edge` leaving `$from`, in the tenant.
+    fn from(self, edge: &str, from: &str) -> String {
+        match self {
+            Self::Index => {
+                format!("FROM {edge} WHERE in IN ${from} AND out.tenant_id = $tenant_id")
+            }
+            Self::Arrow => format!("FROM ${from}->{edge} WHERE out.tenant_id = $tenant_id"),
+        }
+    }
+}
+
+const PROTO_ASSIGNMENT_COLUMNS: &str = "meta::id(out.id) AS record_id, \
+     out.tenant_id AS tenant_id, out.name AS name, out.description AS description, \
+     out.is_global AS is_global, out.created_at AS created_at, out.updated_at AS updated_at, \
+     resource_id, tenant_scope, inherit";
+
+const PROTO_GRANT_COLUMNS: &str = "meta::id(in) AS role_id, meta::id(out.id) AS record_id, \
+     out.tenant_id AS tenant_id, out.action AS action, out.description AS description, \
+     out.created_at AS created_at, out.updated_at AS updated_at, scope_ids, effect";
+
+/// `authorization_inputs`' statements (result slots
+/// 4 = direct, 5 = inherited, 6 = ancestors, 8 = grants), with every edge
+/// lookup read the way `edges` says. Only the `FROM … WHERE` parts differ.
+fn proto_authz_sql(edges: EdgeRead) -> String {
+    format!(
+        "LET $subject_records = [type::record('user', $user_id), \
+             type::record('service_account', $user_id)]; \
+         LET $direct = (SELECT {PROTO_ASSIGNMENT_COLUMNS} {direct}); \
+         LET $group_records = (SELECT VALUE out {groups}); \
+         LET $inherited = (SELECT {PROTO_ASSIGNMENT_COLUMNS} {inherited}); \
+         RETURN $direct; \
+         RETURN $inherited; \
+         SELECT meta::id(id) AS record_id, tenant_id, name, resource_type, \
+                parent_id, metadata, created_at, updated_at \
+             FROM array::flatten(type::record('resource', $rid).{{..50+path}}(\
+                 ->child_of->(resource WHERE tenant_id = $tenant_id))); \
+         LET $role_records = array::distinct(array::concat(\
+             (SELECT VALUE type::record('role', record_id) FROM $direct), \
+             (SELECT VALUE type::record('role', record_id) FROM $inherited))); \
+         SELECT {PROTO_GRANT_COLUMNS} {grants};",
+        direct = edges.from("has_role", "subject_records"),
+        groups = edges.from("member_of", "subject_records"),
+        inherited = edges.from("has_role", "group_records"),
+        grants = edges.from("grants", "role_records"),
+    )
+}
+
+/// The rows of slots 4, 5, 6 and 8 of [`proto_authz_sql`].
+async fn proto_authz<C: Connection>(c: &Ctx<C>, edges: EdgeRead) -> Result<[Vec<Json>; 4]> {
+    let mut r =
+        c.db.query(proto_authz_sql(edges))
+            .bind(("user_id", c.fx.user_id.to_string()))
+            .bind(("rid", c.fx.resource_id.to_string()))
+            .bind(("tenant_id", c.fx.tenant_id.to_string()))
+            .await?
+            .check()?;
+    Ok([r.take(4)?, r.take(5)?, r.take(6)?, r.take(8)?])
+}
+
+/// Both variants of the prototype return the same rows (as sets: neither
+/// statement orders them), and those are not empty.
+async fn proto_equal(fx: &Fixture) -> Result<()> {
+    let c = Ctx::new(http().await?, fx.clone());
+    let sorted = |rows: &[Json]| {
+        let mut v: Vec<String> = rows.iter().map(Json::to_string).collect();
+        v.sort_unstable();
+        v
+    };
+    let index = proto_authz(&c, EdgeRead::Index).await?;
+    let arrow = proto_authz(&c, EdgeRead::Arrow).await?;
+    for (k, what) in ["direct", "inherited", "ancestors", "grants"]
+        .iter()
+        .enumerate()
+    {
+        let (a, b) = (sorted(&index[k]), sorted(&arrow[k]));
+        if a.is_empty() || a != b {
+            return Err(anyhow!("{what}: index {a:?} arrow {b:?}"));
+        }
+        println!(
+            "{what}: {} rows, equal; same order: {}",
+            a.len(),
+            index[k] == arrow[k]
+        );
+    }
+    Ok(())
+}
 
 type Op<C> = Arc<
     dyn Fn(Arc<Ctx<C>>, usize) -> futures::future::BoxFuture<'static, Result<()>> + Send + Sync,
@@ -1379,6 +1479,49 @@ fn scenarios<C: Connection>() -> Vec<(&'static str, Op<C>)> {
         }),
     ));
 
+    // -- index lookup versus graph arrow --------------------------------------
+    for (name, edges) in [
+        ("proto_authz.index", EdgeRead::Index),
+        ("proto_authz.arrow", EdgeRead::Arrow),
+    ] {
+        v.push((
+            name,
+            op!(|c, _i| {
+                let [.., grants] = proto_authz(&c, edges).await?;
+                if grants.is_empty() {
+                    return Err(anyhow!("no grants"));
+                }
+                Ok(())
+            }),
+        ));
+    }
+    for (name, edges) in [
+        ("proto_roles.index", EdgeRead::Index),
+        ("proto_roles.arrow", EdgeRead::Arrow),
+    ] {
+        v.push((
+            name,
+            op!(|c, _i| {
+                let mut r =
+                    c.db.query(format!(
+                        "LET $subject_records = [type::record('user', $user_id), \
+                             type::record('service_account', $user_id)]; \
+                         SELECT {PROTO_ASSIGNMENT_COLUMNS} {};",
+                        edges.from("has_role", "subject_records")
+                    ))
+                    .bind(("user_id", c.fx.user_id.to_string()))
+                    .bind(("tenant_id", c.fx.tenant_id.to_string()))
+                    .await?
+                    .check()?;
+                let rows: Vec<Json> = r.take(1)?;
+                if rows.is_empty() {
+                    return Err(anyhow!("no roles"));
+                }
+                Ok(())
+            }),
+        ));
+    }
+
     // -- session refresh -----------------------------------------------------
     v.push((
         "refresh.cur",
@@ -1956,6 +2099,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         "explain" => explain(&fx).await,
+        "proto-equal" => proto_equal(&fx).await,
         "probe" => probe().await,
         "pool-probe" => {
             let engine = args.get(2).cloned().unwrap_or_else(|| "ws".into());
@@ -1975,7 +2119,7 @@ async fn main() -> Result<()> {
             audit_shed(rate, secs, &fx).await
         }
         _ => Err(anyhow!(
-            "usage: db-query-bench seed|bench [filter]|explain|audit-shed <rate> <secs>"
+            "usage: db-query-bench seed|bench [filter]|explain|proto-equal|audit-shed <rate> <secs>"
         )),
     }
 }

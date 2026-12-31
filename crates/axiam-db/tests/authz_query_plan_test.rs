@@ -4,10 +4,14 @@
 //! per uncached check:
 //!
 //! 1. `RoleRepository::get_user_role_assignments` — two `has_role` reads
-//!    (direct + group-inherited),
+//!    (direct + group-inherited), along `->has_role` and `->member_of`,
 //! 2. `ResourceRepository::get_ancestors` — a `->child_of->` graph walk,
 //! 3. `PermissionRepository::get_role_permission_grants_for_roles` — one
-//!    `grants` read covering every applicable role.
+//!    `grants` read covering every applicable role, along `->grants`.
+//!
+//! The per-source listing of a user's assignments
+//! (`get_user_role_assignments_by_source`) and the single-role grant reads look
+//! the same edges up by `in` through the unique indexes; those are pinned too.
 //!
 //! Each of those touches an **edge table that grows with the whole database**
 //! (`grants` holds every role→permission grant of every tenant), so a plan that
@@ -179,8 +183,57 @@ fn assert_uses_index(plan: &[Json], index: &str, what: &str) {
     );
 }
 
+/// The plan reads `from->edge`: a `Values` operator evaluating the traversal,
+/// and no scan of a table or an index.
+fn assert_follows_edge(plan: &[Json], edge: &str, what: &str) {
+    assert_no_table_scan(plan, what);
+    let text = serde_json::to_string(plan).unwrap();
+    assert!(
+        text.contains(&format!("->{edge}")) && indexes(plan).is_empty(),
+        "{what} must follow `->{edge}`; plan {plan:#?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
-// 1. has_role — direct role assignments (RoleRepository::get_user_role_assignments)
+// 0. The authorization reads along the graph edges
+// ---------------------------------------------------------------------------
+
+/// Direct assignments, group membership and group-inherited assignments, as
+/// `get_user_role_assignments` and `authorization_inputs` issue them.
+#[tokio::test]
+async fn assignment_reads_follow_the_edges() {
+    let (db, tenant_id, user_id) = seeded_db().await;
+    let mut res = db
+        .query(
+            "LET $subject_records = [type::record('user', $user_id), \
+                 type::record('service_account', $user_id)]; \
+             LET $group_records = (SELECT VALUE out FROM $subject_records->member_of \
+                 WHERE out.tenant_id = $tenant_id); \
+             SELECT meta::id(out.id) AS record_id, resource_id \
+                 FROM $subject_records->has_role WHERE out.tenant_id = $tenant_id EXPLAIN; \
+             SELECT VALUE out FROM $subject_records->member_of \
+                 WHERE out.tenant_id = $tenant_id EXPLAIN; \
+             SELECT meta::id(out.id) AS record_id, resource_id \
+                 FROM $group_records->has_role WHERE out.tenant_id = $tenant_id EXPLAIN;",
+        )
+        .bind(("user_id", user_id.to_string()))
+        .bind(("tenant_id", tenant_id.to_string()))
+        .await
+        .unwrap();
+
+    for (slot, edge, what) in [
+        (2, "has_role", "direct has_role read"),
+        (3, "member_of", "member_of read"),
+        (4, "has_role", "group-inherited has_role read"),
+    ] {
+        let plan: Vec<Json> = res.take(slot).unwrap();
+        assert_follows_edge(&plan, edge, what);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. has_role — direct role assignments, by index
+//    (SurrealRoleRepository::get_user_role_assignments_by_source)
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -246,7 +299,7 @@ async fn group_membership_lookup_is_index_satisfied() {
 // 2b. has_role — group-inherited role assignments
 // ---------------------------------------------------------------------------
 
-/// The inherited half of `get_user_role_assignments` must resolve the group set
+/// The inherited half of `get_user_role_assignments_by_source` must resolve the group set
 /// **first** (`LET $group_records = …`) so the outer predicate sees a constant.
 ///
 /// This needs real rows: an empty `$group_records` constant-folds to
@@ -307,7 +360,7 @@ async fn inlined_membership_subselect_would_be_a_full_table_scan() {
         ops.iter().any(|o| o == "TableScan"),
         "the inlined sub-select form is expected to scan — if SurrealDB has \
          since learned to plan it, relax the LET-hoisting in \
-         `SurrealRoleRepository::get_user_role_assignments` accordingly. \
+         `SurrealRoleRepository::get_user_role_assignments_by_source` accordingly. \
          Operators were {ops:?}"
     );
 }
@@ -334,13 +387,12 @@ async fn inherited_assignment_is_still_returned_after_the_let_hoist() {
 // 3. grants — the batched per-role permission read (the I7(a) regression)
 // ---------------------------------------------------------------------------
 
-/// The **shipped** predicate must be index-satisfied.
+/// The **shipped** batched read follows the edges of the roles it is given.
 ///
-/// Before I7(a) this query read `WHERE meta::id(in) IN $role_ids`, which the
-/// planner cannot use an index for (see the companion test below). Comparing
-/// `in` against real record ids lets `idx_grants_unique` serve it.
+/// Before I7(a) this query read `WHERE meta::id(in) IN $role_ids`, which walks
+/// the whole table (see the companion test below).
 #[tokio::test]
-async fn batched_grant_lookup_is_index_satisfied() {
+async fn batched_grant_read_follows_the_edges() {
     let db = fresh_db().await;
     let role_records = vec![RecordId::new(
         "role",
@@ -349,8 +401,8 @@ async fn batched_grant_lookup_is_index_satisfied() {
     let mut res = db
         .query(
             "SELECT meta::id(in) AS role_id, out.action AS action, scope_ids \
-             FROM grants \
-             WHERE in IN $role_records AND out.tenant_id = $tenant_id EXPLAIN",
+             FROM $role_records->grants \
+             WHERE out.tenant_id = $tenant_id EXPLAIN",
         )
         .bind(("role_records", role_records))
         .bind((
@@ -361,8 +413,34 @@ async fn batched_grant_lookup_is_index_satisfied() {
         .unwrap();
     let plan: Vec<Json> = res.take(0).unwrap();
 
-    assert_no_table_scan(&plan, "batched grants lookup");
-    assert_uses_index(&plan, "idx_grants_unique", "batched grants lookup");
+    assert_follows_edge(&plan, "grants", "batched grants read");
+}
+
+/// The single-role read (`get_role_permission_grants`) compares `in` with one
+/// record id, which `idx_grants_unique` serves.
+#[tokio::test]
+async fn single_role_grant_lookup_is_index_satisfied() {
+    let db = fresh_db().await;
+    let mut res = db
+        .query(
+            "SELECT out.action AS action, scope_ids FROM grants \
+             WHERE in = type::record('role', $role_id) \
+             AND out.tenant_id = $tenant_id EXPLAIN",
+        )
+        .bind((
+            "role_id",
+            "33333333-3333-3333-3333-333333333333".to_string(),
+        ))
+        .bind((
+            "tenant_id",
+            "22222222-2222-2222-2222-222222222222".to_string(),
+        ))
+        .await
+        .unwrap();
+    let plan: Vec<Json> = res.take(0).unwrap();
+
+    assert_no_table_scan(&plan, "single-role grants lookup");
+    assert_uses_index(&plan, "idx_grants_unique", "single-role grants lookup");
 }
 
 /// Regression witness: the pre-I7(a) form really is a full table scan, so the
@@ -391,7 +469,7 @@ async fn meta_id_predicate_would_be_a_full_table_scan() {
     assert!(
         ops.iter().any(|o| o == "TableScan"),
         "the meta::id(in) form is expected to scan — if SurrealDB has since \
-         learned to plan it, relax `batched_grant_lookup_is_index_satisfied` \
+         learned to plan it, relax `single_role_grant_lookup_is_index_satisfied` \
          accordingly. Operators were {ops:?}"
     );
 }
@@ -474,31 +552,30 @@ async fn lineage_scope_lookup_is_index_satisfied() {
 
 /// `authorization_inputs` binds the assignment rows to variables and derives
 /// the role records for the grants read from them in SurrealQL, instead of
-/// receiving them as a bound parameter. The grants read must still see a set
-/// of record ids on the right of `IN` — an `IndexScan` over
-/// `idx_grants_unique`, never the table scan the I7(a) note warns of — and the
-/// assignment reads keep their plans inside the `LET`s.
+/// receiving them as a bound parameter. The grants read must still start from
+/// a set of role records — never the table scan the I7(a) note warns of — and
+/// the assignment reads keep their plans inside the `LET`s.
 #[tokio::test]
-async fn one_round_trip_grant_lookup_is_index_satisfied() {
+async fn one_round_trip_grant_read_follows_the_edges() {
     let (db, tenant_id, user_id) = seeded_db().await;
 
     let mut res = db
         .query(
             "LET $subject_records = [type::record('user', $user_id), \
                  type::record('service_account', $user_id)]; \
-             LET $direct = (SELECT meta::id(out.id) AS record_id FROM has_role \
-                 WHERE in IN $subject_records AND out.tenant_id = $tenant_id); \
-             LET $group_records = (SELECT VALUE out FROM member_of \
-                 WHERE in IN $subject_records AND out.tenant_id = $tenant_id); \
-             LET $inherited = (SELECT meta::id(out.id) AS record_id FROM has_role \
-                 WHERE in IN $group_records AND out.tenant_id = $tenant_id); \
+             LET $direct = (SELECT meta::id(out.id) AS record_id FROM $subject_records->has_role \
+                 WHERE out.tenant_id = $tenant_id); \
+             LET $group_records = (SELECT VALUE out FROM $subject_records->member_of \
+                 WHERE out.tenant_id = $tenant_id); \
+             LET $inherited = (SELECT meta::id(out.id) AS record_id FROM $group_records->has_role \
+                 WHERE out.tenant_id = $tenant_id); \
              LET $role_records = array::distinct(array::concat(\
                  (SELECT VALUE type::record('role', record_id) FROM $direct), \
                  (SELECT VALUE type::record('role', record_id) FROM $inherited))); \
-             SELECT meta::id(in) AS role_id, out.action AS action, scope_ids FROM grants \
-                 WHERE in IN $role_records AND out.tenant_id = $tenant_id EXPLAIN; \
-             SELECT meta::id(out.id) AS record_id FROM has_role \
-                 WHERE in IN $group_records AND out.tenant_id = $tenant_id EXPLAIN; \
+             SELECT meta::id(in) AS role_id, out.action AS action, scope_ids \
+                 FROM $role_records->grants WHERE out.tenant_id = $tenant_id EXPLAIN; \
+             SELECT meta::id(out.id) AS record_id FROM $group_records->has_role \
+                 WHERE out.tenant_id = $tenant_id EXPLAIN; \
              RETURN $role_records;",
         )
         .bind(("user_id", user_id.to_string()))
@@ -512,23 +589,21 @@ async fn one_round_trip_grant_lookup_is_index_satisfied() {
     assert_eq!(roles.len(), 1, "the group's role");
 
     let grants: Vec<Json> = res.take(5).unwrap();
-    assert_no_table_scan(&grants, "one-round-trip grants lookup");
-    assert_uses_index(&grants, "idx_grants_unique", "one-round-trip grants lookup");
+    assert_follows_edge(&grants, "grants", "one-round-trip grants read");
 
     let inherited: Vec<Json> = res.take(6).unwrap();
-    assert_no_table_scan(&inherited, "one-round-trip inherited has_role lookup");
-    assert_uses_index(
+    assert_follows_edge(
         &inherited,
-        "idx_has_role_scope_unique",
-        "one-round-trip inherited has_role lookup",
+        "has_role",
+        "one-round-trip inherited has_role read",
     );
 }
 
 /// #1113: the subject's records are derived from its status inside the request.
-/// The edge reads must still see record ids on the right of `IN`, and the status
-/// reads are by record id.
+/// The edge reads still start from those records, and the status reads are by
+/// record id.
 #[tokio::test]
-async fn the_edge_reads_of_a_check_are_index_satisfied_by_derived_subjects() {
+async fn the_edge_reads_of_a_check_follow_the_edges_of_derived_subjects() {
     let (db, tenant_id, user_id) = seeded_db().await;
 
     let mut res = db
@@ -537,10 +612,10 @@ async fn the_edge_reads_of_a_check_are_index_satisfied_by_derived_subjects() {
                  FROM type::record('user', $user_id) WHERE tenant_id = $tenant_id); \
              LET $subject_records = array::concat(\
                  IF $user_acts = [true] { [type::record('user', $user_id)] } ELSE { [] }, []); \
-             SELECT meta::id(out.id) AS record_id FROM has_role \
-                 WHERE in IN $subject_records AND out.tenant_id = $tenant_id EXPLAIN; \
-             SELECT VALUE out FROM member_of \
-                 WHERE in IN $subject_records AND out.tenant_id = $tenant_id EXPLAIN; \
+             SELECT meta::id(out.id) AS record_id FROM $subject_records->has_role \
+                 WHERE out.tenant_id = $tenant_id EXPLAIN; \
+             SELECT VALUE out FROM $subject_records->member_of \
+                 WHERE out.tenant_id = $tenant_id EXPLAIN; \
              SELECT VALUE status FROM type::record('user', $user_id) \
                  WHERE tenant_id = $tenant_id EXPLAIN; \
              RETURN $subject_records;",
@@ -553,15 +628,9 @@ async fn the_edge_reads_of_a_check_are_index_satisfied_by_derived_subjects() {
     let subjects: Vec<RecordId> = res.take(5).unwrap();
     assert_eq!(subjects.len(), 1, "the seeded user acts");
     let direct: Vec<Json> = res.take(2).unwrap();
-    assert_no_table_scan(&direct, "direct has_role lookup");
-    assert_uses_index(
-        &direct,
-        "idx_has_role_scope_unique",
-        "direct has_role lookup",
-    );
+    assert_follows_edge(&direct, "has_role", "direct has_role read");
     let groups: Vec<Json> = res.take(3).unwrap();
-    assert_no_table_scan(&groups, "member_of lookup");
-    assert_uses_index(&groups, "idx_member_of_unique", "member_of lookup");
+    assert_follows_edge(&groups, "member_of", "member_of read");
     let status: Vec<Json> = res.take(4).unwrap();
     assert_no_table_scan(&status, "status read");
 }

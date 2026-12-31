@@ -154,6 +154,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The shipped Compose files, the Kubernetes StatefulSet and CI run SurrealDB 4.1.5 instead of 4.0.0. See the
+  [upgrade notes](docs/deployment/README.md#upgrading-from-180-to-190).
+- An uncached authorization check follows graph edges to a subject's roles, groups and grants instead of looking
+  them up in an index. On SurrealDB 4.1.5 with a warm `surrealkv` datastore it took 9–14% less time for a subject
+  with 8 roles and 26–37% less with 41. Decisions are the same.
 - **Breaking.** The provider links of a directory account whose entry vanished are no longer deleted at the
   next full sync run but after a grace period, 7 days by default, set per directory with the new optional field
   `link_deletion_grace_days` (0 to 365; `0` keeps the old behaviour). The account is deactivated at once, as

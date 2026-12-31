@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The gRPC listener no longer collects the body of a refused call in memory. It read that body to its end, for
+  callers without a token and over their rate limit too, so whoever reached the port could fill the server's
+  memory. It now discards at most 64 KiB of it, for at most one second, answers and resets the stream. A client
+  that is still sending gets the same `grpc-status` as before. The shipped manifests keep the port closed to
+  the public; an installation that opens it, to a service mesh or to the internet, should update.
+
 ## [1.9.0] - 2026-12-31
 
 ### Documentation

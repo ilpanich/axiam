@@ -45,6 +45,7 @@ use axiam_db::repository::{
 };
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
+use tokio_stream::StreamExt;
 
 type TestDb = surrealdb::engine::local::Db;
 type TestEngine = AuthorizationEngine<
@@ -480,6 +481,172 @@ async fn the_running_server_refuses_a_message_over_the_cap() {
         "an oversized message must be refused by the size limit, got {over:?}"
     );
 
+    server.abort();
+}
+
+/// Boots the server in plaintext mode over a fresh database and connects.
+async fn boot_and_connect() -> (tokio::task::JoinHandle<()>, tonic::transport::Channel) {
+    let port = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let server = tokio::spawn(async move {
+        boot_at(addr, GrpcTls::Plaintext, std::future::pending())
+            .await
+            .unwrap();
+    });
+    for _ in 0..100 {
+        if let Ok(channel) = tonic::transport::Channel::from_shared(format!("http://{addr}"))
+            .unwrap()
+            .connect()
+            .await
+        {
+            return (server, channel);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the gRPC server must come up");
+}
+
+/// In the rate limiter's identity family, 500 calls a second here.
+const INTROSPECT: &str = "/axiam.v1.TokenService/IntrospectToken";
+/// In the rate limiter's admin family, 10 calls a second here.
+const GET_USER: &str = "/axiam.v1.UserService/GetUser";
+
+/// Calls `method` without a bearer token, so that the server refuses it before
+/// it reads the message (whose type therefore does not matter).
+async fn call_without_token(
+    channel: &tonic::transport::Channel,
+    method: &'static str,
+    message_bytes: usize,
+) -> tonic::Status {
+    use axiam_api_grpc::proto::{IntrospectTokenRequest, IntrospectTokenResponse};
+
+    let mut grpc = tonic::client::Grpc::new(channel.clone());
+    grpc.ready().await.unwrap();
+    grpc.unary::<_, IntrospectTokenResponse, _>(
+        tonic::Request::new(IntrospectTokenRequest {
+            access_token: "a".repeat(message_bytes),
+        }),
+        method.parse().unwrap(),
+        tonic_prost::ProstCodec::default(),
+    )
+    .await
+    .expect_err("a call without a token must be refused")
+}
+
+/// Sends a request body of [`FLOOD_BYTES`] on one call without a token; returns
+/// the answer and how much of the body the connection took.
+async fn flood_without_token(
+    channel: &tonic::transport::Channel,
+    method: &'static str,
+) -> (Result<(), tonic::Status>, usize) {
+    use axiam_api_grpc::proto::{IntrospectTokenRequest, IntrospectTokenResponse};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const MESSAGE: usize = 16 * 1024;
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counter = sent.clone();
+    let messages = tokio_stream::iter(0..FLOOD_BYTES / MESSAGE).map(move |_| {
+        counter.fetch_add(MESSAGE, Ordering::SeqCst);
+        IntrospectTokenRequest {
+            access_token: "a".repeat(MESSAGE),
+        }
+    });
+    // The flood is followed by silence, never by an end of the body.
+    let messages = messages.chain(tokio_stream::pending());
+
+    let mut grpc = tonic::client::Grpc::new(channel.clone());
+    grpc.ready().await.unwrap();
+    let answer = tokio::time::timeout(
+        Duration::from_secs(10),
+        grpc.client_streaming::<_, _, IntrospectTokenResponse, _>(
+            tonic::Request::new(messages),
+            method.parse().unwrap(),
+            tonic_prost::ProstCodec::default(),
+        ),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "a refused call must be answered while its body is still open ({} bytes taken)",
+            sent.load(Ordering::SeqCst)
+        )
+    });
+    (answer.map(|_| ()), sent.load(Ordering::SeqCst))
+}
+
+const FLOOD_BYTES: usize = 64 * 1024 * 1024;
+
+/// What one refused call may take from the client: the drain's 64 KiB, the
+/// 1 MiB HTTP/2 window that is open before the server reads anything, and the
+/// client's own send buffers.
+const MAX_ACCEPTED_BYTES: usize = 4 * 1024 * 1024;
+
+/// A-01: an endless body on a call without a token is refused promptly, and
+/// the server does not take it in.
+#[tokio::test]
+async fn an_endless_body_without_a_token_is_not_taken_in() {
+    let (server, channel) = boot_and_connect().await;
+    let (answer, sent) = flood_without_token(&channel, INTROSPECT).await;
+    assert_eq!(answer.unwrap_err().code(), tonic::Code::Unauthenticated);
+    assert!(
+        sent <= MAX_ACCEPTED_BYTES,
+        "the server took {sent} bytes of a refused call"
+    );
+    server.abort();
+}
+
+/// A-01: the same for a call the rate limiter refuses.
+#[tokio::test]
+async fn an_endless_body_over_the_rate_limit_is_not_taken_in() {
+    let (server, channel) = boot_and_connect().await;
+    // The limiter refills all the time, so repeat until a flood meets the
+    // empty bucket.
+    for _ in 0..20 {
+        let calls = (0..50).map(|_| call_without_token(&channel, GET_USER, 0));
+        futures::future::join_all(calls).await;
+        let (answer, sent) = flood_without_token(&channel, GET_USER).await;
+        assert!(
+            sent <= MAX_ACCEPTED_BYTES,
+            "the server took {sent} bytes of a refused call"
+        );
+        if answer.unwrap_err().code() == tonic::Code::ResourceExhausted {
+            server.abort();
+            return;
+        }
+    }
+    panic!("no flood met the rate limiter");
+}
+
+/// An honest client whose large message is refused reads the reason, although
+/// the server stops reading before the message ends.
+#[tokio::test]
+async fn a_refused_call_with_a_large_message_gets_its_status() {
+    let (server, channel) = boot_and_connect().await;
+    for _ in 0..20 {
+        let status = call_without_token(&channel, INTROSPECT, 4 * 1024 * 1024 - 4096).await;
+        assert_eq!(status.code(), tonic::Code::Unauthenticated, "{status:?}");
+    }
+    server.abort();
+}
+
+/// Refused calls must not cost the client its connection. A `GOAWAY` would
+/// show as `Unavailable`, after about 100 of them.
+#[tokio::test]
+async fn many_refused_calls_do_not_end_the_connection() {
+    let (server, channel) = boot_and_connect().await;
+    for _ in 0..600 {
+        let status = call_without_token(&channel, INTROSPECT, 0).await;
+        assert!(
+            matches!(
+                status.code(),
+                tonic::Code::Unauthenticated | tonic::Code::ResourceExhausted
+            ),
+            "{status:?}"
+        );
+    }
     server.abort();
 }
 

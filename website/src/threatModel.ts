@@ -15,11 +15,11 @@ export const THREAT_MODEL: ThreatModel = {
  "title": "Axiam",
  "owner": "ilpanich",
  "description": "Complete IAM SW written in Rust using SurrealDB to store data and relationships. STRIDE threat model covering the system context, authentication and session management, the OAuth2/OIDC provider, inbound federation, the RBAC authorization engine, PKI and IoT device identity, audit/webhooks/email, and the Kubernetes deployment, and a RADIUS front end whose native listener is not built — its native elements recorded Not applicable — with the operator-run FreeRADIUS recipe of 1.0.1 and, since 1.1.0, AXIAM's decision route and network management API (the Live profile, formerly RADIUS D4) on the same diagram.",
- "version": "2.51.0",
+ "version": "2.52.0",
  "diagramCount": 10,
- "total": 578,
+ "total": 579,
  "open": 25,
- "mitigated": 543,
+ "mitigated": 544,
  "notApplicable": 10,
  "diagrams": [
   {
@@ -430,6 +430,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "`GetUser` returned another user's name, email and status, and `ValidateCredentials` answered `valid: true` or `false` for a password, to any same-tenant token, user or service account, with no permission and no audit row (REST requires `users:get`). The label \"inter-service use\" was not a control: the listener accepts user tokens.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-12, lead N4, decision D-2). **`GetUser` requires `users:get` unless the caller reads itself. `ValidateCredentials` is for machine principals with a dedicated permission.** The caller must be a service account by REST's own machine-principal rule (`aud == axiam:m2m` and `sub_kind == ServiceAccount`, so a user token narrowed to `axiam:m2m` by exchange is refused) and must hold the new `users:validate_credentials`, which is registered but seeded to no role (`axiam_db::seeder::SEEDED_TO_NO_ROLE`; reconciliation never adds it and keeps an operator's explicit grant). Both checks run before the lookup, the hash permit and lockout accrual. Every answered call writes one `auth.credentials_validated` audit row (actor, matched user, peer address; the presented name is not recorded); a refused caller writes none. The engine reaches the gRPC services through two trait objects, so no crate edge was added. Upgrade effect: existing gRPC callers of `ValidateCredentials` get `PERMISSION_DENIED` until an operator grants the permission. Tests: `grpc_auth_test::grpc_get_user_of_another_user_without_users_get_is_denied`, `grpc_get_user_reads_own_record_without_any_grant`, `grpc_get_user_of_another_user_with_users_get_is_allowed`, `grpc_validate_credentials_refuses_a_user_token`, `…_refuses_a_service_account_without_the_permission`, `…_admits_a_permitted_service_account_and_audits_both_outcomes`; `grpc_units::get_user_of_another_user_without_users_get_is_denied` and the rewritten `get_user_success`; `seeder_default_data_test::users_validate_credentials_is_granted_to_no_default_role`."
+      },
+      {
+       "number": 579,
+       "title": "The rest of a refused gRPC call's body is collected into memory",
+       "type": "Denial of service",
+       "severity": "High",
+       "status": "Mitigated",
+       "description": "A layer on the gRPC listener reads the body of every call that is refused, so that the refusals do not use up HTTP/2's allowance for small frames and end the connection. It collected that body in memory until the client ended it, with no limit but the 30-second timeout, and it did so for callers without a token and over their rate limit too. Whoever reached the port could make the server hold as much as the connection carried in that time, and stop it, REST and every tenant included. The shipped manifests keep the port closed to the public.",
+       "mitigation": "Mitigated 2026-12-31 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; model 2.52.0, TA-51, A-01). **The drain keeps nothing and is bounded.** It discards frame by frame and stops after 64 KiB, each frame counted as at least 256 bytes so that empty and one-byte frames are bounded too, or after one second; then the body is dropped and HTTP/2 resets the stream after the answer (`crates/axiam-api-grpc/src/middleware/drain_rejected.rs`). A client that is still sending reads its `grpc-status`. A body that a handler still reads is left to it. What HTTP/2 buffers before anything reads it stays bounded by the receive window, 1 MiB per connection. Tests: `drain_rejected::tests::an_endless_body_is_drained_up_to_the_byte_budget`, `an_endless_run_of_tiny_frames_is_bounded`, `a_body_that_stalls_does_not_hold_the_answer`; `grpc_server_test::an_endless_body_without_a_token_is_not_taken_in`, `an_endless_body_over_the_rate_limit_is_not_taken_in`, `a_refused_call_with_a_large_message_gets_its_status`, `many_refused_calls_do_not_end_the_connection`."
       }
      ],
      "open": 0,
@@ -1102,11 +1111,11 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 42,
+   "total": 43,
    "open": 3,
    "notApplicable": 0,
    "bySeverity": {
-    "High": 19,
+    "High": 20,
     "Medium": 19,
     "Critical": 3,
     "Low": 1

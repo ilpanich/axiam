@@ -241,6 +241,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-17 | Re-check a client certificate after TLS resumption | V-04 | axiam | S | – | **Sonnet** |
 | TA-18 | Correct texts and drop unused features | M-8, X-01, X-02 | axiam | S | – | **Sonnet** |
 | TA-19 | Withdrawing consent ends the application's access | F-07 | axiam | M | yes | **Opus** |
+| TA-51 | Bound the body drain of a refused gRPC call | A-01 (TA-38) | axiam | S | – | **Opus** |
 | | **Wave 2: open issues and residuals** | | | | | |
 | TA-20 | Make cached authority trustworthy | #1176, H-035 | axiam | M | yes | **Opus** |
 | TA-21 | Close the rate-limit gaps | #1175, #1164, H-110, H-112 | axiam | M | yes | **Sonnet** |
@@ -276,7 +277,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-37 | Threat model, compliance and operator guides | all tasks | axiam | M | – | **Sonnet** |
 | TA-50 | Integration review and release 1.10.0 | M-9 | all 12 | M | yes | **Opus** |
 
-50 tasks: **29 for Sonnet, 21 for Opus**.
+51 tasks: **29 for Sonnet, 22 for Opus**.
 
 ### 6.2 Order and dependencies
 
@@ -490,6 +491,29 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 **Do:** On withdrawal for a client that no administrator created, revoke this person's refresh tokens and delete unredeemed codes, device grants and CIBA requests for it; answer with a retryable error if that fails. Let code and refresh grants of such clients require a live consent record, checked again after the refresh token is written; exempt device and CIBA grants that an administrator enabled, because they write no consent record. Add the list of consents and the button to withdraw to *Privacy & Data*: the console promises it, but only the API offers it today. Say that an issued access token lasts until it expires.
 
 **Done when:** Consent, code exchange, withdrawal: the refresh token and a second open code both answer `invalid_grant`; another person's and another client's tokens still work; the console test withdraws a consent.
+
+##### TA-51 — Bound the body drain of a refused gRPC call
+
+> **EXECUTED (2026-12-31).** `drain_rejected.rs` discards frame by frame and stops after 64 KiB (a frame counts as
+> at least 256 bytes, so empty and one-byte frames are bounded too) or after one second; then it drops the body, and
+> HTTP/2 resets the stream after the answer. It stays in the request, not in a task of its own. New threat T-579.
+> Failed before, in `drain_rejected::tests`: `an_endless_body_is_drained_up_to_the_byte_budget` (1.6 GB accepted, where
+> the test gave up), `an_endless_run_of_tiny_frames_is_bounded` (100,000 frames), `a_body_that_stalls_does_not_hold_the_answer`
+> (no answer in 10 s), `a_body_the_inner_stack_still_holds_is_left_to_it`; through the running server, in
+> `grpc_server_test`: `an_endless_body_without_a_token_is_not_taken_in` and `an_endless_body_over_the_rate_limit_is_not_taken_in`
+> (all 64 MiB taken, no answer in 10 s).
+> **Not foreseen.** There was no `GOAWAY` test over a connection, only one of the layer; `many_refused_calls_do_not_end_the_connection`
+> is new. On a test server without the layer 1,000 refusals pass too: `h2` 0.4.21 refunds frames dropped unread. The layer stays, because
+> that is an internal of `h2`. A handler's own error also looked like a refusal to the layer; it now takes the body only
+> when nothing else holds it.
+
+**Origin:** A-01 (high, found by TA-38 after the report). **Where:** axiam. **Size:** S. **Model:** Opus (a wrong bound brings back the connection resets that the drain prevents, or leaves the memory open).
+
+**Finding:** The gRPC listener reads the body of a refused call, so that refusals do not use up HTTP/2's allowance for small frames. It collected that body in memory to its end, before any limit and without a token. Whoever reached the port could fill the server's memory. The shipped manifests keep the port closed to the public.
+
+**Do:** Discard the unread body frame by frame, within a byte limit and a time limit, then drop it. Bound tiny and empty frames too. Leave a body alone that a handler still reads. Keep the connection alive over many refusals.
+
+**Done when:** An endless body on a call refused for a missing token, or by the rate limiter, is answered within the limits, and the server accepts no more than they allow; an honest refused call near 4 MiB reads its `grpc-status`; several hundred refusals do not end the connection.
 
 #### Wave 2: open issues and residuals
 

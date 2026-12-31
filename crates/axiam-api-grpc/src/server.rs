@@ -476,7 +476,8 @@ where
         // OUTERMOST (added first = runs first): refunds h2's small-DATA-frame
         // budget for any call the rate limiters below answer without reading
         // its body. Without it the listener GOAWAYs the connection every ~102
-        // rejections — see `middleware::drain_rejected`.
+        // rejections — see `middleware::drain_rejected`. It sees calls nothing
+        // has admitted yet, so it reads within a byte and a time limit (A-01).
         .layer(DrainRejectedBodyLayer)
         .layer(governor_layer)
         .layer(shared_rate_limit_layer)

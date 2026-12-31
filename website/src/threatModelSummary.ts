@@ -61,17 +61,17 @@ export interface ThreatModelSummary {
 }
 
 export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
- "version": "2.51.0",
+ "version": "2.52.0",
  "diagramCount": 10,
- "total": 578,
+ "total": 579,
  "open": 25,
- "mitigated": 543,
+ "mitigated": 544,
  "notApplicable": 10,
  "areas": [
   {
    "id": 0,
    "title": "System diagram",
-   "total": 42,
+   "total": 43,
    "open": 3,
    "notApplicable": 0
   },
@@ -166,7 +166,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   },
   {
    "name": "Denial of service",
-   "total": 66,
+   "total": 67,
    "open": 4,
    "notApplicable": 4
   },
@@ -186,7 +186,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   },
   {
    "name": "High",
-   "total": 217,
+   "total": 218,
    "open": 12,
    "notApplicable": 6
   },

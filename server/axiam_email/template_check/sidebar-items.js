@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MAX_BODY_BYTES","MAX_SUBJECT_BYTES"],"fn":["check_template","placeholders","required_placeholders"]};

@@ -826,85 +826,97 @@
 <a href=#826 id=826 data-nosnippet>826</a>        <span class="macro">assert_eq!</span>(lock(<span class="kw-2">&amp;</span>cache.unresolved).entries.len(), MAX_ENTRIES);
 <a href=#827 id=827 data-nosnippet>827</a>    }
 <a href=#828 id=828 data-nosnippet>828</a>
-<a href=#829 id=829 data-nosnippet>829</a>    <span class="doccomment">/// QR3-4: with the map full of live entries, a stream of new invented ids
-<a href=#830 id=830 data-nosnippet>830</a>    /// must not sweep the whole map under the global lock on every insert. A
-<a href=#831 id=831 data-nosnippet>831</a>    /// sweep that freed nothing is not repeated until half the TTL has passed,
-<a href=#832 id=832 data-nosnippet>832</a>    /// and the cap still holds.
-<a href=#833 id=833 data-nosnippet>833</a>    </span><span class="attr">#[test]
-<a href=#834 id=834 data-nosnippet>834</a>    </span><span class="kw">fn </span>a_full_map_of_live_entries_is_not_swept_on_every_insert() {
-<a href=#835 id=835 data-nosnippet>835</a>        <span class="kw">let </span>cache = SystemAuditOrgCache::new(Duration::from_secs(<span class="number">600</span>), Duration::from_secs(<span class="number">600</span>));
-<a href=#836 id=836 data-nosnippet>836</a>        fill_unresolved(<span class="kw-2">&amp;</span>cache);
-<a href=#837 id=837 data-nosnippet>837</a>
-<a href=#838 id=838 data-nosnippet>838</a>        <span class="kw">for _ in </span><span class="number">0</span>..<span class="number">1_000 </span>{
-<a href=#839 id=839 data-nosnippet>839</a>            cache.insert(PathScope::Organization(Uuid::new_v4()), <span class="prelude-val">None</span>);
-<a href=#840 id=840 data-nosnippet>840</a>        }
-<a href=#841 id=841 data-nosnippet>841</a>
-<a href=#842 id=842 data-nosnippet>842</a>        <span class="kw">let </span>guard = lock(<span class="kw-2">&amp;</span>cache.unresolved);
-<a href=#843 id=843 data-nosnippet>843</a>        <span class="macro">assert!</span>(
-<a href=#844 id=844 data-nosnippet>844</a>            guard.sweeps &lt;= <span class="number">1</span>,
-<a href=#845 id=845 data-nosnippet>845</a>            <span class="string">"1000 inserts into a full map of live entries ran {} full sweeps"</span>,
-<a href=#846 id=846 data-nosnippet>846</a>            guard.sweeps
-<a href=#847 id=847 data-nosnippet>847</a>        );
-<a href=#848 id=848 data-nosnippet>848</a>        <span class="macro">assert_eq!</span>(guard.entries.len(), MAX_ENTRIES, <span class="string">"the cap no longer holds"</span>);
-<a href=#849 id=849 data-nosnippet>849</a>    }
-<a href=#850 id=850 data-nosnippet>850</a>
-<a href=#851 id=851 data-nosnippet>851</a>    <span class="doccomment">/// QR3-4, the other half: once half the TTL has passed, a full map is
-<a href=#852 id=852 data-nosnippet>852</a>    /// swept again, so expired entries still make room for new ones.
-<a href=#853 id=853 data-nosnippet>853</a>    </span><span class="attr">#[test]
-<a href=#854 id=854 data-nosnippet>854</a>    </span><span class="kw">fn </span>a_full_map_is_swept_again_once_half_the_ttl_has_passed() {
-<a href=#855 id=855 data-nosnippet>855</a>        <span class="kw">let </span>ttl = Duration::from_millis(<span class="number">200</span>);
-<a href=#856 id=856 data-nosnippet>856</a>        <span class="kw">let </span>cache = SystemAuditOrgCache::new(ttl, ttl);
-<a href=#857 id=857 data-nosnippet>857</a>        fill_unresolved(<span class="kw-2">&amp;</span>cache);
-<a href=#858 id=858 data-nosnippet>858</a>        <span class="comment">// A sweep while every entry is live frees nothing; the id is dropped.
-<a href=#859 id=859 data-nosnippet>859</a>        </span><span class="kw">let </span>early = PathScope::Organization(Uuid::new_v4());
-<a href=#860 id=860 data-nosnippet>860</a>        cache.insert(early, <span class="prelude-val">None</span>);
-<a href=#861 id=861 data-nosnippet>861</a>        <span class="macro">assert_eq!</span>(cache.get(early), <span class="prelude-val">None</span>);
-<a href=#862 id=862 data-nosnippet>862</a>
-<a href=#863 id=863 data-nosnippet>863</a>        std::thread::sleep(ttl + Duration::from_millis(<span class="number">20</span>));
-<a href=#864 id=864 data-nosnippet>864</a>        <span class="kw">let </span>late = PathScope::Organization(Uuid::new_v4());
-<a href=#865 id=865 data-nosnippet>865</a>        cache.insert(late, <span class="prelude-val">None</span>);
-<a href=#866 id=866 data-nosnippet>866</a>
-<a href=#867 id=867 data-nosnippet>867</a>        <span class="macro">assert_eq!</span>(
-<a href=#868 id=868 data-nosnippet>868</a>            cache.get(late),
-<a href=#869 id=869 data-nosnippet>869</a>            <span class="prelude-val">Some</span>(<span class="prelude-val">None</span>),
-<a href=#870 id=870 data-nosnippet>870</a>            <span class="string">"an insert after the entries expired found no room"
-<a href=#871 id=871 data-nosnippet>871</a>        </span>);
-<a href=#872 id=872 data-nosnippet>872</a>        <span class="kw">let </span>guard = lock(<span class="kw-2">&amp;</span>cache.unresolved);
-<a href=#873 id=873 data-nosnippet>873</a>        <span class="macro">assert_eq!</span>(guard.sweeps, <span class="number">2</span>);
-<a href=#874 id=874 data-nosnippet>874</a>        <span class="macro">assert_eq!</span>(guard.entries.len(), <span class="number">1</span>);
-<a href=#875 id=875 data-nosnippet>875</a>    }
-<a href=#876 id=876 data-nosnippet>876</a>
-<a href=#877 id=877 data-nosnippet>877</a>    <span class="attr">#[test]
-<a href=#878 id=878 data-nosnippet>878</a>    </span><span class="kw">fn </span>the_path_names_an_organization_or_a_tenant_only_where_its_routes_do() {
-<a href=#879 id=879 data-nosnippet>879</a>        <span class="kw">let </span>id = Uuid::new_v4();
-<a href=#880 id=880 data-nosnippet>880</a>        <span class="macro">assert_eq!</span>(
-<a href=#881 id=881 data-nosnippet>881</a>            path_scope(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"/api/v1/organizations/{id}/tenants"</span>)),
-<a href=#882 id=882 data-nosnippet>882</a>            <span class="prelude-val">Some</span>(PathScope::Organization(id))
-<a href=#883 id=883 data-nosnippet>883</a>        );
-<a href=#884 id=884 data-nosnippet>884</a>        <span class="macro">assert_eq!</span>(
-<a href=#885 id=885 data-nosnippet>885</a>            path_scope(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"/api/v1/organizations/{id}"</span>)),
-<a href=#886 id=886 data-nosnippet>886</a>            <span class="prelude-val">Some</span>(PathScope::Organization(id))
-<a href=#887 id=887 data-nosnippet>887</a>        );
-<a href=#888 id=888 data-nosnippet>888</a>        <span class="macro">assert_eq!</span>(
-<a href=#889 id=889 data-nosnippet>889</a>            path_scope(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"/saml/v2/{id}/acs"</span>)),
-<a href=#890 id=890 data-nosnippet>890</a>            <span class="prelude-val">Some</span>(PathScope::Tenant(id))
-<a href=#891 id=891 data-nosnippet>891</a>        );
+<a href=#829 id=829 data-nosnippet>829</a>    <span class="doccomment">/// Make every unresolved entry, and the last sweep, `by` older.
+<a href=#830 id=830 data-nosnippet>830</a>    </span><span class="kw">fn </span>age(cache: <span class="kw-2">&amp;</span>SystemAuditOrgCache, by: Duration) {
+<a href=#831 id=831 data-nosnippet>831</a>        <span class="kw">let </span>older = |at: Instant| at.checked_sub(by).expect(<span class="string">"the clock reaches back that far"</span>);
+<a href=#832 id=832 data-nosnippet>832</a>        <span class="kw">let </span><span class="kw-2">mut </span>guard = lock(<span class="kw-2">&amp;</span>cache.unresolved);
+<a href=#833 id=833 data-nosnippet>833</a>        <span class="kw">for </span>entry <span class="kw">in </span>guard.entries.values_mut() {
+<a href=#834 id=834 data-nosnippet>834</a>            entry.inserted_at = older(entry.inserted_at);
+<a href=#835 id=835 data-nosnippet>835</a>        }
+<a href=#836 id=836 data-nosnippet>836</a>        guard.last_sweep = guard.last_sweep.map(older);
+<a href=#837 id=837 data-nosnippet>837</a>    }
+<a href=#838 id=838 data-nosnippet>838</a>
+<a href=#839 id=839 data-nosnippet>839</a>    <span class="doccomment">/// QR3-4: with the map full of live entries, a stream of new invented ids
+<a href=#840 id=840 data-nosnippet>840</a>    /// must not sweep the whole map under the global lock on every insert. A
+<a href=#841 id=841 data-nosnippet>841</a>    /// sweep that freed nothing is not repeated until half the TTL has passed,
+<a href=#842 id=842 data-nosnippet>842</a>    /// and the cap still holds.
+<a href=#843 id=843 data-nosnippet>843</a>    </span><span class="attr">#[test]
+<a href=#844 id=844 data-nosnippet>844</a>    </span><span class="kw">fn </span>a_full_map_of_live_entries_is_not_swept_on_every_insert() {
+<a href=#845 id=845 data-nosnippet>845</a>        <span class="kw">let </span>cache = SystemAuditOrgCache::new(Duration::from_secs(<span class="number">600</span>), Duration::from_secs(<span class="number">600</span>));
+<a href=#846 id=846 data-nosnippet>846</a>        fill_unresolved(<span class="kw-2">&amp;</span>cache);
+<a href=#847 id=847 data-nosnippet>847</a>
+<a href=#848 id=848 data-nosnippet>848</a>        <span class="kw">for _ in </span><span class="number">0</span>..<span class="number">1_000 </span>{
+<a href=#849 id=849 data-nosnippet>849</a>            cache.insert(PathScope::Organization(Uuid::new_v4()), <span class="prelude-val">None</span>);
+<a href=#850 id=850 data-nosnippet>850</a>        }
+<a href=#851 id=851 data-nosnippet>851</a>
+<a href=#852 id=852 data-nosnippet>852</a>        <span class="kw">let </span>guard = lock(<span class="kw-2">&amp;</span>cache.unresolved);
+<a href=#853 id=853 data-nosnippet>853</a>        <span class="macro">assert!</span>(
+<a href=#854 id=854 data-nosnippet>854</a>            guard.sweeps &lt;= <span class="number">1</span>,
+<a href=#855 id=855 data-nosnippet>855</a>            <span class="string">"1000 inserts into a full map of live entries ran {} full sweeps"</span>,
+<a href=#856 id=856 data-nosnippet>856</a>            guard.sweeps
+<a href=#857 id=857 data-nosnippet>857</a>        );
+<a href=#858 id=858 data-nosnippet>858</a>        <span class="macro">assert_eq!</span>(guard.entries.len(), MAX_ENTRIES, <span class="string">"the cap no longer holds"</span>);
+<a href=#859 id=859 data-nosnippet>859</a>    }
+<a href=#860 id=860 data-nosnippet>860</a>
+<a href=#861 id=861 data-nosnippet>861</a>    <span class="doccomment">/// QR3-4, the other half: once half the TTL has passed, a full map is
+<a href=#862 id=862 data-nosnippet>862</a>    /// swept again, so expired entries still make room for new ones.
+<a href=#863 id=863 data-nosnippet>863</a>    </span><span class="attr">#[test]
+<a href=#864 id=864 data-nosnippet>864</a>    </span><span class="kw">fn </span>a_full_map_is_swept_again_once_half_the_ttl_has_passed() {
+<a href=#865 id=865 data-nosnippet>865</a>        <span class="comment">// A TTL no runner outlasts: the test ages the entries itself, so its result
+<a href=#866 id=866 data-nosnippet>866</a>        // does not depend on how long filling the map takes.
+<a href=#867 id=867 data-nosnippet>867</a>        </span><span class="kw">let </span>ttl = Duration::from_secs(<span class="number">600</span>);
+<a href=#868 id=868 data-nosnippet>868</a>        <span class="kw">let </span>cache = SystemAuditOrgCache::new(ttl, ttl);
+<a href=#869 id=869 data-nosnippet>869</a>        fill_unresolved(<span class="kw-2">&amp;</span>cache);
+<a href=#870 id=870 data-nosnippet>870</a>        <span class="comment">// A sweep while every entry is live frees nothing; the id is dropped.
+<a href=#871 id=871 data-nosnippet>871</a>        </span><span class="kw">let </span>early = PathScope::Organization(Uuid::new_v4());
+<a href=#872 id=872 data-nosnippet>872</a>        cache.insert(early, <span class="prelude-val">None</span>);
+<a href=#873 id=873 data-nosnippet>873</a>        <span class="macro">assert_eq!</span>(cache.get(early), <span class="prelude-val">None</span>);
+<a href=#874 id=874 data-nosnippet>874</a>
+<a href=#875 id=875 data-nosnippet>875</a>        age(<span class="kw-2">&amp;</span>cache, ttl);
+<a href=#876 id=876 data-nosnippet>876</a>        <span class="kw">let </span>late = PathScope::Organization(Uuid::new_v4());
+<a href=#877 id=877 data-nosnippet>877</a>        cache.insert(late, <span class="prelude-val">None</span>);
+<a href=#878 id=878 data-nosnippet>878</a>
+<a href=#879 id=879 data-nosnippet>879</a>        <span class="macro">assert_eq!</span>(
+<a href=#880 id=880 data-nosnippet>880</a>            cache.get(late),
+<a href=#881 id=881 data-nosnippet>881</a>            <span class="prelude-val">Some</span>(<span class="prelude-val">None</span>),
+<a href=#882 id=882 data-nosnippet>882</a>            <span class="string">"an insert after the entries expired found no room"
+<a href=#883 id=883 data-nosnippet>883</a>        </span>);
+<a href=#884 id=884 data-nosnippet>884</a>        <span class="kw">let </span>guard = lock(<span class="kw-2">&amp;</span>cache.unresolved);
+<a href=#885 id=885 data-nosnippet>885</a>        <span class="macro">assert_eq!</span>(guard.sweeps, <span class="number">2</span>);
+<a href=#886 id=886 data-nosnippet>886</a>        <span class="macro">assert_eq!</span>(guard.entries.len(), <span class="number">1</span>);
+<a href=#887 id=887 data-nosnippet>887</a>    }
+<a href=#888 id=888 data-nosnippet>888</a>
+<a href=#889 id=889 data-nosnippet>889</a>    <span class="attr">#[test]
+<a href=#890 id=890 data-nosnippet>890</a>    </span><span class="kw">fn </span>the_path_names_an_organization_or_a_tenant_only_where_its_routes_do() {
+<a href=#891 id=891 data-nosnippet>891</a>        <span class="kw">let </span>id = Uuid::new_v4();
 <a href=#892 id=892 data-nosnippet>892</a>        <span class="macro">assert_eq!</span>(
-<a href=#893 id=893 data-nosnippet>893</a>            path_scope(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"/t/{id}/oauth2/token"</span>)),
-<a href=#894 id=894 data-nosnippet>894</a>            <span class="prelude-val">Some</span>(PathScope::Tenant(id))
+<a href=#893 id=893 data-nosnippet>893</a>            path_scope(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"/api/v1/organizations/{id}/tenants"</span>)),
+<a href=#894 id=894 data-nosnippet>894</a>            <span class="prelude-val">Some</span>(PathScope::Organization(id))
 <a href=#895 id=895 data-nosnippet>895</a>        );
-<a href=#896 id=896 data-nosnippet>896</a>        <span class="kw">for </span>path <span class="kw">in </span>[
-<a href=#897 id=897 data-nosnippet>897</a>            <span class="string">"/api/v1/organizations"</span>.to_string(),
-<a href=#898 id=898 data-nosnippet>898</a>            <span class="string">"/api/v1/organizations/not-a-uuid/tenants"</span>.to_string(),
-<a href=#899 id=899 data-nosnippet>899</a>            <span class="macro">format!</span>(<span class="string">"/api/v1/users/{id}"</span>),
-<a href=#900 id=900 data-nosnippet>900</a>            <span class="macro">format!</span>(<span class="string">"/oauth2/token?tenant_id={id}"</span>),
-<a href=#901 id=901 data-nosnippet>901</a>            <span class="macro">format!</span>(<span class="string">"/scim/v2/Users/{id}"</span>),
-<a href=#902 id=902 data-nosnippet>902</a>            <span class="macro">format!</span>(<span class="string">"/api/v2/organizations/{id}"</span>),
-<a href=#903 id=903 data-nosnippet>903</a>            <span class="string">"/"</span>.to_string(),
-<a href=#904 id=904 data-nosnippet>904</a>            String::new(),
-<a href=#905 id=905 data-nosnippet>905</a>        ] {
-<a href=#906 id=906 data-nosnippet>906</a>            <span class="macro">assert_eq!</span>(path_scope(<span class="kw-2">&amp;</span>path), <span class="prelude-val">None</span>, <span class="string">"{path}"</span>);
-<a href=#907 id=907 data-nosnippet>907</a>        }
-<a href=#908 id=908 data-nosnippet>908</a>    }
-<a href=#909 id=909 data-nosnippet>909</a>}
+<a href=#896 id=896 data-nosnippet>896</a>        <span class="macro">assert_eq!</span>(
+<a href=#897 id=897 data-nosnippet>897</a>            path_scope(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"/api/v1/organizations/{id}"</span>)),
+<a href=#898 id=898 data-nosnippet>898</a>            <span class="prelude-val">Some</span>(PathScope::Organization(id))
+<a href=#899 id=899 data-nosnippet>899</a>        );
+<a href=#900 id=900 data-nosnippet>900</a>        <span class="macro">assert_eq!</span>(
+<a href=#901 id=901 data-nosnippet>901</a>            path_scope(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"/saml/v2/{id}/acs"</span>)),
+<a href=#902 id=902 data-nosnippet>902</a>            <span class="prelude-val">Some</span>(PathScope::Tenant(id))
+<a href=#903 id=903 data-nosnippet>903</a>        );
+<a href=#904 id=904 data-nosnippet>904</a>        <span class="macro">assert_eq!</span>(
+<a href=#905 id=905 data-nosnippet>905</a>            path_scope(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"/t/{id}/oauth2/token"</span>)),
+<a href=#906 id=906 data-nosnippet>906</a>            <span class="prelude-val">Some</span>(PathScope::Tenant(id))
+<a href=#907 id=907 data-nosnippet>907</a>        );
+<a href=#908 id=908 data-nosnippet>908</a>        <span class="kw">for </span>path <span class="kw">in </span>[
+<a href=#909 id=909 data-nosnippet>909</a>            <span class="string">"/api/v1/organizations"</span>.to_string(),
+<a href=#910 id=910 data-nosnippet>910</a>            <span class="string">"/api/v1/organizations/not-a-uuid/tenants"</span>.to_string(),
+<a href=#911 id=911 data-nosnippet>911</a>            <span class="macro">format!</span>(<span class="string">"/api/v1/users/{id}"</span>),
+<a href=#912 id=912 data-nosnippet>912</a>            <span class="macro">format!</span>(<span class="string">"/oauth2/token?tenant_id={id}"</span>),
+<a href=#913 id=913 data-nosnippet>913</a>            <span class="macro">format!</span>(<span class="string">"/scim/v2/Users/{id}"</span>),
+<a href=#914 id=914 data-nosnippet>914</a>            <span class="macro">format!</span>(<span class="string">"/api/v2/organizations/{id}"</span>),
+<a href=#915 id=915 data-nosnippet>915</a>            <span class="string">"/"</span>.to_string(),
+<a href=#916 id=916 data-nosnippet>916</a>            String::new(),
+<a href=#917 id=917 data-nosnippet>917</a>        ] {
+<a href=#918 id=918 data-nosnippet>918</a>            <span class="macro">assert_eq!</span>(path_scope(<span class="kw-2">&amp;</span>path), <span class="prelude-val">None</span>, <span class="string">"{path}"</span>);
+<a href=#919 id=919 data-nosnippet>919</a>        }
+<a href=#920 id=920 data-nosnippet>920</a>    }
+<a href=#921 id=921 data-nosnippet>921</a>}
 </code></pre></div></section></main></body></html>

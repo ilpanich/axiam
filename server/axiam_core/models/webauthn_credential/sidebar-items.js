@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["WebauthnCredentialType"],"struct":["CreateWebauthnCredential","WebauthnCredential"]};
+window.SIDEBAR_ITEMS = {"enum":["WebauthnCredentialType"],"struct":["CreateWebauthnCredential","WebauthnCredential","WebauthnCredentialPage"]};

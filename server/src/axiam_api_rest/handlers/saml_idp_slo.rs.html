@@ -147,7 +147,7 @@
 <a href=#147 id=147 data-nosnippet>147</a>
 <a href=#148 id=148 data-nosnippet>148</a><span class="doccomment">/// AXIAM's own logged-out page, with the cookies cleared (it does both).
 <a href=#149 id=149 data-nosnippet>149</a></span><span class="kw">fn </span>logged_out&lt;C: Connection + Clone&gt;(state: <span class="kw-2">&amp;</span>AppState&lt;C&gt;, tenant_id: Uuid) -&gt; HttpResponse {
-<a href=#150 id=150 data-nosnippet>150</a>    <span class="kw">crate</span>::handlers::oauth2::logged_out_page(<span class="kw-2">&amp;</span>state.auth_config, tenant_id)
+<a href=#150 id=150 data-nosnippet>150</a>    <span class="kw">crate</span>::handlers::oauth2::logged_out_page(<span class="kw-2">&amp;</span>state.auth_config, tenant_id, <span class="bool-val">false</span>)
 <a href=#151 id=151 data-nosnippet>151</a>}
 <a href=#152 id=152 data-nosnippet>152</a>
 <a href=#153 id=153 data-nosnippet>153</a><span class="doccomment">/// Deliver one signed logout message through the browser: a redirect to the SP's
@@ -1093,4 +1093,27 @@
 <a href=#1093 id=1093 data-nosnippet>1093</a>        <span class="macro">assert_eq!</span>(sha256_hex(<span class="string">"_a"</span>), sha256_hex(<span class="string">"_a"</span>));
 <a href=#1094 id=1094 data-nosnippet>1094</a>    }
 <a href=#1095 id=1095 data-nosnippet>1095</a>}
+<a href=#1096 id=1096 data-nosnippet>1096</a>
+<a href=#1097 id=1097 data-nosnippet>1097</a><span class="doccomment">/// This file and the registry agree (CA-05).
+<a href=#1098 id=1098 data-nosnippet>1098</a></span><span class="attr">#[cfg(test)]
+<a href=#1099 id=1099 data-nosnippet>1099</a></span><span class="kw">mod </span>crypto_policy_tests {
+<a href=#1100 id=1100 data-nosnippet>1100</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#1101 id=1101 data-nosnippet>1101</a>    <span class="kw">use </span>axiam_core::crypto_policy::{Alg, find};
+<a href=#1102 id=1102 data-nosnippet>1102</a>
+<a href=#1103 id=1103 data-nosnippet>1103</a>    <span class="doccomment">/// The digest the registry names for `id`.
+<a href=#1104 id=1104 data-nosnippet>1104</a>    </span><span class="kw">fn </span>digest(id: <span class="kw-2">&amp;</span>str, input: <span class="kw-2">&amp;</span>[u8]) -&gt; Vec&lt;u8&gt; {
+<a href=#1105 id=1105 data-nosnippet>1105</a>        <span class="kw">match </span>find(id).unwrap().current {
+<a href=#1106 id=1106 data-nosnippet>1106</a>            Alg::Sha256 =&gt; Sha256::digest(input).to_vec(),
+<a href=#1107 id=1107 data-nosnippet>1107</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"{other:?}"</span>),
+<a href=#1108 id=1108 data-nosnippet>1108</a>        }
+<a href=#1109 id=1109 data-nosnippet>1109</a>    }
+<a href=#1110 id=1110 data-nosnippet>1110</a>
+<a href=#1111 id=1111 data-nosnippet>1111</a>    <span class="attr">#[test]
+<a href=#1112 id=1112 data-nosnippet>1112</a>    </span><span class="kw">fn </span>the_registry_names_the_stored_digest() {
+<a href=#1113 id=1113 data-nosnippet>1113</a>        <span class="macro">assert_eq!</span>(
+<a href=#1114 id=1114 data-nosnippet>1114</a>            sha256_hex(<span class="string">"value"</span>),
+<a href=#1115 id=1115 data-nosnippet>1115</a>            hex::encode(digest(<span class="string">"stored-token-digest"</span>, <span class="string">b"value"</span>))
+<a href=#1116 id=1116 data-nosnippet>1116</a>        );
+<a href=#1117 id=1117 data-nosnippet>1117</a>    }
+<a href=#1118 id=1118 data-nosnippet>1118</a>}
 </code></pre></div></section></main></body></html>

@@ -588,4 +588,20 @@
 <a href=#588 id=588 data-nosnippet>588</a>        }
 <a href=#589 id=589 data-nosnippet>589</a>    }
 <a href=#590 id=590 data-nosnippet>590</a>}
+<a href=#591 id=591 data-nosnippet>591</a>
+<a href=#592 id=592 data-nosnippet>592</a><span class="doccomment">/// This file and the registry agree (CA-05).
+<a href=#593 id=593 data-nosnippet>593</a></span><span class="attr">#[cfg(test)]
+<a href=#594 id=594 data-nosnippet>594</a></span><span class="kw">mod </span>crypto_policy_tests {
+<a href=#595 id=595 data-nosnippet>595</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#596 id=596 data-nosnippet>596</a>    <span class="kw">use </span>axiam_core::crypto_policy::{Alg, find};
+<a href=#597 id=597 data-nosnippet>597</a>
+<a href=#598 id=598 data-nosnippet>598</a>    <span class="attr">#[test]
+<a href=#599 id=599 data-nosnippet>599</a>    </span><span class="kw">fn </span>the_registry_names_the_digest_of_a_representation() {
+<a href=#600 id=600 data-nosnippet>600</a>        <span class="kw">let </span>digest = <span class="kw">match </span>find(<span class="string">"content-digest"</span>).unwrap().current {
+<a href=#601 id=601 data-nosnippet>601</a>            Alg::Sha256 =&gt; Sha256::digest(<span class="string">br#""x""#</span>),
+<a href=#602 id=602 data-nosnippet>602</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"{other:?}"</span>),
+<a href=#603 id=603 data-nosnippet>603</a>        };
+<a href=#604 id=604 data-nosnippet>604</a>        <span class="macro">assert_eq!</span>(digest_of(<span class="kw-2">&amp;</span><span class="string">"x"</span>), hex::encode(digest));
+<a href=#605 id=605 data-nosnippet>605</a>    }
+<a href=#606 id=606 data-nosnippet>606</a>}
 </code></pre></div></section></main></body></html>

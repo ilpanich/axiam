@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["WebhookError"],"fn":["encrypt_webhook_secret"],"struct":["WebhookDeliveryService"]};
+window.SIDEBAR_ITEMS = {"enum":["WebhookError"],"struct":["WebhookDeliveryService"]};

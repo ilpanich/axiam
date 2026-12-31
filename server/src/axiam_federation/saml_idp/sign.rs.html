@@ -333,4 +333,34 @@
 <a href=#333 id=333 data-nosnippet>333</a>    <span class="kw">let </span>expected = <span class="macro">format!</span>(<span class="string">"#{id}"</span>);
 <a href=#334 id=334 data-nosnippet>334</a>    <span class="macro">matches!</span>(references.as_slice(), [reference] <span class="kw">if </span>reference.get_attribute(<span class="string">"URI"</span>).as_deref() == <span class="prelude-val">Some</span>(expected.as_str()))
 <a href=#335 id=335 data-nosnippet>335</a>}
+<a href=#336 id=336 data-nosnippet>336</a>
+<a href=#337 id=337 data-nosnippet>337</a><span class="doccomment">/// This file and the registry agree (CA-05).
+<a href=#338 id=338 data-nosnippet>338</a></span><span class="attr">#[cfg(test)]
+<a href=#339 id=339 data-nosnippet>339</a></span><span class="kw">mod </span>crypto_policy_tests {
+<a href=#340 id=340 data-nosnippet>340</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#341 id=341 data-nosnippet>341</a>    <span class="kw">use </span>axiam_core::crypto_policy::{Alg, find};
+<a href=#342 id=342 data-nosnippet>342</a>
+<a href=#343 id=343 data-nosnippet>343</a>    <span class="attr">#[test]
+<a href=#344 id=344 data-nosnippet>344</a>    </span><span class="kw">fn </span>a_message_is_signed_as_the_registry_says() {
+<a href=#345 id=345 data-nosnippet>345</a>        <span class="kw">use </span>openssl::hash::MessageDigest;
+<a href=#346 id=346 data-nosnippet>346</a>        <span class="kw">use </span>samael::crypto::AllowedSignatureAlgorithm <span class="kw">as </span>Xml;
+<a href=#347 id=347 data-nosnippet>347</a>
+<a href=#348 id=348 data-nosnippet>348</a>        <span class="kw">let </span>entry = find(<span class="string">"saml-signature-out"</span>).unwrap();
+<a href=#349 id=349 data-nosnippet>349</a>        <span class="macro">assert_eq!</span>(entry.allowed, [entry.current]);
+<a href=#350 id=350 data-nosnippet>350</a>        <span class="kw">let </span>(xml, digest) = <span class="kw">match </span>entry.current {
+<a href=#351 id=351 data-nosnippet>351</a>            Alg::RsaPkcs1Sha256 =&gt; (Xml::RsaSha256, MessageDigest::sha256()),
+<a href=#352 id=352 data-nosnippet>352</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"{other:?}"</span>),
+<a href=#353 id=353 data-nosnippet>353</a>        };
+<a href=#354 id=354 data-nosnippet>354</a>        <span class="macro">assert_eq!</span>(SIG_RSA_SHA256, xml.signature_uri());
+<a href=#355 id=355 data-nosnippet>355</a>        <span class="macro">assert_eq!</span>(DIGEST_SHA256, xml.digest_uri());
+<a href=#356 id=356 data-nosnippet>356</a>
+<a href=#357 id=357 data-nosnippet>357</a>        <span class="kw">let </span>key = openssl::rsa::Rsa::generate(<span class="number">2048</span>)
+<a href=#358 id=358 data-nosnippet>358</a>            .and_then(openssl::pkey::PKey::from_rsa)
+<a href=#359 id=359 data-nosnippet>359</a>            .unwrap();
+<a href=#360 id=360 data-nosnippet>360</a>        <span class="kw">let </span>signature = sign_octets(<span class="string">"octets"</span>, <span class="kw-2">&amp;</span>key.private_key_to_der().unwrap()).unwrap();
+<a href=#361 id=361 data-nosnippet>361</a>        <span class="kw">let </span><span class="kw-2">mut </span>verifier = openssl::sign::Verifier::new(digest, <span class="kw-2">&amp;</span>key).unwrap();
+<a href=#362 id=362 data-nosnippet>362</a>        verifier.update(<span class="string">b"octets"</span>).unwrap();
+<a href=#363 id=363 data-nosnippet>363</a>        <span class="macro">assert!</span>(verifier.verify(<span class="kw-2">&amp;</span>signature).unwrap());
+<a href=#364 id=364 data-nosnippet>364</a>    }
+<a href=#365 id=365 data-nosnippet>365</a>}
 </code></pre></div></section></main></body></html>

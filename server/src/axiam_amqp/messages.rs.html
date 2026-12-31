@@ -869,4 +869,37 @@
 <a href=#869 id=869 data-nosnippet>869</a>        <span class="macro">assert_eq!</span>(beat[<span class="string">"heartbeat"</span>], <span class="bool-val">true</span>);
 <a href=#870 id=870 data-nosnippet>870</a>    }
 <a href=#871 id=871 data-nosnippet>871</a>}
+<a href=#872 id=872 data-nosnippet>872</a>
+<a href=#873 id=873 data-nosnippet>873</a><span class="doccomment">/// This file and the registry agree (CA-05).
+<a href=#874 id=874 data-nosnippet>874</a></span><span class="attr">#[cfg(test)]
+<a href=#875 id=875 data-nosnippet>875</a></span><span class="kw">mod </span>crypto_policy_tests {
+<a href=#876 id=876 data-nosnippet>876</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#877 id=877 data-nosnippet>877</a>    <span class="kw">use </span>axiam_core::crypto_policy::{Alg, find};
+<a href=#878 id=878 data-nosnippet>878</a>
+<a href=#879 id=879 data-nosnippet>879</a>    <span class="attr">#[test]
+<a href=#880 id=880 data-nosnippet>880</a>    </span><span class="kw">fn </span>a_message_is_signed_as_the_registry_says() {
+<a href=#881 id=881 data-nosnippet>881</a>        <span class="kw">let </span>key: [u8; <span class="number">32</span>] = <span class="kw-2">*</span>Uuid::new_v4().as_bytes().repeat(<span class="number">2</span>).first_chunk().unwrap();
+<a href=#882 id=882 data-nosnippet>882</a>        <span class="kw">let </span><span class="kw-2">mut </span>mac = <span class="kw">match </span>find(<span class="string">"amqp-signature"</span>).unwrap().current {
+<a href=#883 id=883 data-nosnippet>883</a>            Alg::HmacSha256 =&gt; &lt;HmacSha256 <span class="kw">as </span>hmac::KeyInit&gt;::new_from_slice(<span class="kw-2">&amp;</span>key).unwrap(),
+<a href=#884 id=884 data-nosnippet>884</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"{other:?}"</span>),
+<a href=#885 id=885 data-nosnippet>885</a>        };
+<a href=#886 id=886 data-nosnippet>886</a>        mac.update(<span class="string">b"{}"</span>);
+<a href=#887 id=887 data-nosnippet>887</a>        <span class="macro">assert!</span>(sign_payload(<span class="kw-2">&amp;</span>key, <span class="string">b"{}"</span>) == hex::encode(mac.finalize().into_bytes()));
+<a href=#888 id=888 data-nosnippet>888</a>    }
+<a href=#889 id=889 data-nosnippet>889</a>
+<a href=#890 id=890 data-nosnippet>890</a>    <span class="attr">#[test]
+<a href=#891 id=891 data-nosnippet>891</a>    </span><span class="kw">fn </span>a_tenant_key_is_derived_as_the_registry_says() {
+<a href=#892 id=892 data-nosnippet>892</a>        <span class="kw">let </span>(master, tenant) = (Uuid::new_v4(), Uuid::new_v4());
+<a href=#893 id=893 data-nosnippet>893</a>        <span class="kw">let </span>entry = find(<span class="string">"amqp-key-derivation"</span>).unwrap();
+<a href=#894 id=894 data-nosnippet>894</a>        <span class="kw">let </span><span class="kw-2">mut </span>key = <span class="macro">vec!</span>[<span class="number">0</span>; entry.parameter(<span class="string">"output_bytes"</span>).unwrap() <span class="kw">as </span>usize];
+<a href=#895 id=895 data-nosnippet>895</a>        <span class="kw">let </span>info = [DOMAIN_TAG, <span class="kw-2">&amp;</span>[<span class="number">2</span>], tenant.as_bytes()].concat();
+<a href=#896 id=896 data-nosnippet>896</a>        <span class="kw">match </span>entry.current {
+<a href=#897 id=897 data-nosnippet>897</a>            Alg::HkdfSha256 =&gt; Hkdf::&lt;Sha256&gt;::new(<span class="prelude-val">Some</span>(APP_SALT), master.as_bytes())
+<a href=#898 id=898 data-nosnippet>898</a>                .expand(<span class="kw-2">&amp;</span>info, <span class="kw-2">&amp;mut </span>key)
+<a href=#899 id=899 data-nosnippet>899</a>                .unwrap(),
+<a href=#900 id=900 data-nosnippet>900</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"{other:?}"</span>),
+<a href=#901 id=901 data-nosnippet>901</a>        }
+<a href=#902 id=902 data-nosnippet>902</a>        <span class="macro">assert!</span>(derive_tenant_key(master.as_bytes(), tenant, <span class="number">2</span>).to_vec() == key);
+<a href=#903 id=903 data-nosnippet>903</a>    }
+<a href=#904 id=904 data-nosnippet>904</a>}
 </code></pre></div></section></main></body></html>

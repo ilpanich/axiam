@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["TemplateSource"],"fn":["delete_org_email_template","delete_tenant_email_template","get_org_email_template","get_tenant_email_template","json_config","list_org_email_templates","list_tenant_email_templates","set_org_email_template","set_tenant_email_template"],"struct":["EmailTemplateView","SetEmailTemplateRequest"]};

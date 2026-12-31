@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["build_cors","check_origin_lists"],"struct":["CorsPolicy","CorsPolicyService"]};

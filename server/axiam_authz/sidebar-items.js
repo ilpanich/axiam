@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["config","decision_cache","engine","invalidation","network_gate","types"]};
+window.SIDEBAR_ITEMS = {"mod":["config","decision_cache","engine","invalidation","invalidation_retry","network_gate","types"]};

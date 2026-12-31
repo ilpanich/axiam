@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["machine_may_act"],"struct":["MachinePrincipals"],"trait":["MachineAdmission"]};
+window.SIDEBAR_ITEMS = {"constant":["ACCOUNT_READ_VALID_FOR"],"fn":["await_token_validity","covers_sign_ins_under_way","machine_may_act","tokens_valid_after"],"struct":["MachinePrincipals","TokenPrincipal"],"trait":["MachineAdmission"]};

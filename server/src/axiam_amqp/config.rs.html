@@ -255,20 +255,20 @@
 <a href=#255 id=255 data-nosnippet>255</a>///
 <a href=#256 id=256 data-nosnippet>256</a>/// Deliberately string surgery rather than a URL parser: this runs on an error
 <a href=#257 id=257 data-nosnippet>257</a>/// path, and a value that fails to parse is exactly the value most likely to be
-<a href=#258 id=258 data-nosnippet>258</a>/// being logged. An unparseable input must still redact — so anything with an
-<a href=#259 id=259 data-nosnippet>259</a>/// `@` before the first `/` of the authority loses everything up to it,
-<a href=#260 id=260 data-nosnippet>260</a>/// whatever else is wrong with it.
-<a href=#261 id=261 data-nosnippet>261</a></span><span class="kw">fn </span>redact_amqp_url(url: <span class="kw-2">&amp;</span>str) -&gt; String {
-<a href=#262 id=262 data-nosnippet>262</a>    <span class="kw">let </span><span class="prelude-val">Some</span>((scheme, rest)) = url.split_once(<span class="string">"://"</span>) <span class="kw">else </span>{
-<a href=#263 id=263 data-nosnippet>263</a>        <span class="comment">// Not a URL at all. It may still be a credential somebody pasted into
-<a href=#264 id=264 data-nosnippet>264</a>        // the wrong variable, so it does not get printed.
-<a href=#265 id=265 data-nosnippet>265</a>        </span><span class="kw">return </span><span class="string">"&lt;unparseable&gt;"</span>.to_owned();
-<a href=#266 id=266 data-nosnippet>266</a>    };
-<a href=#267 id=267 data-nosnippet>267</a>    <span class="kw">let </span>authority_end = rest.find(<span class="string">'/'</span>).unwrap_or(rest.len());
-<a href=#268 id=268 data-nosnippet>268</a>    <span class="kw">let </span>(authority, path) = rest.split_at(authority_end);
-<a href=#269 id=269 data-nosnippet>269</a>    <span class="kw">match </span>authority.rsplit_once(<span class="string">'@'</span>) {
-<a href=#270 id=270 data-nosnippet>270</a>        <span class="prelude-val">Some</span>((_userinfo, host)) =&gt; <span class="macro">format!</span>(<span class="string">"{scheme}://&lt;redacted&gt;@{host}{path}"</span>),
-<a href=#271 id=271 data-nosnippet>271</a>        <span class="prelude-val">None </span>=&gt; <span class="macro">format!</span>(<span class="string">"{scheme}://{authority}{path}"</span>),
+<a href=#258 id=258 data-nosnippet>258</a>/// being logged. An unparseable input must still redact, so everything up to
+<a href=#259 id=259 data-nosnippet>259</a>/// the last `@` is dropped: a password may contain an `@`, a `/` or a `#` that
+<a href=#260 id=260 data-nosnippet>260</a>/// nobody encoded.
+<a href=#261 id=261 data-nosnippet>261</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>redact_amqp_url(url: <span class="kw-2">&amp;</span>str) -&gt; String {
+<a href=#262 id=262 data-nosnippet>262</a>    <span class="kw">match </span>url.split_once(<span class="string">"://"</span>) {
+<a href=#263 id=263 data-nosnippet>263</a>        <span class="prelude-val">Some</span>((scheme, rest)) <span class="kw">if </span>scheme.chars().all(|c| c.is_ascii_alphanumeric()) =&gt; {
+<a href=#264 id=264 data-nosnippet>264</a>            <span class="kw">match </span>rest.rsplit_once(<span class="string">'@'</span>) {
+<a href=#265 id=265 data-nosnippet>265</a>                <span class="prelude-val">Some</span>((_userinfo, host)) =&gt; <span class="macro">format!</span>(<span class="string">"{scheme}://&lt;redacted&gt;@{host}"</span>),
+<a href=#266 id=266 data-nosnippet>266</a>                <span class="prelude-val">None </span>=&gt; url.to_owned(),
+<a href=#267 id=267 data-nosnippet>267</a>            }
+<a href=#268 id=268 data-nosnippet>268</a>        }
+<a href=#269 id=269 data-nosnippet>269</a>        <span class="comment">// Not a URL at all. It may still be a credential somebody pasted into
+<a href=#270 id=270 data-nosnippet>270</a>        // the wrong variable, so it does not get printed.
+<a href=#271 id=271 data-nosnippet>271</a>        </span><span class="kw">_ </span>=&gt; <span class="string">"&lt;unparseable&gt;"</span>.to_owned(),
 <a href=#272 id=272 data-nosnippet>272</a>    }
 <a href=#273 id=273 data-nosnippet>273</a>}
 <a href=#274 id=274 data-nosnippet>274</a>
@@ -402,7 +402,7 @@
 <a href=#402 id=402 data-nosnippet>402</a>                 option and no build profile in which one exists; run \
 <a href=#403 id=403 data-nosnippet>403</a>                 `scripts/gen-broker-tls.sh` to mint broker TLS material, or point \
 <a href=#404 id=404 data-nosnippet>404</a>                 AXIAM__AMQP__TLS__CA_CERT_PATH at your own CA bundle."</span>,
-<a href=#405 id=405 data-nosnippet>405</a>                <span class="self">self</span>.url
+<a href=#405 id=405 data-nosnippet>405</a>                redact_amqp_url(<span class="kw-2">&amp;</span><span class="self">self</span>.url)
 <a href=#406 id=406 data-nosnippet>406</a>            )));
 <a href=#407 id=407 data-nosnippet>407</a>        }
 <a href=#408 id=408 data-nosnippet>408</a>
@@ -755,7 +755,7 @@
 <a href=#755 id=755 data-nosnippet>755</a>    }
 <a href=#756 id=756 data-nosnippet>756</a>
 <a href=#757 id=757 data-nosnippet>757</a>    <span class="doccomment">/// A password containing an `@` or a `:` still redacts: the split is on
-<a href=#758 id=758 data-nosnippet>758</a>    /// the LAST `@` of the authority, so userinfo that itself contains one
+<a href=#758 id=758 data-nosnippet>758</a>    /// the last `@`, so userinfo that itself contains one
 <a href=#759 id=759 data-nosnippet>759</a>    /// cannot walk the boundary backwards.
 <a href=#760 id=760 data-nosnippet>760</a>    </span><span class="attr">#[test]
 <a href=#761 id=761 data-nosnippet>761</a>    </span><span class="kw">fn </span>a_password_containing_an_at_sign_still_redacts() {

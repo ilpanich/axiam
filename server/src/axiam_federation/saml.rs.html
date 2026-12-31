@@ -1958,7 +1958,7 @@
 <a href=#1958 id=1958 data-nosnippet>1958</a>            <span class="kw-2">&amp;</span><span class="self">self</span>,
 <a href=#1959 id=1959 data-nosnippet>1959</a>            <span class="kw">_</span>: Uuid,
 <a href=#1960 id=1960 data-nosnippet>1960</a>            <span class="kw">_</span>: Uuid,
-<a href=#1961 id=1961 data-nosnippet>1961</a>            <span class="kw">_</span>: String,
+<a href=#1961 id=1961 data-nosnippet>1961</a>            <span class="kw">_</span>: <span class="prelude-ty">Option</span>&lt;String&gt;,
 <a href=#1962 id=1962 data-nosnippet>1962</a>            <span class="kw">_</span>: String,
 <a href=#1963 id=1963 data-nosnippet>1963</a>            <span class="kw">_</span>: i64,
 <a href=#1964 id=1964 data-nosnippet>1964</a>        ) -&gt; axiam_core::error::AxiamResult&lt;()&gt; {
@@ -2441,7 +2441,7 @@
 <a href=#2441 id=2441 data-nosnippet>2441</a>            <span class="kw-2">&amp;</span><span class="self">self</span>,
 <a href=#2442 id=2442 data-nosnippet>2442</a>            <span class="kw">_</span>: Uuid,
 <a href=#2443 id=2443 data-nosnippet>2443</a>            <span class="kw">_</span>: Uuid,
-<a href=#2444 id=2444 data-nosnippet>2444</a>            <span class="kw">_</span>: String,
+<a href=#2444 id=2444 data-nosnippet>2444</a>            <span class="kw">_</span>: <span class="prelude-ty">Option</span>&lt;String&gt;,
 <a href=#2445 id=2445 data-nosnippet>2445</a>            <span class="kw">_</span>: String,
 <a href=#2446 id=2446 data-nosnippet>2446</a>            <span class="kw">_</span>: i64,
 <a href=#2447 id=2447 data-nosnippet>2447</a>        ) -&gt; axiam_core::error::AxiamResult&lt;()&gt; {
@@ -4521,4 +4521,77 @@
 <a href=#4521 id=4521 data-nosnippet>4521</a>        <span class="macro">assert_eq!</span>(out, original);
 <a href=#4522 id=4522 data-nosnippet>4522</a>    }
 <a href=#4523 id=4523 data-nosnippet>4523</a>}
+<a href=#4524 id=4524 data-nosnippet>4524</a>
+<a href=#4525 id=4525 data-nosnippet>4525</a><span class="doccomment">/// This file and the registry agree (CA-05).
+<a href=#4526 id=4526 data-nosnippet>4526</a></span><span class="attr">#[cfg(test)]
+<a href=#4527 id=4527 data-nosnippet>4527</a></span><span class="kw">mod </span>crypto_policy_tests {
+<a href=#4528 id=4528 data-nosnippet>4528</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#4529 id=4529 data-nosnippet>4529</a>    <span class="kw">use </span>axiam_core::crypto_policy::{Alg, find};
+<a href=#4530 id=4530 data-nosnippet>4530</a>
+<a href=#4531 id=4531 data-nosnippet>4531</a>    <span class="kw">use </span>samael::crypto::AllowedSignatureAlgorithm <span class="kw">as </span>Xml;
+<a href=#4532 id=4532 data-nosnippet>4532</a>
+<a href=#4533 id=4533 data-nosnippet>4533</a>    <span class="kw">const </span>SHA2: [(Alg, Xml); <span class="number">6</span>] = [
+<a href=#4534 id=4534 data-nosnippet>4534</a>        (Alg::RsaPkcs1Sha256, Xml::RsaSha256),
+<a href=#4535 id=4535 data-nosnippet>4535</a>        (Alg::RsaPkcs1Sha384, Xml::RsaSha384),
+<a href=#4536 id=4536 data-nosnippet>4536</a>        (Alg::RsaPkcs1Sha512, Xml::RsaSha512),
+<a href=#4537 id=4537 data-nosnippet>4537</a>        (Alg::EcdsaSha256, Xml::EcdsaSha256),
+<a href=#4538 id=4538 data-nosnippet>4538</a>        (Alg::EcdsaSha384, Xml::EcdsaSha384),
+<a href=#4539 id=4539 data-nosnippet>4539</a>        (Alg::EcdsaSha512, Xml::EcdsaSha512),
+<a href=#4540 id=4540 data-nosnippet>4540</a>    ];
+<a href=#4541 id=4541 data-nosnippet>4541</a>
+<a href=#4542 id=4542 data-nosnippet>4542</a>    <span class="doccomment">/// By default: the registry's list without the deprecated ones.
+<a href=#4543 id=4543 data-nosnippet>4543</a>    </span><span class="attr">#[test]
+<a href=#4544 id=4544 data-nosnippet>4544</a>    </span><span class="kw">fn </span>the_registry_lists_the_signatures_admitted_by_default() {
+<a href=#4545 id=4545 data-nosnippet>4545</a>        <span class="kw">let </span>entry = find(<span class="string">"saml-signature-in"</span>).unwrap();
+<a href=#4546 id=4546 data-nosnippet>4546</a>        <span class="kw">let </span>old: Vec&lt;<span class="kw">_</span>&gt; = entry.deprecated.iter().map(|d| d.alg).collect();
+<a href=#4547 id=4547 data-nosnippet>4547</a>        <span class="kw">let </span>listed: Vec&lt;<span class="kw">_</span>&gt; = entry
+<a href=#4548 id=4548 data-nosnippet>4548</a>            .allowed
+<a href=#4549 id=4549 data-nosnippet>4549</a>            .iter()
+<a href=#4550 id=4550 data-nosnippet>4550</a>            .filter(|alg| !old.contains(alg))
+<a href=#4551 id=4551 data-nosnippet>4551</a>            .map(|alg| {
+<a href=#4552 id=4552 data-nosnippet>4552</a>                SHA2.iter()
+<a href=#4553 id=4553 data-nosnippet>4553</a>                    .find(|(a, <span class="kw">_</span>)| a == alg)
+<a href=#4554 id=4554 data-nosnippet>4554</a>                    .unwrap()
+<a href=#4555 id=4555 data-nosnippet>4555</a>                    .<span class="number">1
+<a href=#4556 id=4556 data-nosnippet>4556</a>                    </span>.signature_uri()
+<a href=#4557 id=4557 data-nosnippet>4557</a>            })
+<a href=#4558 id=4558 data-nosnippet>4558</a>            .collect();
+<a href=#4559 id=4559 data-nosnippet>4559</a>        <span class="kw">let </span>ours: Vec&lt;<span class="kw">_</span>&gt; = ALLOWED_XML_SIGNATURE_ALGORITHMS
+<a href=#4560 id=4560 data-nosnippet>4560</a>            .iter()
+<a href=#4561 id=4561 data-nosnippet>4561</a>            .map(|a| a.signature_uri())
+<a href=#4562 id=4562 data-nosnippet>4562</a>            .collect();
+<a href=#4563 id=4563 data-nosnippet>4563</a>        <span class="macro">assert_eq!</span>(ours, listed);
+<a href=#4564 id=4564 data-nosnippet>4564</a>    }
+<a href=#4565 id=4565 data-nosnippet>4565</a>
+<a href=#4566 id=4566 data-nosnippet>4566</a>    <span class="doccomment">/// With `allow_sha1_signatures`: the whole list, and nothing else.
+<a href=#4567 id=4567 data-nosnippet>4567</a>    </span><span class="attr">#[test]
+<a href=#4568 id=4568 data-nosnippet>4568</a>    </span><span class="kw">fn </span>the_registry_lists_what_the_sha1_opt_in_admits() {
+<a href=#4569 id=4569 data-nosnippet>4569</a>        <span class="kw">let </span>entry = find(<span class="string">"saml-signature-in"</span>).unwrap();
+<a href=#4570 id=4570 data-nosnippet>4570</a>        <span class="kw">let </span>admitted = |uri: <span class="kw-2">&amp;</span>str| {
+<a href=#4571 id=4571 data-nosnippet>4571</a>            <span class="kw">let </span>xml = <span class="macro">format!</span>(
+<a href=#4572 id=4572 data-nosnippet>4572</a>                <span class="string">r##"&lt;r xmlns:ds="{XMLNS_DSIG}"&gt;&lt;ds:Signature&gt;&lt;ds:SignedInfo&gt;&lt;ds:SignatureMethod Algorithm="{uri}"/&gt;&lt;ds:Reference URI="#a"&gt;&lt;ds:DigestMethod Algorithm="{XMLDSIG_SHA1}"/&gt;&lt;/ds:Reference&gt;&lt;/ds:SignedInfo&gt;&lt;/ds:Signature&gt;&lt;/r&gt;"##
+<a href=#4573 id=4573 data-nosnippet>4573</a>            </span>);
+<a href=#4574 id=4574 data-nosnippet>4574</a>            <span class="kw">let </span>doc = libxml::parser::Parser::default()
+<a href=#4575 id=4575 data-nosnippet>4575</a>                .parse_string(xml.as_bytes())
+<a href=#4576 id=4576 data-nosnippet>4576</a>                .unwrap();
+<a href=#4577 id=4577 data-nosnippet>4577</a>            check_sha1_escape_hatch_algorithms(<span class="kw-2">&amp;</span>doc).is_ok()
+<a href=#4578 id=4578 data-nosnippet>4578</a>        };
+<a href=#4579 id=4579 data-nosnippet>4579</a>        <span class="kw">let </span>sha1 = [
+<a href=#4580 id=4580 data-nosnippet>4580</a>            (Alg::RsaPkcs1Sha1, XMLDSIG_RSA_SHA1),
+<a href=#4581 id=4581 data-nosnippet>4581</a>            (Alg::EcdsaSha1, XMLDSIG_ECDSA_SHA1),
+<a href=#4582 id=4582 data-nosnippet>4582</a>        ];
+<a href=#4583 id=4583 data-nosnippet>4583</a>        <span class="kw">let </span>known = SHA2.iter().map(|(alg, xml)| (<span class="kw-2">*</span>alg, xml.signature_uri()));
+<a href=#4584 id=4584 data-nosnippet>4584</a>        <span class="kw">for </span>(alg, uri) <span class="kw">in </span>known.chain(sha1) {
+<a href=#4585 id=4585 data-nosnippet>4585</a>            <span class="macro">assert_eq!</span>(admitted(uri), entry.allowed.contains(<span class="kw-2">&amp;</span>alg), <span class="string">"{alg:?}"</span>);
+<a href=#4586 id=4586 data-nosnippet>4586</a>        }
+<a href=#4587 id=4587 data-nosnippet>4587</a>        <span class="macro">assert_eq!</span>(entry.allowed.len(), SHA2.len() + sha1.len());
+<a href=#4588 id=4588 data-nosnippet>4588</a>        <span class="macro">assert_eq!</span>(entry.deprecated.len(), sha1.len());
+<a href=#4589 id=4589 data-nosnippet>4589</a>        <span class="kw">for </span>other <span class="kw">in </span>[<span class="string">"rsa-md5"</span>, <span class="string">"rsa-sha224"</span>, <span class="string">"hmac-sha256"</span>] {
+<a href=#4590 id=4590 data-nosnippet>4590</a>            <span class="macro">assert!</span>(
+<a href=#4591 id=4591 data-nosnippet>4591</a>                !admitted(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"http://www.w3.org/2001/04/xmldsig-more#{other}"</span>)),
+<a href=#4592 id=4592 data-nosnippet>4592</a>                <span class="string">"{other}"
+<a href=#4593 id=4593 data-nosnippet>4593</a>            </span>);
+<a href=#4594 id=4594 data-nosnippet>4594</a>        }
+<a href=#4595 id=4595 data-nosnippet>4595</a>    }
+<a href=#4596 id=4596 data-nosnippet>4596</a>}
 </code></pre></div></section></main></body></html>

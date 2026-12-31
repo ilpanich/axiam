@@ -146,10 +146,10 @@
 <a href=#146 id=146 data-nosnippet>146</a>    <span class="prelude-val">Ok</span>(outcome)
 <a href=#147 id=147 data-nosnippet>147</a>}
 <a href=#148 id=148 data-nosnippet>148</a>
-<a href=#149 id=149 data-nosnippet>149</a><span class="doccomment">/// What the mapper calls after it has changed a user's memberships:
-<a href=#150 id=150 data-nosnippet>150</a>/// `(tenant_id, user_id)`. The composition root sets it to flush the
-<a href=#151 id=151 data-nosnippet>151</a>/// authorization engine's decision cache for that subject, exactly as the
-<a href=#152 id=152 data-nosnippet>152</a>/// group-membership routes do — a membership the directory removed must not
+<a href=#149 id=149 data-nosnippet>149</a><span class="doccomment">/// What the mapper calls after it has changed a user's memberships, and the
+<a href=#150 id=150 data-nosnippet>150</a>/// sync job after it has deactivated an account: `(tenant_id, user_id)`. The
+<a href=#151 id=151 data-nosnippet>151</a>/// composition root sets it to flush the authorization engine's decision cache
+<a href=#152 id=152 data-nosnippet>152</a>/// for that subject, exactly as the group-membership routes do — a membership the directory removed must not
 <a href=#153 id=153 data-nosnippet>153</a>/// leave a cached *allow* behind.
 <a href=#154 id=154 data-nosnippet>154</a></span><span class="kw">pub type </span>MembershipChangeHook =
 <a href=#155 id=155 data-nosnippet>155</a>    Arc&lt;<span class="kw">dyn </span>Fn(Uuid, Uuid) -&gt; DirectoryFuture&lt;<span class="lifetime">'static</span>, ()&gt; + Send + Sync&gt;;
@@ -178,7 +178,7 @@
 <a href=#178 id=178 data-nosnippet>178</a>        <span class="self">self</span>.hook.set(hook).is_ok()
 <a href=#179 id=179 data-nosnippet>179</a>    }
 <a href=#180 id=180 data-nosnippet>180</a>
-<a href=#181 id=181 data-nosnippet>181</a>    <span class="kw">async fn </span>notify(<span class="kw-2">&amp;</span><span class="self">self</span>, tenant_id: Uuid, user_id: Uuid) {
+<a href=#181 id=181 data-nosnippet>181</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">async fn </span>notify(<span class="kw-2">&amp;</span><span class="self">self</span>, tenant_id: Uuid, user_id: Uuid) {
 <a href=#182 id=182 data-nosnippet>182</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(hook) = <span class="self">self</span>.hook.get() {
 <a href=#183 id=183 data-nosnippet>183</a>            hook(tenant_id, user_id).<span class="kw">await</span>;
 <a href=#184 id=184 data-nosnippet>184</a>        }

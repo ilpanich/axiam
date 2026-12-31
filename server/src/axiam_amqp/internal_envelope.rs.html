@@ -751,4 +751,26 @@
 <a href=#751 id=751 data-nosnippet>751</a>        );
 <a href=#752 id=752 data-nosnippet>752</a>    }
 <a href=#753 id=753 data-nosnippet>753</a>}
+<a href=#754 id=754 data-nosnippet>754</a>
+<a href=#755 id=755 data-nosnippet>755</a><span class="doccomment">/// This file and the registry agree (CA-05).
+<a href=#756 id=756 data-nosnippet>756</a></span><span class="attr">#[cfg(test)]
+<a href=#757 id=757 data-nosnippet>757</a></span><span class="kw">mod </span>crypto_policy_tests {
+<a href=#758 id=758 data-nosnippet>758</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#759 id=759 data-nosnippet>759</a>    <span class="kw">use </span>axiam_core::crypto_policy::{Alg, find};
+<a href=#760 id=760 data-nosnippet>760</a>
+<a href=#761 id=761 data-nosnippet>761</a>    <span class="attr">#[test]
+<a href=#762 id=762 data-nosnippet>762</a>    </span><span class="kw">fn </span>a_queue_key_is_derived_as_the_registry_says() {
+<a href=#763 id=763 data-nosnippet>763</a>        <span class="kw">let </span>master = Uuid::new_v4();
+<a href=#764 id=764 data-nosnippet>764</a>        <span class="kw">let </span>entry = find(<span class="string">"amqp-key-derivation"</span>).unwrap();
+<a href=#765 id=765 data-nosnippet>765</a>        <span class="kw">let </span><span class="kw-2">mut </span>key = <span class="macro">vec!</span>[<span class="number">0</span>; entry.parameter(<span class="string">"output_bytes"</span>).unwrap() <span class="kw">as </span>usize];
+<a href=#766 id=766 data-nosnippet>766</a>        <span class="kw">let </span>info = [INTERNAL_DOMAIN_TAG, <span class="kw-2">&amp;</span>[<span class="number">2</span>], MAIL_PURPOSE.as_bytes()].concat();
+<a href=#767 id=767 data-nosnippet>767</a>        <span class="kw">match </span>entry.current {
+<a href=#768 id=768 data-nosnippet>768</a>            Alg::HkdfSha256 =&gt; Hkdf::&lt;Sha256&gt;::new(<span class="prelude-val">Some</span>(APP_SALT), master.as_bytes())
+<a href=#769 id=769 data-nosnippet>769</a>                .expand(<span class="kw-2">&amp;</span>info, <span class="kw-2">&amp;mut </span>key)
+<a href=#770 id=770 data-nosnippet>770</a>                .unwrap(),
+<a href=#771 id=771 data-nosnippet>771</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"{other:?}"</span>),
+<a href=#772 id=772 data-nosnippet>772</a>        }
+<a href=#773 id=773 data-nosnippet>773</a>        <span class="macro">assert!</span>(derive_internal_key(master.as_bytes(), <span class="number">2</span>, MAIL_PURPOSE).to_vec() == key);
+<a href=#774 id=774 data-nosnippet>774</a>    }
+<a href=#775 id=775 data-nosnippet>775</a>}
 </code></pre></div></section></main></body></html>

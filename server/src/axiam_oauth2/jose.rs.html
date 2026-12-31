@@ -498,4 +498,48 @@
 <a href=#498 id=498 data-nosnippet>498</a>        </span>);
 <a href=#499 id=499 data-nosnippet>499</a>    }
 <a href=#500 id=500 data-nosnippet>500</a>}
+<a href=#501 id=501 data-nosnippet>501</a>
+<a href=#502 id=502 data-nosnippet>502</a><span class="doccomment">/// This file and the registry agree (CA-05).
+<a href=#503 id=503 data-nosnippet>503</a></span><span class="attr">#[cfg(test)]
+<a href=#504 id=504 data-nosnippet>504</a></span><span class="kw">mod </span>crypto_policy_tests {
+<a href=#505 id=505 data-nosnippet>505</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#506 id=506 data-nosnippet>506</a>    <span class="kw">use </span>axiam_core::crypto_policy::{Alg, find};
+<a href=#507 id=507 data-nosnippet>507</a>
+<a href=#508 id=508 data-nosnippet>508</a>    <span class="doccomment">/// The digest the registry names for `id`.
+<a href=#509 id=509 data-nosnippet>509</a>    </span><span class="kw">fn </span>digest(id: <span class="kw-2">&amp;</span>str, input: <span class="kw-2">&amp;</span>[u8]) -&gt; Vec&lt;u8&gt; {
+<a href=#510 id=510 data-nosnippet>510</a>        <span class="kw">match </span>find(id).unwrap().current {
+<a href=#511 id=511 data-nosnippet>511</a>            Alg::Sha256 =&gt; Sha256::digest(input).to_vec(),
+<a href=#512 id=512 data-nosnippet>512</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"{other:?}"</span>),
+<a href=#513 id=513 data-nosnippet>513</a>        }
+<a href=#514 id=514 data-nosnippet>514</a>    }
+<a href=#515 id=515 data-nosnippet>515</a>
+<a href=#516 id=516 data-nosnippet>516</a>    <span class="attr">#[test]
+<a href=#517 id=517 data-nosnippet>517</a>    </span><span class="kw">fn </span>the_registry_lists_what_a_client_may_sign_with() {
+<a href=#518 id=518 data-nosnippet>518</a>        <span class="kw">let </span>entry = find(<span class="string">"client-jws"</span>).unwrap();
+<a href=#519 id=519 data-nosnippet>519</a>        <span class="kw">let </span>listed: Vec&lt;<span class="kw">_</span>&gt; = entry
+<a href=#520 id=520 data-nosnippet>520</a>            .allowed
+<a href=#521 id=521 data-nosnippet>521</a>            .iter()
+<a href=#522 id=522 data-nosnippet>522</a>            .map(|alg| alg.jose_name().unwrap())
+<a href=#523 id=523 data-nosnippet>523</a>            .collect();
+<a href=#524 id=524 data-nosnippet>524</a>        <span class="macro">assert_eq!</span>(permitted_algorithm_names(), listed);
+<a href=#525 id=525 data-nosnippet>525</a>        <span class="macro">assert_eq!</span>(entry.current, entry.allowed[<span class="number">0</span>]);
+<a href=#526 id=526 data-nosnippet>526</a>    }
+<a href=#527 id=527 data-nosnippet>527</a>
+<a href=#528 id=528 data-nosnippet>528</a>    <span class="attr">#[test]
+<a href=#529 id=529 data-nosnippet>529</a>    </span><span class="kw">fn </span>a_key_and_a_token_are_bound_as_the_registry_says() {
+<a href=#530 id=530 data-nosnippet>530</a>        <span class="kw">let </span>token = <span class="string">"not-a-real-token"</span>;
+<a href=#531 id=531 data-nosnippet>531</a>        <span class="kw">let </span>encode = |bytes| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+<a href=#532 id=532 data-nosnippet>532</a>        <span class="macro">assert_eq!</span>(
+<a href=#533 id=533 data-nosnippet>533</a>            access_token_hash(token),
+<a href=#534 id=534 data-nosnippet>534</a>            encode(digest(<span class="string">"dpop-access-token-hash"</span>, token.as_bytes()))
+<a href=#535 id=535 data-nosnippet>535</a>        );
+<a href=#536 id=536 data-nosnippet>536</a>        <span class="comment">// RFC 7638, section 3: the required members in lexicographic order.
+<a href=#537 id=537 data-nosnippet>537</a>        </span><span class="kw">let </span>canonical =
+<a href=#538 id=538 data-nosnippet>538</a>            <span class="string">r#"{"crv":"Ed25519","kty":"OKP","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}"#</span>;
+<a href=#539 id=539 data-nosnippet>539</a>        <span class="macro">assert_eq!</span>(
+<a href=#540 id=540 data-nosnippet>540</a>            jwk_thumbprint(<span class="kw-2">&amp;</span>serde_json::from_str(canonical).unwrap()).unwrap(),
+<a href=#541 id=541 data-nosnippet>541</a>            encode(digest(<span class="string">"jwk-thumbprint"</span>, canonical.as_bytes()))
+<a href=#542 id=542 data-nosnippet>542</a>        );
+<a href=#543 id=543 data-nosnippet>543</a>    }
+<a href=#544 id=544 data-nosnippet>544</a>}
 </code></pre></div></section></main></body></html>

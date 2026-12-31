@@ -135,199 +135,199 @@
 <a href=#135 id=135 data-nosnippet>135</a>///
 <a href=#136 id=136 data-nosnippet>136</a>/// Anything unverifiable returns `None` and is treated by the caller as an
 <a href=#137 id=137 data-nosnippet>137</a>/// absent hint, per RP-Initiated Logout 1.0 §2 — not as an error.
-<a href=#138 id=138 data-nosnippet>138</a></span><span class="kw">pub fn </span>decode_id_token_hint(token: <span class="kw-2">&amp;</span>str, public_key_pem: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;IdTokenHint&gt; {
-<a href=#139 id=139 data-nosnippet>139</a>    <span class="kw">use </span>jsonwebtoken::{DecodingKey, Validation};
+<a href=#138 id=138 data-nosnippet>138</a></span><span class="kw">pub fn </span>decode_id_token_hint(token: <span class="kw-2">&amp;</span>str, config: <span class="kw-2">&amp;</span>AuthConfig) -&gt; <span class="prelude-ty">Option</span>&lt;IdTokenHint&gt; {
+<a href=#139 id=139 data-nosnippet>139</a>    <span class="kw">use </span>jsonwebtoken::Validation;
 <a href=#140 id=140 data-nosnippet>140</a>
-<a href=#141 id=141 data-nosnippet>141</a>    <span class="kw">let </span>key = DecodingKey::from_ed_pem(public_key_pem.as_bytes()).ok()<span class="question-mark">?</span>;
-<a href=#142 id=142 data-nosnippet>142</a>    <span class="kw">let </span><span class="kw-2">mut </span>validation = Validation::new(Algorithm::EdDSA);
-<a href=#143 id=143 data-nosnippet>143</a>    validation.validate_exp = <span class="bool-val">false</span>;
-<a href=#144 id=144 data-nosnippet>144</a>    validation.validate_aud = <span class="bool-val">false</span>;
-<a href=#145 id=145 data-nosnippet>145</a>
-<a href=#146 id=146 data-nosnippet>146</a>    <span class="comment">// Q-8 / S-10, SR2-2: only an ID token is a hint. An access token's claims
-<a href=#147 id=147 data-nosnippet>147</a>    // fit `IdTokenClaims` (and carry `sid`), so the header and the claim set
-<a href=#148 id=148 data-nosnippet>148</a>    // must refuse it.
-<a href=#149 id=149 data-nosnippet>149</a>    </span><span class="kw">let </span>claims = axiam_auth::token::decode_id_token_hint_claims(token, <span class="kw-2">&amp;</span>key, <span class="kw-2">&amp;</span>validation)<span class="question-mark">?</span>;
-<a href=#150 id=150 data-nosnippet>150</a>    <span class="prelude-val">Some</span>(IdTokenHint {
-<a href=#151 id=151 data-nosnippet>151</a>        session_id: claims.sid.as_deref().and_then(|s| Uuid::parse_str(s).ok()),
-<a href=#152 id=152 data-nosnippet>152</a>        client_id: claims.aud,
-<a href=#153 id=153 data-nosnippet>153</a>        subject_id: Uuid::parse_str(<span class="kw-2">&amp;</span>claims.sub).ok(),
-<a href=#154 id=154 data-nosnippet>154</a>    })
-<a href=#155 id=155 data-nosnippet>155</a>}
-<a href=#156 id=156 data-nosnippet>156</a>
-<a href=#157 id=157 data-nosnippet>157</a><span class="doccomment">/// What the end-session endpoint decided to do.
-<a href=#158 id=158 data-nosnippet>158</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq)]
-<a href=#159 id=159 data-nosnippet>159</a></span><span class="kw">pub enum </span>LogoutOutcome {
-<a href=#160 id=160 data-nosnippet>160</a>    <span class="doccomment">/// Session ended; send the browser to this URI (with `state` appended when
-<a href=#161 id=161 data-nosnippet>161</a>    /// the RP supplied one).
-<a href=#162 id=162 data-nosnippet>162</a>    </span>Redirect { uri: String, state: <span class="prelude-ty">Option</span>&lt;String&gt; },
-<a href=#163 id=163 data-nosnippet>163</a>    <span class="doccomment">/// Session ended; render AXIAM's own logged-out page.
-<a href=#164 id=164 data-nosnippet>164</a>    ///
-<a href=#165 id=165 data-nosnippet>165</a>    /// This is **not** an error path. It is what happens when the RP supplied
-<a href=#166 id=166 data-nosnippet>166</a>    /// no `post_logout_redirect_uri`, or supplied one that is not on its
-<a href=#167 id=167 data-nosnippet>167</a>    /// allow-list. Refusing to log the user out because their RP sent a bad
-<a href=#168 id=168 data-nosnippet>168</a>    /// parameter would be the wrong failure: they asked to log out, and they
-<a href=#169 id=169 data-nosnippet>169</a>    /// are logged out.
-<a href=#170 id=170 data-nosnippet>170</a>    </span>Rendered,
-<a href=#171 id=171 data-nosnippet>171</a>}
-<a href=#172 id=172 data-nosnippet>172</a>
-<a href=#173 id=173 data-nosnippet>173</a><span class="doccomment">/// Resolve where to send the browser after a logout.
-<a href=#174 id=174 data-nosnippet>174</a>///
-<a href=#175 id=175 data-nosnippet>175</a>/// The allow-list check is **exact string equality** — no prefix matching, no
-<a href=#176 id=176 data-nosnippet>176</a>/// wildcards, no scheme or host normalisation — the same discipline
-<a href=#177 id=177 data-nosnippet>177</a>/// `redirect_uris` already uses. `post_logout_redirect_uri` is reachable
-<a href=#178 id=178 data-nosnippet>178</a>/// without authentication by design, so a loose match here is an open redirect
-<a href=#179 id=179 data-nosnippet>179</a>/// on an unauthenticated endpoint.
-<a href=#180 id=180 data-nosnippet>180</a></span><span class="kw">pub fn </span>resolve_post_logout_redirect(
-<a href=#181 id=181 data-nosnippet>181</a>    requested: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
-<a href=#182 id=182 data-nosnippet>182</a>    allow_list: <span class="kw-2">&amp;</span>[String],
-<a href=#183 id=183 data-nosnippet>183</a>    state: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
-<a href=#184 id=184 data-nosnippet>184</a>) -&gt; LogoutOutcome {
-<a href=#185 id=185 data-nosnippet>185</a>    <span class="kw">match </span>requested {
-<a href=#186 id=186 data-nosnippet>186</a>        <span class="prelude-val">Some</span>(uri) <span class="kw">if </span>allow_list.iter().any(|a| a == uri) =&gt; LogoutOutcome::Redirect {
-<a href=#187 id=187 data-nosnippet>187</a>            uri: uri.to_string(),
-<a href=#188 id=188 data-nosnippet>188</a>            state: state.map(str::to_owned),
-<a href=#189 id=189 data-nosnippet>189</a>        },
-<a href=#190 id=190 data-nosnippet>190</a>        <span class="comment">// Includes both "no URI requested" and "URI not on the allow-list".
-<a href=#191 id=191 data-nosnippet>191</a>        // `state` is echoed only on a redirect that actually happens — there
-<a href=#192 id=192 data-nosnippet>192</a>        // is nowhere to echo it to otherwise, and it is never interpreted.
-<a href=#193 id=193 data-nosnippet>193</a>        </span><span class="kw">_ </span>=&gt; LogoutOutcome::Rendered,
-<a href=#194 id=194 data-nosnippet>194</a>    }
-<a href=#195 id=195 data-nosnippet>195</a>}
-<a href=#196 id=196 data-nosnippet>196</a>
-<a href=#197 id=197 data-nosnippet>197</a><span class="attr">#[cfg(test)]
-<a href=#198 id=198 data-nosnippet>198</a></span><span class="kw">mod </span>tests {
-<a href=#199 id=199 data-nosnippet>199</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#200 id=200 data-nosnippet>200</a>    <span class="kw">use </span>axiam_auth::token::validate_access_token;
-<a href=#201 id=201 data-nosnippet>201</a>    <span class="kw">use </span>jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
-<a href=#202 id=202 data-nosnippet>202</a>
-<a href=#203 id=203 data-nosnippet>203</a>    <span class="comment">// Test-only Ed25519 keypair with no real-world value; the same fixed pair
-<a href=#204 id=204 data-nosnippet>204</a>    // the crate's other suites use, so no dev-dependency on a key generator.
-<a href=#205 id=205 data-nosnippet>205</a>    // nosemgrep
-<a href=#206 id=206 data-nosnippet>206</a>    </span><span class="kw">const </span>TEST_PRIVATE_KEY_PEM: <span class="kw-2">&amp;</span>str = <span class="macro">concat!</span>(
-<a href=#207 id=207 data-nosnippet>207</a>        <span class="string">"-----BEGIN PRIVATE KEY-----\n"</span>,
-<a href=#208 id=208 data-nosnippet>208</a>        <span class="string">"MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n"</span>,
-<a href=#209 id=209 data-nosnippet>209</a>        <span class="string">"-----END PRIVATE KEY-----"
-<a href=#210 id=210 data-nosnippet>210</a>    </span>); <span class="comment">// gitleaks:allow
-<a href=#211 id=211 data-nosnippet>211</a>    </span><span class="kw">const </span>TEST_PUBLIC_KEY_PEM: <span class="kw-2">&amp;</span>str = <span class="macro">concat!</span>(
-<a href=#212 id=212 data-nosnippet>212</a>        <span class="string">"-----BEGIN PUBLIC KEY-----\n"</span>,
-<a href=#213 id=213 data-nosnippet>213</a>        <span class="string">"MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n"</span>,
-<a href=#214 id=214 data-nosnippet>214</a>        <span class="string">"-----END PUBLIC KEY-----"
-<a href=#215 id=215 data-nosnippet>215</a>    </span>);
-<a href=#216 id=216 data-nosnippet>216</a>    <span class="doccomment">/// A second Ed25519 public key: the other half of a key rotation.
-<a href=#217 id=217 data-nosnippet>217</a>    </span><span class="kw">const </span>OTHER_PUBLIC_KEY_PEM: <span class="kw-2">&amp;</span>str = <span class="macro">concat!</span>(
-<a href=#218 id=218 data-nosnippet>218</a>        <span class="string">"-----BEGIN PUBLIC KEY-----\n"</span>,
-<a href=#219 id=219 data-nosnippet>219</a>        <span class="string">"MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n"</span>,
-<a href=#220 id=220 data-nosnippet>220</a>        <span class="string">"-----END PUBLIC KEY-----"
-<a href=#221 id=221 data-nosnippet>221</a>    </span>);
-<a href=#222 id=222 data-nosnippet>222</a>
-<a href=#223 id=223 data-nosnippet>223</a>    <span class="kw">fn </span>test_config() -&gt; AuthConfig {
-<a href=#224 id=224 data-nosnippet>224</a>        AuthConfig {
-<a href=#225 id=225 data-nosnippet>225</a>            jwt_private_key_pem: TEST_PRIVATE_KEY_PEM.into(),
-<a href=#226 id=226 data-nosnippet>226</a>            jwt_public_key_pem: TEST_PUBLIC_KEY_PEM.into(),
-<a href=#227 id=227 data-nosnippet>227</a>            jwt_issuer: <span class="string">"axiam-test"</span>.into(),
-<a href=#228 id=228 data-nosnippet>228</a>            oauth2_issuer_url: <span class="string">"https://id.test.example"</span>.into(),
-<a href=#229 id=229 data-nosnippet>229</a>            sso_spa_origins: Vec::new(),
-<a href=#230 id=230 data-nosnippet>230</a>            ..AuthConfig::default()
-<a href=#231 id=231 data-nosnippet>231</a>        }
-<a href=#232 id=232 data-nosnippet>232</a>    }
-<a href=#233 id=233 data-nosnippet>233</a>
-<a href=#234 id=234 data-nosnippet>234</a>    <span class="kw">fn </span>decode(token: <span class="kw-2">&amp;</span>str, config: <span class="kw-2">&amp;</span>AuthConfig, aud: <span class="kw-2">&amp;</span>str) -&gt; LogoutTokenClaims {
-<a href=#235 id=235 data-nosnippet>235</a>        <span class="kw">let </span>key = DecodingKey::from_ed_pem(config.jwt_public_key_pem.as_bytes()).unwrap();
-<a href=#236 id=236 data-nosnippet>236</a>        <span class="kw">let </span><span class="kw-2">mut </span>v = Validation::new(Algorithm::EdDSA);
-<a href=#237 id=237 data-nosnippet>237</a>        v.set_audience(<span class="kw-2">&amp;</span>[aud]);
-<a href=#238 id=238 data-nosnippet>238</a>        v.set_issuer(<span class="kw-2">&amp;</span>[<span class="string">"https://id.test.example"</span>]);
-<a href=#239 id=239 data-nosnippet>239</a>        jsonwebtoken::decode::&lt;LogoutTokenClaims&gt;(token, <span class="kw-2">&amp;</span>key, <span class="kw-2">&amp;</span>v)
-<a href=#240 id=240 data-nosnippet>240</a>            .unwrap()
-<a href=#241 id=241 data-nosnippet>241</a>            .claims
-<a href=#242 id=242 data-nosnippet>242</a>    }
-<a href=#243 id=243 data-nosnippet>243</a>
-<a href=#244 id=244 data-nosnippet>244</a>    <span class="attr">#[test]
-<a href=#245 id=245 data-nosnippet>245</a>    </span><span class="kw">fn </span>logout_token_carries_the_exact_events_member() {
-<a href=#246 id=246 data-nosnippet>246</a>        <span class="kw">let </span>cfg = test_config();
-<a href=#247 id=247 data-nosnippet>247</a>        <span class="kw">let </span>sid = Uuid::new_v4();
-<a href=#248 id=248 data-nosnippet>248</a>        <span class="kw">let </span>sub = Uuid::new_v4();
-<a href=#249 id=249 data-nosnippet>249</a>        <span class="kw">let </span>t = issue_logout_token(<span class="string">"https://id.test.example"</span>, <span class="string">"rp-1"</span>, sid, sub, <span class="kw-2">&amp;</span>cfg).unwrap();
-<a href=#250 id=250 data-nosnippet>250</a>        <span class="kw">let </span>c = decode(<span class="kw-2">&amp;</span>t, <span class="kw-2">&amp;</span>cfg, <span class="string">"rp-1"</span>);
-<a href=#251 id=251 data-nosnippet>251</a>
-<a href=#252 id=252 data-nosnippet>252</a>        <span class="comment">// The RP is required to check this; an empty or differently-keyed
-<a href=#253 id=253 data-nosnippet>253</a>        // events member makes the token indistinguishable from an ID token.
-<a href=#254 id=254 data-nosnippet>254</a>        </span><span class="macro">assert_eq!</span>(c.events.len(), <span class="number">1</span>);
-<a href=#255 id=255 data-nosnippet>255</a>        <span class="kw">let </span>member = c.events.get(BACKCHANNEL_LOGOUT_EVENT).expect(<span class="string">"events key"</span>);
-<a href=#256 id=256 data-nosnippet>256</a>        <span class="macro">assert_eq!</span>(member, <span class="kw-2">&amp;</span>Value::Object(Map::new()));
-<a href=#257 id=257 data-nosnippet>257</a>    }
-<a href=#258 id=258 data-nosnippet>258</a>
-<a href=#259 id=259 data-nosnippet>259</a>    <span class="doccomment">/// SA-03: the logout token is explicitly typed (BCL 1.0 §2.4) and no
-<a href=#260 id=260 data-nosnippet>260</a>    /// access-token verifier admits it.
-<a href=#261 id=261 data-nosnippet>261</a>    </span><span class="attr">#[test]
-<a href=#262 id=262 data-nosnippet>262</a>    </span><span class="kw">fn </span>logout_token_is_typed_and_is_not_an_access_token() {
-<a href=#263 id=263 data-nosnippet>263</a>        <span class="kw">let </span>cfg = test_config();
-<a href=#264 id=264 data-nosnippet>264</a>        <span class="kw">let </span>t = issue_logout_token(
-<a href=#265 id=265 data-nosnippet>265</a>            <span class="string">"https://id.test.example"</span>,
-<a href=#266 id=266 data-nosnippet>266</a>            <span class="string">"rp-1"</span>,
-<a href=#267 id=267 data-nosnippet>267</a>            Uuid::new_v4(),
-<a href=#268 id=268 data-nosnippet>268</a>            Uuid::new_v4(),
-<a href=#269 id=269 data-nosnippet>269</a>            <span class="kw-2">&amp;</span>cfg,
-<a href=#270 id=270 data-nosnippet>270</a>        )
-<a href=#271 id=271 data-nosnippet>271</a>        .unwrap();
-<a href=#272 id=272 data-nosnippet>272</a>        <span class="kw">let </span>header = jsonwebtoken::decode_header(<span class="kw-2">&amp;</span>t).unwrap();
-<a href=#273 id=273 data-nosnippet>273</a>        <span class="macro">assert_eq!</span>(header.typ.as_deref(), <span class="prelude-val">Some</span>(<span class="string">"logout+jwt"</span>));
-<a href=#274 id=274 data-nosnippet>274</a>        <span class="macro">assert!</span>(axiam_auth::token::decode_access_token(<span class="kw-2">&amp;</span>t, <span class="kw-2">&amp;</span>cfg).is_err());
-<a href=#275 id=275 data-nosnippet>275</a>    }
-<a href=#276 id=276 data-nosnippet>276</a>
-<a href=#277 id=277 data-nosnippet>277</a>    <span class="doccomment">/// #880 (D-1, contract 1.69): the header names the JWKS key that signed
-<a href=#278 id=278 data-nosnippet>278</a>    /// the token, and is exactly the server shape an SDK's logout test
-<a href=#279 id=279 data-nosnippet>279</a>    /// fixture must reproduce — `alg`, `typ` and `kid`, nothing else.
-<a href=#280 id=280 data-nosnippet>280</a>    </span><span class="attr">#[test]
-<a href=#281 id=281 data-nosnippet>281</a>    </span><span class="kw">fn </span>logout_token_header_names_its_jwks_key() {
-<a href=#282 id=282 data-nosnippet>282</a>        <span class="kw">let </span>cfg = test_config();
-<a href=#283 id=283 data-nosnippet>283</a>        <span class="kw">let </span>t = issue_logout_token(
-<a href=#284 id=284 data-nosnippet>284</a>            <span class="string">"https://id.test.example"</span>,
-<a href=#285 id=285 data-nosnippet>285</a>            <span class="string">"rp-1"</span>,
-<a href=#286 id=286 data-nosnippet>286</a>            Uuid::new_v4(),
-<a href=#287 id=287 data-nosnippet>287</a>            Uuid::new_v4(),
-<a href=#288 id=288 data-nosnippet>288</a>            <span class="kw-2">&amp;</span>cfg,
-<a href=#289 id=289 data-nosnippet>289</a>        )
-<a href=#290 id=290 data-nosnippet>290</a>        .unwrap();
-<a href=#291 id=291 data-nosnippet>291</a>        <span class="kw">let </span>header = jsonwebtoken::decode_header(<span class="kw-2">&amp;</span>t).unwrap();
-<a href=#292 id=292 data-nosnippet>292</a>        <span class="kw">let </span>published = <span class="kw">crate</span>::oidc::build_jwks(<span class="kw-2">&amp;</span>cfg.jwt_public_key_pem).unwrap();
-<a href=#293 id=293 data-nosnippet>293</a>        <span class="macro">assert_eq!</span>(
-<a href=#294 id=294 data-nosnippet>294</a>            header.kid.as_deref(),
-<a href=#295 id=295 data-nosnippet>295</a>            <span class="prelude-val">Some</span>(published.keys[<span class="number">0</span>].kid.as_str()),
-<a href=#296 id=296 data-nosnippet>296</a>            <span class="string">"a logout token must name the kid /oauth2/jwks publishes for its key"
-<a href=#297 id=297 data-nosnippet>297</a>        </span>);
-<a href=#298 id=298 data-nosnippet>298</a>        <span class="macro">assert_eq!</span>(header.typ.as_deref(), <span class="prelude-val">Some</span>(<span class="string">"logout+jwt"</span>));
-<a href=#299 id=299 data-nosnippet>299</a>        <span class="macro">assert_eq!</span>(header.alg, Algorithm::EdDSA);
-<a href=#300 id=300 data-nosnippet>300</a>
-<a href=#301 id=301 data-nosnippet>301</a>        <span class="kw">use </span>base64::Engine;
-<a href=#302 id=302 data-nosnippet>302</a>        <span class="kw">let </span>raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
-<a href=#303 id=303 data-nosnippet>303</a>            .decode(t.split(<span class="string">'.'</span>).next().unwrap())
-<a href=#304 id=304 data-nosnippet>304</a>            .unwrap();
-<a href=#305 id=305 data-nosnippet>305</a>        <span class="kw">let </span>members: Map&lt;String, Value&gt; = serde_json::from_slice(<span class="kw-2">&amp;</span>raw).unwrap();
-<a href=#306 id=306 data-nosnippet>306</a>        <span class="kw">let </span><span class="kw-2">mut </span>names: Vec&lt;<span class="kw-2">&amp;</span>str&gt; = members.keys().map(String::as_str).collect();
-<a href=#307 id=307 data-nosnippet>307</a>        names.sort_unstable();
-<a href=#308 id=308 data-nosnippet>308</a>        <span class="macro">assert_eq!</span>(names, [<span class="string">"alg"</span>, <span class="string">"kid"</span>, <span class="string">"typ"</span>], <span class="string">"header {members:?}"</span>);
-<a href=#309 id=309 data-nosnippet>309</a>    }
-<a href=#310 id=310 data-nosnippet>310</a>
-<a href=#311 id=311 data-nosnippet>311</a>    <span class="doccomment">/// #880: verify the way a relying party does — read the JWKS as
-<a href=#312 id=312 data-nosnippet>312</a>    /// `/oauth2/jwks` serves it, during a rotation (two keys), select the key
-<a href=#313 id=313 data-nosnippet>313</a>    /// **by `kid`** and nothing else, then verify. Before contract 1.69 the
-<a href=#314 id=314 data-nosnippet>314</a>    /// token named no key, so a strictly-by-`kid` verifier found none.
-<a href=#315 id=315 data-nosnippet>315</a>    </span><span class="attr">#[test]
-<a href=#316 id=316 data-nosnippet>316</a>    </span><span class="kw">fn </span>a_relying_party_selects_the_logout_key_by_kid() {
-<a href=#317 id=317 data-nosnippet>317</a>        <span class="kw">let </span>cfg = test_config();
-<a href=#318 id=318 data-nosnippet>318</a>        <span class="kw">let </span>sid = Uuid::new_v4();
-<a href=#319 id=319 data-nosnippet>319</a>        <span class="kw">let </span>t = issue_logout_token(<span class="string">"https://id.test.example"</span>, <span class="string">"rp-1"</span>, sid, Uuid::new_v4(), <span class="kw-2">&amp;</span>cfg)
-<a href=#320 id=320 data-nosnippet>320</a>            .unwrap();
-<a href=#321 id=321 data-nosnippet>321</a>
-<a href=#322 id=322 data-nosnippet>322</a>        <span class="comment">// What the endpoint serves, plus the next key of a rotation.
-<a href=#323 id=323 data-nosnippet>323</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>served =
-<a href=#324 id=324 data-nosnippet>324</a>            serde_json::to_value(<span class="kw">crate</span>::oidc::build_jwks(<span class="kw-2">&amp;</span>cfg.jwt_public_key_pem).unwrap())
-<a href=#325 id=325 data-nosnippet>325</a>                .unwrap();
-<a href=#326 id=326 data-nosnippet>326</a>        <span class="kw">let </span>next = <span class="kw">crate</span>::oidc::build_jwks(OTHER_PUBLIC_KEY_PEM).unwrap();
-<a href=#327 id=327 data-nosnippet>327</a>        served[<span class="string">"keys"</span>]
-<a href=#328 id=328 data-nosnippet>328</a>            .as_array_mut()
-<a href=#329 id=329 data-nosnippet>329</a>            .unwrap()
-<a href=#330 id=330 data-nosnippet>330</a>            .insert(<span class="number">0</span>, serde_json::to_value(<span class="kw-2">&amp;</span>next.keys[<span class="number">0</span>]).unwrap());
+<a href=#141 id=141 data-nosnippet>141</a>    <span class="kw">let </span><span class="kw-2">mut </span>validation = Validation::new(Algorithm::EdDSA);
+<a href=#142 id=142 data-nosnippet>142</a>    validation.validate_exp = <span class="bool-val">false</span>;
+<a href=#143 id=143 data-nosnippet>143</a>    validation.validate_aud = <span class="bool-val">false</span>;
+<a href=#144 id=144 data-nosnippet>144</a>
+<a href=#145 id=145 data-nosnippet>145</a>    <span class="comment">// Q-8 / S-10, SR2-2: only an ID token is a hint. An access token's claims
+<a href=#146 id=146 data-nosnippet>146</a>    // fit `IdTokenClaims` (and carry `sid`), so the header and the claim set
+<a href=#147 id=147 data-nosnippet>147</a>    // must refuse it.
+<a href=#148 id=148 data-nosnippet>148</a>    </span><span class="kw">let </span>claims = axiam_auth::token::decode_id_token_hint_claims(token, config, <span class="kw-2">&amp;</span>validation)<span class="question-mark">?</span>;
+<a href=#149 id=149 data-nosnippet>149</a>    <span class="prelude-val">Some</span>(IdTokenHint {
+<a href=#150 id=150 data-nosnippet>150</a>        session_id: claims.sid.as_deref().and_then(|s| Uuid::parse_str(s).ok()),
+<a href=#151 id=151 data-nosnippet>151</a>        client_id: claims.aud,
+<a href=#152 id=152 data-nosnippet>152</a>        subject_id: Uuid::parse_str(<span class="kw-2">&amp;</span>claims.sub).ok(),
+<a href=#153 id=153 data-nosnippet>153</a>    })
+<a href=#154 id=154 data-nosnippet>154</a>}
+<a href=#155 id=155 data-nosnippet>155</a>
+<a href=#156 id=156 data-nosnippet>156</a><span class="doccomment">/// What the end-session endpoint decided to do.
+<a href=#157 id=157 data-nosnippet>157</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq)]
+<a href=#158 id=158 data-nosnippet>158</a></span><span class="kw">pub enum </span>LogoutOutcome {
+<a href=#159 id=159 data-nosnippet>159</a>    <span class="doccomment">/// Session ended; send the browser to this URI (with `state` appended when
+<a href=#160 id=160 data-nosnippet>160</a>    /// the RP supplied one).
+<a href=#161 id=161 data-nosnippet>161</a>    </span>Redirect { uri: String, state: <span class="prelude-ty">Option</span>&lt;String&gt; },
+<a href=#162 id=162 data-nosnippet>162</a>    <span class="doccomment">/// Session ended; render AXIAM's own logged-out page.
+<a href=#163 id=163 data-nosnippet>163</a>    ///
+<a href=#164 id=164 data-nosnippet>164</a>    /// This is **not** an error path. It is what happens when the RP supplied
+<a href=#165 id=165 data-nosnippet>165</a>    /// no `post_logout_redirect_uri`, or supplied one that is not on its
+<a href=#166 id=166 data-nosnippet>166</a>    /// allow-list. Refusing to log the user out because their RP sent a bad
+<a href=#167 id=167 data-nosnippet>167</a>    /// parameter would be the wrong failure: they asked to log out, and they
+<a href=#168 id=168 data-nosnippet>168</a>    /// are logged out.
+<a href=#169 id=169 data-nosnippet>169</a>    </span>Rendered,
+<a href=#170 id=170 data-nosnippet>170</a>}
+<a href=#171 id=171 data-nosnippet>171</a>
+<a href=#172 id=172 data-nosnippet>172</a><span class="doccomment">/// Resolve where to send the browser after a logout.
+<a href=#173 id=173 data-nosnippet>173</a>///
+<a href=#174 id=174 data-nosnippet>174</a>/// The allow-list check is **exact string equality** — no prefix matching, no
+<a href=#175 id=175 data-nosnippet>175</a>/// wildcards, no scheme or host normalisation — the same discipline
+<a href=#176 id=176 data-nosnippet>176</a>/// `redirect_uris` already uses. `post_logout_redirect_uri` is reachable
+<a href=#177 id=177 data-nosnippet>177</a>/// without authentication by design, so a loose match here is an open redirect
+<a href=#178 id=178 data-nosnippet>178</a>/// on an unauthenticated endpoint.
+<a href=#179 id=179 data-nosnippet>179</a></span><span class="kw">pub fn </span>resolve_post_logout_redirect(
+<a href=#180 id=180 data-nosnippet>180</a>    requested: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#181 id=181 data-nosnippet>181</a>    allow_list: <span class="kw-2">&amp;</span>[String],
+<a href=#182 id=182 data-nosnippet>182</a>    state: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#183 id=183 data-nosnippet>183</a>) -&gt; LogoutOutcome {
+<a href=#184 id=184 data-nosnippet>184</a>    <span class="kw">match </span>requested {
+<a href=#185 id=185 data-nosnippet>185</a>        <span class="prelude-val">Some</span>(uri) <span class="kw">if </span>allow_list.iter().any(|a| a == uri) =&gt; LogoutOutcome::Redirect {
+<a href=#186 id=186 data-nosnippet>186</a>            uri: uri.to_string(),
+<a href=#187 id=187 data-nosnippet>187</a>            state: state.map(str::to_owned),
+<a href=#188 id=188 data-nosnippet>188</a>        },
+<a href=#189 id=189 data-nosnippet>189</a>        <span class="comment">// Includes both "no URI requested" and "URI not on the allow-list".
+<a href=#190 id=190 data-nosnippet>190</a>        // `state` is echoed only on a redirect that actually happens — there
+<a href=#191 id=191 data-nosnippet>191</a>        // is nowhere to echo it to otherwise, and it is never interpreted.
+<a href=#192 id=192 data-nosnippet>192</a>        </span><span class="kw">_ </span>=&gt; LogoutOutcome::Rendered,
+<a href=#193 id=193 data-nosnippet>193</a>    }
+<a href=#194 id=194 data-nosnippet>194</a>}
+<a href=#195 id=195 data-nosnippet>195</a>
+<a href=#196 id=196 data-nosnippet>196</a><span class="attr">#[cfg(test)]
+<a href=#197 id=197 data-nosnippet>197</a></span><span class="kw">mod </span>tests {
+<a href=#198 id=198 data-nosnippet>198</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#199 id=199 data-nosnippet>199</a>    <span class="kw">use </span>axiam_auth::token::validate_access_token;
+<a href=#200 id=200 data-nosnippet>200</a>    <span class="kw">use </span>jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
+<a href=#201 id=201 data-nosnippet>201</a>
+<a href=#202 id=202 data-nosnippet>202</a>    <span class="comment">// Test-only Ed25519 keypair with no real-world value; the same fixed pair
+<a href=#203 id=203 data-nosnippet>203</a>    // the crate's other suites use, so no dev-dependency on a key generator.
+<a href=#204 id=204 data-nosnippet>204</a>    // nosemgrep
+<a href=#205 id=205 data-nosnippet>205</a>    </span><span class="kw">const </span>TEST_PRIVATE_KEY_PEM: <span class="kw-2">&amp;</span>str = <span class="macro">concat!</span>(
+<a href=#206 id=206 data-nosnippet>206</a>        <span class="string">"-----BEGIN PRIVATE KEY-----\n"</span>,
+<a href=#207 id=207 data-nosnippet>207</a>        <span class="string">"MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n"</span>,
+<a href=#208 id=208 data-nosnippet>208</a>        <span class="string">"-----END PRIVATE KEY-----"
+<a href=#209 id=209 data-nosnippet>209</a>    </span>); <span class="comment">// gitleaks:allow
+<a href=#210 id=210 data-nosnippet>210</a>    </span><span class="kw">const </span>TEST_PUBLIC_KEY_PEM: <span class="kw-2">&amp;</span>str = <span class="macro">concat!</span>(
+<a href=#211 id=211 data-nosnippet>211</a>        <span class="string">"-----BEGIN PUBLIC KEY-----\n"</span>,
+<a href=#212 id=212 data-nosnippet>212</a>        <span class="string">"MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n"</span>,
+<a href=#213 id=213 data-nosnippet>213</a>        <span class="string">"-----END PUBLIC KEY-----"
+<a href=#214 id=214 data-nosnippet>214</a>    </span>);
+<a href=#215 id=215 data-nosnippet>215</a>    <span class="doccomment">/// A second Ed25519 public key: the other half of a key rotation.
+<a href=#216 id=216 data-nosnippet>216</a>    </span><span class="kw">const </span>OTHER_PUBLIC_KEY_PEM: <span class="kw-2">&amp;</span>str = <span class="macro">concat!</span>(
+<a href=#217 id=217 data-nosnippet>217</a>        <span class="string">"-----BEGIN PUBLIC KEY-----\n"</span>,
+<a href=#218 id=218 data-nosnippet>218</a>        <span class="string">"MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n"</span>,
+<a href=#219 id=219 data-nosnippet>219</a>        <span class="string">"-----END PUBLIC KEY-----"
+<a href=#220 id=220 data-nosnippet>220</a>    </span>);
+<a href=#221 id=221 data-nosnippet>221</a>
+<a href=#222 id=222 data-nosnippet>222</a>    <span class="kw">fn </span>test_config() -&gt; AuthConfig {
+<a href=#223 id=223 data-nosnippet>223</a>        AuthConfig {
+<a href=#224 id=224 data-nosnippet>224</a>            jwt_private_key_pem: TEST_PRIVATE_KEY_PEM.into(),
+<a href=#225 id=225 data-nosnippet>225</a>            jwt_public_key_pem: TEST_PUBLIC_KEY_PEM.into(),
+<a href=#226 id=226 data-nosnippet>226</a>            jwt_issuer: <span class="string">"axiam-test"</span>.into(),
+<a href=#227 id=227 data-nosnippet>227</a>            oauth2_issuer_url: <span class="string">"https://id.test.example"</span>.into(),
+<a href=#228 id=228 data-nosnippet>228</a>            sso_spa_origins: Vec::new(),
+<a href=#229 id=229 data-nosnippet>229</a>            ..AuthConfig::default()
+<a href=#230 id=230 data-nosnippet>230</a>        }
+<a href=#231 id=231 data-nosnippet>231</a>    }
+<a href=#232 id=232 data-nosnippet>232</a>
+<a href=#233 id=233 data-nosnippet>233</a>    <span class="doccomment">/// The key set `/oauth2/jwks` serves for `config` now.
+<a href=#234 id=234 data-nosnippet>234</a>    </span><span class="kw">fn </span>published(config: <span class="kw-2">&amp;</span>AuthConfig) -&gt; <span class="kw">crate</span>::oidc::JwksDocument {
+<a href=#235 id=235 data-nosnippet>235</a>        <span class="kw">crate</span>::oidc::build_jwks(<span class="kw-2">&amp;</span>config.keyring().unwrap(), Utc::now())
+<a href=#236 id=236 data-nosnippet>236</a>    }
+<a href=#237 id=237 data-nosnippet>237</a>
+<a href=#238 id=238 data-nosnippet>238</a>    <span class="kw">fn </span>decode(token: <span class="kw-2">&amp;</span>str, config: <span class="kw-2">&amp;</span>AuthConfig, aud: <span class="kw-2">&amp;</span>str) -&gt; LogoutTokenClaims {
+<a href=#239 id=239 data-nosnippet>239</a>        <span class="kw">let </span>key = DecodingKey::from_ed_pem(config.jwt_public_key_pem.as_bytes()).unwrap();
+<a href=#240 id=240 data-nosnippet>240</a>        <span class="kw">let </span><span class="kw-2">mut </span>v = Validation::new(Algorithm::EdDSA);
+<a href=#241 id=241 data-nosnippet>241</a>        v.set_audience(<span class="kw-2">&amp;</span>[aud]);
+<a href=#242 id=242 data-nosnippet>242</a>        v.set_issuer(<span class="kw-2">&amp;</span>[<span class="string">"https://id.test.example"</span>]);
+<a href=#243 id=243 data-nosnippet>243</a>        jsonwebtoken::decode::&lt;LogoutTokenClaims&gt;(token, <span class="kw-2">&amp;</span>key, <span class="kw-2">&amp;</span>v)
+<a href=#244 id=244 data-nosnippet>244</a>            .unwrap()
+<a href=#245 id=245 data-nosnippet>245</a>            .claims
+<a href=#246 id=246 data-nosnippet>246</a>    }
+<a href=#247 id=247 data-nosnippet>247</a>
+<a href=#248 id=248 data-nosnippet>248</a>    <span class="attr">#[test]
+<a href=#249 id=249 data-nosnippet>249</a>    </span><span class="kw">fn </span>logout_token_carries_the_exact_events_member() {
+<a href=#250 id=250 data-nosnippet>250</a>        <span class="kw">let </span>cfg = test_config();
+<a href=#251 id=251 data-nosnippet>251</a>        <span class="kw">let </span>sid = Uuid::new_v4();
+<a href=#252 id=252 data-nosnippet>252</a>        <span class="kw">let </span>sub = Uuid::new_v4();
+<a href=#253 id=253 data-nosnippet>253</a>        <span class="kw">let </span>t = issue_logout_token(<span class="string">"https://id.test.example"</span>, <span class="string">"rp-1"</span>, sid, sub, <span class="kw-2">&amp;</span>cfg).unwrap();
+<a href=#254 id=254 data-nosnippet>254</a>        <span class="kw">let </span>c = decode(<span class="kw-2">&amp;</span>t, <span class="kw-2">&amp;</span>cfg, <span class="string">"rp-1"</span>);
+<a href=#255 id=255 data-nosnippet>255</a>
+<a href=#256 id=256 data-nosnippet>256</a>        <span class="comment">// The RP is required to check this; an empty or differently-keyed
+<a href=#257 id=257 data-nosnippet>257</a>        // events member makes the token indistinguishable from an ID token.
+<a href=#258 id=258 data-nosnippet>258</a>        </span><span class="macro">assert_eq!</span>(c.events.len(), <span class="number">1</span>);
+<a href=#259 id=259 data-nosnippet>259</a>        <span class="kw">let </span>member = c.events.get(BACKCHANNEL_LOGOUT_EVENT).expect(<span class="string">"events key"</span>);
+<a href=#260 id=260 data-nosnippet>260</a>        <span class="macro">assert_eq!</span>(member, <span class="kw-2">&amp;</span>Value::Object(Map::new()));
+<a href=#261 id=261 data-nosnippet>261</a>    }
+<a href=#262 id=262 data-nosnippet>262</a>
+<a href=#263 id=263 data-nosnippet>263</a>    <span class="doccomment">/// SA-03: the logout token is explicitly typed (BCL 1.0 §2.4) and no
+<a href=#264 id=264 data-nosnippet>264</a>    /// access-token verifier admits it.
+<a href=#265 id=265 data-nosnippet>265</a>    </span><span class="attr">#[test]
+<a href=#266 id=266 data-nosnippet>266</a>    </span><span class="kw">fn </span>logout_token_is_typed_and_is_not_an_access_token() {
+<a href=#267 id=267 data-nosnippet>267</a>        <span class="kw">let </span>cfg = test_config();
+<a href=#268 id=268 data-nosnippet>268</a>        <span class="kw">let </span>t = issue_logout_token(
+<a href=#269 id=269 data-nosnippet>269</a>            <span class="string">"https://id.test.example"</span>,
+<a href=#270 id=270 data-nosnippet>270</a>            <span class="string">"rp-1"</span>,
+<a href=#271 id=271 data-nosnippet>271</a>            Uuid::new_v4(),
+<a href=#272 id=272 data-nosnippet>272</a>            Uuid::new_v4(),
+<a href=#273 id=273 data-nosnippet>273</a>            <span class="kw-2">&amp;</span>cfg,
+<a href=#274 id=274 data-nosnippet>274</a>        )
+<a href=#275 id=275 data-nosnippet>275</a>        .unwrap();
+<a href=#276 id=276 data-nosnippet>276</a>        <span class="kw">let </span>header = jsonwebtoken::decode_header(<span class="kw-2">&amp;</span>t).unwrap();
+<a href=#277 id=277 data-nosnippet>277</a>        <span class="macro">assert_eq!</span>(header.typ.as_deref(), <span class="prelude-val">Some</span>(<span class="string">"logout+jwt"</span>));
+<a href=#278 id=278 data-nosnippet>278</a>        <span class="macro">assert!</span>(axiam_auth::token::decode_access_token(<span class="kw-2">&amp;</span>t, <span class="kw-2">&amp;</span>cfg).is_err());
+<a href=#279 id=279 data-nosnippet>279</a>    }
+<a href=#280 id=280 data-nosnippet>280</a>
+<a href=#281 id=281 data-nosnippet>281</a>    <span class="doccomment">/// #880 (D-1, contract 1.69): the header names the JWKS key that signed
+<a href=#282 id=282 data-nosnippet>282</a>    /// the token, and is exactly the server shape an SDK's logout test
+<a href=#283 id=283 data-nosnippet>283</a>    /// fixture must reproduce — `alg`, `typ` and `kid`, nothing else.
+<a href=#284 id=284 data-nosnippet>284</a>    </span><span class="attr">#[test]
+<a href=#285 id=285 data-nosnippet>285</a>    </span><span class="kw">fn </span>logout_token_header_names_its_jwks_key() {
+<a href=#286 id=286 data-nosnippet>286</a>        <span class="kw">let </span>cfg = test_config();
+<a href=#287 id=287 data-nosnippet>287</a>        <span class="kw">let </span>t = issue_logout_token(
+<a href=#288 id=288 data-nosnippet>288</a>            <span class="string">"https://id.test.example"</span>,
+<a href=#289 id=289 data-nosnippet>289</a>            <span class="string">"rp-1"</span>,
+<a href=#290 id=290 data-nosnippet>290</a>            Uuid::new_v4(),
+<a href=#291 id=291 data-nosnippet>291</a>            Uuid::new_v4(),
+<a href=#292 id=292 data-nosnippet>292</a>            <span class="kw-2">&amp;</span>cfg,
+<a href=#293 id=293 data-nosnippet>293</a>        )
+<a href=#294 id=294 data-nosnippet>294</a>        .unwrap();
+<a href=#295 id=295 data-nosnippet>295</a>        <span class="kw">let </span>header = jsonwebtoken::decode_header(<span class="kw-2">&amp;</span>t).unwrap();
+<a href=#296 id=296 data-nosnippet>296</a>        <span class="kw">let </span>published = published(<span class="kw-2">&amp;</span>cfg);
+<a href=#297 id=297 data-nosnippet>297</a>        <span class="macro">assert_eq!</span>(
+<a href=#298 id=298 data-nosnippet>298</a>            header.kid.as_deref(),
+<a href=#299 id=299 data-nosnippet>299</a>            <span class="prelude-val">Some</span>(published.keys[<span class="number">0</span>].kid.as_str()),
+<a href=#300 id=300 data-nosnippet>300</a>            <span class="string">"a logout token must name the kid /oauth2/jwks publishes for its key"
+<a href=#301 id=301 data-nosnippet>301</a>        </span>);
+<a href=#302 id=302 data-nosnippet>302</a>        <span class="macro">assert_eq!</span>(header.typ.as_deref(), <span class="prelude-val">Some</span>(<span class="string">"logout+jwt"</span>));
+<a href=#303 id=303 data-nosnippet>303</a>        <span class="macro">assert_eq!</span>(header.alg, Algorithm::EdDSA);
+<a href=#304 id=304 data-nosnippet>304</a>
+<a href=#305 id=305 data-nosnippet>305</a>        <span class="kw">use </span>base64::Engine;
+<a href=#306 id=306 data-nosnippet>306</a>        <span class="kw">let </span>raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+<a href=#307 id=307 data-nosnippet>307</a>            .decode(t.split(<span class="string">'.'</span>).next().unwrap())
+<a href=#308 id=308 data-nosnippet>308</a>            .unwrap();
+<a href=#309 id=309 data-nosnippet>309</a>        <span class="kw">let </span>members: Map&lt;String, Value&gt; = serde_json::from_slice(<span class="kw-2">&amp;</span>raw).unwrap();
+<a href=#310 id=310 data-nosnippet>310</a>        <span class="kw">let </span><span class="kw-2">mut </span>names: Vec&lt;<span class="kw-2">&amp;</span>str&gt; = members.keys().map(String::as_str).collect();
+<a href=#311 id=311 data-nosnippet>311</a>        names.sort_unstable();
+<a href=#312 id=312 data-nosnippet>312</a>        <span class="macro">assert_eq!</span>(names, [<span class="string">"alg"</span>, <span class="string">"kid"</span>, <span class="string">"typ"</span>], <span class="string">"header {members:?}"</span>);
+<a href=#313 id=313 data-nosnippet>313</a>    }
+<a href=#314 id=314 data-nosnippet>314</a>
+<a href=#315 id=315 data-nosnippet>315</a>    <span class="doccomment">/// #880: verify the way a relying party does — read the JWKS as
+<a href=#316 id=316 data-nosnippet>316</a>    /// `/oauth2/jwks` serves it, during a rotation (two keys), select the key
+<a href=#317 id=317 data-nosnippet>317</a>    /// **by `kid`** and nothing else, then verify. Before contract 1.69 the
+<a href=#318 id=318 data-nosnippet>318</a>    /// token named no key, so a strictly-by-`kid` verifier found none.
+<a href=#319 id=319 data-nosnippet>319</a>    </span><span class="attr">#[test]
+<a href=#320 id=320 data-nosnippet>320</a>    </span><span class="kw">fn </span>a_relying_party_selects_the_logout_key_by_kid() {
+<a href=#321 id=321 data-nosnippet>321</a>        <span class="kw">let </span>cfg = AuthConfig {
+<a href=#322 id=322 data-nosnippet>322</a>            jwt_next_public_keys_pem: OTHER_PUBLIC_KEY_PEM.into(),
+<a href=#323 id=323 data-nosnippet>323</a>            ..test_config()
+<a href=#324 id=324 data-nosnippet>324</a>        };
+<a href=#325 id=325 data-nosnippet>325</a>        <span class="kw">let </span>sid = Uuid::new_v4();
+<a href=#326 id=326 data-nosnippet>326</a>        <span class="kw">let </span>t = issue_logout_token(<span class="string">"https://id.test.example"</span>, <span class="string">"rp-1"</span>, sid, Uuid::new_v4(), <span class="kw-2">&amp;</span>cfg)
+<a href=#327 id=327 data-nosnippet>327</a>            .unwrap();
+<a href=#328 id=328 data-nosnippet>328</a>
+<a href=#329 id=329 data-nosnippet>329</a>        <span class="comment">// What the endpoint serves.
+<a href=#330 id=330 data-nosnippet>330</a>        </span><span class="kw">let </span>served = serde_json::to_value(published(<span class="kw-2">&amp;</span>cfg)).unwrap();
 <a href=#331 id=331 data-nosnippet>331</a>        <span class="kw">let </span>jwks: jsonwebtoken::jwk::JwkSet = serde_json::from_value(served).unwrap();
 <a href=#332 id=332 data-nosnippet>332</a>        <span class="macro">assert_eq!</span>(jwks.keys.len(), <span class="number">2</span>);
 <a href=#333 id=333 data-nosnippet>333</a>
@@ -554,7 +554,7 @@
 <a href=#554 id=554 data-nosnippet>554</a>            jsonwebtoken::decode_header(<span class="kw-2">&amp;</span>access).unwrap().typ.as_deref(),
 <a href=#555 id=555 data-nosnippet>555</a>            <span class="prelude-val">Some</span>(axiam_auth::token::TYP_ACCESS_TOKEN)
 <a href=#556 id=556 data-nosnippet>556</a>        );
-<a href=#557 id=557 data-nosnippet>557</a>        <span class="kw">let </span>hint = decode_id_token_hint(<span class="kw-2">&amp;</span>access, <span class="kw-2">&amp;</span>cfg.jwt_public_key_pem);
+<a href=#557 id=557 data-nosnippet>557</a>        <span class="kw">let </span>hint = decode_id_token_hint(<span class="kw-2">&amp;</span>access, <span class="kw-2">&amp;</span>cfg);
 <a href=#558 id=558 data-nosnippet>558</a>        <span class="macro">assert_eq!</span>(
 <a href=#559 id=559 data-nosnippet>559</a>            hint, <span class="prelude-val">None</span>,
 <a href=#560 id=560 data-nosnippet>560</a>            <span class="string">"an at+jwt access token was accepted as an id_token_hint"
@@ -580,7 +580,7 @@
 <a href=#580 id=580 data-nosnippet>580</a>            header.typ = typ.map(str::to_owned);
 <a href=#581 id=581 data-nosnippet>581</a>            <span class="kw">let </span>token = jsonwebtoken::encode(<span class="kw-2">&amp;</span>header, <span class="kw-2">&amp;</span>claims, <span class="kw-2">&amp;</span>key).unwrap();
 <a href=#582 id=582 data-nosnippet>582</a>            <span class="macro">assert_eq!</span>(
-<a href=#583 id=583 data-nosnippet>583</a>                decode_id_token_hint(<span class="kw-2">&amp;</span>token, <span class="kw-2">&amp;</span>cfg.jwt_public_key_pem).is_some(),
+<a href=#583 id=583 data-nosnippet>583</a>                decode_id_token_hint(<span class="kw-2">&amp;</span>token, <span class="kw-2">&amp;</span>cfg).is_some(),
 <a href=#584 id=584 data-nosnippet>584</a>                accepted,
 <a href=#585 id=585 data-nosnippet>585</a>                <span class="string">"typ {typ:?}"
 <a href=#586 id=586 data-nosnippet>586</a>            </span>);
@@ -596,7 +596,7 @@
 <a href=#596 id=596 data-nosnippet>596</a>            <span class="kw-2">&amp;</span>axiam_auth::token::IdTokenEvidence::NONE,
 <a href=#597 id=597 data-nosnippet>597</a>        )
 <a href=#598 id=598 data-nosnippet>598</a>        .unwrap();
-<a href=#599 id=599 data-nosnippet>599</a>        <span class="macro">assert!</span>(decode_id_token_hint(<span class="kw-2">&amp;</span>id, <span class="kw-2">&amp;</span>cfg.jwt_public_key_pem).is_some());
+<a href=#599 id=599 data-nosnippet>599</a>        <span class="macro">assert!</span>(decode_id_token_hint(<span class="kw-2">&amp;</span>id, <span class="kw-2">&amp;</span>cfg).is_some());
 <a href=#600 id=600 data-nosnippet>600</a>    }
 <a href=#601 id=601 data-nosnippet>601</a>
 <a href=#602 id=602 data-nosnippet>602</a>    <span class="doccomment">/// Re-sign `token`'s payload, unchanged, under `typ`: what an access token
@@ -639,7 +639,7 @@
 <a href=#639 id=639 data-nosnippet>639</a>        <span class="kw">for </span>typ <span class="kw">in </span>[<span class="prelude-val">Some</span>(<span class="string">"JWT"</span>), <span class="prelude-val">None</span>] {
 <a href=#640 id=640 data-nosnippet>640</a>            <span class="kw">let </span>legacy = resign_with_typ(<span class="kw-2">&amp;</span>access, typ, <span class="kw-2">&amp;</span>cfg);
 <a href=#641 id=641 data-nosnippet>641</a>            <span class="macro">assert_eq!</span>(
-<a href=#642 id=642 data-nosnippet>642</a>                decode_id_token_hint(<span class="kw-2">&amp;</span>legacy, <span class="kw-2">&amp;</span>cfg.jwt_public_key_pem),
+<a href=#642 id=642 data-nosnippet>642</a>                decode_id_token_hint(<span class="kw-2">&amp;</span>legacy, <span class="kw-2">&amp;</span>cfg),
 <a href=#643 id=643 data-nosnippet>643</a>                <span class="prelude-val">None</span>,
 <a href=#644 id=644 data-nosnippet>644</a>                <span class="string">"a legacy (typ {typ:?}) access token was accepted as an id_token_hint"
 <a href=#645 id=645 data-nosnippet>645</a>            </span>);
@@ -663,7 +663,7 @@
 <a href=#663 id=663 data-nosnippet>663</a>            <span class="kw">let </span>token =
 <a href=#664 id=664 data-nosnippet>664</a>                jsonwebtoken::encode(<span class="kw-2">&amp;</span>Header::new(Algorithm::EdDSA), <span class="kw-2">&amp;</span>claims, <span class="kw-2">&amp;</span>key).unwrap();
 <a href=#665 id=665 data-nosnippet>665</a>            <span class="macro">assert_eq!</span>(
-<a href=#666 id=666 data-nosnippet>666</a>                decode_id_token_hint(<span class="kw-2">&amp;</span>token, <span class="kw-2">&amp;</span>cfg.jwt_public_key_pem),
+<a href=#666 id=666 data-nosnippet>666</a>                decode_id_token_hint(<span class="kw-2">&amp;</span>token, <span class="kw-2">&amp;</span>cfg),
 <a href=#667 id=667 data-nosnippet>667</a>                <span class="prelude-val">None</span>,
 <a href=#668 id=668 data-nosnippet>668</a>                <span class="string">"an untyped token carrying `{member}` was accepted as an id_token_hint"
 <a href=#669 id=669 data-nosnippet>669</a>            </span>);
@@ -687,7 +687,7 @@
 <a href=#687 id=687 data-nosnippet>687</a>            },
 <a href=#688 id=688 data-nosnippet>688</a>        )
 <a href=#689 id=689 data-nosnippet>689</a>        .unwrap();
-<a href=#690 id=690 data-nosnippet>690</a>        <span class="kw">let </span>hint = decode_id_token_hint(<span class="kw-2">&amp;</span>id, <span class="kw-2">&amp;</span>cfg.jwt_public_key_pem).expect(<span class="string">"a real ID token"</span>);
+<a href=#690 id=690 data-nosnippet>690</a>        <span class="kw">let </span>hint = decode_id_token_hint(<span class="kw-2">&amp;</span>id, <span class="kw-2">&amp;</span>cfg).expect(<span class="string">"a real ID token"</span>);
 <a href=#691 id=691 data-nosnippet>691</a>        <span class="macro">assert_eq!</span>(hint.session_id, <span class="prelude-val">Some</span>(sid));
 <a href=#692 id=692 data-nosnippet>692</a>        <span class="macro">assert_eq!</span>(hint.client_id, <span class="string">"rp-1"</span>);
 <a href=#693 id=693 data-nosnippet>693</a>        <span class="macro">assert_eq!</span>(hint.subject_id, <span class="prelude-val">Some</span>(sub));
@@ -714,7 +714,7 @@
 <a href=#714 id=714 data-nosnippet>714</a>        )
 <a href=#715 id=715 data-nosnippet>715</a>        .unwrap();
 <a href=#716 id=716 data-nosnippet>716</a>        std::thread::sleep(std::time::Duration::from_millis(<span class="number">1100</span>));
-<a href=#717 id=717 data-nosnippet>717</a>        <span class="kw">let </span>hint = decode_id_token_hint(<span class="kw-2">&amp;</span>token, <span class="kw-2">&amp;</span>cfg.jwt_public_key_pem).expect(<span class="string">"decodes"</span>);
+<a href=#717 id=717 data-nosnippet>717</a>        <span class="kw">let </span>hint = decode_id_token_hint(<span class="kw-2">&amp;</span>token, <span class="kw-2">&amp;</span>cfg).expect(<span class="string">"decodes"</span>);
 <a href=#718 id=718 data-nosnippet>718</a>        <span class="macro">assert_eq!</span>(hint.session_id, <span class="prelude-val">Some</span>(sid));
 <a href=#719 id=719 data-nosnippet>719</a>        <span class="macro">assert_eq!</span>(hint.client_id, <span class="string">"rp-1"</span>);
 <a href=#720 id=720 data-nosnippet>720</a>        <span class="macro">assert_eq!</span>(hint.subject_id, <span class="prelude-val">Some</span>(sub));
@@ -736,19 +736,116 @@
 <a href=#736 id=736 data-nosnippet>736</a>            <span class="kw-2">&amp;</span>axiam_auth::token::IdTokenEvidence::NONE,
 <a href=#737 id=737 data-nosnippet>737</a>        )
 <a href=#738 id=738 data-nosnippet>738</a>        .unwrap();
-<a href=#739 id=739 data-nosnippet>739</a>        <span class="kw">let </span>other = <span class="macro">concat!</span>(
-<a href=#740 id=740 data-nosnippet>740</a>            <span class="string">"-----BEGIN PUBLIC KEY-----\n"</span>,
-<a href=#741 id=741 data-nosnippet>741</a>            <span class="string">"MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n"</span>,
-<a href=#742 id=742 data-nosnippet>742</a>            <span class="string">"-----END PUBLIC KEY-----"
-<a href=#743 id=743 data-nosnippet>743</a>        </span>);
-<a href=#744 id=744 data-nosnippet>744</a>        <span class="macro">assert!</span>(decode_id_token_hint(<span class="kw-2">&amp;</span>token, other).is_none());
-<a href=#745 id=745 data-nosnippet>745</a>    }
-<a href=#746 id=746 data-nosnippet>746</a>
-<a href=#747 id=747 data-nosnippet>747</a>    <span class="attr">#[test]
-<a href=#748 id=748 data-nosnippet>748</a>    </span><span class="kw">fn </span>garbage_is_treated_as_an_absent_hint() {
-<a href=#749 id=749 data-nosnippet>749</a>        <span class="kw">let </span>cfg = test_config();
-<a href=#750 id=750 data-nosnippet>750</a>        <span class="macro">assert!</span>(decode_id_token_hint(<span class="string">"not-a-jwt"</span>, <span class="kw-2">&amp;</span>cfg.jwt_public_key_pem).is_none());
-<a href=#751 id=751 data-nosnippet>751</a>        <span class="macro">assert!</span>(decode_id_token_hint(<span class="string">""</span>, <span class="kw-2">&amp;</span>cfg.jwt_public_key_pem).is_none());
-<a href=#752 id=752 data-nosnippet>752</a>    }
-<a href=#753 id=753 data-nosnippet>753</a>}
+<a href=#739 id=739 data-nosnippet>739</a>        <span class="kw">let </span>other = AuthConfig {
+<a href=#740 id=740 data-nosnippet>740</a>            jwt_public_key_pem: OTHER_PUBLIC_KEY_PEM.into(),
+<a href=#741 id=741 data-nosnippet>741</a>            ..test_config()
+<a href=#742 id=742 data-nosnippet>742</a>        };
+<a href=#743 id=743 data-nosnippet>743</a>        <span class="macro">assert!</span>(decode_id_token_hint(<span class="kw-2">&amp;</span>token, <span class="kw-2">&amp;</span>other).is_none());
+<a href=#744 id=744 data-nosnippet>744</a>    }
+<a href=#745 id=745 data-nosnippet>745</a>
+<a href=#746 id=746 data-nosnippet>746</a>    <span class="attr">#[test]
+<a href=#747 id=747 data-nosnippet>747</a>    </span><span class="kw">fn </span>garbage_is_treated_as_an_absent_hint() {
+<a href=#748 id=748 data-nosnippet>748</a>        <span class="kw">let </span>cfg = test_config();
+<a href=#749 id=749 data-nosnippet>749</a>        <span class="macro">assert!</span>(decode_id_token_hint(<span class="string">"not-a-jwt"</span>, <span class="kw-2">&amp;</span>cfg).is_none());
+<a href=#750 id=750 data-nosnippet>750</a>        <span class="macro">assert!</span>(decode_id_token_hint(<span class="string">""</span>, <span class="kw-2">&amp;</span>cfg).is_none());
+<a href=#751 id=751 data-nosnippet>751</a>    }
+<a href=#752 id=752 data-nosnippet>752</a>
+<a href=#753 id=753 data-nosnippet>753</a>    <span class="doccomment">/// Two replicas around a change of the signing key (#1104): `.0` before the
+<a href=#754 id=754 data-nosnippet>754</a>    /// switch (the new key announced), `.1` after it (the old key kept).
+<a href=#755 id=755 data-nosnippet>755</a>    </span><span class="kw">fn </span>around_a_key_change() -&gt; (AuthConfig, AuthConfig) {
+<a href=#756 id=756 data-nosnippet>756</a>        <span class="kw">let </span>new = rcgen::KeyPair::generate_for(<span class="kw-2">&amp;</span>rcgen::PKCS_ED25519).unwrap();
+<a href=#757 id=757 data-nosnippet>757</a>        <span class="kw">let </span>before = AuthConfig {
+<a href=#758 id=758 data-nosnippet>758</a>            jwt_next_public_keys_pem: new.public_key_pem(),
+<a href=#759 id=759 data-nosnippet>759</a>            ..test_config()
+<a href=#760 id=760 data-nosnippet>760</a>        };
+<a href=#761 id=761 data-nosnippet>761</a>        <span class="kw">let </span>after = AuthConfig {
+<a href=#762 id=762 data-nosnippet>762</a>            jwt_private_key_pem: new.serialize_pem(),
+<a href=#763 id=763 data-nosnippet>763</a>            jwt_public_key_pem: new.public_key_pem(),
+<a href=#764 id=764 data-nosnippet>764</a>            jwt_previous_public_keys_pem: TEST_PUBLIC_KEY_PEM.into(),
+<a href=#765 id=765 data-nosnippet>765</a>            ..test_config()
+<a href=#766 id=766 data-nosnippet>766</a>        };
+<a href=#767 id=767 data-nosnippet>767</a>        (before, after)
+<a href=#768 id=768 data-nosnippet>768</a>    }
+<a href=#769 id=769 data-nosnippet>769</a>
+<a href=#770 id=770 data-nosnippet>770</a>    <span class="kw">fn </span>id_token(cfg: <span class="kw-2">&amp;</span>AuthConfig) -&gt; String {
+<a href=#771 id=771 data-nosnippet>771</a>        axiam_auth::token::issue_id_token(
+<a href=#772 id=772 data-nosnippet>772</a>            Uuid::new_v4(),
+<a href=#773 id=773 data-nosnippet>773</a>            <span class="string">"rp-1"</span>,
+<a href=#774 id=774 data-nosnippet>774</a>            <span class="prelude-val">None</span>,
+<a href=#775 id=775 data-nosnippet>775</a>            <span class="prelude-val">None</span>,
+<a href=#776 id=776 data-nosnippet>776</a>            <span class="kw-2">&amp;</span>[],
+<a href=#777 id=777 data-nosnippet>777</a>            cfg,
+<a href=#778 id=778 data-nosnippet>778</a>            <span class="prelude-val">Some</span>(Uuid::new_v4()),
+<a href=#779 id=779 data-nosnippet>779</a>            <span class="kw-2">&amp;</span>axiam_auth::token::IdTokenEvidence::NONE,
+<a href=#780 id=780 data-nosnippet>780</a>        )
+<a href=#781 id=781 data-nosnippet>781</a>        .unwrap()
+<a href=#782 id=782 data-nosnippet>782</a>    }
+<a href=#783 id=783 data-nosnippet>783</a>
+<a href=#784 id=784 data-nosnippet>784</a>    <span class="doccomment">/// A relying party that read the key set of either replica verifies the ID
+<a href=#785 id=785 data-nosnippet>785</a>    /// and logout tokens of both, choosing the key by `kid`. One that knows the
+<a href=#786 id=786 data-nosnippet>786</a>    /// old key alone does not verify the new one's tokens: hence the
+<a href=#787 id=787 data-nosnippet>787</a>    /// announcement before the switch.
+<a href=#788 id=788 data-nosnippet>788</a>    </span><span class="attr">#[test]
+<a href=#789 id=789 data-nosnippet>789</a>    </span><span class="kw">fn </span>id_and_logout_tokens_verify_under_the_key_set_of_either_replica() {
+<a href=#790 id=790 data-nosnippet>790</a>        <span class="kw">let </span>(before, after) = around_a_key_change();
+<a href=#791 id=791 data-nosnippet>791</a>        <span class="kw">let </span>verifies = |token: <span class="kw-2">&amp;</span>str, cfg: <span class="kw-2">&amp;</span>AuthConfig| {
+<a href=#792 id=792 data-nosnippet>792</a>            <span class="kw">let </span>jwks: jsonwebtoken::jwk::JwkSet =
+<a href=#793 id=793 data-nosnippet>793</a>                serde_json::from_value(serde_json::to_value(published(cfg)).unwrap()).unwrap();
+<a href=#794 id=794 data-nosnippet>794</a>            <span class="kw">let </span>kid = jsonwebtoken::decode_header(token).unwrap().kid.unwrap();
+<a href=#795 id=795 data-nosnippet>795</a>            jwks.find(<span class="kw-2">&amp;</span>kid).is_some_and(|jwk| {
+<a href=#796 id=796 data-nosnippet>796</a>                <span class="kw">let </span><span class="kw-2">mut </span>v = Validation::new(Algorithm::EdDSA);
+<a href=#797 id=797 data-nosnippet>797</a>                v.set_audience(<span class="kw-2">&amp;</span>[<span class="string">"rp-1"</span>]);
+<a href=#798 id=798 data-nosnippet>798</a>                jsonwebtoken::decode::&lt;Value&gt;(token, <span class="kw-2">&amp;</span>DecodingKey::from_jwk(jwk).unwrap(), <span class="kw-2">&amp;</span>v)
+<a href=#799 id=799 data-nosnippet>799</a>                    .is_ok()
+<a href=#800 id=800 data-nosnippet>800</a>            })
+<a href=#801 id=801 data-nosnippet>801</a>        };
+<a href=#802 id=802 data-nosnippet>802</a>        <span class="kw">for </span>issuer <span class="kw">in </span>[<span class="kw-2">&amp;</span>before, <span class="kw-2">&amp;</span>after] {
+<a href=#803 id=803 data-nosnippet>803</a>            <span class="kw">let </span>logout = issue_logout_token(
+<a href=#804 id=804 data-nosnippet>804</a>                <span class="string">"https://id.test.example"</span>,
+<a href=#805 id=805 data-nosnippet>805</a>                <span class="string">"rp-1"</span>,
+<a href=#806 id=806 data-nosnippet>806</a>                Uuid::new_v4(),
+<a href=#807 id=807 data-nosnippet>807</a>                Uuid::new_v4(),
+<a href=#808 id=808 data-nosnippet>808</a>                issuer,
+<a href=#809 id=809 data-nosnippet>809</a>            )
+<a href=#810 id=810 data-nosnippet>810</a>            .unwrap();
+<a href=#811 id=811 data-nosnippet>811</a>            <span class="kw">for </span>token <span class="kw">in </span>[id_token(issuer), logout] {
+<a href=#812 id=812 data-nosnippet>812</a>                <span class="macro">assert!</span>(verifies(<span class="kw-2">&amp;</span>token, <span class="kw-2">&amp;</span>before) &amp;&amp; verifies(<span class="kw-2">&amp;</span>token, <span class="kw-2">&amp;</span>after));
+<a href=#813 id=813 data-nosnippet>813</a>            }
+<a href=#814 id=814 data-nosnippet>814</a>        }
+<a href=#815 id=815 data-nosnippet>815</a>        <span class="macro">assert!</span>(!verifies(<span class="kw-2">&amp;</span>id_token(<span class="kw-2">&amp;</span>after), <span class="kw-2">&amp;</span>test_config()));
+<a href=#816 id=816 data-nosnippet>816</a>        <span class="kw">let </span><span class="kw-2">mut </span>finished = after.clone();
+<a href=#817 id=817 data-nosnippet>817</a>        finished.jwt_previous_public_keys_pem.clear();
+<a href=#818 id=818 data-nosnippet>818</a>        <span class="macro">assert!</span>(!verifies(<span class="kw-2">&amp;</span>id_token(<span class="kw-2">&amp;</span>before), <span class="kw-2">&amp;</span>finished));
+<a href=#819 id=819 data-nosnippet>819</a>    }
+<a href=#820 id=820 data-nosnippet>820</a>
+<a href=#821 id=821 data-nosnippet>821</a>    <span class="doccomment">/// A hint of the previous key is read while the key is configured, past its
+<a href=#822 id=822 data-nosnippet>822</a>    /// end date too; without the key it is no hint. CIBA reads it alike.
+<a href=#823 id=823 data-nosnippet>823</a>    </span><span class="attr">#[test]
+<a href=#824 id=824 data-nosnippet>824</a>    </span><span class="kw">fn </span>a_hint_of_the_previous_key_is_read_while_the_key_is_configured() {
+<a href=#825 id=825 data-nosnippet>825</a>        <span class="kw">let </span>(before, after) = around_a_key_change();
+<a href=#826 id=826 data-nosnippet>826</a>        <span class="kw">let </span>hint = id_token(<span class="kw-2">&amp;</span>before);
+<a href=#827 id=827 data-nosnippet>827</a>        <span class="kw">let </span>ciba = |cfg: <span class="kw-2">&amp;</span>AuthConfig| {
+<a href=#828 id=828 data-nosnippet>828</a>            <span class="kw">crate</span>::ciba::verify_id_token_hint(
+<a href=#829 id=829 data-nosnippet>829</a>                <span class="kw-2">&amp;</span>hint,
+<a href=#830 id=830 data-nosnippet>830</a>                cfg,
+<a href=#831 id=831 data-nosnippet>831</a>                <span class="string">"rp-1"</span>,
+<a href=#832 id=832 data-nosnippet>832</a>                <span class="kw-2">&amp;</span>[<span class="string">"https://id.test.example"</span>.to_owned()],
+<a href=#833 id=833 data-nosnippet>833</a>            )
+<a href=#834 id=834 data-nosnippet>834</a>            .is_ok()
+<a href=#835 id=835 data-nosnippet>835</a>        };
+<a href=#836 id=836 data-nosnippet>836</a>        <span class="kw">let </span>ended = AuthConfig {
+<a href=#837 id=837 data-nosnippet>837</a>            jwt_previous_keys_until: <span class="string">"2020-01-01T00:00:00Z"</span>.into(),
+<a href=#838 id=838 data-nosnippet>838</a>            ..after.clone()
+<a href=#839 id=839 data-nosnippet>839</a>        };
+<a href=#840 id=840 data-nosnippet>840</a>        <span class="macro">assert_eq!</span>(published(<span class="kw-2">&amp;</span>ended).keys.len(), <span class="number">1</span>);
+<a href=#841 id=841 data-nosnippet>841</a>        <span class="kw">for </span>cfg <span class="kw">in </span>[<span class="kw-2">&amp;</span>after, <span class="kw-2">&amp;</span>ended] {
+<a href=#842 id=842 data-nosnippet>842</a>            <span class="macro">assert!</span>(decode_id_token_hint(<span class="kw-2">&amp;</span>hint, cfg).is_some());
+<a href=#843 id=843 data-nosnippet>843</a>            <span class="macro">assert!</span>(ciba(cfg));
+<a href=#844 id=844 data-nosnippet>844</a>        }
+<a href=#845 id=845 data-nosnippet>845</a>        <span class="kw">let </span><span class="kw-2">mut </span>finished = after;
+<a href=#846 id=846 data-nosnippet>846</a>        finished.jwt_previous_public_keys_pem.clear();
+<a href=#847 id=847 data-nosnippet>847</a>        <span class="macro">assert!</span>(decode_id_token_hint(<span class="kw-2">&amp;</span>hint, <span class="kw-2">&amp;</span>finished).is_none());
+<a href=#848 id=848 data-nosnippet>848</a>        <span class="macro">assert!</span>(!ciba(<span class="kw-2">&amp;</span>finished));
+<a href=#849 id=849 data-nosnippet>849</a>    }
+<a href=#850 id=850 data-nosnippet>850</a>}
 </code></pre></div></section></main></body></html>

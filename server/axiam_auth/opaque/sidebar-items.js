@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["OpaqueRejection"],"struct":["LoginStartCharge","OpaqueEnrolled","OpaqueServer","OpaqueServerKeys","OpaqueVerified"]};
+window.SIDEBAR_ITEMS = {"constant":["SESSION_LIFETIME_SECS"],"enum":["OpaqueRejection"],"struct":["LoginStartCharge","OpaqueEnrolled","OpaqueServer","OpaqueServerKeys","OpaqueVerified"]};

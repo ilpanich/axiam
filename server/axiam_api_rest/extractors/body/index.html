@@ -1,0 +1,59 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="A request body that is read when the handler asks for it, not before."><title>axiam_api_rest::extractors::body - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-020b02a2.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="axiam_api_rest" data-themes="" data-resource-suffix="" data-rustdoc-version="1.101.0 (4fe83d837 2026-12-22)" data-channel="1.101.0" data-search-js="search-835b9732.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../static.files/main-b2682d9c.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module body</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../axiam_api_rest/index.html">axiam_<wbr>api_<wbr>rest</a><span class="version">1.9.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module body</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#why" title="Why">Why</a></li><li><a href="#how" title="How">How</a></li><li><a href="#a-body-that-is-held-back" title="A body that is held back">A body that is held back</a></li><li><a href="#a-body-nobody-reads" title="A body nobody reads">A body nobody reads</a></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#constants" title="Constants">Constants</a></li><li><a href="#types" title="Type Aliases">Type Aliases</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In axiam_<wbr>api_<wbr>rest::<wbr>extractors</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../index.html">axiam_api_rest</a>::<wbr><a href="../index.html">extractors</a></div><h1>Module <span>body</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../src/axiam_api_rest/extractors/body.rs.html#1-472">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>A request body that is read when the handler asks for it, not before.</p>
+<h2 id="why"><a class="doc-anchor" href="#why">§</a>Why</h2>
+<p>actix polls the extractors of a handler’s signature together and answers
+with the first that fails. A <code>web::Json</code> there has therefore answered a
+malformed, oversized or undeclared body, naming the schema, before the
+handler could refuse its caller, and before an authentication that waits on
+the datastore could. A handler that authenticates its caller must decide in
+this order instead:</p>
+<ol>
+<li>authentication (the extractor);</li>
+<li>the permission, and every other guard that needs no body: organization
+principal, own organization, own tenant;</li>
+<li>the body, with <a href="../../macro.read_or_return.html" title="macro axiam_api_rest::read_or_return"><code>read_or_return!</code></a>, before any
+lookup of what the request is about, so that a permitted caller is still
+told of a bad body first;</li>
+<li>whatever depends on the body’s content.</li>
+</ol>
+
+<div class="example-wrap ignore"><a href="#" class="tooltip" title="This example is not tested">ⓘ</a><pre class="rust rust-example-rendered"><code><span class="kw">pub async fn </span>create&lt;C: Connection + Clone&gt;(
+    user: AuthenticatedUser,
+    authz: AuthzData,
+    body: DeferredJson&lt;CreateThing&gt;,
+) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+    RequirePermission::new(<span class="string">"things:create"</span>, Uuid::nil())
+        .check(<span class="kw-2">&amp;</span>user, authz.get_ref().as_ref())
+        .<span class="kw">await</span><span class="question-mark">?</span>;
+    <span class="kw">let </span>req = <span class="macro">read_or_return!</span>(body).into_inner();
+    <span class="comment">// …
+</span>}</code></pre></div>
+<p><code>tests/permission_before_body_test.rs</code> holds every route to it. A handler
+without a caller to refuse (sign-in, the token endpoint) keeps <code>web::Json</code>
+or <code>web::Form</code> and is named there.</p>
+<h2 id="how"><a class="doc-anchor" href="#how">§</a>How</h2>
+<p><a href="struct.Deferred.html" title="struct axiam_api_rest::extractors::body::Deferred"><code>Deferred&lt;E&gt;</code></a> runs the first half of the extractor <code>E</code> with the request,
+as the signature would: <code>E</code> picks its configuration (<code>web::JsonConfig</code> or
+<code>web::PayloadConfig</code> of the resource, the scope or the application, else the
+default) and takes the payload. Nothing is polled, so nothing is read and
+nothing can fail. <a href="struct.Deferred.html#method.read" title="method axiam_api_rest::extractors::body::Deferred::read"><code>Deferred::read</code></a> is the second half. The answer to a bad
+body is thus <code>E</code>’s own, through the configured error handler.</p>
+<h2 id="a-body-that-is-held-back"><a class="doc-anchor" href="#a-body-that-is-held-back">§</a>A body that is held back</h2>
+<p>The guards have decided when the body is read, and nobody asks them again. A
+caller that keeps the body back would therefore keep the permission it had
+at the start, so the whole read has <a href="constant.READ_LIMIT.html" title="constant axiam_api_rest::extractors::body::READ_LIMIT"><code>READ_LIMIT</code></a>. After that the answer is
+<code>408 Request Timeout</code>, in the form <a href="struct.LateBody.html" title="struct axiam_api_rest::extractors::body::LateBody"><code>LateBody</code></a> sets, and the connection
+ends. A body the request may leave out is no exception: one that has begun
+and does not arrive is not a missing one. The request deadline, where there
+is one, includes this time and answers <code>503</code> if it ends first.</p>
+<h2 id="a-body-nobody-reads"><a class="doc-anchor" href="#a-body-nobody-reads">§</a>A body nobody reads</h2>
+<p>When a guard refuses, the body is dropped with the handler’s future and actix
+deals with the rest of it as for any refusal before the handler (the <code>401</code> of
+<a href="../../middleware/authz/struct.AuthzMiddleware.html" title="struct axiam_api_rest::middleware::authz::AuthzMiddleware"><code>AuthzMiddleware</code></a>). The answer
+never waits for the body. On HTTP/1.1 the connection is kept when the body
+had arrived by then or is chunked (the rest is skipped), and otherwise ends
+after the answer (<code>Connection: close</code>). On HTTP/2 the stream ends and the
+connection stays.</p>
+</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.Deferred.html" title="struct axiam_api_rest::extractors::body::Deferred">Deferred</a></dt><dd>The body extractor <code>E</code>, held back until <a href="struct.Deferred.html#method.read" title="method axiam_api_rest::extractors::body::Deferred::read"><code>read</code></a>. See the
+module documentation for where a handler reads it.</dd><dt><a class="struct" href="struct.LateBody.html" title="struct axiam_api_rest::extractors::body::LateBody">Late<wbr>Body</a></dt><dd>Makes the answer to a body that did not arrive within <a href="constant.READ_LIMIT.html" title="constant axiam_api_rest::extractors::body::READ_LIMIT"><code>READ_LIMIT</code></a>. A
+scope whose errors have a form of their own registers one with <code>app_data</code>;
+the default is the API’s <code>{error, message}</code>.</dd></dl><h2 id="constants" class="section-header">Constants<a href="#constants" class="anchor">§</a></h2><dl class="item-table"><dt><a class="constant" href="constant.READ_LIMIT.html" title="constant axiam_api_rest::extractors::body::READ_LIMIT">READ_<wbr>LIMIT</a></dt><dd>How long reading a body may take, from the moment the handler asks for it.</dd></dl><h2 id="types" class="section-header">Type Aliases<a href="#types" class="anchor">§</a></h2><dl class="item-table"><dt><a class="type" href="type.DeferredJson.html" title="type axiam_api_rest::extractors::body::DeferredJson">Deferred<wbr>Json</a></dt><dd>A JSON body, read after the handler’s guards.</dd></dl></section></div></main></body></html>

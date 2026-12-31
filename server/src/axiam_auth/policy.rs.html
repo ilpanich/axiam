@@ -884,4 +884,22 @@
 <a href=#884 id=884 data-nosnippet>884</a>        }
 <a href=#885 id=885 data-nosnippet>885</a>    }
 <a href=#886 id=886 data-nosnippet>886</a>}
+<a href=#887 id=887 data-nosnippet>887</a>
+<a href=#888 id=888 data-nosnippet>888</a><span class="doccomment">/// This file and the registry agree (CA-05).
+<a href=#889 id=889 data-nosnippet>889</a></span><span class="attr">#[cfg(test)]
+<a href=#890 id=890 data-nosnippet>890</a></span><span class="kw">mod </span>crypto_policy_tests {
+<a href=#891 id=891 data-nosnippet>891</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#892 id=892 data-nosnippet>892</a>    <span class="kw">use </span>axiam_core::crypto_policy::{Alg, find};
+<a href=#893 id=893 data-nosnippet>893</a>
+<a href=#894 id=894 data-nosnippet>894</a>    <span class="attr">#[test]
+<a href=#895 id=895 data-nosnippet>895</a>    </span><span class="kw">fn </span>the_breach_lookup_uses_the_digest_the_registry_names() {
+<a href=#896 id=896 data-nosnippet>896</a>        <span class="kw">let </span>password = uuid::Uuid::new_v4().to_string();
+<a href=#897 id=897 data-nosnippet>897</a>        <span class="kw">let </span>digest = <span class="kw">match </span>find(<span class="string">"breached-password-lookup"</span>).unwrap().current {
+<a href=#898 id=898 data-nosnippet>898</a>            Alg::Sha1 =&gt; Sha1::digest(password.as_bytes()),
+<a href=#899 id=899 data-nosnippet>899</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"{other:?}"</span>),
+<a href=#900 id=900 data-nosnippet>900</a>        };
+<a href=#901 id=901 data-nosnippet>901</a>        <span class="kw">let </span>(prefix, suffix) = sha1_prefix_suffix(<span class="kw-2">&amp;</span>password);
+<a href=#902 id=902 data-nosnippet>902</a>        <span class="macro">assert!</span>(<span class="macro">format!</span>(<span class="string">"{prefix}{suffix}"</span>) == hex::encode_upper(digest));
+<a href=#903 id=903 data-nosnippet>903</a>    }
+<a href=#904 id=904 data-nosnippet>904</a>}
 </code></pre></div></section></main></body></html>

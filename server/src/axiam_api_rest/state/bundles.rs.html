@@ -138,10 +138,10 @@
 <a href=#138 id=138 data-nosnippet>138</a>    /// email-config routes fail closed rather than silently using a
 <a href=#139 id=139 data-nosnippet>139</a>    /// constant/zero key.
 <a href=#140 id=140 data-nosnippet>140</a>    </span><span class="kw">pub </span>email_config_repo: <span class="prelude-ty">Option</span>&lt;SurrealEmailConfigRepository&lt;C&gt;&gt;,
-<a href=#141 id=141 data-nosnippet>141</a>    <span class="doccomment">/// D-17: AES-256-GCM key for email-provider secrets. Absent (`None`)
+<a href=#141 id=141 data-nosnippet>141</a>    <span class="doccomment">/// D-17: the keys of email-provider secrets and data exports. Absent (`None`)
 <a href=#142 id=142 data-nosnippet>142</a>    /// means email-config admin endpoints and mail delivery stay disabled
 <a href=#143 id=143 data-nosnippet>143</a>    /// (fail-closed) — mirrors the pre-existing behavior exactly.
-<a href=#144 id=144 data-nosnippet>144</a>    </span><span class="kw">pub </span>email_encryption_key: <span class="prelude-ty">Option</span>&lt;[u8; <span class="number">32</span>]&gt;,
+<a href=#144 id=144 data-nosnippet>144</a>    </span><span class="kw">pub </span>email_encryption_key: <span class="prelude-ty">Option</span>&lt;AtRestKeyring&gt;,
 <a href=#145 id=145 data-nosnippet>145</a>    <span class="doccomment">/// #529: where an email provider may connect — the SMTP host through the
 <a href=#146 id=146 data-nosnippet>146</a>    /// connector address guard (with `AXIAM__EMAIL__ALLOWED_PRIVATE_NETWORKS`
 <a href=#147 id=147 data-nosnippet>147</a>    /// and AXIAM's own listener ports), an `api_url` through the SSRF rule.

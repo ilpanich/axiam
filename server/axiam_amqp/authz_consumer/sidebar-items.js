@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["AuthzOutcome"],"fn":["process_authz_request","start_authz_consumer"]};
+window.SIDEBAR_ITEMS = {"enum":["AuthzOutcome"],"fn":["process_authz_delivery","process_authz_request","start_authz_consumer"]};

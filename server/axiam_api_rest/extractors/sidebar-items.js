@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["auth","cert_auth","client_info","rate_limit","scim_token","tenant","xff_metrics"]};
+window.SIDEBAR_ITEMS = {"mod":["auth","body","cert_auth","client_info","rate_limit","scim_token","tenant","xff_metrics"]};

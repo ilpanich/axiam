@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["EMAIL_CHANGE_NOTICE_RETENTION_DAYS","EMAIL_CHANGE_NOTICE_VALIDITY_DAYS"],"enum":["AccountLockReportStatus","NoticeRedemption","UnlockOutcome"],"struct":["AccountLockReport","CreateEmailChangeNotice","EmailChangeNotice"]};
+window.SIDEBAR_ITEMS = {"constant":["ADDRESS_HISTORY_DAYS","ADDRESS_HISTORY_MAX","EMAIL_CHANGE_NOTICE_RETENTION_DAYS","EMAIL_CHANGE_NOTICE_VALIDITY_DAYS"],"enum":["AccountLockReportStatus","NoticeRedemption","UnlockOutcome"],"struct":["AccountLockReport","AddressChange","CreateEmailChangeNotice","EmailChangeNotice"]};

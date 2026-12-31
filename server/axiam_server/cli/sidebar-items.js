@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["Command"],"fn":["parse"]};
+window.SIDEBAR_ITEMS = {"enum":["Command","RekeyAction"],"fn":["parse"],"struct":["Rekey"]};

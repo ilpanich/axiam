@@ -4,16 +4,18 @@
 <a href=#4 id=4 data-nosnippet>4</a><span class="kw">pub mod </span>decision_cache;
 <a href=#5 id=5 data-nosnippet>5</a><span class="kw">pub mod </span>engine;
 <a href=#6 id=6 data-nosnippet>6</a><span class="kw">pub mod </span>invalidation;
-<a href=#7 id=7 data-nosnippet>7</a><span class="kw">pub mod </span>network_gate;
-<a href=#8 id=8 data-nosnippet>8</a><span class="kw">pub mod </span>types;
-<a href=#9 id=9 data-nosnippet>9</a>
-<a href=#10 id=10 data-nosnippet>10</a><span class="kw">pub use </span>config::{AuthzConfig, BatchStrategy};
-<a href=#11 id=11 data-nosnippet>11</a><span class="kw">pub use </span>decision_cache::{CacheGeneration, DecisionCache, DecisionCacheConfig, DecisionCacheStats};
-<a href=#12 id=12 data-nosnippet>12</a><span class="kw">pub use </span>engine::AuthorizationEngine;
-<a href=#13 id=13 data-nosnippet>13</a><span class="kw">pub use </span>invalidation::{InvalidationBroadcaster, InvalidationEvent};
-<a href=#14 id=14 data-nosnippet>14</a><span class="kw">pub use </span>network_gate::{
-<a href=#15 id=15 data-nosnippet>15</a>    GateClearance, GateRefusal, GateVerdict, GateWriter, Grantee, NetworkWrite, RefusalStatus,
-<a href=#16 id=16 data-nosnippet>16</a>    authorize_network_write,
-<a href=#17 id=17 data-nosnippet>17</a>};
-<a href=#18 id=18 data-nosnippet>18</a><span class="kw">pub use </span>types::{AccessDecision, AccessRequest};
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">pub mod </span>invalidation_retry;
+<a href=#8 id=8 data-nosnippet>8</a><span class="kw">pub mod </span>network_gate;
+<a href=#9 id=9 data-nosnippet>9</a><span class="kw">pub mod </span>types;
+<a href=#10 id=10 data-nosnippet>10</a>
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">pub use </span>config::{AuthzConfig, BatchStrategy};
+<a href=#12 id=12 data-nosnippet>12</a><span class="kw">pub use </span>decision_cache::{CacheGeneration, DecisionCache, DecisionCacheConfig, DecisionCacheStats};
+<a href=#13 id=13 data-nosnippet>13</a><span class="kw">pub use </span>engine::AuthorizationEngine;
+<a href=#14 id=14 data-nosnippet>14</a><span class="kw">pub use </span>invalidation::{InvalidationBroadcaster, InvalidationEvent};
+<a href=#15 id=15 data-nosnippet>15</a><span class="kw">pub use </span>invalidation_retry::{RetryTask, RetryingBroadcaster};
+<a href=#16 id=16 data-nosnippet>16</a><span class="kw">pub use </span>network_gate::{
+<a href=#17 id=17 data-nosnippet>17</a>    GateClearance, GateRefusal, GateVerdict, GateWriter, Grantee, NetworkWrite, RefusalStatus,
+<a href=#18 id=18 data-nosnippet>18</a>    authorize_network_write,
+<a href=#19 id=19 data-nosnippet>19</a>};
+<a href=#20 id=20 data-nosnippet>20</a><span class="kw">pub use </span>types::{AccessDecision, AccessRequest};
 </code></pre></div></section></main></body></html>

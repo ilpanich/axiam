@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["dead_letter","loss","middleware","notification","service"]};
+window.SIDEBAR_ITEMS = {"mod":["account_lockout","dead_letter","loss","middleware","notification","service"]};

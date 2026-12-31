@@ -1139,4 +1139,27 @@
 <a href=#1139 id=1139 data-nosnippet>1139</a>        }
 <a href=#1140 id=1140 data-nosnippet>1140</a>    }
 <a href=#1141 id=1141 data-nosnippet>1141</a>}
+<a href=#1142 id=1142 data-nosnippet>1142</a>
+<a href=#1143 id=1143 data-nosnippet>1143</a><span class="doccomment">/// This file and the registry agree (CA-05).
+<a href=#1144 id=1144 data-nosnippet>1144</a></span><span class="attr">#[cfg(test)]
+<a href=#1145 id=1145 data-nosnippet>1145</a></span><span class="kw">mod </span>crypto_policy_tests {
+<a href=#1146 id=1146 data-nosnippet>1146</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#1147 id=1147 data-nosnippet>1147</a>    <span class="kw">use </span>axiam_core::crypto_policy::{Alg, find};
+<a href=#1148 id=1148 data-nosnippet>1148</a>
+<a href=#1149 id=1149 data-nosnippet>1149</a>    <span class="doccomment">/// The digest the registry names for `id`.
+<a href=#1150 id=1150 data-nosnippet>1150</a>    </span><span class="kw">fn </span>digest(id: <span class="kw-2">&amp;</span>str, input: <span class="kw-2">&amp;</span>[u8]) -&gt; Vec&lt;u8&gt; {
+<a href=#1151 id=1151 data-nosnippet>1151</a>        <span class="kw">match </span>find(id).unwrap().current {
+<a href=#1152 id=1152 data-nosnippet>1152</a>            Alg::Sha256 =&gt; Sha256::digest(input).to_vec(),
+<a href=#1153 id=1153 data-nosnippet>1153</a>            other =&gt; <span class="macro">panic!</span>(<span class="string">"{other:?}"</span>),
+<a href=#1154 id=1154 data-nosnippet>1154</a>        }
+<a href=#1155 id=1155 data-nosnippet>1155</a>    }
+<a href=#1156 id=1156 data-nosnippet>1156</a>
+<a href=#1157 id=1157 data-nosnippet>1157</a>    <span class="attr">#[test]
+<a href=#1158 id=1158 data-nosnippet>1158</a>    </span><span class="kw">fn </span>the_registry_names_the_stored_digest() {
+<a href=#1159 id=1159 data-nosnippet>1159</a>        <span class="macro">assert_eq!</span>(
+<a href=#1160 id=1160 data-nosnippet>1160</a>            hash_request_uri(<span class="string">"uri"</span>),
+<a href=#1161 id=1161 data-nosnippet>1161</a>            hex::encode(digest(<span class="string">"stored-token-digest"</span>, <span class="string">b"uri"</span>))
+<a href=#1162 id=1162 data-nosnippet>1162</a>        );
+<a href=#1163 id=1163 data-nosnippet>1163</a>    }
+<a href=#1164 id=1164 data-nosnippet>1164</a>}
 </code></pre></div></section></main></body></html>

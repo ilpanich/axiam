@@ -734,7 +734,7 @@
 <a href=#734 id=734 data-nosnippet>734</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
 <a href=#735 id=735 data-nosnippet>735</a>    };
 <a href=#736 id=736 data-nosnippet>736</a>    <span class="kw">if let </span><span class="prelude-val">Err</span>(e) =
-<a href=#737 id=737 data-nosnippet>737</a>        axiam_auth::lockout::record_failed_login(user_repo, policy, tenant_id, user).<span class="kw">await
+<a href=#737 id=737 data-nosnippet>737</a>        axiam_auth::lockout::charge_attempt_in_advance(user_repo, policy, tenant_id, user).<span class="kw">await
 <a href=#738 id=738 data-nosnippet>738</a>    </span>{
 <a href=#739 id=739 data-nosnippet>739</a>        <span class="macro">tracing::warn!</span>(
 <a href=#740 id=740 data-nosnippet>740</a>            target: <span class="string">"axiam::auth"</span>,

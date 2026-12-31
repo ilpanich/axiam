@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-31
+
 ### Documentation
 
 - The organization and tenant settings `access_token_lifetime_secs`, `refresh_token_lifetime_secs`,
@@ -152,6 +154,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `just conformance-register-logout` and `conformance-run-logout`: the OpenID Connect RP-Initiated Logout and
   Back-Channel Logout certification plans.
 
+- Verify that the VM's edge prefers post-quantum key exchange
+
+- Publish a cryptographic bill of materials with each release
+
+- Registry of cryptographic algorithms, with a gate (CA-05)
+
+- Edit mail templates beside the mail configuration
+
+- Replace mail templates of organizations and tenants
+
+- Record each passkey's signature algorithm
+
+- Name the client and its return origin on the consent screen
+
+- List every organization to a deployment operator, and search the list
+
+- Show the earlier address changes on an account-lock report
+
+- Warn when a JWT rollover key comes only from the environment
+
+- Add axiam-server rekey
+
+- Seal every stored secret through the at-rest keyring
+
+- Seal CA, SAML and OpenPGP private keys with the keyring
+
+- Seal MFA secrets, passkeys and OPAQUE setups with the keyring
+
+- Add one encryption envelope with previous keys for stored secrets
+
+- Let the VM upgrade switch the at-rest encryption format
+
+- Publish every usable JWT key and read old hints
+
+- Sign and verify every token through the key ring
+
+- Carry the at-rest format and key change through deployment files
+
+- Load and check the JWT keys as a ring
+
+- Carry the JWT signing-key rollover through deployment files
+
+- Let listed CORS origins use the browser session
+
+- Name the client in a permission token
+
+- Upgrade SurrealDB, RabbitMQ and Vault without an AXIAM release
+
+- Register where OPAQUE is required
+
 ### Changed
 
 - The shipped Compose files, the Kubernetes StatefulSet and CI run SurrealDB 4.1.5 instead of 4.0.0. See the
@@ -185,6 +237,248 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The signed-out page says when the `post_logout_redirect_uri` was not registered.
 - An authorization request that a `require_par` client did not push is refused at the client's own `redirect_uri`
   (`error=invalid_request`), if that URI is registered. Any other URI still gets the error page.
+
+- Fix two races in the passkey log test and the rekey test
+
+- Note the broker tests that the coverage run leaves out
+
+- Measure the coverage of the Python gates and generators
+
+- Keep literal credentials and account values out of the new tests
+
+- Follow graph edges in authorization reads, pin SurrealDB 4.1.5
+
+- Compare index lookups with graph arrows for authz reads
+
+- Follow the amqps guard of the Go and C# SDKs under its new names
+
+- List the mail templates page in the frontend coverage matrix
+
+- Record the end gate
+
+- Record the SDK work, the live runs and the issues
+
+- Residuals of the last server review
+
+- Name the C++ library version
+
+- Upgrade notes for the SDKs and a known broker limit
+
+- The lapin deadlock is for the next round
+
+- Residuals of the three trial defects
+
+- cancel_delete is never retried; secrets in URLs stay out of errors
+
+- A read follows a redirect only within its origin
+
+- The export token stays out of errors; note the timeout
+
+- download_export is never retried
+
+- API index of the 1.9.0 spec, with the mail template routes
+
+- The two exports return their content; internal links resolve
+
+- Add what the live test of 1.9.0 found missing
+
+- Correct what the 1.9.0 upgrade rehearsal found
+
+- Leave the conformance tools out of the coverage figure
+
+- Residuals from the trials with real services
+
+- Record the decision on three defects from the trials
+
+- Plan and apply of one client wait for each other; no exception text in a callback
+
+- One residual from the SDK review
+
+- A failed sign-in callback repeats no query text; an apply waits for a detached pair
+
+- Residuals recorded during the 1.9.0 round
+
+- A cancellation does not abort an unassign that has been sent
+
+- Three path parameters are text, not UUIDs
+
+- The refused unpushed request goes to the client; three 1.9.0 notes on the site
+
+- Follow the logout and PAR changes, add missing 1.9.0 notes to the site
+
+- Record the test infrastructure, the rebased server and the Rust SDK
+
+- 1.9.0 has migrations, settings and a new contract version
+
+- Name the sign-out confirmation among the public handlers
+
+- Say what a close or a sign-out does to a cancelled role rebind
+
+- Regenerate the OpenAPI document and the management registry
+
+- Run the federation suite in the build without SAML
+
+- Record the audit entries fixed in the SDKs
+
+- Drop every mock server outside the test runtime
+
+- Leave the version bump to mass-tag.sh; changelog back to Unreleased
+
+- Say which organization and tenant settings are not read yet
+
+- Check the 33 low server entries of the audit against today's code
+
+- Follow the rebase onto main in plan, changelog and upgrade notes
+
+- An event consumer refuses a body of another tenant
+
+- Leave crate examples out of the coverage figure
+
+- Age the audit cache's entries instead of waiting for them
+
+- Record the P-521 fix, follow the renamed registry entry
+
+- Record the algorithm runbook, correct the reset route
+
+- Add the runbook for the break of an algorithm
+
+- Record the algorithm registry, add D4
+
+- Record the follow-ups of the wave 3 review
+
+- Record the security review of wave 3 and the contract text
+
+- Describe AXIAM 1.9.0 as contract 1.76
+
+- Review the advisory exceptions that were due
+
+- Record the permission check before the request body
+
+- Record the mail template work
+
+- Declare the consent page's client query
+
+- Record the directory grace period and passkey algorithm work
+
+- Give the user row its own comment back
+
+- Record the consent and organization-list work, drop a route that does not exist
+
+- Record discovery, health check, shutdown and CA key work in the plan
+
+- Correct the comments about which crates hold the old crypto versions
+
+- Record the lock-report and credential-event work in the plan
+
+- Describe the repeated cache broadcast and record it in the plan
+
+- Record the approval of migration v147 and the end of wave 2
+
+- Say what rekey's exit codes and failure lines mean now
+
+- Describe rekey, envelope_only and migration v147 as built
+
+- How to clear rows that rekey cannot rewrite, and destroy an old key
+
+- Run the real VM scripts in the encryption-format test
+
+- Record the second part of B2
+
+- Collect the key-management texts for 1.9.0
+
+- Prove the end date of a JWT key, and find every reader of one
+
+- Find the replay recipe by its heading
+
+- Record the first part of the at-rest encryption
+
+- Describe the at-rest format, the previous keys and the Vault seeder fix
+
+- Record the encryption-format option of the VM upgrade
+
+- Record the review of the JWT key ring
+
+- Make the leaked-key procedure end every session
+
+- Correct the key rollover steps and the rekey format rule
+
+- Say that audit entries are signed only on request
+
+- Record the JWT key ring and the audit-signing decision
+
+- Refresh the coverage tables to model 2.50.0
+
+- Close the role restore item
+
+- Record the role restore fixes in the SDKs
+
+- Record the key rollover files and the Vault seeder fix
+
+- Close wave 1
+
+- State the listener refusal and what a listed origin is trusted with
+
+- Record the second queue fixes and the CORS review
+
+- Record the provider, listener and CORS items
+
+- Record the message queue review fixes
+
+- Run the reply queue test against the broker
+
+- Record the token review fixes
+
+- An exchanged user token ends with its session
+
+- Record the review of the message queue corrections
+
+- Record two decisions made during execution
+
+- Record the message queue corrections
+
+- Record the Java and Kotlin corrections and a review
+
+- Record the subject status, token admission and restore errors
+
+- Cache the allow of an active account in the erasure test
+
+- Record the browser package and two SDK corrections
+
+- Record what Vault sign-verbatim puts into a leaf
+
+- Plan and decisions for the 1.9.0 round
+
+- Lead the logout hop with what it does; regenerate the website index
+
+- The logout hop asks when no valid hint names the session
+
+- Judgements for the RP-initiated logout plan
+
+- The logout hop's question and its answer
+
+- The logout hop asks before ending a live session
+
+- WIP feat(oauth2)!: ask before a logout no valid hint identifies
+
+- Add the Config, RP-initiated and back-channel logout plans
+
+- re-pin surreal-race-probe to surrealdb 4.1.5, record results
+
+- Publish the 2026-12-29 runs and judge their logs
+
+- Register the private_key_jwt clients with PS256 keys
+
+- Bump pgp from 0.22.1 to 0.23.1
+
+- Bump rust in /docker in the base-images group
+
+- Bump the minor-patch group with 6 updates
+
+- Bump the minor-patch group in /frontend with 8 updates
+
+- Bump softprops/action-gh-release from 3.0.6 to 3.1.1
+
+- Bump taiki-e/install-action from 2.91.4 to 2.91.9
 
 ### Fixed
 
@@ -330,6 +624,146 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of replacing it with the administrator's own.
 - The conformance `private_key_jwt` clients are registered with PS256 keys instead of ES256, so the suite runs
   its RS256 refusal module instead of skipping it. Run `just conformance-register` again to get them.
+
+- Notify "account locked" rules when failed attempts lock an account
+
+- Use the decision cache again after a broker restart
+
+- Let the activation link work without a session
+
+- Declare the bodies of the two exports, registry kind "bytes"
+
+- Warn about an end date that no previous JWT key uses
+
+- Do not report a failed send as a failed name lookup
+
+- Wipe messages and keys before the C library releases them
+
+- Correct the findings of the wave 4/5 review
+
+- Let rollback-stack follow the encryption format of its copy
+
+- Measure a successful ValidateCredentials check
+
+- Let devices under a P-521 CA sign in
+
+- Refuse http-equiv other than Content-Type in linked mails
+
+- Ask for consent to the pushed scope only
+
+- Pass over passkey rows the algorithm fill cannot decode
+
+- Close the ways a mail template could give its link away
+
+- Show the pushed return address on the consent screen
+
+- Keep a migrated CA key while its row may still move
+
+- Limit how long a request body may be held back
+
+- Check the permission before reading the request body
+
+- Keep a vanished entry's sign-in links for a grace period
+
+- Omit the signed CIBA request algorithms without a usable issuer
+
+- Delete the stored CA key when its row is refused
+
+- Wait for the directory address notices at shutdown
+
+- Run the healthcheck outside the runtime with AXIAM's TLS
+
+- List private_key_jwt in discovery only with a usable issuer
+
+- Announce a setup factor once it is stored, whatever the sign-in does
+
+- Send account-enabled for an account locked before its report
+
+- Flush only the members a group PUT changed
+
+- Repeat a cache invalidation the broker did not confirm
+
+- Make rekey go on, come back, and not launder old values
+
+- Refuse plain-text client secrets under envelope_only
+
+- Keep mail settings and MFA enrolments right beside rekey
+
+- Fill required columns that old rows lack (v147)
+
+- Keep the bootstrap password and token out of jq's arguments
+
+- Keep old and new stored values apart on every way of the VM
+
+- Show no key when AppConfig is printed
+
+- Keep keys and peppers out of the Debug output of AuthConfig
+
+- Back up before the way back, keep the format after a failed rollback
+
+- Keep a stale key from coming back and secrets out of argv
+
+- Name the existing key set in the discovery document
+
+- Keep every field when the Vault seeder rewrites the secret
+
+- Check the two origin lists when the configuration is loaded
+
+- Report a datastore failure as one, not as a refusal
+
+- Give the browser session to https and loopback origins only
+
+- Limit the wait for a requester's own reply queue
+
+- Answer a resend request before the mail is queued
+
+- Let the consumers wait for a late confirm
+
+- Refuse an enabled listen reactor, as REST does
+
+- Serve SP metadata of an inherited SAML provider
+
+- Store a provider and its secret in one write
+
+- Keep refused audit events and authorization requests
+
+- Limit how long a publish waits for the broker
+
+- End consumers on a closed channel and keep what the broker refuses
+
+- Keep the broker password out of errors and logs
+
+- Close the gaps in ending tokens with their client or secret
+
+- Declare a queue deleted at run time again
+
+- Treat a message no queue takes as not sent
+
+- End tokens with their client and with a rotated secret
+
+- Deny checks about an account that may not act
+
+- Start vault directly so the StatefulSet runs
+
+- Report each visit when it starts, as the suite's page does
+
+- Drive the URL after a reported visit, drop the Config OP plan
+
+- Count the server's warnings since its last start only
+
+- Use rand 0.10's OS generator with pgp 0.23
+
+- Renew expired client certificates
+
+- Report a refused organization settings write
+
+- Name the reason when AXIAM refuses the registrar's login
+
+- Register in the tenant AXIAM_TENANT_ID names
+
+- Register against a deployed AXIAM, not the local rig
+
+- Sign the registrars in when the administrator has MFA
 
 ## [1.8.0] - 2026-12-28
 

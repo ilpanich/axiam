@@ -59,21 +59,9 @@ JWKS cache, an SSRF guard that already existed, and a single-use `jti` store
 following the pattern `saml_replay` and `amqp_nonce_replay` already set. Nothing
 in it needed inventing.
 
-**The consequence for the letter, stated plainly because the previous revision
-of this document said the opposite:**
-
-> §X5.4's letter says "…covering both `private_key_jwt` and mutual-TLS client
-> authentication variants."
->
-> **That sentence is now accurate as originally drafted. It needs no amendment.
-> Send the letter as written.**
-
-The previous instruction — "whichever you pick, do not send §X5.4's letter as
-currently drafted" — is withdrawn, and the suggested narrower rewrite that used
-to sit at the end of this document is no longer applicable. Sending an
-inaccurate scope claim to a certification body remains the one mistake in this
-process that is genuinely hard to walk back; the way that risk was closed here
-was by making the claim true.
+**The consequence for the letter:** both families can be claimed. The letter was
+rewritten on 2026-12-31 for OpenID Connect and FAPI 2.0 together; the earlier
+instructions to send the FAPI-only draft unmodified no longer apply.
 
 ### What DPoP changes for the submission
 
@@ -88,18 +76,14 @@ comparing the report against the letter should not be surprised by it.
 
 ## Step 0 — Send the fee-waiver letter first
 
-§X5.4's letter is drafted and ready (in
-[`extra-B-track-features.md`](extra-B-track-features.md) §X5.4). Its own closing
-note says to finish §X5.2 and send it **with** the conformance report attached,
-because a completed test plan materially strengthens the request.
+The letter is in [`extra-B-track-features.md`](extra-B-track-features.md) §X5.4,
+rewritten on 2026-12-31 after the six-plan run on 1.9.0. So the ordering is:
 
-So the ordering is:
-
-1. Get a green run (§X5.2). "Green" now covers both client-authentication
-   families across three methods.
-2. **Send the letter unmodified.** Its scope sentence is accurate; do not edit
-   it.
-3. Send it with the report attached.
+1. Get a run of all six plans with no `FAILED` or `INTERRUPTED` module.
+2. Check the letter's table against that run, and that every statement about the
+   maintainer in it is true. Fill the placeholders.
+3. Delete the test clients, then send the letter with read-only links to the plans.
+   Never commit those links: they open the plans' client secrets and keys.
 4. **Wait for the answer before paying anything.** §X5.3 is explicit: do not pay
    before the waiver answer arrives.
 
@@ -214,9 +198,8 @@ not a summary in this file, because the mechanics change. Broadly it is:
 4. Reference the fee waiver if it was granted, or pay the fee.
 5. Submit and wait for the Foundation's review.
 
-**Keep the submission scope and the letter's scope identical.** The letter is
-sent unmodified, so the submission must claim both families — which is what the
-three conformance plans produce evidence for. Do not narrow the submission to
+**Keep the submission scope and the letter's scope identical.** The letter
+claims both families, which the three FAPI plans produce evidence for. Do not narrow the submission to
 mTLS-only out of caution: a submission narrower than the letter is the same
 mismatch as one wider than it, and the evidence supports the wider claim.
 
@@ -240,30 +223,6 @@ mismatch as one wider than it, and the evidence supports the wider claim.
   Put a reminder somewhere that outlives this document.
 - **Update `CLAUDE.md` and the README** so the next contributor knows the server
   is certified and what breaking the profile would now cost.
-
----
-
-## The §X5.4 letter: no amendment needed (option A's rewrite, retired)
-
-**Send §X5.4's letter exactly as drafted.** Option B was taken, so its scope
-sentence —
-
-> We have reviewed the self-certification process and expect to submit results
-> for the FAPI 2.0 Security Profile (Final) OP test plan, covering both
-> `private_key_jwt` and mutual-TLS client authentication variants.
-
-— is accurate. `private_key_jwt` (RFC 7523 §2.2) and both RFC 8705 mutual-TLS
-methods are implemented, and `conformance/plans/` carries a plan template for
-each.
-
-This document previously ended with a narrower rewrite of that sentence, for use
-if option A had been taken. It is retired rather than kept, because a stale
-"replace this with that" instruction sitting under a heading is the kind of
-thing somebody follows without reading the option table above it — and the
-result would be a submission that under-claims what the evidence supports.
-
-If a future release ever *removes* a client-authentication family, this is the
-paragraph to come back to.
 
 ---
 
@@ -304,10 +263,10 @@ Points the repository cannot settle, for the maintainer:
   in the client's credential. Whether the Foundation's form takes them as one
   variant entry with two runs, or as two entries, is **to verify on the
   Foundation's certification page before sending**.
-- **The letter covers FAPI only.** The §X5.4 letter, which the Steps say to send
-  unmodified, names the FAPI 2.0 OP plan alone. Whether the fee waiver extends to
-  the Basic OP certificate is not stated anywhere in this repository; ask, or pay
-  the Basic OP fee, before submitting row 1. Do not edit the letter to widen it.
+- **The letter covers both specifications.** It asks for the waiver for OpenID Connect
+  (Basic, RP-Initiated Logout, Back-Channel Logout) and FAPI 2.0, because the policy
+  wants all the relevant profiles of a specification submitted at once. It also asks
+  the Foundation to confirm that this list is complete.
 - **The Basic OP image path is undocumented.** The runbook records that
   `serve-axiam.sh` runs `AXIAM_BIN` and that no workflow runs the Basic plan.
   Whether the Basic run must be against the digest-pinned release image is not

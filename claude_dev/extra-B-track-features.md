@@ -529,7 +529,7 @@ what B5 delivers:
 | Requirement | Status | Work |
 |---|---|---|
 | PAR, mandatory for FAPI clients | B5 (parent) | gate `require_par` on the FAPI client profile |
-| Client auth: `private_key_jwt` **or** mTLS | **both landed** | **Both families complete.** mTLS: both RFC 8705 methods (`tls_client_auth` matching a registered subject DN / SAN, `self_signed_tls_client_auth` matching a registered `x5t#S256`). `private_key_jwt` (RFC 7523 §2.2 / OIDC Core §9): registered `jwks` **or** `jwks_uri` (RFC 7591 §2 — exactly one), signature verified under the *registered* key with `alg` taken from the key rather than the header, `iss`/`sub`/`aud`/`exp` enforced per RFC 7523 §3, and a single-use `jti` decided by a `UNIQUE` index violation. `jwks_uri` is fetched through `axiam_federation::jwks_cache::JwksCache` — the same TTL, stale-while-revalidate and SEC-054 SSRF guard a federated IdP's JWKS goes through, because it is the same threat surface. **§X5.4's letter needs no amendment**: its scope sentence promising both variants is now accurate as drafted |
+| Client auth: `private_key_jwt` **or** mTLS | **both landed** | **Both families complete.** mTLS: both RFC 8705 methods (`tls_client_auth` matching a registered subject DN / SAN, `self_signed_tls_client_auth` matching a registered `x5t#S256`). `private_key_jwt` (RFC 7523 §2.2 / OIDC Core §9): registered `jwks` **or** `jwks_uri` (RFC 7591 §2 — exactly one), signature verified under the *registered* key with `alg` taken from the key rather than the header, `iss`/`sub`/`aud`/`exp` enforced per RFC 7523 §3, and a single-use `jti` decided by a `UNIQUE` index violation. `jwks_uri` is fetched through `axiam_federation::jwks_cache::JwksCache` — the same TTL, stale-while-revalidate and SEC-054 SSRF guard a federated IdP's JWKS goes through, because it is the same threat surface. §X5.4's letter covers both variants |
 | Sender-constrained tokens: mTLS certificate binding (`cnf.x5t#S256`, RFC 8705) **or** DPoP | **both landed** | mTLS binding landed first — the certificate is already verified in-process by the handshake, so issuance adds no cryptography beyond one SHA-256. DPoP (RFC 9449) now landed too: `cnf.jkt`, proof verification at the token endpoint and at resource-server validation, the `DPoP` token type, and the `DPoP-Nonce` challenge path. **The two are in different cost classes and the measured figures below say so; the earlier "~1%" headline remains withdrawn** |
 | Resource servers verify the binding — **gRPC** | **landed** (contract 1.17) | The X5 work landed REST-first, and a sweep of the gRPC surface found the omission was not cosmetic: `IntrospectTokenResponse` carried no `cnf`, so a mesh resource server introspecting over gRPC got `active: true` for a bound token and **could not tell it was bound** — forced into exactly the downgrade rule 9 exists to prevent, and unable to satisfy rule 9 detail 4 even in principle. Both gRPC token responses now carry `cnf` and `token_type`; introspection also gains the RFC 7662 §2.2 fields it never had (`scope`, `client_id`) plus `permissions` (X2 UMA) and `ext_exchange_iss` (X4). The interceptor enforces certificate binding against the peer chain, and **refuses** `jkt`-bound tokens because a tonic interceptor sees neither `htm` nor `htu` — the rule-9 answer for a transport that genuinely cannot verify |
 | Resource servers verify the binding | **server side landed**, SDK fan-out contract 1.16 | `cnf` exposed via introspection (RFC 8705 §3.3 / RFC 9449 §6.1) and `axiam_auth::token::verify_token_binding` for local validation — the successor to `verify_certificate_binding`, handling a `cnf` carrying `jkt`, `x5t#S256`, both, or neither. **Both present is a conjunction**; **neither is a refusal, not a pass.** The narrower `verify_certificate_binding` is retained for a validator that genuinely cannot check a proof, and it *refuses* a `jkt`-bound token rather than passing it. SDK middleware (§10.1 rule 9) is contract 1.16's fan-out |
@@ -678,70 +678,94 @@ arrives.
 
 ### X5.4 Fee-waiver letter (deliverable, ready to adapt and send)
 
+Rewritten 2026-12-31 after the six-plan run on 1.9.0, against the Foundation's
+[open-source fee waiver policy](https://openid.net/certification/open-source-project-certification-policy/)
+(updated 2026-10-29). It replaces a draft that covered FAPI 2.0 only and did not
+state the policy's criteria. Placeholders are in angle brackets.
+
 > To: certification@oidf.org
-> Cc: director@oidf.org
-> Subject: Fee waiver request — FAPI 2.0 OP certification for AXIAM (open-source IAM)
+> Subject: Open-source fee waiver request: AXIAM 1.9.0, OpenID Connect and FAPI 2.0 (OP)
 >
 > Dear OpenID Foundation Certification Team,
 >
-> I am writing to request a certification fee waiver (or, failing
-> that, guidance on reduced-fee options) for **AXIAM**, an open-source
-> identity and access management server, ahead of our planned **FAPI
-> 2.0 Security Profile (Final)** OpenID Provider certification.
+> I am the primary maintainer of **AXIAM**, an open-source identity and access
+> management server, and a member of the OpenID Foundation. I would like to
+> request a waiver of the certification fees under the Open-Source Project
+> Self-Certification Fee Waiver Policy, for one deployment of AXIAM 1.9.0 as an
+> OpenID Provider, covering two specifications: **OpenID Connect** and
+> **FAPI 2.0**.
 >
-> **About the project.** AXIAM (Access eXtended Identity and
-> Authorization Management, https://github.com/ilpanich/axiam) is an
-> Apache-2.0-licensed IAM platform written in Rust, targeting
-> microservices and IoT deployments. It implements OAuth 2.0, OpenID
-> Connect, native mutual TLS, and hierarchical RBAC, and is developed
-> fully in the open — including our benchmark methodology: we publish
-> complete, reproducible performance comparisons against incumbent
-> products, *including our own regressions and failing test tables*,
-> as a matter of project culture. We intend to treat conformance the
-> same way: our OpenID conformance-suite results will be published in
-> full alongside the certification, green and red alike.
+> **How the project meets the policy**
 >
-> **Why a waiver.** AXIAM is an independent community project with no
-> corporate sponsor and no commercial revenue. The certification fee,
-> while modest for a vendor, is material for us — and certification is
-> precisely the kind of ecosystem signal an open-source security
-> project should lead with rather than defer. A waiver would directly
-> convert into engineering time spent meeting the profile rather than
-> funding gates around it.
+> - **Membership.** I am a Foundation member in good standing
+>   (<member name as registered>).
+> - **Affiliation.** I maintain AXIAM and operate the deployment under test,
+>   https://id.axiam.tech.
+> - **No compensation.** None of the project's primary maintainers is
+>   compensated for work on AXIAM. I work on it as a volunteer, in my own time.
+> - **Open source.** AXIAM is published under the Apache License 2.0 at
+>   https://github.com/ilpanich/axiam.
+> - **Resources.** The project has no corporate sponsor and no revenue, so the
+>   fees for two specifications would be a personal expense.
 >
-> **What the Foundation gains.** A certified, freely auditable,
-> memory-safe FAPI 2.0 implementation lowers the barrier for smaller
-> financial-grade deployments and gives implementers a reference they
-> can read to the last line. We commit to: (1) completing the full
-> conformance test plan on a tagged, digest-pinned release before
-> submission; (2) maintaining certification across future releases per
-> the Foundation's re-certification policy; (3) publicly documenting
-> our conformance process so other open-source implementers can follow
-> it; and (4) prominently and accurately using the certification mark
-> per the Foundation's guidelines.
+> **Test results**
 >
-> We have reviewed the self-certification process and expect to submit
-> results for the FAPI 2.0 Security Profile (Final) OP test plan,
-> covering both `private_key_jwt` and mutual-TLS client
-> authentication variants. If the Foundation has a standing policy or
-> precedent for open-source/non-commercial fee relief, we would be
-> glad to provide any supporting information required — project
-> governance, licensing, or finances.
+> We have completed all the plans on www.certification.openid.net (suite 5.3.7,
+> 31 December 2026). Every module is `FINISHED`, and none is `FAILED` or
+> `INTERRUPTED`:
 >
-> Thank you for the work the Foundation and the certification program
-> do for the ecosystem; the openly available conformance suite has
-> already made our implementation better before any formal submission.
+> | Profile (OP) | Plan ID | Modules | Passed | Review | Warning | Skipped |
+> |---|---|---:|---:|---:|---:|---:|
+> | Basic | 2NWdnONeeL00g | 35 | 30 | 4 | 0 | 1 |
+> | RP-Initiated Logout | 4YRn6TlnsDcak | 11 | 3 | 8 | 0 | 0 |
+> | Back-Channel Logout | PWdhkz2IAloYf | 2 | 2 | 0 | 0 | 0 |
+> | FAPI 2.0 Security Profile Final, mTLS + mTLS, CA-issued certificate | TAyTcJj2oVsZ2 | 38 | 36 | 1 | 1 | 0 |
+> | FAPI 2.0 Security Profile Final, mTLS + mTLS, self-signed certificate | UhnDCDFsbWerx | 38 | 36 | 1 | 1 | 0 |
+> | FAPI 2.0 Security Profile Final, private_key_jwt + DPoP | BPvdsCAjcwGMn | 53 | 50 | 1 | 1 | 1 |
+>
+> The screenshots requested by the `REVIEW` modules have been uploaded.
+> Read-only links to the six plans are at the end of this message, and I am
+> happy to answer any question about them.
+>
+> **Scope: could you please confirm two points?**
+>
+> 1. The policy asks for all relevant profiles of a specification at once. We
+>    believe the list above is complete. AXIAM supports only the authorization
+>    code flow, so the Implicit and Hybrid profiles do not apply, and it does
+>    not implement Form Post, Session Management or Front-Channel Logout. It
+>    signs ID tokens with EdDSA and does not offer RS256, which the Config and
+>    Dynamic profiles require. For FAPI 2.0, it does not implement Message
+>    Signing.
+> 2. Would you like the two mTLS runs submitted as one package or as two? They
+>    use the same variant and differ only in how the client certificate is
+>    trusted.
+>
+> If the waiver is granted, I will submit all the packages together. Our results
+> are published in the project's repository, including the runs that were not
+> clean, so that other open-source implementers can learn from them:
+> https://github.com/ilpanich/axiam/tree/main/docs/conformance
+>
+> Thank you for considering this request, and for keeping the conformance suite
+> open to everyone. It has already helped us find and correct real defects in
+> AXIAM.
 >
 > Kind regards,
-> [Full name]
-> Maintainer, AXIAM — https://github.com/ilpanich/axiam
-> [Contact email]
+> <Full name>
+> Maintainer, AXIAM
+> <Contact email>
+>
+> Read-only links to the test plans (valid until <expiry date>):
+> <six private links, one per line, each with its profile name>
 
-*(Operator action: fill the two placeholders, optionally attach the
-conformance-suite green report from §X5.2 — a completed test plan
-attached to the request materially strengthens it. Recommended send
-order: finish §X5.2 first, then send with the report; the letter's
-commitment list assumes that ordering.)*
+**Before sending (operator):**
+
+- Every statement under "How the project meets the policy" is the sender's own
+  declaration. Send it only if each one is true as written.
+- **Never commit the private links.** Whoever holds one can read the whole plan,
+  including the client secrets and private keys in its configuration. Delete the
+  test clients first, and create the links with the longest validity offered.
+- The waiver is granted once per project per year, for all the relevant profiles
+  of each specification together. A later request within the year costs $100.
 
 ### X5.5 Tests, docs, acceptance
 

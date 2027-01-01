@@ -195,7 +195,9 @@ still be linked). A refused attempt is spent.
 
 `state` is optional for apps written before it existed. Without it the app
 generates the `nonce` itself, and neither the age of the sign-in nor the attempt
-is checked; new code should send it.
+is checked; new code should send it. Once every app does, an operator can set
+`AXIAM__AUTH__REQUIRE_NATIVE_LINK_STATE=true`, and a request without it is
+answered `400`.
 
 `step_up_token` in place of `current_password`, as above.
 

@@ -840,6 +840,19 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
         None => None,
     };
 
+    // H-011 — suspending a tenant ends its sessions with the status write, and
+    // the token endpoint refuses the code; asked here too, so that a session
+    // written beside a suspension earns none.
+    let resolved = match resolved {
+        Some(session) => match state.tenant_repo.get_by_id(tenant_id).await {
+            Ok(tenant) if axiam_core::models::tenant::tenant_accepts_principals(&tenant) => {
+                Some(session)
+            }
+            _ => None,
+        },
+        None => None,
+    };
+
     if let Some(session) = resolved {
         return Ok(AuthorizePrincipal {
             tenant_id,
@@ -1663,6 +1676,7 @@ async fn resolve_external_consent<C: Connection + Clone>(
     user_id: Uuid,
     client_id: &str,
     scope: Option<&str>,
+    resource: Option<&str>,
 ) -> axiam_oauth2::external_consent::Requested {
     use axiam_oauth2::external_consent::Requested;
 
@@ -1705,7 +1719,13 @@ async fn resolve_external_consent<C: Connection + Clone>(
         .map(String::from)
         .collect();
     let consent_type = axiam_oauth2::external_consent::consent_type(client_id);
-    let version = axiam_oauth2::external_consent::version(&scopes);
+    // N-044: the record names the target too. A value that is no resource is
+    // compared as sent; the service refuses the request for it anyway.
+    let resource = resource
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(|r| axiam_oauth2::resource::normalise(r).unwrap_or_else(|_| r.to_owned()));
+    let version = axiam_oauth2::external_consent::version(&scopes, resource.as_deref());
 
     match axiam_core::repository::ConsentRepository::list_by_user(
         &state.gdpr.consent_repo,
@@ -2222,6 +2242,7 @@ pub async fn authorize<C: Connection + Clone>(
         user.user_id,
         &req.client_id,
         req.scope.as_deref(),
+        req.resource.as_deref(),
     )
     .await;
     let req = req;
@@ -5980,8 +6001,15 @@ async fn handle_provider_id_token<C: Connection + Clone>(
     let scope = grant.scopes().join(" ");
     let (sensitive, sensitive_switch_off) =
         resolve_sensitive_scopes(state, tenant_id, subject.user_id, &client_id, Some(&scope)).await;
-    let external =
-        resolve_external_consent(state, tenant_id, subject.user_id, &client_id, Some(&scope)).await;
+    let external = resolve_external_consent(
+        state,
+        tenant_id,
+        subject.user_id,
+        &client_id,
+        Some(&scope),
+        grant.resource(),
+    )
+    .await;
     let consent = axiam_oauth2::provider_id_token::ConsentState {
         sensitive,
         sensitive_switch_off,
@@ -7175,6 +7203,26 @@ pub async fn end_session<C: Connection + Clone>(
         ));
     }
 
+    // H-012 — a hint of another tenant names neither a session nor a client
+    // of this one. Nothing would end, so nothing may say "signed out".
+    if let (Some(session_id), Some(client_id)) = (session_id, hint_client_id.as_deref())
+        && matches!(
+            state
+                .oauth2_client_repo
+                .get_by_client_id(tenant_id, client_id)
+                .await,
+            Err(AxiamError::NotFound { .. })
+        )
+        && matches!(
+            state.session_repo.get_by_id(tenant_id, session_id).await,
+            Err(AxiamError::NotFound { .. })
+        )
+    {
+        return build_oauth2_error_response(&OAuth2Error::InvalidRequest(
+            "id_token_hint does not belong to this tenant".into(),
+        ));
+    }
+
     let effective_client_id = hint_client_id.or_else(|| q.client_id.clone());
 
     // 3. End the session a signed hint names, and notify the clients that were
@@ -7902,6 +7950,7 @@ mod external_consent_tests {
                 Uuid::new_v4(),
                 "oa_client",
                 Some("openid"),
+                None,
             )
             .await
         };

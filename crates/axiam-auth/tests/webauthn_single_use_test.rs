@@ -48,7 +48,7 @@ use sha2::{Digest, Sha256};
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, SurrealKv};
 use uuid::Uuid;
-use webauthn_rs::prelude::{Passkey, PublicKeyCredential};
+use webauthn_rs::prelude::{Passkey, PublicKeyCredential, RegisterPublicKeyCredential};
 
 const TEST_PRIVATE_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n-----END PRIVATE KEY-----"; // nosemgrep: generic.secrets.security.detected-private-key
 
@@ -93,6 +93,8 @@ struct SoftAuthenticator {
     key: EcdsaKeyPair,
     rng: SystemRandom,
     cred_id: Vec<u8>,
+    /// A synced passkey: the credential is backup eligible and backed up.
+    synced: bool,
 }
 
 impl SoftAuthenticator {
@@ -105,7 +107,68 @@ impl SoftAuthenticator {
             key,
             rng,
             cred_id: Uuid::new_v4().as_bytes().to_vec(),
+            synced: false,
         }
+    }
+
+    /// UP | UV, with BE | BS for a synced passkey.
+    fn flags(&self) -> u8 {
+        if self.synced { 0x1d } else { 0x05 }
+    }
+
+    /// The answer to a registration `challenge`, with no attestation.
+    fn register(&self, challenge: &str) -> RegisterPublicKeyCredential {
+        // CBOR, by hand: a byte string or text of up to 255 bytes.
+        fn head(major: u8, len: usize) -> Vec<u8> {
+            match u8::try_from(len).unwrap() {
+                n @ 0..24 => vec![major | n],
+                n => vec![major | 24, n],
+            }
+        }
+        let text = |t: &str| [head(0x60, t.len()), t.as_bytes().to_vec()].concat();
+        let bytes = |b: &[u8]| [head(0x40, b.len()), b.to_vec()].concat();
+
+        let point = self.key.public_key().as_ref();
+        let mut auth_data = Sha256::digest(RP_ID.as_bytes()).to_vec();
+        auth_data.push(self.flags() | 0x40); // attested credential data
+        auth_data.extend_from_slice(&0u32.to_be_bytes());
+        auth_data.extend_from_slice(&[0; 16]); // AAGUID
+        auth_data.extend_from_slice(&u16::try_from(self.cred_id.len()).unwrap().to_be_bytes());
+        auth_data.extend_from_slice(&self.cred_id);
+        // COSE_Key {1: EC2, 3: ES256, -1: P-256, -2: x, -3: y}
+        auth_data.extend_from_slice(&[0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21]);
+        auth_data.extend(bytes(&point[1..33]));
+        auth_data.push(0x22);
+        auth_data.extend(bytes(&point[33..65]));
+
+        let attestation = [
+            vec![0xa3],
+            text("fmt"),
+            text("none"),
+            text("attStmt"),
+            vec![0xa0],
+            text("authData"),
+            bytes(&auth_data),
+        ]
+        .concat();
+        let client_data = serde_json::to_vec(&serde_json::json!({
+            "type": "webauthn.create",
+            "challenge": challenge,
+            "origin": ORIGIN,
+            "crossOrigin": false,
+        }))
+        .unwrap();
+        serde_json::from_value(serde_json::json!({
+            "id": URL_SAFE_NO_PAD.encode(&self.cred_id),
+            "rawId": URL_SAFE_NO_PAD.encode(&self.cred_id),
+            "response": {
+                "attestationObject": URL_SAFE_NO_PAD.encode(&attestation),
+                "clientDataJSON": URL_SAFE_NO_PAD.encode(&client_data),
+            },
+            "extensions": {},
+            "type": "public-key",
+        }))
+        .expect("a RegisterPublicKeyCredential")
     }
 
     /// The credential as `webauthn-rs` serialises a registered passkey: an
@@ -127,8 +190,8 @@ impl SoftAuthenticator {
                 "counter": 0,
                 "transports": null,
                 "user_verified": true,
-                "backup_eligible": false,
-                "backup_state": false,
+                "backup_eligible": self.synced,
+                "backup_state": self.synced,
                 "registration_policy": "required",
                 "extensions": {},
                 "attestation": { "data": "None", "metadata": "None" },
@@ -150,7 +213,7 @@ impl SoftAuthenticator {
         }))
         .unwrap();
         let mut auth_data = Sha256::digest(RP_ID.as_bytes()).to_vec();
-        auth_data.push(0x05); // UP | UV
+        auth_data.push(self.flags());
         auth_data.extend_from_slice(&counter.to_be_bytes());
         let mut signed = auth_data.clone();
         signed.extend_from_slice(&Sha256::digest(&client_data));
@@ -195,6 +258,10 @@ async fn world() -> World {
 
 /// A [`world`] whose passkey is stored in the form `config` writes.
 async fn world_with(config: AuthConfig) -> World {
+    world_of(config, false).await
+}
+
+async fn world_of(config: AuthConfig, synced: bool) -> World {
     let dir = tempfile::TempDir::new().unwrap();
     let db = Surreal::new::<SurrealKv>(dir.path().join("race.db").to_string_lossy().into_owned())
         .await
@@ -230,7 +297,8 @@ async fn world_with(config: AuthConfig) -> World {
         .await
         .unwrap();
 
-    let authenticator = SoftAuthenticator::new();
+    let mut authenticator = SoftAuthenticator::new();
+    authenticator.synced = synced;
     let credential_id = URL_SAFE_NO_PAD.encode(&authenticator.cred_id);
     let passkey_json = config
         .mfa_keyring()
@@ -461,13 +529,88 @@ async fn a_replayed_discoverable_assertion_is_refused() {
         .webauthn
         .finish_discoverable_authentication(w.tenant_id, &token, &assertion)
         .await;
-    assert_eq!(first.unwrap(), (w.user_id, w.org_id));
+    assert_eq!(
+        first.unwrap(),
+        (w.user_id, w.org_id, WebauthnCredentialType::SecurityKey)
+    );
     assert!(
         w.webauthn
             .finish_discoverable_authentication(w.tenant_id, &token, &assertion)
             .await
             .is_err()
     );
+}
+
+// ---------------------------------------------------------------------------
+// H-006: a synced passkey is not a hardware key
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_session_says_swk_for_a_synced_passkey_and_hwk_for_a_bound_one() {
+    for (synced, method) in [(true, Amr::Swk), (false, Amr::Hwk)] {
+        let w = world_of(config(), synced).await;
+        let (challenge, token) = start(&w).await;
+        assert!(
+            finish(
+                &w,
+                &token,
+                &w.authenticator.assert(&challenge, 1, w.user_id)
+            )
+            .await,
+            "the assertion signs in"
+        );
+        let amr: Vec<Vec<String>> =
+            w.db.query("SELECT VALUE amr FROM session WHERE user_id = $user_id")
+                .bind(("user_id", w.user_id.to_string()))
+                .await
+                .unwrap()
+                .take(0)
+                .unwrap();
+        assert_eq!(
+            amr,
+            vec![Amr::encode_list(&[Amr::Pwd, method, Amr::Mfa])],
+            "synced {synced}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_registration_records_whether_the_passkey_is_synced() {
+    for (synced, kind) in [
+        (true, WebauthnCredentialType::Passkey),
+        (false, WebauthnCredentialType::SecurityKey),
+    ] {
+        let w = world().await;
+        let (ccr, token) = w
+            .webauthn
+            .start_registration(
+                w.tenant_id,
+                w.org_id,
+                w.user_id,
+                "holder",
+                WebauthnUserVerification::Required,
+            )
+            .await
+            .unwrap();
+        let challenge = serde_json::to_value(&ccr).unwrap()["publicKey"]["challenge"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut authenticator = SoftAuthenticator::new();
+        authenticator.synced = synced;
+        let stored = w
+            .webauthn
+            .finish_registration(
+                w.tenant_id,
+                w.user_id,
+                &token,
+                "new key",
+                &authenticator.register(&challenge),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stored.credential_type, kind, "synced {synced}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -595,7 +738,7 @@ async fn an_access_token_is_not_a_ceremony_state_token() {
             .finish_discoverable_authentication(w.tenant_id, &state_token, &assertion)
             .await
             .unwrap(),
-        (w.user_id, w.org_id)
+        (w.user_id, w.org_id, WebauthnCredentialType::SecurityKey)
     );
     assert_eq!(
         sessions(&w).await,
@@ -618,7 +761,7 @@ async fn finish_like_the_handler(
     w.auth
         .finish_webauthn_authentication(&w.webauthn, w.tenant_id, state_token, assertion)
         .await
-        .map(|(user_id, org_id, _credential_version)| (user_id, org_id))
+        .map(|(user_id, org_id, _version, _kind)| (user_id, org_id))
 }
 
 /// A password reset, as the reset handler writes it: a new hash.
@@ -901,7 +1044,7 @@ async fn a_webauthn_sign_in_to_a_suspended_tenant_is_refused() {
         .unwrap()
         .to_owned();
     let assertion = w.authenticator.assert(&challenge, 2, w.user_id);
-    let (user_id, org_id) = w
+    let (user_id, org_id, _kind) = w
         .webauthn
         .finish_discoverable_authentication(w.tenant_id, &token, &assertion)
         .await

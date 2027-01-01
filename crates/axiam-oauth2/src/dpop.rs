@@ -597,6 +597,14 @@ pub fn verify_dpop_proof(
         }
     }
 
+    // N-127, RFC 9449 §11.1: the `jti` is stored in the replay table, so it has
+    // a limit of its own rather than only the request header's.
+    if claims.jti.len() > crate::ciba_signed_request::MAX_JTI_BYTES {
+        return Err(DpopError::Malformed(format!(
+            "a DPoP proof's jti must be at most {} bytes",
+            crate::ciba_signed_request::MAX_JTI_BYTES
+        )));
+    }
     if claims.jti.trim().is_empty() {
         return Err(DpopError::Malformed(
             "a DPoP proof must carry a non-empty jti; without one it cannot be made single-use"
@@ -1069,6 +1077,23 @@ mod tests {
     }
 
     // -- jti --------------------------------------------------------------
+
+    /// N-127 — the value is stored in the replay table, so it has a limit of
+    /// its own (RFC 9449 section 11.1), as a signed CIBA request's `jti` has.
+    #[test]
+    fn a_proof_with_an_oversized_jti_is_refused() {
+        let key = ed25519_key();
+        for (len, accepted) in [(256, true), (257, false)] {
+            let mut c = claims(NOW);
+            c["jti"] = json!("j".repeat(len));
+            let proof = sign(&key, proof_header(&key), c);
+            assert_eq!(
+                verify_dpop_proof(&proof, &expectation(NOW)).is_ok(),
+                accepted,
+                "a jti of {len} bytes"
+            );
+        }
+    }
 
     #[test]
     fn a_proof_without_a_usable_jti_is_refused() {

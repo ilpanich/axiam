@@ -222,6 +222,22 @@ describe("PrivacyPage", () => {
     expect(screen.getByText(/Nobody has checked its name/)).toBeInTheDocument();
   });
 
+  it("shows the target a consent was given for, apart from the scopes", async () => {
+    const state = serveConsents();
+    state.records.push({
+      consent_type: `${TYPE}https://agent.example/id`,
+      version: 'client:openid "https://mcp.example.com/mcp"',
+      withdrawable: true,
+      accepted_at: "2026-11-02T10:00:00Z",
+    });
+    renderWithProviders(<PrivacyPage />);
+    expect(
+      await screen.findByText(
+        /Allowed: openid, profile\. For: https:\/\/mcp\.example\.com\/mcp\./
+      )
+    ).toBeInTheDocument();
+  });
+
   it("withdraws a consent after confirmation", async () => {
     const state = serveConsents();
     apiMock.delete.mockImplementation(() => {

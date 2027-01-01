@@ -1028,3 +1028,35 @@ async fn discovery_advertises_the_logout_endpoints() {
     // than every session it holds for the subject.
     assert_eq!(doc["backchannel_logout_session_supported"], true);
 }
+
+/// H-012 — a hint of one tenant sent with another's `tenant_id` ends nothing,
+/// so it is refused rather than answered with "signed out".
+#[actix_web::test]
+async fn a_hint_of_another_tenant_is_refused_and_nothing_says_signed_out() {
+    let f = setup().await;
+    let other = SurrealTenantRepository::new(f.db.clone())
+        .create(CreateTenant {
+            organization_id: f.org_id,
+            kind: TenantKind::Standard,
+            name: "Other Tenant".into(),
+            slug: "tenant-other".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let app = test_app!(f);
+    let session_id = new_session(&f).await;
+    let hint = id_token_for(&f, &f.client_id, Some(session_id));
+
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/oauth2/end_session?tenant_id={}&id_token_hint={hint}",
+            other.id
+        ))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+
+    assert_eq!(resp.status().as_u16(), 400);
+    assert!(session_is_live(&f, session_id).await);
+}

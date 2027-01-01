@@ -269,6 +269,29 @@ fn gate_refused() -> AxiamApiError {
 /// Serialises [`bootstrap`] within one process (step 2b).
 static BOOTSTRAP_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// The complexity rules of the system-default password policy.
+fn check_baseline_password(password: &str) -> Result<(), AxiamApiError> {
+    let baseline = axiam_core::models::settings::system_defaults();
+    let violations = axiam_auth::policy::check_complexity(
+        password,
+        &axiam_core::models::settings::PasswordPolicy {
+            min_length: baseline.min_length,
+            require_uppercase: baseline.require_uppercase,
+            require_lowercase: baseline.require_lowercase,
+            require_digits: baseline.require_digits,
+            require_symbols: baseline.require_symbols,
+            password_history_count: 0,
+            hibp_check_enabled: false,
+        },
+    );
+    if violations.is_empty() {
+        return Ok(());
+    }
+    Err(AxiamApiError(AxiamError::Validation {
+        message: axiam_auth::policy::PolicyCheckResult { violations }.error_message(),
+    }))
+}
+
 /// `POST /api/v1/admin/bootstrap` — first-run admin setup.
 ///
 /// Creates the initial admin user with the super-admin role and seeds the
@@ -297,7 +320,8 @@ static BOOTSTRAP_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(
     request_body = BootstrapRequest,
     responses(
         (status = 201, description = "Organization, tenant and admin user created", body = BootstrapResponse),
-        (status = 400, description = "Invalid request (missing required fields)"),
+        (status = 400, description = "Invalid request (missing required fields, or a password the \
+                                      default password policy refuses)"),
         (status = 403, description = "Bootstrap gate not satisfied: missing, invalid or consumed setup token, or email mismatch (one undifferentiated reason). Also the answer to any call after a successful bootstrap"),
         (status = 409, description = "A concurrent bootstrap with the same setup token won the race"),
         (status = 429, description = "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"),
@@ -355,6 +379,10 @@ pub async fn bootstrap<C: Connection + Clone>(
             message: "organization_name, email, username and password are required".into(),
         }));
     }
+    // H-005: the baseline written below (`system_defaults`) is what this
+    // password will live under. Checked locally only; the breach lookup would
+    // make first-run depend on an outbound request.
+    check_baseline_password(&req.password)?;
     let org_slug = req
         .organization_slug
         .as_deref()

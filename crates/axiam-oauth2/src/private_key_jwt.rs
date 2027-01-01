@@ -605,6 +605,23 @@ impl<R> JwksAssertionVerifier<R> {
 /// H-014 — whether `issuer` can name this server in an assertion's `aud`: an
 /// absolute `http(s)` URL. An empty or relative value would make `""` or
 /// `/oauth2/token` an acceptable audience, the same on every deployment.
+/// Refuse to register a client that could never authenticate: without an
+/// absolute issuer no assertion names this server, so none is accepted.
+pub fn ensure_assertions_verifiable(
+    method: axiam_core::models::oauth2_client::ClientAuthMethod,
+    auth: &AuthConfig,
+) -> Result<(), String> {
+    if method == axiam_core::models::oauth2_client::ClientAuthMethod::PrivateKeyJwt
+        && !is_usable_issuer(auth.root_issuer())
+    {
+        return Err(
+            "private_key_jwt is not available: this server has no https issuer URL configured"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn is_usable_issuer(issuer: &str) -> bool {
     url::Url::parse(issuer).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
 }
@@ -645,15 +662,18 @@ where
             // list, the issuers and their token endpoints — a profile tightens
             // what it covers and nothing else.
             let with_endpoints: Vec<String>;
-            let audience = if client.profile.is_fapi2() {
-                AudiencePolicy::IssuerStringOnly(&issuers)
-            } else {
-                with_endpoints = issuers
-                    .iter()
-                    .flat_map(|issuer| [issuer.clone(), format!("{issuer}/oauth2/token")])
-                    .collect();
-                AudiencePolicy::AnyOf(&with_endpoints)
-            };
+            // N-043, RFC 7523bis: a deployment may hold every client to the
+            // same rule.
+            let audience =
+                if client.profile.is_fapi2() || self.auth.private_key_jwt_issuer_audience_only {
+                    AudiencePolicy::IssuerStringOnly(&issuers)
+                } else {
+                    with_endpoints = issuers
+                        .iter()
+                        .flat_map(|issuer| [issuer.clone(), format!("{issuer}/oauth2/token")])
+                        .collect();
+                    AudiencePolicy::AnyOf(&with_endpoints)
+                };
 
             let now = chrono::Utc::now().timestamp();
             let verified =
@@ -1282,6 +1302,34 @@ mod tests {
             assert!(authenticate_with_issuer(issuer, issuer).await, "{issuer}");
             let token_endpoint = format!("{issuer}/oauth2/token");
             assert!(authenticate_with_issuer(issuer, &token_endpoint).await);
+        }
+    }
+
+    /// N-043 — RFC 7523bis makes the issuer the only client-assertion
+    /// audience. A deployment that asks for it holds every client to that;
+    /// by default the token endpoint is still accepted.
+    #[tokio::test]
+    async fn the_issuer_only_option_refuses_the_token_endpoint_and_an_array() {
+        let issuer = "https://as.example";
+        let token_endpoint = format!("{issuer}/oauth2/token");
+        for (only, aud, accepted) in [
+            (false, json!(token_endpoint), true),
+            (false, json!([issuer]), true),
+            (true, json!(issuer), true),
+            (true, json!(token_endpoint), false),
+            (true, json!([issuer]), false),
+        ] {
+            let auth = AuthConfig {
+                oauth2_issuer_url: issuer.to_owned(),
+                private_key_jwt_issuer_audience_only: only,
+                ..AuthConfig::default()
+            };
+            assert_eq!(
+                authenticate_under(&auth, Uuid::new_v4(), ClientProfile::Standard, aud.clone())
+                    .await,
+                accepted,
+                "issuer only {only}, aud {aud}"
+            );
         }
     }
 

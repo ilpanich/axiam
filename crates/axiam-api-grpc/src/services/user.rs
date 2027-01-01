@@ -10,7 +10,8 @@
 //! - **`GetUser`** answers a caller reading its own record (`sub ==
 //!   user_id`), and otherwise requires [`GET_USER_PERMISSION`] — the rule of
 //!   REST's `GET /api/v1/users/{user_id}`, which exempts `is_own_resource`
-//!   and otherwise requires `users:get`.
+//!   and otherwise requires `users:get`. An `axiam:m2m` token whose subject is
+//!   not a service account is refused (N-106).
 //! - **`ValidateCredentials`** is a password oracle over every account in the
 //!   tenant, so it is restricted to a **service-account principal** (`aud =
 //!   axiam:m2m` *and* `sub_kind = service_account`, the definition REST's
@@ -300,6 +301,19 @@ fn is_service_account(claims: &ValidatedClaims) -> bool {
     claims.0.aud.as_deref() == Some(AUD_M2M) && claims.0.sub_kind == SubjectKind::ServiceAccount
 }
 
+/// N-106: a token narrowed to `axiam:m2m` by RFC 8693 exchange keeps its
+/// user's `sub` and roles. REST refuses it everywhere; so do `GetUser` and
+/// `ReactorAdminService`.
+pub(crate) fn refuse_narrowed_token(claims: &ValidatedClaims) -> Result<(), Status> {
+    if claims.0.aud.as_deref() == Some(AUD_M2M) && claims.0.sub_kind != SubjectKind::ServiceAccount
+    {
+        return Err(Status::permission_denied(
+            "an axiam:m2m token is accepted from a service account only",
+        ));
+    }
+    Ok(())
+}
+
 /// The audit actor type of the caller `claims` name, from its `sub_kind`
 /// (QR3-4) — the mapping the audit middleware uses. An OAuth2 client's `sub`
 /// is not a UUID, so such a caller is refused before any row is written; the
@@ -356,6 +370,7 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
             .get::<ValidatedClaims>()
             .ok_or_else(|| Status::unauthenticated("missing validated claims"))?
             .clone();
+        refuse_narrowed_token(&claims)?;
         let claims_tenant_id = parse_uuid(&claims.0.tenant_id, "claims.tenant_id")?;
         let subject_id = parse_uuid(&claims.0.sub, "claims.sub")?;
 

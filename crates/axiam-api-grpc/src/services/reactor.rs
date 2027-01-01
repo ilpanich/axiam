@@ -272,6 +272,7 @@ fn claims_identity<T>(request: &Request<T>) -> Result<(Uuid, Uuid), Status> {
         .get::<ValidatedClaims>()
         .ok_or_else(|| Status::unauthenticated("missing validated claims"))?
         .clone();
+    super::user::refuse_narrowed_token(&claims)?;
     Ok((
         parse_uuid(&claims.0.tenant_id, "claims.tenant_id")?,
         parse_uuid(&claims.0.sub, "claims.sub")?,

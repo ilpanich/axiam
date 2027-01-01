@@ -709,3 +709,30 @@ async fn a_stored_enabled_listener_is_still_read_and_can_be_disabled() {
         .await
         .expect("deleting is never refused");
 }
+
+/// N-106 — a user's token narrowed to `axiam:m2m` (RFC 8693) carries no
+/// reactor administration, whatever the user's roles hold.
+#[tokio::test]
+async fn a_user_token_narrowed_to_m2m_is_refused() {
+    let (db, tenant_id, user_id) = setup().await;
+    grant_all_reactor_permissions(&db, tenant_id, user_id).await;
+    let auth_config = test_auth_config();
+    let token = axiam_auth::token::AccessTokenSpec::user(
+        user_id,
+        tenant_id,
+        Uuid::new_v4(),
+        Uuid::new_v4().to_string(),
+    )
+    .aud(axiam_auth::token::AUD_M2M)
+    .issue(&auth_config)
+    .unwrap();
+    let engine = make_engine(&db);
+    let (endpoint, _shutdown) = start_test_server(&db, engine, auth_config).await;
+    let mut client = authed_client!(endpoint, token);
+
+    let status = client
+        .create_reactor(create_request("narrowed", false))
+        .await
+        .expect_err("a narrowed user token is no service account");
+    assert_eq!(status.code(), tonic::Code::PermissionDenied);
+}

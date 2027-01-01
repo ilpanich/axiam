@@ -763,7 +763,7 @@ async fn complete_grant(
         app,
         "/api/v1/account/consents/oidc-scopes",
         &f.a.token,
-        json!({ "client_id": client_id, "scopes": ["openid", "profile"] }),
+        json!({ "client_id": client_id, "scopes": ["openid", "profile"], "resource": stub.resource }),
     )
     .await;
     assert_eq!(status, 200, "{body}");

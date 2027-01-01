@@ -190,7 +190,12 @@ they stopped watching. The same reasoning refuses it at code redemption.
 
 Note that this rule does **not** consult `allowed_resources`. That list was
 consulted when the grant was made; a registration edited since must not be able
-to change what an outstanding grant means.
+to change what an outstanding grant means. To end grants already made for a
+target, delete the client, or, for a self-registered client, have the user
+withdraw the consent.
+
+A self-registered client's consent names the resource it was asked about. A
+request for another one, or for one where the consent named none, asks again.
 
 ## `invalid_target`
 

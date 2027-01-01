@@ -97,11 +97,13 @@ export const gdprService = {
   grantScopeConsent: (
     clientId: string,
     scopes: string[],
+    resource?: string,
   ): Promise<GrantedConsent> =>
     api
       .post<GrantedConsent>("/api/v1/account/consents/oidc-scopes", {
         client_id: clientId,
         scopes,
+        ...(resource === undefined ? {} : { resource }),
       })
       .then((r) => r.data),
 

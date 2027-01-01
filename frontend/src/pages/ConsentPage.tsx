@@ -111,7 +111,11 @@ export function ConsentPage() {
     setSaving(true);
     setFailed(false);
     try {
-      await gdprService.grantScopeConsent(request.clientId, request.scopes);
+      await gdprService.grantScopeConsent(
+        request.clientId,
+        request.scopes,
+        request.resource,
+      );
       resume();
     } catch {
       // Deliberately not resumed on failure. Returning to the authorization
@@ -185,6 +189,14 @@ export function ConsentPage() {
             </dd>
           </div>
         )}
+        {request.resource && (
+          <div>
+            <dt className="text-muted-foreground">{m.consentResource}</dt>
+            <dd className="break-all font-mono">
+              <bdi>{request.resource}</bdi>
+            </dd>
+          </div>
+        )}
         {origins.length > 0 && (
           <div>
             <dt className="text-muted-foreground">
@@ -215,8 +227,11 @@ export function ConsentPage() {
             </p>
           )}
           {/* M-8: a client that names no `resource` gets an `axiam:user` token,
-              which the scopes listed below do not narrow. */}
-          <p className="mt-4 text-sm font-medium">{m.consentClientReach}</p>
+              which the scopes listed below do not narrow. One that names a
+              `resource` gets a token for that target only. */}
+          {!request.resource && (
+            <p className="mt-4 text-sm font-medium">{m.consentClientReach}</p>
+          )}
           <p className="mt-4">
             {request.scopes.length > 0
               ? m.consentClientScopes

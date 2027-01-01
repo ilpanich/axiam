@@ -119,6 +119,10 @@ async fn effective_policy<C: Connection + Clone>(
         .get_by_id(tenant_id)
         .await
         .map_err(|_| DcrError::RegistrationDisabled)?;
+    // N-098: a suspended tenant admits no principal, a new client included.
+    if !axiam_core::models::tenant::tenant_accepts_principals(&tenant) {
+        return Err(DcrError::RegistrationDisabled);
+    }
     let settings = SettingsRepository::get_effective_settings(
         &state.settings_repo,
         tenant.organization_id,
@@ -239,6 +243,11 @@ async fn register_inner<C: Connection + Clone>(
         validated.create.id_token_signed_response_alg,
         &state.auth_config,
     );
+    axiam_oauth2::private_key_jwt::ensure_assertions_verifiable(
+        validated.create.token_endpoint_auth_method,
+        &state.auth_config,
+    )
+    .map_err(DcrError::InvalidClientMetadata)?;
 
     // 4 — the per-tenant ceiling. After validation so that a malformed
     // request is told what is wrong with it rather than being turned away at
@@ -875,6 +884,11 @@ async fn update_inner<C: Connection + Clone>(
         validated.create.id_token_signed_response_alg,
         &state.auth_config,
     );
+    axiam_oauth2::private_key_jwt::ensure_assertions_verifiable(
+        validated.create.token_endpoint_auth_method,
+        &state.auth_config,
+    )
+    .map_err(|e| ConfigRefusal::Metadata(DcrError::InvalidClientMetadata(e)))?;
 
     // RFC 7592 §2.2: a `client_secret` in the body MUST match the issued one,
     // and a client may never choose its own. Compared by the same keyed

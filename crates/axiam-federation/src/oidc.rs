@@ -1271,6 +1271,15 @@ pub(crate) fn reject_alg_none_raw(token: &str) -> Result<(), FederationError> {
 ///
 /// Unknown strings and "none" are silently dropped, so "none" can never be
 /// accidentally opted back in via the `allowed_algorithms` column.
+/// P-5: the first name in a provider's `allowed_algorithms` no verifier here
+/// knows. Such a provider would refuse every sign-in.
+pub fn unknown_algorithm(names: &[String]) -> Option<&str> {
+    names
+        .iter()
+        .find(|name| map_algorithm_strings(std::slice::from_ref(*name)).is_empty())
+        .map(String::as_str)
+}
+
 pub(crate) fn map_algorithm_strings(names: &[String]) -> Vec<Algorithm> {
     names
         .iter()

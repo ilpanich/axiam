@@ -381,10 +381,11 @@ pub fn request_digest(query: &str) -> String {
 /// under another `request_uri`, because the client's own is spent. Everything
 /// else stays as the client sent it.
 ///
-/// `scope` is the pushed one, for the consent page, which reads what it asks
-/// about from the `return_to`; `None` when nothing was pushed or another page
-/// follows. The query's own is dropped either way: the authorization endpoint
-/// ignores it beside a `request_uri`, so the page must not ask about it.
+/// `scope` and `resource` are the pushed ones, for the consent page, which
+/// reads what it asks about from the `return_to`; `None` when nothing was
+/// pushed (`scope` also when another page follows). The query's own are
+/// dropped either way: the authorization endpoint ignores them beside a
+/// `request_uri`, so the page must not ask about them.
 ///
 /// A `redirect_uri` in the query is replaced by the pushed one. Beside a
 /// `request_uri` it only says where a refusal of that `request_uri` is sent, so
@@ -397,12 +398,13 @@ pub fn resume_query(
     request_uri: &str,
     redirect_uri: &str,
     scope: Option<&str>,
+    resource: Option<&str>,
 ) -> String {
     let mut resumed = url::form_urlencoded::Serializer::new(String::new());
     let mut names_redirect = false;
     for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
         match name.as_ref() {
-            "request_uri" | "scope" => {}
+            "request_uri" | "scope" | "resource" => {}
             "redirect_uri" => names_redirect = true,
             _ => {
                 resumed.append_pair(&name, &value);
@@ -415,6 +417,9 @@ pub fn resume_query(
     resumed.append_pair("request_uri", request_uri);
     if let Some(scope) = scope {
         resumed.append_pair("scope", scope);
+    }
+    if let Some(resource) = resource {
+        resumed.append_pair("resource", resource);
     }
     resumed.finish()
 }
@@ -858,18 +863,30 @@ mod tests {
         let pushed = "https://a.example/cb";
         let query = "client_id=a&request_uri=urn%3Aold&scope=x&tenant_id=t&axiam_login_hop=h";
         assert_eq!(
-            resume_query(query, "urn:new", pushed, None),
+            resume_query(query, "urn:new", pushed, None, None),
             "client_id=a&tenant_id=t&axiam_login_hop=h&request_uri=urn%3Anew"
         );
         assert_eq!(
-            resume_query(query, "urn:new", pushed, Some("openid email")),
+            resume_query(query, "urn:new", pushed, Some("openid email"), None),
             "client_id=a&tenant_id=t&axiam_login_hop=h&request_uri=urn%3Anew&scope=openid+email"
+        );
+        // N-044: only the pushed resource reaches the consent page.
+        assert_eq!(
+            resume_query(
+                "client_id=a&resource=https%3A%2F%2Fforged.example&request_uri=urn%3Aold",
+                "urn:new",
+                pushed,
+                None,
+                Some("https://mcp.example.com/mcp")
+            ),
+            "client_id=a&request_uri=urn%3Anew&resource=https%3A%2F%2Fmcp.example.com%2Fmcp"
         );
         assert_eq!(
             resume_query(
                 "client_id=a&redirect%5Furi=https%3A%2F%2Fb.example&request_uri=urn%3Aold",
                 "urn:new",
                 pushed,
+                None,
                 None
             ),
             "client_id=a&redirect_uri=https%3A%2F%2Fa.example%2Fcb&request_uri=urn%3Anew"

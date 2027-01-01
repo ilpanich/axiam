@@ -46,7 +46,7 @@ type TestDb = surrealdb::engine::local::Db;
 
 const TEST_PEER: &str = "127.0.0.1:12345";
 /// Test-only placeholder password — not a real credential.
-const TEST_PASSWORD: &str = "bootstrap-test-placeholder-password"; // gitleaks:allow
+const TEST_PASSWORD: &str = "Bootstrap-test-placeholder-password-1"; // gitleaks:allow
 
 // ---------------------------------------------------------------------------
 // Global env-mutation lock.
@@ -1740,4 +1740,38 @@ async fn bootstrap_waits_for_a_hash_permit() {
             .as_u16(),
         201
     );
+}
+
+/// H-005 — the first administrator's password meets the baseline policy that
+/// bootstrap itself writes, and a refusal writes nothing.
+#[actix_rt::test]
+async fn a_password_the_baseline_policy_refuses_bootstraps_nothing() {
+    let _guard = env_guard().await;
+    let db = setup_empty_db().await;
+    let token = first_boot_token(&db).await;
+    let auth = test_auth_config();
+    let authz = make_authz(&db);
+    let app = test_app!(db.clone(), auth, authz);
+
+    let req = test::TestRequest::post()
+        .uri("/api/v1/admin/bootstrap")
+        .peer_addr(TEST_PEER.parse().unwrap())
+        .set_json(serde_json::json!({
+            "organization_name": "Weak Org",
+            "email": "weak@example.com",
+            "username": "weakadmin",
+            "password": "alllowercaseletters",
+            "setup_token": token,
+        }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+
+    assert_eq!(resp.status().as_u16(), 400);
+    let orgs: Vec<String> = db
+        .query("SELECT VALUE slug FROM organization")
+        .await
+        .unwrap()
+        .take(0)
+        .unwrap();
+    assert!(orgs.is_empty(), "nothing was written: {orgs:?}");
 }

@@ -926,6 +926,15 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-28 — Low entries: sessions and OAuth2
 
+> **EXECUTED** 2027-01-01 (T-170, T-172, T-290, T-509, T-510, T-599 amended). All rows fixed except: N-095 and
+> the oversized RFC 7592 update stay (deliberate, documented or pinned); the §2.1 rows on exchanged tokens (bounded
+> by the access-token lifetime), revoke-all (a feature) and unlock (TA-15) are not changed; listen reactor is TA-27.
+> N-025 and N-043 are deployment options, off by default (not per tenant as suggested).
+> - **Failed before:** one test per fixed item (wrong status or value), e.g. `…earns_no_code_on_the_cookie_path`
+>   (code issued), `d4_the_consent_covers_the_resource…` (second target without a prompt), `…narrowed_to_m2m`
+>   (answered), `a_password_the_baseline_policy_refuses…` (201), `…synced_passkey…` (`hwk`).
+> - **Not foreseen:** the resumed PAR query and the Privacy page read the consent version too.
+
 **Origin:** H-005, H-006, H-011, H-012, H-017, H-124, residuals 2.1, P-5. **Where:** axiam. **Size:** M. **Model:** Sonnet (many small, separately specified items).
 
 **Do:** Work through the rows of `residuals-after-1.9.0.md` §1 named here and the open items of its §2.1. Add: console sign-in for deleting an organization; an issuer-only audience option for `private_key_jwt`; the resource on the consent page and in the consent record; suspended tenants refuse registrations; tokens narrowed to `axiam:m2m` are refused by `GetUser` and `ReactorAdmin`; nobody invites themself.

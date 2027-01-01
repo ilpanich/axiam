@@ -685,6 +685,23 @@ async fn inviting_needs_users_update() {
     assert!(w.mail.of_type("federation_link_invitation").is_empty());
 }
 
+/// N-028 — a managed account takes a further link only by somebody else's
+/// invitation, so a holder of `users:update` cannot invite themself.
+#[actix_rt::test]
+async fn nobody_invites_themself() {
+    let w = world().await;
+    let admin = w.user(w.tenant_id, "admin", None).await;
+    let admin_token = w.token(admin, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &admin_token, &idp, false).await;
+
+    let (status, body) = invite(&app, &admin_token, admin, &config_id).await;
+
+    assert_eq!(status, 400, "{body}");
+    assert!(w.mail.of_type("federation_link_invitation").is_empty());
+}
+
 // ---------------------------------------------------------------------------
 // Native ID-token link
 // ---------------------------------------------------------------------------

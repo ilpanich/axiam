@@ -65,6 +65,11 @@ export interface ConsentRequest {
    * request's order would record a version the release gate never matches.
    */
   scopes: string[];
+  /**
+   * The RFC 8707 target the request names, for `client` only: the answer then
+   * covers that target and no other.
+   */
+  resource?: string;
 }
 
 /**
@@ -95,7 +100,13 @@ export function parseConsentRequest(
     : params.get("redirect_uri") || undefined;
   return sensitive.length > 0
     ? { kind: "release", clientId, redirectUri, scopes: sensitive }
-    : { kind: "client", clientId, redirectUri, scopes: [...asked] };
+    : {
+        kind: "client",
+        clientId,
+        redirectUri,
+        scopes: [...asked],
+        resource: params.get("resource")?.trim() || undefined,
+      };
 }
 
 /** How many characters of a client's name the consent screen shows. */

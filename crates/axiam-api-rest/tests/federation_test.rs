@@ -4221,3 +4221,44 @@ async fn saml_entity_id_and_extra_acs_urls_are_validated_and_audited() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["metadata"]["changed"][0], "idp_entity_id");
 }
+
+/// P-5 — a name no verifier knows would refuse every sign-in through the
+/// provider, so it is refused when it is written.
+#[actix_rt::test]
+async fn an_unknown_algorithm_name_answers_400_on_create_and_update() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+    let created = create_test_config(&app, &token).await;
+    let id = created["id"].as_str().unwrap();
+
+    for (request, body) in [
+        (
+            test::TestRequest::post().uri("/api/v1/federation-configs"),
+            serde_json::json!({
+                "provider": "Typo",
+                "protocol": "OidcConnect",
+                "metadata_url": "https://idp.example.com/.well-known/openid-configuration",
+                "client_id": "typo-client",
+                "client_secret": "typo-secret",
+                "attribute_map": {},
+                "allowed_algorithms": ["RS256", "rs512"],
+            }),
+        ),
+        (
+            test::TestRequest::put().uri(&format!("/api/v1/federation-configs/{id}")),
+            serde_json::json!({ "allowed_algorithms": ["HS256"] }),
+        ),
+    ] {
+        let request = request
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .set_json(&body)
+            .to_request();
+        let resp = test::call_service(&app, request).await;
+        assert_eq!(resp.status().as_u16(), 400, "{body}");
+    }
+}

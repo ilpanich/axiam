@@ -858,6 +858,11 @@ pub struct GrantScopeConsent {
     /// record is written in the canonical order so that the same consent has
     /// one name.
     pub scopes: Vec<String>,
+    /// The RFC 8707 `resource` of the authorization request, if it names one.
+    /// Recorded for a self-registered client only, whose consent covers that
+    /// target and no other.
+    #[serde(default)]
+    pub resource: Option<String>,
 }
 
 /// The client a consent screen asks about.
@@ -1081,9 +1086,21 @@ pub async fn grant_oidc_scope_consent<C: Connection + Clone>(
                 ),
             }));
         }
+        // The gate `/oauth2/authorize` applies to the same value.
+        let resource = axiam_oauth2::resource::resolve_requested(
+            &client.allowed_resources,
+            body.resource.as_deref(),
+        )
+        .map_err(|_| {
+            AxiamApiError::from(AxiamError::Validation {
+                message: "this client may not address that resource, so consenting to it \
+                          would authorise nothing"
+                    .into(),
+            })
+        })?;
         (
             axiam_oauth2::external_consent::consent_type(&body.client_id),
-            axiam_oauth2::external_consent::version(&body.scopes),
+            axiam_oauth2::external_consent::version(&body.scopes, resource.as_deref()),
         )
     } else {
         // W7's lane, unchanged. Only the sensitive scopes, and in

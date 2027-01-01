@@ -101,6 +101,25 @@ async fn without_a_state_the_native_link_is_as_before() {
     assert_eq!(w.links_of(alice).await, 1);
 }
 
+/// N-025 — a deployment may end the state-less form: the age of the sign-in
+/// and the attempt are then always checked.
+#[actix_rt::test]
+async fn a_deployment_may_require_the_state() {
+    let mut w = world().await;
+    w.auth.require_native_link_state = true;
+    let admin = w.user(w.tenant_id, "admin", None).await;
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let okta = create_provider(&app, &w, &w.token(admin, w.tenant_id), &idp, true).await;
+    let alice = w.user(w.tenant_id, "alice", None).await;
+    let token = w.token(alice, w.tenant_id);
+    let nonce = fresh_nonce();
+    let id_token = earlier(&idp, "alice-1", &nonce);
+    let (status, body) = native(&app, &token, &okta, (&id_token, &nonce), Value::Null).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(w.links_of(alice).await, 0);
+}
+
 async fn begin(app: &impl TestApp, token: &str, provider: &str) -> (u16, Value) {
     let uri = format!("{NATIVE}/start");
     let body = json!({ "provider": provider });

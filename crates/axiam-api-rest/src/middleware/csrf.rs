@@ -173,7 +173,8 @@ fn is_csrf_exempt(path: &str) -> bool {
 // Middleware factory
 // ---------------------------------------------------------------------------
 
-/// Whether a request authenticates by bearer token ALONE.
+/// Whether a request authenticates by bearer token ALONE, under the `Bearer`
+/// or the `DPoP` scheme (RFC 9449 §7.1).
 ///
 /// Split out as a pure function so the condition can be pinned by tests: it is
 /// the exemption that decides whether CSRF validation runs at all, and the case
@@ -189,7 +190,10 @@ fn is_bearer_only(authorization: Option<&str>, has_session_cookie: bool) -> bool
     if has_session_cookie {
         return false;
     }
-    authorization.is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("bearer "))
+    authorization.is_some_and(|v| {
+        let v = v.trim_start().to_ascii_lowercase();
+        v.starts_with("bearer ") || v.starts_with("dpop ")
+    })
 }
 
 /// CSRF double-submit cookie middleware.
@@ -726,6 +730,15 @@ mod tests {
         assert!(!is_bearer_only(None, true));
         // Neither is some other scheme: only bearer tokens are non-ambient.
         assert!(!is_bearer_only(Some("Basic dXNlcjpwYXNz"), false));
+    }
+
+    // H-124 — a DPoP-scheme token is no more ambient than a bearer one: the
+    // caller has to sign a proof for it. Beside a session cookie it is checked.
+    #[test]
+    fn dpop_without_a_session_cookie_is_exempt_and_with_one_is_not() {
+        assert!(is_bearer_only(Some("DPoP eyJhbGciOi..."), false));
+        assert!(is_bearer_only(Some("  dpop eyJhbGciOi..."), false));
+        assert!(!is_bearer_only(Some("DPoP eyJhbGciOi..."), true));
     }
 
     // The exempt list and `permissions::PUBLIC_PATHS` are separate registries

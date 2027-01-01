@@ -368,7 +368,9 @@ pub async fn update<C: Connection + Clone>(
     security(("bearer" = []))
 )]
 pub async fn delete<C: Connection + Clone>(
-    user: AuthenticatedUser,
+    // N-042: it ends the caller's own account too (CONTRACT 34.11(a)), and is
+    // as weighty as creating an organization.
+    ConsoleSignIn(user): ConsoleSignIn,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,

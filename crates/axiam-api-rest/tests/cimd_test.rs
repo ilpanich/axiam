@@ -559,7 +559,7 @@ async fn a_cimd_client_completes_a_pkce_resource_flow_on_a_random_loopback_port(
         f,
         post,
         "/api/v1/account/consents/oidc-scopes",
-        json!({ "client_id": client_id, "scopes": ["openid", "profile"] })
+        json!({ "client_id": client_id, "scopes": ["openid", "profile"], "resource": MCP })
     );
     assert_eq!(status, 200, "{body}");
 
@@ -673,7 +673,7 @@ async fn a_deleted_cimd_client_rematerialises_without_its_refresh_tokens() {
         f,
         post,
         "/api/v1/account/consents/oidc-scopes",
-        json!({ "client_id": client_id, "scopes": ["openid", "profile"] })
+        json!({ "client_id": client_id, "scopes": ["openid", "profile"], "resource": MCP })
     );
     assert_eq!(status, 200, "{body}");
     let (_, location, body) = get_authorize!(app, f, query.clone());
@@ -755,7 +755,7 @@ async fn a_deleted_cimd_clients_code_is_void_after_it_rematerialises() {
         f,
         post,
         "/api/v1/account/consents/oidc-scopes",
-        json!({ "client_id": client_id, "scopes": ["openid", "profile"] })
+        json!({ "client_id": client_id, "scopes": ["openid", "profile"], "resource": MCP })
     );
     assert_eq!(status, 200, "{body}");
     let code_of = |location: Option<String>| {
@@ -1105,7 +1105,7 @@ async fn f13_a_plain_http_client_works_only_while_http_is_permitted() {
         f,
         post,
         "/api/v1/account/consents/oidc-scopes",
-        json!({ "client_id": client_id, "scopes": ["openid", "profile"] })
+        json!({ "client_id": client_id, "scopes": ["openid", "profile"], "resource": MCP })
     );
     assert_eq!(status, 200, "{body}");
     let code_of = |location: Option<String>| param(&location.unwrap(), "code").unwrap();

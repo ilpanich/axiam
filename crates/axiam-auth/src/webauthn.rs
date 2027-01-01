@@ -348,9 +348,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             .finish_passkey_registration(response, &reg_state)
             .map_err(|e| AuthError::WebauthnRegistration(e.to_string()))?;
 
-        // Default to SecurityKey; the API handler can override based
-        // on client-side attestation metadata if available.
-        let credential_type = WebauthnCredentialType::SecurityKey;
+        let credential_type = kind_of_passkey(&passkey);
 
         // credential_id as base64url-no-pad for external correlation.
         let credential_id_str = URL_SAFE_NO_PAD.encode(&passkey.cred_id()[..]);
@@ -603,7 +601,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         tenant_id: Uuid,
         state_token: &str,
         response: &PublicKeyCredential,
-    ) -> AxiamResult<(Uuid, Uuid)> {
+    ) -> AxiamResult<(Uuid, Uuid, WebauthnCredentialType)> {
         let (_sentinel_user_id, decoded_tenant_id, org_id, auth_state) =
             self.decode_state_token::<DiscoverableAuthentication>(
                 state_token,
@@ -654,20 +652,25 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         )
         .await?;
 
-        Ok((claimed_user_id, org_id))
+        Ok((
+            claimed_user_id,
+            org_id,
+            kind_of(auth_result.backup_eligible()),
+        ))
     }
 
     /// Complete passkey authentication.
     ///
     /// Verifies the authenticator assertion and updates the
     /// `last_used_at` timestamp on the matched credential. Returns the
-    /// authenticated `user_id` on success.
+    /// authenticated `user_id`, its organization and the kind of the
+    /// credential that signed (H-006) on success.
     pub async fn finish_authentication(
         &self,
         tenant_id: Uuid,
         state_token: &str,
         response: &PublicKeyCredential,
-    ) -> AxiamResult<(Uuid, Uuid)> {
+    ) -> AxiamResult<(Uuid, Uuid, WebauthnCredentialType)> {
         let (user_id, decoded_tenant_id, org_id, auth_state) =
             self.decode_state_token::<PasskeyAuthentication>(state_token, "webauthn_authenticate")?;
 
@@ -694,7 +697,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         )
         .await?;
 
-        Ok((user_id, org_id))
+        Ok((user_id, org_id, kind_of(auth_result.backup_eligible())))
     }
 
     /// What every verified assertion must also do before it may sign anyone
@@ -1272,7 +1275,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
                 user_id,
                 credential_id: credential_id_str,
                 name: credential_name.to_string(),
-                credential_type: WebauthnCredentialType::SecurityKey,
+                credential_type: kind_of_passkey(&passkey),
                 passkey_json: passkey_json_enc,
                 aaguid,
                 attestation_format,
@@ -1398,6 +1401,26 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         )
         .await
     }
+}
+
+/// H-006: a credential the authenticator may back up (a synced passkey) is a
+/// [`WebauthnCredentialType::Passkey`], reported as `swk`; one bound to its
+/// device is a `SecurityKey`, reported as `hwk`.
+fn kind_of(backup_eligible: bool) -> WebauthnCredentialType {
+    if backup_eligible {
+        WebauthnCredentialType::Passkey
+    } else {
+        WebauthnCredentialType::SecurityKey
+    }
+}
+
+/// [`kind_of`] a newly registered passkey. `webauthn-rs` exposes the flag only
+/// through the passkey's serialised form.
+fn kind_of_passkey(passkey: &Passkey) -> WebauthnCredentialType {
+    kind_of(
+        serde_json::to_value(passkey)
+            .is_ok_and(|v| v["cred"]["backup_eligible"] == serde_json::Value::Bool(true)),
+    )
 }
 
 /// Derive `(aaguid, attestation_format)` (D6) from an `AttestedPasskey`.

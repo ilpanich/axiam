@@ -858,3 +858,37 @@ async fn l2_tenant_and_organization_deletes_reload_for_an_anchored_signing_ca() 
     assert_eq!(after_tenant, 3, "the tenant delete reloads the anchors");
     assert_eq!(after_org, 4, "the organization delete reloads the anchors");
 }
+
+/// N-042 — deleting an organization ends the caller's own account too, so it
+/// takes a console sign-in, as creating one does: a token AXIAM minted for an
+/// OAuth2 client is refused and changes nothing.
+#[actix_rt::test]
+async fn a_client_token_cannot_delete_the_organization() {
+    let fx = fixture(false).await;
+    let auth = test_auth_config();
+    let app = app!(fx.db, auth);
+    let (admin_token, _) = sign_in(&app, fx.org_id, fx.org_tenant, "admin")
+        .await
+        .expect("the administrator signs in");
+    let claims = axiam_auth::token::validate_access_token(&admin_token, &auth)
+        .unwrap()
+        .0;
+    let client_token = axiam_auth::token::AccessTokenSpec::user(
+        claims.sub.parse().unwrap(),
+        fx.org_tenant,
+        fx.org_id,
+        claims.jti.clone(),
+    )
+    .client_id(Some("oa_app"))
+    .issue(&auth)
+    .unwrap();
+
+    let path = format!("/api/v1/organizations/{}", fx.org_id);
+    let (status, body) = send(&app, Method::DELETE, &path, &client_token, None).await;
+
+    assert_eq!(status, 403, "{body}");
+    SurrealOrganizationRepository::new(fx.db.clone())
+        .get_by_id(fx.org_id)
+        .await
+        .expect("the organization is still there");
+}

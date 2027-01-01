@@ -1587,6 +1587,13 @@ pub async fn native_link<C: Connection + Clone>(
     if b.state.as_deref() == Some("") {
         return Err(validation_err("state must not be empty"));
     }
+    // N-025: without a `state` neither the sign-in's age nor the attempt is
+    // checked; a deployment whose apps all send it may insist.
+    if b.state.is_none() && state.auth_config.require_native_link_state {
+        return Err(validation_err(
+            "state is required: call /native/start and send its state with the ID token",
+        ));
+    }
     require_link_step_up(
         &state,
         &user,
@@ -1799,6 +1806,11 @@ pub async fn create_invitation<C: Connection + Clone>(
         .await?;
     let body = read_or_return!(body);
     let target_id = path.into_inner();
+    // N-028: an account managed by its provider takes a further link only by
+    // somebody else's invitation.
+    if target_id == user.user_id {
+        return Err(validation_err("you cannot invite your own account"));
+    }
     let tenant_id = user.tenant_id;
     let target = state.user_repo.get_by_id(tenant_id, target_id).await?;
     if matches!(target.status, UserStatus::Deleted | UserStatus::Anonymized) {

@@ -358,6 +358,11 @@ impl ProviderIdTokenGrant {
     pub fn organization_id(&self) -> Uuid {
         self.client.organization_id
     }
+
+    /// The RFC 8707 target of this sign-in, if it named one.
+    pub fn resource(&self) -> Option<&str> {
+        self.resource.as_deref()
+    }
 }
 
 /// Where the sign-in came from, for the session row. Both values are already

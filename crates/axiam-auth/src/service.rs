@@ -14,6 +14,7 @@ use axiam_core::models::session::{Amr, AuthenticationEvidence, CreateSession, Se
 use axiam_core::models::settings::{LockoutPolicy, MfaPolicy, PasswordPolicy};
 use axiam_core::models::tenant_settings::SharedTenantSettings;
 use axiam_core::models::user::{UpdateUser, User, UserStatus};
+use axiam_core::models::webauthn_credential::WebauthnCredentialType;
 use axiam_core::repository::{
     FederationLinkRepository, PasswordHistoryRepository, RefreshTokenRepository, SessionRepository,
     UserRepository, WebauthnCredentialRepository,
@@ -1681,13 +1682,22 @@ impl<
         tenant_id: Uuid,
         state_token: &str,
         response: &PublicKeyCredential,
-        evidence: AuthenticationEvidence,
+        mut evidence: AuthenticationEvidence,
         ip_address: Option<String>,
         user_agent: Option<String>,
     ) -> AxiamResult<LoginOutput> {
-        let (user_id, org_id, credential_version) = self
+        let (user_id, org_id, credential_version, kind) = self
             .finish_webauthn_authentication(webauthn, tenant_id, state_token, response)
             .await?;
+        // H-006: the caller cannot know which credential will sign, so a synced
+        // passkey's possession method is corrected here.
+        if kind == WebauthnCredentialType::Passkey {
+            for method in &mut evidence.amr {
+                if *method == Amr::Hwk {
+                    *method = Amr::Swk;
+                }
+            }
+        }
         self.create_session_and_tokens(
             user_id,
             tenant_id,
@@ -1703,7 +1713,8 @@ impl<
     /// The WebAuthn second-factor finish: refuse a ceremony whose challenge
     /// predates the user's last credential change, then verify the assertion
     /// ([`WebauthnService::finish_authentication`]). Returns the
-    /// authenticated `(user_id, org_id, credential_version)`; the version is
+    /// authenticated `(user_id, org_id, credential_version, kind)`, the kind
+    /// being the signing credential's; the version is
     /// the one [`Self::create_session_and_tokens`] must be given (SR10-1).
     ///
     /// `start_authentication` checks the credential epoch when the ceremony
@@ -1720,7 +1731,7 @@ impl<
         tenant_id: Uuid,
         state_token: &str,
         response: &PublicKeyCredential,
-    ) -> AxiamResult<(Uuid, Uuid, i64)> {
+    ) -> AxiamResult<(Uuid, Uuid, i64, WebauthnCredentialType)> {
         let (user_id, state_tenant_id, issued) =
             webauthn.authentication_state_issue(state_token)?;
         if state_tenant_id != tenant_id {
@@ -1738,7 +1749,7 @@ impl<
         // carries one, else the one just read (equal when both exist: the
         // check above refused any other). Handed to the session write.
         let credential_version = issued.credential_version.unwrap_or(user.credential_version);
-        let (user_id, org_id) = webauthn
+        let (user_id, org_id, kind) = webauthn
             .finish_authentication(tenant_id, state_token, response)
             .await?;
         // SA-43: the assertion proves possession; whether the account may sign
@@ -1759,7 +1770,7 @@ impl<
         {
             return Err(AuthError::InvalidCredentials.into());
         }
-        Ok((user_id, org_id, credential_version))
+        Ok((user_id, org_id, credential_version, kind))
     }
 
     fn mfa_keyring(&self) -> Result<&AtRestKeyring, AuthError> {

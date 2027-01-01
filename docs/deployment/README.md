@@ -2312,6 +2312,17 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   username. **Act** if a relying party or SAML service provider reads such a username: let the person verify the
   address, or map another attribute (`sub`, `email`). **Act** if a downstream application matches SCIM accounts on
   `userName`: new ones for such a person carry the AXIAM user id.
+- **Sessions and OAuth2.** Deleting an organization needs a console sign-in (`403` otherwise). gRPC `GetUser` and
+  `ReactorAdminService` refuse a user token narrowed to `axiam:m2m`. A self-registered application asks for
+  consent once more when it names a `resource`; consents on record keep covering requests without one. Synced
+  passkeys report `amr` `swk`. The bootstrap password must meet the default policy (12 characters, upper case,
+  lower case, digit). **Act** if a script deletes organizations or calls those gRPC methods with such a token
+  (use a console sign-in or a service account), if a relying party requires `amr` `hwk` for a passkey, if a
+  provider's `allowed_algorithms` holds a misspelt name (the next update of that field must correct it), if
+  your bootstrap automation uses a weaker password, or if you record consent from a page of your own (send
+  the request's `resource` with it, or the authorization is refused). Optional, off by default:
+  `AXIAM__AUTH__PRIVATE_KEY_JWT_ISSUER_AUDIENCE_ONLY` (client assertions name the issuer only, RFC 7523bis) and
+  `AXIAM__AUTH__REQUIRE_NATIVE_LINK_STATE` (the native federation link requires `state`).
 
 ### Who vouches for an email address
 

@@ -436,6 +436,19 @@ pub struct AuthConfig {
     /// refused either way. Set from `AXIAM__AUTH__REQUIRE_ACCESS_TOKEN_TYP`.
     #[serde(default = "default_true")]
     pub require_access_token_typ: bool,
+    /// Accept a `private_key_jwt` client assertion only when its `aud` is the
+    /// issuer identifier (RFC 7523bis), not the token endpoint. FAPI 2.0
+    /// clients are held to that anyway; this extends it to every client.
+    /// Default `false`, which keeps today's behaviour. Set from
+    /// `AXIAM__AUTH__PRIVATE_KEY_JWT_ISSUER_AUDIENCE_ONLY`.
+    #[serde(default)]
+    pub private_key_jwt_issuer_audience_only: bool,
+    /// Require the `state` of `/native/start` on a native federation link, so
+    /// that the ID token's age and the link attempt are checked. Default
+    /// `false`, which still admits apps written before `state` existed. Set
+    /// from `AXIAM__AUTH__REQUIRE_NATIVE_LINK_STATE`.
+    #[serde(default)]
+    pub require_native_link_state: bool,
     /// When `true` (default), all auth cookies are marked `Secure` and are
     /// therefore sent only over HTTPS. Set `AXIAM__AUTH__COOKIE_SECURE=false`
     /// **only** in local HTTP development (e.g. http://localhost) — **never**
@@ -592,6 +605,8 @@ impl std::fmt::Debug for AuthConfig {
                 at_rest_format
                 allow_missing_aud_as_user
                 require_access_token_typ
+                private_key_jwt_issuer_audience_only
+                require_native_link_state
                 cookie_secure
                 mfa_challenge_lifetime_secs
                 totp_issuer
@@ -1009,6 +1024,8 @@ impl Default for AuthConfig {
             allow_missing_aud_as_user: false,
             // SA-03 (N10, D-7): strict from the first release that ships it.
             require_access_token_typ: true,
+            private_key_jwt_issuer_audience_only: false,
+            require_native_link_state: false,
             cookie_secure: true,
             mfa_challenge_lifetime_secs: 300,
             totp_issuer: "AXIAM".into(),

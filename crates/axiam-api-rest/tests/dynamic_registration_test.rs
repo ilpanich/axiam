@@ -726,7 +726,7 @@ async fn an_inspector_shaped_registration_can_complete_a_pkce_resource_flow() {
         f,
         post,
         "/api/v1/account/consents/oidc-scopes",
-        json!({ "client_id": client_id, "scopes": ["openid", "profile"] })
+        json!({ "client_id": client_id, "scopes": ["openid", "profile"], "resource": MCP })
     );
     assert_eq!(status, 200, "{body}");
 
@@ -1997,7 +1997,7 @@ async fn t613_a_withdrawn_scope_is_gone_from_an_existing_dcr_clients_next_refres
         f,
         post,
         "/api/v1/account/consents/oidc-scopes",
-        json!({ "client_id": client_id, "scopes": ["openid", "profile"] })
+        json!({ "client_id": client_id, "scopes": ["openid", "profile"], "resource": MCP })
     );
     assert_eq!(status, 200);
     let (_, location) = get_authorize!(
@@ -2200,7 +2200,7 @@ async fn rfc7592_deletion_revokes_an_issued_refresh_token() {
         f,
         post,
         "/api/v1/account/consents/oidc-scopes",
-        json!({ "client_id": client_id, "scopes": ["openid", "profile"] })
+        json!({ "client_id": client_id, "scopes": ["openid", "profile"], "resource": MCP })
     );
     assert_eq!(status, 200);
     let challenge = pkce_challenge(VERIFIER);
@@ -3103,7 +3103,7 @@ macro_rules! consented_code {
             $f,
             post,
             "/api/v1/account/consents/oidc-scopes",
-            json!({ "client_id": $client, "scopes": $scopes })
+            json!({ "client_id": $client, "scopes": $scopes, "resource": MCP })
         );
         assert_eq!(status, 200, "{body}");
         let (_, location) = get_authorize!(
@@ -3465,7 +3465,7 @@ async fn ta_68_an_algorithm_axiam_does_not_sign_is_dropped() {
         f,
         post,
         "/api/v1/account/consents/oidc-scopes",
-        json!({ "client_id": client_id, "scopes": ["openid", "profile"] })
+        json!({ "client_id": client_id, "scopes": ["openid", "profile"], "resource": MCP })
     );
     assert_eq!(status, 200, "{body}");
     let query = format!(
@@ -3494,4 +3494,118 @@ async fn ta_68_an_algorithm_axiam_does_not_sign_is_dropped() {
     let (status, _, updated) = manage!(app, put, &uri, bearer(&token), Some(update));
     assert_eq!(status, 200, "{updated}");
     assert!(updated.get(ALG).is_none(), "{updated}");
+}
+
+// ---------------------------------------------------------------------------
+// N-098, residual 2.1, N-044
+// ---------------------------------------------------------------------------
+
+/// N-098 — a suspended tenant takes no registration.
+#[actix_rt::test]
+async fn a_suspended_tenant_takes_no_registration() {
+    let f = setup().await;
+    set_org_settings(&f, anonymous_policy()).await.unwrap();
+    let app = test_app!(f);
+    f.db.query("UPDATE type::record('tenant', $id) SET status = 'Suspended'")
+        .bind(("id", f.tenant_id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+    let (status, body) = register!(app, f, inspector_registration());
+    assert_eq!(status, 403, "{body}");
+}
+
+/// Without an absolute issuer URL no client assertion is ever accepted, so a
+/// registration that could only authenticate with one is refused.
+#[actix_rt::test]
+async fn private_key_jwt_needs_a_usable_issuer_to_be_registered() {
+    let mut f = setup().await;
+    f.auth.oauth2_issuer_url = String::new();
+    set_org_settings(&f, anonymous_policy()).await.unwrap();
+    let app = test_app!(f);
+    let mut body = inspector_registration();
+    body["token_endpoint_auth_method"] = json!("private_key_jwt");
+    body["jwks_uri"] = json!("https://client.example.com/jwks.json");
+
+    let (status, answer) = register!(app, f, body);
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(answer["error"], "invalid_client_metadata", "{answer}");
+
+    let (status, answer) = register!(app, f, inspector_registration());
+    assert_eq!(status, 201, "other methods are untouched: {answer}");
+}
+
+/// N-044 — the consent names the RFC 8707 resource: a client the user allowed
+/// for one target asks again for another.
+#[actix_rt::test]
+async fn d4_the_consent_covers_the_resource_it_was_given_for() {
+    const OTHER: &str = "https://other.example.com/mcp";
+    let f = setup().await;
+    set_org_settings(
+        &f,
+        SetOrgSettings {
+            external_client_allowed_resources: vec![MCP.into(), OTHER.into()],
+            ..anonymous_policy()
+        },
+    )
+    .await
+    .unwrap();
+    let app = test_app!(f);
+    let (_, registered) = register!(app, f, inspector_registration());
+    let client_id = registered["client_id"].as_str().unwrap().to_owned();
+    let challenge = pkce_challenge(VERIFIER);
+    let authorize = |resource: Option<&str>| {
+        let resource = resource
+            .map(|r| format!("&resource={r}"))
+            .unwrap_or_default();
+        format!(
+            "response_type=code&client_id={client_id}&redirect_uri={INSPECTOR_CALLBACK}\
+             &scope=openid&code_challenge={challenge}&code_challenge_method=S256{resource}"
+        )
+    };
+    let consent = |resource: Option<&str>| json!({ "client_id": client_id, "scopes": ["openid"], "resource": resource });
+    macro_rules! gets_code {
+        ($resource:expr) => {{
+            let (_, location) = get_authorize!(app, f, authorize($resource));
+            let location = location.unwrap();
+            let code = param(&location, "code").is_some();
+            assert!(code || location.contains("consent"), "{location}");
+            code
+        }};
+    }
+
+    // A record without a resource, as every record written before this one.
+    let (status, body) = admin!(
+        app,
+        f,
+        post,
+        "/api/v1/account/consents/oidc-scopes",
+        consent(None)
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(gets_code!(None), "it still covers what it covered");
+    assert!(!gets_code!(Some(MCP)), "and no target it never named");
+
+    let (status, body) = admin!(
+        app,
+        f,
+        post,
+        "/api/v1/account/consents/oidc-scopes",
+        consent(Some(MCP))
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(gets_code!(Some(MCP)));
+    assert!(!gets_code!(Some(OTHER)), "allowed for one target only");
+
+    // A target the client may not address is not recorded.
+    let (status, body) = admin!(
+        app,
+        f,
+        post,
+        "/api/v1/account/consents/oidc-scopes",
+        consent(Some("https://elsewhere.example.com/"))
+    );
+    assert_eq!(status, 400, "{body}");
 }

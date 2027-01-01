@@ -37,6 +37,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already collide keep working. A username that contains `@` is no longer passed to connected services (OIDC and gRPC `preferred_username`, the SAML `username` attribute, outbound SCIM `userName`)
   unless it is the account's own verified or assigned address, or the directory or SCIM manages the account; a
   downstream SCIM account that has to be created gets the AXIAM user id as `userName` instead.
+- **Breaking.** Low findings on sessions and OAuth2. Deleting an organization needs a console sign-in. A user
+  token narrowed to `axiam:m2m` is refused by gRPC `GetUser` and `ReactorAdminService`. Nobody can send a
+  federation link invitation to themself. A suspended tenant takes no dynamic registration. A provider's
+  `allowed_algorithms` with an unknown name is `400`, and the first administrator's password must meet the
+  default password policy. A self-registered client's consent now names the RFC 8707 `resource`, so it asks again
+  for a target it was never shown. A synced passkey signs in with `amr` `swk`, not `hwk`. Also: a DPoP `jti` is
+  at most 256 bytes and a proof is spent across tenants, a DPoP call without cookies is not refused as CSRF,
+  `end_session` answers `400` for an ID token of another tenant, and `private_key_jwt` cannot be registered
+  without a usable issuer. Two new options, off by default: `AXIAM__AUTH__PRIVATE_KEY_JWT_ISSUER_AUDIENCE_ONLY`
+  and `AXIAM__AUTH__REQUIRE_NATIVE_LINK_STATE`.
 - **Breaking.** A CIBA `login_hint` identifies a person by an email address only where somebody vouches for it. A
   hint with an `@` is now looked up as an address and no longer as a username first, and names an account only if
   the address is verified or was assigned by an administrator, SCIM or the directory. Until now a person who had

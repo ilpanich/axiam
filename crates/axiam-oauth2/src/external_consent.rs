@@ -76,11 +76,20 @@ pub fn consent_type(client_id: &str) -> String {
 /// An empty scope set yields `"client:"`, which is a perfectly good version —
 /// a client that asked for nothing still asked to act as the user, and that is
 /// the thing being consented to.
-pub fn version(scopes: &[String]) -> String {
+///
+/// N-044: a request that names an RFC 8707 `resource` adds it, quoted, in its
+/// normalised form. A scope token cannot contain `"`, so the two parts cannot
+/// be confused, and a record written without a resource (every record written
+/// before this) keeps covering exactly the requests that name none.
+pub fn version(scopes: &[String], resource: Option<&str>) -> String {
     let mut canonical: Vec<&str> = scopes.iter().map(String::as_str).collect();
     canonical.sort_unstable();
     canonical.dedup();
-    format!("{VERSION_PREFIX}{}", canonical.join(" "))
+    let version = format!("{VERSION_PREFIX}{}", canonical.join(" "));
+    match resource {
+        Some(resource) => format!("{version} \"{resource}\""),
+        None => version,
+    }
 }
 
 /// What the caller resolved about this request's D4 consent.
@@ -176,16 +185,20 @@ mod tests {
     #[test]
     fn the_version_is_the_scope_set_and_not_its_spelling() {
         assert_eq!(
-            version(&scopes(&["profile", "openid"])),
-            version(&scopes(&["openid", "profile", "openid"]))
+            version(&scopes(&["profile", "openid"]), None),
+            version(&scopes(&["openid", "profile", "openid"]), None)
         );
         assert_ne!(
-            version(&scopes(&["openid"])),
-            version(&scopes(&["openid", "profile"])),
+            version(&scopes(&["openid"]), None),
+            version(&scopes(&["openid", "profile"]), None),
             "a client that later asks for more must re-prompt rather than inherit"
         );
-        assert_eq!(version(&scopes(&["openid"])), "client:openid");
-        assert_eq!(version(&[]), "client:");
+        assert_eq!(version(&scopes(&["openid"]), None), "client:openid");
+        assert_eq!(
+            version(&scopes(&["openid"]), Some("https://a.example/mcp")),
+            "client:openid \"https://a.example/mcp\""
+        );
+        assert_eq!(version(&[], None), "client:");
     }
 
     /// The two gates share a namespace and must stay distinguishable inside

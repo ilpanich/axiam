@@ -17,6 +17,7 @@ const CLIENT_PREFIX = "client:";
 interface ApplicationConsent {
   clientId: string;
   scopes: string[];
+  resources: string[];
   since: string;
   /** Its access rests on the consent, and ends with it. */
   external: boolean;
@@ -32,13 +33,19 @@ function byApplication(records: ConsentRecord[]): ApplicationConsent[] {
     if (!withdrawable || !consent_type.startsWith(CONSENT_PREFIX)) continue;
     const clientId = consent_type.slice(CONSENT_PREFIX.length);
     const external = version.startsWith(CLIENT_PREFIX);
-    const scopes = (external ? version.slice(CLIENT_PREFIX.length) : version)
+    // A quoted part is the RFC 8707 target the consent was given for.
+    const parts = (external ? version.slice(CLIENT_PREFIX.length) : version)
       .split(" ")
       .filter(Boolean);
+    const scopes = parts.filter((part) => !part.startsWith('"'));
+    const resources = parts
+      .filter((part) => part.startsWith('"'))
+      .map((part) => part.replaceAll('"', ""));
     const seen = found.get(clientId);
     found.set(clientId, {
       clientId,
       scopes: [...new Set([...(seen?.scopes ?? []), ...scopes])],
+      resources: [...new Set([...(seen?.resources ?? []), ...resources])],
       since:
         seen && Date.parse(seen.since) < Date.parse(accepted_at)
           ? seen.since
@@ -79,6 +86,9 @@ function ApplicationRow({
         <p className="text-muted-foreground break-words">
           {consent.scopes.length > 0
             ? `Allowed: ${consent.scopes.join(", ")}. `
+            : ""}
+          {consent.resources.length > 0
+            ? `For: ${consent.resources.join(", ")}. `
             : ""}
           Since {formatDate(consent.since)}
         </p>

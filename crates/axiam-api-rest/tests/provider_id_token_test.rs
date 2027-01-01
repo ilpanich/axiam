@@ -2075,7 +2075,7 @@ async fn f07_a_native_grant_lasts_as_long_as_the_consent() {
                 tenant_id: f.tenant_id,
                 user_id,
                 consent_type: consent_type.clone(),
-                version: axiam_oauth2::external_consent::version(&["openid".into()]),
+                version: axiam_oauth2::external_consent::version(&["openid".into()], None),
                 ip_address: None,
                 user_agent: None,
             },

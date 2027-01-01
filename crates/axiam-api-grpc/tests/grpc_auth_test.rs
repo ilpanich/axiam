@@ -1398,3 +1398,37 @@ async fn grpc_an_ordinary_caller_can_still_introspect_an_rpt() {
     .await
     .expect("an ordinary caller may introspect an RPT");
 }
+
+/// N-106 — a user's token narrowed to `axiam:m2m` (RFC 8693) is refused on
+/// `GetUser`, as REST refuses it everywhere, the caller's own record included.
+#[tokio::test]
+async fn grpc_get_user_refuses_a_user_token_narrowed_to_m2m() {
+    let (db, tenant_id, user_id) = setup().await;
+    let auth_config = test_auth_config();
+    let token = axiam_auth::token::AccessTokenSpec::user(
+        user_id,
+        tenant_id,
+        Uuid::new_v4(),
+        Uuid::new_v4().to_string(),
+    )
+    .aud(axiam_auth::token::AUD_M2M)
+    .issue(&auth_config)
+    .unwrap();
+    let (endpoint, _shutdown) = start_test_server(
+        &db,
+        make_engine(&db),
+        SurrealUserRepository::new(db.clone()),
+        auth_config,
+    )
+    .await;
+    let mut client = user_client_with!(endpoint, token);
+
+    let status = client
+        .get_user(GetUserRequest {
+            tenant_id: tenant_id.to_string(),
+            user_id: user_id.to_string(),
+        })
+        .await
+        .expect_err("a narrowed user token is no service account");
+    assert_eq!(status.code(), tonic::Code::PermissionDenied);
+}

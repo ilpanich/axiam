@@ -165,6 +165,16 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "https://admin.acme.dev",
           ],
           [
+            "AXIAM__AUTH__PRIVATE_KEY_JWT_ISSUER_AUDIENCE_ONLY",
+            "Accept a `private_key_jwt` client assertion only when its `aud` is the issuer, as a string (RFC 7523bis). Default `false`: the token endpoint URL and an array are accepted too, except for `fapi2` clients. Turn it on once every client names the issuer.",
+            "true",
+          ],
+          [
+            "AXIAM__AUTH__REQUIRE_NATIVE_LINK_STATE",
+            "Refuse `POST /api/v1/users/me/federation-links/native` without a `state`. Default `false`, for apps written before `/native/start` existed; without a `state` neither the age of the provider sign-in nor the attempt is checked.",
+            "true",
+          ],
+          [
             "AXIAM__AUTH__TRUST_FORWARDED_CLIENT_CERT",
             "Accept an `X-Client-Certificate` header as device identity when the connection has no TLS-verified client certificate. **Off by default, and it should stay off unless a proxy you operate terminates mTLS and overwrites that header on every request.** A certificate is public data and the header path cannot prove possession of the private key, so wherever anything but that proxy can reach the listener, anyone holding a copy of an enrolled device's certificate authenticates as that device. Native mTLS is unaffected — a certificate rustls verified on the connection is always preferred and this setting is not consulted.",
             "false",

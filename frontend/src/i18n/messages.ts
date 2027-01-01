@@ -148,6 +148,7 @@ const en = {
   consentAppId: "Identifier",
   consentReturnsTo: "After you answer, you go back to",
   consentReturnsToOneOf: "After you answer, you go back to one of these",
+  consentResource: "It asks for access to this service",
   consentNameUnavailable: "The name of this application could not be loaded. Treat it as unverified.",
   consentClientReach:
     "Allowing it also lets it use this sign-in service in your name, with the permissions you have here. The list below does not limit that.",
@@ -301,6 +302,7 @@ const it: Bundle = {
   consentAppId: "Identificativo",
   consentReturnsTo: "Dopo la risposta torni a",
   consentReturnsToOneOf: "Dopo la risposta torni a uno di questi indirizzi",
+  consentResource: "Chiede l'accesso a questo servizio",
   consentNameUnavailable: "Impossibile caricare il nome di questa applicazione. Considerala non verificata.",
   consentClientReach:
     "Se lo consenti, potrà anche usare questo servizio di accesso a tuo nome, con le autorizzazioni che hai qui. L'elenco qui sotto non lo limita.",
@@ -451,6 +453,7 @@ const fr: Bundle = {
   consentAppId: "Identifiant",
   consentReturnsTo: "Après votre réponse, vous retournez à",
   consentReturnsToOneOf: "Après votre réponse, vous retournez à l'une de ces adresses",
+  consentResource: "Elle demande l'accès à ce service",
   consentNameUnavailable: "Impossible de charger le nom de cette application. Considérez-la comme non vérifiée.",
   consentClientReach:
     "Si vous l'autorisez, elle peut aussi utiliser ce service de connexion en votre nom, avec les droits que vous y avez. La liste ci-dessous ne limite pas cet accès.",
@@ -605,6 +608,7 @@ const de: Bundle = {
   consentAppId: "Kennung",
   consentReturnsTo: "Nach Ihrer Antwort kehren Sie zurück zu",
   consentReturnsToOneOf: "Nach Ihrer Antwort kehren Sie zu einer dieser Adressen zurück",
+  consentResource: "Sie verlangt Zugriff auf diesen Dienst",
   consentNameUnavailable: "Der Name dieser Anwendung konnte nicht geladen werden. Behandeln Sie sie als ungeprüft.",
   consentClientReach:
     "Mit Ihrer Zustimmung kann sie auch diesen Anmeldedienst in Ihrem Namen nutzen, mit den Berechtigungen, die Sie hier haben. Die folgende Liste schränkt das nicht ein.",
@@ -755,6 +759,7 @@ const es: Bundle = {
   consentAppId: "Identificador",
   consentReturnsTo: "Después de responder, vuelves a",
   consentReturnsToOneOf: "Después de responder, vuelves a una de estas direcciones",
+  consentResource: "Pide acceso a este servicio",
   consentNameUnavailable: "No se pudo cargar el nombre de esta aplicación. Trátala como no verificada.",
   consentClientReach:
     "Si lo autorizas, también podrá usar este servicio de inicio de sesión en tu nombre, con los permisos que tienes aquí. La lista siguiente no limita ese acceso.",

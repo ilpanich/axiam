@@ -2919,3 +2919,35 @@ async fn sr6_1_a_client_minted_token_cannot_delete_its_own_account() {
         "admin on another user keeps a client-minted token"
     );
 }
+
+/// H-011 — suspension ends the tenant's sessions with the status write; the
+/// cookie path still asks, so that a session written beside it earns no code.
+#[actix_rt::test]
+async fn a_session_of_a_suspended_tenant_earns_no_code_on_the_cookie_path() {
+    let (db, org_id, tenant_id, user_id) = setup_db().await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
+    let client_id = create_client(&app, &jwt, plain_client(true)).await;
+    let op_cookie = sign_in(&app, org_id, tenant_id).await;
+    // The row alone: the repository's own suspension would end the session.
+    db.query("UPDATE type::record('tenant', $id) SET status = 'Suspended'")
+        .bind(("id", tenant_id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+    let resp = anonymous_authorize(
+        &app,
+        &inline_query(&client_id, tenant_id),
+        Some(&format!("axiam_op_session={op_cookie}")),
+    )
+    .await;
+    let location = resp
+        .headers()
+        .get("Location")
+        .map(|v| v.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    assert!(!location.contains("code="), "a code was issued: {location}");
+}

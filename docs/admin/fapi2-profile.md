@@ -118,6 +118,16 @@ POST /api/v1/oauth2-clients
 }
 ```
 
+### The audience
+
+A `fapi2` client's assertion names the issuer, as a single string. Any other
+client may also name the token endpoint URL, or send an array. RFC 7523bis makes
+the issuer the only audience;
+`AXIAM__AUTH__PRIVATE_KEY_JWT_ISSUER_AUDIENCE_ONLY=true` holds every client to
+that. Dynamic registration and client ID metadata documents refuse
+`private_key_jwt` on a server with no usable issuer URL, which could accept no
+assertion.
+
 ### Where the keys come from — exactly one source
 
 RFC 7591 §2 permits `jwks` **or** `jwks_uri`, never both. Registering both is

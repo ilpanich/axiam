@@ -902,10 +902,14 @@ fn authentication_amr() -> Vec<Amr> {
 /// The credential is the only factor, so `mfa` is **not** claimed. `user` is,
 /// and truthfully: this ceremony requires user verification unconditionally
 /// (`WebauthnUserVerification` does not relax it here), so a PIN or biometric
-/// was performed rather than mere presence. `hwk` + `user` is what
-/// `acr_for` reads as multi-factor.
-fn discoverable_authentication_amr() -> Vec<Amr> {
-    vec![Amr::Hwk, Amr::User]
+/// was performed rather than mere presence. `hwk` + `user`, or `swk` + `user`
+/// for a synced passkey (H-006), is what `acr_for` reads as multi-factor.
+fn discoverable_authentication_amr(kind: WebauthnCredentialType) -> Vec<Amr> {
+    let possession = match kind {
+        WebauthnCredentialType::Passkey => Amr::Swk,
+        WebauthnCredentialType::SecurityKey => Amr::Hwk,
+    };
+    vec![possession, Amr::User]
 }
 
 /// `POST /api/v1/auth/webauthn/authenticate/start`
@@ -1141,7 +1145,7 @@ pub async fn finish_discoverable_authentication<C: Connection + Clone>(
     let tenant_id = peek_tenant_id(&b.state_token)?;
     attribute_ceremony(&state, &req, &b.state_token);
 
-    let (user_id, org_id) = state
+    let (user_id, org_id, kind) = state
         .webauthn
         .webauthn_service
         .finish_discoverable_authentication(tenant_id, &b.state_token, &b.response)
@@ -1189,7 +1193,7 @@ pub async fn finish_discoverable_authentication<C: Connection + Clone>(
             client_ip(&req),
             user_agent(&req),
             // X7.2 — see `discoverable_authentication_amr`.
-            AuthenticationEvidence::now(discoverable_authentication_amr()),
+            AuthenticationEvidence::now(discoverable_authentication_amr(kind)),
             // SR10-1: the version of the user row read after the assertion
             // verified; the session write refuses if a reset moved it since.
             Some(user.credential_version),
@@ -1392,8 +1396,12 @@ mod setup_registration_evidence_tests {
              guarantee, so it must not be claimed"
         );
 
-        let usernameless = discoverable_authentication_amr();
+        let usernameless = discoverable_authentication_amr(WebauthnCredentialType::SecurityKey);
         assert_eq!(usernameless, vec![Amr::Hwk, Amr::User]);
+        // H-006: a synced passkey is a software key, and as multi-factor.
+        let synced = discoverable_authentication_amr(WebauthnCredentialType::Passkey);
+        assert_eq!(synced, vec![Amr::Swk, Amr::User]);
+        assert_eq!(acr_for(&synced), Acr::MultiFactor);
         assert_eq!(acr_for(&usernameless), Acr::MultiFactor);
         assert!(
             !usernameless.contains(&Amr::Pwd),

@@ -104,6 +104,8 @@ fn test_auth_config(lifetime: u64) -> AuthConfig {
         hash_acquire_timeout_secs: 5,
         session_validation_cache_ttl_secs: 0,
         require_access_token_typ: true,
+        private_key_jwt_issuer_audience_only: false,
+        require_native_link_state: false,
     }
 }
 

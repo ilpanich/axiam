@@ -190,14 +190,19 @@ pub async fn materialise_if_cimd<C: Connection + Clone>(
         &settings.oidc,
     )
     .await
-    .map(|mut validated| {
+    .and_then(|mut validated| {
         // #1109, TA-68 — only an algorithm this deployment signs is registered,
         // on the first fetch and on every later one.
         validated.create.id_token_signed_response_alg = id_token_alg::keep_available(
             validated.create.id_token_signed_response_alg,
             &state.auth_config,
         );
-        validated
+        axiam_oauth2::private_key_jwt::ensure_assertions_verifiable(
+            validated.create.token_endpoint_auth_method,
+            &state.auth_config,
+        )
+        .map_err(cimd::CimdError::Refused)?;
+        Ok(validated)
     }) {
         Ok(validated) => validated,
         Err(e) => {

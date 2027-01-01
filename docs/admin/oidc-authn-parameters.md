@@ -91,6 +91,8 @@ that reads them gets:
 ```
 
 `amr` is RFC 8176 (`pwd`, `otp`, `mfa`, `hwk`, `swk`, `user`, `x509`, `fed`).
+A passkey the authenticator reports as backup eligible (a synced one) is `swk`;
+one bound to its device is `hwk`.
 `acr` is one of exactly two AXIAM URNs, published in the discovery document's
 `acr_values_supported`:
 

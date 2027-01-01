@@ -400,3 +400,32 @@ describe("nothing to decide", () => {
     ).toBeNull();
   });
 });
+
+describe("a request that names a resource", () => {
+  /** N-044: the consent names its target, and records it. */
+  it("shows the target and records it with the answer", async () => {
+    apiMock.post.mockResolvedValueOnce({ data: {} });
+    const returnTo =
+      "/oauth2/authorize?client_id=oa_mcp&scope=openid&resource=https%3A%2F%2Fmcp.example.com%2Fmcp";
+    renderConsent(`?return_to=${encodeURIComponent(returnTo)}`);
+
+    expect(screen.getByText(MESSAGES.en.consentResource)).toBeInTheDocument();
+    expect(screen.getByText("https://mcp.example.com/mcp")).toBeInTheDocument();
+    expect(screen.queryByText(MESSAGES.en.consentClientReach)).toBeNull();
+    const allow = screen.getByRole("button", {
+      name: MESSAGES.en.consentAllowAction,
+    });
+    await waitFor(() => expect(allow).toBeEnabled());
+    await userEvent.click(allow);
+
+    await waitFor(() => expect(assigned).toEqual([returnTo]));
+    expect(apiMock.post).toHaveBeenCalledWith(
+      "/api/v1/account/consents/oidc-scopes",
+      {
+        client_id: "oa_mcp",
+        scopes: ["openid"],
+        resource: "https://mcp.example.com/mcp",
+      },
+    );
+  });
+});

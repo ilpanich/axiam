@@ -956,6 +956,21 @@ fn require_https_endpoint(name: &str, url: &str) -> Result<(), AxiamApiError> {
 
 /// #531: `allow_sha1_signatures` means something only to the SAML verifier. On
 /// any other protocol `true` would claim a relaxation that nothing applies.
+/// P-5: a name no verifier knows is refused when written, not at every sign-in.
+/// OIDC only: nothing reads the list of a SAML or OAuth2 provider.
+fn validate_algorithm_names(
+    protocol: FederationProtocol,
+    names: Option<&[String]>,
+) -> Result<(), AxiamApiError> {
+    match names.and_then(axiam_federation::oidc::unknown_algorithm) {
+        Some(name) if protocol == FederationProtocol::OidcConnect => Err(validation_err(format!(
+            "allowed_algorithms names {name:?}, which is not a supported algorithm (RS256, \
+             RS384, RS512, PS256, PS384, PS512, ES256, ES384, EdDSA)"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn validate_allow_sha1(
     protocol: FederationProtocol,
     allow_sha1_signatures: Option<bool>,
@@ -1535,6 +1550,7 @@ pub async fn create<C: Connection + Clone>(
     if let Some(ref block) = native_login {
         validate_native_login_for(block, protocol)?;
     }
+    validate_algorithm_names(protocol, req.allowed_algorithms.as_deref())?;
 
     // Validate IdP signing cert PEM before storage so garbage certs are
     // rejected at upload rather than at assertion-verification time (CQ-B40).
@@ -1831,6 +1847,7 @@ pub async fn update<C: Connection + Clone>(
         ));
     }
     validate_allow_sha1(existing.protocol, req.allow_sha1_signatures)?;
+    validate_algorithm_names(existing.protocol, req.allowed_algorithms.as_deref())?;
     let callback_url_mode = requested_callback_url_mode(&existing, req.shared_callback_url)?;
     validate_saml_identity_fields(
         existing.protocol,

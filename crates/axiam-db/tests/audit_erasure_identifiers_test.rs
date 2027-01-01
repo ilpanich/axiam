@@ -2,6 +2,7 @@
 //! in the audit log, whoever is recorded as the actor, and takes nobody
 //! else's with it. The rows are shaped as their producers write them.
 
+use axiam_core::audit_evidence::row_digest;
 use axiam_core::models::audit::{ActorType, AuditLogEntry, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::gdpr::CreateErasureProof;
 use axiam_core::models::organization::CreateOrganization;
@@ -355,6 +356,16 @@ async fn check(w: &World, cases: &[Case], ids: &[Uuid]) {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// What the signed batches hold of the rows (TA-25). An erasure must not change
+/// it: a signed row would then read as tampered with.
+async fn digests(w: &World, cases: &[Case], ids: &[Uuid]) -> Vec<(&'static str, [u8; 32])> {
+    let mut out = Vec::new();
+    for (case, id) in cases.iter().zip(ids) {
+        out.push((case.name, row_digest(&row(&w.db, case.tenant, *id).await)));
+    }
+    out
+}
+
 #[tokio::test]
 async fn an_erasure_leaves_no_identifier_of_the_person_in_the_audit_log() {
     let w = world().await;
@@ -363,6 +374,7 @@ async fn an_erasure_leaves_no_identifier_of_the_person_in_the_audit_log() {
     for case in &cases {
         ids.push(append(&w.db, case, case.actor, case.resource, Some(IP)).await);
     }
+    let signed = digests(&w, &cases, &ids).await;
     let repo = SurrealAuditLogRepository::new(w.db.clone());
     repo.pseudonymize_actor(w.home, w.subject, PSEUDONYM)
         .await
@@ -372,6 +384,7 @@ async fn an_erasure_leaves_no_identifier_of_the_person_in_the_audit_log() {
         .await
         .unwrap();
     check(&w, &cases, &ids).await;
+    assert_eq!(digests(&w, &cases, &ids).await, signed);
 }
 
 /// An account erased before 1.10.0: its own rows already have the nil actor,
@@ -400,6 +413,7 @@ async fn the_upgrade_cleans_up_after_accounts_erased_before_it() {
         let ip = (!mine).then_some(IP);
         ids.push(append(&w.db, &case_before, actor, resource, ip).await);
     }
+    let signed = digests(&w, &cases, &ids).await;
     SurrealErasureProofRepository::new(w.db.clone())
         .create(CreateErasureProof {
             pseudonym: PSEUDONYM.into(),
@@ -425,4 +439,5 @@ async fn the_upgrade_cleans_up_after_accounts_erased_before_it() {
     second.unwrap();
 
     check(&w, &cases, &ids).await;
+    assert_eq!(digests(&w, &cases, &ids).await, signed);
 }

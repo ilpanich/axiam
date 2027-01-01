@@ -869,6 +869,17 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-25 — Sign audit batches
 
+> **EXECUTED (2027-01-01).** One replica at a time signs the audit log in chained batches (ECDSA P-384, schema v166), one chain per
+> tenant, per organization's system log and for the other system rows. Own deployment key `audit_signing_key_pem`, made by
+> `just vault-seed`; without Vault opt-in, with a warning. What the digests leave out is one list
+> (`axiam-core/src/audit_evidence.rs`, which also says what the chain does not prove). `GET /api/v1/audit-logs/verify`, `…/system/verify`
+> and `axiam-server verify-audit` name the rows. Event `audit_signing_failed`. T-19, T-103, T-111 amended; T-609 not used.
+> Failed before: `a_changed_row_is_named_to_those_who_may_read_it` (404: nothing could verify the log).
+> **Not foreseen.** The retention sweep would have removed the newest batch of a quiet chain, and with it the start of the next one; it
+> keeps that one now. The server only reads Vault, so the seed script makes the key. A row is signed five minutes after it was
+> written at the earliest. TA-65: an id in `action` may become another UUID or `{id}` and the digest stays the same; any other change, or a new
+> key in the list, needs a new digest version.
+
 **Origin:** #1142, T-19, T-103, T-111, M-13. **Where:** axiam. **Size:** L. **Model:** Opus (new evidence format, key custody and retention).
 
 **Do:** A background job, one replica at a time, signs chained batches and stores them in `audit_signature`. Sign with ECDSA P-384, not Ed25519 (§4.1). The signature covers a hash per row that leaves out the erasable fields. Batches at the retention edge stay verifiable. An operation verifies a range; a late or failed batch notifies the administrators.

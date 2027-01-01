@@ -216,6 +216,19 @@ pub const JWT_SECOND_PRIVATE_KEY_PEM: &str = "jwt_second_private_key_pem";
 /// The public half of [`JWT_SECOND_PRIVATE_KEY_PEM`]. Set both or neither.
 pub const JWT_SECOND_PUBLIC_KEY_PEM: &str = "jwt_second_public_key_pem";
 
+/// The P-384 private key that signs batches of the audit log, PEM-encoded
+/// (TA-25). Optional; the log is signed once it is set.
+///
+/// Its own key and not the JWT key: a token key is exchanged often and its old
+/// public half may go after minutes, while this one's must verify for as long as
+/// the log is kept. Nor is every holder of the one to hold the other.
+pub const AUDIT_SIGNING_KEY_PEM: &str = "audit_signing_key_pem";
+
+/// The public halves of earlier [`AUDIT_SIGNING_KEY_PEM`]s, one or more PEM
+/// blocks. **Keep each for as long as the audit log is**: without it what that
+/// key signed cannot be verified.
+pub const AUDIT_PREVIOUS_PUBLIC_KEYS_PEM: &str = "audit_previous_public_keys_pem";
+
 /// The SurrealDB username AXIAM signs in with.
 ///
 /// Not a key and not a password, but it travels with one and belongs in the
@@ -249,6 +262,8 @@ pub const ALL_SECRETS: &[&str] = &[
     JWT_SECOND_PUBLIC_KEY_PEM,
     JWT_NEXT_PUBLIC_KEYS_PEM,
     JWT_PREVIOUS_PUBLIC_KEYS_PEM,
+    AUDIT_SIGNING_KEY_PEM,
+    AUDIT_PREVIOUS_PUBLIC_KEYS_PEM,
     DB_USERNAME,
     DB_PASSWORD,
     AMQP_URL,
@@ -399,6 +414,8 @@ mod credential_tests {
             JWT_SECOND_PUBLIC_KEY_PEM,
             JWT_NEXT_PUBLIC_KEYS_PEM,
             JWT_PREVIOUS_PUBLIC_KEYS_PEM,
+            AUDIT_SIGNING_KEY_PEM,
+            AUDIT_PREVIOUS_PUBLIC_KEYS_PEM,
         ] {
             assert!(ALL_SECRETS.contains(&name));
         }

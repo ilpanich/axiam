@@ -35,6 +35,8 @@ export const NOTIFICATION_EVENTS: ReadonlyArray<{ value: string; label: string }
   { value: "service_account_deleted", label: "Service account deleted" },
   // Provisioning events
   { value: "scim_delivery_failed", label: "SCIM delivery failed" },
+  // Audit events
+  { value: "audit_signing_failed", label: "Audit log signing failed" },
 ];
 
 /** Map an event id to its human-readable label (falls back to the id). */

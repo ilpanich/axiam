@@ -477,3 +477,99 @@ async fn organization_principal_reads_the_system_audit_partition() {
     assert_eq!(body["total"], 1);
     assert_eq!(body["items"][0]["ip_address"], "192.0.2.10");
 }
+
+/// An audit row an hour old, by its id and its timestamp.
+async fn old_row(db: &Surreal<TestDb>, tenant_id: Uuid, org_id: Option<Uuid>) -> Uuid {
+    let at = chrono::Utc::now() - chrono::Duration::hours(1);
+    let id = Uuid::new_v7(uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        at.timestamp() as u64,
+        at.timestamp_subsec_nanos(),
+    ));
+    db.query(
+        "CREATE type::record('audit_log', $id) SET tenant_id = $tenant, organization_id = $org, \
+         actor_id = $tenant, actor_type = 'User', action = 'user.login', outcome = 'Success', \
+         timestamp = $at",
+    )
+    .bind(("id", id.to_string()))
+    .bind(("tenant", tenant_id.to_string()))
+    .bind(("org", org_id.map(|o| o.to_string())))
+    .bind(("at", at))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    id
+}
+
+/// TA-25: each caller verifies the rows it may list, and is told of no others.
+#[actix_rt::test]
+async fn a_changed_row_is_named_to_those_who_may_read_it() {
+    let (db, org_id, tenant_a) = setup_db().await;
+    let scope = org_scope_support::organization_scope(&db, org_id).await;
+    seed_tenant(&db, tenant_a).await;
+    seed_tenant(&db, scope).await;
+    let reader = tenant_user(&db, tenant_a, "reader", None, Some("audit_logs:list")).await;
+    let nobody = tenant_user(&db, tenant_a, "nobody", None, Some("users:list")).await;
+    let operator = tenant_user(&db, scope, "org-admin", Some("super-admin"), None).await;
+    let ours = old_row(&db, tenant_a, None).await;
+    old_row(&db, Uuid::new_v4(), None).await;
+    let system = old_row(&db, Uuid::nil(), Some(org_id)).await;
+    old_row(&db, Uuid::nil(), Some(Uuid::new_v4())).await;
+    old_row(&db, Uuid::nil(), None).await;
+
+    let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    let keys = axiam_auth::audit_keys::AuditKeys::from_pem(&pair.serialize_pem(), "").unwrap();
+    let evidence =
+        axiam_db::repository::SurrealAuditEvidenceRepository::new(db.clone(), Arc::new(keys), None);
+    evidence
+        .sign_pending("test", chrono::Utc::now())
+        .await
+        .unwrap();
+    db.query("UPDATE audit_log SET outcome = 'Denied'")
+        .await
+        .unwrap();
+
+    let auth = test_auth_config();
+    let mut state = AppState::for_test(db.clone(), auth.clone());
+    state.audit_evidence = evidence;
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new(state))
+            .app_data(web::Data::new(real_authz(&db)))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+    let (tenant_route, system_route) = ("audit-logs/verify", "audit-logs/system/verify");
+    for (user, home, route, expected) in [
+        (reader, tenant_a, tenant_route, Ok(ours)),
+        (operator, scope, system_route, Ok(system)),
+        (nobody, tenant_a, tenant_route, Err(403)),
+        (reader, tenant_a, system_route, Err(403)),
+        (reader, tenant_a, "audit-logs/verify?cursor=x", Err(400)),
+    ] {
+        let token = mint_token(&auth, user, home, org_id);
+        let req = test::TestRequest::get()
+            .uri(&format!("/api/v1/{route}"))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        let status = resp.status().as_u16();
+        match expected {
+            Err(refused) => assert_eq!(status, refused, "{route}"),
+            Ok(row) => {
+                assert_eq!(status, 200, "{route}");
+                let body: serde_json::Value = test::read_body_json(resp).await;
+                let findings = body["findings"].as_array().unwrap();
+                let named: Vec<_> = findings
+                    .iter()
+                    .map(|f| (f["kind"].as_str().unwrap(), f["row_id"].as_str().unwrap()))
+                    .collect();
+                assert_eq!(named, [("row_changed", row.to_string().as_str())]);
+                assert_eq!(body["head"]["sequence"], 0);
+                assert_eq!(body["signing_enabled"], true);
+            }
+        }
+    }
+}

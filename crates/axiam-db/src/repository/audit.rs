@@ -19,8 +19,16 @@
 //! deletion required (T-118, R1W1-04), and the signatures over nothing else.
 //! It deletes nothing the export does not hold and updates no row.
 //!
+//! `audit_signature` (TA-25) is append-only in the same way: `super::audit_evidence`
+//! inserts, retention and the tenant purge delete, nothing updates. An erasure
+//! may change only what a signature leaves out; the list of it is
+//! [`axiam_core::audit_evidence::UNSIGNED_METADATA`] and `UNSIGNED_COLUMNS`.
+//!
 //! Adding a third is a security decision, not a refactor.
 
+use axiam_core::audit_evidence::{
+    ERASED_EXTERNAL_KEYS, ERASED_ID_KEYS, ERASED_PII_KEYS, ERASED_SINGLE_KEYS,
+};
 use axiam_core::audit_minimisation::AuditMinimisation;
 use axiam_core::error::AxiamResult;
 use axiam_core::id::new_id;
@@ -40,46 +48,15 @@ use crate::helpers::{CountRow, paginate, retry_on_write_conflict, take_first_or_
 // Row structs
 // ---------------------------------------------------------------------------
 
-/// The metadata keys whose value is an account id: set to the nil UUID where it
-/// is the erased person's.
-const ERASED_ID_KEYS: &[&str] = &[
-    "user_id",
-    "subject_id",
-    "queried_subject",
-    "actor_id",
-    "existing_user_id",
-    "created_by",
-    "exported_by",
-];
-
-/// The metadata keys holding what another system calls the person (a provider's
-/// subject or address, a directory entry): removed from the rows about them.
-const ERASED_EXTERNAL_KEYS: &[&str] = &[
-    "external_subject",
-    "external_account",
-    "directory_external_id",
-];
-
-/// The metadata keys redacted in the subject's own rows and in the rows that
-/// name them in `user_id`.
-const ERASED_PII_KEYS: &[&str] = &["email", "username", "name", "display_name", "phone"];
-
 /// Every metadata key the Art. 17 erasure clears. A producer that records
 /// another identifier of a person must get it cleared and listed here;
 /// `audit_erasure_sources_test` reads the sources and fails until it is.
 #[doc(hidden)]
 pub fn erased_metadata_keys() -> Vec<&'static str> {
-    // The first six are named one by one in `ERASE_GRANTEE_SQL` and in the
-    // actor scrub.
+    // The single keys are named one by one in `ERASE_GRANTEE_SQL` and in the
+    // actor scrub. No signature covers any of them (`UNSIGNED_METADATA`).
     [
-        &[
-            "forwarded_for_claimed",
-            "client_ip_unverified",
-            "account_id",
-            "grantee",
-            "user",
-            "unrelated_token",
-        ][..],
+        ERASED_SINGLE_KEYS,
         ERASED_ID_KEYS,
         ERASED_EXTERNAL_KEYS,
         ERASED_PII_KEYS,
@@ -280,7 +257,7 @@ struct AuditLogRow {
 }
 
 #[derive(Debug, SurrealValue)]
-struct AuditLogRowWithId {
+pub(super) struct AuditLogRowWithId {
     record_id: String,
     tenant_id: String,
     actor_id: String,
@@ -434,7 +411,7 @@ impl AuditLogRow {
 }
 
 impl AuditLogRowWithId {
-    fn try_into_entry(self) -> Result<AuditLogEntry, DbError> {
+    pub(super) fn try_into_entry(self) -> Result<AuditLogEntry, DbError> {
         let id = Uuid::parse_str(&self.record_id)
             .map_err(|e| DbError::Migration(format!("invalid UUID: {e}")))?;
         let tenant_id = Uuid::parse_str(&self.tenant_id)
@@ -1116,17 +1093,18 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
             .check()
             .map_err(|e| DbError::Migration(e.to_string()))?;
 
-        // `audit_signature` is currently defined in the schema but never
-        // written by any code, so today this clause deletes nothing. It is
-        // here so that retention already covers signatures on the day signing
-        // is implemented, rather than silently leaving rows that reference
-        // entries this method has just removed. `signed_at < cutoff` is the
-        // conservative boundary: a signature is written no earlier than the
-        // entries it covers, so anything signed before the cutoff can only
-        // cover entries that are themselves past it.
+        // A signature is made no earlier than the rows it covers, so one signed
+        // before the cutoff covers deleted rows only. The newest batch of a
+        // chain stays: the next one continues from it (TA-25). The ids are read
+        // first, so that no successor is deleted before it is looked for.
         self.db
             .current()
-            .query("DELETE audit_signature WHERE signed_at < $cutoff")
+            .query(
+                "LET $old = (SELECT VALUE id FROM audit_signature WHERE signed_at < $cutoff \
+                     AND (sequence = NONE OR record::exists(type::record('audit_signature', \
+                         string::concat(chain, '/', <string>(sequence + 1)))))); \
+                 DELETE $old RETURN NONE",
+            )
             .bind(("cutoff", cutoff))
             .await
             .map_err(DbError::from)?

@@ -241,6 +241,7 @@ AXIAM uses a two-level hierarchy for multi-tenancy:
 | `scope` | Tenant | Fine-grained sub-resource permissions |
 | `session` | Tenant | Active user sessions |
 | `audit_log` | Tenant | Immutable audit trail |
+| `audit_signature` | Tenant, organization or system | Signed, chained batches over `audit_log` |
 | `oauth2_client` | Tenant | Registered OAuth2/OIDC clients |
 | `federation_config` | Tenant | External IdP configurations (SAML, OIDC) |
 | `certificate` | Tenant | X.509 certificates for users, services, IoT devices |
@@ -534,7 +535,7 @@ AXIAM integrates with GnuPG (GNU Privacy Guard) for data encryption and signing 
 
 | Use Case | Description |
 |----------|-------------|
-| **Audit log signing** | On request, the tenant's OpenPGP key signs the entries named (`POST /api/v1/pgp-keys/sign-audit-batch`); the signature is returned, not stored. Automatic signing is planned (ilpanich/axiam#1142), so tamper-evidence is not provided today |
+| **Audit log signing** | On request, the tenant's OpenPGP key signs the entries named (`POST /api/v1/pgp-keys/sign-audit-batch`); the signature is returned, not stored. The automatic signatures over the whole log use a P-384 deployment key, not OpenPGP (`crates/axiam-core/src/audit_evidence.rs`) |
 | **Data export encryption** | GDPR data exports can be encrypted with the requesting user's PGP public key |
 | **Credential encryption** | Sensitive configuration values (e.g., federation secrets) encrypted at rest |
 | **Identity attestation** | Users and service accounts can register PGP public keys for signed identity assertions |
@@ -741,7 +742,7 @@ Organizations and tenant admins can subscribe to email notifications for critica
 |---------------|----------|
 | **Security** | Repeated login failures, account lockouts, brute-force attempts |
 | **Access** | Privilege escalation, role changes on sensitive resources |
-| **Compliance** | Certificate expiry warnings, audit log signing failures (planned with ilpanich/axiam#1142; not built) |
+| **Compliance** | Certificate expiry warnings, audit log signing failures |
 | **User Lifecycle** | User creation/deletion, MFA enrollment/reset, password changes |
 
 Notification rules are configurable per org/tenant. Notifications are delivered via the email service (Section 8b). The rules decide what is mailed; `admin_notifications_enabled = false` stops it all.

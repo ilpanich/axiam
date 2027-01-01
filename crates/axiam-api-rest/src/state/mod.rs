@@ -324,6 +324,8 @@ pub struct AppState<C: Connection + Clone> {
     /// bootstrap. Read by `POST /api/v1/organizations`.
     pub deployment_operators: axiam_core::models::deployment::DeploymentOperators,
     pub audit_repo: SurrealAuditLogRepository<C>,
+    /// TA-25: the audit log's signed batches, for the two `verify` routes.
+    pub audit_evidence: axiam_db::repository::SurrealAuditEvidenceRepository<C>,
     /// R112W4-02 (T-444): where a cleared network write's task runs, and the
     /// tracker an orderly stop waits on so the write keeps its row.
     pub network_writes: crate::network_gate::NetworkWriteTasks,
@@ -955,6 +957,11 @@ impl<C: Connection + Clone> AppState<C> {
             deployment_profile: axiam_core::models::deployment::DeploymentProfile::Full,
             deployment_operators: Default::default(),
             audit_repo: SurrealAuditLogRepository::new(db.clone()),
+            audit_evidence: axiam_db::repository::SurrealAuditEvidenceRepository::new(
+                db.clone(),
+                Default::default(),
+                None,
+            ),
             // Worker-local and still tracked: a test that stops a server sets
             // `NetworkWriteTasks::on` itself.
             network_writes: crate::network_gate::NetworkWriteTasks::default(),

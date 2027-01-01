@@ -596,6 +596,8 @@ never in git):
 | `AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM` | **Optional**, only during a rollover of the pair above: public keys (PEM) that are published and accepted and do not sign yet. See [Rotating the JWT signing key](#rotating-the-jwt-signing-key). |
 | `AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM` | **Optional**, only during a rollover: public keys (PEM) that no longer sign and still verify. |
 | `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` | **Optional.** RFC 3339 time after which the previous keys are neither accepted nor published. Not a secret. |
+| `AXIAM__AUTH__AUDIT_SIGNING_KEY_PEM` | **Optional.** P-384 private key (PKCS#8 PEM) that signs the audit log; without it the log is not signed. In Vault, `just vault-seed` makes it. See [Signed audit log](#signed-audit-log). |
+| `AXIAM__AUTH__AUDIT_PREVIOUS_PUBLIC_KEYS_PEM` | **Optional**, after that key was replaced: the public keys (PEM) that verify what it signed. |
 | `AXIAM__AUTH__MFA_ENCRYPTION_KEY` | AES-256-GCM key (32 bytes, hex) encrypting TOTP MFA secrets at rest. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__PKI_ENCRYPTION_KEY` | AES-256-GCM key (32 bytes, hex) encrypting CA signing private keys at rest. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY` | AES-256-GCM key (32 bytes, hex) encrypting SAML/OIDC federation client secrets at rest (SECHRD-09). Generate with `openssl rand -hex 32`. |
@@ -1514,8 +1516,8 @@ Expect an outage of a few minutes, and everybody signs in again.
      identity providers, SAML service providers, directory and other settings.
 
    Whoever held the key may also have read personal data; check whether you have
-   a breach to report. If they could also write to the datastore, the audit log
-   is not proof: audit entries are not signed automatically.
+   a breach to report. If they could also write to the datastore, compare
+   the audit log with its [signatures](#signed-audit-log) before you rely on it.
 
 If only the **next** private key leaked (between steps 1 and 2), it is as
 dangerous as the active one: every replica accepts what it signs, and
@@ -1897,6 +1899,80 @@ the switch holds old-form values: restore it with `envelope`, not
 `envelope_only`, and run `rekey`. Destroying a leaked key makes the backups that
 need it useless too.
 
+### Signed audit log
+
+With a P-384 key in `audit_signing_key_pem` (Vault, a mounted Secret, or
+`AXIAM__AUTH__AUDIT_SIGNING_KEY_PEM`), one replica at a time signs the audit rows
+in batches every five minutes at most, once a row is five minutes old. Each
+tenant, each organization's system log and the system rows without an
+organization have a chain of their own. Writing an audit row does not wait for it.
+
+**The key.** `just vault-seed` makes it, also in a Vault that an earlier release
+seeded. Without Vault, make one yourself:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out audit.pem
+openssl pkey -in audit.pem -pubout -out audit.pub.pem
+```
+
+The server logs a warning then, because whoever can read the host's configuration
+can sign a changed log. It is a key of its own, not the JWT key: that one is
+replaced often, and its old public keys are then forgotten on purpose, while an
+audit batch has to verify for as long as you keep the log. Keep a copy of the
+public key outside AXIAM.
+
+**Verifying.**
+
+- `GET /api/v1/audit-logs/verify` checks the tenant's log, for whoever may read it
+  (`audit_logs:list`). `GET /api/v1/audit-logs/system/verify` checks the
+  organization's system log (`audit_logs:list_system`, organization principals
+  only). Both take `from` and `to`. One call checks at most 2 000 rows or 200
+  batches; repeat it with `cursor` set to the answer's `next_cursor` until there is none.
+- `axiam-server verify-audit` checks every chain of the datastore, with the
+  server's own configuration and beside a running server. Exit code: `0` intact,
+  `1` something could not be read, `3` something differs.
+
+| `findings[].kind` | Meaning |
+|---|---|
+| `row_changed`, `row_deleted`, `row_inserted` | The row in `row_id` was changed, removed or added after its time was signed. |
+| `batch_invalid`, `batch_chain_broken`, `batch_missing` | A batch in `audit_signature` was changed, exchanged or removed. |
+| `batch_unknown_key` | A batch was signed by a key this server does not have. |
+
+**Not tampering.** An erasure (Art. 17) changes who a row names, and the signature
+leaves those fields out. Rows older than the retention window are counted in
+`rows_aged_out`; each batch signs how far retention had got, so a younger row
+that is missing is reported as deleted.
+
+**What it does not prove.**
+
+- Rows that are not signed yet, counted in `rows_pending`: the last minutes, and
+  everything written before you set the key, which is signed as it is found.
+- That the newest batches are still there. If somebody removes them, the rest still
+  verifies and the rows are signed again as they then are. The server logs the number and digest
+  of every batch (`audit batch signed`), and the answer's `head` names the newest:
+  keep the log lines, or the heads, outside the datastore and compare.
+- Anything against somebody who holds the signing key as well as the datastore.
+- Who acted, from which address, on which id: a change to those alone is not seen.
+
+For these, keep shipping the audit log to a write-once store.
+
+**When signing fails.** The job `audit_signing` in `GET /health/jobs` shows it and
+the server logs an error. After 30 minutes without a successful pass, every
+tenant with a notification rule (`/api/v1/notification-rules`) for
+`audit_signing_failed` gets the audit row `tenants.audit_signing_failed`, once a
+day. Two causes need you, because the server does not sign on top of a batch it
+cannot verify: the public key of a replaced signing key is missing (add it), or
+the newest batch of a chain was changed (restore that row from a backup, then
+investigate).
+
+**Replacing the key.** Put the old key's public half into
+`audit_previous_public_keys_pem`, after those already there, and the new private key into
+`audit_signing_key_pem`, in one change, and restart all replicas. Until all have restarted, the old ones report
+`batch_unknown_key` and do not sign. Keep each old public key as long as
+batches signed by it exist: for the retention window, and for ever where
+retention is off. If the old key leaked, its batches prove nothing about changes made after the
+leak: compare the heads you kept outside.
+
 ### ⚠ Rotating `AXIAM__AUTH__PEPPER`
 
 **Never replace the pepper without setting `AXIAM__AUTH__PEPPER_PREVIOUS`.**
@@ -2184,6 +2260,12 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   before the `action` of a permission, the parent of a resource or the name of a scope changes (`grantee_kind`
   `permission_action`, `resource_parent`, `scope_name`). **Act** if you have such a reactor: a strict one refuses
   these changes until it knows the values ([What `grant.pre_assign` asks about](../admin/reactors.md#what-grantpre_assign-asks-about)).
+- **The audit log is signed.** With a P-384 key in `audit_signing_key_pem`, the server signs the audit log every
+  five minutes and can say which row was changed, deleted or inserted since. Adds schema v166 and the optional
+  notification event `audit_signing_failed`. Without the key nothing changes. **Act** to use it: with Vault, run
+  `just vault-seed` again, which adds the missing key and changes no other, and restart; without Vault, set
+  `AXIAM__AUTH__AUDIT_SIGNING_KEY_PEM`. The first pass signs the rows you already have. Read
+  [Signed audit log](#signed-audit-log) for what the signatures do not prove.
 
 ### Who vouches for an email address
 

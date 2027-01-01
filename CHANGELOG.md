@@ -243,6 +243,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   off. A panic inside an AMQP consumer stops the server too. The reactors' reply queue has a name of the server's
   own, `axiam.reactor.replies.<uuid>`, so an outage costs one reconnect instead of two, and a broker account that
   lacks a right is told which one. **Check** the rights of a narrowed broker account.
+- The audit log is signed (#1142). Somebody with access to the database could change, delete or insert audit rows
+  and nothing noticed. With a P-384 key in `audit_signing_key_pem` (`just vault-seed` makes it; also
+  `AXIAM__AUTH__AUDIT_SIGNING_KEY_PEM`), one replica at a time signs the log in chained batches (schema v166).
+  `GET /api/v1/audit-logs/verify`, `GET /api/v1/audit-logs/system/verify` and `axiam-server verify-audit` name the
+  rows that differ; an erasure and a retention run are not reported. The notification event `audit_signing_failed`
+  tells when signing has stopped. Without a key nothing is signed.
 
 ## [1.9.0] - 2026-12-31
 

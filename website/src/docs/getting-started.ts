@@ -683,7 +683,7 @@ export const GETTING_STARTED_PAGES: DocPage[] = [
       { type: "h", id: "audit", text: "Everything is audited" },
       {
         type: "p",
-        text: "Every authentication, authorization decision and administrative mutation is written to an append-only audit log: no API edits or deletes an entry. This is a property of the platform rather than a feature you enable. Entries are not signed automatically; see [Audit logging](#/docs/audit).",
+        text: "Every authentication, authorization decision and administrative mutation is written to an append-only audit log: no API edits or deletes an entry. This is a property of the platform rather than a feature you enable. With a signing key configured, entries are also signed in batches; see [Audit logging](#/docs/audit).",
       },
       {
         type: "cards",

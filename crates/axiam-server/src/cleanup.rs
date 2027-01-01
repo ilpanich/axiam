@@ -5188,7 +5188,7 @@ const DIRECTORY_SYNC_TAGS: &[&str] = &[
 /// A coarse, fixed-vocabulary category for a failed sweep, safe to expose on the
 /// unauthenticated `/health/jobs` (SA-44). Never contains error text: the
 /// result is always a literal from this function or [`DIRECTORY_SYNC_TAGS`].
-fn error_category(e: &AxiamError) -> &'static str {
+pub(crate) fn error_category(e: &AxiamError) -> &'static str {
     match e {
         AxiamError::Database(_) => "database_error",
         AxiamError::Certificate(_) => "certificate_error",

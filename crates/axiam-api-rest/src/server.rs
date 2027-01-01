@@ -1472,6 +1472,13 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
             web::resource("/audit-logs/system")
                 .route(web::get().to(handlers::audit::list_system::<C>)),
         )
+        .service(
+            web::resource("/audit-logs/verify").route(web::get().to(handlers::audit::verify::<C>)),
+        )
+        .service(
+            web::resource("/audit-logs/system/verify")
+                .route(web::get().to(handlers::audit::verify_system::<C>)),
+        )
         // --- SCIM provisioning tokens ---
         .service(
             web::resource("/scim-tokens")

@@ -133,6 +133,32 @@ impl<C: Connection> SurrealNotificationRuleRepository<C> {
     }
 }
 
+impl<C: Connection> SurrealNotificationRuleRepository<C> {
+    /// The tenants with an enabled rule for `event`: who is told of something
+    /// that concerns every tenant (TA-25).
+    pub async fn tenants_subscribed_to(
+        &self,
+        event: NotificationEventType,
+    ) -> AxiamResult<Vec<Uuid>> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "RETURN array::distinct((SELECT VALUE tenant_id FROM notification_rule \
+                 WHERE enabled = true AND events CONTAINS $event))",
+            )
+            .bind(("event", event.to_db_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let ids: Vec<String> = result.take(0).map_err(DbError::from)?;
+        ids.iter()
+            .map(|id| Ok(crate::helpers::parse_uuid(id, "tenant")?))
+            .collect()
+    }
+}
+
 impl<C: Connection> NotificationRuleRepository for SurrealNotificationRuleRepository<C> {
     async fn create(&self, input: CreateNotificationRule) -> AxiamResult<NotificationRule> {
         let id = new_id();

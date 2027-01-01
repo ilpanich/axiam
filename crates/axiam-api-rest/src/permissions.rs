@@ -1095,6 +1095,12 @@ pub const ROUTE_PERMISSION_MAP: &[(&str, &str, &str)] = &[
     // Audit Logs
     ("GET", "/api/v1/audit-logs", "audit_logs:list"),
     ("GET", "/api/v1/audit-logs/system", "audit_logs:list_system"),
+    ("GET", "/api/v1/audit-logs/verify", "audit_logs:list"),
+    (
+        "GET",
+        "/api/v1/audit-logs/system/verify",
+        "audit_logs:list_system",
+    ),
     // SCIM provisioning tokens
     ("POST", "/api/v1/scim-tokens", "scim_tokens:create"),
     ("GET", "/api/v1/scim-tokens", "scim_tokens:list"),

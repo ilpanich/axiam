@@ -231,6 +231,10 @@ invoked as a deliberate additional step rather than an always-on default.
   anonymized row's id as its actor and only the pseudonym and a certificate
   count in its metadata; the scrub never rewrites it, so a unit that runs late
   cannot strip the record of the account it is about (#784, 1.1.2).
+  The signatures over the audit log (`audit_signature`, TA-25) hold the ids, times
+  and digests of rows. The digests leave out every field named above, so a
+  signature keeps nothing that identifies the person and still verifies after the
+  erasure; `audit_erasure_identifiers_test` compares both.
   Accounts erased by an earlier release are cleaned up once, by the first start
   of 1.10.0 (schema migration v159, under the startup lease).
 - Before any of that, every credential of the account ends, through

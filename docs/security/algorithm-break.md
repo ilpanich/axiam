@@ -488,8 +488,12 @@ release.
    chosen. If it is broken, stop creating encrypted exports and protect existing
    files by other means until a new release.
 
-AXIAM signs an audit batch only when asked
-(`POST /api/v1/pgp-keys/sign-audit-batch`) and does not store the signature.
+OpenPGP signs audit entries only when asked
+(`POST /api/v1/pgp-keys/sign-audit-batch`), and AXIAM does not store the signature.
+The automatic [signatures over the audit log](../deployment/README.md#signed-audit-log)
+use ECDSA P-384 with SHA-384 over SHA-256 digests, and no setting changes that. If one
+of them is broken, keep a copy of the log and of `audit_signature` outside AXIAM,
+timestamped by another party, and wait for the release.
 
 - **Affected:** auditors and recipients of exports.
 
@@ -514,7 +518,7 @@ Been Pwned, whose API defines it; `hibp_check_enabled: false` stops it.
 | Copies of the database and backups | `rekey` changes the live database only | Replace the secrets inside them; destroy copies you control |
 | Exported files | They have left AXIAM | Ask recipients to delete them |
 | Signatures without an independent timestamp | Once forgery is possible, nobody can show that a signature was made before it | Rely on other records of when you received the document |
-| Audit data and batch signatures | The audit log is append-only through the API but entries are not signed automatically. A batch signature exists only if you asked for one and kept it | Keep copies and their digests outside AXIAM, timestamped by another party |
+| Audit data and batch signatures | The audit log is append-only through the API but its automatic signatures prove nothing once their algorithm is broken. An OpenPGP signature exists only if you asked for one and kept it | Keep copies and their digests outside AXIAM, timestamped by another party |
 | Personal data already read | Disclosure does not expire | Check your duty to notify |
 
 ## 5. Communication and records

@@ -17,6 +17,8 @@ talking to Vault — and this does the one decision that carries real risk.
   next release or the operator may keep more here.
 - Regenerating `pki_encryption_key` makes every stored CA private key
   undecryptable.
+- Regenerating `audit_signing_key_pem` leaves every signed audit batch without the
+  key that verifies it.
 - Regenerating `gdpr_pseudonym_pepper` breaks the link between existing audit
   pseudonyms and future ones.
 
@@ -137,6 +139,16 @@ def generate_ed25519_keypair():
     return private, public
 
 
+def generate_p384_key():
+    """Mint the P-384 private key that signs the audit log, as PKCS#8 PEM. See
+    `generate_ed25519_keypair` for why openssl, and why no file."""
+    return subprocess.run(
+        ["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-384"],
+        capture_output=True,
+        check=True,
+    ).stdout.decode()
+
+
 def public_keys(pem_text):
     """The DER of every PEM public key in `pem_text`, so that keys are compared
     rather than their line endings or wrapping. Text holding none is compared as
@@ -181,12 +193,12 @@ def check_supplied_pair(existing_fields, supplied):
             )
 
 
-def build(existing_fields, env, keygen=generate_ed25519_keypair):
+def build(existing_fields, env, keygen=generate_ed25519_keypair, audit_keygen=generate_p384_key):
     """Return `(fields, minted_names)`.
 
     `existing_fields` is the `data.data` object of a KV v2 read, or `{}`.
     `env` supplies `JWT_PRIVATE_KEY_PEM` / `JWT_PUBLIC_KEY_PEM` when the caller
-    has them on disk. `keygen` is injectable so the tests need no `openssl`.
+    has them on disk. The generators are injectable for the tests.
     """
     # Everything that was read is written back; the rules below only fill in
     # what is missing, apart from a JWT pair the caller supplies.
@@ -202,6 +214,10 @@ def build(existing_fields, env, keygen=generate_ed25519_keypair):
         # constrain it to an even number of hex nibbles.
         out["auth_pepper"] = secrets.token_urlsafe(48)
         minted.append("auth_pepper")
+
+    if not out.get("audit_signing_key_pem"):
+        out["audit_signing_key_pem"] = audit_keygen()
+        minted.append("audit_signing_key_pem")
 
     # The JWT keypair, in precedence order: an explicitly supplied pair wins,
     # then whatever Vault already holds, and only a genuinely empty slot is

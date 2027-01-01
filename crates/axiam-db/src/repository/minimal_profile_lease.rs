@@ -33,8 +33,12 @@ use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{is_unique_violation, retry_on_write_conflict};
 
-/// The row's fixed record id.
+/// The record id of the profile's lease.
 const LEASE_ID: &str = "instance";
+
+/// The record id of the lease under which one replica signs the audit log
+/// (TA-25), in any profile. The same protocol, a row of its own.
+const AUDIT_SIGNING_LEASE_ID: &str = "audit_signing";
 
 #[derive(Debug, SurrealValue)]
 struct LeaseRow {
@@ -87,12 +91,14 @@ pub enum LeaseClaim {
 /// only consumer is the composition root's profile guard.
 pub struct SurrealMinimalProfileLeaseRepository<C: Connection> {
     db: DbHandle<C>,
+    id: &'static str,
 }
 
 impl<C: Connection> Clone for SurrealMinimalProfileLeaseRepository<C> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
+            id: self.id,
         }
     }
 }
@@ -100,7 +106,18 @@ impl<C: Connection> Clone for SurrealMinimalProfileLeaseRepository<C> {
 impl<C: Connection> SurrealMinimalProfileLeaseRepository<C> {
     /// Bind to a datastore handle.
     pub fn new(db: impl Into<DbHandle<C>>) -> Self {
-        Self { db: db.into() }
+        Self {
+            db: db.into(),
+            id: LEASE_ID,
+        }
+    }
+
+    /// The lease of the audit signing job.
+    pub fn for_audit_signing(db: impl Into<DbHandle<C>>) -> Self {
+        Self {
+            db: db.into(),
+            id: AUDIT_SIGNING_LEASE_ID,
+        }
     }
 
     /// The row as it stands, if there is one.
@@ -109,7 +126,7 @@ impl<C: Connection> SurrealMinimalProfileLeaseRepository<C> {
             .db
             .current()
             .query("SELECT holder, acquired_at, renewed_at, expires_at FROM type::record('minimal_profile_lease', $id)")
-            .bind(("id", LEASE_ID.to_owned()))
+            .bind(("id", self.id.to_owned()))
             .await
             .map_err(DbError::from)?
             .check()
@@ -146,7 +163,7 @@ impl<C: Connection> SurrealMinimalProfileLeaseRepository<C> {
                  holder = $holder, acquired_at = $now, renewed_at = $now, \
                  expires_at = $expires_at",
             )
-            .bind(("id", LEASE_ID.to_owned()))
+            .bind(("id", self.id.to_owned()))
             .bind(("holder", holder.to_owned()))
             .bind(("now", now))
             .bind(("expires_at", expires_at))
@@ -171,7 +188,7 @@ impl<C: Connection> SurrealMinimalProfileLeaseRepository<C> {
                  WHERE holder = $holder OR expires_at <= $now \
                  RETURN holder, acquired_at, renewed_at, expires_at",
             )
-            .bind(("id", LEASE_ID.to_owned()))
+            .bind(("id", self.id.to_owned()))
             .bind(("holder", holder.to_owned()))
             .bind(("now", now))
             .bind(("expires_at", expires_at))
@@ -213,7 +230,7 @@ impl<C: Connection> SurrealMinimalProfileLeaseRepository<C> {
                      WHERE holder = $holder \
                      RETURN holder, acquired_at, renewed_at, expires_at",
                 )
-                .bind(("id", LEASE_ID.to_owned()))
+                .bind(("id", self.id.to_owned()))
                 .bind(("holder", holder.to_owned()))
                 .bind(("now", now))
                 .bind(("expires_at", now + ttl))
@@ -236,7 +253,7 @@ impl<C: Connection> SurrealMinimalProfileLeaseRepository<C> {
                     "DELETE type::record('minimal_profile_lease', $id) \
                      WHERE holder = $holder",
                 )
-                .bind(("id", LEASE_ID.to_owned()))
+                .bind(("id", self.id.to_owned()))
                 .bind(("holder", holder.to_owned()))
                 .await
                 .map_err(DbError::from)?

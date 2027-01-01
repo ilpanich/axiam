@@ -66,6 +66,13 @@ fn failed(what: &str, error: &dyn std::fmt::Display) -> i32 {
 async fn read_secrets(config: &mut AppConfig) -> AxiamResult<()> {
     let provider = secret_provider().await?;
     config.read_encryption_keys(provider.as_ref())?;
+    read_db_credentials(config, provider.as_ref())
+}
+
+pub(crate) fn read_db_credentials(
+    config: &mut AppConfig,
+    provider: &dyn keys::SecretProvider,
+) -> AxiamResult<()> {
     for (name, target) in [
         (keys::DB_USERNAME, &mut config.db.username),
         (keys::DB_PASSWORD, &mut config.db.password),

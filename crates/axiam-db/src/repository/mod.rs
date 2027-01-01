@@ -4,6 +4,7 @@ mod account_deletion;
 mod account_lock_report;
 mod amqp_nonce_replay;
 mod audit;
+mod audit_evidence;
 mod ca_certificate;
 mod certificate;
 mod ciba_request;
@@ -84,6 +85,7 @@ pub use account_lock_report::SurrealAccountLockReportRepository;
 pub use amqp_nonce_replay::SurrealAmqpNonceRepository;
 pub(crate) use audit::clear_identifiers_of_erased;
 pub use audit::{SurrealAuditLogRepository, erased_metadata_keys};
+pub use audit_evidence::{SignOutcome, SurrealAuditEvidenceRepository};
 pub use ca_certificate::{
     CaWithSeveralCertificates, MtlsTrustAnchorRows, SurrealCaCertificateRepository,
 };

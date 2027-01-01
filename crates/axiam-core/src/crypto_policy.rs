@@ -220,6 +220,43 @@ pub const REGISTRY: &[CryptoUse] = &[
         libraries: &["sha2"],
         owner: &["crates/axiam-auth/src/keyring.rs"],
     },
+    // ----- The audit log's evidence -----------------------------------------
+    CryptoUse {
+        id: "audit-batch-signature",
+        purpose: "The signature over each batch of audit rows, by a key of its own",
+        allowed: &[Alg::EcdsaP384Sha384],
+        current: Alg::EcdsaP384Sha384,
+        deprecated: &[],
+        parameters: &[],
+        keys: &[
+            secrets::AUDIT_SIGNING_KEY_PEM,
+            secrets::AUDIT_PREVIOUS_PUBLIC_KEYS_PEM,
+        ],
+        libraries: &["jsonwebtoken"],
+        owner: &["crates/axiam-auth/src/audit_keys.rs"],
+    },
+    CryptoUse {
+        id: "audit-key-id",
+        purpose: "The name of an audit signing key: the digest of the public key",
+        allowed: &[Alg::Sha256],
+        current: Alg::Sha256,
+        deprecated: &[],
+        parameters: &[("output_bytes", 32)],
+        keys: &[],
+        libraries: &["sha2"],
+        owner: &["crates/axiam-auth/src/audit_keys.rs"],
+    },
+    CryptoUse {
+        id: "audit-evidence-digest",
+        purpose: "The digest of an audit row, and of a batch in its successor",
+        allowed: &[Alg::Sha256],
+        current: Alg::Sha256,
+        deprecated: &[],
+        parameters: &[],
+        keys: &[],
+        libraries: &["sha2"],
+        owner: &["crates/axiam-core/src/audit_evidence.rs"],
+    },
     // ----- Tokens others sign -----------------------------------------------
     CryptoUse {
         id: "client-jws",

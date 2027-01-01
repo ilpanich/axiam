@@ -205,7 +205,7 @@
                   "severity": "Medium",
                   "type": "Repudiation",
                   "description": "A tenant or org administrator disputes a role assignment, certificate revocation or settings change attributed to them.",
-                  "mitigation": "Every state-changing request is written to the append-only audit_log with actor id, actor type, IP, outcome and timestamp; an administrator can have chosen entries signed with the tenant's OpenPGP key (`POST /api/v1/pgp-keys/sign-audit-batch`); nothing is signed automatically and no signature is stored (T-19, T-111; corrected 2026-12-29, model 2.51.0).",
+                  "mitigation": "Every state-changing request is written to the append-only audit_log with actor id, actor type, IP, outcome and timestamp; an administrator can have chosen entries signed with the tenant's OpenPGP key (`POST /api/v1/pgp-keys/sign-audit-batch`); where a signing key is configured, every entry is also signed automatically (T-19, T-111; TA-25).",
                   "modelType": "STRIDE",
                   "number": 2
                 }
@@ -1145,11 +1145,11 @@
                 {
                   "id": "7f79e9df-f339-5206-b779-61b8d80c2a5c",
                   "title": "Audit record tampering or selective deletion",
-                  "status": "Open",
+                  "status": "Mitigated",
                   "severity": "High",
                   "type": "Tampering",
                   "description": "An attacker with datastore access edits or removes the records describing their own activity, destroying the forensic trail.",
-                  "mitigation": "**Open** (reopened 2026-12-29, model 2.51.0; automatic signing is planned, ilpanich/axiam#1142). What exists: AXIAM offers no operation that edits or deletes an audit entry. Rows are removed only by the retention sweep and by the purge of a deleted tenant, and rewritten only by the Art. 17 erasure, which replaces the erased person's identifiers. The table permissions of `audit_log` do not bind the root sign-in the server uses (`crates/axiam-db/src/connection.rs`), so whoever holds the datastore credential or can write to the database can change or remove entries, and nothing in AXIAM detects it. Nothing is signed automatically: `POST /api/v1/pgp-keys/sign-audit-batch` signs the entries it is asked for and returns a signed message holding them, which AXIAM does not store. Until #1142: request signatures on a schedule and keep the responses, and a copy of the signing public key, outside AXIAM, and ship the audit log to a write-once store. The earlier text of this entry said that the table permissions and signed batches made a change detectable; neither was so.",
+                  "mitigation": "**Mitigated** (TA-25, schema v166, ilpanich/axiam#1142). AXIAM offers no operation that edits or deletes an audit entry; rows are removed only by the retention sweep and by the purge of a deleted tenant, and rewritten only by the Art. 17 erasure. The table permissions do not bind the root sign-in the server uses, so whoever can write to the database can still change or remove entries, but it no longer goes unnoticed: with a P-384 key in `audit_signing_key_pem` the server signs every entry, in batches chained per tenant, per organization's system log and for the remaining system entries, and `GET /api/v1/audit-logs/verify`, `GET /api/v1/audit-logs/system/verify` and `axiam-server verify-audit` name each changed, deleted or inserted row. The signature leaves out the fields an erasure changes, and each batch signs how far retention had got, so neither is reported as tampering. Limits: an entry changed within its first minutes, or before the key was set, is signed as changed; removing the newest batches shows only against a head or a log line kept outside the datastore; who holds the signing key as well as the datastore can sign a changed log; a change to the actor, address or target ids alone is not seen. `just vault-seed` makes the key; without Vault signing is opt-in, and without a key this threat is open. Keep shipping the audit log to a write-once store (`crates/axiam-core/src/audit_evidence.rs`, `crates/axiam-db/src/repository/audit_evidence.rs`).",
                   "modelType": "STRIDE",
                   "number": 19
                 }
@@ -16236,11 +16236,11 @@
                 {
                   "id": "cf2b3e9b-480f-59cd-b1d5-daa06610077a",
                   "title": "Substituted PGP key invalidates audit tamper-evidence",
-                  "status": "Open",
+                  "status": "Mitigated",
                   "severity": "High",
                   "type": "Tampering",
                   "description": "If the audit-signing key can be replaced, an attacker can rewrite audit batches and re-sign them so verification still passes.",
-                  "mitigation": "**Open** (reopened 2026-12-29, model 2.51.0; automatic signing is planned, ilpanich/axiam#1142). What exists: generating and revoking PGP keys is permissioned (`pgp_keys:generate`, `pgp_keys:revoke`), scoped to the tenant and recorded in the audit log like other state-changing requests, and a signature verifies only against the key that made it. What does not: AXIAM verifies no batch and pins no key fingerprint. It signs with the tenant's newest active audit-signing key, so an account allowed to generate keys can replace the signer, and the rows that record it are in the log T-19 describes. Until #1142: record the public key and its fingerprint outside AXIAM when the key is created, verify every kept batch against that copy, treat a batch signed by another key as an incident, and grant `pgp_keys:generate` narrowly. The earlier text of this entry said that verification pins the fingerprint recorded with the batch; AXIAM has no such verification.",
+                  "mitigation": "**Mitigated** (TA-25, ilpanich/axiam#1142). The automatic signatures over the audit log do not use the tenant's OpenPGP keys. They are made with one P-384 key of the deployment, which comes from the secret provider and which no API creates, replaces or reads; each batch names the full SHA-256 of its key, verification accepts only the configured key and the retired ones listed in `audit_previous_public_keys_pem`, and a batch by any other key is reported (`batch_unknown_key`) and stops further signing. What remains: `POST /api/v1/pgp-keys/sign-audit-batch` still signs with the tenant's newest active audit-signing key, which an account holding `pgp_keys:generate` can replace, and AXIAM does not verify those responses: pin the key's fingerprint outside AXIAM, and grant `pgp_keys:generate` narrowly.",
                   "modelType": "STRIDE",
                   "number": 103
                 }
@@ -17719,11 +17719,11 @@
                 {
                   "id": "b15fded1-64bf-5c74-ae9e-db29ccd08070",
                   "title": "Signing gap leaves a batch unattested",
-                  "status": "Open",
+                  "status": "Mitigated",
                   "severity": "Medium",
                   "type": "Tampering",
                   "description": "If a batch can be written and left unsigned without notice, tamper-evidence has a hole exactly where an attacker would want one.",
-                  "mitigation": "**Open** (reopened 2026-12-29, model 2.51.0; automatic signing is planned, ilpanich/axiam#1142). Nothing signs audit entries automatically, so every entry is unattested until somebody requests a signature for it. The signature is not stored (the `audit_signature` table is defined and nothing writes it), and no notification or report names entries that were never signed. A signing request that fails answers its caller with an error and raises no notification; the earlier text of this entry said it raised a compliance notification, and no such notification exists. Until #1142: run the signing on a schedule of your own, record which `entry_ids` each kept response covers, and alert on that job's failures.",
+                  "mitigation": "**Mitigated** (TA-25, schema v166, ilpanich/axiam#1142). With a signing key configured, one replica at a time signs every audit entry a few minutes after it was written and stores the batch in `audit_signature`. Entries are found by their id with an overlap, not by the time of the last signed one, so an entry that became visible late is signed by a later pass. Verification counts the entries that are not signed yet and names the oldest. The job `audit_signing` in `GET /health/jobs` shows a failure, and after 30 minutes without a successful pass the tenants whose notification rules ask for `audit_signing_failed` are told, once a day. A server without the key but with signed batches reports the same failure. Without a key and without earlier batches nothing is signed, and the server says so at its start.",
                   "modelType": "STRIDE",
                   "number": 111
                 }

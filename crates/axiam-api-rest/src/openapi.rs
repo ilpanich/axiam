@@ -193,6 +193,8 @@ use crate::handlers;
         // Audit Logs
         handlers::audit::list,
         handlers::audit::list_system,
+        handlers::audit::verify,
+        handlers::audit::verify_system,
         // GDPR — data-subject export (Art. 15) and erasure (Art. 17).
         // These four carried their `#[utoipa::path]` annotations from the day
         // they were written but were never listed here, so every export of this
@@ -614,6 +616,10 @@ use crate::handlers;
         axiam_core::models::audit::AuditLogEntry,
         axiam_core::models::audit::ActorType,
         axiam_core::models::audit::AuditOutcome,
+        axiam_core::models::audit::AuditVerification,
+        axiam_core::models::audit::AuditFinding,
+        axiam_core::models::audit::AuditFindingKind,
+        axiam_core::models::audit::AuditChainHead,
         // Webhooks
         axiam_core::models::webhook::RetryPolicy,
         handlers::webhooks::CreateWebhookRequest,

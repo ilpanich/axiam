@@ -718,6 +718,9 @@ as the client spelled it.
   over REST.
 - **`mfa_enrollment_changed`** covers a TOTP enrolment, a passkey or security key
   registered, a factor removed and an MFA reset.
+- **`audit_signing_failed`** is not an act: the server tells of it when the
+  [audit log](../deployment/README.md#signed-audit-log) has not been signed for
+  30 minutes, and once a day while that lasts.
 - Writes that do not pass through REST or SCIM (directory synchronization,
   federation group mapping) raise no event.
 - A row the audit store refused is still offered to the rules (it goes to the

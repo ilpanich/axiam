@@ -20,6 +20,8 @@ EXPECTED = [
     "auth_pepper",
     "jwt_private_key_pem",
     "jwt_public_key_pem",
+    # Without it the server starts and signs no audit log (TA-25).
+    "audit_signing_key_pem",
     # T-132's follow-up (R-5). Absence here is not a failure the way an absent
     # `jwt_private_key_pem` is: the server falls back to `AXIAM__DB__PASSWORD`
     # and friends and says so at WARN. It is reported so an operator who
@@ -43,6 +45,7 @@ OPTIONAL = frozenset(
         "jwt_second_public_key_pem",
         "jwt_next_public_keys_pem",
         "jwt_previous_public_keys_pem",
+        "audit_previous_public_keys_pem",
         "mfa_encryption_key_previous",
         "federation_encryption_key_previous",
         "email_encryption_key_previous",

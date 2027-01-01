@@ -98,6 +98,11 @@ async fn main() -> std::io::Result<()> {
             std::process::exit(axiam_server::rekey::run(command).await);
         }
 
+        // TA-25: beside a running server too, and it only reads.
+        axiam_server::cli::Command::VerifyAudit => {
+            std::process::exit(axiam_server::verify_audit::run().await);
+        }
+
         axiam_server::cli::Command::Usage(line) => {
             eprintln!("{line}");
             std::process::exit(2);
@@ -356,6 +361,34 @@ async fn main() -> std::io::Result<()> {
         .auth
         .read_rollover_keys(secret_provider.as_ref())
         .unwrap_or_else(|e| panic!("reading the JWT rollover keys failed: {e}"));
+
+    // The key that signs the audit log (TA-25). On where the key is there.
+    config
+        .read_audit_keys(secret_provider.as_ref())
+        .unwrap_or_else(|e| panic!("reading the audit signing key failed: {e}"));
+    let provider = secret_provider.describe();
+    let variable = keys::env_var_name(keys::AUDIT_SIGNING_KEY_PEM);
+    match (config.audit_keys.signing_key_id(), provider) {
+        (Some(key_id), "vault") => {
+            tracing::info!(provider, key_id, "the audit log is signed")
+        }
+        (Some(key_id), _) => tracing::warn!(
+            provider,
+            key_id,
+            "the audit log is signed with a key kept beside the server: whoever can read this \
+             host's configuration can sign a changed log. Keep the key in Vault"
+        ),
+        (None, "vault") => tracing::warn!(
+            provider,
+            "the audit log is NOT signed: {} is not in Vault. Run the seed script again, which \
+             adds the keys that are missing",
+            keys::AUDIT_SIGNING_KEY_PEM
+        ),
+        (None, _) => tracing::info!(
+            provider,
+            "the audit log is not signed: {variable} is not set"
+        ),
+    }
 
     // ---------------------------------------------------------------------
     // Datastore and broker credentials (T-132's follow-up, R-5)

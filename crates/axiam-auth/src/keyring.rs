@@ -638,7 +638,7 @@ fn second_public_key(
 
 /// Every key in `pem`, which holds `PUBLIC KEY` blocks and white space only.
 /// Empty for an empty value; a key listed twice counts once.
-fn parse_public_keys(variable: &str, pem: &str) -> Result<Vec<JwtPublicKey>, String> {
+pub(crate) fn parse_public_keys(variable: &str, pem: &str) -> Result<Vec<JwtPublicKey>, String> {
     if pem.contains("PRIVATE KEY-----") {
         return Err(format!(
             "{variable} holds a private key; it takes public keys only. Remove it, and replace \
@@ -1240,7 +1240,9 @@ mod tests {
     /// handles AXIAM's own keys. Test modules, which forge tokens, are left out.
     #[test]
     fn no_other_code_reads_a_jwt_key() {
-        const OTHERS_KEYS: [&str; 7] = [
+        const OTHERS_KEYS: [&str; 8] = [
+            // The key of the audit evidence.
+            "axiam-auth/src/audit_keys.rs",
             // An identity provider's ID token, a partner's token (JWKS).
             "axiam-federation/src/oidc.rs",
             "axiam-federation/src/token_exchange.rs",

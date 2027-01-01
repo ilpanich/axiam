@@ -1026,7 +1026,7 @@ export const OPERATE_PAGES: DocPage[] = [
       { type: "h", id: "gnupg", text: "OpenPGP keys" },
       {
         type: "p",
-        text: "PGP keys managed through the PKI layer do two things, both only when asked: sign the audit entries you name, and encrypt a payload you send to a key's recipient. AXIAM signs no audit entry by itself, and a GDPR export job encrypts its file with AES-256-GCM under a server key, not with OpenPGP.",
+        text: "PGP keys managed through the PKI layer do two things, both only when asked: sign the audit entries you name, and encrypt a payload you send to a key's recipient. The [automatic signatures over the audit log](#/docs/audit) use a key of the deployment instead, and a GDPR export job encrypts its file with AES-256-GCM under a server key, not with OpenPGP.",
       },
       {
         type: "api",
@@ -1035,7 +1035,7 @@ export const OPERATE_PAGES: DocPage[] = [
           { method: "POST", path: "/api/v1/pgp-keys", summary: "Create one." },
           { method: "POST", path: "/api/v1/pgp-keys/{id}/encrypt", summary: "Encrypt a payload to a key." },
           { method: "POST", path: "/api/v1/pgp-keys/{id}/revoke", summary: "Revoke it." },
-          { method: "POST", path: "/api/v1/pgp-keys/sign-audit-batch", summary: "Sign the named audit entries; the result is not stored." },
+          { method: "POST", path: "/api/v1/pgp-keys/sign-audit-batch", summary: "Sign the named audit entries with a PGP key; the result is not stored." },
         ],
       },
       {
@@ -1534,7 +1534,7 @@ export const OPERATE_PAGES: DocPage[] = [
     navLabel: "Audit logging",
     title: "Audit logging",
     intro:
-      "An append-only record of every privileged action, with OpenPGP signatures on request.",
+      "An append-only record of every privileged action, signed in batches where a signing key is configured.",
     verifiedRelease: DOCS_VERIFIED_RELEASE,
     blocks: [
       { type: "h", id: "appendonly", text: "Append-only by design" },
@@ -1546,16 +1546,20 @@ export const OPERATE_PAGES: DocPage[] = [
         type: "p",
         text: "Ingestion runs asynchronously — through an in-process queue for AXIAM's own events, and over AMQP for events other services publish — so that writing an audit record never slows down the operation being audited, and never fails it. Every authentication, authorization decision and administrative mutation across every tenant flows through the same pipeline.",
       },
-      { type: "h", id: "signing", text: "Signing on request" },
+      { type: "h", id: "signing", text: "Signed batches" },
       {
         type: "p",
-        text: "Nothing signs audit records automatically. `POST /api/v1/pgp-keys/sign-audit-batch` signs the entries you name with the tenant's newest active audit-signing key and returns a signed message holding them. AXIAM does not store it, does not verify it later and does not report unsigned entries. A change made with database access is therefore not detected, except against a copy you kept. Records are not chained to one another. Automatic signing is planned ([#1142](https://github.com/ilpanich/axiam/issues/1142)).",
+        text: `With a P-384 key in \`audit_signing_key_pem\`, the server signs the audit log every few minutes, in batches that are chained per tenant. \`just vault-seed\` makes the key; without Vault you set it yourself. A verification then names each row that was changed, deleted or inserted with database access. An erasure and the retention sweep are not reported as tampering. \`axiam-server verify-audit\` checks the whole datastore, and a notification rule for \`audit_signing_failed\` tells you when signing has stopped ([details](${GH_BLOB}/docs/deployment/README.md#signed-audit-log)).`,
+      },
+      {
+        type: "p",
+        text: "**What the signatures do not prove:** anything about rows of the last minutes or from before the key was set; that the newest batches are still there; who acted and from where, because an erasure may change that; or anything against somebody who holds the signing key as well as the datastore.",
       },
       {
         type: "list",
         items: [
-          "Create an audit-signing key, and keep a copy of its public key and fingerprint outside AXIAM.",
-          "Request signatures on your own schedule, keep each response outside AXIAM, and alert when the job fails.",
+          "Keep a copy of the public key outside AXIAM, and of the log lines `audit batch signed`, which show when the newest batches were removed.",
+          "Run `axiam-server verify-audit` on a schedule and alert on exit code 3.",
           "Ship the audit log (`GET /api/v1/audit-logs`) to a write-once store.",
         ],
       },
@@ -1565,6 +1569,8 @@ export const OPERATE_PAGES: DocPage[] = [
         endpoints: [
           { method: "GET", path: "/api/v1/audit-logs", summary: "Query the tenant's audit trail." },
           { method: "GET", path: "/api/v1/audit-logs/system", summary: "System-level audit events of the caller's organization." },
+          { method: "GET", path: "/api/v1/audit-logs/verify", summary: "Compare the tenant's audit trail with its signatures." },
+          { method: "GET", path: "/api/v1/audit-logs/system/verify", summary: "The same for the organization's system-level events." },
         ],
       },
       {

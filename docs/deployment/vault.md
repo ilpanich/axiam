@@ -43,6 +43,8 @@ else here.
 | `jwt_second_private_key_pem`, `jwt_second_public_key_pem` | PEM pair of the other algorithm | **Optional**, to [sign with ES384](README.md#signing-with-es384) beside EdDSA. Clients that registered its algorithm get no tokens. Never minted; `just vault-seed` keeps it. |
 | `jwt_next_public_keys_pem` | Public PEM, one or more | **Optional**, only during a [rollover](README.md#rotating-the-jwt-signing-key). Replicas reject the tokens of the next key. Never minted; `just vault-seed` keeps it. |
 | `jwt_previous_public_keys_pem` | Public PEM, one or more | **Optional**, only during a rollover. Tokens signed by the old key stop verifying. Never minted; `just vault-seed` keeps it. |
+| `audit_signing_key_pem` | P-384 private PEM | Signs the [audit log](README.md#signed-audit-log). `just vault-seed` mints it, also into a Vault seeded by an earlier release; without it the server starts and signs nothing. Whoever holds it and the datastore can sign a changed log. |
+| `audit_previous_public_keys_pem` | Public PEM, one or more | **Optional**, after the audit key was replaced. Batches signed by the old key no longer verify. Never minted; `just vault-seed` keeps it. |
 
 `just vault-status` prints which of these your Vault holds — presence only,
 never values.

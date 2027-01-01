@@ -74,6 +74,95 @@ pub struct CreateAuditLogEntry {
     pub organization_id: Option<Uuid>,
 }
 
+/// What is wrong with the signed evidence over the audit log (TA-25).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditFindingKind {
+    /// A signed row no longer is what was signed.
+    RowChanged,
+    /// A signed row is gone, and retention did not delete it.
+    RowDeleted,
+    /// A row that no batch signed, older than the time signing has reached, or
+    /// with a timestamp that its id contradicts.
+    RowInserted,
+    /// A batch whose signature does not fit it. Its rows are not judged.
+    BatchInvalid,
+    /// A batch signed by a key the server does not have. Its rows are not judged.
+    BatchUnknownKey,
+    /// The batch before a batch is gone, and retention did not delete it.
+    BatchMissing,
+    /// The batch before a batch is not the one that was there.
+    BatchChainBroken,
+}
+
+/// One discrepancy. It names rows and batches by id and number only.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AuditFinding {
+    /// What is wrong.
+    pub kind: AuditFindingKind,
+    /// The audit row, for a finding about a row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_id: Option<Uuid>,
+    /// The number of the batch in its chain: the one that signed the row, or
+    /// the one the finding is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
+    /// The time of the row, or of the batch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<DateTime<Utc>>,
+}
+
+/// The newest signed batch. To notice that the newest batches were removed,
+/// compare it with an earlier answer or with the server's log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AuditChainHead {
+    /// Its number, counted from 0.
+    pub sequence: u64,
+    /// Its SHA-256 digest, in hexadecimal.
+    pub digest: String,
+    /// When it was signed.
+    pub signed_at: DateTime<Utc>,
+}
+
+/// The result of comparing a part of the audit log with its signatures
+/// (TA-25). `axiam_core::audit_evidence` says what it proves and what not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AuditVerification {
+    /// Whether this server has a key and signs new rows.
+    pub signing_enabled: bool,
+    /// Rows that are what was signed.
+    pub rows_verified: u64,
+    /// Rows not signed yet.
+    pub rows_pending: u64,
+    /// The time of the oldest of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oldest_pending_at: Option<DateTime<Utc>>,
+    /// Signed rows that retention deleted.
+    pub rows_aged_out: u64,
+    /// Batches whose signature was checked and fits.
+    pub batches_verified: u64,
+    /// What is wrong. Empty: nothing, in the part that was looked at.
+    pub findings: Vec<AuditFinding>,
+    /// Where to go on: pass it as `cursor`, with the same range. Absent when the
+    /// range is done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// The newest batch of the chain, whatever the range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<AuditChainHead>,
+}
+
+/// The range to verify, and where to go on in it.
+#[derive(Debug, Clone, Default, Deserialize, utoipa::IntoParams)]
+pub struct AuditVerificationQuery {
+    /// The first time to look at; without it, the oldest row.
+    pub from: Option<DateTime<Utc>>,
+    /// The last time to look at; without it, the newest row.
+    pub to: Option<DateTime<Utc>>,
+    /// The `next_cursor` of the answer before.
+    pub cursor: Option<String>,
+}
+
 /// The action namespaces the server reserves for its own **control records**
 /// (R101W3-03, #637).
 ///

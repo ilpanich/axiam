@@ -15,6 +15,7 @@
 //! always links its own library target when both are present).
 
 pub mod audit_hold;
+pub mod audit_signing;
 pub mod boot;
 pub mod cleanup;
 pub mod cli;
@@ -32,3 +33,4 @@ pub mod profile;
 pub mod rekey;
 pub mod scim_notification;
 pub mod tls;
+pub mod verify_audit;

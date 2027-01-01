@@ -165,6 +165,10 @@ services:
       AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM: "${AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM:-}"
       AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM: "${AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM:-}"
       AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL: "${AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL:-}"
+      # Optional: signs the audit log ("Signed audit log" in
+      # docs/deployment/README.md). Empty means the log is not signed.
+      AXIAM__AUTH__AUDIT_SIGNING_KEY_PEM: "${AXIAM__AUTH__AUDIT_SIGNING_KEY_PEM:-}"
+      AXIAM__AUTH__AUDIT_PREVIOUS_PUBLIC_KEYS_PEM: "${AXIAM__AUTH__AUDIT_PREVIOUS_PUBLIC_KEYS_PEM:-}"
       AXIAM__AUTH__PEPPER: "${AXIAM__AUTH__PEPPER:?auth pepper missing - run 'just minimal-up' instead of raw docker compose}"
       # Upgrading from 1.7: 1.7 cannot read the password hashes 1.8 writes. To
       # keep the way back open, set this BEFORE the first 1.8 server starts and

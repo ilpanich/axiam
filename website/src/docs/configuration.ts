@@ -235,6 +235,16 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "2030-01-31T12:00:00Z",
           ],
           [
+            "AXIAM__AUTH__AUDIT_SIGNING_KEY_PEM",
+            "Optional. P-384 private key (PEM) that signs the audit log; without it the log is not signed. In Vault, `just vault-seed` makes it (field `audit_signing_key_pem`). See [Audit logging](#/docs/audit).",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__AUDIT_PREVIOUS_PUBLIC_KEYS_PEM",
+            "Optional, after that key was replaced: the public keys (PEM) that verify what it signed (field `audit_previous_public_keys_pem`).",
+            "unset",
+          ],
+          [
             "AXIAM__AUTH__MFA_ENCRYPTION_KEY",
             "AES-256-GCM key (32-byte hex) encrypting TOTP MFA secrets at rest.",
             "<64 hex chars>",

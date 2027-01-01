@@ -653,6 +653,8 @@ NAMESPACES: dict[str, dict[str, Any]] = {
         "operations": [
             ("list", "GET", "/api/v1/audit-logs"),
             ("list_system", "GET", "/api/v1/audit-logs/system"),
+            ("verify", "GET", "/api/v1/audit-logs/verify"),
+            ("verify_system", "GET", "/api/v1/audit-logs/system/verify"),
         ],
     },
     "privacy": {

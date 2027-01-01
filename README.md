@@ -40,7 +40,7 @@ While the aim is to build a fully functional IAM system, the deeper goal is to e
 - **PKI & certificate management** — Hierarchical X.509, mTLS terminated in-process for IoT devices and services
 - **GnuPG integration** — OpenPGP signatures over chosen audit entries, and encryption of a payload for a recipient, both on request
 - **Webhooks & Reactors** — HMAC-signed event delivery, plus external hook actors that can allow, deny or narrowly mutate an operation *without running third-party code inside the authorization server*
-- **Comprehensive audit trail** — Append-only logging with GDPR-compatible actor pseudonymisation; entries are not signed automatically ([#1142](https://github.com/ilpanich/axiam/issues/1142))
+- **Comprehensive audit trail** — Append-only logging with GDPR-compatible actor pseudonymisation; with a signing key configured, entries are signed in chained batches and a verification names what was changed
 - **Pluggable secret providers** — Environment, mounted files, or HashiCorp Vault
 - **A broker-less minimal profile** — `AXIAM__AMQP__ENABLED=false` runs a single instance without RabbitMQ, the broker's work done in-process
 

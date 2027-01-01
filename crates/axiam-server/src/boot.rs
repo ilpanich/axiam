@@ -237,6 +237,10 @@ pub struct AppConfig {
     /// The other `pki_encryption_key` of a key change.
     #[serde(skip)]
     pub pki_encryption_key_previous: Option<[u8; 32]>,
+    /// The keys that sign and verify the audit log (TA-25), from the secret
+    /// provider. Without a private one the log is not signed.
+    #[serde(skip)]
+    pub audit_keys: Arc<axiam_auth::audit_keys::AuditKeys>,
 }
 
 impl AppConfig {
@@ -315,6 +319,34 @@ impl AppConfig {
         // CIBA notification credentials.
         self.pki_encryption_key = provider.get_key(keys::PKI_ENCRYPTION_KEY)?;
         self.read_previous_keys(provider)
+    }
+
+    /// Read the keys of the audit log's signatures (TA-25).
+    ///
+    /// # Errors
+    ///
+    /// The server must not start: a key that cannot be read or is no P-384 key.
+    pub fn read_audit_keys(
+        &mut self,
+        provider: &dyn axiam_core::secrets::SecretProvider,
+    ) -> axiam_core::error::AxiamResult<()> {
+        use axiam_core::secrets as keys;
+        let read = |name| provider.get_secret(name).map(|pem| pem.unwrap_or_default());
+        let signing = read(keys::AUDIT_SIGNING_KEY_PEM)?;
+        let previous = read(keys::AUDIT_PREVIOUS_PUBLIC_KEYS_PEM)?;
+        let found = axiam_auth::audit_keys::AuditKeys::from_pem(&signing, &previous)
+            .map_err(axiam_core::error::AxiamError::Internal)?;
+        self.audit_keys = Arc::new(found);
+        Ok(())
+    }
+
+    /// How long audit rows are kept; `None` for ever.
+    #[must_use]
+    pub fn audit_retention(&self) -> Option<chrono::Duration> {
+        // Capped: chrono panics on a nonsense value, and a thousand years is
+        // "never" as well.
+        (self.audit_retention_days > 0)
+            .then(|| chrono::Duration::days(self.audit_retention_days.min(365_000) as i64))
     }
 
     fn keyring_of(
@@ -537,6 +569,7 @@ impl std::fmt::Debug for AppConfig {
                 audit_retention_days
                 audit
                 deployment_operators
+                audit_keys
             }
         }
     }
@@ -569,6 +602,7 @@ impl Default for AppConfig {
             email_encryption_key_previous: None,
             directory_encryption_key_previous: None,
             pki_encryption_key_previous: None,
+            audit_keys: Default::default(),
         }
     }
 }
@@ -3579,13 +3613,13 @@ where
                 inner: audit_repo.clone(),
                 released,
             },
-            Some(notification_sink),
+            Some(notification_sink.clone()),
             dead_letter,
             axiam_audit::middleware::CHANNEL_CAPACITY,
         ),
         None => AuditMiddleware::spawn_configured(
             audit_repo.clone(),
-            Some(notification_sink),
+            Some(notification_sink.clone()),
             dead_letter,
             axiam_audit::middleware::CHANNEL_CAPACITY,
         ),
@@ -3604,26 +3638,21 @@ where
     // that silently deletes records is worse than one that deletes none, so
     // the window in force has to be visible in the startup log rather than
     // inferable only from the config file.
-    let audit_retention = match config.audit_retention_days {
+    let audit_retention = config.audit_retention();
+    match config.audit_retention_days {
         0 => {
             tracing::warn!(
                 "audit retention is DISABLED (AXIAM__AUDIT_RETENTION_DAYS=0) — audit_log will \
                  grow without bound; archive and prune out-of-band, or set a retention in days"
             );
-            None
         }
         days => {
             tracing::info!(
                 retention_days = days,
                 "audit retention active — entries older than this are pruned by the cleanup sweep"
             );
-            // i64 for chrono; the cast is safe for any value an operator could
-            // plausibly mean, and saturating rather than wrapping means a
-            // nonsense value becomes "effectively never" instead of a negative
-            // duration that would prune everything ever written.
-            Some(chrono::Duration::days(days.min(i64::MAX as u64) as i64))
         }
-    };
+    }
 
     // T-129: one tracker, shared by the sweep loop (which writes) and
     // `AppState` (which reads for `GET /health/jobs`). Registering the jobs
@@ -3645,6 +3674,35 @@ where
     // returned, before the gRPC stop and the lease release; after a lost lease
     // the lease-loss stop sends it at the loss as the renewal detects it (#628).
     let (cleanup_shutdown_tx, cleanup_shutdown_rx) = tokio::sync::watch::channel(false);
+    // TA-25: sign the audit log. Also started without a key where signed batches
+    // exist: a key that went missing is a failure to report, not a setting.
+    let audit_evidence = axiam_db::repository::SurrealAuditEvidenceRepository::new(
+        db_handle.clone(),
+        config.audit_keys.clone(),
+        audit_retention,
+    );
+    if audit_evidence.signs() || matches!(audit_evidence.newest().await, Ok(Some(_))) {
+        job_health.register(crate::audit_signing::JOB);
+        tokio::spawn(
+            crate::audit_signing::AuditSigning::new(
+                audit_evidence.clone(),
+                notification_rule_repo.clone(),
+                axiam_audit::NotifyingAuditLog::new(
+                    audit_repo.clone(),
+                    notification_sink.clone(),
+                    tenant_repo.clone(),
+                    Arc::new(axiam_audit::NotifyEveryRow),
+                ),
+                job_health.clone(),
+                instance_id.to_string(),
+            )
+            .run(
+                cleanup_shutdown_rx.clone(),
+                Duration::from_secs(config.cleanup_interval_secs),
+            ),
+        );
+    }
+
     // #1106: record the algorithm of the passkeys an earlier release stored. In
     // the background, so it delays neither the start nor readiness.
     {
@@ -3903,6 +3961,7 @@ where
         deployment_profile,
         deployment_operators: config.deployment_operators.clone(),
         audit_repo: audit_repo.clone(),
+        audit_evidence,
         network_writes: network_writes.clone(),
         org_repo: org_repo.clone(),
         tenant_repo: tenant_repo.clone(),

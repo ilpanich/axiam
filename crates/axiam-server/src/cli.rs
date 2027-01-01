@@ -6,7 +6,7 @@
 //! This module is the parse, as a pure function over the arguments, so the
 //! table of what the binary answers to is checkable.
 //!
-//! Deliberately not `clap`. The binary answers to five subcommands and
+//! Deliberately not `clap`. The binary answers to six subcommands and
 //! otherwise serves; a dependency that renders help for an argument surface
 //! this small would be more code than it replaces, and the one thing this has
 //! to get right — an incomplete `setup-token` or `rekey` never silently
@@ -30,6 +30,8 @@ pub enum Command {
     RemintSetupToken,
     /// `rekey` — re-encrypt the stored values, or count them (#1105).
     Rekey(Rekey),
+    /// `verify-audit` — compare the audit log with its signatures (TA-25).
+    VerifyAudit,
     /// A subcommand that was recognised but not completed. Carries the line to
     /// print; the binary exits 2 rather than booting.
     Usage(&'static str),
@@ -107,6 +109,10 @@ pub fn parse(args: &[String]) -> Command {
             _ => Command::Usage("usage: axiam-server setup-token --remint"),
         },
         Some("rekey") => parse_rekey(&args[2..]),
+        Some("verify-audit") => match args.len() {
+            2 => Command::VerifyAudit,
+            _ => Command::Usage("usage: axiam-server verify-audit"),
+        },
         // `rekey` behind its own flags, as in `--status rekey`.
         _ if args.iter().skip(1).any(|arg| arg == "rekey") => Command::Usage(REKEY_USAGE),
         _ => Command::Serve,
@@ -133,6 +139,15 @@ mod tests {
     fn the_existing_two_subcommands_are_unchanged() {
         assert_eq!(parse(&argv(&["healthcheck"])), Command::Healthcheck);
         assert_eq!(parse(&argv(&["--dump-openapi"])), Command::DumpOpenApi);
+    }
+
+    #[test]
+    fn verify_audit_takes_no_arguments() {
+        assert_eq!(parse(&argv(&["verify-audit"])), Command::VerifyAudit);
+        assert!(matches!(
+            parse(&argv(&["verify-audit", "--help"])),
+            Command::Usage(_)
+        ));
     }
 
     #[test]

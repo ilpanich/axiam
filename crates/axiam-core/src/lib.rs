@@ -2,6 +2,7 @@
 
 #[cfg(feature = "at-rest")]
 pub mod at_rest;
+pub mod audit_evidence;
 pub mod audit_minimisation;
 pub mod ca_keys;
 pub mod crypto_policy;

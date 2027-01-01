@@ -858,6 +858,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "device_grant_replay_recorded",
         sql: SCHEMA_V165,
     },
+    Migration {
+        version: 166,
+        name: "audit_signature_chain",
+        sql: SCHEMA_V166,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -7135,9 +7140,43 @@ const SCHEMA_V165: &str = "\
 DEFINE FIELD IF NOT EXISTS replay_recorded_at ON TABLE device_grant TYPE option<datetime>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v166 — TA-25, #1142: signed batches of the audit log
+// -----------------------------------------------------------------------
+//
+// What `axiam_core::audit_evidence::AuditBatch` needs beyond the columns
+// `audit_signature` has had since v3, where nothing wrote it. All optional: the
+// table may hold rows made by hand. The signature is in `signature_armored`.
+// Neither table takes an UPDATE, and a row goes only with the audit rows it
+// covers (retention, tenant purge); see `repository::audit` on what enforces it.
+const SCHEMA_V166: &str = "\
+DEFINE FIELD IF NOT EXISTS chain ON TABLE audit_signature TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS organization_id ON TABLE audit_signature TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS sequence ON TABLE audit_signature TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS previous ON TABLE audit_signature TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS previous_signed_at ON TABLE audit_signature TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS scanned_through ON TABLE audit_signature TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS retained_from ON TABLE audit_signature TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS first_at ON TABLE audit_signature TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS last_at ON TABLE audit_signature TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS entry_times ON TABLE audit_signature TYPE option<array<datetime>>;
+DEFINE FIELD IF NOT EXISTS entry_digests ON TABLE audit_signature TYPE option<array<string>>;
+DEFINE INDEX IF NOT EXISTS idx_audit_sig_chain ON TABLE audit_signature FIELDS chain, sequence;
+DEFINE INDEX IF NOT EXISTS idx_audit_sig_chain_time ON TABLE audit_signature FIELDS chain, last_at;
+DEFINE INDEX IF NOT EXISTS idx_audit_sig_scanned ON TABLE audit_signature FIELDS scanned_through;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TA-25 — v166 adds optional fields and indexes only.
+    #[test]
+    fn v166_is_additive() {
+        assert!(is_additive(SCHEMA_V166));
+        assert_eq!(SCHEMA_V166.matches("TYPE option<").count(), 11);
+        assert_eq!(SCHEMA_V166.matches(';').count(), 14);
+    }
 
     /// #1109 — v163 admits exactly the algorithms the models know.
     #[test]
@@ -9908,8 +9947,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&165),
-            "v165 is the newest migration (TA-61: the optional \
+            Some(&166),
+            "v166 is the newest migration (TA-25: the optional fields of a signed batch in \
+             `audit_signature`, additive, no backfill); \
+             v165 was (TA-61: the optional \
               `device_grant.replay_recorded_at`, additive, no backfill); \
             v164 was (TA-23: the two settings switches are set to \
              what the server did, a data step); v163 was (#1109: the optional \

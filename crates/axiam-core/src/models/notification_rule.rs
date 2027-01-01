@@ -26,6 +26,10 @@ pub const PASSWORD_CHANGED_REVOCATION_FAILED_ACTION: &str =
 /// `login_failure`), `Denied` for a caller refused before any lookup.
 pub const CREDENTIALS_VALIDATED_ACTION: &str = "auth.credentials_validated";
 
+/// The audit action of the row that says the audit log is not being signed
+/// (TA-25). In a reserved namespace, so that only the server writes it.
+pub const AUDIT_SIGNING_FAILED_ACTION: &str = "tenants.audit_signing_failed";
+
 /// Events that can trigger an admin notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +60,10 @@ pub enum NotificationEventType {
     /// refused it for good, or it ran out of attempts. Mapped from the
     /// dispatcher's `scim_push.delivery_failed` audit row.
     ScimDeliveryFailed,
+    // Audit events
+    /// The server has not been able to sign the audit log for some time
+    /// (TA-25). Raised at most once a day.
+    AuditSigningFailed,
 }
 
 impl NotificationEventType {
@@ -79,6 +87,7 @@ impl NotificationEventType {
         Self::ServiceAccountCreated,
         Self::ServiceAccountDeleted,
         Self::ScimDeliveryFailed,
+        Self::AuditSigningFailed,
     ];
 
     /// Whether this event is raised by an AXIAM background process rather than
@@ -86,7 +95,7 @@ impl NotificationEventType {
     /// must not describe the absence of one as "an unauthenticated caller".
     #[must_use]
     pub const fn is_system_event(self) -> bool {
-        matches!(self, Self::ScimDeliveryFailed)
+        matches!(self, Self::ScimDeliveryFailed | Self::AuditSigningFailed)
     }
 
     /// String representation suitable for SurrealDB storage.
@@ -132,6 +141,7 @@ impl NotificationEventType {
             // The row the outbound dispatcher's consumer writes when a delivery
             // is dead-lettered (`<kind slug>.delivery_failed`).
             ("scim_push.delivery_failed", "Failure") => return vec![Self::ScimDeliveryFailed],
+            (AUDIT_SIGNING_FAILED_ACTION, "Failure") => return vec![Self::AuditSigningFailed],
             _ => {}
         }
         let Some((method, pattern)) = action.split_once(' ') else {
@@ -276,6 +286,7 @@ impl std::fmt::Display for NotificationEventType {
                 write!(f, "service_account_deleted")
             }
             Self::ScimDeliveryFailed => write!(f, "scim_delivery_failed"),
+            Self::AuditSigningFailed => write!(f, "audit_signing_failed"),
         }
     }
 }
@@ -303,6 +314,7 @@ impl std::str::FromStr for NotificationEventType {
             "service_account_created" => Ok(Self::ServiceAccountCreated),
             "service_account_deleted" => Ok(Self::ServiceAccountDeleted),
             "scim_delivery_failed" => Ok(Self::ScimDeliveryFailed),
+            "audit_signing_failed" => Ok(Self::AuditSigningFailed),
             other => Err(format!("invalid notification event type: {other}")),
         }
     }
@@ -461,8 +473,8 @@ mod tests {
 
     #[test]
     fn all_constant_complete() {
-        // 18 variants total
-        assert_eq!(NotificationEventType::ALL.len(), 18);
+        // 19 variants total
+        assert_eq!(NotificationEventType::ALL.len(), 19);
     }
 
     /// P23W5-A4: the in-process dispatcher's `<kind>.delivery_abandoned` row (a
@@ -483,6 +495,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn unsigned_audit_rows_are_a_system_event() {
+        let event = NotificationEventType::AuditSigningFailed;
+        assert_eq!(
+            NotificationEventType::from_audit_action(AUDIT_SIGNING_FAILED_ACTION, "Failure"),
+            vec![event]
+        );
+        assert_eq!(event.to_db_string(), "audit_signing_failed");
+        assert!(event.is_system_event());
     }
 
     #[test]
@@ -517,7 +540,7 @@ mod tests {
                 .iter()
                 .filter(|e| e.is_system_event())
                 .count()
-                == 1
+                == 2
         );
     }
 

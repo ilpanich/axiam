@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -113,6 +114,7 @@ class PreservesExistingSecrets(unittest.TestCase):
         existing["auth_pepper"] = "v"
         existing["jwt_private_key_pem"] = "v"
         existing["jwt_public_key_pem"] = "v"
+        existing["audit_signing_key_pem"] = "v"
         _, minted = build(existing, {}, keygen=lambda: ("p", "u"))
         self.assertEqual(minted, ["pki_encryption_key"])
 
@@ -168,6 +170,18 @@ class MintsWhatIsAbsent(unittest.TestCase):
         for name in KEY_NAMES:
             self.assertIn(name, out)
             self.assertIn(name, minted)
+
+    def test_the_audit_signing_key_is_a_p384_key(self):
+        # An Ed25519 key would be refused at the server's start.
+        out, minted = build({}, {})
+        self.assertIn("audit_signing_key_pem", minted)
+        shown = subprocess.run(
+            ["openssl", "pkey", "-noout", "-text"],
+            input=out["audit_signing_key_pem"].encode(),
+            capture_output=True,
+            check=True,
+        ).stdout.decode()
+        self.assertIn("384", shown)
 
     def test_keys_are_32_bytes_of_hex(self):
         # The server refuses anything else, and it should fail here rather than

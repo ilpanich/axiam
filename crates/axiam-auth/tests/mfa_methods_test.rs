@@ -940,6 +940,7 @@ async fn reset_mfa_revokes_the_users_oauth2_refresh_tokens() {
                 expires_at: chrono::Utc::now() + chrono::Duration::days(30),
                 lineage_id: None,
                 family_id: None,
+                approved_singly: false,
             })
             .await
             .unwrap();

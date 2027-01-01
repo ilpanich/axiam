@@ -108,8 +108,11 @@ export const gdprService = {
   /**
    * `DELETE /api/v1/account/consents/oidc-scopes/{client_id}` — withdraw.
    *
-   * Art. 7(3): one call, no confirmation step, and it takes effect on the
-   * relying party's next UserInfo request with the token it already holds.
+   * Art. 7(3): one call, and it takes effect on the relying party's next
+   * UserInfo request with the token it already holds. For a client that
+   * registered itself it also ends the refresh tokens and open grants it holds
+   * from this user; an access token already issued works until it expires. A
+   * failed call is to be repeated: that completes it.
    */
   withdrawScopeConsent: (clientId: string): Promise<WithdrawnConsent> =>
     api

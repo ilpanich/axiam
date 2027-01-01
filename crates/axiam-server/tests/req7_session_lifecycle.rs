@@ -315,6 +315,7 @@ async fn password_change_revokes_oauth2_refresh_tokens() {
             amr: Vec::new(),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .expect("create refresh token");
@@ -432,6 +433,7 @@ async fn password_reset_confirm_revokes_oauth2_refresh_tokens() {
             amr: Vec::new(),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .expect("create oauth2 refresh token");

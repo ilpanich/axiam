@@ -178,6 +178,7 @@ mod tests {
                 expires_at: Utc::now() + Duration::days(1),
                 lineage_id: None,
                 family_id: None,
+                approved_singly: false,
             })
             .await
             .unwrap();

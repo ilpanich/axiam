@@ -14,6 +14,7 @@ import { SectionCard } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ApplicationConsents } from "./ApplicationConsents";
 
 // ─── GDPR export/erasure console (Art. 15 / Art. 17) ──────────────────────────
 //
@@ -130,8 +131,10 @@ export function PrivacyPage() {
     <div>
       <PageHeader
         title="Privacy & Data"
-        description="Export your account data (GDPR Art. 15) or request account erasure (Art. 17)."
+        description="Withdraw a consent (GDPR Art. 7), export your account data (Art. 15) or request account erasure (Art. 17)."
       />
+
+      <ApplicationConsents />
 
       <SectionCard title="Export your data">
         <p className="text-sm text-muted-foreground mb-4">

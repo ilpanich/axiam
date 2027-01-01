@@ -838,6 +838,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "session_client_issuer",
         sql: SCHEMA_V161,
     },
+    Migration {
+        version: 162,
+        name: "refresh_token_approved_singly",
+        sql: SCHEMA_V162,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -7067,9 +7072,29 @@ const SCHEMA_V161: &str = "\
 DEFINE FIELD IF NOT EXISTS issuer ON TABLE session_client TYPE option<string>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v162 — TA-19: a grant without a consent record, and a user's tokens
+// for one client
+// -----------------------------------------------------------------------
+//
+// Optional and not backfilled; `RefreshToken::approved_singly` says how a row
+// without it is read. The index is for the withdrawal of a consent.
+const SCHEMA_V162: &str = "\
+DEFINE FIELD IF NOT EXISTS approved_singly ON TABLE oauth2_refresh_token TYPE option<bool>;
+DEFINE INDEX IF NOT EXISTS idx_refresh_token_user_client ON TABLE oauth2_refresh_token FIELDS tenant_id, user_id, client_id;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TA-19 — v162 adds one optional field and an index.
+    #[test]
+    fn v162_is_additive() {
+        assert!(is_additive(SCHEMA_V162));
+        assert_eq!(SCHEMA_V162.matches("TYPE option<bool>;").count(), 1);
+        assert_eq!(SCHEMA_V162.matches(';').count(), 2);
+    }
 
     /// TA-08 — v157 adds one optional field and an index.
     #[test]
@@ -9812,8 +9837,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&161),
-            "v161 is the newest migration (F-08: the optional `session_client.issuer`, additive, no backfill); \
+            Some(&162),
+            "v162 is the newest migration (TA-19: whether a refresh token's grant has a \
+             consent record, and an index by user and client, additive, no backfill); \
+             v161 was (F-08: the optional `session_client.issuer`, additive, no backfill); \
              v160 was (V-06 and V-05: the SAML IdP entity ID and extra ACS URLs on \
              `federation_config`, additive, no backfill); \
              v159 was (F-17: the data step that cleans the audit log up \

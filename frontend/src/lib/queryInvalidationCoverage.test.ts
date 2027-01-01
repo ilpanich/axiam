@@ -42,9 +42,11 @@ const REPO_ROOT = resolve(__dirname, "../../..");
  * is that "no other view shows this" is asserted rather than assumed.
  */
 const STANDALONE: Record<string, string> = {
+  "account-consents":
+    "the signed-in user's own consents, shown only on Privacy & Data and invalidated by its withdrawal; one is given on the consent page, which the browser leaves for the application",
   "audit-logs": "append-only log; no other view holds its rows",
   "consent-client":
-    "the name and return address on the consent page, read once for the request on screen; the page is left after the decision",
+    "an application's name and return address: on the consent page, read once for the request on screen and left after the decision, and beside a consent on Privacy & Data, where nothing the user does changes it",
   "dcr-registration-tokens":
     "shown only on the OAuth2 Clients page, invalidated by its own issuance mutation",
   "federation-configs":

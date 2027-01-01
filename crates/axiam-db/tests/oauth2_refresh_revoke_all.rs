@@ -100,6 +100,7 @@ async fn insert_token(
         amr: Vec::new(),
         lineage_id: None,
         family_id: None,
+        approved_singly: false,
     })
     .await
     .unwrap();
@@ -360,4 +361,95 @@ async fn ta08_a_family_is_one_grant() {
         plan.contains("index: idx_refresh_token_family, access: ['t', 'f']"),
         "{plan}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// TA-19: what one user granted to one client
+// ---------------------------------------------------------------------------
+
+/// Codes, device grants, CIBA requests and refresh tokens of exactly this
+/// tenant, user and client end; each of the three keys spares its neighbour.
+#[tokio::test]
+async fn ta19_a_withdrawal_ends_one_users_grants_to_one_client() {
+    let (db, tenant_id, user_id, other_user) = setup().await;
+    let repo = SurrealRefreshTokenRepository::new(db.clone());
+    const TABLES: [&str; 4] = [
+        "oauth2_auth_code",
+        "device_grant",
+        "ciba_request",
+        "oauth2_refresh_token",
+    ];
+    // The four tables need nothing of each other here, so bare rows do.
+    for table in &TABLES[..3] {
+        db.query(format!("REMOVE TABLE {table}")).await.unwrap();
+    }
+    let elsewhere = Uuid::new_v4();
+    for (tenant, user, client) in [
+        (tenant_id, user_id, "app"),
+        (tenant_id, other_user, "app"),
+        (tenant_id, user_id, "other-app"),
+        (elsewhere, user_id, "app"),
+    ] {
+        let hash = insert_token(&repo, tenant, user).await;
+        db.query(
+            "UPDATE oauth2_refresh_token SET client_id = $c WHERE token_hash = $h; \
+             FOR $table IN ['oauth2_auth_code', 'device_grant', 'ciba_request'] { \
+                 CREATE type::table($table) SET \
+                     tenant_id = $t, user_id = $u, client_id = $c; \
+             }",
+        )
+        .bind(("h", hash))
+        .bind(("t", tenant.to_string()))
+        .bind(("u", user.to_string()))
+        .bind(("c", client))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    }
+
+    let revoke = || repo.revoke_all_for_user_and_client(tenant_id, user_id, "app");
+    conflict_for_a_moment(&db).await;
+    assert_eq!(revoke().await.unwrap(), 1, "also against a write conflict");
+    assert_eq!(revoke().await.unwrap(), 0, "idempotent");
+
+    for table in TABLES {
+        let mut left = db
+            .query(format!(
+                "SELECT VALUE [tenant_id, user_id, client_id] FROM {table} \
+                 WHERE revoked != true"
+            ))
+            .await
+            .unwrap();
+        let left: Vec<Vec<String>> = left.take(0).unwrap();
+        assert_eq!(left.len(), 3, "{table}");
+        let ended = vec![tenant_id.to_string(), user_id.to_string(), "app".into()];
+        assert!(!left.contains(&ended), "{table}");
+    }
+}
+
+/// Who approved the grant survives storage. A row from before v162 reads as a
+/// device grant if it names no session, and otherwise as one that needs a
+/// consent.
+#[tokio::test]
+async fn ta19_a_row_from_before_v162_is_read_by_its_session() {
+    let (db, tenant_id, user_id, _) = setup().await;
+    let repo = SurrealRefreshTokenRepository::new(db.clone());
+    let hash = insert_token(&repo, tenant_id, user_id).await;
+    for (stored, session, expected) in [
+        ("true", "'0190a000-0000-7000-8000-000000000001'", true),
+        ("false", "NONE", false),
+        ("NONE", "NONE", true),
+        ("NONE", "'0190a000-0000-7000-8000-000000000001'", false),
+    ] {
+        db.query(format!(
+            "UPDATE oauth2_refresh_token SET approved_singly = {stored}, session_id = {session}"
+        ))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        let row = repo.get_by_token_hash(tenant_id, &hash).await.unwrap();
+        assert_eq!(row.approved_singly, expected, "{stored}, {session}");
+    }
 }

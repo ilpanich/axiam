@@ -1269,6 +1269,15 @@ pub struct RefreshToken {
     /// [`Self::client_id`].
     #[serde(default)]
     pub family_id: Option<Uuid>,
+    /// TA-19 — the user approved this grant on its own, with a device code or a
+    /// CIBA request. No consent record was written for it, so a refresh of an
+    /// externally registered client does not ask for one. Copied at rotation.
+    ///
+    /// A row written before schema v162 does not say it. Without a session it
+    /// is a device grant and reads `true`; with one it can be a code grant as
+    /// well as a CIBA one and reads `false`, which asks for the record.
+    #[serde(default)]
+    pub approved_singly: bool,
 }
 
 /// Input for creating a new refresh token.
@@ -1308,6 +1317,8 @@ pub struct CreateRefreshToken {
     /// predecessor's, copied). `None` on every issue path, where the datastore
     /// starts a new family for a grant without a session.
     pub family_id: Option<Uuid>,
+    /// TA-19 — see [`RefreshToken::approved_singly`].
+    pub approved_singly: bool,
     pub expires_at: DateTime<Utc>,
 }
 

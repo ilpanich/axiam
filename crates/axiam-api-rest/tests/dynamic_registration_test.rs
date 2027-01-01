@@ -3057,3 +3057,329 @@ async fn h063_a_registration_and_a_revocation_never_both_succeed() {
     }
     eprintln!("registrations won {registered}, revocations won {revoked}");
 }
+
+// ---------------------------------------------------------------------------
+// TA-19 (F-07) — withdrawing consent ends the grants made under it
+// ---------------------------------------------------------------------------
+
+/// The fixture as another user of the same tenant sees it.
+async fn as_another_user(f: &Fixture, name: &str) -> Fixture {
+    let user = SurrealUserRepository::new(f.db.clone())
+        .create(CreateUser {
+            tenant_id: f.tenant_id,
+            username: name.into(),
+            email: format!("{name}@example.com"),
+            password: format!("pw-{}", Uuid::new_v4()),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let user_token = issue_access_token(
+        user.id,
+        f.tenant_id,
+        f.org_id,
+        &[],
+        &f.auth,
+        live_session(&f.db, f.tenant_id, user.id).await.to_string(),
+        axiam_auth::token::AUD_USER,
+    )
+    .unwrap();
+    Fixture {
+        db: f.db.clone(),
+        auth: f.auth.clone(),
+        org_id: f.org_id,
+        tenant_id: f.tenant_id,
+        user_token,
+        org_token: f.org_token.clone(),
+    }
+}
+
+/// Consent as `$f`'s user to `$scopes` and return an authorization code.
+macro_rules! consented_code {
+    ($app:expr, $f:expr, $client:expr, $scopes:expr) => {{
+        let (status, body) = admin!(
+            $app,
+            $f,
+            post,
+            "/api/v1/account/consents/oidc-scopes",
+            json!({ "client_id": $client, "scopes": $scopes })
+        );
+        assert_eq!(status, 200, "{body}");
+        let (_, location) = get_authorize!(
+            $app,
+            $f,
+            format!(
+                "response_type=code&client_id={}&redirect_uri={INSPECTOR_CALLBACK}&scope={}\
+                 &code_challenge={}&code_challenge_method=S256&resource={MCP}",
+                $client,
+                $scopes.join("+"),
+                pkce_challenge(VERIFIER)
+            )
+        );
+        param(&location.unwrap(), "code").expect("a code")
+    }};
+}
+
+macro_rules! redeem_code {
+    ($app:expr, $f:expr, $client:expr, $code:expr) => {
+        post_form!(
+            $app,
+            $f,
+            "/oauth2/token",
+            format!(
+                "grant_type=authorization_code&code={}&redirect_uri={INSPECTOR_CALLBACK}\
+                 &client_id={}&code_verifier={VERIFIER}&resource={MCP}",
+                $code, $client
+            )
+        )
+    };
+}
+
+/// Refresh; the new refresh token, or the error code.
+macro_rules! refresh {
+    ($app:expr, $f:expr, $client:expr, $token:expr) => {{
+        let (status, body) = post_form!(
+            $app,
+            $f,
+            "/oauth2/token",
+            format!(
+                "grant_type=refresh_token&refresh_token={}&client_id={}",
+                $token, $client
+            )
+        );
+        match status {
+            200 => Ok(body["refresh_token"].as_str().unwrap().to_owned()),
+            _ => Err(body["error"].as_str().unwrap_or_default().to_owned()),
+        }
+    }};
+}
+
+macro_rules! refresh_token_from {
+    ($app:expr, $f:expr, $client:expr) => {{
+        let code = consented_code!($app, $f, $client, ["openid", "profile"]);
+        let (status, tokens) = redeem_code!($app, $f, $client, code);
+        assert_eq!(status, 200, "{tokens}");
+        tokens["refresh_token"].as_str().unwrap().to_owned()
+    }};
+}
+
+macro_rules! registered_client {
+    ($app:expr, $f:expr) => {{
+        let (status, body) = register!($app, $f, inspector_registration());
+        assert_eq!(status, 201, "{body}");
+        body["client_id"].as_str().unwrap().to_owned()
+    }};
+}
+
+/// Consent, code exchange, withdrawal: the refresh token and a second open
+/// code are `invalid_grant`, also after the user has consented again. Another
+/// person's and another client's tokens still refresh.
+#[actix_rt::test]
+async fn f07_withdrawing_consent_ends_the_clients_grants() {
+    let f = setup().await;
+    set_org_settings(&f, anonymous_policy()).await.unwrap();
+    let app = test_app!(f);
+    let other = as_another_user(&f, "other").await;
+    let client_id = registered_client!(app, f);
+    let second_client = registered_client!(app, f);
+
+    let refresh = refresh_token_from!(app, f, client_id);
+    let open_code = consented_code!(app, f, client_id, ["openid"]);
+    let others = refresh_token_from!(app, other, client_id);
+    let elsewhere = refresh_token_from!(app, f, second_client);
+
+    let (status, body) = admin!(
+        app,
+        f,
+        delete,
+        &format!("/api/v1/account/consents/oidc-scopes/{client_id}")
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["withdrawn"], 2, "both scope sets");
+
+    assert_eq!(
+        refresh!(app, f, client_id, refresh),
+        Err("invalid_grant".to_owned())
+    );
+    let (status, body) = redeem_code!(app, f, client_id, open_code);
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("invalid_grant")),
+        "{body}"
+    );
+    refresh!(app, other, client_id, others).expect("another person's token still works");
+    refresh!(app, f, second_client, elsewhere).expect("another client's token still works");
+
+    // A new consent starts a new grant; it does not bring the old one back.
+    let renewed = refresh_token_from!(app, f, client_id);
+    assert_eq!(
+        refresh!(app, f, client_id, refresh),
+        Err("invalid_grant".to_owned())
+    );
+    let (status, _) = redeem_code!(app, f, client_id, open_code);
+    assert_eq!(status, 400);
+    refresh!(app, f, client_id, renewed).expect("the new grant works");
+}
+
+/// 1.9.0 removed only the consent record. What such a withdrawal left behind
+/// stops at its next use, a code as well as a refresh token.
+#[actix_rt::test]
+async fn f07_a_grant_whose_consent_is_already_gone_is_refused() {
+    use axiam_core::repository::ConsentRepository;
+
+    let f = setup().await;
+    set_org_settings(&f, anonymous_policy()).await.unwrap();
+    let app = test_app!(f);
+    let client_id = registered_client!(app, f);
+    let refresh = refresh_token_from!(app, f, client_id);
+    let code = consented_code!(app, f, client_id, ["openid"]);
+
+    let user_id = axiam_auth::token::decode_access_token_any_audience(&f.user_token, &f.auth)
+        .unwrap()
+        .sub
+        .parse::<Uuid>()
+        .unwrap();
+    let removed = axiam_db::SurrealConsentRepository::new(f.db.clone())
+        .withdraw(
+            f.tenant_id,
+            user_id,
+            &axiam_oauth2::external_consent::consent_type(&client_id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(removed, 2);
+
+    assert_eq!(
+        refresh!(app, f, client_id, refresh),
+        Err("invalid_grant".to_owned())
+    );
+    let (status, body) = redeem_code!(app, f, client_id, code);
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("invalid_grant")),
+        "{body}"
+    );
+}
+
+async fn run(f: &Fixture, statement: &str) {
+    f.db.query(statement).await.unwrap().check().unwrap();
+}
+
+/// A withdrawal whose revocation fails says so, and repeating it ends the
+/// grants although the consent record is gone by then.
+#[actix_rt::test]
+async fn f07_a_failed_withdrawal_is_completed_by_repeating_it() {
+    let f = setup().await;
+    set_org_settings(&f, anonymous_policy()).await.unwrap();
+    let app = test_app!(f);
+    let client_id = registered_client!(app, f);
+    let refresh = refresh_token_from!(app, f, client_id);
+    let path = format!("/api/v1/account/consents/oidc-scopes/{client_id}");
+    let live = async || {
+        let mut rows =
+            f.db.query("SELECT VALUE client_id FROM oauth2_refresh_token WHERE revoked = false")
+                .await
+                .unwrap();
+        rows.take::<Vec<String>>(0).unwrap().len()
+    };
+
+    run(
+        &f,
+        "DEFINE EVENT broken ON TABLE oauth2_refresh_token THEN { THROW 'store failed' }",
+    )
+    .await;
+    let (status, body) = admin!(app, f, delete, &path);
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (503, Some("service_unavailable")),
+        "{body}"
+    );
+    assert!(!body.to_string().contains("store failed"));
+    assert_eq!(live().await, 1);
+
+    run(&f, "REMOVE EVENT broken ON TABLE oauth2_refresh_token").await;
+    let (status, body) = admin!(app, f, delete, &path);
+    assert_eq!((status, body["withdrawn"].as_u64()), (200, Some(0)));
+    assert_eq!(live().await, 0);
+    assert!(refresh!(app, f, client_id, refresh).is_err());
+}
+
+/// The record disappears in the instant the refresh token is written: the code
+/// and the refresh are refused and no live token is left.
+#[actix_rt::test]
+async fn f07_a_withdrawal_landing_with_the_write_leaves_no_live_token() {
+    for refreshing in [false, true] {
+        let f = setup().await;
+        set_org_settings(&f, anonymous_policy()).await.unwrap();
+        let app = test_app!(f);
+        let client_id = registered_client!(app, f);
+        let withdraw = "DEFINE EVENT withdrawn ON TABLE oauth2_refresh_token \
+                        WHEN $event = 'CREATE' THEN { \
+                            DELETE consent; \
+                            UPDATE oauth2_refresh_token SET revoked = true \
+                                WHERE id != $after.id; \
+                        }";
+        let error = if refreshing {
+            let refresh = refresh_token_from!(app, f, client_id);
+            run(&f, withdraw).await;
+            refresh!(app, f, client_id, refresh).unwrap_err()
+        } else {
+            let code = consented_code!(app, f, client_id, ["openid"]);
+            run(&f, withdraw).await;
+            let (_, body) = redeem_code!(app, f, client_id, code);
+            body["error"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(error, "invalid_grant", "refreshing: {refreshing}");
+        let mut live =
+            f.db.query("SELECT VALUE client_id FROM oauth2_refresh_token WHERE revoked = false")
+                .await
+                .unwrap();
+        assert!(live.take::<Vec<String>>(0).unwrap().is_empty());
+    }
+}
+
+/// Withdrawing the release of an address ends nothing else for a client an
+/// administrator created.
+#[actix_rt::test]
+async fn f07_an_administrators_client_keeps_its_grant() {
+    let f = setup().await;
+    set_org_settings(
+        &f,
+        SetOrgSettings {
+            sensitive_scopes_enabled: true,
+            ..system_defaults()
+        },
+    )
+    .await
+    .unwrap();
+    let app = test_app!(f);
+    let (status, created) = admin!(
+        app,
+        f,
+        post,
+        "/api/v1/oauth2-clients",
+        json!({
+            "name": "admin-rp",
+            "redirect_uris": [INSPECTOR_CALLBACK],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "scopes": ["openid", "profile", "address"],
+            "token_endpoint_auth_method": "none",
+            "allowed_resources": [MCP],
+        })
+    );
+    assert_eq!(status, 201, "{created}");
+    let client_id = created["client_id"].as_str().unwrap().to_owned();
+    let code = consented_code!(app, f, client_id, ["address"]);
+    let (status, tokens) = redeem_code!(app, f, client_id, code);
+    assert_eq!(status, 200, "{tokens}");
+
+    let (status, body) = admin!(
+        app,
+        f,
+        delete,
+        &format!("/api/v1/account/consents/oidc-scopes/{client_id}")
+    );
+    assert_eq!((status, body["withdrawn"].as_u64()), (200, Some(1)));
+    refresh!(app, f, client_id, tokens["refresh_token"].as_str().unwrap())
+        .expect("its access never rested on the consent");
+}

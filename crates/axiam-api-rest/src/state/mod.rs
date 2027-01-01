@@ -821,7 +821,12 @@ impl<C: Connection + Clone> AppState<C> {
         )
         .with_scope_policy(Arc::clone(&scope_policy))
         .with_refresh_reuse_policy(refresh_reuse_policy)
-        .with_role_source(Arc::clone(&role_source));
+        .with_role_source(Arc::clone(&role_source))
+        .with_client_consents(Arc::new(
+            axiam_oauth2::grant_consent::RepositoryClientConsents(
+                axiam_db::SurrealConsentRepository::new(db.clone()),
+            ),
+        ));
         // B2: the URI the user is told to visit. Derived from the OIDC issuer
         // rather than configured separately — a verification URI on a
         // different origin from the issuer is a phishing shape, and deriving

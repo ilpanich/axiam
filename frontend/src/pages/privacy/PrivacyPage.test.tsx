@@ -33,8 +33,9 @@ afterEach(() => {
 });
 
 describe("PrivacyPage", () => {
-  it("renders the four self-service sections", () => {
+  it("renders the five self-service sections", () => {
     renderWithProviders(<PrivacyPage />);
+    expect(screen.getByText("Applications you allowed")).toBeInTheDocument();
     expect(screen.getByText("Export your data")).toBeInTheDocument();
     expect(screen.getByText("Redeem a download link")).toBeInTheDocument();
     expect(screen.getByText("Delete your account")).toBeInTheDocument();
@@ -170,5 +171,110 @@ describe("PrivacyPage", () => {
     await waitFor(() =>
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["users"] })
     );
+  });
+
+  // ─── Consents (TA-19) ──────────────────────────────────────────────────────
+
+  const TYPE = "oidc_scope_release:";
+
+  /** Two records of one self-registered client, one of an administrator's. */
+  function serveConsents() {
+    const record = (consent_type: string, version: string, withdrawable = true) => ({
+      consent_type,
+      version,
+      withdrawable,
+      accepted_at: "2026-11-02T10:00:00Z",
+    });
+    const state = {
+      records: [
+        record("terms_of_service", "1.0", false),
+        record(`${TYPE}https://agent.example/id`, "client:openid"),
+        record(`${TYPE}https://agent.example/id`, "client:openid profile"),
+        record(`${TYPE}shop`, "address"),
+      ],
+    };
+    apiMock.get.mockImplementation((url: string, config?: unknown) => {
+      if (url === "/api/v1/account/consents") return Promise.resolve(res(state.records));
+      if (url === "/api/v1/account/consents/oidc-client") {
+        const id = (config as { params: { client_id: string } }).params.client_id;
+        return id === "shop"
+          ? Promise.reject(new Error("gone"))
+          : Promise.resolve(
+              res({ client_id: id, name: "Agent", redirect_origins: [], verified: false })
+            );
+      }
+      return Promise.resolve(res({}));
+    });
+    return state;
+  }
+
+  const AGENT = { name: "Withdraw consent for Agent" };
+
+  it("lists one entry per application and no registration consent", async () => {
+    serveConsents();
+    renderWithProviders(<PrivacyPage />);
+    expect(await screen.findByRole("button", AGENT)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Withdraw consent for shop" })
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^Withdraw consent/ })).toHaveLength(2);
+    expect(screen.getByText(/Allowed: openid, profile\./)).toBeInTheDocument();
+    expect(screen.getByText(/Nobody has checked its name/)).toBeInTheDocument();
+  });
+
+  it("withdraws a consent after confirmation", async () => {
+    const state = serveConsents();
+    apiMock.delete.mockImplementation(() => {
+      state.records = state.records.filter((r) => !r.consent_type.includes("agent"));
+      return Promise.resolve(res({ withdrawn: 2 }));
+    });
+    renderWithProviders(<PrivacyPage />);
+    await userEvent.click(await screen.findByRole("button", AGENT));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("works until it expires");
+    expect(apiMock.delete).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Withdraw" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", AGENT)).not.toBeInTheDocument()
+    );
+    expect(apiMock.delete).toHaveBeenCalledWith(
+      "/api/v1/account/consents/oidc-scopes/https%3A%2F%2Fagent.example%2Fid"
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ description: "Consent withdrawn." })
+    );
+  });
+
+  it("keeps the dialog and the entry when a withdrawal fails", async () => {
+    serveConsents();
+    apiMock.delete.mockRejectedValueOnce(new Error("try again"));
+    apiMock.delete.mockResolvedValueOnce(res({ withdrawn: 0 }));
+    renderWithProviders(<PrivacyPage />);
+    await userEvent.click(await screen.findByRole("button", AGENT));
+    const dialog = screen.getByRole("dialog");
+    const confirm = () =>
+      userEvent.click(within(dialog).getByRole("button", { name: "Withdraw" }));
+    await confirm();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("try again");
+    expect(screen.getByRole("button", AGENT)).toBeInTheDocument();
+
+    await confirm();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(apiMock.delete).toHaveBeenCalledTimes(2);
+  });
+
+  it("says when the consents could not be loaded and loads them again", async () => {
+    apiMock.get.mockRejectedValue(new Error("down"));
+    renderWithProviders(<PrivacyPage />);
+    const again = await screen.findByRole("button", { name: "Load consents again" });
+    expect(screen.getByText("Your consents could not be loaded.")).toHaveAttribute(
+      "role",
+      "alert"
+    );
+    serveConsents();
+    await userEvent.click(again);
+    expect(await screen.findByRole("button", AGENT)).toBeInTheDocument();
   });
 });

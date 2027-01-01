@@ -940,6 +940,7 @@ async fn a_hint_from_before_a_console_refresh_ends_the_live_sso_session() {
             dpop_jkt: None,
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
             expires_at: Utc::now() + Duration::days(1),
         })
         .await

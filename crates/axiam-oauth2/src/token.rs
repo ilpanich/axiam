@@ -776,6 +776,10 @@ pub struct TokenService<OC, AC, TR, RT, UR, SA, SR, AR> {
     /// unwired, such a grant is refused with `server_error` rather than minted
     /// with a claim nobody computed. See [`crate::roles_claim`].
     role_source: crate::roles_claim::SharedRoleSource,
+    /// TA-19 — the users' consents to externally registered clients. Like
+    /// `scope_policy`, unwired it refuses those clients. See
+    /// [`crate::grant_consent`].
+    client_consents: crate::grant_consent::SharedClientConsents,
 }
 
 /// A well-formed current-scheme client-secret hash that no secret produces
@@ -892,7 +896,19 @@ where
             scope_policy: crate::scope_ceiling::unwired(),
             refresh_reuse_policy: crate::refresh_reuse::default_policy(),
             role_source: crate::roles_claim::unwired(),
+            client_consents: crate::grant_consent::unwired(),
         }
+    }
+
+    /// Install the source of client consents (TA-19). See the
+    /// `client_consents` field.
+    #[must_use]
+    pub fn with_client_consents(
+        mut self,
+        consents: crate::grant_consent::SharedClientConsents,
+    ) -> Self {
+        self.client_consents = consents;
+        self
     }
 
     /// Install the role source for the `roles` claim (SA-18). See the
@@ -2733,6 +2749,14 @@ where
         {
             crate::scope_ceiling::narrow(&mut auth_code.scopes, &ceiling);
         }
+        // TA-19 — the consent the code was issued under. Before the code is
+        // spent, as a failed read refuses here too.
+        let consent = crate::grant_consent::require_live(
+            self.client_consents.as_ref(),
+            &client,
+            auth_code.user_id,
+        )
+        .await?;
 
         // Now atomically consume (mark as used) the code.
         if self
@@ -2922,6 +2946,7 @@ where
                     expires_at: refresh_expires,
                     lineage_id: Some(lineage_id),
                     family_id: None,
+                    approved_singly: false,
                 })
                 .await
                 .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
@@ -2945,6 +2970,16 @@ where
                 tenant_id,
                 auth_code.user_id,
                 lineage_id,
+                &minted_hash,
+            )
+            .await?;
+            // TA-19: and for the consent.
+            crate::grant_consent::recheck_after_mint(
+                self.client_consents.as_ref(),
+                &self.refresh_token_repo,
+                &client,
+                auth_code.user_id,
+                &consent,
                 &minted_hash,
             )
             .await?;
@@ -3466,6 +3501,35 @@ where
             self.ensure_account_may_act(tenant_id, user_id).await?;
         }
 
+        // TA-19 — and the user's consent to a client that registered itself. A
+        // token refused for it is revoked, so that a later consent does not
+        // bring an old grant back.
+        let consent = match stored.user_id {
+            Some(user_id) if !stored.approved_singly => {
+                match crate::grant_consent::require_live(
+                    self.client_consents.as_ref(),
+                    &client,
+                    user_id,
+                )
+                .await
+                {
+                    Ok(consent) => consent,
+                    Err(refusal) => {
+                        if matches!(refusal, OAuth2Error::InvalidGrant(_)) {
+                            crate::grant_session::revoke_minted(
+                                &self.refresh_token_repo,
+                                tenant_id,
+                                &token_hash,
+                            )
+                            .await;
+                        }
+                        return Err(refusal);
+                    }
+                }
+            }
+            _ => crate::grant_consent::Standing::EXEMPT,
+        };
+
         // #520, P23W1-13 — the grant is narrowed to what the client may still
         // be granted. The stored scopes were checked against the client's
         // registration when the grant was made (`crate::authorize` step 5,
@@ -3682,6 +3746,7 @@ where
                 // lineage it belonged to is what a logout ends.
                 lineage_id: stored.lineage_id,
                 family_id: stored.family_id,
+                approved_singly: stored.approved_singly,
             })
             .await
             .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
@@ -3718,6 +3783,15 @@ where
                 stored.created_at,
                 &new_refresh_hash,
                 "refresh token is invalid, expired, or revoked",
+            )
+            .await?;
+            crate::grant_consent::recheck_after_mint(
+                self.client_consents.as_ref(),
+                &self.refresh_token_repo,
+                &client,
+                user_id,
+                &consent,
+                &new_refresh_hash,
             )
             .await?;
         }

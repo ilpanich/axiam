@@ -709,6 +709,7 @@ async fn sign_in_with_a_grant(
             expires_at: Utc::now() + Duration::days(30),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .unwrap();
@@ -914,6 +915,7 @@ async fn grant_then_console_refresh(
             expires_at: Utc::now() + Duration::days(30),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .unwrap();
@@ -1437,6 +1439,7 @@ async fn session_delete_failure_world() -> (
             expires_at: Utc::now() + Duration::days(30),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .unwrap();

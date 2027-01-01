@@ -128,6 +128,9 @@ struct RefreshTokenRow {
     /// TA-08 — see [`decode_family`].
     #[surreal(default)]
     family_id: Option<String>,
+    /// TA-19 — see [`RefreshToken::approved_singly`].
+    #[surreal(default)]
+    approved_singly: Option<bool>,
 }
 
 #[derive(Debug, SurrealValue)]
@@ -178,6 +181,9 @@ struct RefreshTokenRowWithId {
     /// TA-08 — see [`decode_family`].
     #[surreal(default)]
     family_id: Option<String>,
+    /// TA-19 — see [`RefreshToken::approved_singly`].
+    #[surreal(default)]
+    approved_singly: Option<bool>,
 }
 
 impl RefreshTokenRowWithId {
@@ -205,6 +211,7 @@ impl RefreshTokenRowWithId {
             session_id,
             lineage_id: decode_lineage(self.lineage_id.as_deref(), session_id)?,
             family_id: decode_family(self.family_id.as_deref(), session_id, user_id)?,
+            approved_singly: self.approved_singly.unwrap_or(session_id.is_none()),
             expires_at: self.expires_at,
             revoked: self.revoked,
             created_at: self.created_at,
@@ -252,19 +259,15 @@ impl<C: Connection> SurrealRefreshTokenRepository<C> {
     async fn void_grants(
         &self,
         statements: &'static str,
-        tenant_id: Uuid,
-        user_id: Option<Uuid>,
+        ids: &[(&'static str, String)],
     ) -> AxiamResult<()> {
         retry_on_write_conflict(|| async {
-            self.db
-                .current()
-                .query(statements)
-                .bind(("tenant_id", tenant_id.to_string()))
-                .bind(("user_id", user_id.map(|id| id.to_string())))
-                .await
-                .map_err(DbError::from)?
-                .check()
-                .map_err(|e| DbError::Migration(e.to_string()))?;
+            let db = self.db.current();
+            let mut query = db.query(statements);
+            for (name, value) in ids {
+                query = query.bind((*name, value.clone()));
+            }
+            query.await?.check()?;
             Ok::<(), DbError>(())
         })
         .await?;
@@ -346,8 +349,7 @@ impl<C: Connection> SurrealRefreshTokenRepository<C> {
         self.void_grants(
             "DELETE device_grant WHERE tenant_id = $tenant_id; \
              DELETE sso_handoff_code WHERE tenant_id = $tenant_id",
-            tenant_id,
-            None,
+            &[("tenant_id", tenant_id.to_string())],
         )
         .await?;
         let revoked = retry_on_write_conflict(|| async {
@@ -368,6 +370,56 @@ impl<C: Connection> SurrealRefreshTokenRepository<C> {
         })
         .await?;
         Ok(revoked)
+    }
+
+    /// TA-19 — end what one user granted to one client: delete the codes,
+    /// device grants and CIBA requests, redeemed ones included, then revoke the
+    /// refresh tokens. Returns how many of those were live. Idempotent.
+    ///
+    /// The order matters to a redemption in flight. It writes its refresh token
+    /// and then looks for what it rests on (the consent record for a code, its
+    /// own row for a device grant or a CIBA request), so either it finds that
+    /// gone or the revocation here finds the token. The consent record must be
+    /// gone before this is called.
+    ///
+    /// # Errors
+    ///
+    /// A datastore failure, including a statement-level one. What was ended
+    /// until then stays ended; call again for the rest.
+    pub async fn revoke_all_for_user_and_client(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        client_id: &str,
+    ) -> AxiamResult<u64> {
+        let ids = [
+            ("tenant_id", tenant_id.to_string()),
+            ("user_id", user_id.to_string()),
+            ("client_id", client_id.to_owned()),
+        ];
+        self.void_grants(
+            "DELETE oauth2_auth_code WHERE tenant_id = $tenant_id \
+                 AND user_id = $user_id AND client_id = $client_id; \
+             DELETE device_grant WHERE tenant_id = $tenant_id \
+                 AND user_id = $user_id AND client_id = $client_id; \
+             DELETE ciba_request WHERE tenant_id = $tenant_id \
+                 AND user_id = $user_id AND client_id = $client_id",
+            &ids,
+        )
+        .await?;
+        // The index by name, as in `revoke_family`: the planner would also read
+        // every token of the client.
+        self.update_counting(
+            "UPDATE oauth2_refresh_token WITH INDEX idx_refresh_token_user_client \
+             SET revoked = true \
+             WHERE tenant_id = $tenant_id \
+               AND user_id = $user_id \
+               AND client_id = $client_id \
+               AND revoked = false \
+             RETURN AFTER",
+            &ids,
+        )
+        .await
     }
 }
 
@@ -413,6 +465,7 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
                  dpop_jkt = $dpop_jkt, \
                  lineage_id = $lineage, \
                  family_id = $family_id, \
+                 approved_singly = $approved_singly, \
                  expires_at = $expires_at, \
                  revoked = false"
             ))
@@ -431,6 +484,7 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
             .bind(("amr", Amr::encode_list(&input.amr)))
             .bind(("dpop_jkt", input.dpop_jkt))
             .bind(("family_id", family_id.map(|f| f.to_string())))
+            .bind(("approved_singly", input.approved_singly))
             .bind(("expires_at", input.expires_at))
             .await
             .map_err(DbError::from)?;
@@ -464,6 +518,7 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
             session_id,
             lineage_id: decode_lineage(row.lineage_id.as_deref(), session_id)?,
             family_id: decode_family(row.family_id.as_deref(), session_id, user_id)?,
+            approved_singly: row.approved_singly.unwrap_or(session_id.is_none()),
             expires_at: row.expires_at,
             revoked: row.revoked,
             created_at: row.created_at,
@@ -641,8 +696,10 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
     async fn revoke_all_for_user(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<u64> {
         self.void_grants(
             "DELETE device_grant WHERE tenant_id = $tenant_id AND user_id = $user_id",
-            tenant_id,
-            Some(user_id),
+            &[
+                ("tenant_id", tenant_id.to_string()),
+                ("user_id", user_id.to_string()),
+            ],
         )
         .await?;
         // Revoke all non-revoked tokens for the user atomically. Skip already-revoked
@@ -878,6 +935,7 @@ mod tests {
             amr: Vec::new(),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .unwrap()
@@ -913,6 +971,7 @@ mod tests {
                 amr: Vec::new(),
                 lineage_id: None,
                 family_id: None,
+                approved_singly: false,
             })
             .await
             .unwrap();
@@ -962,6 +1021,7 @@ mod tests {
             amr: Vec::new(),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .unwrap();
@@ -1018,6 +1078,7 @@ mod tests {
                 amr: amr.clone(),
                 lineage_id: None,
                 family_id: None,
+                approved_singly: false,
             })
             .await
             .unwrap();
@@ -1069,6 +1130,7 @@ mod tests {
             amr: vec![Amr::Pwd],
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .unwrap();
@@ -1119,6 +1181,7 @@ mod tests {
             amr: Vec::new(),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         };
         let created = repo.create(input.clone()).await.unwrap();
         assert_eq!(created.dpop_jkt.as_deref(), Some("jkt-of-the-device-key"));
@@ -1384,6 +1447,7 @@ mod tests {
             amr: Vec::new(),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .unwrap();

@@ -1176,6 +1176,7 @@ The 1.0.0 release wave (model 2.38.0) closes **T-447** for the device grant (#54
 | T-597 | /oauth2/authorize (+ consent) <br/>*Process* | E | A session AXIAM ended goes on at the applications that joined it | Medium | Mitigated |
 | T-573 | /oauth2/token (code, refresh, client credentials) <br/>*Process* | S | A spent proof is forgotten before it expires, or a replayed code revokes somebody else's tokens | Low | Mitigated |
 | T-584 | /oauth2/token (code, refresh, client credentials) <br/>*Process* | E | A grant approved before a logout still gives a refresh token after it | Low | Mitigated |
+| T-599 | /oauth2/token (code, refresh, client credentials) <br/>*Process* | E | An application whose consent was withdrawn keeps its access | Medium | Mitigated |
 
 <details>
 <summary>Threat detail and mitigations</summary>
@@ -1985,6 +1986,13 @@ The record of a spent DPoP proof, client assertion or CIBA request could be swep
 A logout, an MFA reset and a revocation by an administrator end sessions and revoke refresh tokens. An authorization code, a CIBA approval or a device approval that was not redeemed yet is neither, and its redemption did not ask for the session. A client, or whoever held the code with the client's credentials, got a refresh token after the logout, and no later logout of that person reached it. The grants of a suspended tenant were good again when the suspension was lifted.
 
 > Mitigated 2026-12-31 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; model 2.52.0, TA-07, F-15). **A grant lives as long as its session.** A code and a CIBA approval record the lineage of their session, which a console refresh keeps, and are redeemed only while it has a live session of the same user. The check runs again after the refresh token is written and revokes it when it fails; a logout revokes once more after the session is gone, so one of the two finds a token written in between. A datastore error refuses. A device approval names no session: a revocation of all of a user's tokens and a suspension delete it before they revoke, and the redemption looks for it again after the write. A suspension deletes sign-in handoff codes too. Tests: `grant_session::tests` in `axiam-oauth2`, the `ta07_` tests in `oauth2_flow_test`, `ciba_test`, `device_flow_test`, `tenant_suspension_test` and `auth_service_test`. Residual: a plain logout leaves a device approval, which belongs to no session.
+
+**T-599 — An application whose consent was withdrawn keeps its access**  
+`/oauth2/token (code, refresh, client credentials)` (Process) · Elevation of privilege · Medium · Mitigated
+
+A client that registered itself (DCR, CIMD) may act for a user only because that user consented. The withdrawal deleted the consent record and nothing else, and the token endpoint did not look at the record. The client kept refreshing for as long as its refresh token was used, and an authorization code it still held could be redeemed after the withdrawal. The console said the consent could be withdrawn, but offered no place to do it.
+
+> Mitigated 2027-01-01 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; model 2.52.0, TA-19, F-07). **The grant lives as long as the consent.** A withdrawal deletes the record, then the codes, device grants and CIBA requests of that user and client, then revokes their refresh tokens; it does so whether or not a record was left, and answers a retryable error if a step fails. The code, refresh and native sign-in grants of such a client need a live record and look again, after the refresh token is written, for the one they saw: if it is still there the revocation comes later and finds the token, and if not the grant revokes what it wrote. The CIBA and device grants write no record; their redemption looks for its own request again instead. A datastore error refuses. Tests: the `f07_` tests in `dynamic_registration_test`, `ciba_test`, `device_flow_test`, `provider_id_token_test` and `token_service`, the `ta19_` tests in `oauth2_refresh_revoke_all`, `PrivacyPage.test.tsx`. Residual: an access token already issued works until it expires.
 
 </details>
 

@@ -82,6 +82,7 @@ async fn insert_token_expiring(
         dpop_jkt: None,
         lineage_id: None,
         family_id: None,
+        approved_singly: false,
     })
     .await
     .unwrap();

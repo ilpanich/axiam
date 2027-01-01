@@ -530,6 +530,11 @@ where
         }
         let client = &grant.client.client;
         let user_id = subject.user_id;
+        // TA-19 — the record behind `consent.external`, for the check after the
+        // refresh token is written.
+        let standing =
+            crate::grant_consent::require_live(self.client_consents.as_ref(), client, user_id)
+                .await?;
 
         // X1 — the `token.pre_issue` hook, before anything is written, so a
         // veto leaves no session behind.
@@ -583,13 +588,7 @@ where
             Err(_) => false,
         };
         if !stands {
-            if let Err(e) = self.session_repo.invalidate(tenant_id, session.id).await {
-                tracing::error!(
-                    session_id = %session.id,
-                    error = %e,
-                    "could not delete a native session refused by the post-commit account re-check"
-                );
-            }
+            self.end_refused_session(tenant_id, session.id).await;
             return Err(OAuth2Error::InvalidGrant(PUBLIC_REFUSAL_DESCRIPTION.into()));
         }
 
@@ -634,10 +633,11 @@ where
 
         let refresh_token = if client.grant_types.iter().any(|g| g == "refresh_token") {
             let raw_refresh = generate_refresh_token();
+            let minted_hash = hash_refresh_token(&raw_refresh);
             self.refresh_token_repo
                 .create(CreateRefreshToken {
                     tenant_id,
-                    token_hash: hash_refresh_token(&raw_refresh),
+                    token_hash: minted_hash.clone(),
                     client_id: client.client_id.clone(),
                     user_id: Some(user_id),
                     scopes: grant.scopes.clone(),
@@ -654,9 +654,23 @@ where
                     expires_at: now + chrono::Duration::seconds(self.refresh_token_lifetime_secs),
                     lineage_id: None,
                     family_id: None,
+                    approved_singly: false,
                 })
                 .await
                 .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
+            if let Err(refusal) = crate::grant_consent::recheck_after_mint(
+                self.client_consents.as_ref(),
+                &self.refresh_token_repo,
+                client,
+                user_id,
+                &standing,
+                &minted_hash,
+            )
+            .await
+            {
+                self.end_refused_session(tenant_id, session.id).await;
+                return Err(refusal);
+            }
             Some(raw_refresh)
         } else {
             None
@@ -705,6 +719,18 @@ where
             },
             session_id: session.id,
         })
+    }
+
+    /// Delete the session of a native sign-in refused after it was written. The
+    /// caller refuses whatever happens here.
+    async fn end_refused_session(&self, tenant_id: Uuid, session_id: Uuid) {
+        if let Err(e) = self.session_repo.invalidate(tenant_id, session_id).await {
+            tracing::error!(
+                %session_id,
+                error = %e,
+                "could not delete the session of a refused native sign-in"
+            );
+        }
     }
 }
 

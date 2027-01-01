@@ -17,10 +17,13 @@
 //!
 //! The record lives in the same `oidc_scope_release:<client_id>` namespace, so
 //! `DELETE /api/v1/account/consents/oidc-scopes/{client_id}` — which withdraws
-//! **every** version recorded for a relying party — revokes it with no new
-//! code and no new page. A separate namespace would have meant a second
-//! withdrawal control, and an Art. 7(3) control that is as easy to give as to
-//! withdraw is not one a subject should have to find twice.
+//! **every** version recorded for a relying party — withdraws it too. A
+//! separate namespace would have meant a second withdrawal control, and an
+//! Art. 7(3) control that is as easy to give as to withdraw is not one a
+//! subject should have to find twice.
+//!
+//! For these clients the record carries the access itself, so its withdrawal
+//! also ends the client's grants; `crate::grant_consent` holds that rule.
 //!
 //! What distinguishes the two is the record's `version`:
 //!

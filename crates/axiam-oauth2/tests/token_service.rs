@@ -666,6 +666,7 @@ impl RefreshTokenRepository for MockRefreshRepo {
                 dpop_jkt: i.dpop_jkt,
                 lineage_id: i.lineage_id,
                 family_id: i.family_id,
+                approved_singly: i.approved_singly,
             })
         } else {
             Err(AxiamError::Database("create failed".into()))
@@ -1011,6 +1012,7 @@ fn make_refresh(user_id: Option<Uuid>, client_id: &str, scopes: &[&str]) -> Refr
         dpop_jkt: None,
         lineage_id: None,
         family_id: None,
+        approved_singly: false,
     }
 }
 
@@ -2356,8 +2358,45 @@ impl axiam_oauth2::scope_ceiling::ExternalClientScopePolicy for FakeScopePolicy 
     }
 }
 
+/// The user has consented to every externally registered client.
 fn with_policy(svc: Svc, policy: &FakeScopePolicy) -> Svc {
     svc.with_scope_policy(Arc::new(policy.clone()))
+        .with_client_consents(FakeConsents::standing())
+}
+
+/// TA-19 — the consent records a test hands out: one answer per read, the last
+/// one again once they run out. `None` makes that read fail.
+struct FakeConsents(Mutex<Vec<Option<Vec<Uuid>>>>);
+
+impl FakeConsents {
+    fn standing() -> Arc<Self> {
+        Self::reads([Some(vec![Uuid::new_v4()])])
+    }
+
+    fn reads(answers: impl IntoIterator<Item = Option<Vec<Uuid>>>) -> Arc<Self> {
+        let mut answers: Vec<_> = answers.into_iter().collect();
+        answers.reverse();
+        Arc::new(Self(Mutex::new(answers)))
+    }
+}
+
+impl axiam_oauth2::grant_consent::ClientConsents for FakeConsents {
+    fn live<'a>(
+        &'a self,
+        _: Uuid,
+        _: Uuid,
+        _: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AxiamResult<Vec<Uuid>>> + Send + 'a>>
+    {
+        let mut answers = self.0.lock().unwrap();
+        let answer = match answers.len() {
+            0 | 1 => answers.first().cloned().flatten(),
+            _ => answers.pop().unwrap(),
+        };
+        Box::pin(
+            async move { answer.ok_or_else(|| AxiamError::Database("consent read failed".into())) },
+        )
+    }
 }
 
 fn external(
@@ -7841,4 +7880,117 @@ async fn qr1_1_introspection_reads_a_sign_in_tokens_session_from_jti() {
             .unwrap();
         assert_eq!(resp.active, active, "{what}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// TA-19 (F-07) — a self-registered client refreshes only under a live consent
+// ---------------------------------------------------------------------------
+
+fn dcr_client(grant_types: &[&str]) -> ClientOutcome {
+    ClientOutcome::Found(external(
+        make_client(grant_types, &["openid"]),
+        axiam_core::models::oauth2_client::ManagedBy::Dcr,
+    ))
+}
+
+/// A withdrawal that lands while a code or a refresh token is being redeemed:
+/// the consent stood before the mint and is gone, replaced or unreadable after
+/// the refresh token was written. Each refuses and revokes what was written.
+#[tokio::test]
+async fn f07_a_withdrawal_during_the_mint_revokes_the_new_refresh_token() {
+    let (given, given_again) = (Uuid::new_v4(), Uuid::new_v4());
+    for grant in ["authorization_code", "refresh_token"] {
+        for (after, expected) in [
+            (Some(vec![]), Err("invalid_grant")),
+            (Some(vec![given_again]), Err("invalid_grant")),
+            (None, Err("server_error")),
+            (Some(vec![given_again, given]), Ok(())),
+        ] {
+            let case = format!("{grant}, then {after:?}");
+            let req = match grant {
+                "refresh_token" => refresh_req("tok"),
+                _ => auth_code_req(None),
+            };
+            let revoked = Arc::new(Mutex::new(Vec::new()));
+            let repo = MockRefreshRepo::new()
+                .with_get(make_refresh(Some(Uuid::new_v4()), "client-1", &["openid"]))
+                .with_revocation_log(revoked.clone());
+            let created = repo.created.clone();
+            let svc = build(
+                dcr_client(&["authorization_code", "refresh_token"]),
+                MockCodeRepo::ok(make_auth_code(&["openid"], None)),
+                TenantOutcome::Found,
+                repo,
+            )
+            .with_scope_policy(Arc::new(FakeScopePolicy::new(Some(&["openid"]))))
+            .with_client_consents(FakeConsents::reads([Some(vec![given]), after]));
+            let answer = svc.exchange(Uuid::new_v4(), req, &no_cert()).await;
+            assert_eq!(
+                answer.as_ref().map(|_| ()).map_err(|e| e.error_code()),
+                expected,
+                "{case}"
+            );
+            let minted = created.lock().unwrap()[0].token_hash.clone();
+            assert_eq!(
+                revoked.lock().unwrap().contains(&minted),
+                expected.is_err(),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// Without a consent nothing is minted. The refresh token presented is revoked,
+/// so that a later consent does not bring it back; an unreadable record leaves
+/// it for a retry.
+#[tokio::test]
+async fn f07_a_refresh_without_a_consent_mints_nothing() {
+    for (read, expected) in [(Some(vec![]), "invalid_grant"), (None, "server_error")] {
+        let revoked = Arc::new(Mutex::new(Vec::new()));
+        let repo = MockRefreshRepo::new()
+            .with_get(make_refresh(Some(Uuid::new_v4()), "client-1", &["openid"]))
+            .with_revocation_log(revoked.clone());
+        let created = repo.created.clone();
+        let svc = build(
+            dcr_client(&["refresh_token"]),
+            dummy_code_repo(),
+            TenantOutcome::Found,
+            repo,
+        )
+        .with_scope_policy(Arc::new(FakeScopePolicy::new(Some(&["openid"]))))
+        .with_client_consents(FakeConsents::reads([read]));
+        let err = svc
+            .exchange(Uuid::new_v4(), refresh_req("tok"), &no_cert())
+            .await
+            .unwrap_err();
+        assert_eq!(err.error_code(), expected);
+        assert!(created.lock().unwrap().is_empty());
+        assert_eq!(
+            revoked.lock().unwrap().len(),
+            usize::from(expected == "invalid_grant")
+        );
+    }
+}
+
+/// A grant approved with a device code or a CIBA request has no consent record
+/// and needs none, and its successor says the same.
+#[tokio::test]
+async fn f07_a_grant_approved_singly_refreshes_without_a_consent() {
+    let mut stored = make_refresh(Some(Uuid::new_v4()), "client-1", &["openid"]);
+    stored.session_id = Some(Uuid::new_v4());
+    stored.approved_singly = true;
+    let repo = MockRefreshRepo::new().with_get(stored);
+    let created = repo.created.clone();
+    let svc = build(
+        dcr_client(&["refresh_token"]),
+        dummy_code_repo(),
+        TenantOutcome::Found,
+        repo,
+    )
+    .with_scope_policy(Arc::new(FakeScopePolicy::new(Some(&["openid"]))))
+    .with_client_consents(FakeConsents::reads([Some(vec![])]));
+    svc.exchange(Uuid::new_v4(), refresh_req("tok"), &no_cert())
+        .await
+        .unwrap();
+    assert!(created.lock().unwrap()[0].approved_singly);
 }

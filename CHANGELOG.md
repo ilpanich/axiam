@@ -31,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking.** `POST /api/v1/federation/saml/authn-request` accepts only the server's own SAML ACS URL or
   one listed in the provider's new `extra_acs_urls`, and answers `400` otherwise. It took any URL, so an
   assertion another person's sign-in had been sent to could be linked to the caller's account.
+- Withdrawing the consent given to an application that registered itself (DCR, CIMD) ends its access. Until
+  now only the record went: the application kept refreshing, and a code it held could still be redeemed. The
+  withdrawal now revokes its refresh tokens from that person and deletes its codes, device grants and CIBA
+  requests not redeemed yet, and its code and refresh grants need a consent on record, looked up again after the
+  refresh token is written. An access token already issued works until it expires. A withdrawal that did not
+  get through answers `503`, and repeating it completes it. *Privacy & Data* in the console lists the
+  applications a person allowed, each with a button to withdraw; until now only the API could. For a client an
+  administrator created nothing changes.
 - **Breaking.** A directory (LDAP / Active Directory) account must send its directory password as
   `current_password` to register a passkey or security key or to confirm a TOTP authenticator, the first
   factor included. Until now its first factor was enrolled on the session alone, so whoever held a hijacked

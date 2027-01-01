@@ -317,6 +317,7 @@ where
                         + chrono::Duration::seconds(self.refresh_token_lifetime_secs),
                     lineage_id: Some(lineage_id),
                     family_id: None,
+                    approved_singly: true,
                 })
                 .await
                 .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
@@ -341,6 +342,27 @@ where
                 &minted_hash,
             )
             .await?;
+            // TA-19: a withdrawn consent to an external client deletes its
+            // requests before it revokes the refresh tokens. This one is
+            // redeemed already, so only its absence tells.
+            if crate::external_consent::applies_to(client.managed_by) {
+                let refusal = match requests.get_by_hash(tenant_id, &hash).await {
+                    Ok(Some(_)) => None,
+                    Ok(None) => Some(OAuth2Error::InvalidGrant(
+                        crate::grant_consent::REFUSED.into(),
+                    )),
+                    Err(e) => Some(OAuth2Error::ServerError(e.to_string())),
+                };
+                if let Some(refusal) = refusal {
+                    crate::grant_session::revoke_minted(
+                        &self.refresh_token_repo,
+                        tenant_id,
+                        &minted_hash,
+                    )
+                    .await;
+                    return Err(refusal);
+                }
+            }
             Some(raw_refresh)
         } else {
             None

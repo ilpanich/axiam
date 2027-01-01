@@ -460,6 +460,10 @@ Everything that does not depend on the user (parameters, scope registration,
 the tenant's sensitive-scope switch, `resource`, the grant, the sender binding)
 is checked first and spends nothing.
 
+For a client that registered itself the consent has to last: once the user
+withdraws it, the refresh tokens from this grant answer `invalid_grant`
+([details](../admin/dynamic-client-registration.md#consent-is-forced)).
+
 ---
 
 ## FAPI 2.0

@@ -910,6 +910,7 @@ async fn give_bob_everything(h: &Harness) -> Held {
             expires_at: Utc::now() + ChronoDuration::hours(1),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .unwrap();

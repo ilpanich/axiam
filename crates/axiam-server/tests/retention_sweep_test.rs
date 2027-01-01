@@ -499,6 +499,7 @@ impl Sessions {
                 dpop_jkt: None,
                 lineage_id: Some(lineage),
                 family_id: None,
+                approved_singly: false,
                 expires_at: Utc::now() + chrono::Duration::hours(hours),
             })
             .await

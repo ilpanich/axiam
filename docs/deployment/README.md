@@ -2014,6 +2014,13 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   ([details](#refresh-token-replay-revokes-the-session-g-c-818)). Adds schema v157. **Act** if a device
   application refreshes from several places at once, or if an alert matches the values of `response`. While both
   versions run side by side, a token that a 1.9.0 replica rotated counts as one from before the upgrade.
+- **Withdrawn consent ends an application's access.** An application that registered itself (DCR, CIMD) needs the
+  user's consent on record at every code and refresh grant. One whose consent was withdrawn before the upgrade is
+  refused at its next refresh (`invalid_grant`); one whose consent is on record goes on. An access token already
+  issued works until it expires. Adds schema v162. Clients an administrator created are not affected. **Act** if you
+  gave the CIBA grant to an application that registered itself: a refresh token it got from CIBA before the upgrade,
+  or that a 1.9.0 replica rotated meanwhile, cannot be told from one of a sign-in and is refused once, unless the
+  user also has a consent on record; the user approves a new request.
 
 - **Notification rules fire for more acts.** `login_failure` now covers OPAQUE, MFA, passkey, certificate,
   federated and native sign-ins; `role_assigned` and `role_unassigned` cover grants to groups and service

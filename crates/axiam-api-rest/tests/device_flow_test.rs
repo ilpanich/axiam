@@ -1637,6 +1637,7 @@ async fn a_public_dpop_clients_unbound_refresh_token_is_refused() {
             expires_at: Utc::now() + Duration::days(1),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .unwrap();
@@ -3100,4 +3101,57 @@ async fn a_token_pre_issue_patch_enriches_the_device_grant() {
             .expect("the enriched token still validates")
             .0;
     assert_eq!(claims.ext.expect("ext claims")["region"], "eu");
+}
+
+// ---------------------------------------------------------------------------
+// TA-19 (F-07) — an external client that an administrator gave the device grant
+// ---------------------------------------------------------------------------
+
+/// The user approved the device itself, so its refreshes ask for no consent
+/// record, those of a row from 1.9.0 neither. A withdrawal ends them.
+#[actix_web::test]
+async fn f07_a_device_grant_of_an_external_client_needs_no_consent_but_can_be_ended() {
+    let f = setup().await;
+    axiam_core::repository::SettingsRepository::set_org_settings(
+        &axiam_db::repository::SurrealSettingsRepository::new(f.db.clone()),
+        f.org_id,
+        axiam_core::models::settings::SetOrgSettings {
+            dcr_allowed_scopes: vec!["openid".into()],
+            ..axiam_core::models::settings::system_defaults()
+        },
+    )
+    .await
+    .unwrap();
+    let app = test_app!(f);
+    let (client, _) = create_device_client(
+        &f.db,
+        f.tenant_id,
+        "self-registered-tv",
+        ClientAuthMethod::None,
+        |c| {
+            c.grant_types.push("refresh_token".into());
+            c.managed_by = axiam_core::models::oauth2_client::ManagedBy::Dcr;
+        },
+    )
+    .await;
+    let mut token = enrol_device!(f, app, &client);
+    for _ in 0..2 {
+        run(&f, "UPDATE oauth2_refresh_token UNSET approved_singly").await;
+        token = refresh!(f, app, &client, &token).unwrap();
+    }
+
+    let (open, _) = seed_grant_for(&f, &client, DeviceGrantStatus::Approved, 600, 0).await;
+    axiam_db::SurrealRefreshTokenRepository::new(f.db.clone())
+        .revoke_all_for_user_and_client(f.tenant_id, f.user_id, &client)
+        .await
+        .unwrap();
+    assert_eq!(
+        refresh!(f, app, &client, &token),
+        Err("invalid_grant".into())
+    );
+    let (status, body) = post_token!(app, f.tenant_id, poll_body(&client, &open));
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("invalid_grant"))
+    );
 }

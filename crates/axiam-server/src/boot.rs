@@ -1862,6 +1862,11 @@ where
     .with_refresh_reuse_policy(refresh_reuse_policy)
     // SA-18 (N15) — see `role_source` above.
     .with_role_source(Arc::clone(&role_source))
+    // TA-19 — a client that registered itself gets tokens only while the user's
+    // consent stands. Left unwired, its grants are refused with `server_error`.
+    .with_client_consents(Arc::new(
+        axiam_oauth2::grant_consent::RepositoryClientConsents(consent_repo.clone()),
+    ))
     // X5.1 — `private_key_jwt` (RFC 7523 §2.2), one of FAPI 2.0's two
     // client-authentication families.
     //

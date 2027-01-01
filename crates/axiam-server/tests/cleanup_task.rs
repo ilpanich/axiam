@@ -1272,6 +1272,7 @@ async fn a_swept_cimd_clients_grants_do_not_come_back_when_it_rematerialises() {
             expires_at: Utc::now() + chrono::Duration::days(90),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .expect("refresh token");
@@ -4882,6 +4883,7 @@ async fn issue_refresh_token(
         dpop_jkt: Some("thumbprint-of-the-device-key".into()),
         lineage_id: None,
         family_id: None,
+        approved_singly: false,
     })
     .await
     .unwrap();

@@ -680,6 +680,17 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-19 — Withdrawing consent ends the application's access
 
+> **EXECUTED** 2027-01-01 (T-599). A withdrawal deletes the record, then the codes, device grants and CIBA requests, then
+> revokes the refresh tokens of that user and client (`revoke_all_for_user_and_client`), whether or not a record was left;
+> `503` if a step fails. `grant_consent.rs` asks for the record before a mint and, after the refresh token is written, for
+> the same record again: still there means that the revocation comes later and finds the token, gone means that the grant
+> revokes it. Schema v162. *Privacy & Data* lists the applications (N-128).
+> - **Failed before:** `dynamic_registration_test::f07_withdrawing_consent_ends_the_clients_grants` and
+>   `::f07_a_grant_whose_consent_is_already_gone_is_refused` (both: the refresh answered tokens, not `invalid_grant`).
+> - **Not foreseen:** a refresh token did not say whether a CIBA or device approval stands behind it, so it now does
+>   (`approved_singly`). A CIBA refresh token from 1.9.0 of such a client cannot be told from one of a code and is refused
+>   once without a consent on record. Native sign-in reads the record too and needed the second look.
+
 **Origin:** F-07. **Where:** axiam. **Size:** M. **Model:** Opus (same race as TA-07, in the token code).
 
 **Do:** On withdrawal for a client that no administrator created, revoke this person's refresh tokens and delete unredeemed codes, device grants and CIBA requests for it; answer with a retryable error if that fails. Let code and refresh grants of such clients require a live consent record, checked again after the refresh token is written; exempt device and CIBA grants that an administrator enabled, because they write no consent record. Add the list of consents and the button to withdraw to *Privacy & Data*: the console promises it, but only the API offers it today. Say that an issued access token lasts until it expires.

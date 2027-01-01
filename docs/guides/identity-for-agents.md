@@ -133,7 +133,7 @@ the tenant has named the audiences such clients may address.
   [Client ID metadata documents](../admin/client-id-metadata-documents.md).
 
 The end user's consent for such a client is recorded as an OIDC-scope consent
-and withdrawn with
+and withdrawn in the console under *Privacy & Data*, or with
 `DELETE /api/v1/account/consents/oidc-scopes/{client_id}`.
 
 #### Managing its own registration (RFC 7592)
@@ -423,7 +423,7 @@ the table; the last column is the honest one.
 | A bound certificate | `POST /api/v1/certificates/{id}/revoke` | See [PKI](../pki/README.md) for what certificate revocation covers |
 | A refresh token (user-authorized agent) | RFC 7009 `POST /oauth2/revoke?tenant_id=<uuid>` by the confidential client that owns it | The refresh token, immediately. **An access token is not revoked** (the endpoint treats it as a no-op) and expires on its own |
 | A dynamically registered client's registration | The client itself, `DELETE` on its `registration_client_uri` with its registration access token (RFC 7592); or an administrator, through `/api/v1/oauth2-clients` | The client and its refresh tokens, immediately. AXIAM also refuses the client's own (`client_credentials`) access tokens and, since 1.9, those issued to a user through the client; a resource server that only verifies signatures accepts them until their `exp` |
-| A user's consent to a DCR or CIMD client | The user, `DELETE /api/v1/account/consents/oidc-scopes/{client_id}` | The next authorization asks again. This guide does not claim it recalls tokens already issued |
+| A user's consent to a DCR or CIMD client | The user, in the console under *Privacy & Data* or with `DELETE /api/v1/account/consents/oidc-scopes/{client_id}` | Since 1.10.0 the client's refresh tokens from this user and its codes, device grants and CIBA requests not redeemed yet, immediately; the next authorization asks again. **An access token already issued is not recalled**: it works until its `exp` (15 minutes by default) |
 | An access token carrying `sid` (issued by the code and refresh grants, or exchanged from one) | The user's session ending | At the next poll of the revocation feed, if the resource server polls it; otherwise at `exp` |
 | An **exchanged** token | The user's session ending, when it was exchanged from a user's token: it carries the same `sid`. Otherwise nothing: it is short-lived by construction | As the row above; always by `exp`, which is never later than the subject token's |
 

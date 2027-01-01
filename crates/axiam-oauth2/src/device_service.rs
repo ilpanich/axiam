@@ -568,6 +568,7 @@ where
                 // TA-08 — the repository starts a family for it, which is what
                 // a replay of one of its refresh tokens revokes.
                 family_id: None,
+                approved_singly: true,
             })
             .await
             .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
@@ -584,7 +585,8 @@ where
         )
         .await?;
         // TA-07: whoever revokes this user's or tenant's refresh tokens deletes
-        // the grant first (an MFA reset, a suspension). A grant that is gone was
+        // the grant first (an MFA reset, a suspension, TA-19: a withdrawn consent
+        // to an external client). A grant that is gone was
         // revoked while this ran, so the token just minted goes too.
         let voided = match self
             .device_repo

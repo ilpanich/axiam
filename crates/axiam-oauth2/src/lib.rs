@@ -19,6 +19,7 @@ pub mod dpop;
 pub mod error;
 pub mod external_consent;
 pub mod fapi;
+pub mod grant_consent;
 mod grant_session;
 pub mod honour;
 pub mod jose;

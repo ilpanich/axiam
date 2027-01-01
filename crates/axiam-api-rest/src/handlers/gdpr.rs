@@ -1188,6 +1188,12 @@ pub async fn grant_oidc_scope_consent<C: Connection + Clone>(
 /// the property T8.4 asserts, and it is why the release gate re-reads the
 /// record on every call rather than trusting the one taken at authorization.
 ///
+/// For a client that registered itself the consent is what lets it act for the
+/// user at all, so its grants from this user end too (TA-19): refresh tokens,
+/// and codes, device grants and CIBA requests not redeemed yet. An access token
+/// already issued works until it expires. An administrator's client keeps its
+/// grants, as its access never rested on the consent.
+///
 /// Withdraws every scope set consented to for this relying party, not one of
 /// them: a subject saying "stop giving my address to this app" does not mean
 /// "stop giving it under the two-scope record but carry on under the
@@ -1196,7 +1202,8 @@ pub async fn grant_oidc_scope_consent<C: Connection + Clone>(
 /// Answers `200` whether or not anything was there, and says how many records
 /// went. A subject who withdraws twice is not told off, and an attacker who
 /// guesses `client_id`s learns nothing from the status code — though they
-/// would have to be the subject to ask at all.
+/// would have to be the subject to ask at all. A `503` means that it did not
+/// get through: repeating the call completes it, even if no record is left.
 ///
 /// A [`ConsoleSignIn`], like the grant: withdrawing is the person's own act
 /// too, and a relying party holding one of its user's tokens must not be able
@@ -1210,6 +1217,7 @@ pub async fn grant_oidc_scope_consent<C: Connection + Clone>(
         (status = 200, description = "Consent withdrawn (or there was none)"),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "The token is not a console sign-in's: AXIAM minted it for an OAuth2 client"),
+        (status = 503, description = "The withdrawal could not be completed; repeat the request"),
     ),
     security(("bearer" = []))
 )]
@@ -1221,6 +1229,16 @@ pub async fn withdraw_oidc_scope_consent<C: Connection + Clone>(
 ) -> Result<HttpResponse, AxiamApiError> {
     let client_id = path.into_inner();
     let consent_type = axiam_oauth2::sensitive::consent_type(&client_id);
+    // Repeating the call completes it, whatever step failed.
+    let retryable = |e: AxiamError| {
+        tracing::error!(
+            error = %e,
+            user_id = %user.user_id,
+            %client_id,
+            "a consent withdrawal could not be completed"
+        );
+        AxiamError::ServiceUnavailable("the withdrawal could not be completed; try again".into())
+    };
 
     let removed = axiam_core::repository::ConsentRepository::withdraw(
         &state.gdpr.consent_repo,
@@ -1228,7 +1246,8 @@ pub async fn withdraw_oidc_scope_consent<C: Connection + Clone>(
         user.user_id,
         &consent_type,
     )
-    .await?;
+    .await
+    .map_err(retryable)?;
 
     if removed > 0 {
         audit_consent(
@@ -1242,7 +1261,38 @@ pub async fn withdraw_oidc_scope_consent<C: Connection + Clone>(
         .await;
     }
 
+    // Whether or not a record was left: an earlier attempt may have failed here.
+    end_external_client_grants(&state, &user, &client_id)
+        .await
+        .map_err(retryable)?;
+
     Ok(HttpResponse::Ok().json(serde_json::json!({ "withdrawn": removed })))
+}
+
+/// TA-19 — end what the user granted to a client that no administrator created.
+/// A client that is gone is treated as one: its grants ended with it, and there
+/// is nothing of an administrator's to spare.
+async fn end_external_client_grants<C: Connection + Clone>(
+    state: &AppState<C>,
+    user: &AuthenticatedUser,
+    client_id: &str,
+) -> Result<(), AxiamError> {
+    let client = axiam_core::repository::OAuth2ClientRepository::get_by_client_id(
+        &state.oauth2_client_repo,
+        user.principal_tenant_id,
+        client_id,
+    )
+    .await;
+    match client {
+        Ok(c) if !axiam_oauth2::external_consent::applies_to(c.managed_by) => return Ok(()),
+        Ok(_) | Err(AxiamError::NotFound { .. }) => {}
+        Err(e) => return Err(e),
+    }
+    state
+        .refresh_token_repo
+        .revoke_all_for_user_and_client(user.principal_tenant_id, user.user_id, client_id)
+        .await?;
+    Ok(())
 }
 
 /// Record a consent grant or withdrawal in the append-only log.

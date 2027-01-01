@@ -155,7 +155,7 @@ const en = {
   consentClientNoScopes:
     "It asks for no specific permission, only to act for you.",
   consentClientWithdrawNote:
-    "You can withdraw this later. The application then has to ask you again.",
+    "You can withdraw this later from Privacy & Data. The application then loses its access and has to ask you again; an access token it already holds works until it expires.",
   consentScopeOpenid: "To recognise you and sign you in",
   consentScopeProfile: "Your name and username",
   consentScopeEmail: "Your email address",
@@ -307,7 +307,7 @@ const it: Bundle = {
   consentClientScopes: "Chiede:",
   consentClientNoScopes: "Non chiede permessi specifici, solo di agire per te.",
   consentClientWithdrawNote:
-    "Puoi revocare il consenso in seguito. L'applicazione dovrà allora chiedertelo di nuovo.",
+    "Puoi revocare il consenso in seguito da Privacy e dati. L'applicazione perderà allora l'accesso e dovrà chiedertelo di nuovo; un token di accesso che possiede già resta valido fino alla scadenza.",
   consentScopeOpenid: "Di riconoscerti e farti accedere",
   consentScopeProfile: "Il tuo nome e il tuo nome utente",
   consentScopeEmail: "Il tuo indirizzo email",
@@ -458,7 +458,7 @@ const fr: Bundle = {
   consentClientNoScopes:
     "Elle ne demande aucune autorisation particulière, seulement d'agir pour vous.",
   consentClientWithdrawNote:
-    "Vous pouvez retirer cette autorisation plus tard. L'application devra alors vous la redemander.",
+    "Vous pouvez retirer cette autorisation plus tard depuis Confidentialité et données. L'application perd alors son accès et devra vous la redemander ; un jeton d'accès qu'elle détient déjà reste valable jusqu'à son expiration.",
   consentScopeOpenid: "À vous reconnaître et à vous connecter",
   consentScopeProfile: "Votre nom et votre nom d'utilisateur",
   consentScopeEmail: "Votre adresse e-mail",
@@ -612,7 +612,7 @@ const de: Bundle = {
   consentClientNoScopes:
     "Sie fordert keine bestimmte Berechtigung an, nur für Sie zu handeln.",
   consentClientWithdrawNote:
-    "Sie können die Zustimmung später widerrufen. Die Anwendung muss Sie dann erneut fragen.",
+    "Sie können die Zustimmung später unter Datenschutz und Daten widerrufen. Die Anwendung verliert dann ihren Zugriff und muss Sie erneut fragen; ein Zugriffstoken, das sie bereits besitzt, gilt bis zu seinem Ablauf.",
   consentScopeOpenid: "Sie zu erkennen und anzumelden",
   consentScopeProfile: "Ihren Namen und Benutzernamen",
   consentScopeEmail: "Ihre E-Mail-Adresse",
@@ -762,7 +762,7 @@ const es: Bundle = {
   consentClientNoScopes:
     "No solicita ningún permiso concreto, solo actuar por ti.",
   consentClientWithdrawNote:
-    "Puedes retirar esta autorización más adelante. La aplicación tendrá que volver a pedírtela.",
+    "Puedes retirar esta autorización más adelante desde Privacidad y datos. La aplicación perderá entonces el acceso y tendrá que volver a pedírtela; un token de acceso que ya tenga sigue siendo válido hasta que caduque.",
   consentScopeOpenid: "Reconocerte e iniciar tu sesión",
   consentScopeProfile: "Tu nombre y tu nombre de usuario",
   consentScopeEmail: "Tu dirección de correo electrónico",

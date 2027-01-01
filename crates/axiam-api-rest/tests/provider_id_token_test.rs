@@ -2022,3 +2022,106 @@ async fn back_channel_logout_reaches_a_native_client_that_registered_for_it() {
     assert_eq!(claims["aud"], app_client.as_str());
     assert_eq!(claims["sid"], sid.as_str());
 }
+
+// ===========================================================================
+// TA-19 (F-07) — a native sign-in to a client that registered itself
+// ===========================================================================
+
+/// With the user's consent on record the sign-in and its refreshes work; once
+/// it is withdrawn the refresh token stops. A withdrawal that lands while the
+/// refresh token is written leaves neither a token nor a session.
+#[actix_web::test]
+async fn f07_a_native_grant_lasts_as_long_as_the_consent() {
+    let f = setup().await;
+    let tenants = axiam_db::repository::SurrealTenantRepository::new(f.db.clone());
+    let org_id = axiam_core::repository::TenantRepository::get_by_id(&tenants, f.tenant_id)
+        .await
+        .unwrap()
+        .organization_id;
+    axiam_core::repository::SettingsRepository::set_org_settings(
+        &axiam_db::repository::SurrealSettingsRepository::new(f.db.clone()),
+        org_id,
+        axiam_core::models::settings::SetOrgSettings {
+            dcr_allowed_scopes: vec!["openid".into()],
+            ..axiam_core::models::settings::system_defaults()
+        },
+    )
+    .await
+    .unwrap();
+    let app = test_app!(f);
+    // The first sign-in, to an administrator's client, creates the account.
+    let known = native_client(&f, "ios-app").await;
+    let first = native_sign_in(&app, &f, &known, "nonce-first").await;
+    let user_id: Uuid = claims_of(first["access_token"].as_str().unwrap())["sub"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (external, _) = client(
+        &f,
+        "self-registered",
+        ClientAuthMethod::None,
+        &[PROVIDER_ID_TOKEN_GRANT_TYPE, "refresh_token"],
+        |c| c.managed_by = ManagedBy::Dcr,
+    )
+    .await;
+    let consents = axiam_db::SurrealConsentRepository::new(f.db.clone());
+    let consent_type = axiam_oauth2::external_consent::consent_type(&external);
+    let consent = || {
+        axiam_core::repository::ConsentRepository::create(
+            &consents,
+            axiam_core::models::gdpr::CreateConsent {
+                tenant_id: f.tenant_id,
+                user_id,
+                consent_type: consent_type.clone(),
+                version: axiam_oauth2::external_consent::version(&["openid".into()]),
+                ip_address: None,
+                user_agent: None,
+            },
+        )
+    };
+    consent().await.unwrap();
+
+    let signed_in = native_sign_in(&app, &f, &external, "nonce-external").await;
+    let refresh = signed_in["refresh_token"].as_str().unwrap();
+    let (status, body) = refresh!(app, f, &external, refresh);
+    assert_eq!(status, 200, "{body}");
+    let refresh = body["refresh_token"].as_str().unwrap().to_owned();
+
+    axiam_core::repository::ConsentRepository::withdraw(
+        &consents,
+        f.tenant_id,
+        user_id,
+        &consent_type,
+    )
+    .await
+    .unwrap();
+    let (status, body) = refresh!(app, f, &external, &refresh);
+    assert_refused_without_a_token(status, &body, "withdrawn");
+
+    consent().await.unwrap();
+    let sessions = session_rows(&f).await;
+    f.db.query(
+        "DEFINE EVENT withdrawn ON TABLE oauth2_refresh_token \
+         WHEN $event = 'CREATE' THEN (DELETE consent)",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let nonce = &fresh_nonce();
+    let token = id_token(&f, nonce, "ada", json!({}));
+    let (status, body) =
+        token_endpoint!(app, f, grant_body(&external, SLUG, &token, nonce, "openid"));
+    assert_refused_without_a_token(status, &body, "withdrawn meanwhile");
+    assert_eq!(session_rows(&f).await, sessions, "no session is left");
+    let mut live =
+        f.db.query("SELECT VALUE client_id FROM oauth2_refresh_token WHERE revoked = false")
+            .await
+            .unwrap();
+    assert_eq!(
+        live.take::<Vec<String>>(0).unwrap(),
+        [known],
+        "only the other client's"
+    );
+}

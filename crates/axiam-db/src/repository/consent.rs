@@ -226,24 +226,25 @@ impl<C: Connection> ConsentRepository for SurrealConsentRepository<C> {
             });
         }
 
-        let mut result = self
-            .db
-            .current()
-            .query(
-                "DELETE consent \
-                 WHERE tenant_id = $tenant_id AND user_id = $user_id \
-                 AND consent_type = $consent_type RETURN BEFORE",
-            )
-            .bind(("tenant_id", tenant_id.to_string()))
-            .bind(("user_id", user_id.to_string()))
-            .bind(("consent_type", consent_type.to_owned()))
-            .await
-            .map_err(DbError::from)?
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-
-        let removed: Vec<ConsentRow> = result.take(0).map_err(DbError::from)?;
-        Ok(removed.len())
+        let removed = crate::helpers::retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "DELETE consent \
+                     WHERE tenant_id = $tenant_id AND user_id = $user_id \
+                     AND consent_type = $consent_type RETURN BEFORE",
+                )
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("user_id", user_id.to_string()))
+                .bind(("consent_type", consent_type.to_owned()))
+                .await?
+                .check()?;
+            let removed: Vec<ConsentRow> = result.take(0)?;
+            Ok::<_, DbError>(removed.len())
+        })
+        .await?;
+        Ok(removed)
     }
 
     async fn list_by_user(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<Vec<Consent>> {

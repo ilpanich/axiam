@@ -2603,3 +2603,101 @@ async fn admin_registration_validates_signed_requests_and_the_fapi2_ciba_client(
         assert_eq!(status, 400, "{why}: {json}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// TA-19 (F-07) — an external client that holds the CIBA grant
+// ---------------------------------------------------------------------------
+
+/// A CIBA approval writes no consent record, so the grant refreshes without
+/// one. A withdrawal ends it all the same, and one that lands while the request
+/// is redeemed leaves no live refresh token.
+#[actix_web::test]
+async fn f07_a_ciba_grant_of_an_external_client_needs_no_consent_but_can_be_ended() {
+    let f = setup().await;
+    axiam_core::repository::SettingsRepository::set_org_settings(
+        &axiam_db::repository::SurrealSettingsRepository::new(f.db.clone()),
+        f.org_id,
+        axiam_core::models::settings::SetOrgSettings {
+            dynamic_registration:
+                axiam_core::models::settings::DynamicRegistrationMode::InitialAccessToken,
+            dcr_allowed_scopes: vec!["openid".into(), "profile".into()],
+            ..axiam_core::models::settings::system_defaults()
+        },
+    )
+    .await
+    .unwrap();
+    let app = app!(f, permissive());
+    let mut input = create_input(
+        f.tenant_id,
+        "dcr-ciba",
+        &[CIBA_GRANT_TYPE, "refresh_token"],
+        poll_mode(),
+    );
+    input.managed_by = ManagedBy::Dcr;
+    let (row, secret) = SurrealOAuth2ClientRepository::new(f.db.clone())
+        .create(input)
+        .await
+        .unwrap();
+    let dcr = CibaClient {
+        client_id: row.client_id,
+        secret,
+    };
+    let approved = async || {
+        let (status, body) = bc_authorize!(app, f, &dcr, "&login_hint=alice");
+        assert_eq!(status, 200, "{body}");
+        let id = body["auth_req_id"].as_str().unwrap().to_owned();
+        approve(&f, &id, sign_in(&f).await).await;
+        age_poll(&f, &id).await;
+        id
+    };
+    let refresh = async |token: String| {
+        post_form(
+            &app,
+            &format!("/oauth2/token?tenant_id={}", f.tenant_id),
+            format!(
+                "grant_type=refresh_token&client_id={}&client_secret={}&refresh_token={token}",
+                dcr.client_id, dcr.secret
+            ),
+        )
+        .await
+    };
+
+    let (status, mut tokens) = token!(app, f, &dcr, &approved().await);
+    assert_eq!(status, 200, "{tokens}");
+    for _ in 0..2 {
+        let (status, next) = refresh(tokens["refresh_token"].as_str().unwrap().into()).await;
+        assert_eq!(status, 200, "{next}");
+        tokens = next;
+    }
+
+    let open = approved().await;
+    f.state
+        .refresh_token_repo
+        .revoke_all_for_user_and_client(f.tenant_id, f.user_id, &dcr.client_id)
+        .await
+        .unwrap();
+    let (status, _) = refresh(tokens["refresh_token"].as_str().unwrap().into()).await;
+    assert_eq!(status, 400);
+    let (status, body) = token!(app, f, &dcr, &open);
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("invalid_grant"))
+    );
+
+    let racing = approved().await;
+    f.db.query(
+        "DEFINE EVENT withdrawn ON TABLE oauth2_refresh_token \
+         WHEN $event = 'CREATE' THEN (DELETE ciba_request)",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let (status, body) = token!(app, f, &dcr, &racing);
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("invalid_grant")),
+        "{body}"
+    );
+    assert_eq!(live_refresh_token_rows(&f).await, 0);
+}

@@ -685,7 +685,7 @@ by nothing else in the system.
 | **Informed** | The screen names the relying party and lists the categories of data — a telephone number, a postal address — in the subject's own language, in each of the five shipped locales | `ConsentPage.test.tsx`; row 107 |
 | **Unambiguous** | Consent is an affirmative click that writes a record. There is no pre-ticked box, no implied consent from continued use, and no consent inferred from the scope being registered | row 107 |
 | **Demonstrable** (Art. 7(1)) | Two places, on purpose: the `consent` row is live state, and `gdpr.oidc_scope_consent_granted` in the append-only audit log is the history | §3.1 audit table below |
-| **As easy to withdraw as to give** (Art. 7(3)) | One call from the subject's own Privacy & Data page, no confirmation step, no grace period, effective on the relying party's **next** UserInfo request with the token it already holds | row 115 |
+| **As easy to withdraw as to give** (Art. 7(3)) | A button beside the relying party on the subject's own Privacy & Data page, one confirmation, no grace period, effective on the relying party's **next** UserInfo request with the token it already holds. For a relying party that registered itself it also ends the access: refresh tokens and open grants at once, an access token already issued when it expires (15 minutes by default) | row 115; `PrivacyPage.test.tsx` |
 
 **Four gates, and each is asked again at the moment of release.** A decision
 taken when the access token was minted would outlive the facts it rested on — a
@@ -751,7 +751,7 @@ threat T-5-consent-gap) is untouched.
 |---|---|---|
 | `GET /api/v1/account/consents` | 15(1)(a) | the subject's own records; marks which are withdrawable |
 | `POST /api/v1/account/consents/oidc-scopes` | 7(1) | what the consent screen calls; refuses a client that does not exist, a scope the client has not registered, a scope outside the two, and any request while the capability is off |
-| `DELETE /api/v1/account/consents/oidc-scopes/{client_id}` | 7(3) | one call, no confirmation, no grace period |
+| `DELETE /api/v1/account/consents/oidc-scopes/{client_id}` | 7(3) | one call, no grace period; ends the grants of a client that registered itself; `503` when it did not get through, and repeating it completes it |
 
 All three are strictly self-service: there is deliberately no `user_id`
 parameter to act for somebody else with, unlike the export and erasure

@@ -219,6 +219,7 @@ async fn give_live_credentials(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: U
             amr: Vec::new(),
             lineage_id: None,
             family_id: None,
+            approved_singly: false,
         })
         .await
         .expect("create oauth2 refresh token");

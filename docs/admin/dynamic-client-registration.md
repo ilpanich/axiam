@@ -553,7 +553,8 @@ A name is the application's own claim: anyone can register one called like a
 product your users trust. The address the sign-in returns to is what to check.
 
 The grant is recorded through the existing OIDC-scope consent records, so the
-end user withdraws it from the account page exactly as they withdraw any other:
+end user withdraws it as they withdraw any other, in the console under
+*Privacy & Data* or through the API:
 
 ```bash
 curl -X DELETE "https://id.example.com/api/v1/account/consents/oidc-scopes/$CLIENT_ID" \
@@ -562,6 +563,22 @@ curl -X DELETE "https://id.example.com/api/v1/account/consents/oidc-scopes/$CLIE
 
 `$USER_TOKEN` is the user's own console sign-in. A token AXIAM minted for an
 OAuth2 client can neither grant nor withdraw this consent (`403`).
+
+**A withdrawal ends the application's access** (since 1.10.0). It revokes the
+refresh tokens the application holds from this user and deletes the
+authorization codes, device grants and CIBA requests it has not redeemed yet; each
+then answers `invalid_grant`. An access token already issued is not recalled: it
+works until it expires (15 minutes by default). Other users and other
+applications are not affected. A `503` means that the withdrawal did not get
+through; repeating the request completes it.
+
+An authorization code and a refresh token of such a client also need a consent
+on record whenever they are used. The device and CIBA grants, which only an
+administrator can give such a client, write no consent record and do not ask for
+one: there the user approves each request. They end with a withdrawal all the same.
+
+For a client an administrator created, a withdrawal stops the release of the
+address and telephone number and ends no grant.
 
 The record covers the **scope set** the user was shown, so a client that later
 asks for more re-prompts rather than inheriting. A client that has been

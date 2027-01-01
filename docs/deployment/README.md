@@ -2382,6 +2382,17 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   dead-letter line now holds the shortened address. **Act** if an alert or report counts every `401`/`404` row,
   or if you replay [dead-letter lines](#the-audit-dead-letter-file) written before the upgrade with
   minimisation on: they hold full addresses.
+- **CAs, leaves and trust anchors.** Revoking an organization CA, or its expiry, now also stops its tenants' signing
+  CAs: they issue nothing, and their certificates no longer authenticate at the token endpoint. A leaf that differs
+  from what was asked for is not stored. This stops an imported CA whose name repeats a part, such as the
+  `DC=corp, DC=example` of many Microsoft CAs, or has several values in one part: the signing library cannot write
+  that name, so what AXIAM signed under it named another issuer, which TLS clients refuse. Issue from a CA with a
+  plain name, or keep that CA's key in Vault. An organization may have 32 CAs flagged as mTLS trust anchors; those above the bound stay trusted, but
+  no other can be flagged. New organization roots carry a path length of one; existing ones are unchanged and nothing
+  is reissued. With `CLIENT_AUTH=off` and `CLIENT_CA_PATH` set, flagging a CA makes the listener trust that bundle,
+  not the flagged CA. **Act** if tenants still use certificates below a revoked or expired organization CA, if a
+  request is signed with RSA and SHA-1 (sign it with SHA-256), or if a device's CA signs with SHA-1 (issue a new
+  chain).
 
 ### Who vouches for an email address
 

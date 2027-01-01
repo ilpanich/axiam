@@ -1354,6 +1354,18 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-33 — Certificates and attestation
 
+> **EXECUTED (2027-01-01).** N-015, N-020, N-052, N-054, N-055 and N-056 held and are fixed; N-053 stays as documented.
+> Failed before: `an_unknown_critical_extension_is_rejected`, `a_name_outside_the_issuers_name_constraints_is_rejected`,
+> `a_leaf_or_issuer_that_is_not_for_server_auth_is_rejected`, `a_common_name_does_not_identify_the_leaf` (blob accepted);
+> `no_leaf_is_issued_under_a_ca_whose_parent_is_revoked_expired_or_gone` (issued),
+> `a_leaf_stands_only_while_every_ca_above_it_does` (stood); `an_organization_root_states_its_usages_and_one_tier_below_it`
+> (no path length); the two `sha1_tests` (verified); `a_leaf_that_does_not_verify_under_its_issuer_is_not_issued`,
+> `a_leaf_other_than_the_one_asked_for_is_refused_and_revoked_in_vault` (issued); the three flag-bound tests (33rd flag
+> taken); `a_live_flag_reads_the_bundle_the_next_boot_would` (the live listener trusted a CA the next start would not).
+> Not reproduced: SHA-1 in FIDO attestation chains; webauthn-rs refuses it, a test now says so. 15 of the real roots
+> sign themselves with SHA-1 and stay usable. Not foreseen: the boot and a live flag chose different anchor sources.
+> Revocation of the FIDO chain (N-015, last clause) is not checked: the plan's task leaves it out.
+
 **Origin:** RFC 5280, FIDO MDS3, residuals 2.2. **Where:** axiam. **Size:** M. **Model:** Opus (path validation).
 
 **Do:** MDS3 chain: refuse unknown critical extensions, enforce name constraints and `serverAuth`, drop the CN fallback. Notice a revoked or expired parent CA at leaf issuance and at the token endpoint. State key usage and path length in organization roots. Refuse RSA with SHA-1. Check the leaf after signing (#957). Bound the flagged anchors per organization.

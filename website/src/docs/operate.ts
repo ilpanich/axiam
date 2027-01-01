@@ -792,12 +792,12 @@ export const OPERATE_PAGES: DocPage[] = [
       },
       {
         type: "p",
-        text: "The hierarchy is no longer flat. A tenant can hold its own **signing CA**: a path-length-zero intermediate signed by an organization CA, which that tenant then names as `issuer_ca_id` when issuing. Revoking it revokes exactly one tenant's issuance rather than burning the estate-wide trust anchor, which is the whole point of having one.",
+        text: "The hierarchy is no longer flat. A tenant can hold its own **signing CA**: a path-length-zero intermediate signed by an organization CA, which that tenant then names as `issuer_ca_id` when issuing. Revoking it revokes exactly one tenant's issuance rather than burning the estate-wide trust anchor, which is the whole point of having one. Revoking the organization CA, or its expiry, stops the signing CAs below it as well.",
       },
       {
         type: "code",
         caption: "the issuance chain",
-        code: "Organization CA                       (the trust anchor; may be flagged for mTLS)\n └── Tenant signing CA                (CA:TRUE, path length 0, per tenant; optional only for an organization-scope principal)\n      └── Leaf certificate           (user, service account or device)",
+        code: "Organization CA                       (the trust anchor, path length 1; may be flagged for mTLS)\n └── Tenant signing CA                (CA:TRUE, path length 0, per tenant; optional only for an organization-scope principal)\n      └── Leaf certificate           (user, service account or device)",
       },
       {
         type: "p",

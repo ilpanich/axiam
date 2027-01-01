@@ -41,7 +41,7 @@ axiam-opaque = { version = "1.9.0", path = "../axiam-opaque" }
 # here came through a webauthn-rs re-export. That stopped being true with
 # usernameless sign-in: `ResidentKeyRequirement` is the one type
 # `require_discoverable_credential` needs and the only one `webauthn_rs::prelude`
-# does not re-export. Same 0.5 version as webauthn-rs, so cargo unifies it and
+# does not re-export. Same version as webauthn-rs, so cargo unifies it and
 # the type is identical to the one inside `CreationChallengeResponse`.
 webauthn-rs-proto = { workspace = true }
 
@@ -60,6 +60,9 @@ tempfile = "3"
 # A software P-256 authenticator for `webauthn_single_use_test` (signs the
 # assertions); already in Cargo.lock through rustls.
 ring = "0.17"
+# Signs an attestation certificate with SHA-1, which no TLS library here does
+# (`webauthn_attestation_sha1_test`); already in Cargo.lock.
+rsa = "0.10"
 tokio-test = { workspace = true }
 getrandom = "0.4.3"
 wiremock = "0.6.5"

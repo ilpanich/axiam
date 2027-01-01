@@ -543,6 +543,58 @@ async fn importing_a_certificate_vault_holds_no_key_for_is_refused() {
 // issuance
 // ---------------------------------------------------------------------------
 
+/// What `sign-verbatim` answers to `body`, as measured
+/// (`claude_dev/vault-sign-verbatim-measurement-2026-12-28.md`): the CSR's
+/// names and key under the TTL and the usages stated beside it. `change` then
+/// alters it, for a signer that does something else.
+fn signed_as_vault_does(
+    body: &serde_json::Value,
+    issuer_key_pem: &str,
+    issuer_cert_pem: &str,
+    change: impl FnOnce(&mut rcgen::CertificateSigningRequestParams),
+) -> String {
+    let stated = |name: &str| -> Vec<String> {
+        body[name]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    };
+    let mut csr = rcgen::CertificateSigningRequestParams::from_pem(
+        body["csr"].as_str().expect("a CSR must be sent"),
+    )
+    .expect("AXIAM must send a CSR Vault could parse");
+    let ttl: i64 = body["ttl"]
+        .as_str()
+        .and_then(|ttl| ttl.trim_end_matches('s').parse().ok())
+        .expect("a TTL in seconds");
+    let now = time::OffsetDateTime::now_utc();
+    csr.params.not_before = now - time::Duration::seconds(30);
+    csr.params.not_after = now + time::Duration::seconds(ttl);
+    csr.params.key_usages = stated("key_usage")
+        .iter()
+        .map(|usage| match usage.as_str() {
+            "DigitalSignature" => rcgen::KeyUsagePurpose::DigitalSignature,
+            "KeyEncipherment" => rcgen::KeyUsagePurpose::KeyEncipherment,
+            other => panic!("no AXIAM leaf has the usage {other}"),
+        })
+        .collect();
+    csr.params.extended_key_usages = stated("ext_key_usage")
+        .iter()
+        .map(|usage| match usage.as_str() {
+            "ClientAuth" => rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+            "ServerAuth" => rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+            other => panic!("no AXIAM leaf has the purpose {other}"),
+        })
+        .collect();
+    change(&mut csr);
+    let issuer =
+        Issuer::from_ca_cert_pem(issuer_cert_pem, KeyPair::from_pem(issuer_key_pem).unwrap())
+            .unwrap();
+    csr.signed_by(&issuer).unwrap().pem()
+}
+
 /// Signs whatever CSR arrives, the way `sign-verbatim` does.
 struct SignVerbatim {
     issuer_key_pem: String,
@@ -563,17 +615,11 @@ impl Respond for SignVerbatim {
             "the subscriber's key must never leave AXIAM"
         );
 
-        let csr = rcgen::CertificateSigningRequestParams::from_pem(csr_pem)
-            .expect("AXIAM must send a CSR Vault could parse");
-        let issuer = Issuer::from_ca_cert_pem(
-            &self.issuer_cert_pem,
-            KeyPair::from_pem(&self.issuer_key_pem).unwrap(),
-        )
-        .unwrap();
-        let signed = csr.signed_by(&issuer).unwrap();
+        let signed =
+            signed_as_vault_does(&body, &self.issuer_key_pem, &self.issuer_cert_pem, |_| {});
 
         ResponseTemplate::new(200).set_body_json(json!({
-            "data": { "certificate": signed.pem(), "ca_chain": [self.issuer_cert_pem] }
+            "data": { "certificate": signed, "ca_chain": [self.issuer_cert_pem] }
         }))
     }
 }
@@ -930,17 +976,11 @@ impl Respond for RecordingSignVerbatim {
             !csr_pem.contains("PRIVATE KEY"),
             "the subscriber's key must never leave the subscriber"
         );
-        let csr = rcgen::CertificateSigningRequestParams::from_pem(csr_pem)
-            .expect("AXIAM must send a CSR Vault could parse");
-        let issuer = Issuer::from_ca_cert_pem(
-            &self.issuer_cert_pem,
-            KeyPair::from_pem(&self.issuer_key_pem).unwrap(),
-        )
-        .unwrap();
-        let signed = csr.signed_by(&issuer).unwrap();
+        let signed =
+            signed_as_vault_does(&body, &self.issuer_key_pem, &self.issuer_cert_pem, |_| {});
 
         ResponseTemplate::new(200).set_body_json(json!({
-            "data": { "certificate": signed.pem(), "ca_chain": [self.issuer_cert_pem] }
+            "data": { "certificate": signed, "ca_chain": [self.issuer_cert_pem] }
         }))
     }
 }
@@ -1746,7 +1786,7 @@ async fn revocation_fixture_with(leaf_count: u64) -> RevocationFixture {
 async fn mount_revoke(
     server: &MockServer,
     status: u16,
-    expect: u64,
+    expect: impl Into<wiremock::Times>,
 ) -> Arc<std::sync::Mutex<Vec<String>>> {
     mount_revoke_on(server, "pki_int", status, expect).await
 }
@@ -1757,7 +1797,7 @@ async fn mount_revoke_on(
     server: &MockServer,
     mount: &str,
     status: u16,
-    expect: u64,
+    expect: impl Into<wiremock::Times>,
 ) -> Arc<std::sync::Mutex<Vec<String>>> {
     struct Revoke {
         status: u16,
@@ -2513,35 +2553,27 @@ async fn a_tenant_deletion_counts_a_pending_ca_forward_and_a_stuck_one_is_failin
 // Wave-5 review F3(c): a leaf refused by the profile check is revoked in Vault
 // ---------------------------------------------------------------------------
 
-/// Signs like [`SignVerbatim`], but adds an identity-bearing private extension
-/// (the AD SID OID) the leaf profile does not allow, and records what it
-/// signed — standing in for a Vault whose `sign-verbatim` puts something into
-/// the leaf AXIAM did not ask for.
-struct SignVerbatimWithExtra {
+/// What a [`FaultySigner`] does to a leaf before it signs it.
+type Fault = fn(&mut rcgen::CertificateSigningRequestParams);
+
+/// Signs like [`SignVerbatim`], but something AXIAM did not ask for, and
+/// records what it signed.
+struct FaultySigner {
     issuer_key_pem: String,
     issuer_cert_pem: String,
+    fault: Fault,
     signed: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
-impl Respond for SignVerbatimWithExtra {
+impl Respond for FaultySigner {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-        let mut csr = rcgen::CertificateSigningRequestParams::from_pem(
-            body["csr"].as_str().expect("a CSR must be sent"),
-        )
-        .expect("a parseable CSR");
-        csr.params
-            .custom_extensions
-            .push(rcgen::CustomExtension::from_oid_content(
-                &[1, 3, 6, 1, 4, 1, 311, 25, 2],
-                vec![0x04, 0x01, 0x00],
-            ));
-        let issuer = Issuer::from_ca_cert_pem(
+        let pem = signed_as_vault_does(
+            &body,
+            &self.issuer_key_pem,
             &self.issuer_cert_pem,
-            KeyPair::from_pem(&self.issuer_key_pem).unwrap(),
-        )
-        .unwrap();
-        let pem = csr.signed_by(&issuer).unwrap().pem();
+            self.fault,
+        );
         self.signed.lock().unwrap().push(pem.clone());
         ResponseTemplate::new(200).set_body_json(json!({
             "data": { "certificate": pem, "ca_chain": [self.issuer_cert_pem] }
@@ -2549,27 +2581,39 @@ impl Respond for SignVerbatimWithExtra {
     }
 }
 
-/// The leaf-profile check refuses what Vault signed, so AXIAM stores nothing —
-/// but Vault keeps what `sign-verbatim` issues, and a certificate nobody may
-/// use must not stay valid there. It is revoked in Vault by serial.
-#[tokio::test]
-async fn a_leaf_the_profile_check_refuses_is_revoked_in_vault() {
+/// How AXIAM asks for the leaf a [`FaultySigner`] signs.
+#[derive(Clone, Copy, Debug)]
+enum Ask {
+    Generate,
+    CallerCsr,
+}
+
+/// A leaf from a Vault with `fault`, or, with `other_key`, from one that signs
+/// with a key other than the CA's: whether AXIAM issued it, and whether it
+/// revoked in Vault what Vault had signed.
+async fn through_a_faulty_vault(fault: Fault, other_key: bool, how: Ask) -> (bool, bool) {
     let server = MockServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mock_generation(&server, &root, &int).await;
+    let signer = if other_key {
+        ca_pair("Acme Intermediate", None)
+    } else {
+        int
+    };
     let signed = Arc::new(std::sync::Mutex::new(Vec::new()));
     Mock::given(method("POST"))
         .and(path("/v1/pki_int/issuer/int-issuer-id/sign-verbatim"))
-        .respond_with(SignVerbatimWithExtra {
-            issuer_key_pem: int.0.clone(),
-            issuer_cert_pem: int.1.clone(),
+        .respond_with(FaultySigner {
+            issuer_key_pem: signer.0,
+            issuer_cert_pem: signer.1,
+            fault,
             signed: Arc::clone(&signed),
         })
         .expect(1)
         .mount(&server)
         .await;
-    let revoked = mount_revoke(&server, 200, 1).await;
+    let revoked = mount_revoke(&server, 200, 0..=1).await;
 
     let db = setup_db().await;
     let org = Uuid::new_v4();
@@ -2577,46 +2621,158 @@ async fn a_leaf_the_profile_check_refuses_is_revoked_in_vault() {
         .generate(create_ca("Acme Root", org))
         .await
         .unwrap();
-    let cert_repo = SurrealCertificateRepository::new(db.clone());
     let certs = CertService::new(
-        SurrealCaCertificateRepository::new(db),
-        cert_repo.clone(),
+        SurrealCaCertificateRepository::new(db.clone()),
+        SurrealCertificateRepository::new(db),
         PkiConfig::default(),
         Arc::new(tokio::sync::Semaphore::new(4)),
         custodians(&server),
     );
-    let tenant = Uuid::new_v4();
-    let result = certs
-        .generate(
-            org,
-            IssuingScope::Organization,
-            CreateCertificate {
-                tenant_id: tenant,
-                issuer_ca_id: ca.certificate.id,
-                subject: "device-extra".into(),
-                cert_type: CertificateType::Device,
-                key_algorithm: KeyAlgorithm::Ed25519,
-                validity_days: 30,
-                metadata: None,
-                subject_alt_names: vec![],
-                user_id: None,
-            },
-            Some(90),
-            &[],
-        )
-        .await;
-    assert!(
-        result.is_err(),
-        "a leaf outside the profile must not be issued"
-    );
+    let (tenant_id, issuer_ca_id) = (Uuid::new_v4(), ca.certificate.id);
+    let issued = match how {
+        Ask::Generate => certs
+            .generate(
+                org,
+                IssuingScope::Organization,
+                CreateCertificate {
+                    tenant_id,
+                    issuer_ca_id,
+                    subject: "device-001".into(),
+                    cert_type: CertificateType::Device,
+                    key_algorithm: KeyAlgorithm::Ed25519,
+                    validity_days: 30,
+                    metadata: None,
+                    subject_alt_names: vec![],
+                    user_id: None,
+                },
+                Some(90),
+                &[],
+            )
+            .await
+            .is_ok(),
+        Ask::CallerCsr => certs
+            .sign_csr(
+                org,
+                IssuingScope::Organization,
+                axiam_core::models::certificate::SignCertificateCsr {
+                    tenant_id,
+                    issuer_ca_id,
+                    csr_pem: caller_csr("device-001"),
+                    cert_type: CertificateType::Device,
+                    validity_days: 30,
+                    metadata: None,
+                    subject_alt_names: vec![],
+                    user_id: None,
+                },
+                Some(90),
+                &[],
+                &Default::default(),
+            )
+            .await
+            .is_ok(),
+    };
 
-    let signed = signed.lock().unwrap().clone();
-    assert_eq!(signed.len(), 1, "Vault signed exactly one leaf");
+    let serials: Vec<_> = signed
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|pem| vault_serial(pem))
+        .collect();
+    assert_eq!(serials.len(), 1, "Vault signed exactly one leaf");
+    let revoked = revoked.lock().unwrap().clone();
+    (issued, revoked == serials)
+}
+
+/// The check of the signed leaf refuses it, so AXIAM stores nothing — but Vault
+/// keeps what `sign-verbatim` issues, and a certificate nobody may use must not
+/// stay valid there. It is revoked in Vault by serial.
+#[tokio::test]
+async fn a_leaf_the_profile_check_refuses_is_revoked_in_vault() {
+    // The AD SID, an identity-bearing private extension.
+    let fault: Fault = |csr| {
+        csr.params
+            .custom_extensions
+            .push(rcgen::CustomExtension::from_oid_content(
+                &[1, 3, 6, 1, 4, 1, 311, 25, 2],
+                vec![0x04, 0x01, 0x00],
+            ));
+    };
     assert_eq!(
-        *revoked.lock().unwrap(),
-        vec![vault_serial(&signed[0])],
-        "the refused leaf must be revoked in Vault by its serial"
+        through_a_faulty_vault(fault, false, Ask::Generate).await,
+        (false, true),
+        "(issued, revoked in Vault)"
     );
+}
+
+/// #957: what comes back is compared with what was asked for, on both ways to
+/// ask. Each leaf here passes the list of extensions.
+#[tokio::test]
+async fn a_leaf_other_than_the_one_asked_for_is_refused_and_revoked_in_vault() {
+    use rcgen::{ExtendedKeyUsagePurpose, KeyUsagePurpose, SanType};
+
+    let faults: [(&str, Fault); 9] = [
+        ("another subject", |csr| {
+            csr.params.distinguished_name = rcgen::DistinguishedName::new();
+            csr.params
+                .distinguished_name
+                .push(DnType::CommonName, "device-002");
+        }),
+        ("one more attribute in the subject", |csr| {
+            csr.params
+                .distinguished_name
+                .push(DnType::OrganizationName, "Somebody Else");
+        }),
+        ("another key", |csr| {
+            let other = caller_csr("device-001");
+            csr.public_key = rcgen::CertificateSigningRequestParams::from_pem(&other)
+                .unwrap()
+                .public_key;
+        }),
+        ("a longer validity", |csr| {
+            csr.params.not_after += time::Duration::days(30);
+        }),
+        ("a validity that is over", |csr| {
+            csr.params.not_before -= time::Duration::days(60);
+            csr.params.not_after -= time::Duration::days(60);
+        }),
+        ("a name nobody asked for", |csr| {
+            csr.params.subject_alt_names =
+                vec![SanType::DnsName("login.example.com".try_into().unwrap())];
+        }),
+        ("another purpose", |csr| {
+            csr.params
+                .extended_key_usages
+                .push(ExtendedKeyUsagePurpose::ServerAuth);
+        }),
+        ("no stated purpose", |csr| {
+            csr.params.extended_key_usages.clear();
+        }),
+        ("another usage", |csr| {
+            csr.params.key_usages.push(KeyUsagePurpose::KeyCertSign);
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for how in [Ask::Generate, Ask::CallerCsr] {
+        for (what, fault) in faults {
+            if through_a_faulty_vault(fault, false, how).await != (false, true) {
+                wrong.push(format!("{how:?}: {what}"));
+            }
+        }
+        if through_a_faulty_vault(|_| {}, true, how).await != (false, true) {
+            wrong.push(format!("{how:?}: a signature of another key"));
+        }
+        // The harness itself: an honest signer's leaf is issued and kept, and a
+        // shorter validity is the signer's to give.
+        for fault in [(|_| {}) as Fault, |csr| {
+            csr.params.not_after -= time::Duration::days(20);
+        }] {
+            assert_eq!(
+                through_a_faulty_vault(fault, false, how).await,
+                (true, false)
+            );
+        }
+    }
+    assert!(wrong.is_empty(), "issued or not revoked: {wrong:#?}");
 }
 
 /// H-109 — the same floor where Vault does the signing.

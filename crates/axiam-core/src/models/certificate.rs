@@ -234,6 +234,14 @@ impl LeafProfile {
     }
 }
 
+/// How many of an organization's CAs may be flagged as mTLS trust anchors at a
+/// time (N-056).
+///
+/// The listener tries each anchor whose name is the issuer's, and webpki bounds
+/// the signature checks of a handshake. Without a bound here one organization
+/// could flag enough CAs under another's CA name to use those up.
+pub const MAX_MTLS_TRUST_ANCHORS_PER_ORGANIZATION: usize = 32;
+
 /// A CA (Certificate Authority) certificate at the organization level.
 ///
 /// CA certificates are the root of trust for all tenant certificates

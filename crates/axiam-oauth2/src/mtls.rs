@@ -53,7 +53,7 @@
 //! looked up by fingerprint in AXIAM's own certificate inventory — the lookup
 //! device sign-in by certificate makes (`DeviceAuthService::authenticate_der`)
 //! — and refused when AXIAM issued it and it is no longer `Active`, or its
-//! issuing CA is no longer `Active`. See [`IssuedCertificateLookup`]. A
+//! issuing CA or a CA above that one is no longer `Active` (TA-33). See [`IssuedCertificateLookup`]. A
 //! certificate AXIAM did not issue is not in the inventory, and is decided as
 //! before.
 //!
@@ -78,6 +78,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use axiam_core::ca_chain::{self, CaChainStanding};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::certificate::{CaCertificate, CertTrust, CertificateStatus};
 use axiam_core::models::oauth2_client::{ClientAuthMethod, OAuth2Client};
@@ -648,14 +649,13 @@ pub enum IssuedCertificateStanding {
     /// the whole decision, and under `tls_client_auth` its chain must also end
     /// at a CA of the client's organization (R1W1-02).
     NotIssuedHere,
-    /// AXIAM issued it, and it and its issuing CA are active and in date.
+    /// AXIAM issued it, and it and every CA above it are active and in date.
     Active {
         /// The tenant AXIAM issued it in — under `tls_client_auth` it must be
         /// the client's (R1W1-02).
         tenant_id: Uuid,
     },
-    /// AXIAM issued it and it is revoked or expired, or the CA that issued it
-    /// is. The certificate still chains — that is a fact about bytes — and is
+    /// AXIAM issued it and it or a CA above it is revoked or expired. The certificate still chains — that is a fact about bytes — and is
     /// refused anyway.
     NotActive,
 }
@@ -693,8 +693,9 @@ pub trait IssuedCertificateLookup: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = AxiamResult<Vec<CaCertificate>>> + Send + 'a>>;
 }
 
-/// [`IssuedCertificateLookup`] over the certificate and CA repositories — the
-/// same two reads, in the same order, as device sign-in by certificate.
+/// [`IssuedCertificateLookup`] over the certificate and CA repositories: the
+/// certificate by fingerprint, its issuer by id, and the issuer's parent by id
+/// when it has one. Nothing is cached, so a revocation counts at once.
 #[derive(Clone)]
 pub struct InventoryCertificateLookup<CR, CCR> {
     cert_repo: CR,
@@ -739,20 +740,23 @@ where
             // The issuing CA, as `authenticate_der` reads it (SECHRD-05): a
             // revoked tenant signing CA leaves its leaves `Active` in the
             // inventory, and they still chain to the organization anchor above
-            // it. A CA row that is gone is not an issuer anybody vouches for.
-            match self.ca_repo.get_by_issuer_id(cert.issuer_ca_id).await {
-                Ok(ca)
-                    if ca.status == CertificateStatus::Active
-                        && now >= ca.not_before
-                        && now <= ca.not_after =>
-                {
-                    Ok(IssuedCertificateStanding::Active { tenant_id })
+            // it. So does a revoked organization CA its tenants' signing CAs
+            // (TA-33). A CA row that is gone is not an issuer anybody vouches for.
+            let issuer = match self.ca_repo.get_by_issuer_id(cert.issuer_ca_id).await {
+                Ok(issuer) => issuer,
+                Err(AxiamError::NotFound { .. }) => {
+                    return Ok(IssuedCertificateStanding::NotActive);
                 }
-                Ok(_) | Err(AxiamError::NotFound { .. }) => {
-                    Ok(IssuedCertificateStanding::NotActive)
-                }
-                Err(e) => Err(e),
-            }
+                Err(e) => return Err(e),
+            };
+            Ok(
+                match ca_chain::standing(&self.ca_repo, &issuer, now).await? {
+                    CaChainStanding::InForce => IssuedCertificateStanding::Active { tenant_id },
+                    CaChainStanding::NotActive
+                    | CaChainStanding::OutsideWindow
+                    | CaChainStanding::Incomplete => IssuedCertificateStanding::NotActive,
+                },
+            )
         })
     }
 
@@ -795,7 +799,7 @@ pub async fn refuse_a_certificate_axiam_revoked(
                 client_id = %client.client_id,
                 method = client.token_endpoint_auth_method.as_str(),
                 "mTLS client authentication refused: the presented certificate was issued by \
-                 AXIAM and is revoked or expired, or its issuing CA is"
+                 AXIAM and it or a CA above it is revoked or expired"
             );
             Err(OAuth2Error::InvalidClient(MTLS_AUTH_FAILED.into()))
         }

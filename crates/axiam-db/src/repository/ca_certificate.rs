@@ -1,10 +1,11 @@
 //! SurrealDB implementation of [`CaCertificateRepository`].
 
 use axiam_core::ca_keys::CaKeyCustody;
-use axiam_core::error::AxiamResult;
+use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::certificate::{
     CaCertificate, CaKeyMove, CaVaultForwardCandidate, CertificateStatus, KeyAlgorithm,
-    RevocationStamp, RevokedCertificate, StoreCaCertificate,
+    MAX_MTLS_TRUST_ANCHORS_PER_ORGANIZATION, RevocationStamp, RevokedCertificate,
+    StoreCaCertificate,
 };
 use axiam_core::repository::{CaCertificateRepository, PaginatedResult, Pagination};
 use chrono::{DateTime, Utc};
@@ -15,8 +16,12 @@ use uuid::Uuid;
 use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{
-    CountRow, classify_write_error, paginate, retry_hot_row, retry_on_write_conflict,
+    CountRow, TxFail, classify_write_error, paginate, retry_hot_row, retry_on_write_conflict,
+    thrown,
 };
+
+/// Thrown when an organization has as many flagged CAs as it may.
+const TOO_MANY_ANCHORS: &str = "axiam:too_many_mtls_trust_anchors";
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -770,24 +775,62 @@ impl<C: Connection> CaCertificateRepository for SurrealCaCertificateRepository<C
         // The organization guard is on the UPDATE itself, not a read-then-write:
         // a caller supplying another organization's CA id must match zero rows
         // and get a not-found, not flip a flag on a CA they cannot see.
-        let result = self
-            .db
-            .current()
-            .query(
-                "UPDATE type::record('ca_certificate', $id) SET \
-                 mtls_trust_anchor = $enabled \
-                 WHERE organization_id = $org_id",
-            )
-            .bind(("id", id.to_string()))
-            .bind(("org_id", organization_id.to_string()))
-            .bind(("enabled", enabled))
-            .await
-            .map_err(DbError::from)?;
-
-        let mut result = result
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let rows: Vec<CaCertificateRow> = result.take(0).map_err(DbError::from)?;
+        //
+        // N-056: a CA that is not flagged yet counts against the organization's
+        // bound, which the same transaction reads. Two of them read each
+        // other's state of before, so each also writes the organization's row:
+        // one conflicts, and counts again.
+        let rows = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "BEGIN TRANSACTION; \
+                     IF $enabled { \
+                         LET $new = (SELECT VALUE id \
+                             FROM type::record('ca_certificate', $id) \
+                             WHERE organization_id = $org_id AND mtls_trust_anchor != true); \
+                         IF array::len($new) > 0 { \
+                             LET $flagged = (SELECT VALUE id FROM ca_certificate \
+                                 WHERE organization_id = $org_id AND mtls_trust_anchor = true \
+                                   AND status = 'Active' AND not_after > time::now()); \
+                             IF array::len($flagged) >= $max { THROW $too_many; }; \
+                             UPDATE type::record('organization', $org_id) \
+                                 SET updated_at = time::now(); \
+                         }; \
+                     }; \
+                     UPDATE type::record('ca_certificate', $id) SET \
+                     mtls_trust_anchor = $enabled \
+                     WHERE organization_id = $org_id; \
+                     COMMIT TRANSACTION;",
+                )
+                .bind(("id", id.to_string()))
+                .bind(("org_id", organization_id.to_string()))
+                .bind(("enabled", enabled))
+                .bind(("max", MAX_MTLS_TRUST_ANCHORS_PER_ORGANIZATION))
+                .bind(("too_many", TOO_MANY_ANCHORS))
+                .await
+                .map_err(DbError::from)?;
+            let errors = result.take_errors();
+            if !errors.is_empty() {
+                let errors: Vec<String> = errors.into_values().map(|e| e.to_string()).collect();
+                let errors = errors.join("; ");
+                return Err(if thrown(&errors, TOO_MANY_ANCHORS) {
+                    TxFail::Refused(AxiamError::Conflict {
+                        reason: format!(
+                            "this organization already has \
+                             {MAX_MTLS_TRUST_ANCHORS_PER_ORGANIZATION} CAs in force that are \
+                             flagged as mTLS trust anchors, the most it may have. Un-flag one \
+                             that is no longer needed first"
+                        ),
+                    })
+                } else {
+                    TxFail::Db(DbError::Migration(errors))
+                });
+            }
+            Ok::<Vec<CaCertificateRow>, TxFail>(result.take(2).map_err(DbError::from)?)
+        })
+        .await?;
         let row = rows.into_iter().next().ok_or_else(|| DbError::NotFound {
             entity: "ca_certificate".into(),
             id: id.to_string(),

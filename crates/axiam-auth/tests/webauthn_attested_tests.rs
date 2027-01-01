@@ -8,7 +8,7 @@
 //! fixture) cannot be produced from this sandbox, and fabricating one and
 //! presenting it as recorded would assert the code against its own
 //! assumptions rather than a real device. `webauthn-rs-core`'s own internal
-//! test corpus (`~/.cargo/registry/src/*/webauthn-rs-core-0.5.5/src/core.rs`,
+//! test corpus (`~/.cargo/registry/src/*/webauthn-rs-core-0.6.3/src/core.rs`,
 //! `#[cfg(test)] mod tests`) was checked and is not usable here either: those
 //! vectors' signatures are computed over *that* crate's own test RP id/origin
 //! and a specific challenge baked into each fixture's `clientDataJSON`, which
@@ -25,9 +25,9 @@
 //! certificate (it is never chain-verified against anything; `webauthn-rs`
 //! only needs *some* parseable X.509 DER to populate the CA list with).
 //!
-//! What is **not** covered: a real attestation signature reaching
-//! `AttestationCaList` verification and being accepted, and therefore the
-//! D8 "Allow" branch of `finish_attested_registration` end-to-end. That needs
+//! What is **not** covered here: a real attestation signature reaching
+//! `AttestationCaList` verification and being accepted. A software
+//! authenticator's is, in `webauthn_attestation_sha1_test`; a device's needs
 //! either real hardware or a vendor-published recorded vector; state this
 //! plainly rather than fabricate one (per the plan's own honesty rule, §X3
 //! note 3).

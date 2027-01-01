@@ -385,3 +385,40 @@ fn common_names(pem: &str) -> Vec<String> {
         .map(|cn| cn.as_str().expect("printable CN").to_owned())
         .collect()
 }
+
+/// N-055: RFC 5280 §4.2.1.3 and §4.2.1.9. One CA tier, the tenant signing CAs,
+/// hangs beneath an organization root, and nothing beneath those.
+#[tokio::test]
+async fn an_organization_root_states_its_usages_and_one_tier_below_it() {
+    use x509_parser::prelude::{FromDer, X509Certificate};
+
+    let svc = CaService::new(
+        SurrealCaCertificateRepository::new(setup_db().await),
+        test_pki_config(),
+        std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+        test_ca_custodians(),
+    );
+    let root = svc
+        .generate(CreateCaCertificate {
+            organization_id: uuid::Uuid::new_v4(),
+            subject: "Organization Root".into(),
+            key_algorithm: KeyAlgorithm::EcdsaP384,
+            validity_days: 365,
+            intermediate_subject: None,
+            intermediate_validity_days: None,
+            issue_from_root: false,
+        })
+        .await
+        .unwrap()
+        .certificate;
+    let (_, block) = x509_parser::pem::parse_x509_pem(root.public_cert_pem.as_bytes()).unwrap();
+    let (_, cert) = X509Certificate::from_der(&block.contents).unwrap();
+
+    let constraints = cert.basic_constraints().unwrap().expect("stated");
+    assert!(constraints.critical && constraints.value.ca);
+    assert_eq!(constraints.value.path_len_constraint, Some(1));
+    let usage = cert.key_usage().unwrap().expect("keyUsage is stated");
+    assert!(usage.critical);
+    // keyCertSign is bit 5, cRLSign bit 6, and no other.
+    assert_eq!(usage.value.flags, 1 << 5 | 1 << 6);
+}

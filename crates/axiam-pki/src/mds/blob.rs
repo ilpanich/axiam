@@ -8,9 +8,12 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::{DateTime, NaiveDate, Utc};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+use rustls::pki_types::{CertificateDer, UnixTime};
 use serde::Deserialize;
 use uuid::Uuid;
 use x509_parser::prelude::*;
+
+use crate::ca::verify_certificate_signature;
 
 use axiam_core::models::mds::{MdsBlobMeta, MdsEntry, MdsStatusReport};
 
@@ -96,6 +99,55 @@ fn assert_path_len(cert: &X509Certificate<'_>, depth_below: usize) -> Result<(),
         return Err(MdsError::PathLenExceeded);
     }
     Ok(())
+}
+
+/// Assert that a TLS client would accept the path for a server.
+///
+/// The checks above give each of their refusals its own error. This adds what
+/// they do not read, from the library the listeners use: a critical extension
+/// it does not know, name constraints, and `extKeyUsage` in every certificate
+/// that has one. FIDO signs the blob with a web server's certificate, so a
+/// leaf that names no purpose is refused as well.
+fn assert_server_path(
+    x5c: &[Vec<u8>],
+    leaf: &X509Certificate<'_>,
+    root_der: &[u8],
+    now: DateTime<Utc>,
+) -> Result<(), MdsError> {
+    let refused = |e: webpki::Error| MdsError::ChainRejected(e.to_string());
+
+    let for_servers = leaf
+        .extended_key_usage()
+        .map_err(|e| MdsError::InvalidCertificate(e.to_string()))?
+        .is_some_and(|ext| ext.value.server_auth);
+    if !for_servers {
+        return Err(MdsError::ChainRejected(
+            "the leaf is not for serverAuth".into(),
+        ));
+    }
+
+    let root = root_der.into();
+    let anchor = webpki::anchor_from_trusted_cert(&root).map_err(refused)?;
+    let intermediates: Vec<CertificateDer<'_>> =
+        x5c[1..].iter().map(|der| der.as_slice().into()).collect();
+    let now = UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+        u64::try_from(now.timestamp()).unwrap_or(0),
+    ));
+    let leaf = x5c[0].as_slice().into();
+    webpki::EndEntityCert::try_from(&leaf)
+        .and_then(|leaf| {
+            leaf.verify_for_usage(
+                axiam_core::tls::SIGNATURE_VERIFICATION.all,
+                &[anchor],
+                &intermediates,
+                now,
+                webpki::KeyUsage::server_auth(),
+                None,
+                None,
+            )
+            .map(|_| ())
+        })
+        .map_err(refused)
 }
 
 /// A verified, parsed FIDO MDS3 BLOB: metadata plus every entry that carried
@@ -191,9 +243,10 @@ fn convert_entries(raw: Vec<RawMdsEntry>) -> (Vec<MdsEntry>, usize) {
 /// 4. Build the chain: every cert's validity window covers `now`; each
 ///    `x5c[i]` verifies under `x5c[i+1]`'s key; the last `x5c` cert verifies
 ///    under the vendored root's key (or, if it *is* the vendored root by DER
-///    equality, the cert before it does — via the same per-`i` chain check).
-/// 5. The leaf (`x5c[0]`) must carry `expected_leaf_dns` as a SAN DNS entry
-///    (falling back to CN only when there is no SAN extension at all).
+///    equality, the cert before it does — via the same per-`i` chain check);
+///    and the path passes the checks of a TLS client (`assert_server_path`).
+/// 5. The leaf (`x5c[0]`) must carry `expected_leaf_dns` as a SAN DNS entry.
+///    The CN is never read (RFC 9525).
 /// 6. Verify the JWT signature over `header.payload` with the leaf's RSA
 ///    public key.
 /// 7. Only now does the payload JSON get parsed.
@@ -289,9 +342,9 @@ pub fn verify_and_parse_with_anchor(
         // verification alone is not enough under a public CA root.
         assert_is_issuer(&certs[i + 1])?;
         assert_path_len(&certs[i + 1], i)?;
-        certs[i]
-            .verify_signature(Some(certs[i + 1].public_key()))
-            .map_err(|_| MdsError::ChainVerifyFailed)?;
+        if !verify_certificate_signature(&certs[i], certs[i + 1].public_key()) {
+            return Err(MdsError::ChainVerifyFailed);
+        }
     }
 
     let (_, root_cert) = X509Certificate::from_der(root_der)
@@ -304,8 +357,9 @@ pub fn verify_and_parse_with_anchor(
         // leaf + intermediate, no root).
         assert_is_issuer(&root_cert)?;
         assert_path_len(&root_cert, n.saturating_sub(1))?;
-        last.verify_signature(Some(root_cert.public_key()))
-            .map_err(|_| MdsError::ChainVerifyFailed)?;
+        if !verify_certificate_signature(last, root_cert.public_key()) {
+            return Err(MdsError::ChainVerifyFailed);
+        }
     }
     // If `last_is_root`, the per-`i` loop above already verified `certs[n-2]`
     // (the cert before it, if any) against `certs[n-1]`'s public key — and
@@ -320,22 +374,18 @@ pub fn verify_and_parse_with_anchor(
         return Err(MdsError::LeafIsCa);
     }
 
+    assert_server_path(&cert_ders, &certs[0], root_der, now)?;
+
     // --- Step 5: leaf identity pinning ---
     let leaf = &certs[0];
-    let leaf_matches = match leaf
+    let leaf_matches = leaf
         .subject_alternative_name()
         .map_err(|e| MdsError::InvalidCertificate(e.to_string()))?
-    {
-        Some(ext) => ext.value.general_names.iter().any(
-            |gn| matches!(gn, GeneralName::DNSName(d) if d.eq_ignore_ascii_case(expected_leaf_dns)),
-        ),
-        // No SAN extension at all -> fall back to CN (D4 step 5).
-        None => leaf
-            .subject()
-            .iter_common_name()
-            .filter_map(|atv| atv.as_str().ok())
-            .any(|cn| cn.eq_ignore_ascii_case(expected_leaf_dns)),
-    };
+        .is_some_and(|ext| {
+            ext.value.general_names.iter().any(|gn| {
+                matches!(gn, GeneralName::DNSName(d) if d.eq_ignore_ascii_case(expected_leaf_dns))
+            })
+        });
     if !leaf_matches {
         return Err(MdsError::LeafIdentityMismatch);
     }
@@ -401,7 +451,9 @@ pub fn verify_and_parse_with_anchor(
 // instead of the real vendored anchor. `verify_and_parse` itself is only
 // exercised indirectly through that seam for the positive/negative-chain
 // cases; the digest-pin and real-anchor-loading behavior is covered
-// separately in `super::tests` (`root_anchor_digest_matches_pin`).
+// separately in `super::tests` (`root_anchor_digest_matches_pin`). The two
+// certificates of a real blob are in the tree (`real-signing-chain-2022.txt`):
+// `a_real_signing_chain_passes_under_the_vendored_anchor`.
 //
 // A `#[ignore]`d test further down runs the *actual* `verify_and_parse`
 // (against the real vendored anchor) over a real downloaded BLOB when
@@ -452,6 +504,15 @@ mod tests {
     /// the throwaway RSA key as its *subject* key (embedded in the leaf
     /// cert's SPKI, independent of which key signed the leaf cert itself).
     fn build_test_chain(leaf_dns: &str) -> TestChain {
+        build_test_chain_with(leaf_dns, |_, _| {})
+    }
+
+    /// [`build_test_chain`] after `change` has had the parameters of the
+    /// intermediate and of the leaf.
+    fn build_test_chain_with(
+        leaf_dns: &str,
+        change: impl Fn(&mut CertificateParams, &mut CertificateParams),
+    ) -> TestChain {
         let root_key = KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("root keygen");
         let mut root_params = CertificateParams::new(Vec::<String>::new()).expect("root params");
         root_params
@@ -469,6 +530,14 @@ mod tests {
             .distinguished_name
             .push(DnType::CommonName, "Test MDS Intermediate CA");
         intermediate_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let mut leaf_params =
+            CertificateParams::new(vec![leaf_dns.to_string()]).expect("leaf params (SAN DNS)");
+        leaf_params
+            .distinguished_name
+            .push(DnType::CommonName, leaf_dns);
+        leaf_params.is_ca = IsCa::NoCa;
+        leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        change(&mut intermediate_params, &mut leaf_params);
         let intermediate_cert = intermediate_params
             .signed_by(&intermediate_key, &root_issuer)
             .expect("sign intermediate");
@@ -480,12 +549,6 @@ mod tests {
             &rcgen::PKCS_RSA_SHA256,
         )
         .expect("load leaf RSA key");
-        let mut leaf_params =
-            CertificateParams::new(vec![leaf_dns.to_string()]).expect("leaf params (SAN DNS)");
-        leaf_params
-            .distinguished_name
-            .push(DnType::CommonName, leaf_dns);
-        leaf_params.is_ca = IsCa::NoCa;
         let leaf_cert = leaf_params
             .signed_by(&leaf_key, &intermediate_issuer)
             .expect("sign leaf");
@@ -982,6 +1045,119 @@ mod tests {
         assert!(
             matches!(result, Err(MdsError::PathLenExceeded)),
             "got {result:?}"
+        );
+    }
+
+    // --- what RFC 5280 asks of a path besides its signatures (TA-33) ---
+
+    /// The verdict on a chain that `change` altered, all else being valid.
+    fn verdict(
+        change: impl Fn(&mut CertificateParams, &mut CertificateParams),
+    ) -> Result<MdsBlob, MdsError> {
+        let chain = build_test_chain_with(LEAF_DNS, change);
+        let payload = synthetic_payload(1, "2099-01-01");
+        let jwt = build_jwt("RS256", &chain.x5c, &payload, &chain.leaf_rsa_pkcs8_pem);
+        verify_and_parse_with_root(&jwt, now(), LEAF_DNS, &chain.root_der)
+    }
+
+    fn assert_chain_rejected(result: Result<MdsBlob, MdsError>, what: &str) {
+        assert!(
+            matches!(result, Err(MdsError::ChainRejected(_))),
+            "{what}: {result:?}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_critical_extension_is_rejected() {
+        let unknown = || {
+            let mut ext = rcgen::CustomExtension::from_oid_content(
+                &[1, 3, 6, 1, 4, 1, 55555, 1],
+                vec![0x05, 0x00],
+            );
+            ext.set_criticality(true);
+            ext
+        };
+        assert_chain_rejected(
+            verdict(|ca, _| ca.custom_extensions.push(unknown())),
+            "in the intermediate",
+        );
+        assert_chain_rejected(
+            verdict(|_, leaf| leaf.custom_extensions.push(unknown())),
+            "in the leaf",
+        );
+    }
+
+    #[test]
+    fn a_name_outside_the_issuers_name_constraints_is_rejected() {
+        let constrained = |to: &'static str| {
+            move |ca: &mut CertificateParams, _: &mut CertificateParams| {
+                ca.name_constraints = Some(rcgen::NameConstraints {
+                    permitted_subtrees: vec![rcgen::GeneralSubtree::DnsName(to.into())],
+                    excluded_subtrees: vec![],
+                });
+            }
+        };
+        assert_chain_rejected(verdict(constrained("example.com")), "another domain");
+        verdict(constrained("fidoalliance.org")).expect("the domain of the blob's signer");
+    }
+
+    #[test]
+    fn a_leaf_or_issuer_that_is_not_for_server_auth_is_rejected() {
+        use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, EmailProtection, ServerAuth};
+        assert_chain_rejected(
+            verdict(|_, leaf| leaf.extended_key_usages = vec![ClientAuth]),
+            "a client's certificate",
+        );
+        assert_chain_rejected(
+            verdict(|_, leaf| leaf.extended_key_usages = vec![]),
+            "a leaf that names no purpose",
+        );
+        assert_chain_rejected(
+            verdict(|ca, _| ca.extended_key_usages = vec![EmailProtection]),
+            "under an intermediate for mail",
+        );
+        verdict(|_, leaf| leaf.extended_key_usages = vec![ServerAuth, ClientAuth])
+            .expect("the purposes of the real signing certificate");
+    }
+
+    #[test]
+    fn a_common_name_does_not_identify_the_leaf() {
+        let result = verdict(|_, leaf| leaf.subject_alt_names.clear());
+        assert!(
+            matches!(result, Err(MdsError::LeafIdentityMismatch)),
+            "{result:?}"
+        );
+    }
+
+    /// The `x5c` of the blob FIDO published as no. 20 in October 2022. The
+    /// signature under it is none, so the refusal of that step says that the
+    /// chain and the name passed under the vendored anchor.
+    #[test]
+    fn a_real_signing_chain_passes_under_the_vendored_anchor() {
+        let x5c: Vec<String> = include_str!("real-signing-chain-2022.txt")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(x5c.len(), 2);
+        let jwt = build_jwt(
+            "RS256",
+            &x5c,
+            &synthetic_payload(20, "2022-11-01"),
+            &TEST_LEAF_RSA_PKCS8_PEM,
+        );
+        let at = |day: &str| {
+            let day: DateTime<Utc> = format!("{day}T00:00:00Z").parse().unwrap();
+            super::verify_and_parse(&jwt, day, LEAF_DNS)
+        };
+        let result = at("2022-10-22");
+        assert!(
+            matches!(result, Err(MdsError::SignatureInvalid)),
+            "{result:?}"
+        );
+        let result = at("2024-01-01");
+        assert!(
+            matches!(result, Err(MdsError::CertificateExpired)),
+            "{result:?}"
         );
     }
 

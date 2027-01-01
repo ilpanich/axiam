@@ -199,7 +199,10 @@ impl<R: CaCertificateRepository> CaService<R> {
                 let mut params = CertificateParams::new(Vec::<String>::new())
                     .map_err(|e| AxiamError::Certificate(e.to_string()))?;
                 params.distinguished_name.push(DnType::CommonName, &subject);
-                params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+                // One CA below it: a tenant signing CA, whose own path length
+                // is zero ([`intermediate_params`]).
+                params.is_ca = IsCa::Ca(BasicConstraints::Constrained(1));
+                params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
                 // #653: rcgen's default is a hash of the public key.
                 params.serial_number = Some(crate::serial::random_serial());
                 params.not_before = time::OffsetDateTime::from_unix_timestamp(not_before_ts)
@@ -1808,6 +1811,10 @@ pub(crate) struct CsrFacts {
     /// signed as a leaf on both, which is the test
     /// `a_csr_that_asked_to_be_a_ca_does_not_get_to_be_one` asserts.
     pub(crate) refused_extensions: Vec<String>,
+    /// The whole subject, the common name included: `(OID, value)`.
+    pub(crate) subject_values: Vec<(String, String)>,
+    /// The public key, as the DER of its SubjectPublicKeyInfo.
+    pub(crate) spki_der: Vec<u8>,
 }
 
 /// What a refusal calls the common name of a CSR.
@@ -1843,6 +1850,13 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
         }
         None => None,
     };
+    if is_rsa_with_sha1(&csr.signature_algorithm) {
+        return Err(AxiamError::Validation {
+            message: "the certificate signing request is signed with SHA-1, which proves nothing; \
+                      sign it with SHA-256 or better"
+                .into(),
+        });
+    }
     let possession = match &ec_key {
         Some(alg) => verify_ec_signature(
             &csr.certification_request_info.subject_pki,
@@ -1851,7 +1865,13 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
             csr.certification_request_info.raw,
             &csr.signature_value.data,
         ),
-        None => csr.verify_signature().is_ok(),
+        None => verify_signature(
+            &csr.certification_request_info.subject_pki,
+            &csr.signature_algorithm,
+            &csr.signature_value,
+            csr.certification_request_info.raw,
+        )
+        .is_ok(),
     };
     if !possession {
         return Err(AxiamError::Validation {
@@ -1899,6 +1919,10 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
     // which is signed today, keeps being signed. A value that is not a string
     // type cannot be checked and is refused (fail closed).
     let mut csr_subject = CsrSubject::default();
+    let mut subject_values = vec![(
+        crate::subject::OID_COMMON_NAME.to_owned(),
+        common_name.clone(),
+    )];
     for attr in subject.iter().flat_map(|rdn| rdn.iter()) {
         if attr.attr_type() == &x509_parser::oid_registry::OID_X509_COMMON_NAME {
             continue;
@@ -1911,7 +1935,9 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
             message: format!("{what} is not a text string"),
         })?;
         crate::subject::check_common_name_value(value, &what)?;
-        csr_subject.push(&attr.attr_type().to_id_string(), value);
+        let oid = attr.attr_type().to_id_string();
+        csr_subject.push(&oid, value);
+        subject_values.push((oid, value.to_owned()));
     }
 
     let spki = &csr.certification_request_info.subject_pki;
@@ -2008,6 +2034,8 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
         key_algorithm,
         rsa_modulus_bits,
         refused_extensions,
+        subject_values,
+        spki_der: spki.raw.to_vec(),
     })
 }
 
@@ -2071,7 +2099,7 @@ const OID_SUBJECT_KEY_IDENTIFIER: &str = "2.5.29.14";
 /// `hash`, Windows, Vault) or RFC 7093 method 1 (SHA-256 truncated to 160 bits
 /// — Go since 1.25, rcgen). Any other value is the caller choosing an
 /// identifier for a certificate AXIAM signs.
-fn is_key_identifier_of(extension_value: &[u8], subject_public_key: &[u8]) -> bool {
+pub(crate) fn is_key_identifier_of(extension_value: &[u8], subject_public_key: &[u8]) -> bool {
     use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, SHA256, digest};
     use x509_parser::der_parser::der::parse_der_octetstring;
 
@@ -2134,8 +2162,31 @@ pub(crate) fn ec_key_algorithm(
     })
 }
 
+/// Whether `algorithm` is RSA (PKCS#1 v1.5) with SHA-1, under either of its
+/// OIDs. Whoever can find a collision can move such a signature onto another
+/// certificate or request.
+fn is_rsa_with_sha1(algorithm: &x509_parser::x509::AlgorithmIdentifier<'_>) -> bool {
+    use x509_parser::oid_registry::{OID_PKCS1_SHA1WITHRSA, OID_SHA1_WITH_RSA};
+    algorithm.algorithm == OID_PKCS1_SHA1WITHRSA || algorithm.algorithm == OID_SHA1_WITH_RSA
+}
+
+/// x509-parser's verdict on a signature, without RSA over SHA-1, which it
+/// accepts and has no switch for (TA-33).
+fn verify_signature(
+    signer: &x509_parser::x509::SubjectPublicKeyInfo<'_>,
+    algorithm: &x509_parser::x509::AlgorithmIdentifier<'_>,
+    signature: &x509_parser::der_parser::asn1_rs::BitString<'_>,
+    signed: &[u8],
+) -> Result<(), x509_parser::error::X509Error> {
+    if is_rsa_with_sha1(algorithm) {
+        return Err(x509_parser::error::X509Error::SignatureUnsupportedAlgorithm);
+    }
+    x509_parser::verify::verify_signature(signer, algorithm, signature, signed)
+}
+
 /// Whether `cert` carries a signature by the holder of `issuer`, the
-/// **issuing CA's** public key.
+/// **issuing CA's** public key. Never asked of a trust anchor's signature over
+/// itself, which is no evidence: a root signed with SHA-1 stays usable.
 ///
 /// x509-parser decides first. It knows no P-521 at all and no SHA-512 over
 /// P-384 (0.18), so what it calls unsupported is verified with aws-lc when the
@@ -2146,7 +2197,12 @@ pub(crate) fn verify_certificate_signature(
 ) -> bool {
     use x509_parser::error::X509Error;
 
-    match cert.verify_signature(Some(issuer)) {
+    match verify_signature(
+        issuer,
+        &cert.signature_algorithm,
+        &cert.signature_value,
+        cert.tbs_certificate.as_ref(),
+    ) {
         Ok(()) => true,
         Err(X509Error::SignatureUnsupportedAlgorithm) => match ec_key_algorithm(issuer) {
             Some(Ok(key_algorithm)) => verify_ec_signature(
@@ -2649,7 +2705,7 @@ ObgV38L2/dpS5vlbq+CRETXRrYRP+bHCMN2QJYXCIQ0+6FQ=
         assert!(!verify_certificate_signature(&leaf, leaf.public_key()));
     }
 
-    /// x509-parser says `SignatureUnsupportedAlgorithm` before it looks at a
+    /// `verify_signature` says `SignatureUnsupportedAlgorithm` before it looks at a
     /// signature, so a signature of zeros is enough to ask what it supports.
     #[test]
     fn the_registry_lists_what_x509_parser_verifies() {
@@ -2723,13 +2779,8 @@ ObgV38L2/dpS5vlbq+CRETXRrYRP+bHCMN2QJYXCIQ0+6FQ=
         for (name, algorithm, key) in &candidates {
             let (_, algorithm) = AlgorithmIdentifier::from_der(algorithm).unwrap();
             let (_, key) = SubjectPublicKeyInfo::from_der(key).unwrap();
-            let refused = x509_parser::verify::verify_signature(
-                &key,
-                &algorithm,
-                &BitString::new(0, &[0; 64]),
-                b"data",
-            )
-            .unwrap_err();
+            let refused = verify_signature(&key, &algorithm, &BitString::new(0, &[0; 64]), b"data")
+                .unwrap_err();
             match refused {
                 X509Error::SignatureUnsupportedAlgorithm => {}
                 X509Error::SignatureVerificationError => {
@@ -2764,5 +2815,108 @@ ObgV38L2/dpS5vlbq+CRETXRrYRP+bHCMN2QJYXCIQ0+6FQ=
         .map(|(_, alg)| alg.expect("the registry has no name for it"))
         .collect();
         assert_eq!(ours, entry.allowed);
+    }
+}
+
+/// RSA with SHA-1 proves nothing, in a chain or in a request (TA-33).
+#[cfg(test)]
+mod sha1_tests {
+    use super::*;
+    use aws_lc_rs::digest;
+    use rcgen::{CertificateParams, IsCa, Issuer, KeyPair, PublicKeyData};
+    use rsa::pkcs8::EncodePrivateKey;
+    use x509_parser::prelude::parse_x509_certificate;
+    use x509_parser::x509::SubjectPublicKeyInfo;
+
+    /// `shaNNNWithRSAEncryption`, whose last byte names the hash.
+    const SHA256_WITH_RSA: [u8; 11] = [
+        0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b,
+    ];
+
+    fn rsa_key() -> (rsa::PrivateKey, KeyPair) {
+        let key = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
+        let pem = key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
+        let pair = KeyPair::from_pkcs8_pem_and_sign_algo(&pem, &rcgen::PKCS_RSA_SHA256).unwrap();
+        (key, pair)
+    }
+
+    /// `der`, signed by rcgen with RSA and SHA-256, signed anew with SHA-1:
+    /// rcgen and aws-lc do not do that. `signed` returns the signed part.
+    fn with_sha1(der: &[u8], key: &rsa::PrivateKey, signed: impl Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
+        let mut der = der.to_vec();
+        for at in 0..der.len() - SHA256_WITH_RSA.len() {
+            if der[at..].starts_with(&SHA256_WITH_RSA) {
+                der[at + SHA256_WITH_RSA.len() - 1] = 0x05;
+            }
+        }
+        // DigestInfo for SHA-1, RFC 8017 §9.2.
+        let mut info = vec![
+            0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04,
+            0x14,
+        ];
+        info.extend_from_slice(
+            digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, &signed(&der)).as_ref(),
+        );
+        let signature = key
+            .sign(rsa::Pkcs1v15Sign::new_unprefixed(), &info)
+            .unwrap();
+        let start = der.len() - signature.len();
+        der[start..].copy_from_slice(&signature);
+        der
+    }
+
+    #[test]
+    fn a_certificate_signed_with_sha1_does_not_verify_under_its_ca() {
+        let (ca_key, ca_pair) = rsa_key();
+        let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let issuer = Issuer::new(ca, ca_pair);
+        let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        let leaf = CertificateParams::new(Vec::<String>::new())
+            .unwrap()
+            .signed_by(&leaf_key, &issuer)
+            .unwrap();
+        let spki = issuer.key().subject_public_key_info();
+        let (_, spki) = SubjectPublicKeyInfo::from_der(&spki).unwrap();
+        let verifies = |der: &[u8]| {
+            let (_, cert) = parse_x509_certificate(der).unwrap();
+            verify_certificate_signature(&cert, &spki)
+        };
+
+        assert!(verifies(leaf.der()), "with SHA-256");
+        let sha1 = with_sha1(leaf.der(), &ca_key, |der| {
+            let (_, cert) = parse_x509_certificate(der).unwrap();
+            cert.tbs_certificate.as_ref().to_vec()
+        });
+        // The signature itself is good.
+        let (_, cert) = parse_x509_certificate(&sha1).unwrap();
+        cert.verify_signature(Some(&spki)).unwrap();
+        assert!(!verifies(&sha1), "with SHA-1");
+    }
+
+    #[test]
+    fn a_request_signed_with_sha1_proves_no_possession() {
+        use x509_parser::certification_request::X509CertificationRequest as Csr;
+
+        let (key, pair) = rsa_key();
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "device-001");
+        let csr = params.serialize_request(&pair).unwrap();
+        let pem = |der: Vec<u8>| pem::encode(&pem::Pem::new("CERTIFICATE REQUEST", der));
+
+        inspect_csr(&pem(csr.der().to_vec())).expect("with SHA-256");
+        let sha1 = with_sha1(csr.der(), &key, |der| {
+            let (_, csr) = Csr::from_der(der).unwrap();
+            csr.certification_request_info.raw.to_vec()
+        });
+        Csr::from_der(&sha1).unwrap().1.verify_signature().unwrap();
+        match inspect_csr(&pem(sha1)) {
+            Err(AxiamError::Validation { message }) => {
+                assert!(message.contains("SHA-1"), "{message}")
+            }
+            other => panic!("with SHA-1: {other:?}"),
+        }
     }
 }

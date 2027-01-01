@@ -325,31 +325,43 @@ static LIVE_VERIFIER: std::sync::OnceLock<LiveVerifier> = std::sync::OnceLock::n
 struct LiveVerifier {
     verifier: Arc<ReloadableClientCertVerifier>,
     provider: Arc<rustls::crypto::CryptoProvider>,
-    /// The bundle the operator curated, when the listener was built from one:
-    /// `client_ca_path` set by the operator ([`ClientCaOrigin::Operator`]) —
-    /// including a path that names the default bundle file, which boot then
-    /// leaves alone (wave-5 review F4(a)). `None` when boot pointed the
-    /// listener at the flagged-CA bundle, or it verified nobody at boot.
-    ///
-    /// A reload re-reads this file rather than installing the set built from
-    /// database rows (N19). Boot never replaces an operator's path
-    /// (`mtls_anchors::plan`), so installing the database set here would have
-    /// the listener trusting something its next boot would not read — and
-    /// distrusting what the operator chose.
-    operator_bundle: Option<std::path::PathBuf>,
+    source: AnchorSource,
+}
+
+/// Where a reload takes the REST listener's anchors from: where its next boot
+/// would.
+///
+/// Boot never replaces an operator's path (`mtls_anchors::plan`), so installing
+/// the set built from database rows over it would have the listener trusting
+/// something its next boot would not read, and distrusting what the operator
+/// chose (N19).
+#[derive(Debug, PartialEq, Eq)]
+enum AnchorSource {
+    /// The flagged CAs.
+    Flagged,
+    /// The bundle the operator curated, including one at the path the flagged
+    /// CAs' bundle defaults to, which boot then leaves alone (wave-5 review
+    /// F4(a)).
+    Operator(std::path::PathBuf),
+    /// The operator's bundle while a CA is flagged, and otherwise nobody asks
+    /// for a certificate (N-054).
+    OperatorWhileFlagged(std::path::PathBuf),
+    /// `client_auth = off`, and the operator's bundle is where the flagged CAs'
+    /// would be written: no flag turns verification on (N-054).
+    Nobody,
 }
 
 fn install_reloadable_verifier(
     verifier: Arc<ReloadableClientCertVerifier>,
     provider: Arc<rustls::crypto::CryptoProvider>,
-    operator_bundle: Option<std::path::PathBuf>,
+    source: AnchorSource,
 ) {
     // `set` fails only if called twice, which means a second listener was
     // built. The first one is the one actix is serving on.
     let _ = LIVE_VERIFIER.set(LiveVerifier {
         verifier,
         provider,
-        operator_bundle,
+        source,
     });
 }
 
@@ -368,7 +380,7 @@ pub(crate) fn has_reloadable_verifier() -> bool {
 pub(crate) fn rest_listener_reads_operator_bundle() -> bool {
     LIVE_VERIFIER
         .get()
-        .is_some_and(|live| live.operator_bundle.is_some())
+        .is_some_and(|live| live.source != AnchorSource::Flagged)
 }
 
 /// Who chose the REST listener's `client_ca_path` (wave-5 review F4(a)).
@@ -383,6 +395,10 @@ pub enum ClientCaOrigin {
     /// The operator set `client_ca_path`, wherever it points. A reload
     /// re-reads it; nothing in AXIAM writes it.
     Operator,
+    /// The operator set `client_ca_path` and left `client_auth` off. Boot turns
+    /// verification on, over that file, only while a CA is flagged, and a
+    /// reload does the same (N-054).
+    OperatorWhileFlagged,
     /// `client_ca_path` was unset and boot pointed it at the bundle built from
     /// flagged CAs (or left it unset). A reload installs the flagged set.
     FlaggedCaBundle,
@@ -390,23 +406,32 @@ pub enum ClientCaOrigin {
 
 impl ClientCaOrigin {
     /// The origin of `tls` as an operator wrote it, before any boot-time
-    /// rewrite: [`Self::Operator`] when `client_ca_path` is set.
+    /// rewrite: the operator's when `client_ca_path` is set.
     pub fn of_configured(tls: &TlsConfig) -> Self {
-        if tls.client_ca_path.is_some() {
+        if tls.client_ca_path.is_none() {
+            Self::FlaggedCaBundle
+        } else if tls.client_auth.requests_client_certificate() {
             Self::Operator
         } else {
-            Self::FlaggedCaBundle
+            Self::OperatorWhileFlagged
         }
     }
 }
 
-/// The bundle an operator curated for the listener `tls` describes, if any —
-/// see [`LiveVerifier::operator_bundle`].
-fn operator_curated_bundle(tls: &TlsConfig, origin: ClientCaOrigin) -> Option<std::path::PathBuf> {
-    if !tls.client_auth.requests_client_certificate() || origin != ClientCaOrigin::Operator {
-        return None;
+/// Where a reload of the listener `tls` describes takes its anchors from.
+fn anchor_source(tls: &TlsConfig, origin: ClientCaOrigin) -> AnchorSource {
+    match (origin, tls.client_ca_path.clone()) {
+        (ClientCaOrigin::FlaggedCaBundle, _) | (_, None) => AnchorSource::Flagged,
+        (ClientCaOrigin::Operator, Some(path)) => AnchorSource::Operator(path),
+        (ClientCaOrigin::OperatorWhileFlagged, Some(_))
+            if crate::mtls_anchors::operator_owns_bundle_path(tls) =>
+        {
+            AnchorSource::Nobody
+        }
+        (ClientCaOrigin::OperatorWhileFlagged, Some(path)) => {
+            AnchorSource::OperatorWhileFlagged(path)
+        }
     }
-    tls.client_ca_path.clone()
 }
 
 /// Whether two paths name the same file. Compared canonically where the file,
@@ -610,7 +635,8 @@ pub fn lift_verified_client_certificate(
 /// database set installed here would be one the next boot does not read, and
 /// it would drop every anchor the operator chose. Re-reading also means an
 /// operator's edit to their own bundle is picked up by the next flag change,
-/// as it would be by the next start.
+/// as it would be by the next start. Under `client_auth = off` the listener
+/// reads that file only while a CA is flagged (N-054).
 ///
 /// # The gRPC listener (S-8)
 ///
@@ -626,7 +652,7 @@ pub fn reload_trust_anchors(
     managed: Option<&std::path::Path>,
 ) -> io::Result<Option<usize>> {
     let mut reloaded = install_flagged(pem, managed);
-    for listener in operator_listeners(managed) {
+    for listener in operator_listeners(managed, !pem.is_empty()) {
         let anchors = listener.read();
         reloaded.add_operator(&listener, anchors);
     }
@@ -699,7 +725,10 @@ impl ListenersReloaded {
         let mut grpc = grpc_sources();
         grpc.retain(|source| source.verifier.strong_count() > 0);
         Self {
-            rest: LIVE_VERIFIER.get().map(|_| kept()),
+            rest: LIVE_VERIFIER
+                .get()
+                .filter(|live| live.source != AnchorSource::Nobody)
+                .map(|_| kept()),
             grpc_follows: grpc.iter().any(|source| source.follows(managed)),
             grpc: grpc.first().map(|_| kept()),
             left_behind: true,
@@ -798,16 +827,25 @@ impl ListenersReloaded {
 /// Install `pem` on every listener that follows the flagged CAs: the REST
 /// listener unless the operator gave it a bundle, and a gRPC listener whose
 /// bundle is `managed`. In memory only, so nothing here can wait for a file.
+///
+/// With nothing flagged, a REST listener that reads the operator's bundle only
+/// while something is stops asking for certificates here.
 pub(crate) fn install_flagged(pem: &str, managed: Option<&std::path::Path>) -> ListenersReloaded {
     let mut reloaded = ListenersReloaded::default();
-    if let Some(live) = LIVE_VERIFIER.get()
-        && live.operator_bundle.is_none()
-    {
-        reloaded.note_rest(
-            flagged_anchors(pem)
-                .and_then(|anchors| live.verifier.replace(anchors, &live.provider))
-                .map(ListenerReload::Flagged),
-        );
+    if let Some(live) = LIVE_VERIFIER.get() {
+        match live.source {
+            AnchorSource::Flagged => reloaded.note_rest(
+                flagged_anchors(pem)
+                    .and_then(|anchors| live.verifier.replace(anchors, &live.provider))
+                    .map(ListenerReload::Flagged),
+            ),
+            AnchorSource::OperatorWhileFlagged(_) if pem.is_empty() => {
+                live.verifier.install(Anchors::None);
+            }
+            AnchorSource::Operator(_)
+            | AnchorSource::OperatorWhileFlagged(_)
+            | AnchorSource::Nobody => {}
+        }
     }
     // Wave-5 review F4(c): the gRPC listener is reloaded whatever the REST
     // half answered.
@@ -866,13 +904,22 @@ impl OperatorListener {
     }
 }
 
-/// The listeners [`install_flagged`] does not reach.
-pub(crate) fn operator_listeners(managed: Option<&std::path::Path>) -> Vec<OperatorListener> {
+/// The listeners [`install_flagged`] does not reach. `any_flagged`: some usable
+/// CA is flagged.
+pub(crate) fn operator_listeners(
+    managed: Option<&std::path::Path>,
+    any_flagged: bool,
+) -> Vec<OperatorListener> {
     let rest = LIVE_VERIFIER.get().and_then(|live| {
+        let path = match &live.source {
+            AnchorSource::Operator(path) => path,
+            AnchorSource::OperatorWhileFlagged(path) if any_flagged => path,
+            _ => return None,
+        };
         Some(OperatorListener {
             verifier: Arc::clone(&live.verifier),
             provider: Arc::clone(&live.provider),
-            path: live.operator_bundle.clone()?,
+            path: path.clone(),
             grpc: false,
         })
     });
@@ -2049,7 +2096,7 @@ pub fn build_rustls_server_config_with_flagged(
     install_reloadable_verifier(
         reloadable,
         Arc::clone(&provider),
-        operator_curated_bundle(tls, client_ca_origin),
+        anchor_source(tls, client_ca_origin),
     );
 
     // The leaf. Read, parsed and proven to match its key in `shared_resolver`,
@@ -3254,28 +3301,36 @@ mod tests {
             ClientAuth::OptionalSelfSigned,
         ] {
             assert_eq!(
-                operator_curated_bundle(&tls(mode, Some(&curated)), ClientCaOrigin::Operator),
-                Some(curated.clone()),
+                anchor_source(&tls(mode, Some(&curated)), ClientCaOrigin::Operator),
+                AnchorSource::Operator(curated.clone()),
                 "{mode:?}: the operator's own bundle is re-read"
             );
             assert_eq!(
-                operator_curated_bundle(&tls(mode, Some(&bundle)), ClientCaOrigin::Operator),
-                Some(bundle.clone()),
+                anchor_source(&tls(mode, Some(&bundle)), ClientCaOrigin::Operator),
+                AnchorSource::Operator(bundle.clone()),
                 "{mode:?}: an operator naming the default bundle path curated that file"
             );
             assert_eq!(
-                operator_curated_bundle(&tls(mode, Some(&bundle)), ClientCaOrigin::FlaggedCaBundle),
-                None,
+                anchor_source(&tls(mode, Some(&bundle)), ClientCaOrigin::FlaggedCaBundle),
+                AnchorSource::Flagged,
                 "{mode:?}: the bundle boot pointed the listener at takes the database set"
             );
         }
+        // `client_auth = off` (N-054). The origin is read before boot turns
+        // `off` into `optional` for a flagged CA, the source after it.
+        let off = ClientCaOrigin::of_configured(&tls(ClientAuth::Off, Some(&curated)));
+        assert_eq!(off, ClientCaOrigin::OperatorWhileFlagged);
+        for mode in [ClientAuth::Off, ClientAuth::Optional] {
+            assert_eq!(
+                anchor_source(&tls(mode, Some(&curated)), off),
+                AnchorSource::OperatorWhileFlagged(curated.clone()),
+                "{mode:?}"
+            );
+        }
         assert_eq!(
-            operator_curated_bundle(
-                &tls(ClientAuth::Off, Some(&curated)),
-                ClientCaOrigin::Operator
-            ),
-            None,
-            "a listener that verified nobody at boot has no bundle to re-read"
+            anchor_source(&tls(ClientAuth::Off, Some(&bundle)), off),
+            AnchorSource::Nobody,
+            "boot leaves verification off when the bundle is the operator's"
         );
         assert_eq!(
             ClientCaOrigin::of_configured(&tls(ClientAuth::Required, Some(&bundle))),
@@ -5128,7 +5183,7 @@ mod tests {
         let mut reloaded = ListenersReloaded::default();
         install_flagged_on_grpc(pem, managed, &mut reloaded);
         // Other tests' listeners keep their own bundles meanwhile.
-        for listener in operator_listeners(managed).iter().filter(|l| l.grpc) {
+        for listener in operator_listeners(managed, true).iter().filter(|l| l.grpc) {
             let anchors = listener.read();
             reloaded.add_operator(listener, anchors);
         }

@@ -3,7 +3,9 @@
 //! Uses the in-memory SurrealDB engine — no external services required.
 
 use axiam_core::error::AxiamError;
-use axiam_core::models::certificate::{CertificateStatus, KeyAlgorithm, StoreCaCertificate};
+use axiam_core::models::certificate::{
+    CertificateStatus, KeyAlgorithm, MAX_MTLS_TRUST_ANCHORS_PER_ORGANIZATION, StoreCaCertificate,
+};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::repository::{CaCertificateRepository, OrganizationRepository, Pagination};
 use axiam_db::repository::{SurrealCaCertificateRepository, SurrealOrganizationRepository};
@@ -357,6 +359,130 @@ async fn flagging_a_missing_ca_is_not_found() {
         repo.set_mtls_trust_anchor(org_id, Uuid::new_v4(), true)
             .await
             .is_err()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// N-056 — one organization's share of the trust store every one shares
+// ---------------------------------------------------------------------------
+
+const MAX_FLAGGED: usize = MAX_MTLS_TRUST_ANCHORS_PER_ORGANIZATION;
+
+/// A CA of its own: an organization records each certificate once.
+async fn another_ca(
+    repo: &SurrealCaCertificateRepository<surrealdb::engine::local::Db>,
+    org_id: Uuid,
+) -> Uuid {
+    let mut ca = sample_ca(org_id);
+    ca.fingerprint = ca.id.to_string();
+    repo.create(ca).await.unwrap().id
+}
+
+/// The organization's CAs, `count` of them flagged past the repository, as an
+/// earlier release let an administrator do.
+async fn flagged_earlier(
+    db: &Db,
+    repo: &SurrealCaCertificateRepository<surrealdb::engine::local::Db>,
+    org_id: Uuid,
+    count: usize,
+) -> Vec<Uuid> {
+    let mut ids = Vec::new();
+    for _ in 0..count {
+        ids.push(another_ca(repo, org_id).await);
+    }
+    db.query("UPDATE ca_certificate SET mtls_trust_anchor = true WHERE organization_id = $org")
+        .bind(("org", org_id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    ids
+}
+
+#[tokio::test]
+async fn an_organization_flags_a_bounded_number_of_cas() {
+    let (db, org_id) = setup().await;
+    let repo = SurrealCaCertificateRepository::new(db.clone());
+    let ids = flagged_earlier(&db, &repo, org_id, MAX_FLAGGED).await;
+    let one_more = another_ca(&repo, org_id).await;
+    let flag = async |id, enabled| repo.set_mtls_trust_anchor(org_id, id, enabled).await;
+
+    match flag(one_more, true).await {
+        Err(AxiamError::Conflict { reason }) => {
+            assert!(reason.contains(&MAX_FLAGGED.to_string()), "{reason}")
+        }
+        other => panic!("one above the bound: {other:?}"),
+    }
+    assert!(
+        !repo
+            .get_by_id(org_id, one_more)
+            .await
+            .unwrap()
+            .mtls_trust_anchor
+    );
+    flag(ids[0], true).await.expect("flagged already");
+
+    // Another organization has its own share, and a CA that is not its own
+    // stays one it cannot see.
+    let other = Uuid::new_v4();
+    let theirs = another_ca(&repo, other).await;
+    repo.set_mtls_trust_anchor(other, theirs, true)
+        .await
+        .unwrap();
+    assert!(matches!(
+        flag(theirs, true).await,
+        Err(AxiamError::NotFound { .. })
+    ));
+
+    // One that is revoked or un-flagged makes room.
+    repo.revoke(org_id, ids[0]).await.unwrap();
+    flag(one_more, true).await.expect("one was revoked");
+    flag(ids[1], false).await.expect("un-flag");
+    flag(ids[1], true).await.expect("one was un-flagged");
+}
+
+/// An installation that is above the bound keeps what it has, and can only go
+/// down.
+#[tokio::test]
+async fn an_organization_above_the_bound_keeps_its_flagged_cas() {
+    let (db, org_id) = setup().await;
+    let repo = SurrealCaCertificateRepository::new(db.clone());
+    let ids = flagged_earlier(&db, &repo, org_id, MAX_FLAGGED + 2).await;
+    assert_eq!(
+        repo.list_mtls_trust_anchors().await.unwrap().len(),
+        MAX_FLAGGED + 2
+    );
+    repo.set_mtls_trust_anchor(org_id, ids[0], true)
+        .await
+        .unwrap();
+    repo.set_mtls_trust_anchor(org_id, ids[0], false)
+        .await
+        .unwrap();
+    assert!(
+        repo.set_mtls_trust_anchor(org_id, ids[0], true)
+            .await
+            .is_err(),
+        "still one above"
+    );
+}
+
+/// Requests made at the same time do not pass the bound together.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_flags_do_not_pass_the_bound() {
+    let (db, org_id) = setup().await;
+    let repo = SurrealCaCertificateRepository::new(db.clone());
+    flagged_earlier(&db, &repo, org_id, MAX_FLAGGED - 1).await;
+    let mut flags = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let id = another_ca(&repo, org_id).await;
+        let repo = repo.clone();
+        flags.spawn(async move { repo.set_mtls_trust_anchor(org_id, id, true).await });
+    }
+    let done = flags.join_all().await;
+    assert_eq!(done.iter().filter(|flag| flag.is_ok()).count(), 1);
+    assert_eq!(
+        repo.list_mtls_trust_anchors().await.unwrap().len(),
+        MAX_FLAGGED
     );
 }
 

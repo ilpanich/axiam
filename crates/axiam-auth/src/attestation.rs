@@ -20,8 +20,8 @@
 //!
 //! ## The CA-list cache (W2-D3)
 //!
-//! Building an `AttestationCaList` means an OpenSSL `X509::from_der` parse
-//! per attestation root (up to ~255 unique certs on the live MDS BLOB,
+//! Building an `AttestationCaList` means parsing the DER of every
+//! attestation root (up to ~255 unique certs on the live MDS BLOB,
 //! addendum W2-D2) — cheap once, wasteful to repeat on every registration
 //! start. [`AttestationCaCache`] follows the same shape as the other
 //! process-wide caches in this codebase (`axiam_authz::decision_cache`,
@@ -33,6 +33,13 @@
 //! (N-019). A changed `allowed_aaguids` is another key. Calling
 //! [`AttestationCaCache::invalidate`] after either event only frees the lists
 //! nobody will ask for again.
+//!
+//! ## RSA with SHA-1
+//!
+//! `webauthn-rs` 0.6.3 refuses it in an attestation chain and does not check a
+//! root's signature over itself, which is no evidence. Roots in the BLOB that
+//! signed themselves with SHA-1 are therefore kept, and must be
+//! (`tests/webauthn_attestation_sha1_test.rs`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};

@@ -105,6 +105,9 @@ impl CsrSubject {
     }
 }
 
+/// X.520 `commonName`.
+pub(crate) const OID_COMMON_NAME: &str = "2.5.4.3";
+
 /// Whether relying parties give `name` a meaning of their own as an `O`, an
 /// `OU` or a common name: Kubernetes reads `O` as a group and the common name
 /// as the user, and reserves the prefix `system:` in both (`system:masters` is
@@ -248,6 +251,24 @@ impl CsrSubject {
         }
         dn.push(DnType::CommonName, common_name);
         dn
+    }
+
+    /// What [`Self::distinguished_name`] states, as `(OID, value)`, to compare
+    /// the signed certificate with.
+    pub(crate) fn certified_values(
+        &self,
+        names: &SubjectNames,
+        common_name: &str,
+    ) -> Vec<(String, String)> {
+        [
+            ("2.5.4.6", self.kept_country()),
+            ("2.5.4.10", self.kept_organization(names)),
+            ("2.5.4.11", self.kept_unit(names)),
+            (OID_COMMON_NAME, Some(common_name)),
+        ]
+        .into_iter()
+        .filter_map(|(oid, value)| Some((oid.to_owned(), value?.to_owned())))
+        .collect()
     }
 }
 

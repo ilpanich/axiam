@@ -1,5 +1,6 @@
 //! Tenant certificate generation service — signs certificates with a CA key.
 
+use axiam_core::ca_chain::{self, CaChainStanding};
 use axiam_core::ca_keys::{CaKeyCustody, LeafSigningRequest};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::certificate::{
@@ -13,14 +14,22 @@ use axiam_core::repository::{
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use rcgen::{
     CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
-    SanType,
+    PublicKeyData as _, SanType,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 use x509_parser::certificate::X509Certificate;
+use x509_parser::der_parser::Oid;
+use x509_parser::error::X509Error;
+use x509_parser::extensions::{DistributionPointName, GeneralName, ParsedExtension};
+use x509_parser::oid_registry::{
+    OID_X509_EXT_EXTENDED_KEY_USAGE, OID_X509_EXT_SUBJECT_KEY_IDENTIFIER,
+};
 use x509_parser::prelude::FromDer;
+use x509_parser::x509::SubjectPublicKeyInfo;
 use zeroize::Zeroize;
 
 use crate::PkiConfig;
@@ -28,7 +37,9 @@ use crate::ca::{self, CaService, join_pem};
 use crate::ca_key_store::CaKeyCustodians;
 use crate::crl::CrlDistribution;
 use crate::crypto::{compute_fingerprint, generate_keypair, private_key_pem};
-use crate::subject::{SubjectNames, check_common_name_reserved, subject_common_name};
+use crate::subject::{
+    OID_COMMON_NAME, SubjectNames, check_common_name_reserved, subject_common_name,
+};
 use crate::vault_forward;
 
 /// Who is asking for a leaf, as far as the issuing CA is concerned.
@@ -67,10 +78,16 @@ pub enum IssuingScope {
 /// A constant because [`crate::saml_signing`] recognises it: the SAML signing
 /// credential's route turns it into a `400`, where the certificate routes have
 /// always answered it as a `Certificate` error.
+///
+/// The CA is the issuing one or one above it, as for the next two.
 pub(crate) const CA_NOT_ACTIVE: &str = "CA certificate is not active";
 /// The refusal text for an issuing CA outside its validity window. See
 /// [`CA_NOT_ACTIVE`].
 pub(crate) const CA_NOT_VALID: &str = "CA certificate is expired or not yet valid";
+/// The refusal text for an issuing CA whose parent is not on record. See
+/// [`CA_NOT_ACTIVE`].
+pub(crate) const CA_PARENT_MISSING: &str =
+    "the CA that signed this CA certificate is not on record";
 
 /// Hard cap for leaf certificate validity: 825 days (~27 months).
 ///
@@ -318,14 +335,20 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
             });
         }
 
-        if ca_cert.status != CertificateStatus::Active {
-            return Err(AxiamError::Certificate(CA_NOT_ACTIVE.into()));
-        }
-
-        // Validate CA certificate validity window
+        // The CA's own status and window, and those of the CAs above it: a
+        // relying party builds the whole chain (TA-33).
         let now = Utc::now();
-        if now < ca_cert.not_before || now > ca_cert.not_after {
-            return Err(AxiamError::Certificate(CA_NOT_VALID.into()));
+        match ca_chain::standing(&self.ca_repo, &ca_cert, now).await? {
+            CaChainStanding::InForce => {}
+            CaChainStanding::NotActive => {
+                return Err(AxiamError::Certificate(CA_NOT_ACTIVE.into()));
+            }
+            CaChainStanding::OutsideWindow => {
+                return Err(AxiamError::Certificate(CA_NOT_VALID.into()));
+            }
+            CaChainStanding::Incomplete => {
+                return Err(AxiamError::Certificate(CA_PARENT_MISSING.into()));
+            }
         }
 
         // Fetch the signing key from whichever custodian this CA's row names —
@@ -535,6 +558,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
             .crl_distribution
             .as_ref()
             .map(|d| d.point_for(&ca_cert));
+        let crl_uris = crl_point.as_ref().map_or(vec![], |p| p.uris.clone());
 
         let (private_key_pem, public_cert_pem, fingerprint) = crate::permit::run_under_permit(
             &self.crypto_semaphore,
@@ -577,12 +601,22 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                 let cert = ee_params.signed_by(&ee_key_pair, &ca_issuer).map_err(|e| {
                     AxiamError::Certificate(format!("certificate signing failed: {e}"))
                 })?;
-                // Defence in depth, as on the CSR path (wave-5 review F3(d)).
-                assert_leaf_profile_der(cert.der())?;
-
-                let public_cert_pem = cert.pem();
-                let fingerprint = compute_fingerprint(cert.der());
-                Ok((private_key_pem, public_cert_pem, fingerprint))
+                let issued = check_issued_leaf(
+                    cert.der(),
+                    &LeafAsked {
+                        issuer_pem: &ca_cert_pem,
+                        subject: vec![(OID_COMMON_NAME.to_owned(), ee_subject)],
+                        spki_der: &ee_key_pair.subject_public_key_info(),
+                        not_before: not_before_ts,
+                        not_after: not_after_ts,
+                        sans: &sans,
+                        profile: &profile,
+                        signer: Signer::Axiam {
+                            crl_uris: &crl_uris,
+                        },
+                    },
+                )?;
+                Ok((private_key_pem, cert.pem(), issued.fingerprint))
             },
         )
         .await?;
@@ -617,13 +651,14 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         // the call to the custodian: holding it across a network round trip
         // would let one slow signer block every other issuance in the
         // deployment, which is the opposite of what the semaphore is for.
-        let (private_key_pem, csr_pem) = {
+        let (private_key_pem, csr_pem, spki_der) = {
             let ee_subject = input.subject.clone();
             let key_algorithm = input.key_algorithm.clone();
+            let sans = sans.clone();
             crate::permit::run_under_permit(
                 &self.crypto_semaphore,
                 self.permit_wait,
-                move || -> AxiamResult<(String, String)> {
+                move || -> AxiamResult<(String, String, Vec<u8>)> {
                     let ee_key_pair = generate_keypair(&key_algorithm)?;
                     let private_key_pem = private_key_pem(&ee_key_pair)?;
 
@@ -649,7 +684,11 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                     let csr_pem = csr.pem().map_err(|e| {
                         AxiamError::Certificate(format!("CSR encoding failed: {e}"))
                     })?;
-                    Ok((private_key_pem, csr_pem))
+                    Ok((
+                        private_key_pem,
+                        csr_pem,
+                        ee_key_pair.subject_public_key_info(),
+                    ))
                 },
             )
             .await?
@@ -666,7 +705,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                     // just generated: there is nothing in it a caller chose.
                     csr_is_caller_supplied: false,
                     ttl_seconds: (not_after - not_before).num_seconds(),
-                    profile,
+                    profile: profile.clone(),
                 },
             )
             .await?;
@@ -676,7 +715,17 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         // row built from the request would claim a window the certificate does
         // not have — and the fingerprint has to be of the real bytes or every
         // lookup by fingerprint misses.
-        let issued = accept_remote_leaf(store, &key_ref, &signed.certificate_pem).await?;
+        let asked = LeafAsked {
+            issuer_pem: &ca_cert.public_cert_pem,
+            subject: vec![(OID_COMMON_NAME.to_owned(), input.subject.clone())],
+            spki_der: &spki_der,
+            not_before: not_before.timestamp(),
+            not_after: not_after.timestamp(),
+            sans: &sans,
+            profile: &profile,
+            signer: Signer::Remote,
+        };
+        let issued = accept_remote_leaf(store, &key_ref, &signed.certificate_pem, &asked).await?;
 
         Ok(LeafMaterial {
             private_key_pem,
@@ -844,13 +893,24 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                         // These bytes are the caller's. See the custodian's own
                         // doc comment for what it does about that.
                         csr_is_caller_supplied: true,
-                        profile,
+                        profile: profile.clone(),
                     },
                 )
                 .await?;
             // What the signer produced, not what was asked for: a remote signer
             // caps a TTL to its mount's own maximum without failing the call.
-            let issued = accept_remote_leaf(store, &key_ref, &signed.certificate_pem).await?;
+            let asked = LeafAsked {
+                issuer_pem: &ca_cert.public_cert_pem,
+                subject: facts.subject_values,
+                spki_der: &facts.spki_der,
+                not_before: not_before.timestamp(),
+                not_after: not_after.timestamp(),
+                sans: &sans,
+                profile: &profile,
+                signer: Signer::Remote,
+            };
+            let issued =
+                accept_remote_leaf(store, &key_ref, &signed.certificate_pem, &asked).await?;
             let chain = (!signed.chain_pem.is_empty()).then(|| join_pem(&signed.chain_pem));
             (
                 signed.certificate_pem,
@@ -875,6 +935,9 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                 .crl_distribution
                 .as_ref()
                 .map(|d| d.point_for(&ca_cert));
+            let crl_uris = crl_point.as_ref().map_or(vec![], |p| p.uris.clone());
+            let certified = facts.subject.certified_values(names, &subject);
+            let spki_der = facts.spki_der;
 
             let (pem, fingerprint) = crate::permit::run_under_permit(
                 &self.crypto_semaphore,
@@ -921,15 +984,24 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                     let cert = params.signed_by(&public_key, &ca_issuer).map_err(|e| {
                         AxiamError::Certificate(format!("certificate signing failed: {e}"))
                     })?;
-                    // The same leaf-profile check a remote signer's output
-                    // faces (wave-5 review F3(d)). The parameters above are
-                    // AXIAM's own, so this is defence in depth: a change to
-                    // `leaf_params` that added an extension outside the profile
-                    // fails here rather than reaching a relying party.
-                    assert_leaf_profile_der(cert.der())?;
-                    let pem = cert.pem();
-                    let fingerprint = compute_fingerprint(cert.der());
-                    Ok((pem, fingerprint))
+                    // The check a remote signer's output faces (wave-5 review
+                    // F3(d), #957).
+                    let issued = check_issued_leaf(
+                        cert.der(),
+                        &LeafAsked {
+                            issuer_pem: &ca_cert_pem,
+                            subject: certified,
+                            spki_der: &spki_der,
+                            not_before: not_before_ts,
+                            not_after: not_after_ts,
+                            sans: &sans,
+                            profile: &profile,
+                            signer: Signer::Axiam {
+                                crl_uris: &crl_uris,
+                            },
+                        },
+                    )?;
+                    Ok((cert.pem(), issued.fingerprint))
                 },
             )
             .await?;
@@ -1579,18 +1651,9 @@ const LEAF_EXTENSION_ALLOW_LIST: &[&str] = &[
     "2.5.29.32",
 ];
 
-/// [`assert_leaf_profile`] over a DER certificate the in-process signer just
-/// produced.
-fn assert_leaf_profile_der(der: &[u8]) -> AxiamResult<()> {
-    let (_, cert) = X509Certificate::from_der(der).map_err(|e| {
-        AxiamError::Certificate(format!("the signed certificate does not parse: {e}"))
-    })?;
-    assert_leaf_profile(&cert)
-}
-
 /// Read back a leaf a remote signer (`vault_pki`) issued, and when AXIAM
-/// refuses it — outside the leaf profile, or unreadable — revoke it at the
-/// signer before answering the refusal (wave-5 review F3(c)).
+/// refuses it — not what was asked for ([`check_issued_leaf`]), or unreadable —
+/// revoke it at the signer before answering the refusal (wave-5 review F3(c)).
 ///
 /// `sign-verbatim` keeps what it issues, so a refused leaf would otherwise
 /// stay valid on the signer's side: AXIAM stores no row for it and its CRL
@@ -1602,8 +1665,16 @@ async fn accept_remote_leaf(
     store: &dyn axiam_core::ca_keys::CaKeyStore,
     key_ref: &axiam_core::ca_keys::CaKeyRef,
     certificate_pem: &str,
+    asked: &LeafAsked<'_>,
 ) -> AxiamResult<IssuedLeaf> {
-    let refusal = match parse_issued_leaf(certificate_pem) {
+    let checked = x509_parser::pem::parse_x509_pem(certificate_pem.as_bytes())
+        .map_err(|e| {
+            AxiamError::Certificate(format!(
+                "the signer returned something that is not a PEM certificate: {e}"
+            ))
+        })
+        .and_then(|(_, block)| check_issued_leaf(&block.contents, asked));
+    let refusal = match checked {
         Ok(issued) => return Ok(issued),
         Err(refusal) => refusal,
     };
@@ -1628,14 +1699,14 @@ async fn accept_remote_leaf(
         Ok(()) => tracing::warn!(
             serial = %serial,
             refusal = %refusal,
-            "the signer returned a certificate outside AXIAM's leaf profile; it was not \
+            "the signer returned a certificate other than the one asked for; it was not \
              stored and was revoked at the signer"
         ),
         Err(reason) => tracing::error!(
             serial = %serial,
             refusal = %refusal,
             reason = %crate::vault_forward::sanitise_reason(&reason),
-            "the signer returned a certificate outside AXIAM's leaf profile; it was not \
+            "the signer returned a certificate other than the one asked for; it was not \
              stored, and revoking it at the signer FAILED — revoke this serial by hand"
         ),
     }
@@ -1670,32 +1741,238 @@ fn assert_leaf_profile(cert: &X509Certificate<'_>) -> AxiamResult<()> {
     Ok(())
 }
 
-/// Read back a signed leaf, so the row describes the certificate rather than
-/// the request that produced it.
-fn parse_issued_leaf(pem: &str) -> AxiamResult<IssuedLeaf> {
-    let (_, block) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).map_err(|e| {
-        AxiamError::Certificate(format!(
-            "the signer returned something that is not a PEM certificate: {e}"
-        ))
-    })?;
-    let (_, cert) = X509Certificate::from_der(&block.contents).map_err(|e| {
+/// How far a remote signer's clock, and the backdating it applies, may move a
+/// leaf's validity from what AXIAM asked for.
+const SIGNER_CLOCK_TOLERANCE_SECS: i64 = 3600;
+
+/// Who signed a leaf, and so what AXIAM knows of it beforehand.
+enum Signer<'a> {
+    /// AXIAM: the validity is exact, and the only pointer is its own revocation
+    /// list's.
+    Axiam { crl_uris: &'a [String] },
+    /// A custodian. It may shorten the validity, and adds the revocation list,
+    /// issuer and policy pointers its operator configured there.
+    Remote,
+}
+
+/// The leaf AXIAM asked a signer for.
+struct LeafAsked<'a> {
+    issuer_pem: &'a str,
+    /// `(OID, value)` of every attribute, in any order.
+    subject: Vec<(String, String)>,
+    spki_der: &'a [u8],
+    not_before: i64,
+    not_after: i64,
+    sans: &'a [RequestedName],
+    profile: &'a LeafProfile,
+    signer: Signer<'a>,
+}
+
+/// Check a signed leaf against what was asked for, before it is stored or
+/// handed out (#957), and read back what the row records of it.
+///
+/// [`assert_leaf_profile`] asks which extensions it has; this also asks what
+/// they say, whose key and name it certifies, for how long, and that it
+/// verifies under the CA it is recorded under.
+fn check_issued_leaf(der: &[u8], asked: &LeafAsked<'_>) -> AxiamResult<IssuedLeaf> {
+    let refused = |what: &str| {
+        AxiamError::Certificate(format!("the signed certificate {what}; it was not stored"))
+    };
+    let (_, cert) = X509Certificate::from_der(der).map_err(|e| {
         AxiamError::Certificate(format!("the signed certificate could not be parsed: {e}"))
     })?;
-
-    let to_utc = |t: i64, what: &str| -> AxiamResult<DateTime<Utc>> {
-        DateTime::from_timestamp(t, 0).ok_or_else(|| {
-            AxiamError::Certificate(format!("the signed certificate's {what} is out of range"))
-        })
-    };
-
     assert_leaf_profile(&cert)?;
 
+    let (_, issuer) = x509_parser::pem::parse_x509_pem(asked.issuer_pem.as_bytes())
+        .map_err(|e| AxiamError::Certificate(format!("invalid CA certificate PEM: {e}")))?;
+    let (_, issuer) = X509Certificate::from_der(&issuer.contents)
+        .map_err(|e| AxiamError::Certificate(format!("invalid CA certificate: {e}")))?;
+    if cert.issuer().as_raw() != issuer.subject().as_raw()
+        || !ca::verify_certificate_signature(&cert, issuer.public_key())
+    {
+        return Err(refused(
+            "does not verify under the CA it was requested from",
+        ));
+    }
+
+    let key = cert.public_key();
+    let (_, wanted) = SubjectPublicKeyInfo::from_der(asked.spki_der)
+        .map_err(|e| AxiamError::Certificate(format!("invalid subject public key: {e}")))?;
+    // The OIDs and the key, as a signer may encode absent parameters anew.
+    let curve = |key: &SubjectPublicKeyInfo<'_>| {
+        let parameters = key.algorithm.parameters.as_ref();
+        parameters
+            .and_then(|p| p.as_oid().ok())
+            .map(|o| o.to_id_string())
+    };
+    if key.algorithm.algorithm != wanted.algorithm.algorithm
+        || curve(key) != curve(&wanted)
+        || key.subject_public_key != wanted.subject_public_key
+    {
+        return Err(refused("is for another key than the one requested"));
+    }
+
+    let mut subject = BTreeSet::new();
+    for attribute in cert.subject().iter().flat_map(|rdn| rdn.iter()) {
+        let value = attribute
+            .as_str()
+            .map_err(|_| refused("has a subject attribute that is not text"))?;
+        subject.insert((attribute.attr_type().to_id_string(), value.to_owned()));
+    }
+    if subject != asked.subject.iter().cloned().collect() {
+        return Err(refused("names another subject than the one requested"));
+    }
+
+    let not_before = cert.validity().not_before.timestamp();
+    let not_after = cert.validity().not_after.timestamp();
+    let as_asked = match asked.signer {
+        Signer::Axiam { .. } => (not_before, not_after) == (asked.not_before, asked.not_after),
+        Signer::Remote => {
+            (not_before - asked.not_before).abs() <= SIGNER_CLOCK_TOLERANCE_SECS
+                && not_after <= asked.not_after + SIGNER_CLOCK_TOLERANCE_SECS
+                && not_after > asked.not_before.max(not_before)
+        }
+    };
+    if !as_asked {
+        return Err(refused(
+            "is valid for another period than the one requested",
+        ));
+    }
+
+    check_issued_extensions(&cert, &issuer, asked).map_err(|what| refused(&what))?;
+
+    let to_utc = |t: i64, what: &str| -> AxiamResult<DateTime<Utc>> {
+        DateTime::from_timestamp(t, 0).ok_or_else(|| refused(&format!("has a {what} out of range")))
+    };
     Ok(IssuedLeaf {
-        fingerprint: compute_fingerprint(&block.contents),
-        not_before: to_utc(cert.validity().not_before.timestamp(), "notBefore")?,
-        not_after: to_utc(cert.validity().not_after.timestamp(), "notAfter")?,
+        fingerprint: compute_fingerprint(der),
+        not_before: to_utc(not_before, "notBefore")?,
+        not_after: to_utc(not_after, "notAfter")?,
     })
 }
+
+/// What the extensions of an issued leaf say. `Err` completes "the signed
+/// certificate …".
+fn check_issued_extensions(
+    cert: &X509Certificate<'_>,
+    issuer: &X509Certificate<'_>,
+    asked: &LeafAsked<'_>,
+) -> Result<(), String> {
+    let unreadable = |e: X509Error| format!("has extensions that do not read: {e}");
+    // Also refuses one that is there twice.
+    let extensions = cert.extensions_map().map_err(unreadable)?;
+
+    let usage = cert
+        .key_usage()
+        .map_err(unreadable)?
+        .map_or(0, |u| u.value.flags);
+    let wanted = asked.profile.key_usage.iter().fold(0, |flags, usage| {
+        flags
+            | match usage {
+                LeafKeyUsage::DigitalSignature => 1,
+                LeafKeyUsage::KeyEncipherment => 1 << 2,
+            }
+    });
+    let purposes = match extensions.get(&OID_X509_EXT_EXTENDED_KEY_USAGE) {
+        Some(ext) => Vec::<Oid<'_>>::from_der(ext.value)
+            .map_err(|e| format!("has an extendedKeyUsage that does not read: {e}"))?
+            .1
+            .iter()
+            .map(Oid::to_id_string)
+            .collect(),
+        None => BTreeSet::new(),
+    };
+    let wanted_purposes = asked.profile.extended_key_usage.iter().map(|purpose| {
+        let arcs = purpose.oid_arcs();
+        arcs.iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(".")
+    });
+    if usage != wanted || purposes != wanted_purposes.collect() {
+        return Err("is for other usages than the ones requested".into());
+    }
+
+    let names = cert.subject_alternative_name().map_err(unreadable)?;
+    let names = names.map_or(&[][..], |ext| &ext.value.general_names);
+    let names: Option<Vec<_>> = names
+        .iter()
+        .map(|name| match name {
+            GeneralName::DNSName(name) => Some(RequestedName::Dns((*name).to_owned())),
+            GeneralName::IPAddress(ip) => <[u8; 4]>::try_from(*ip)
+                .map(IpAddr::from)
+                .or_else(|_| <[u8; 16]>::try_from(*ip).map(IpAddr::from))
+                .ok()
+                .map(RequestedName::Ip),
+            _ => None,
+        })
+        .collect();
+    let same = names.is_some_and(|names| {
+        names.iter().all(|name| asked.sans.contains(name))
+            && asked.sans.iter().all(|name| names.contains(name))
+    });
+    if !same {
+        return Err("has other names than the ones requested".into());
+    }
+
+    if let Some(identifier) = extensions.get(&OID_X509_EXT_SUBJECT_KEY_IDENTIFIER)
+        && !ca::is_key_identifier_of(identifier.value, &cert.public_key().subject_public_key.data)
+    {
+        return Err("has an identifier that is not its key's".into());
+    }
+    let ids = |cert: &X509Certificate<'_>| {
+        cert.extensions()
+            .iter()
+            .find_map(|ext| match ext.parsed_extension() {
+                ParsedExtension::SubjectKeyIdentifier(id) => Some(id.0.to_vec()),
+                _ => None,
+            })
+    };
+    let authority = cert
+        .extensions()
+        .iter()
+        .find_map(|ext| match ext.parsed_extension() {
+            ParsedExtension::AuthorityKeyIdentifier(id) => id.key_identifier.as_ref(),
+            _ => None,
+        });
+    if let (Some(authority), Some(issuer)) = (authority, ids(issuer))
+        && authority.0 != issuer
+    {
+        return Err("names another CA's key as its issuer's".into());
+    }
+
+    if let Signer::Axiam { crl_uris } = asked.signer {
+        let mut pointers = Vec::new();
+        for ext in cert.extensions() {
+            match ext.parsed_extension() {
+                ParsedExtension::CRLDistributionPoints(points) => {
+                    for point in points.iter() {
+                        if let Some(DistributionPointName::FullName(names)) =
+                            &point.distribution_point
+                        {
+                            pointers.extend(names.iter().map(|name| match name {
+                                GeneralName::URI(uri) => (*uri).to_owned(),
+                                other => other.to_string(),
+                            }));
+                        }
+                    }
+                }
+                _ if POINTER_EXTENSIONS.contains(&ext.oid.to_id_string().as_str()) => {
+                    return Err(format!("carries the extension {}", ext.oid));
+                }
+                _ => {}
+            }
+        }
+        if pointers != crl_uris {
+            return Err("points to another revocation list than AXIAM's".into());
+        }
+    }
+    Ok(())
+}
+
+/// Extensions of [`LEAF_EXTENSION_ALLOW_LIST`] that only a remote signer adds:
+/// Freshest CRL, authority information access and certificate policies.
+const POINTER_EXTENSIONS: &[&str] = &["2.5.29.46", "1.3.6.1.5.5.7.1.1", "2.5.29.32"];
 
 #[cfg(test)]
 mod tests {
@@ -1711,11 +1988,17 @@ mod tests {
         params.self_signed(&key).expect("cert").pem()
     }
 
+    fn profile_of(pem: &str) -> AxiamResult<()> {
+        let (_, block) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).unwrap();
+        let (_, cert) = X509Certificate::from_der(&block.contents).unwrap();
+        assert_leaf_profile(&cert)
+    }
+
     #[test]
     fn an_issued_leaf_with_a_private_extension_or_ca_flag_is_not_accepted() {
-        assert!(parse_issued_leaf(&leaf_pem(|_| {})).is_ok());
+        assert!(profile_of(&leaf_pem(|_| {})).is_ok());
         assert!(
-            parse_issued_leaf(&leaf_pem(|p| {
+            profile_of(&leaf_pem(|p| {
                 p.crl_distribution_points = vec![rcgen::CrlDistributionPoint {
                     uris: vec!["http://crl.example.test/a.crl".to_string()],
                 }];
@@ -1723,7 +2006,7 @@ mod tests {
             .is_ok(),
             "a CRL distribution point is part of the profile"
         );
-        let sid = parse_issued_leaf(&leaf_pem(|p| {
+        let sid = profile_of(&leaf_pem(|p| {
             p.custom_extensions
                 .push(rcgen::CustomExtension::from_oid_content(
                     &[1, 3, 6, 1, 4, 1, 311, 25, 2],
@@ -1731,7 +2014,7 @@ mod tests {
                 ));
         }));
         assert!(sid.is_err(), "a private identity extension is refused");
-        let ca = parse_issued_leaf(&leaf_pem(|p| {
+        let ca = profile_of(&leaf_pem(|p| {
             p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         }));
         assert!(ca.is_err(), "a CA certificate is refused as a leaf");
@@ -1753,7 +2036,7 @@ mod tests {
         let mut general_name = vec![0x86, uri.len() as u8];
         general_name.extend_from_slice(uri);
         let freshest = wrap(0x30, wrap(0x30, wrap(0xa0, wrap(0xa0, general_name))));
-        let leaf = parse_issued_leaf(&leaf_pem(|p| {
+        let leaf = profile_of(&leaf_pem(|p| {
             p.custom_extensions
                 .push(rcgen::CustomExtension::from_oid_content(
                     &[2, 5, 29, 46],

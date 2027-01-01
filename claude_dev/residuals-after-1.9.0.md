@@ -79,9 +79,10 @@ that changes an answer, a default or a public type and therefore needs the maint
 
 ### 2.2 Server: keys, certificates and stored secrets
 
-- `x509-parser` accepts RSA with SHA-1 in device chains, FIDO chains and CSR possession.
+- ~~`x509-parser` accepts RSA with SHA-1 in device chains, FIDO chains and CSR possession.~~ Closed in 1.10.0
+  (TA-33, T-554).
 - CRL texts promise identical bytes on every replica; this does not hold for ECDSA CAs.
-- ilpanich/axiam#957 has no check of the signed leaf after signing.
+- ~~ilpanich/axiam#957 has no check of the signed leaf after signing.~~ Closed in 1.10.0 (TA-33, T-554).
 - A stored CA key leaves no log line when the server stops between the key store and the row.
 - No ordinary operation clears a CA, OpenPGP or OPAQUE setup key that can no longer be opened.
 - The seeder writes a new Vault version even if nothing changed, and mints new keys after

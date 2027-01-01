@@ -74,7 +74,7 @@ must do it, and often new SDK versions too.
 | RSA (PKCS#1 v1.5, PSS) | `client-jws`, `federation-id-token`, `fido-metadata`, `webauthn`, `saml-signature-in`, `saml-signature-out`, `x509-issuance`, `x509-chain-signature`, `tls-peer-signature`, `tls-cipher-suites`, `pgp-signature`, `pgp-session-key` | Forged SAML assertions, ID tokens, certificates; reading OpenPGP exports | Move clients, CAs and OpenPGP signing keys off RSA; stop encrypted exports; narrow or disable providers; turn the SAML identity provider off | SAML signing (RSA only), incoming SAML algorithms, the metadata signature | Signatures already relied on; exported files |
 | ECDSA | `jwt-signing` (with a P-384 key), `client-jws`, `federation-id-token`, `apple-client-secret`, `webauthn`, `saml-signature-in`, `x509-issuance`, `x509-ec-signature`, `x509-chain-signature`, `tls-peer-signature` | As above, for ECDSA keys; passkey sign-in as the user | Move clients and CAs; remove passkeys | Which passkey algorithms are offered; Sign in with Apple | Passkeys registered again with the same algorithm |
 | SHA-256 as a plain digest | `jwt-key-id`, `native-login-nonce`, `pkce`, `jwk-thumbprint`, `dpop-access-token-hash`, `stored-token-digest`, `revocation-feed`, `content-digest`, `erased-email-placeholder`, `certificate-fingerprint`, `x509-key-identifier`, `client-secret-hash` (old rows) | With preimages: certificate or key substitution, use of copied token digests | Protect the database; end sessions | All of it | Copies of the database |
-| SHA-1 | `breached-password-lookup`, `totp`, `saml-signature-in` (opt-in), `x509-chain-signature`, `x509-key-identifier`, `pgp-encryption` (integrity), `saml-test-support` | Collisions: forged SAML or certificate signatures made with SHA-1 | Keep `allow_sha1_signatures` off; turn off the breached-password check | SHA-1 certificate chains, TOTP, OpenPGP exports | Old exports |
+| SHA-1 | `breached-password-lookup`, `totp`, `saml-signature-in` (opt-in), `x509-key-identifier`, `pgp-encryption` (integrity), `saml-test-support` | Collisions: forged SAML or certificate signatures made with SHA-1 | Keep `allow_sha1_signatures` off; turn off the breached-password check | SHA-1 certificate chains, TOTP, OpenPGP exports | Old exports |
 | HMAC, HKDF | `totp`, `client-secret-hash`, `webhook-signature-v1`, `webhook-signature-v2`, `amqp-signature`, `amqp-key-derivation`, `saml-pairwise-id`, `audit-pseudonym`, `ciba-hint-cap`, `opaque-decoy`, `at-rest-key-id` | Forged webhooks or broker messages; recovered MAC keys | Change the keys; receivers require `v2`; restrict the broker | The MAC itself | Messages already accepted |
 | AES (GCM, CBC, CFB) | `at-rest-legacy`, `at-rest-envelope`, `opaque-exchange-state`, `tls-session-ticket`, `tls-cipher-suites`, `pgp-encryption` | Stored secrets, recorded traffic, exports | Protect database and backups ([3.2](#32-encryption-at-rest)) | All of it | Every copy made before |
 | Argon2id, scrypt | `password-hash`, `password-pepper-version`, `opaque-key-stretching` | Cheaper password guessing from a copy of the database | Pepper secret, password policy, lockout ([3.3](#33-password-hashes-and-pepper)) | The function and the server's hash parameters | Hashes already copied |
@@ -321,8 +321,9 @@ follows the key. There is no post-quantum choice.
 Device sign-in looks the certificate up by its SHA-256 fingerprint in AXIAM's
 inventory and then checks the CA's signature. `tls_client_auth` with a
 certificate AXIAM did not issue relies on the chain alone: remove that anchor.
-AXIAM accepts SHA-1 RSA signatures on certificate chains and has no switch for
-it; do not trust a CA that signs with SHA-1.
+AXIAM refuses RSA with SHA-1 on certificate chains and certificate requests
+since 1.10.0. A trust anchor's signature over itself is not checked, and is no
+evidence either way.
 
 ### 3.7 TLS
 

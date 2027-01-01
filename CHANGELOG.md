@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other rows their place. Those it drops are counted (`request_audit.anonymous_dropped` on `GET /health/jobs`)
   and logged, not dead-lettered. With `AXIAM__AUDIT__MINIMISE`, request rows are minimised before they are
   queued, so a dead-letter line no longer holds the full client address.
+- **Certificates and attestation (TA-33).** A tenant signing CA issues nothing, and what it issued no longer
+  authenticates at the token endpoint, once the organization CA above it is revoked or has expired. Every leaf is
+  compared with what was asked for before it is stored (signature, subject, key, validity, extensions; #957), and
+  one that Vault signed otherwise is revoked there. RSA with SHA-1 is refused in device chains and certificate
+  requests. New organization roots state their key usage and a path length of one. An organization may have 32 CAs
+  in force flagged as mTLS trust anchors; one more is `409`, and those flagged already stay. The FIDO metadata
+  signer's chain must be one a TLS client would accept for a server, and its common name is not read. With
+  `CLIENT_AUTH=off` and a `CLIENT_CA_PATH`, flagging a CA now reads that bundle, as the next start does.
 - **Mail templates and address classes (TA-35).** A save of a mail template that carries a link now
   refuses event handler attributes, links other than `https`, `http` and `mailto`, and `{{action_url}}`
   in text that a comment or an inline tag joins to something else; stored templates are still sent.

@@ -8,7 +8,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-axiam-core = { workspace = true, features = ["at-rest"] }
+# `tls`: the signature algorithms of the TLS endpoints, for the chain of the
+# FIDO metadata (`mds::blob`).
+axiam-core = { workspace = true, features = ["at-rest", "tls"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
@@ -54,6 +56,8 @@ pem = { workspace = true }
 # S4-AB1: an imported CA must be one the TLS listeners can use as a trust
 # anchor. Already in Cargo.lock through rustls.
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false }
+# Its certificate types, which webpki takes and does not re-export.
+rustls = { workspace = true }
 
 [dev-dependencies]
 # `MockServer`, safe to drop inside a test's runtime (#1129).
@@ -63,7 +67,6 @@ aes-gcm = { workspace = true }
 axiam-db = { workspace = true }
 # Test-only (tests/ecdsa_ca_test.rs): verify issued chains with the provider
 # every AXIAM TLS endpoint uses, and show ring's would refuse a P-521 one.
-axiam-core = { workspace = true, features = ["tls"] }
 rustls = { workspace = true, features = ["ring"] }
 # Test-only: a real HTTP server for the Vault CA key store's request paths, so
 # the URL, headers, body shape and status handling are exercised rather than

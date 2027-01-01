@@ -77,7 +77,10 @@ Other CSR shapes:
 
 ## Could the post-check compare the values?
 
-Proposal only; nothing is implemented.
+Since 1.10.0 (TA-33) it does, without a new Vault call: signature, issuer name,
+subject, key, validity, names, usages, and the key identifiers of point 1 where
+they are present. Certificate policies stay on the list, as an operator may have
+Vault add them, and point 2 is still a proposal.
 
 1. Without a new Vault call: require the leaf's authority key identifier to equal
    the issuing CA's subject key identifier, and its subject key identifier to be an

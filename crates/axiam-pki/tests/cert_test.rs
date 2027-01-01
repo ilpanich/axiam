@@ -2065,3 +2065,133 @@ async fn an_operator_may_allow_system_common_names() {
         vec![NAME.to_owned()]
     );
 }
+
+// ---------------------------------------------------------------------------
+// TA-33: every CA above the issuer, and the leaf as it was signed
+// ---------------------------------------------------------------------------
+
+/// A PKCS#10 request over a fresh key.
+fn csr(common_name: &str) -> String {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, common_name);
+    params.serialize_request(&key).unwrap().pem().unwrap()
+}
+
+/// The refusals of a generated leaf and of a signed request under `issuer`.
+async fn both_ways(
+    db: &Surreal<TestDb>,
+    org_id: uuid::Uuid,
+    tenant_id: uuid::Uuid,
+    issuer: uuid::Uuid,
+) -> [Result<(), axiam_core::error::AxiamError>; 2] {
+    let certs = CertService::new(
+        SurrealCaCertificateRepository::new(db.clone()),
+        SurrealCertificateRepository::new(db.clone()),
+        test_pki_config(),
+        std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+        test_ca_custodians(),
+    );
+    let generated = certs
+        .generate(
+            org_id,
+            IssuingScope::Organization,
+            leaf(tenant_id, issuer, "device-001"),
+            None,
+            &[],
+        )
+        .await;
+    let signed = certs
+        .sign_csr(
+            org_id,
+            IssuingScope::Organization,
+            axiam_core::models::certificate::SignCertificateCsr {
+                tenant_id,
+                issuer_ca_id: issuer,
+                csr_pem: csr("device-002"),
+                cert_type: CertificateType::Device,
+                validity_days: 30,
+                metadata: None,
+                subject_alt_names: vec![],
+                user_id: None,
+            },
+            None,
+            &[],
+            &Default::default(),
+        )
+        .await;
+    [generated.map(|_| ()), signed.map(|_| ())]
+}
+
+/// N-052: a tenant signing CA issues only while the organization CA that
+/// vouches for it is there, active and in date.
+#[tokio::test]
+async fn no_leaf_is_issued_under_a_ca_whose_parent_is_revoked_expired_or_gone() {
+    for (what, change) in [
+        ("active", ""),
+        (
+            "revoked",
+            "UPDATE type::record('ca_certificate', $id) SET status = 'Revoked'",
+        ),
+        (
+            "expired",
+            "UPDATE type::record('ca_certificate', $id) SET not_after = time::now() - 1d",
+        ),
+        ("gone", "DELETE type::record('ca_certificate', $id)"),
+    ] {
+        let db = setup_db().await;
+        let ca_repo = SurrealCaCertificateRepository::new(db.clone());
+        let (org_id, tenant_id) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let (parent, issuer) = org_and_tenant_ca(&ca_repo, org_id, tenant_id).await;
+        if !change.is_empty() {
+            db.query(change)
+                .bind(("id", parent.to_string()))
+                .await
+                .unwrap()
+                .check()
+                .unwrap();
+        }
+        for result in both_ways(&db, org_id, tenant_id, issuer).await {
+            if what == "active" {
+                result.expect("the whole chain is in force");
+            } else {
+                assert!(
+                    matches!(result, Err(axiam_core::error::AxiamError::Certificate(_))),
+                    "a parent that is {what}: {result:?}"
+                );
+            }
+        }
+    }
+}
+
+/// #957: a CA row whose key is not the one of its certificate signs leaves no
+/// relying party can verify. Nothing is issued.
+#[tokio::test]
+async fn a_leaf_that_does_not_verify_under_its_issuer_is_not_issued() {
+    let db = setup_db().await;
+    let ca_repo = SurrealCaCertificateRepository::new(db.clone());
+    let (org_id, tenant_id) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let (organization_ca, _) = org_and_tenant_ca(&ca_repo, org_id, tenant_id).await;
+    // The same name, another key.
+    let (other_ca, _) =
+        org_and_tenant_ca(&ca_repo, uuid::Uuid::new_v4(), uuid::Uuid::new_v4()).await;
+    db.query(
+        "LET $pem = type::record('ca_certificate', $other).public_cert_pem; \
+         UPDATE type::record('ca_certificate', $id) SET public_cert_pem = $pem",
+    )
+    .bind(("id", organization_ca.to_string()))
+    .bind(("other", other_ca.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    for result in both_ways(&db, org_id, tenant_id, organization_ca).await {
+        assert!(
+            matches!(&result, Err(axiam_core::error::AxiamError::Certificate(m)) if m.contains("does not verify")),
+            "{result:?}"
+        );
+    }
+}

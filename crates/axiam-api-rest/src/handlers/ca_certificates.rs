@@ -793,6 +793,8 @@ pub struct MtlsTrustAnchorResponse {
          body = MtlsTrustAnchorResponse),
         (status = 403, description = "Different organization"),
         (status = 404, description = "CA certificate not found"),
+        (status = 409, description = "The organization already has 32 flagged CAs that are active \
+            and in date. Those keep their flag; un-flag one to flag another"),
     ),
     security(("bearer" = []))
 )]

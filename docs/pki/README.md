@@ -1018,7 +1018,8 @@ else's key rather than mint your own:
 - **Possession is proved, not assumed.** The request is only accepted if its
   self-signature verifies — that is what a PKCS#10 signature is for, and a
   CSR that does not verify against its own declared key never reaches the CA.
-  A malformed or unsigned CSR is refused with `400`.
+  A malformed or unsigned CSR is refused with `400`, and so is one signed with
+  RSA and SHA-1.
 - **The name and key are kept, not restated.** `subject` and `key_algorithm`
   are read off the CSR itself, not accepted as separate request fields, so
   there is no second place for those two facts to disagree. `subject` is the
@@ -1054,8 +1055,12 @@ else's key rather than mint your own:
   CRL distribution points, Freshest CRL, authority information access and
   certificate policies. The list is strict (measured against Vault
   1.18.3 and 1.20), so one unexpected extension stops issuance under that
-  CA until the profile is reviewed. It does not compare values: what a CSR may
-  not request is kept out by the CSR check. Under `vault_pki`, a leaf that fails the
+  CA until the profile is reviewed. Since 1.10.0 the values are compared as well: the
+  leaf must verify under the CA it was requested from and carry its name as the issuer, and
+  state the subject, key, names and usages that were asked for. Its validity is exact when
+  AXIAM signs; Vault may shorten it, and its clock may differ by an hour. The
+  revocation list, issuer and policy pointers Vault adds are its operator's settings and are
+  not compared. Under `vault_pki`, a leaf that fails the
   check is also **revoked in Vault** (which keeps what `sign-verbatim`
   issues) before the request fails; if Vault cannot be reached, the serial is
   logged for revocation by hand.
@@ -1282,6 +1287,11 @@ Requires `ca_certificates:manage` — its own permission, because deciding what
 the deployment accepts as a client identity is a broader act than issuing
 under a CA.
 
+An organization may have 32 flagged CAs that are active and in date; one more is
+refused with `409`. The listener is shared, and a handshake has a bounded
+number of signature checks, so no organization may use them up. CAs that were flagged before
+1.10.0 stay flagged and trusted, however many they are.
+
 AXIAM then, **immediately and without a restart**:
 
 1. collects every flagged CA that is `Active` and unexpired, across all
@@ -1324,6 +1334,10 @@ and the token endpoint accepts a `tls_client_auth` certificate only when:
   `CLIENT_CA_PATH` bundle and never imported — is refused too: import it into
   each organization whose clients use it (a keyless import; it needs no flag
   when your bundle already carries it).
+
+Either way a certificate AXIAM issued stands only while **every CA above it** is active
+and in date: revoking an organization CA also ends what its tenants' signing CAs issued,
+and nothing more is issued under them. Device sign-in asks the same up to the flagged CA.
 
 Device sign-in is unaffected (it binds the certificate to a service account of
 one tenant), and so is `self_signed_tls_client_auth`, whose credential is the

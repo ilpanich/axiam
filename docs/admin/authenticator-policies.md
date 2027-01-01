@@ -22,7 +22,7 @@ Turning attestation on **at all** — `mode: indirect` just as much as
 lot of your users already have: **iCloud Keychain, Google Password Manager,
 and any other synced/passkey provider, plus hybrid ("use your phone")
 sign-in.** This is not a policy choice you make per mode; it is a property
-of requesting attestation at all, verified against the `webauthn-rs` 0.5.5
+of requesting attestation at all, verified against the `webauthn-rs` 0.6.3
 library AXIAM uses:
 
 - Starting an attested registration ceremony **always** requests `direct`
@@ -300,14 +300,16 @@ this digest on every use and fails closed on any mismatch.
 
 Chaining to this root by itself only proves "some genuine GlobalSign EV
 customer signed this," not "the FIDO Alliance signed this" — GlobalSign Root
-CA – R3 sits above the entire public web, not just the FIDO Alliance. Two
+CA – R3 sits above the entire public web, not just the FIDO Alliance. Three
 additional checks close that gap and are part of what makes the pinned
 anchor mean anything:
 
 - the BLOB's leaf certificate must carry `AXIAM__PKI__MDS_LEAF_DNS`
-  (`mds.fidoalliance.org` by default) as a DNS `subjectAltName` (falling
-  back to the certificate's CN only when it carries no SAN extension at
-  all); and
+  (`mds.fidoalliance.org` by default) as a DNS `subjectAltName`. Its common
+  name is never read;
+- the chain must be one a TLS client would accept for a server: the leaf is for
+  `serverAuth`, as is every issuer that states a purpose, the name constraints
+  hold, and no certificate has a critical extension AXIAM does not know; and
 - every certificate used as an issuer in the chain must actually be a CA
   (`basicConstraints: CA=true`, and `keyCertSign` asserted when `keyUsage`
   is present) — otherwise an attacker holding an ordinary, genuinely-issued

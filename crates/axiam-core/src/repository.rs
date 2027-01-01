@@ -4613,6 +4613,12 @@ pub trait CaCertificateRepository: Send + Sync {
 
     /// Turn [`CaCertificate::mtls_trust_anchor`] on or off for one CA.
     ///
+    /// `Conflict` when the CA is not flagged yet and the organization has
+    /// [`MAX_MTLS_TRUST_ANCHORS_PER_ORGANIZATION`] flagged CAs in force. CAs
+    /// that are flagged already stay flagged, however many they are.
+    ///
+    /// [`MAX_MTLS_TRUST_ANCHORS_PER_ORGANIZATION`]: crate::models::certificate::MAX_MTLS_TRUST_ANCHORS_PER_ORGANIZATION
+    ///
     /// Takes effect at the server's next start — see the field's docs for why
     /// rustls cannot be told about a new anchor while it is listening.
     fn set_mtls_trust_anchor(

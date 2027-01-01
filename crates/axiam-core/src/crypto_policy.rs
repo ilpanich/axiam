@@ -894,6 +894,7 @@ pub const REGISTRY: &[CryptoUse] = &[
         owner: &[
             "crates/axiam-core/src/tls.rs",
             "crates/axiam-pki/src/ca_text.rs",
+            "crates/axiam-pki/src/mds/blob.rs",
             "crates/axiam-server/src/tls.rs",
         ],
     },
@@ -955,8 +956,9 @@ pub const REGISTRY: &[CryptoUse] = &[
     },
     CryptoUse {
         id: "x509-chain-signature",
-        purpose: "A device certificate against its CA, the FIDO metadata signer's chain, and \
-                  proof of possession in a request without an EC key: what x509-parser verifies",
+        purpose: "A device certificate and a leaf just signed against their CA, the FIDO metadata \
+                  signer's chain, and proof of possession in a request without an EC key: what \
+                  x509-parser verifies, except RSA with SHA-1, which AXIAM refuses",
         allowed: &[
             Alg::RsaPkcs1Sha256,
             Alg::RsaPkcs1Sha384,
@@ -969,21 +971,13 @@ pub const REGISTRY: &[CryptoUse] = &[
             Alg::EcdsaP384Sha256,
             Alg::EcdsaP384Sha384,
             Alg::Ed25519,
-            Alg::RsaPkcs1Sha1,
         ],
         current: Alg::RsaPkcs1Sha256,
-        deprecated: &[Deprecated {
-            alg: Alg::RsaPkcs1Sha1,
-            reason: "x509-parser accepts it, from 1024-bit keys on, and has no switch. AXIAM \
-                     never signs with it.",
-        }],
+        deprecated: &[],
         parameters: &[],
         keys: &[],
         libraries: &["x509-parser"],
-        owner: &[
-            "crates/axiam-pki/src/ca.rs",
-            "crates/axiam-pki/src/mds/blob.rs",
-        ],
+        owner: &["crates/axiam-pki/src/ca.rs"],
     },
     CryptoUse {
         id: "x509-key-identifier",

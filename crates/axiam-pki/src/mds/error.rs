@@ -79,11 +79,17 @@ pub enum MdsError {
     #[error("the x5c leaf certificate is itself a CA certificate")]
     LeafIsCa,
 
+    /// The path is refused by the rules a TLS client applies to a server:
+    /// an unknown critical extension, a name outside an issuer's name
+    /// constraints, or a certificate that is not for `serverAuth`.
+    #[error("the x5c chain is not valid for a TLS server: {0}")]
+    ChainRejected(String),
+
     // -----------------------------------------------------------------
     // D4 step 5: leaf identity pinning
     // -----------------------------------------------------------------
     #[error(
-        "leaf certificate identity does not match the expected MDS hostname (checked SAN DNS names, falling back to CN only when no SAN extension is present)"
+        "leaf certificate identity does not match the expected MDS hostname (only SAN DNS names count)"
     )]
     LeafIdentityMismatch,
 
@@ -182,6 +188,7 @@ mod tests {
             MdsError::IssuerNotCa,
             MdsError::PathLenExceeded,
             MdsError::LeafIsCa,
+            MdsError::ChainRejected("unknown issuer".into()),
             MdsError::LeafIdentityMismatch,
             MdsError::SignatureInvalid,
             MdsError::InvalidPayload("not an object".into()),

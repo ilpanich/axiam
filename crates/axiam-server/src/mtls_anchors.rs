@@ -44,7 +44,8 @@
 //! A REST listener built from a `client_ca_path` the operator curated is the
 //! exception: a reload re-reads that file rather than installing the flagged
 //! set, because boot never replaces an operator's path and a reload must not
-//! reach a state the next boot would not. Under `client_auth = required` an
+//! reach a state the next boot would not. With `client_auth = off` boot and
+//! reload read that file only while a CA is flagged (N-054). Under `client_auth = required` an
 //! empty set is refused rather than installed, so a reload never stops the
 //! listener requesting certificates (N19). See
 //! [`crate::tls::reload_trust_anchors`].
@@ -877,7 +878,8 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
             Some(BundleOwner::Axiam { .. }) | None => {}
         }
         // Those on a bundle at a path of its own.
-        let listeners = crate::tls::operator_listeners(bundle);
+        let any_flagged = set.count > 0;
+        let listeners = crate::tls::operator_listeners(bundle, any_flagged);
         if !listeners.is_empty() {
             let read = state
                 .disk
@@ -899,7 +901,7 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
                 }
                 Err(error) => {
                     let why = error.to_string();
-                    for listener in crate::tls::operator_listeners(bundle) {
+                    for listener in crate::tls::operator_listeners(bundle, any_flagged) {
                         reloaded.add_operator(&listener, Err(std::io::Error::other(why.clone())));
                     }
                 }

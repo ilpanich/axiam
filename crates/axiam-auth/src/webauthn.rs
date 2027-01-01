@@ -19,7 +19,7 @@
 //! module docs for the fuller rationale).
 //!
 //! **AXIAM's `mode` does not map onto `webauthn-rs`'s conveyance the way the
-//! plan first assumed (verified against the real 0.5.5 source, addendum
+//! plan first assumed (verified against the source, last in 0.6.3, addendum
 //! W2-D1):** `Webauthn::start_attested_passkey_registration` always requests
 //! `AttestationConveyancePreference::Direct` — there is no library-level
 //! `indirect` attested ceremony. So the real mapping is:
@@ -1432,7 +1432,7 @@ fn kind_of_passkey(passkey: &Passkey) -> WebauthnCredentialType {
 /// builder restricts `attestation_formats` to exactly those two), so matching
 /// on that pair covers every value this method can actually see; `_ => (None,
 /// None)` exists only as a fail-safe for a format this crate does not expect
-/// here, not a path exercised by `webauthn-rs` 0.5.5's attested ceremony.
+/// here, not a path exercised by `webauthn-rs` 0.6.3's attested ceremony.
 fn extract_attestation_metadata(attested: &AttestedPasskey) -> (Option<Uuid>, Option<String>) {
     match &attested.attestation().metadata {
         AttestationMetadata::Packed { aaguid } => (Some(*aaguid), Some("packed".to_string())),
@@ -1443,7 +1443,7 @@ fn extract_attestation_metadata(attested: &AttestedPasskey) -> (Option<Uuid>, Op
 
 /// Upgrade a registration challenge to demand a **discoverable** credential.
 ///
-/// `webauthn-rs` 0.5.5's `start_passkey_registration` hard-codes
+/// `webauthn-rs` 0.6.3's `start_passkey_registration` hard-codes
 /// `require_resident_key(false)` internally, and its core builder turns that
 /// into `residentKey: "discouraged"` — not "unspecified", but an active request
 /// that the authenticator NOT store a discoverable credential. A credential
@@ -1523,7 +1523,7 @@ const CEREMONY_POLICY_KEY: &str = "policy";
 ///
 /// The policy that `finish_passkey_registration` and
 /// `finish_passkey_authentication` check the returned `UV` bit against lives in
-/// the ceremony state, not in the challenge — and `webauthn-rs` 0.5.5 offers no
+/// the ceremony state, not in the challenge — and `webauthn-rs` 0.6.3 offers no
 /// way to choose it: `start_passkey_registration` and
 /// `start_passkey_authentication` both hard-code
 /// `UserVerificationPolicy::Required` and expose no builder. The state's field

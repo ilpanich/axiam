@@ -1210,6 +1210,8 @@ where
             tenant_id,
             config_id,
             external_subject: name_id,
+            // The token exchange takes no SAML provider.
+            refuse_raw_link: false,
         }
         .link_or_create(
             NewAccount {
@@ -1964,7 +1966,7 @@ fn map_saml_identity(
         username: None,
         email: None,
         email_verified: true,
-        display_name: None,
+        ..MappedIdentity::default()
     })
 }
 
@@ -3056,6 +3058,7 @@ pub(crate) mod tests {
             tenant_id: Uuid::new_v4(),
             config_id: Uuid::new_v4(),
             external_subject: "nid-1",
+            refuse_raw_link: false,
         }
         .link_or_create(
             crate::provisioning::NewAccount {

@@ -117,6 +117,14 @@ minted for `https://api.example.com.attacker.test` gets accepted as
 Put your own API's audience identifier here — the value the partner configures
 on their side when they mint a token *for you*.
 
+**Do not put a login client here.** A token whose `aud` names the provider's
+`client_id`, or one of its `native_login.client_ids`, is taken for an ID token
+and refused, also when that value is listed. It is accepted only when it says
+that it is an access token: `typ` `at+jwt` (RFC 9068), Keycloak's `typ` claim
+`Bearer`, or the `scp` claim of Entra ID and Okta. If your provider issues access
+tokens for the login client without any of these, AXIAM cannot tell them from ID
+tokens: have them issued for an audience of their own.
+
 ### Which clients may exchange, and how often
 
 By default any client of the tenant that is registered for the token-exchange
@@ -172,11 +180,25 @@ projects it into `scope` or `roles` — a claim AXIAM does not read cannot grant
 anything, which is the safe direction, but it also means it silently grants
 nothing.
 
+### Which subject is looked up
+
+The exchange reads the person's subject as a sign-in does: from `sub`, or from
+the claim that the provider's `attribute_map` names as `external_subject`. So one
+person has one account in both, and disabling it stops both. **The partner's
+access tokens must carry the mapped claim**, not only its ID tokens. A token in
+which it is missing, empty or not a text, number or boolean is refused; AXIAM
+never falls back to `sub`. Map only a claim that the provider assigns and that
+people cannot edit there: whoever has the value has the account.
+
+Up to 1.9.0 the exchange ignored the mapping and used `sub`. What happens to the
+accounts it made is in the
+[upgrade notes](../deployment/README.md#accounts-that-token-exchange-made-beside-a-mapping).
+
 ### `linked_only` vs `jit_provision`
 
 `linked_only` (the default): the partner subject must already resolve to an
-AXIAM user — because they logged in through this provider's browser flow at
-least once, or because an admin created the link. Unknown subject ⇒ refused.
+AXIAM user — because they signed in through this provider at least once, or
+linked it to their account. Unknown subject ⇒ refused.
 
 `jit_provision`: AXIAM creates the user on first sight, through the same
 provisioning path a browser SSO login uses, audited as such. An address that
@@ -325,7 +347,7 @@ A deployment with no reactor registered is unaffected.
 | Condition | `error` | Description |
 |---|---|---|
 | Issuer matches no exchange-enabled provider, or only ones whose `allowed_client_ids` leaves the client out | `invalid_grant` | **`the subject token's issuer is not configured for token exchange`** |
-| Signature, claims, age, audience, token shape, unlinked subject, inactive user, or a `single_use` provider's token presented again | `invalid_grant` | `subject token is not valid` |
+| Signature, claims, age, audience, token shape, an ID token, a token without the mapped subject claim, unlinked subject, inactive user, or a `single_use` provider's token presented again | `invalid_grant` | `subject token is not valid` |
 | `subject_token_type` is a refresh or ID token type | `invalid_request` | names the type |
 | `actor_token` supplied | `invalid_request` | v1 unsupported |
 | Subject token already the product of an exchange | `invalid_request` | "exchanges do not compose" |
@@ -343,7 +365,8 @@ it could not learn by asking you — and without it, an integrator cannot tell
 generic on purpose: which of a dozen checks refused a token is a map of the
 validation order, drawn one request at a time.
 
-The precise reason is always in the audit record.
+The precise reason is in the server log (`external subject token refused`, with
+`reason` and `detail`).
 
 ---
 
@@ -357,6 +380,9 @@ by timestamp is a reader who can be made to correlate the wrong two.
 
 For a JIT provision this is the **only** record that a partner's IdP created an
 AXIAM user.
+
+`federation.duplicate_account` in the tenant's audit log reports an account that
+an exchange of 1.9.0 or earlier made for a person under the raw `sub`.
 
 ---
 

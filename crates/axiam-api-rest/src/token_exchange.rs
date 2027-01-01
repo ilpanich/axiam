@@ -15,16 +15,19 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axiam_auth::machine::{MachineAdmission, TokenPrincipal};
 use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
+use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::federation::SubjectTokenUse;
 use axiam_core::models::permission::PermissionEffect;
-use axiam_core::repository::{ExternalTokenReplayRepository, PermissionRepository, RoleRepository};
+use axiam_core::repository::{
+    AuditLogRepository, ExternalTokenReplayRepository, PermissionRepository, RoleRepository,
+};
 use axiam_federation::oidc::OidcFederationService;
-use axiam_federation::token_exchange::ExternalSubjectError;
+use axiam_federation::token_exchange::{DuplicateAccount, ExternalSubjectError};
 use axiam_oauth2::token_exchange::{
     ExternalSubjectRejection, ExternalSubjectResolver, ProvisionedAccount, ResolvedExternalSubject,
     SubjectLiveness, SubjectScopeAuthority,
@@ -102,20 +105,84 @@ where
 /// signature is checked, which user an `(issuer, sub)` pair means — belongs to
 /// [`OidcFederationService::verify_external_subject_token`], where it sits
 /// beside the login path that answers the same questions.
-pub struct FederationSubjectResolver<FC, FL, UR, RP> {
+pub struct FederationSubjectResolver<FC, FL, UR, RP, AR> {
     federation: OidcFederationService<FC, FL, UR>,
     replay: RP,
+    audit: AR,
+    /// What this process has reported already: the old link, and the account in
+    /// use beside it.
+    reported: Mutex<HashSet<(Uuid, Option<Uuid>)>>,
 }
 
-impl<FC, FL, UR, RP> FederationSubjectResolver<FC, FL, UR, RP> {
-    pub fn new(federation: OidcFederationService<FC, FL, UR>, replay: RP) -> Self {
-        Self { federation, replay }
+/// Audit action: a partner's token came from a person who still has an account
+/// that a token exchange before 1.10.0 made under the raw `sub` (TA-24).
+pub const AUDIT_DUPLICATE_ACCOUNT: &str = "federation.duplicate_account";
+
+/// How many reports one process remembers before it starts over.
+const MAX_REMEMBERED_REPORTS: usize = 10_000;
+
+impl<FC, FL, UR, RP, AR: AuditLogRepository> FederationSubjectResolver<FC, FL, UR, RP, AR> {
+    pub fn new(federation: OidcFederationService<FC, FL, UR>, replay: RP, audit: AR) -> Self {
+        Self {
+            federation,
+            replay,
+            audit,
+            reported: Mutex::default(),
+        }
+    }
+
+    /// Tell the administrator about an account an earlier exchange left behind:
+    /// one log line and one audit row, again only after a restart.
+    async fn report_duplicate(&self, tenant_id: Uuid, duplicate: DuplicateAccount) {
+        let key = (duplicate.federation_link_id, duplicate.account_in_use);
+        {
+            let mut reported = self.reported.lock().unwrap_or_else(|e| e.into_inner());
+            if reported.len() >= MAX_REMEMBERED_REPORTS {
+                reported.clear();
+            }
+            if !reported.insert(key) {
+                return;
+            }
+        }
+        tracing::warn!(
+            %tenant_id,
+            user_id = %duplicate.user_id,
+            federation_config_id = %duplicate.provider_id,
+            federation_link_id = %duplicate.federation_link_id,
+            account_in_use = ?duplicate.account_in_use,
+            "an earlier token exchange made this account under the provider's raw 'sub'; \
+             it is no longer used: move what it holds to the person's account and delete it"
+        );
+        if let Err(error) = self
+            .audit
+            .append(CreateAuditLogEntry {
+                tenant_id,
+                actor_id: Uuid::nil(),
+                actor_type: ActorType::System,
+                action: AUDIT_DUPLICATE_ACCOUNT.to_owned(),
+                resource_id: Some(duplicate.user_id),
+                outcome: AuditOutcome::Success,
+                ip_address: None,
+                metadata: Some(serde_json::json!({
+                    "user_id": duplicate.user_id,
+                    "existing_user_id": duplicate.account_in_use,
+                    "federation_config_id": duplicate.provider_id,
+                    "provider": duplicate.provider_name,
+                    "federation_link_id": duplicate.federation_link_id,
+                })),
+                organization_id: None,
+            })
+            .await
+        {
+            tracing::error!(%tenant_id, %error, "the duplicate-account audit row was not written");
+        }
     }
 }
 
-impl<FC, FL, UR, RP> ExternalSubjectResolver for FederationSubjectResolver<FC, FL, UR, RP>
+impl<FC, FL, UR, RP, AR> ExternalSubjectResolver for FederationSubjectResolver<FC, FL, UR, RP, AR>
 where
     RP: ExternalTokenReplayRepository,
+    AR: AuditLogRepository,
     FC: axiam_core::repository::FederationConfigRepository,
     FL: axiam_core::repository::FederationLinkRepository,
     UR: axiam_core::repository::UserRepository,
@@ -134,16 +201,27 @@ where
     > {
         Box::pin(async move {
             let now = chrono::Utc::now().timestamp();
-            match self
+            let mut duplicate = None;
+            let verified = self
                 .federation
-                .verify_external_subject_token(tenant_id, client_id, subject_token, now)
-                .await
-            {
+                .verify_external_subject_token(
+                    tenant_id,
+                    client_id,
+                    subject_token,
+                    now,
+                    &mut duplicate,
+                )
+                .await;
+            if let Some(duplicate) = duplicate {
+                self.report_duplicate(tenant_id, duplicate).await;
+            }
+            match verified {
                 Ok(s) => Ok(ResolvedExternalSubject {
                     issuer: s.issuer,
                     provider_id: s.provider_id,
                     provider_name: s.provider_name,
                     external_subject: s.external_subject,
+                    subject_claim: s.subject_claim,
                     user_id: s.user_id,
                     username: s.username,
                     mfa_enabled: s.mfa_enabled,
@@ -153,7 +231,18 @@ where
                     max_lifetime_secs: s.max_lifetime_secs,
                     single_use: s.single_use,
                 }),
-                Err(e) => Err(rejection(e)),
+                Err(e) => {
+                    // The caller learns no more than that the token is not
+                    // valid; the operator finds the reason here.
+                    tracing::info!(
+                        %tenant_id,
+                        client_id,
+                        reason = e.reason_code(),
+                        detail = ?e.to_string(),
+                        "external subject token refused"
+                    );
+                    Err(rejection(e))
+                }
             }
         })
     }
@@ -173,6 +262,7 @@ where
                     tenant_id,
                     subject.provider_id,
                     &subject.external_subject,
+                    subject.subject_claim.as_deref(),
                     subject.user_id,
                     new_account,
                 )
@@ -370,9 +460,10 @@ where
 }
 
 /// Boxed pair, as the exchange service takes them.
-pub fn external_collaborators<FC, FL, UR, RP, RR, PR>(
+pub fn external_collaborators<FC, FL, UR, RP, AR, RR, PR>(
     federation: OidcFederationService<FC, FL, UR>,
     replay: RP,
+    audit: AR,
     role_repo: RR,
     permission_repo: PR,
 ) -> (
@@ -384,11 +475,12 @@ where
     FL: axiam_core::repository::FederationLinkRepository + 'static,
     UR: axiam_core::repository::UserRepository + 'static,
     RP: ExternalTokenReplayRepository + 'static,
+    AR: AuditLogRepository + 'static,
     RR: RoleRepository + Send + Sync + 'static,
     PR: PermissionRepository + Send + Sync + 'static,
 {
     (
-        Arc::new(FederationSubjectResolver::new(federation, replay)),
+        Arc::new(FederationSubjectResolver::new(federation, replay, audit)),
         Arc::new(RbacScopeAuthority::new(role_repo, permission_repo)),
     )
 }

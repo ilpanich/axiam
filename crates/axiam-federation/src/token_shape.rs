@@ -56,6 +56,24 @@ pub(crate) fn refused_as_native_id_token(normalized: &str) -> bool {
     ACCESS_TOKEN_TYPES.contains(&normalized) || NEITHER_ACCESS_NOR_ID_TYPES.contains(&normalized)
 }
 
+/// Whether a token says by itself that it is an access token: the RFC 9068
+/// `typ`, the `Bearer` Keycloak writes into its `typ` claim, or the `scp` claim
+/// of Entra ID and Okta, which neither puts into an ID token.
+///
+/// X4 asks this only of a token addressed to a login client of the provider,
+/// which an ID token always is (H-090). Any other access token needs no mark.
+pub(crate) fn says_it_is_an_access_token(
+    header_typ: Option<&str>,
+    claim_typ: Option<&str>,
+    has_scp: bool,
+) -> bool {
+    has_scp
+        || [header_typ, claim_typ].into_iter().flatten().any(|typ| {
+            let typ = normalize_typ(typ);
+            ACCESS_TOKEN_TYPES.contains(&typ.as_str()) || typ == "bearer"
+        })
+}
+
 /// The largest time claim read: the end of the year 9999.
 const MAX_NUMERIC_DATE: f64 = 253_402_300_799.0;
 
@@ -100,6 +118,22 @@ mod tests {
         }
         for t in ACCESS_TOKEN_TYPES {
             assert!(!refused_as_subject_token(t) && refused_as_native_id_token(t));
+        }
+    }
+
+    /// H-090: only a mark that no ID token carries counts.
+    #[test]
+    fn only_a_mark_of_an_access_token_says_it_is_one() {
+        for (header, claim, scp) in [
+            (Some("application/at+jwt"), None, false),
+            (Some("JWT"), Some("at+jwt"), false),
+            (Some("JWT"), Some("Bearer"), false),
+            (None, None, true),
+        ] {
+            assert!(says_it_is_an_access_token(header, claim, scp));
+        }
+        for (header, claim) in [(None, None), (Some("JWT"), None), (Some("JWT"), Some("ID"))] {
+            assert!(!says_it_is_an_access_token(header, claim, false));
         }
     }
 

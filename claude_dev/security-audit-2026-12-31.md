@@ -861,6 +861,18 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-24 — One person, one account across federation doors
 
+> **EXECUTED (2027-01-01).** `axiam_federation::subject::identify` reads the subject for every OIDC and OAuth2 door: browser,
+> native, links and exchange. No migration: the raw `sub` is no longer a key. Without the mapped claim the exchange refuses.
+> Accounts that an earlier exchange made under the raw `sub` are reported (`federation.duplicate_account`, once per process),
+> not merged; a disabled one still stops the exchange (N-073, T-160). A token for a login client is an ID token unless it has
+> `at+jwt`, `Bearer` or `scp` (H-090, T-159).
+> Failed before, in `federation_one_account_test.rs`: `with_a_mapped_subject_both_doors_reach_one_account` (2 accounts, not 1),
+> `disabling_the_one_account_stops_both_doors` and `a_token_without_the_mapped_claim_...` (got past the subject check),
+> `a_sub_equal_to_somebodys_mapped_subject_...`, `an_account_of_an_earlier_exchange_...`, `an_id_token_without_a_marker_...`
+> (each 200), `a_mapped_subject_equal_to_an_old_raw_link_...` (signed in), `links_from_before_the_upgrade_keep_working` (no token).
+> Not foreseen: old accounts carry no mark, so they are recognised by their name; a provider that sends neither a name nor an
+> address makes the same kind by sign-in. Those people sign in as before, but the exchange refuses them until marked.
+
 **Origin:** #1163, H-088, H-090. **Where:** axiam. **Size:** M. **Model:** Opus (account identity, with existing duplicates).
 
 **Do:** Resolve the subject of a token exchange through the same mapping as the browser sign-in, and keep raw and mapped subjects in separate key spaces. Report existing duplicates to the administrator; do not merge them. Refuse an ID token whose audience is the provider's login client.

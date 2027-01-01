@@ -719,15 +719,21 @@ fn scim_photo(metadata: &serde_json::Value) -> Option<String> {
 /// The top-level `metadata` keys a provisioning source writes, which a person
 /// therefore does not write on the own account (TA-02, V-07): SCIM matches on
 /// `scim.externalId`, `scim` and `oidc` are the profile asserted to relying
-/// parties (directory sync writes `oidc.name`), and the last three record
+/// parties (directory sync writes `oidc.name`), and the last four record
 /// where a federated sign-in created the account.
-pub const PROVISIONED_METADATA_KEYS: [&str; 5] = [
+pub const PROVISIONED_METADATA_KEYS: [&str; 6] = [
     SCIM_METADATA_KEY,
     OIDC_METADATA_KEY,
     "federation_config_id",
     "external_subject",
     "provisioned_by",
+    SUBJECT_CLAIM_METADATA_KEY,
 ];
+
+/// The claim that the provider's mapping took the account's subject from, on an
+/// account made for a subject other than the provider's `sub` (TA-24). Accounts
+/// from before 1.10.0 have none.
+pub const SUBJECT_CLAIM_METADATA_KEY: &str = "external_subject_claim";
 
 /// Remove [`PROVISIONED_METADATA_KEYS`] from a `metadata` patch
 /// ([`UpdateUser::metadata`]), so that the stored values stay.

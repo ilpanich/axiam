@@ -75,8 +75,8 @@ A provisioning client finds a person by `userName` or `externalId`.
   only in case keep working: the exact spelling finds its own account, any other
   finds both.
 - On the own account, `PUT /api/v1/users/{id}` ignores `metadata.scim`,
-  `metadata.oidc`, `metadata.federation_config_id`, `metadata.external_subject`
-  and `metadata.provisioned_by`.
+  `metadata.oidc`, `metadata.federation_config_id`, `metadata.external_subject`,
+  `metadata.external_subject_claim` and `metadata.provisioned_by`.
 - Nobody changes the own `username` once the tenant has an enabled directory, a
   SCIM token that is neither revoked nor expired, or an account that SCIM or a
   directory wrote. A client that signs in with OAuth2 only is therefore seen from

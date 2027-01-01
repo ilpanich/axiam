@@ -691,6 +691,7 @@ pub async fn complete_offer<C: Connection + Clone>(
         email: Some(offer.external_email.clone()),
         email_verified: false,
         display_name: offer.external_name.clone(),
+        ..MappedIdentity::default()
     };
     let bound = bind_identity(
         &state,

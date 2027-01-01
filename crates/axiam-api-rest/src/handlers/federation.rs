@@ -2705,6 +2705,7 @@ pub async fn saml_acs<C: Connection + Clone>(
         email,
         email_verified: false,
         display_name: verified.display_name.clone(),
+        ..Default::default()
     };
     let (link, _already) = super::federation_account_links::bind_identity(
         &state,

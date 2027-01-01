@@ -75,6 +75,12 @@ row `federation.identity_source_changed` records a change of `metadata_url`,
 the `external_subject` mapping, with the old and new host of a URL. To move to
 another identity provider, create a new configuration instead.
 
+The mapped subject is the key of a link for every door: the browser and native
+sign-in, the links people make, and the
+[token exchange](../api/federated-token-exchange.md#which-subject-is-looked-up).
+The provider's raw `sub` is never looked up beside it. (SAML providers are linked
+by the `NameID`, whatever the mapping says.)
+
 ## Changing where, or how, a stored secret is used
 
 A provider's stored client secret never follows a change made without it. Moving

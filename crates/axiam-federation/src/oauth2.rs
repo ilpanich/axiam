@@ -39,7 +39,7 @@
 use axiam_auth::new_account::NewAccountGate;
 use axiam_core::at_rest::Location;
 use axiam_core::models::federation::{FederationConfig, FederationProtocol, ProviderKind};
-use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
+use axiam_core::models::federation_claims::MappedIdentity;
 use axiam_core::repository::{
     FederationConfigRepository, FederationLinkRepository, UserRepository,
 };
@@ -51,6 +51,7 @@ use crate::credentialed_fetch::redirect_refusal;
 use crate::error::FederationError;
 use crate::oidc::{AuthorizationUrl, FederationCallbackResult, OidcFederationService};
 use crate::secrets::decrypt_client_secret_or_legacy;
+use crate::subject::identify;
 
 /// Cap on a token or userinfo response body.
 ///
@@ -326,12 +327,11 @@ where
             .await?;
         }
 
-        let identity = map_identity(config.provider_kind, &config.attribute_map, &claims)
-            .ok_or_else(|| {
-                FederationError::UserinfoUnusable(
-                    "no external subject could be mapped from the response".into(),
-                )
-            })?;
+        let identity = identify(config, &claims).ok_or_else(|| {
+            FederationError::UserinfoUnusable(
+                "no external subject could be mapped from the response".into(),
+            )
+        })?;
 
         // The rule, applied uniformly across every OAuth2 provider rather than
         // only GitHub: an address the provider has not affirmatively marked
@@ -738,7 +738,7 @@ mod tests {
         let c = oauth2_config(ProviderKind::Github);
         let claims = serde_json::json!({"login": "octocat", "email": "a@b.test"});
         assert!(
-            map_identity(c.provider_kind, &c.attribute_map, &claims).is_none(),
+            identify(&c, &claims).is_none(),
             "no `id` means no subject, and no subject means no identity"
         );
     }
@@ -753,7 +753,7 @@ mod tests {
             "email": "octocat@users.noreply.github.com",
             "email_verified": true,
         });
-        let m: MappedIdentity = map_identity(c.provider_kind, &c.attribute_map, &claims).unwrap();
+        let m: MappedIdentity = identify(&c, &claims).unwrap();
         assert_eq!(m.external_subject, "583231");
         assert_eq!(m.username.as_deref(), Some("octocat"));
         assert!(m.email_verified);

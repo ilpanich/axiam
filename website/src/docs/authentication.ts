@@ -1210,13 +1210,17 @@ const responseJson = assertion.toJSON();   // → back to the SDK, unchanged`,
         rows: [
           [
             "`linked_only`",
-            "**The default.** Refuse an external subject with no existing link. The user must already have signed in through that provider, or been linked by an administrator, before a partner token buys anything.",
+            "**The default.** Refuse an external subject with no existing link. The user must already have signed in through that provider, or have linked it to their account, before a partner token buys anything.",
           ],
           [
             "`jit_provision`",
             "Provision an AXIAM user on first sight. Audited as such — that record is the only place a partner IdP's creation of a local user is visible.",
           ],
         ],
+      },
+      {
+        type: "p",
+        text: "The exchange reads the person's subject as sign-in does, through the provider's `external_subject` mapping, so one person has one account in both. The partner's access tokens must carry the mapped claim; AXIAM does not fall back to `sub`. A token addressed to a login client of the provider is refused as an ID token unless it says that it is an access token.",
       },
       {
         type: "note",

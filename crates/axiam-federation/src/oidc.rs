@@ -14,9 +14,9 @@ use axiam_core::models::directory_profile::clean_display_name;
 use axiam_core::models::federation::{
     FederationConfig, FederationLink, FederationProtocol, ProviderKind,
 };
-use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
+use axiam_core::models::federation_claims::MappedIdentity;
 use axiam_core::models::tenant::SharedTenantAdmission;
-use axiam_core::models::user::{PLACEHOLDER_EMAIL_DOMAIN, User};
+use axiam_core::models::user::{PLACEHOLDER_EMAIL_DOMAIN, SUBJECT_CLAIM_METADATA_KEY, User};
 use axiam_core::repository::{
     FederationConfigRepository, FederationLinkRepository, UserRepository,
 };
@@ -32,6 +32,7 @@ use crate::error::FederationError;
 use crate::jwks_cache::JwksCache;
 use crate::provisioning::{NewAccount, Provisioning};
 use crate::secrets::decrypt_client_secret_or_legacy;
+use crate::subject::identify;
 use crate::token_shape::numeric_date;
 // X4: the unverified-issuer reader is shared with `axiam-oauth2`'s exchange
 // grant, so it lives in `axiam-auth` (the crate both depend on) rather than
@@ -781,12 +782,11 @@ where
         // H-066: only the signed claims are mapped. An unsigned value could
         // otherwise become an address, or — through a map that reads the
         // username or the subject from `name` or `email` — an identity.
-        let mut identity = map_identity(config.provider_kind, &config.attribute_map, &verified.raw)
-            .ok_or_else(|| {
-                FederationError::IdTokenValidationFailed(
-                    "no external subject could be mapped from the ID token".into(),
-                )
-            })?;
+        let mut identity = identify(config, &verified.raw).ok_or_else(|| {
+            FederationError::IdTokenValidationFailed(
+                "no external subject could be mapped from the ID token".into(),
+            )
+        })?;
 
         if identity.display_name.is_none() {
             identity.display_name = extra_claims.and_then(unsigned_display_name);
@@ -1132,6 +1132,7 @@ where
             email: claims.email.clone(),
             email_verified: claims.email_verified.unwrap_or(false),
             display_name: claims.name.clone(),
+            ..MappedIdentity::default()
         };
         self.provision_or_link_identity(tenant_id, config_id, &identity, &NewAccountGate::open())
             .await
@@ -1173,7 +1174,7 @@ where
     /// because it named the subject before asking for the account. It
     /// resolves its subject through this function rather than a parallel one,
     /// so a partner token and a browser login can never disagree about which
-    /// AXIAM user an `(issuer, sub)` pair means.
+    /// AXIAM user a provider's subject means.
     pub(crate) async fn provision_or_link_identity_as(
         &self,
         tenant_id: Uuid,
@@ -1197,12 +1198,19 @@ where
         if let Some(ref display_name) = identity.display_name {
             metadata["display_name"] = serde_json::Value::String(display_name.clone());
         }
+        if let Some(ref claim) = identity.subject_claim {
+            metadata[SUBJECT_CLAIM_METADATA_KEY] = serde_json::Value::String(claim.clone());
+        }
         Provisioning {
             link_repo: &self.federation_link_repo,
             user_repo: &self.user_repo,
             tenant_id,
             config_id,
             external_subject: subject,
+            // Who has a name or an address at the provider had their account
+            // named after it.
+            refuse_raw_link: identity.raw_links
+                && (identity.email.is_some() || identity.username.is_some()),
         }
         .link_or_create(
             NewAccount {

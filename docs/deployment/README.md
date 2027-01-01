@@ -2296,6 +2296,13 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   legitimately runs longer than five minutes, if your directory's identifier attribute is free text and changed its
   case (link those accounts again), or if automation sends resource ids that do not exist. Set `host:port` entries
   in `AXIAM__PKI__SSRF_ALLOWED_HOSTS` only once every replica runs 1.10.0: an older one refuses the host.
+- **One account per person in token exchange.** The exchange of a partner's token now reads the subject through the
+  provider's `external_subject` mapping, as sign-in does, and no longer uses the accounts it had made under the raw
+  `sub`. It also refuses a token addressed to a login client of the provider that does not say it is an access token,
+  even where that client is in `accepted_audiences`. Providers without such a mapping and with an audience of their
+  own see no change. **Act** if a provider has both that mapping and token exchange: see
+  [below](#accounts-that-token-exchange-made-beside-a-mapping). **Act** if `accepted_audiences` names a login
+  client: [have the access tokens marked or issued for an API](../api/federated-token-exchange.md#why-there-is-no-accept-any-audience).
 
 ### Who vouches for an email address
 
@@ -2340,6 +2347,47 @@ another letter case.
 
 While both versions run side by side, an address that a 1.9.0 replica writes
 carries no record. It is held back until it is verified or written again.
+
+### Accounts that token exchange made beside a mapping
+
+This concerns only providers with token exchange whose `attribute_map` takes `external_subject` from a claim other
+than `sub`. Up to 1.9.0 a browser sign-in linked a person under that claim and the exchange under the raw `sub`, so
+with `jit_provision` one person could have two accounts. From 1.10.0 both use the mapped subject. There is no data
+migration, and AXIAM neither merges nor links anything.
+
+What a person meets in a token exchange after the upgrade:
+
+| Their accounts | Result |
+|---|---|
+| One that sign-in uses | The exchange uses it. Before, it was refused or made a second account |
+| Both | The exchange uses the one that sign-in uses, **with the rights of that account**. What was assigned to the other one no longer counts |
+| Only one that an earlier exchange made | Refused (`invalid_grant`), and no further account is made, until the old account is deleted or the person has signed in once |
+| One made by an earlier exchange and since disabled or locked | Refused, as before, until it is deleted |
+| Any, but the access token lacks the mapped claim | Refused |
+
+Before the upgrade, check that the partner's **access** tokens carry the mapped claim. Afterwards, look for the audit
+rows `federation.duplicate_account` (and the same warning in the server log): one appears when a person with an old
+account exchanges a token. It names the old account (`user_id`), its link (`federation_link_id`) and the account in
+use (`existing_user_id`). Give the account in use the roles it should have, then delete the old one. The old accounts
+are named `federated-<provider id>-<sub>`. To list them all at once, search the users for `federated-<provider id>-`;
+an account that carries `metadata.external_subject_claim` was made by 1.10.0 and is in order.
+
+Links that sign-in made keep working. Two cases are refused, because the stored data cannot tell whose account it is:
+
+- Somebody signs in whose mapped subject equals the raw `sub` under which an old account is linked. The sign-in is
+  answered with `409` and a warning in the log. Delete the old account.
+- A person whose provider sends neither a name nor an address has an account that looks like one of the exchange's.
+  They go on signing in, but a token exchange is refused (`reason` `subject_conflict` in the log). When you have
+  checked that the account is theirs, set its `metadata.external_subject_claim` to the name of the mapped claim. If
+  the provider starts to send a name or an address, their sign-in needs this too.
+
+In a rolling upgrade a replica of 1.9.0 still uses the raw `sub` and can make another such account. It is reported
+like the others.
+
+AXIAM recognises an old account by its name, and only while the provider has `accepted_audiences`. Deal with these
+accounts before you rename them or empty that list. One that somebody has renamed, or that a `user.pre_create` reactor
+named, is neither reported nor refused: find it by `metadata.provisioned_by` `oidc_federation` and a
+`metadata.external_subject` that is a raw `sub`.
 
 ### Expired client certificates
 

@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::error::{FederationError, LinkCandidate};
 use crate::oidc::FederationCallbackResult;
+use crate::subject::made_under_raw_subject;
 
 /// How many variants of a taken username a first federated sign-in tries.
 const USERNAME_VARIANT_ATTEMPTS: u32 = 3;
@@ -34,6 +35,9 @@ pub(crate) struct Provisioning<'a, FL, UR> {
     pub(crate) tenant_id: Uuid,
     pub(crate) config_id: Uuid,
     pub(crate) external_subject: &'a str,
+    /// Refuse an account that the token exchange of an earlier release made for
+    /// whoever has this value as raw `sub` ([`made_under_raw_subject`]).
+    pub(crate) refuse_raw_link: bool,
 }
 
 /// The account to create for an identity that has none.
@@ -88,6 +92,22 @@ where
                             "Failed to fetch linked user: {e}"
                         ))
                     })?;
+
+                if self.refuse_raw_link && made_under_raw_subject(&link, &user) {
+                    warn!(
+                        %tenant_id,
+                        federation_config_id = %self.config_id,
+                        federation_link_id = %link.id,
+                        user_id = %user.id,
+                        "federated sign-in refused: the subject is linked to an account that \
+                         an earlier token exchange made for a person whose 'sub' has this \
+                         value; delete that account or its link to let this person in"
+                    );
+                    return Err(FederationError::ProvisioningConflict {
+                        reason: "the subject is the raw 'sub' of another account's link".into(),
+                        candidate: None,
+                    });
+                }
 
                 info!(
                     tenant_id = %tenant_id,

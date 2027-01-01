@@ -51,6 +51,8 @@ pub mod saml_metadata;
 /// URL/X.509 parsing, so it is not behind the `saml` feature.
 pub mod saml_sp;
 pub mod secrets;
+/// The one answer to which subject a person is linked under.
+pub(crate) mod subject;
 /// X4 — verifying an external IdP's token as an RFC 8693 subject token.
 pub mod token_exchange;
 /// The ID-token / access-token shape markers X4 and native sign-in share.

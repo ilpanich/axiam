@@ -51,7 +51,7 @@
 //!    presentation through any tenant or configuration is refused, and a store
 //!    that cannot record refuses too.
 //! 7. **Subject**: the browser login's resolution, unchanged —
-//!    `map_identity(provider_kind, attribute_map, claims)` and then
+//!    `subject::identify(config, claims)` and then
 //!    `provision_or_link_identity`, provisioning on first sign-in, adopting no
 //!    email as verified; then `account_may_be_issued_a_token`. A first sign-in whose mapped
 //!    username or email another account holds is the generic refusal
@@ -101,7 +101,6 @@
 use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::{FederationConfig, FederationProtocol, ProviderKind};
-use axiam_core::models::federation_claims::map_identity;
 use axiam_core::repository::{
     FederationConfigRepository, FederationLinkRepository, ProviderIdTokenReplayRepository,
     TenantRepository, UserRepository,
@@ -116,6 +115,7 @@ use crate::oidc::{
     CLOCK_SKEW_LEEWAY_SECS, IdTokenCheckError, OidcFederationService, upstream_instant,
 };
 use crate::provider_resolution::effective_providers;
+use crate::subject::identify;
 use crate::token_exchange::flatten_audience;
 use crate::token_shape;
 use crate::token_shape::numeric_date;
@@ -867,8 +867,7 @@ where
         // attribute map over the verified claims, then the same link-or-
         // provision function. A native sign-in and a browser login with the
         // same claims are the same user.
-        let identity = map_identity(config.provider_kind, &config.attribute_map, raw)
-            .ok_or(NativeLoginError::SubjectUnmapped)?;
+        let identity = identify(&config, raw).ok_or(NativeLoginError::SubjectUnmapped)?;
         let upstream_auth_time = upstream_instant(claims.auth_time);
 
         Ok(NativeLinkIdentity {

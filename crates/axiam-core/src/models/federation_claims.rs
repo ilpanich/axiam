@@ -204,7 +204,7 @@ pub fn default_attribute_map(kind: ProviderKind) -> &'static [(&'static str, &'s
 /// `GET /user/emails` and writes it into the userinfo object under the ordinary
 /// `email` / `email_verified` keys before mapping runs. That keeps one syntax:
 /// a default map and an operator's custom map both name `email`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MappedIdentity {
     /// The external subject identifier. Without it there is no identity, which
     /// is why [`map_identity`] returns `None` rather than a partial result.
@@ -219,20 +219,21 @@ pub struct MappedIdentity {
     /// Human-readable name, if supplied. Stored in the user's `metadata` —
     /// `User` has no column for it.
     pub display_name: Option<String>,
+    /// The claim `external_subject` was read from, where its value is not the
+    /// provider's own `sub`. Recorded on an account made for it.
+    pub subject_claim: Option<String>,
+    /// Whether links under the raw `sub` may be stored beside this subject: the
+    /// token exchange of 1.9.0 and earlier wrote them.
+    pub raw_links: bool,
 }
 
-/// Resolve one AXIAM field from the map (or the per-kind default), against a
-/// claims object.
-///
-/// Returns `None` when the field has no mapping, when the path is absent from
-/// the claims, or when the value present is not something a string can be made
-/// of (an array or an object).
-pub fn resolve_field(
+/// The claim path (or `@` literal) that the map, or the per-kind default, names
+/// for an AXIAM field.
+pub fn claim_path<'a>(
     kind: ProviderKind,
-    attribute_map: &Value,
-    claims: &Value,
+    attribute_map: &'a Value,
     field: &str,
-) -> Option<String> {
+) -> Option<&'a str> {
     // The canonical name first, then each deprecated alias in the table's own
     // order. Iterating the JSON object instead would make precedence depend on
     // key ordering — which for `serde_json`'s default map is alphabetical, and
@@ -249,14 +250,27 @@ pub fn resolve_field(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let path = match configured {
-        Some(p) => p,
-        None => default_attribute_map(kind)
+    configured.or_else(|| {
+        default_attribute_map(kind)
             .iter()
             .find(|(f, _)| *f == field)
-            .map(|(_, p)| *p)?,
-    };
+            .map(|(_, p)| *p)
+    })
+}
 
+/// Resolve one AXIAM field from the map (or the per-kind default), against a
+/// claims object.
+///
+/// Returns `None` when the field has no mapping, when the path is absent from
+/// the claims, or when the value present is not something a string can be made
+/// of (an array or an object).
+pub fn resolve_field(
+    kind: ProviderKind,
+    attribute_map: &Value,
+    claims: &Value,
+    field: &str,
+) -> Option<String> {
+    let path = claim_path(kind, attribute_map, field)?;
     if let Some(literal) = path.strip_prefix(LITERAL_PREFIX) {
         let literal = literal.trim();
         return (!literal.is_empty()).then(|| literal.to_string());
@@ -333,6 +347,7 @@ pub fn map_identity(
             .as_deref()
             .is_some_and(is_affirmative),
         display_name: resolve_field(kind, attribute_map, claims, "display_name"),
+        ..MappedIdentity::default()
     })
 }
 

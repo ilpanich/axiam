@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the HTTP database engine too (`AXIAM__DB__HTTP_REQUEST_DEADLINE_SECS`, 300 s). The plaintext gRPC listener waits
   instead of spinning when no file descriptor is free. The audit row of a client ID metadata document holds at
   most 256 bytes of its URL.
+- **Breaking.** The exchange of a partner's token reads the person's subject through the provider's `attribute_map`, as
+  sign-in does (#1163). Until now it ignored an `external_subject` mapping and used the raw `sub`, so one person could
+  have two accounts, and disabling one left the other usable. A token without the mapped claim is refused. Accounts
+  that the exchange made under the raw `sub` are no longer used; each is reported in the audit log
+  (`federation.duplicate_account`) and none is merged. A token addressed to a login client of the provider is refused
+  as an ID token unless it says that it is an access token, also where that client is in `accepted_audiences`.
+  Providers without a mapping, with an audience of their own, are not affected.
 - Notification rules were silent for four acts: a password refused over gRPC `ValidateCredentials` now raises
   `login_failure`; a user created, changed or deleted over SCIM raises `user_created`, `user_updated` or
   `user_deleted`; and a passkey or security key registered on an account, a factor removed and an

@@ -21,14 +21,17 @@
 //! JWKS cache with its kid-rollover behaviour, the SSRF guard, and the JIT
 //! provisioning path. Re-implementing any of them next to the token endpoint
 //! would create a second place where "which user is this" can be answered, and
-//! the two would drift. The exchange path resolves subjects through the *same*
-//! `provision_or_link_identity` a browser login uses.
+//! the two would drift. The exchange path reads the subject with the *same*
+//! `subject::identify` and resolves it through the same `provision_or_link_identity`
+//! a browser login uses.
 
 use axiam_auth::new_account::NewAccountGate;
 use axiam_auth::service::account_may_be_issued_a_token;
 use axiam_auth::sign_in_refusal::refusal_of;
 use axiam_core::error::AxiamError;
-use axiam_core::models::federation::{FederationConfig, SubjectMapping, SubjectTokenUse};
+use axiam_core::models::federation::{
+    FederationConfig, FederationLink, SubjectMapping, SubjectTokenUse,
+};
 use axiam_core::models::federation_claims::MappedIdentity;
 use axiam_core::models::sign_in_refusal::SignInRefusal;
 use axiam_core::models::user::User;
@@ -46,7 +49,8 @@ use crate::oidc::{
     OidcFederationService, find_jwk, map_algorithm_strings, reject_alg_none_raw,
     unverified_issuer_of,
 };
-use crate::token_shape::numeric_date;
+use crate::subject::{identify, made_under_raw_subject};
+use crate::token_shape::{numeric_date, says_it_is_an_access_token};
 
 /// Clock-skew tolerance, matching the OIDC login path (D-05 / REQ-5).
 const LEEWAY_SECS: u64 = crate::oidc::CLOCK_SKEW_LEEWAY_SECS;
@@ -124,9 +128,11 @@ pub struct ExternalSubject {
     pub issuer: String,
     pub provider_id: Uuid,
     pub provider_name: String,
-    /// The partner-local subject identifier (`sub`). Audit only — never a key
-    /// for anything downstream.
+    /// The subject the provider's mapping names, which the account is linked
+    /// under.
     pub external_subject: String,
+    /// The claim it was read from, where its value is not the token's `sub`.
+    pub subject_claim: Option<String>,
     pub user_id: Uuid,
     /// The resolved user's username, for the `login.post_auth` payload the
     /// token endpoint sends (SB-18, N17).
@@ -162,6 +168,19 @@ pub struct ProvisionedSubject {
     pub newly_provisioned: bool,
 }
 
+/// An account that the exchange of 1.9.0 or earlier made for a person under
+/// their raw `sub`, although the provider's mapping names another claim.
+/// Reported to the administrator; nothing uses, merges or links it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateAccount {
+    pub user_id: Uuid,
+    pub federation_link_id: Uuid,
+    pub provider_id: Uuid,
+    pub provider_name: String,
+    /// The account linked to the person's mapped subject, if there is one.
+    pub account_in_use: Option<Uuid>,
+}
+
 /// Why an external subject token was refused.
 ///
 /// Split by *what the operator should do about it* rather than by which check
@@ -184,6 +203,12 @@ pub enum ExternalSubjectError {
     /// The `(provider, sub)` pair has no AXIAM user and the provider is
     /// configured `linked_only`.
     SubjectNotLinked,
+    /// The token has no usable value for the claim the provider's mapping takes
+    /// the subject from.
+    SubjectUnmapped,
+    /// The subject's link, or the person's only account, is one that an earlier
+    /// exchange made under a raw `sub` ([`DuplicateAccount`]).
+    SubjectConflict,
     /// A user exists but is not in a state that may hold a token. Carries what
     /// the audit trail is told about it.
     UserNotActive(Box<SignInRefusal>),
@@ -203,6 +228,14 @@ impl std::fmt::Display for ExternalSubjectError {
             }
             Self::Rejected(why) => write!(f, "external subject token rejected: {why}"),
             Self::SubjectNotLinked => write!(f, "external subject is not linked to an AXIAM user"),
+            Self::SubjectUnmapped => {
+                write!(f, "the token lacks the claim the subject is mapped from")
+            }
+            Self::SubjectConflict => write!(
+                f,
+                "the person's only account, or the one linked to the subject, appears to be \
+                 made by an earlier token exchange for a raw 'sub'"
+            ),
             Self::UserNotActive(_) => write!(f, "the linked AXIAM user is not active"),
             Self::ReactorDenied => write!(f, "a reactor refused the account"),
             Self::Server(m) => write!(f, "{m}"),
@@ -222,6 +255,8 @@ impl ExternalSubjectError {
             Self::ClientNotAllowed => "client_not_allowed",
             Self::Rejected(_) => "token_rejected",
             Self::SubjectNotLinked => "subject_not_linked",
+            Self::SubjectUnmapped => "subject_unmapped",
+            Self::SubjectConflict => "subject_conflict",
             Self::UserNotActive(_) => "user_not_active",
             Self::ReactorDenied => "reactor_denied",
             Self::Server(_) => "server_error",
@@ -347,6 +382,32 @@ fn reject_wrong_token_kind(
     Ok(())
 }
 
+/// Refuse a token addressed to a client people sign in with, unless it says
+/// that it is an access token (H-090).
+///
+/// An ID token need not carry any of the markers above, but its audience is
+/// always the login client it was issued to. Listing that client in
+/// `accepted_audiences` does not make its ID tokens access tokens.
+fn reject_login_client_audience(
+    claims: &ExternalClaims,
+    header_typ: Option<&str>,
+    audiences: &[String],
+    config: &FederationConfig,
+) -> Result<(), ExternalSubjectError> {
+    let for_a_login_client = audiences
+        .iter()
+        .any(|aud| *aud == config.client_id || config.native_login.client_ids.contains(aud));
+    if for_a_login_client
+        && !says_it_is_an_access_token(header_typ, claims.typ.as_deref(), claims.scp.is_some())
+    {
+        return Err(ExternalSubjectError::rejected(
+            "the token is addressed to a login client of the provider and does not say \
+             that it is an access token, so it is taken for an ID token",
+        ));
+    }
+    Ok(())
+}
+
 /// Test seam for the cross-module shape tests in `crate::native_login`: does
 /// X4's kind check refuse this claim set? Deserialized exactly as a verified
 /// subject token's claims are.
@@ -444,6 +505,9 @@ where
     /// Verify an external IdP's token and resolve it to an AXIAM subject.
     /// Writes nothing.
     ///
+    /// `duplicate` is set, whatever the answer, when the person also has an
+    /// account that an earlier release made under the raw `sub`.
+    ///
     /// The pipeline order is normative and is reproduced in the design doc's
     /// §"Validation pipeline". Two orderings in particular are load-bearing:
     ///
@@ -461,6 +525,7 @@ where
         client_id: &str,
         token: &str,
         now: i64,
+        duplicate: &mut Option<DuplicateAccount>,
     ) -> Result<ExternalSubject, ExternalSubjectError> {
         // --- 1. Which provider claims this issuer? -------------------------
         // No readable `iss` is indistinguishable, from the caller's side, from
@@ -542,7 +607,9 @@ where
         validation.set_required_spec_claims(&["iss", "aud", "exp", "iat"]);
         validation.leeway = LEEWAY_SECS;
 
-        let claims = decode::<ExternalClaims>(token, &decoding_key, &validation)
+        // The open object, for the provider's mapping, then narrowed: one
+        // verified set of claims.
+        let raw = decode::<serde_json::Value>(token, &decoding_key, &validation)
             .map_err(|e| {
                 use jsonwebtoken::errors::ErrorKind;
                 match e.kind() {
@@ -553,6 +620,8 @@ where
                 }
             })?
             .claims;
+        let claims: ExternalClaims = serde_json::from_value(raw.clone())
+            .map_err(|e| ExternalSubjectError::rejected(format!("claims are not usable: {e}")))?;
 
         // --- 3. Claims the decoder does not police --------------------------
         if claims.ext_exchange.is_some() {
@@ -576,6 +645,7 @@ where
                 "the token's audience is not accepted by this provider's configuration",
             ));
         }
+        reject_login_client_audience(&claims, header.typ.as_deref(), &audiences, &config)?;
 
         let subject_exp =
             exp.ok_or_else(|| ExternalSubjectError::rejected("token has no 'exp' claim"))?;
@@ -597,31 +667,52 @@ where
         // account it *would* get, and [`Self::provision_external_subject`]
         // creates it once the caller's `login.post_auth` gate has let that
         // sign-in pass (H-153): a veto must leave nothing behind.
-        let link = match self
-            .federation_link_repo_ref()
-            .get_by_external_subject(tenant_id, config.id, &claims.sub)
-            .await
-        {
-            Ok(link) => Some(link),
-            Err(AxiamError::NotFound { .. }) => None,
-            Err(other) => return Err(ExternalSubjectError::Server(other.to_string())),
+        let identity = identify(&config, &raw).ok_or(ExternalSubjectError::SubjectUnmapped)?;
+        let account = self
+            .linked_account(tenant_id, config.id, &identity.external_subject)
+            .await?;
+
+        // TA-24: an account that an earlier release made for this person under
+        // the raw `sub`. It is not used again, but who was stopped by disabling
+        // it stays stopped.
+        let under_raw_sub = if identity.raw_links {
+            match self.linked_account(tenant_id, config.id, &claims.sub).await {
+                Err(ExternalSubjectError::SubjectNotLinked) => None,
+                other => other?,
+            }
+        } else {
+            None
         };
-        let (user_id, username, mfa_enabled, account_exists) = match link {
-            Some(link) => {
-                let user = self
-                    .user_repo_ref()
-                    .get_by_id(tenant_id, link.user_id)
-                    .await
-                    .map_err(|e| match e {
-                        AxiamError::NotFound { .. } => ExternalSubjectError::SubjectNotLinked,
-                        other => ExternalSubjectError::Server(other.to_string()),
-                    })?;
+        if let Some((link, user)) = under_raw_sub
+            && made_under_raw_subject(&link, &user)
+            && account.as_ref().is_none_or(|(_, used)| used.id != user.id)
+        {
+            *duplicate = Some(DuplicateAccount {
+                user_id: user.id,
+                federation_link_id: link.id,
+                provider_id: config.id,
+                provider_name: config.provider.clone(),
+                account_in_use: account.as_ref().map(|(_, used)| used.id),
+            });
+            account_usable(&user)?;
+            if account.is_none() {
+                return Err(ExternalSubjectError::SubjectConflict);
+            }
+        }
+
+        let (user_id, username, mfa_enabled, account_exists) = match account {
+            // Made for the person whose raw `sub` this value is, as far as the
+            // stored rows tell: refused, since a partner's token seldom says more.
+            Some((link, user)) if identity.raw_links && made_under_raw_subject(&link, &user) => {
+                return Err(ExternalSubjectError::SubjectConflict);
+            }
+            Some((_, user)) => {
                 account_usable(&user)?;
                 (user.id, user.username, user.mfa_enabled, true)
             }
             None if trust.subject_mapping == SubjectMapping::JitProvision => (
                 axiam_core::id::new_id(),
-                crate::oidc::unmapped_username(config.id, &claims.sub),
+                crate::oidc::unmapped_username(config.id, &identity.external_subject),
                 false,
                 false,
             ),
@@ -635,7 +726,8 @@ where
             issuer: claimed_issuer,
             provider_id: config.id,
             provider_name: config.provider.clone(),
-            external_subject: claims.sub,
+            external_subject: identity.external_subject,
+            subject_claim: identity.subject_claim,
             user_id,
             username,
             mfa_enabled,
@@ -645,6 +737,34 @@ where
             max_lifetime_secs: trust.max_lifetime_secs,
             single_use,
         })
+    }
+
+    /// The link stored under `subject` at the provider, and its account.
+    async fn linked_account(
+        &self,
+        tenant_id: Uuid,
+        provider_id: Uuid,
+        subject: &str,
+    ) -> Result<Option<(FederationLink, User)>, ExternalSubjectError> {
+        let server = |e: AxiamError| ExternalSubjectError::Server(e.to_string());
+        let link = match self
+            .federation_link_repo_ref()
+            .get_by_external_subject(tenant_id, provider_id, subject)
+            .await
+        {
+            Ok(link) => link,
+            Err(AxiamError::NotFound { .. }) => return Ok(None),
+            Err(other) => return Err(server(other)),
+        };
+        match self
+            .user_repo_ref()
+            .get_by_id(tenant_id, link.user_id)
+            .await
+        {
+            Ok(user) => Ok(Some((link, user))),
+            Err(AxiamError::NotFound { .. }) => Err(ExternalSubjectError::SubjectNotLinked),
+            Err(other) => Err(server(other)),
+        }
     }
 
     /// Create the account of a subject [`Self::verify_external_subject_token`]
@@ -660,16 +780,20 @@ where
         tenant_id: Uuid,
         provider_id: Uuid,
         external_subject: &str,
+        subject_claim: Option<&str>,
         user_id: Uuid,
         new_account: &NewAccountGate,
     ) -> Result<ProvisionedSubject, ExternalSubjectError> {
-        // The standard mapping of a token that carries nothing but `sub`.
+        // A partner's token names the person, and nothing else of it is stored.
         let identity = MappedIdentity {
             external_subject: external_subject.to_owned(),
-            username: None,
-            email: None,
-            email_verified: false,
-            display_name: None,
+            username: Some(crate::oidc::unmapped_username(
+                provider_id,
+                external_subject,
+            )),
+            subject_claim: subject_claim.map(str::to_owned),
+            raw_links: subject_claim.is_some(),
+            ..MappedIdentity::default()
         };
         let provision = || {
             self.provision_or_link_identity_as(
@@ -869,6 +993,8 @@ mod tests {
                 "token_rejected",
             ),
             (ExternalSubjectError::SubjectNotLinked, "subject_not_linked"),
+            (ExternalSubjectError::SubjectUnmapped, "subject_unmapped"),
+            (ExternalSubjectError::SubjectConflict, "subject_conflict"),
             (user_not_active(), "user_not_active"),
             (
                 ExternalSubjectError::Server("db down".into()),

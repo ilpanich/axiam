@@ -186,8 +186,11 @@ pub struct ResolvedExternalSubject {
     pub issuer: String,
     pub provider_id: Uuid,
     pub provider_name: String,
-    /// The partner-local `sub`. Audit only.
+    /// The subject the provider's mapping names, which the account is linked
+    /// under.
     pub external_subject: String,
+    /// The claim it was read from, where its value is not the token's `sub`.
+    pub subject_claim: Option<String>,
     pub user_id: Uuid,
     /// The resolved user's username, for the `login.post_auth` payload (SB-18).
     pub username: String,
@@ -2231,6 +2234,7 @@ mod tests {
                 provider_id: Uuid::new_v4(),
                 provider_name: "PartnerIdP".into(),
                 external_subject: "partner-user-1".into(),
+                subject_claim: None,
                 user_id: Uuid::new_v4(),
                 username: "partner-user".into(),
                 mfa_enabled: false,

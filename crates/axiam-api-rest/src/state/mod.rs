@@ -509,6 +509,7 @@ impl<C: Connection + Clone> AppState<C> {
         let (resolver, authority) = crate::token_exchange::external_collaborators(
             federation,
             self.federation.external_token_replay_repo.clone(),
+            self.audit_repo.clone(),
             self.role_repo.clone(),
             self.permission_repo.clone(),
         );

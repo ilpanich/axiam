@@ -242,6 +242,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-18 | Correct texts and drop unused features | M-8, X-01, X-02 | axiam | S | – | **Sonnet** |
 | TA-19 | Withdrawing consent ends the application's access | F-07 | axiam | M | yes | **Opus** |
 | TA-51 | Bound the body drain of a refused gRPC call | A-01 (TA-38) | axiam | S | – | **Opus** |
+| TA-52 | Keep gRPC up when descriptors run out | A-02 (TA-38) | axiam | S | – | **Opus** |
 | | **Wave 2: open issues and residuals** | | | | | |
 | TA-20 | Make cached authority trustworthy | #1176, H-035 | axiam | M | yes | **Opus** |
 | TA-21 | Close the rate-limit gaps | #1175, #1164, H-110, H-112 | axiam | M | yes | **Sonnet** |
@@ -277,7 +278,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-37 | Threat model, compliance and operator guides | all tasks | axiam | M | – | **Sonnet** |
 | TA-50 | Integration review and release 1.10.0 | M-9 | all 12 | M | yes | **Opus** |
 
-51 tasks: **29 for Sonnet, 22 for Opus**.
+52 tasks: **29 for Sonnet, 23 for Opus**.
 
 ### 6.2 Order and dependencies
 
@@ -528,6 +529,28 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 **Do:** Discard the unread body frame by frame, within a byte limit and a time limit, then drop it. Bound tiny and empty frames too. Leave a body alone that a handler still reads. Keep the connection alive over many refusals.
 
 **Done when:** An endless body on a call refused for a missing token, or by the rate limiter, is answered within the limits, and the server accepts no more than they allow; an honest refused call near 4 MiB reads its `grpc-status`; several hundred refusals do not end the connection.
+
+##### TA-52 — Keep gRPC up when descriptors run out
+
+> **EXECUTED (2026-12-31).** `tls_incoming.rs` treats `EMFILE`, `ENFILE`, `ENOBUFS` and `ENOMEM` as a pause of 250 ms, with at
+> most one warning a minute; other accept errors stay fatal. In `server.rs` the accept error wins over the server's own end.
+> `boot.rs` runs the server under `FatalStop::watch`, which also counts an unasked `Ok(())` and a panic as a death. New threat T-580.
+> Failed before: `server::tests::a_fatal_accept_error_is_always_an_error` (985 of 2,000 ended in `Ok`),
+> `an_accept_error_sent_while_the_server_ends_is_still_an_error`; `running_out_of_descriptors_or_memory_is_retried_after_a_pause`;
+> `grpc_server_test::a_tls_listener_out_of_descriptors_serves_again_once_some_are_free` (the server was gone: connection reset);
+> `fatal_stop::tests::a_server_that_ends_well_is_dead_unless_it_was_asked_to_stop` and `a_server_that_panics_is_dead` (nothing raised).
+> **Not foreseen.** `biased` alone leaves a gap: the accept loop runs on another thread and can fail after the error channel was
+> looked at, so the channel is read again when the server ends. After a stop the accept loop used to keep the port open until the
+> process ended; it now ends with the server, or an error during the drain would cut the drain short. The plaintext
+> gRPC path and the REST listener do not end on these errors.
+
+**Origin:** A-02 (medium, found by TA-38 after the report). **Where:** axiam. **Size:** S. **Model:** Opus (a wrong retry spins a core; a wrong select keeps the silent loss of gRPC).
+
+**Finding:** With TLS on the gRPC listener, an `accept()` that found no free file descriptor ended the accept loop. Then the whole process stopped, or, about half the time when no gRPC connection was open, the server reported a normal end and gRPC stayed dead without a restart. No token is needed. gRPC TLS is off by default.
+
+**Do:** Retry the four errors of exhausted descriptors or memory after a short pause. Report every fatal accept error as an error. Treat an end of the gRPC server that nobody asked for as a failure of the process.
+
+**Done when:** A listener at its descriptor limit serves the waiting connection and new ones once descriptors are free, without spinning, and stops promptly meanwhile; a fatal accept error with no connection open gives an error in every one of 2,000 runs; an unasked end of the gRPC server stops the instance.
 
 #### Wave 2: open issues and residuals
 

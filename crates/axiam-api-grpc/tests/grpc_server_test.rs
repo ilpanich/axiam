@@ -729,3 +729,148 @@ async fn the_running_tls_listener_negotiates_every_offered_group() {
     }
     server.abort();
 }
+
+/// Completes a TLS handshake with the listener over `socket`.
+async fn handshake(
+    socket: tokio::net::TcpStream,
+    cert: &rustls::pki_types::CertificateDer<'static>,
+) -> std::io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert.clone()).unwrap();
+    let provider = Arc::new(axiam_core::tls::crypto_provider());
+    let mut client = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    client.alpn_protocols = vec![b"h2".to_vec()];
+    let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio_rustls::TlsConnector::from(Arc::new(client)).connect(name, socket),
+    )
+    .await
+    .map_err(|_| std::io::Error::other("no handshake within 5 s"))?
+}
+
+/// Takes every file descriptor this process may still open.
+fn take_all_descriptors() -> Vec<std::fs::File> {
+    std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect()
+}
+
+/// The CPU time this process has used.
+fn cpu_time() -> Duration {
+    // SAFETY: `rusage` is plain data and the pointer is valid for the call.
+    let usage = unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        assert_eq!(libc::getrusage(libc::RUSAGE_SELF, &mut usage), 0);
+        usage
+    };
+    [usage.ru_utime, usage.ru_stime]
+        .iter()
+        .map(|t| Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1_000))
+        .sum()
+}
+
+/// A-02: a TLS listener that finds no descriptor for a connection waits, without
+/// spinning, and serves that connection and new ones once descriptors are free.
+/// It used to end the gRPC server. A stop during the wait is still prompt.
+///
+/// The limit is the whole process's, so the body runs in a child process.
+#[test]
+fn a_tls_listener_out_of_descriptors_serves_again_once_some_are_free() {
+    const NAME: &str = "a_tls_listener_out_of_descriptors_serves_again_once_some_are_free";
+    const CHILD: &str = "AXIAM_TEST_DESCRIPTOR_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(exhaust_and_recover());
+}
+
+async fn exhaust_and_recover() {
+    use tokio::net::{TcpSocket, TcpStream};
+
+    let (config, cert) = test_tls_material();
+    let addr = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap()
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(boot_at(addr, GrpcTls::Rustls(config), async move {
+        let _ = stopped.await;
+    }));
+    let mut first = None;
+    for _ in 0..200 {
+        if let Ok(tcp) = TcpStream::connect(addr).await {
+            first = Some(tcp);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let first = first.expect("the gRPC TLS listener must come up");
+    drop(handshake(first, &cert).await.expect("served before"));
+
+    // SAFETY: `rlimit` is plain data and the pointers are valid for the calls.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        limit.rlim_cur = 128;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+    }
+
+    // The clients' sockets exist before the descriptors run out.
+    let waiting = TcpSocket::new_v4().unwrap();
+    let held = take_all_descriptors();
+    let waiting = waiting.connect(addr).await.expect("the backlog takes it");
+    let cpu = cpu_time();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let cpu = cpu_time() - cpu;
+    if server.is_finished() {
+        panic!("the gRPC server ended: {:?}", server.await);
+    }
+    assert!(cpu < Duration::from_millis(500), "it spins: {cpu:?} in 1 s");
+
+    drop(held);
+    let waited = handshake(waiting, &cert)
+        .await
+        .expect("the one that waited");
+    let new = TcpStream::connect(addr).await.unwrap();
+    let new = handshake(new, &cert).await.expect("a new one");
+    drop((waited, new));
+
+    let waiting = TcpSocket::new_v4().unwrap();
+    let held = take_all_descriptors();
+    let waiting = waiting.connect(addr).await.expect("the backlog takes it");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    stop.send(()).unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(1), server)
+        .await
+        .expect("a stop while the listener waits is prompt")
+        .unwrap();
+    assert!(outcome.is_ok(), "an orderly stop: {outcome:?}");
+    drop((held, waiting));
+
+    // The accept loop ends with the server and closes the port.
+    let mut closed = false;
+    for _ in 0..50 {
+        closed = TcpStream::connect(addr).await.is_err();
+        if closed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(closed, "the port is still open after the stop");
+}

@@ -14,6 +14,7 @@
 //! client-secret hasher — stay with the caller.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use actix_web::{App, HttpServer, web};
@@ -3404,7 +3405,11 @@ where
     let died = fatal_stop.clone();
     let grpc_machine_admission = Arc::clone(&machine_admission);
     let grpc_task = tokio::spawn(async move {
-        if let Err(e) = start_grpc_server(
+        // Set once the server has been told to stop: an end before that is a
+        // failure, whatever it returns (A-02).
+        let stop_asked = Arc::new(AtomicBool::new(false));
+        let asked = Arc::clone(&stop_asked);
+        let server = start_grpc_server(
             grpc_addr,
             grpc_engine,
             grpc_user_repo,
@@ -3426,13 +3431,10 @@ where
             deployment_profile,
             async move {
                 let _ = grpc_stopped.await;
+                asked.store(true, Ordering::Release);
             },
-        )
-        .await
-        {
-            tracing::error!(error = %e, "gRPC server failed");
-            died.raise("gRPC server");
-        }
+        );
+        died.watch("gRPC server", server, &stop_asked).await;
     });
 
     // `notification_sink` (built above, before the outbound consumers) is how

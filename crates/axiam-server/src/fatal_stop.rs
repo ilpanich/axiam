@@ -15,6 +15,7 @@
 //! stop, which is longer than the lease's.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -46,6 +47,36 @@ impl FatalStop {
             *first = Some(component);
             true
         });
+    }
+
+    /// Runs `component` to its end and raises the signal for it, unless it ended
+    /// well after `stop_asked` was set. An `Ok(())` nobody asked for and a panic
+    /// are deaths too: without this the process would go on without the
+    /// component and report nothing.
+    pub async fn watch<E: std::fmt::Display>(
+        &self,
+        component: &'static str,
+        served: impl Future<Output = Result<(), E>>,
+        stop_asked: &AtomicBool,
+    ) {
+        let _on_panic = RaiseOnPanic(self, component);
+        match served.await {
+            Ok(()) if stop_asked.load(Ordering::Acquire) => return,
+            Ok(()) => error!("{component} ended without being asked to"),
+            Err(e) => error!(error = %e, "{component} failed"),
+        }
+        self.raise(component);
+    }
+}
+
+/// Raises the signal if it is dropped by a panic.
+struct RaiseOnPanic<'a>(&'a FatalStop, &'static str);
+
+impl Drop for RaiseOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.raise(self.1);
+        }
     }
 }
 
@@ -81,7 +112,7 @@ pub fn spawn_fatal_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::AtomicU32;
 
     const DEADLINE: Duration = Duration::from_millis(150);
 
@@ -145,6 +176,40 @@ mod tests {
         task.abort(); // the teardown finished
         tokio::time::sleep(DEADLINE * 2).await;
         assert_eq!(backstops.load(Ordering::SeqCst), 0);
+    }
+
+    /// Runs `served` under [`FatalStop::watch`] and says what was raised.
+    async fn raised(
+        served: impl Future<Output = Result<(), &'static str>> + Send + 'static,
+        stop_asked: bool,
+    ) -> Option<&'static str> {
+        let (fatal, rx) = FatalStop::new();
+        let _ = tokio::spawn(async move {
+            let stop_asked = AtomicBool::new(stop_asked);
+            fatal.watch("gRPC server", served, &stop_asked).await;
+        })
+        .await;
+        *rx.borrow()
+    }
+
+    #[tokio::test]
+    async fn a_server_that_fails_is_dead() {
+        assert_eq!(raised(async { Err("x") }, false).await, Some("gRPC server"));
+        assert_eq!(raised(async { Err("x") }, true).await, Some("gRPC server"));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_ends_well_is_dead_unless_it_was_asked_to_stop() {
+        assert_eq!(raised(async { Ok(()) }, false).await, Some("gRPC server"));
+        assert_eq!(raised(async { Ok(()) }, true).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_panics_is_dead() {
+        assert_eq!(
+            raised(async { panic!("the server") }, false).await,
+            Some("gRPC server")
+        );
     }
 
     #[tokio::test]

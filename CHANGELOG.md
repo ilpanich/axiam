@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   memory. It now discards at most 64 KiB of it, for at most one second, answers and resets the stream. A client
   that is still sending gets the same `grpc-status` as before. The shipped manifests keep the port closed to
   the public; an installation that opens it, to a service mesh or to the internet, should update.
+- With TLS on, the gRPC listener survives running out of file descriptors or memory for a new connection. It
+  took this for the end of the listener, so one connection at the process's limit stopped the whole server, or
+  left it running without gRPC. New connections now wait until descriptors are free, and a warning names the
+  open-file limit. A gRPC server that ends without being asked to always stops the instance in order, with a
+  non-zero exit.
 
 ## [1.9.0] - 2026-12-31
 

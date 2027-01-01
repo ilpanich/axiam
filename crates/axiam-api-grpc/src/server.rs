@@ -518,17 +518,15 @@ where
             // return `Ok(())`. `serve_with_incoming` cannot tell us that
             // itself — it treats an exhausted stream as a clean shutdown — so
             // the accept loop reports an unrecoverable error out of band and
-            // this select turns it back into the error the caller expects.
+            // `unless_accept_failed` turns it back into the error the caller
+            // expects.
             let (fatal_tx, fatal_rx) = tokio::sync::oneshot::channel();
             let incoming = tls_incoming(listener, tls_config, fatal_tx);
-            tokio::select! {
-                served = router.serve_with_incoming_shutdown(incoming, shutdown) => {
-                    served.map_err(Into::into)
-                }
-                Ok(accept_error) = fatal_rx => {
-                    Err(Box::new(accept_error) as Box<dyn std::error::Error + Send + Sync>)
-                }
-            }
+            unless_accept_failed(
+                router.serve_with_incoming_shutdown(incoming, shutdown),
+                fatal_rx,
+            )
+            .await
         }
         GrpcTls::Plaintext => {
             tracing::warn!(
@@ -544,5 +542,101 @@ where
                 .await
                 .map_err(Into::into)
         }
+    }
+}
+
+/// The outcome of `served`, unless the accept loop failed: then that error.
+///
+/// An accept loop that fails also ends `served`, with `Ok(())` and at once if no
+/// connection is open. So its error is looked at first, and again after
+/// `served`: it may have arrived in between. The loop sends the error before it
+/// lets go of the stream, so the second look cannot miss it (A-02).
+async fn unless_accept_failed(
+    served: impl std::future::Future<Output = Result<(), tonic::transport::Error>>,
+    mut fatal: tokio::sync::oneshot::Receiver<std::io::Error>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let served = tokio::select! {
+        biased;
+        Ok(accept_error) = &mut fatal => return Err(accept_error.into()),
+        served = served => served,
+    };
+    match fatal.try_recv() {
+        Ok(accept_error) => Err(accept_error.into()),
+        Err(_) => served.map_err(Into::into),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::net::{Shutdown, TcpStream};
+    use std::os::fd::OwnedFd;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::sync::oneshot;
+    use tonic::service::Routes;
+    use tonic::transport::Server;
+
+    use super::unless_accept_failed;
+    use crate::tls_incoming::tls_incoming;
+
+    fn tls_config() -> Arc<rustls::ServerConfig> {
+        let leaf = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let key =
+            rustls::pki_types::PrivateKeyDer::try_from(leaf.signing_key.serialize_der()).unwrap();
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf.cert.der().clone()], key)
+            .unwrap();
+        Arc::new(config)
+    }
+
+    /// A-02: with no connection open, the end of the accept loop also ends
+    /// tonic's server with `Ok(())` at the same moment. The error must win every
+    /// time, or gRPC is gone and nothing stops the process.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fatal_accept_error_is_always_an_error() {
+        const RUNS: usize = 2_000;
+        let config = tls_config();
+        let mut silent = 0;
+        for _ in 0..RUNS {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            // Shutting the listening socket down makes accept() answer EINVAL.
+            let socket = TcpStream::from(OwnedFd::from(listener.try_clone().unwrap()));
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+
+            let (fatal_tx, fatal_rx) = oneshot::channel();
+            let incoming = tls_incoming(listener, Arc::clone(&config), fatal_tx);
+            let served = Server::builder()
+                .add_routes(Routes::default())
+                .serve_with_incoming_shutdown(incoming, std::future::pending());
+            let server = tokio::spawn(unless_accept_failed(served, fatal_rx));
+            tokio::task::yield_now().await;
+            socket.shutdown(Shutdown::Read).unwrap();
+
+            let outcome = tokio::time::timeout(Duration::from_secs(10), server)
+                .await
+                .expect("the server must end with its accept loop")
+                .unwrap();
+            silent += usize::from(outcome.is_ok());
+        }
+        assert_eq!(silent, 0, "of {RUNS} dead listeners, {silent} ended in Ok");
+    }
+
+    /// The same, for an accept loop that fails on another thread between the
+    /// look at the error channel and the look at the server.
+    #[tokio::test]
+    async fn an_accept_error_sent_while_the_server_ends_is_still_an_error() {
+        let (fatal_tx, fatal_rx) = oneshot::channel();
+        let served = async move {
+            fatal_tx.send(io::Error::other("accept")).unwrap();
+            Ok(())
+        };
+        assert!(unless_accept_failed(served, fatal_rx).await.is_err());
     }
 }

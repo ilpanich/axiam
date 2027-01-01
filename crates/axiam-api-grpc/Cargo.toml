@@ -58,6 +58,8 @@ futures = { version = "0.3.32", default-features = false, features = ["std"] }
 # because the composition root, which owns the resolver, builds the config.
 rustls = { workspace = true }
 tokio-rustls = { workspace = true }
+# The errno names of an accept() that found no descriptor or memory (A-02).
+libc = "0.2"
 
 [features]
 client = []

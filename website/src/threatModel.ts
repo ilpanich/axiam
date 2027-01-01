@@ -17,9 +17,9 @@ export const THREAT_MODEL: ThreatModel = {
  "description": "Complete IAM SW written in Rust using SurrealDB to store data and relationships. STRIDE threat model covering the system context, authentication and session management, the OAuth2/OIDC provider, inbound federation, the RBAC authorization engine, PKI and IoT device identity, audit/webhooks/email, and the Kubernetes deployment, and a RADIUS front end whose native listener is not built — its native elements recorded Not applicable — with the operator-run FreeRADIUS recipe of 1.0.1 and, since 1.1.0, AXIAM's decision route and network management API (the Live profile, formerly RADIUS D4) on the same diagram.",
  "version": "2.52.0",
  "diagramCount": 10,
- "total": 579,
+ "total": 580,
  "open": 25,
- "mitigated": 544,
+ "mitigated": 545,
  "notApplicable": 10,
  "diagrams": [
   {
@@ -439,6 +439,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "A layer on the gRPC listener reads the body of every call that is refused, so that the refusals do not use up HTTP/2's allowance for small frames and end the connection. It collected that body in memory until the client ended it, with no limit but the 30-second timeout, and it did so for callers without a token and over their rate limit too. Whoever reached the port could make the server hold as much as the connection carried in that time, and stop it, REST and every tenant included. The shipped manifests keep the port closed to the public.",
        "mitigation": "Mitigated 2026-12-31 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; model 2.52.0, TA-51, A-01). **The drain keeps nothing and is bounded.** It discards frame by frame and stops after 64 KiB, each frame counted as at least 256 bytes so that empty and one-byte frames are bounded too, or after one second; then the body is dropped and HTTP/2 resets the stream after the answer (`crates/axiam-api-grpc/src/middleware/drain_rejected.rs`). A client that is still sending reads its `grpc-status`. A body that a handler still reads is left to it. What HTTP/2 buffers before anything reads it stays bounded by the receive window, 1 MiB per connection. Tests: `drain_rejected::tests::an_endless_body_is_drained_up_to_the_byte_budget`, `an_endless_run_of_tiny_frames_is_bounded`, `a_body_that_stalls_does_not_hold_the_answer`; `grpc_server_test::an_endless_body_without_a_token_is_not_taken_in`, `an_endless_body_over_the_rate_limit_is_not_taken_in`, `a_refused_call_with_a_large_message_gets_its_status`, `many_refused_calls_do_not_end_the_connection`."
+      },
+      {
+       "number": 580,
+       "title": "Running out of file descriptors stops the gRPC listener",
+       "type": "Denial of service",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "With TLS on, the gRPC listener treated an `accept()` that found no free file descriptor as the end of the listener. One connection arriving while the process was at its limit, a legitimate client's too, ended the server: usually the whole process stopped, REST included, and could be stopped again after each restart. About half the time, when no gRPC connection was open, the server reported a normal end instead of the error: gRPC then stayed dead with no restart. This held for every fatal accept error. No token is needed to use the descriptors up, on either listener. gRPC TLS is off by default, and where the container runtime sets a high limit, memory runs out first.",
+       "mitigation": "Mitigated 2026-12-31 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; model 2.52.0, TA-52, A-02). **The listener waits, and a dead one is always reported.** `EMFILE`, `ENFILE`, `ENOBUFS` and `ENOMEM` make the accept loop pause for 250 ms and try again, with at most one warning a minute; the connection waits in the backlog (`crates/axiam-api-grpc/src/tls_incoming.rs`). Other accept errors stay fatal, and the error now wins over the server's normal end every time (`server.rs`). The composition root also treats an end of the gRPC server that nobody asked for, and a panic in it, as the death of a component: an orderly stop and a non-zero exit (`axiam_server::fatal_stop::FatalStop::watch`). Tests: `tls_incoming::tests::running_out_of_descriptors_or_memory_is_retried_after_a_pause`, `a_broken_listener_is_not_taken_for_exhaustion`; `server::tests::a_fatal_accept_error_is_always_an_error`, `an_accept_error_sent_while_the_server_ends_is_still_an_error`; `grpc_server_test::a_tls_listener_out_of_descriptors_serves_again_once_some_are_free`; `fatal_stop::tests::a_server_that_ends_well_is_dead_unless_it_was_asked_to_stop`, `a_server_that_panics_is_dead`. Residual: at the limit no new connection is served until descriptors are free; the limit and the number of connections are the operator's to set."
       }
      ],
      "open": 0,
@@ -1111,12 +1120,12 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 43,
+   "total": 44,
    "open": 3,
    "notApplicable": 0,
    "bySeverity": {
     "High": 20,
-    "Medium": 19,
+    "Medium": 20,
     "Critical": 3,
     "Low": 1
    }

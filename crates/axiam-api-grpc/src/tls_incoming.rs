@@ -76,7 +76,7 @@
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::Stream;
 use tokio::net::{TcpListener, TcpStream};
@@ -109,6 +109,15 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// time out) rather than on an unbounded buffer of established connections.
 const READY_QUEUE_DEPTH: usize = 128;
 
+/// How long the accept loop waits after `accept()` found no file descriptor or
+/// memory. The connection stays in the backlog, so trying again at once would
+/// fail again and spin a core (A-02).
+const EXHAUSTION_PAUSE: Duration = Duration::from_millis(250);
+
+/// The least time between two warnings about that. The state can last, and a
+/// client can bring it about.
+const EXHAUSTION_WARN_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Whether the shed-on-saturation warning has already been logged.
 ///
 /// Once per process. The condition that triggers it is by definition a flood,
@@ -122,9 +131,9 @@ static SHED_WARNED: AtomicBool = AtomicBool::new(false);
 /// The returned stream is what
 /// [`tonic::transport::server::Router::serve_with_incoming`] consumes. It ends
 /// when the accept loop stops, which happens only on an accept error that is
-/// not transient; that error is also sent on `fatal` so the caller can fail the
-/// server task rather than returning `Ok(())` from a listener that has silently
-/// died.
+/// neither transient nor a lack of descriptors or memory; that error is also
+/// sent on `fatal` so the caller can fail the server task rather than returning
+/// `Ok(())` from a listener that has silently died.
 ///
 /// A failed or timed-out handshake logs at `debug` and drops **that connection
 /// only** — it must never take the accept loop down, because "one malformed
@@ -196,16 +205,39 @@ async fn accept_loop(
 ) {
     let acceptor = TlsAcceptor::from(config);
     let permits = Arc::new(Semaphore::new(bounds.max_concurrent_handshakes));
+    let mut exhaustion_warned: Option<Instant> = None;
 
     loop {
-        let (tcp, peer) = match listener.accept().await {
+        // tonic drops its end of the queue when it stops serving. The loop ends
+        // then, and closes the port.
+        let accepted = tokio::select! {
+            biased;
+            () = ready_tx.closed() => return,
+            accepted = listener.accept() => accepted,
+        };
+        let (tcp, peer) = match accepted {
             Ok(accepted) => accepted,
             Err(e) if is_transient_accept_error(&e) => {
-                // Out of file descriptors, a connection reset between the
-                // SYN and our accept(), a signal — none of these say anything
-                // about the listener's health.
+                // A connection reset between the SYN and our accept(), a
+                // signal — none of these say anything about the listener's
+                // health.
                 tracing::debug!(error = %e, "gRPC TLS listener: transient accept error, continuing");
                 continue;
+            }
+            Err(e) if is_resource_exhaustion(&e) => {
+                if exhaustion_warned.is_none_or(|at| at.elapsed() >= EXHAUSTION_WARN_INTERVAL) {
+                    exhaustion_warned = Some(Instant::now());
+                    tracing::warn!(
+                        error = %e,
+                        "gRPC TLS listener: no file descriptor or memory for a new connection; \
+                         connections wait until some is free. Raise the process's open-file \
+                         limit if this comes back. Logged at most once a minute."
+                    );
+                }
+                tokio::select! {
+                    () = ready_tx.closed() => return,
+                    () = tokio::time::sleep(EXHAUSTION_PAUSE) => continue,
+                }
             }
             Err(e) => {
                 tracing::error!(
@@ -281,6 +313,15 @@ fn is_transient_accept_error(e: &io::Error) -> bool {
             | io::ErrorKind::Interrupted
             | io::ErrorKind::InvalidData
             | io::ErrorKind::WouldBlock
+    )
+}
+
+/// Whether an `accept()` error says the process or the host is out of
+/// descriptors or memory. By errno, since `ENOBUFS` has no [`io::ErrorKind`].
+fn is_resource_exhaustion(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
     )
 }
 
@@ -826,6 +867,33 @@ mod tests {
                 is_transient_accept_error(&io::Error::new(kind, "test")),
                 "{kind:?} describes one connection, not the listener"
             );
+        }
+    }
+
+    /// A-02: the connection stays in the backlog and accept() works again once
+    /// something is released, so these are neither the connection's nor the
+    /// listener's end. Retrying at once would spin, hence not "transient".
+    #[test]
+    fn running_out_of_descriptors_or_memory_is_retried_after_a_pause() {
+        for errno in [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM] {
+            let e = io::Error::from_raw_os_error(errno);
+            assert!(is_resource_exhaustion(&e), "{e} passes");
+            assert!(!is_transient_accept_error(&e), "{e} must not spin");
+        }
+    }
+
+    #[test]
+    fn a_broken_listener_is_not_taken_for_exhaustion() {
+        for errno in [
+            libc::EBADF,
+            libc::EINVAL,
+            libc::ENOTSOCK,
+            libc::EOPNOTSUPP,
+            libc::EPERM,
+        ] {
+            let e = io::Error::from_raw_os_error(errno);
+            assert!(!is_resource_exhaustion(&e), "{e} stays fatal");
+            assert!(!is_transient_accept_error(&e), "{e} stays fatal");
         }
     }
 

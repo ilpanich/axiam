@@ -1540,10 +1540,11 @@ approval page showed it.
 > **EXECUTED (2027-01-01).** `SharedQuotas` gives the app builds of all worker threads one set of limiters; the n-th limiter of a build
 > is the same route in each, and builds that differ stop the start. T-601 amended; no migration, no contract change.
 > Failed before: `one_address_gets_one_allowance_from_all_worker_threads` (40 of 80 requests admitted under a limit of 10).
-> Cost: the limiter alone is unchanged on one thread (56 ns) and over 100,000 addresses; four threads that do
-> nothing but hit one address pay up to 0.2 µs more per call (56 to 95 ns in one run, 257 ns in another). A whole HTTP
-> request takes about 20 µs of processor time; two runs on a busy machine gave ratios of 0.88 and 1.14, so no difference
-> beyond the noise was measured.
+> Cost, measured twice on an idle machine: the limiter alone is unchanged on one thread (56 ns, or about 150 ns over 100,000
+> addresses). Four threads that do nothing else pay up to 0.4 µs more per call on one address (56 to about 430 ns) and about
+> 0.1 µs more over many, because they now update shared counters. A whole HTTP request takes about 25 µs of processor time;
+> the median ratios were 1.01 and 1.11 on one address and 0.99 and 0.99 over many, within the spread of single rounds
+> (0.75 to 1.45).
 > With it, R-25 (low; four or more organizations together can use up a handshake's signature checks, N-056) is recorded as
 > accepted in the threat model and in `docs/pki/README.md`.
 

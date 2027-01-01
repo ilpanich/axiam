@@ -7,8 +7,8 @@ use axiam_core::models::role::{
     AssignmentScope, CreateRole, Role, RoleAssignment, UpdateRole, default_inherit,
 };
 use axiam_core::repository::{
-    GroupRepository, PaginatedResult, Pagination, RoleRepository, ServiceAccountRepository,
-    TenantRepository, UserRepository,
+    GroupRepository, PaginatedResult, Pagination, ResourceRepository as _, RoleRepository,
+    ServiceAccountRepository, TenantRepository, UserRepository,
 };
 
 use super::service_accounts::ServiceAccountResponse;
@@ -35,6 +35,10 @@ use axiam_authz::network_gate::{Grantee, NetworkWrite};
 pub struct CreateRoleRequest {
     pub name: String,
     pub description: String,
+    /// A global role applies to every resource, whatever resource its
+    /// assignment names: in the tenant it is assigned in and, assigned in the
+    /// organization scope, in every tenant of the organization that the
+    /// assignment's `tenant_scope` admits.
     pub is_global: bool,
 }
 
@@ -635,6 +639,14 @@ async fn pre_assign_and_scope<C: Connection + Clone>(
     tenant_scope: Option<Vec<Uuid>>,
     inherit: Option<bool>,
 ) -> Result<AssignmentScope, AxiamApiError> {
+    // H-128: an assignment names a resource of the acting tenant or none.
+    // Looked up before anybody is asked to approve it.
+    if let Some(resource_id) = resource_id {
+        state
+            .resource_repo
+            .get_by_id(principal.tenant_id, resource_id)
+            .await?;
+    }
     crate::reactor_hooks::grant_pre_assign(
         &state.events.reactor_gate,
         principal.tenant_id,

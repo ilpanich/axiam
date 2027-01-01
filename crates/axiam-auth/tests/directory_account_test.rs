@@ -457,6 +457,44 @@ async fn an_answer_from_another_entry_is_refused_and_counted() {
     ));
 }
 
+/// H-086: an identifier that is free text is compared as it is written, the
+/// way the sync job's lookup compares it. Only a UUID has two spellings.
+#[tokio::test]
+async fn a_free_text_identifier_that_differs_in_case_is_another_entry() {
+    let h = harness().await;
+    let carol = h
+        .users
+        .create(CreateUser {
+            tenant_id: h.tenant_id,
+            username: "carol".into(),
+            email: "carol@example.com".into(),
+            password: fresh_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    h.users
+        .mark_directory_account(h.tenant_id, carol, "Emp-0042")
+        .await
+        .unwrap();
+    activate(&h.users, h.tenant_id, carol).await;
+
+    let svc = service(&h, Some(StubDirectory::accepting("emp-0042")));
+    let outcome = svc.login(input(&h, "carol", &fresh_password())).await;
+    assert!(is_invalid_credentials(&outcome), "another entry");
+    let step_up = svc
+        .verify_directory_password(h.tenant_id, carol, &fresh_password(), None)
+        .await;
+    assert!(step_up.is_err(), "another entry, at the step-up");
+
+    let svc = service(&h, Some(StubDirectory::accepting("Emp-0042")));
+    assert!(matches!(
+        svc.login(input(&h, "carol", &fresh_password())).await,
+        Ok(LoginResult::Success(_))
+    ));
+}
+
 /// An empty password is an RFC 4513 unauthenticated bind: refused without the
 /// directory, and counted as the wrong password it is.
 #[tokio::test]

@@ -59,7 +59,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__DB__WS_REQUEST_DEADLINE_SECS",
-            "With `AXIAM__DB__ENGINE=ws` only: the longest a REST request may run before it is answered `503` with `Retry-After` (default 60, above the 30 s SSF long poll). This bounds the wait during a database outage. gRPC is bounded by its listener's 30 s timeout. Ignored with `http`.",
+            "With `AXIAM__DB__ENGINE=ws` only: the longest a REST request may run before it is answered `503` with `Retry-After` (default 60, above the 30 s SSF long poll). This bounds the wait during a database outage. gRPC is bounded by its listener's 30 s timeout. Ignored with `http`, which has `AXIAM__DB__HTTP_REQUEST_DEADLINE_SECS` (default 300, `0` for none).",
             "60",
           ],
           [

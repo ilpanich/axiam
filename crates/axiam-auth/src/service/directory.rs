@@ -20,6 +20,7 @@ use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::directory::{
     DirectoryAuditSink, DirectoryAuthError, DirectoryFuture, DirectoryIdentity,
+    same_directory_entry,
 };
 // The cleaning rules are shared with the sync job (T23.3.5), so they live in
 // `axiam-core` and this module only applies them.
@@ -292,7 +293,7 @@ impl<
                             .directory_external_id
                             .as_deref()
                             .is_some_and(|marker| {
-                                marker.eq_ignore_ascii_case(&identity.external_id)
+                                same_directory_entry(marker, &identity.external_id)
                             }) =>
                     {
                         winner
@@ -607,7 +608,7 @@ impl<
         };
 
         let was_already_linked = match user.directory_external_id.as_deref() {
-            Some(marker) if marker.eq_ignore_ascii_case(&identity.external_id) => true,
+            Some(marker) if same_directory_entry(marker, &identity.external_id) => true,
             Some(_) => {
                 return Err(AxiamError::Conflict {
                     reason: "the account is already linked to a different directory entry".into(),

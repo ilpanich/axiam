@@ -3,7 +3,7 @@
 use actix_web::{HttpResponse, web};
 use axiam_core::error::AxiamError;
 use axiam_core::models::scope::{CreateScope, Scope, UpdateScope};
-use axiam_core::repository::ScopeRepository;
+use axiam_core::repository::{ResourceRepository as _, ScopeRepository};
 use serde::Deserialize;
 use surrealdb::Connection;
 use uuid::Uuid;
@@ -78,6 +78,7 @@ pub struct UpdateScopeRequest {
     request_body = CreateScopeRequest,
     responses(
         (status = 201, description = "Scope created", body = Scope),
+        (status = 404, description = "The tenant has no such resource"),
     ),
     security(("bearer" = []), ("service_account" = []))
 )]
@@ -92,6 +93,11 @@ pub async fn create<C: Connection + Clone>(
         .check(&principal, authz.get_ref().as_ref())
         .await?;
     let req = read_or_return!(body).into_inner();
+    // H-129: a scope hangs under a resource of the acting tenant.
+    state
+        .resource_repo
+        .get_by_id(principal.tenant_id, path.resource_id)
+        .await?;
     let input = CreateScope {
         tenant_id: principal.tenant_id,
         resource_id: path.resource_id,

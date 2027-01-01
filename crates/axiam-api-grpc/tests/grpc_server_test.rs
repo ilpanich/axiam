@@ -271,10 +271,10 @@ async fn boot_with(
 
 /// Plan §2 test 5 — plaintext mode is unchanged by R-1.
 ///
-/// This arm still goes straight through `Router::serve(addr)`: tonic binds,
-/// tonic sets `TCP_NODELAY`, nothing in `tls_incoming` runs. The E2E suite and
-/// every benchmark that is not the native-TLS overlay depend on that, so it is
-/// asserted rather than assumed.
+/// This arm binds and accepts on its own (`plain_incoming`) and hands tonic
+/// plain TCP streams with `TCP_NODELAY` set; no handshake runs. The E2E suite
+/// and every benchmark that is not the native-TLS overlay depend on it, so it
+/// is asserted rather than assumed.
 #[tokio::test]
 async fn start_grpc_server_boots_in_plaintext_mode() {
     // The server serves indefinitely; time out once all setup has run and it
@@ -876,4 +876,97 @@ async fn exhaust_and_recover() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(closed, "the port is still open after the stop");
+}
+
+/// Sends the HTTP/2 preface and reads the server's SETTINGS frame.
+async fn plaintext_served(mut tcp: tokio::net::TcpStream) -> tokio::net::TcpStream {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    tcp.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+        .await
+        .unwrap();
+    let mut frame = [0u8; 9];
+    tokio::time::timeout(Duration::from_secs(5), tcp.read_exact(&mut frame))
+        .await
+        .expect("the server answers")
+        .expect("a frame header");
+    assert_eq!(frame[3], 0x4, "the first server frame is SETTINGS");
+    tcp
+}
+
+/// The plaintext listener waits out a lack of descriptors as the TLS one does.
+/// tonic's own incoming asked `accept()` again at once and spun a core.
+#[test]
+fn a_plaintext_listener_out_of_descriptors_waits_without_spinning() {
+    const NAME: &str = "a_plaintext_listener_out_of_descriptors_waits_without_spinning";
+    const CHILD: &str = "AXIAM_TEST_PLAINTEXT_DESCRIPTOR_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(exhaust_plaintext_and_recover());
+}
+
+async fn exhaust_plaintext_and_recover() {
+    use tokio::net::{TcpSocket, TcpStream};
+
+    let addr = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap()
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(boot_at(addr, GrpcTls::Plaintext, async move {
+        let _ = stopped.await;
+    }));
+    let mut first = None;
+    for _ in 0..200 {
+        if let Ok(tcp) = TcpStream::connect(addr).await {
+            first = Some(tcp);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    drop(plaintext_served(first.expect("the gRPC listener must come up")).await);
+
+    // SAFETY: `rlimit` is plain data and the pointers are valid for the calls.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        limit.rlim_cur = 128;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+    }
+
+    // The client's socket exists before the descriptors run out.
+    let waiting = TcpSocket::new_v4().unwrap();
+    let held = take_all_descriptors();
+    let waiting = waiting.connect(addr).await.expect("the backlog takes it");
+    let cpu = cpu_time();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let cpu = cpu_time() - cpu;
+    assert!(!server.is_finished(), "the gRPC server ended");
+    assert!(cpu < Duration::from_millis(500), "it spins: {cpu:?} in 1 s");
+
+    drop(held);
+    let waited = plaintext_served(waiting).await;
+    let new = plaintext_served(TcpStream::connect(addr).await.unwrap()).await;
+    drop((waited, new));
+
+    stop.send(()).unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("an orderly stop is prompt")
+        .unwrap();
+    assert!(outcome.is_ok(), "an orderly stop: {outcome:?}");
 }

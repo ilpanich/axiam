@@ -2289,6 +2289,13 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   declarations in scope at one point is refused, with the same message as one with too many attributes on an
   element. Real ones have about ten. **Act** if a provider's or application's document is refused with "too many
   attributes" though no element has 256: have it declare each namespace once, near the root.
+- **Request deadline, directory identifiers, dangling resource ids.** A REST request still running after 300 s is
+  answered `503` with the HTTP database engine too (`AXIAM__DB__HTTP_REQUEST_DEADLINE_SECS`; `0` restores no bound).
+  A free-text directory identifier that differs from the stored one only in case is now another entry. Assigning a
+  role or creating a scope on a resource id the tenant does not have is `404`. **Act** if a request of yours
+  legitimately runs longer than five minutes, if your directory's identifier attribute is free text and changed its
+  case (link those accounts again), or if automation sends resource ids that do not exist. Set `host:port` entries
+  in `AXIAM__PKI__SSRF_ALLOWED_HOSTS` only once every replica runs 1.10.0: an older one refuses the host.
 
 ### Who vouches for an email address
 
@@ -3883,6 +3890,7 @@ What it does and does not do:
 |---|---|
 | `AXIAM__DB__ENGINE` | `http` (default) or `ws`. |
 | `AXIAM__DB__WS_REQUEST_DEADLINE_SECS` | With `ws`: the longest a REST request may take before it is answered `503` with `Retry-After` (default `60`; `0` = none). Ignored with `http`. |
+| `AXIAM__DB__HTTP_REQUEST_DEADLINE_SECS` | The same bound with `http`, for a datastore that accepts and never answers (default `300`; `0` = none). |
 
 AXIAM moved to the HTTP engine because the WebSocket engine of older
 SurrealDB SDKs lost its namespace and database after a reconnect and answered
@@ -5923,7 +5931,10 @@ AXIAM__PKI__SSRF_ALLOWED_HOSTS=keycloak.internal,idp.corp.example
 ```
 
 Host names or literal IPs, comma-separated, matched **exactly** — no wildcards,
-no suffix matching, no CIDRs. Unset (the default) means no exceptions at all.
+no suffix matching, no CIDRs. An entry may end in `:port` and then exempts that
+port only (`keycloak.internal:8443`; an IPv6 literal takes brackets,
+`[fd00::1]:8443`); without a port it exempts every port. Unset (the default)
+means no exceptions at all.
 The exception applies to the first hop only; redirect targets are always
 validated strictly, and cloud metadata endpoints stay unreachable even for an
 allowlisted host. Every use is logged.

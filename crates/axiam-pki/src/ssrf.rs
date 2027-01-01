@@ -120,7 +120,9 @@ const MAX_RESPONSE_BYTES: usize = 5 * 1024 * 1024;
 
 /// The environment variable that names the exception hosts.
 ///
-/// Comma-separated **host names or literal IPs**, matched exactly. Unset or
+/// Comma-separated **host names or literal IPs**, matched exactly. An entry may
+/// end in `:port`, and then exempts that port only (H-100); without one it
+/// exempts every port. An IPv6 literal takes brackets (`[fd00::1]:8443`). Unset or
 /// empty — the default, and what every deployment gets until an operator
 /// decides otherwise — means the address rule admits no exceptions at all.
 pub const ALLOWED_HOSTS_ENV: &str = "AXIAM__PKI__SSRF_ALLOWED_HOSTS";
@@ -197,10 +199,15 @@ pub fn allowed_hosts() -> &'static BTreeSet<String> {
         .unwrap_or_else(|| EMPTY.get_or_init(BTreeSet::new))
 }
 
-/// Whether `host` is one the operator explicitly named (SEC-107).
-fn host_is_allowlisted(host: &str) -> bool {
+/// Whether `host:port` is one the operator explicitly named (SEC-107): the host
+/// on its own, or the host with this port (H-100).
+fn is_allowlisted(host: &str, port: u16) -> bool {
     let set = allowed_hosts();
-    !set.is_empty() && set.contains(&host.trim().to_ascii_lowercase())
+    if set.is_empty() {
+        return false;
+    }
+    let host = host.trim().to_ascii_lowercase();
+    set.contains(&host) || set.contains(&format!("{host}:{port}"))
 }
 
 // The address classification — which families are loopback, link-local,
@@ -242,13 +249,18 @@ pub async fn resolve_and_pick(
         return Err(SsrfError::ResolveFailed);
     }
 
-    pick_address(host, &addrs, allow_private)
+    pick_address(host, port, &addrs, allow_private)
 }
 
 /// Decide which of `addrs` (a resolver's non-empty answer for `host`) may be
 /// pinned. Split from [`resolve_and_pick`] so the decision is testable with an
 /// injected answer.
-fn pick_address(host: &str, addrs: &[IpAddr], allow_private: bool) -> Result<IpAddr, SsrfError> {
+fn pick_address(
+    host: &str,
+    port: u16,
+    addrs: &[IpAddr],
+    allow_private: bool,
+) -> Result<IpAddr, SsrfError> {
     // SA-42: `allow_private` waives the private-address rule only, never the
     // metadata-endpoint rule. `::1` is IPv6 loopback, which this seam must
     // reach exactly as it reaches `127.0.0.1` (`localhost` resolves to both);
@@ -274,7 +286,7 @@ fn pick_address(host: &str, addrs: &[IpAddr], allow_private: bool) -> Result<IpA
         // The exception is evaluated only once the strict rule has already
         // said no, so an allowlisted host that resolves to a public address
         // costs nothing and logs nothing.
-        if !host_is_allowlisted(host) {
+        if !is_allowlisted(host, port) {
             return Err(SsrfError::Blocked);
         }
         if let Some(forbidden) = addrs.iter().find(|ip| is_never_allowed(**ip)) {
@@ -563,13 +575,13 @@ mod tests {
         let v4: IpAddr = "127.0.0.1".parse().unwrap();
         let v6: IpAddr = "::1".parse().unwrap();
         let meta: IpAddr = "169.254.169.254".parse().unwrap();
-        assert_eq!(pick_address("localhost", &[v4, v6], true).unwrap(), v4);
-        assert_eq!(pick_address("localhost", &[v6, v4], true).unwrap(), v6);
-        assert_eq!(pick_address("localhost", &[v6], true).unwrap(), v6);
+        assert_eq!(pick_address("localhost", 443, &[v4, v6], true).unwrap(), v4);
+        assert_eq!(pick_address("localhost", 443, &[v6, v4], true).unwrap(), v6);
+        assert_eq!(pick_address("localhost", 443, &[v6], true).unwrap(), v6);
         for answer in [[v4, meta], [meta, v6], [v6, meta]] {
             assert!(
                 matches!(
-                    pick_address("localhost", &answer, true),
+                    pick_address("localhost", 443, &answer, true),
                     Err(SsrfError::Blocked)
                 ),
                 "{answer:?}"
@@ -578,12 +590,12 @@ mod tests {
         // An IPv4-compatible spelling of metadata is still refused.
         let compat: IpAddr = "::a9fe:a9fe".parse().unwrap();
         assert!(matches!(
-            pick_address("h", &[v4, compat], true),
+            pick_address("h", 443, &[v4, compat], true),
             Err(SsrfError::Blocked)
         ));
         // Without the seam, loopback is still refused.
         assert!(matches!(
-            pick_address("localhost", &[v4, v6], false),
+            pick_address("localhost", 443, &[v4, v6], false),
             Err(SsrfError::Blocked)
         ));
     }
@@ -597,7 +609,7 @@ mod tests {
             for allow_private in [true, false] {
                 assert!(
                     matches!(
-                        pick_address("h", &[answer], allow_private),
+                        pick_address("h", 443, &[answer], allow_private),
                         Err(SsrfError::Blocked)
                     ),
                     "{literal} allow_private={allow_private}"

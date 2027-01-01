@@ -334,6 +334,17 @@ impl fmt::Debug for NewDirectoryConfig {
 // The authentication port (T23.3.2)
 // ---------------------------------------------------------------------------
 
+/// Whether an account's stored identifier and an entry's are the same one
+/// (H-086): byte for byte, which is how the datastore and so the sync job
+/// compare them, except that a UUID has more than one spelling.
+#[must_use]
+pub fn same_directory_entry(marker: &str, external_id: &str) -> bool {
+    match (Uuid::parse_str(marker), Uuid::parse_str(external_id)) {
+        (Ok(marker), Ok(external_id)) => marker == external_id,
+        _ => marker == external_id,
+    }
+}
+
 /// What a successful directory bind established about a user.
 ///
 /// Returned by [`DirectoryAuthenticator::authenticate`] only after the

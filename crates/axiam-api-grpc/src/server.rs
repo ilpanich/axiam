@@ -79,7 +79,9 @@ use crate::services::{
     AuthorizationServiceImpl, ReactorAdminServiceImpl, TokenServiceImpl, UserInfoServiceImpl,
     UserServiceImpl,
 };
-use crate::tls_incoming::{ClientChainExpiry, expose_tls_connect_info, tls_incoming};
+use crate::tls_incoming::{
+    ClientChainExpiry, expose_tls_connect_info, plain_incoming, tls_incoming,
+};
 
 /// The largest inbound gRPC message any service accepts (CQ-B20, SA-44). This
 /// equals tonic's default; it is set explicitly so the cap is a stated
@@ -541,14 +543,17 @@ where
                 "gRPC TLS is DISABLED — set AXIAM__GRPC_TLS_CERT_PATH + \
                  AXIAM__GRPC_TLS_KEY_PATH to enable (acceptable for in-mesh deployments)"
             );
-            // Unchanged from before R-1, deliberately: tonic binds, sets
-            // TCP_NODELAY, and serves exactly as it always has. The E2E suite
-            // and every benchmark that is not the native-TLS overlay run
-            // through this arm.
-            router
-                .serve_with_shutdown(addr, shutdown)
-                .await
-                .map_err(Into::into)
+            // Accepted here, as for TLS, so that a lack of descriptors is
+            // waited out instead of spun on. The connections are handed to
+            // tonic as its own `serve()` would have them.
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            let (fatal_tx, fatal_rx) = tokio::sync::oneshot::channel();
+            let incoming = plain_incoming(listener, fatal_tx);
+            unless_accept_failed(
+                router.serve_with_incoming_shutdown(incoming, shutdown),
+                fatal_rx,
+            )
+            .await
         }
     }
 }

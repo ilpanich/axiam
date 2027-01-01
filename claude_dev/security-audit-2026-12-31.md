@@ -922,6 +922,16 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-29 — Low entries: authorization, directory, runtime
 
+> **EXECUTED** 2027-01-01. Fixed: H-064, H-082, H-086, H-100, H-103, H-114, H-128, H-129, H-130 and, from TA-38, the
+> plaintext gRPC listener's spin on descriptor exhaustion. Decided: H-037 (the `email` scope governs OIDC claims; the
+> two management reads are documented, not changed). H-114 is a default change: 300 s with the HTTP engine.
+> Failed before: `an_entry_with_a_port_exempts_that_port_only`, `unusual_spellings_stay_apart`,
+> `a_free_text_identifier_…_is_another_entry`, `an_account_linked_to_a_differently_written_identifier_is_refused`,
+> `the_registration_row_of_a_very_long_client_id_is_bounded` (2035 bytes), `an_organization_claim_…_is_refused` (200),
+> `an_assignment_to_a_resource_…_is_refused` (204), `a_scope_under_a_resource_…_is_refused` (201),
+> `a_rest_request_is_bounded_with_either_database_engine`, `a_plaintext_listener_…_without_spinning` (994 ms CPU in 1 s).
+> H-130 is text: the OpenAPI spec picks it up at the contract freeze. No migration.
+
 **Origin:** H-037, H-064, H-082, H-086, H-100, H-103, H-114, H-128, H-129, H-130. **Where:** axiam. **Size:** M. **Model:** Sonnet (as TA-28).
 
 **Do:** Work through these rows as described in `residuals-after-1.9.0.md` §1.

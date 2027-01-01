@@ -1,17 +1,17 @@
-//! A bound on how long a REST request may take, used with the WebSocket
-//! database engine (`AXIAM__DB__ENGINE=ws`).
+//! A bound on how long a REST request may take, for both database engines.
 //!
-//! The WebSocket engine does not fail a query while it reconnects to the
-//! database: the query waits for the connection to come back. The SDK offers no
-//! per-query timeout on its remote engines, so the bound is applied here, to the
-//! whole request: one that has not answered within the deadline is answered
+//! The WebSocket engine (`AXIAM__DB__ENGINE=ws`) does not fail a query while it
+//! reconnects to the database, and neither engine fails one to a datastore that
+//! accepts it and never answers (H-114). The SDK offers no per-query timeout on
+//! its remote engines, so the bound is applied here, to the whole request: one
+//! that has not answered within the deadline is answered
 //! `503 Service Unavailable` with `Retry-After`, and the work behind it is
-//! dropped. With the HTTP engine (the default) the server is built with no
-//! deadline and this middleware passes every request straight through.
+//! dropped.
 //!
-//! The deadline (`AXIAM__DB__WS_REQUEST_DEADLINE_SECS`, 60 s by default) sits
-//! above the longest legitimate request — an SSF long poll waits up to 30 s —
-//! so a healthy request never meets it.
+//! Both deadlines sit above the longest legitimate request (an SSF long poll
+//! waits up to 30 s): `AXIAM__DB__WS_REQUEST_DEADLINE_SECS` is 60 s by default,
+//! `AXIAM__DB__HTTP_REQUEST_DEADLINE_SECS` 300 s, since a healthy HTTP engine
+//! may still be running a long write.
 
 use std::future::{Future, Ready, ready};
 use std::pin::Pin;
@@ -113,8 +113,7 @@ where
                 Err(_) => {
                     tracing::warn!(
                         deadline_secs = deadline.as_secs(),
-                        "a REST request outlived the request deadline (WebSocket database \
-                         engine) and was answered 503"
+                        "a REST request outlived the request deadline and was answered 503"
                     );
                     Err(DeadlineExceeded.into())
                 }

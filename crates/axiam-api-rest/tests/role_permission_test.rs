@@ -679,3 +679,135 @@ async fn assign_role_to_group_returns_204() {
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status().as_u16(), 204);
 }
+
+// -----------------------------------------------------------------------
+// H-128 / H-129: a resource id is looked up in the acting tenant
+// -----------------------------------------------------------------------
+
+/// `POST uri` as the admin, answering the status.
+macro_rules! post_status {
+    ($app:expr, $token:expr, $uri:expr, $body:expr) => {{
+        let req = test::TestRequest::post()
+            .uri($uri)
+            .insert_header(("Authorization", format!("Bearer {}", $token)))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .set_json($body)
+            .to_request();
+        test::call_service(&$app, req).await.status().as_u16()
+    }};
+}
+
+/// A resource in another tenant of the organization, and an id that names
+/// nothing.
+async fn resources_not_here(db: &Surreal<TestDb>, org_id: Uuid) -> [Uuid; 2] {
+    use axiam_core::models::resource::CreateResource;
+    use axiam_core::repository::ResourceRepository;
+
+    let other = SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: org_id,
+            kind: TenantKind::Standard,
+            name: "Other Tenant".into(),
+            slug: "other-tenant".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let foreign = axiam_db::repository::SurrealResourceRepository::new(db.clone())
+        .create(CreateResource {
+            tenant_id: other.id,
+            name: "foreign".into(),
+            resource_type: "site".into(),
+            parent_id: None,
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    [foreign.id, Uuid::new_v4()]
+}
+
+#[actix_rt::test]
+async fn an_assignment_to_a_resource_the_tenant_does_not_have_is_refused() {
+    use axiam_core::repository::RoleRepository;
+
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let group = SurrealGroupRepository::new(db.clone())
+        .create(CreateGroup {
+            tenant_id,
+            name: "g".into(),
+            description: "g".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let account = {
+        use axiam_core::repository::ServiceAccountRepository;
+        axiam_db::repository::SurrealServiceAccountRepository::new(db.clone())
+            .create(axiam_core::models::service_account::CreateServiceAccount {
+                tenant_id,
+                name: "bot".into(),
+                description: None,
+            })
+            .await
+            .unwrap()
+            .0
+    };
+    let role_repo = axiam_db::repository::SurrealRoleRepository::new(db.clone());
+    let role = role_repo
+        .create(axiam_core::models::role::CreateRole {
+            tenant_id,
+            name: "r".into(),
+            description: "r".into(),
+            is_global: false,
+        })
+        .await
+        .unwrap();
+    let app = test_app!(db, auth);
+
+    for resource_id in resources_not_here(&db, org_id).await {
+        for (collection, key, subject) in [
+            ("users", "user_id", user_id),
+            ("groups", "group_id", group.id),
+            ("service-accounts", "service_account_id", account.id),
+        ] {
+            let status = post_status!(
+                app,
+                token,
+                &format!("/api/v1/roles/{}/{collection}", role.id),
+                serde_json::json!({ key: subject, "resource_id": resource_id })
+            );
+            assert_eq!(status, 404, "{collection}");
+        }
+    }
+    assert!(
+        role_repo
+            .get_user_role_assignments(tenant_id, user_id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "nothing was stored"
+    );
+}
+
+#[actix_rt::test]
+async fn a_scope_under_a_resource_the_tenant_does_not_have_is_refused() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+
+    for resource_id in resources_not_here(&db, org_id).await {
+        let status = post_status!(
+            app,
+            token,
+            &format!("/api/v1/resources/{resource_id}/scopes"),
+            serde_json::json!({ "name": "read", "description": "read" })
+        );
+        assert_eq!(status, 404);
+    }
+}

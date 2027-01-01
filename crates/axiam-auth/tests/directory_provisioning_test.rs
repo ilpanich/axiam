@@ -1577,6 +1577,25 @@ async fn an_account_linked_to_a_different_entry_is_refused() {
     assert_eq!(bob.directory_external_id.as_deref(), Some(ENTRY));
 }
 
+/// H-086: linking compares a free-text identifier as it is written.
+#[tokio::test]
+async fn an_account_linked_to_a_differently_written_identifier_is_refused() {
+    let h = harness().await;
+    h.users
+        .mark_directory_account(h.tenant_id, h.local_user, "Emp-0042")
+        .await
+        .unwrap();
+    let directory = StubDirectory::arc(
+        identity("emp-0042", "bob", "bob@example.com"),
+        &fresh_credential(),
+    );
+    let svc = service(&h, Some(directory));
+    assert!(matches!(
+        link(&h, &svc).await,
+        Err(AxiamError::Conflict { .. })
+    ));
+}
+
 /// A deleted account cannot be linked.
 #[tokio::test]
 async fn a_deleted_account_cannot_be_linked() {

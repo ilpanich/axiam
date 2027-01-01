@@ -119,6 +119,13 @@ pub async fn require_organization_principal<C: Connection + Clone>(
         .get_by_id(user.principal_tenant_id)
         .await
         .map_err(|_| deny("the caller's own tenant could not be resolved"))?;
+    // H-103: the handlers compare the path's organization with the token's
+    // `org_id`, so that claim has to be the caller's own organization.
+    if home.organization_id != user.org_id {
+        return Err(deny(
+            "the token names another organization than the caller's",
+        ));
+    }
 
     if !home.is_organization_scope() {
         return Err(deny(
@@ -211,7 +218,7 @@ pub async fn is_organization_principal<C: Connection + Clone>(
         .tenant_repo
         .get_by_id(principal.principal_tenant_id)
         .await
-        .is_ok_and(|home| home.is_organization_scope())
+        .is_ok_and(|home| home.is_organization_scope() && home.organization_id == principal.org_id)
 }
 
 /// How far across the organization's tenants this caller's grants reach.
@@ -286,6 +293,11 @@ pub async fn require_organization_principal_for_tenant<C: Connection + Clone>(
         .get_by_id(user.principal_tenant_id)
         .await
         .map_err(|_| deny("the caller's own tenant could not be resolved"))?;
+    if home.organization_id != user.org_id {
+        return Err(deny(
+            "the token names another organization than the caller's",
+        ));
+    }
 
     if !home.is_organization_scope() {
         return Err(deny(

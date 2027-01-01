@@ -185,9 +185,12 @@ pub struct DbConfig {
     /// per-query timeout on its remote engines, so the bound is applied to the
     /// request instead — above the 30 s an SSF long poll may legitimately wait,
     /// and above the gRPC listener's own 30 s request timeout, so a healthy
-    /// request never meets it. Ignored with [`DbEngine::Http`], which fails a
-    /// query at once when the server is unreachable.
+    /// request never meets it. Used with [`DbEngine::Ws`] only.
     pub ws_request_deadline_secs: u64,
+    /// The same bound with [`DbEngine::Http`] (H-114): a datastore that
+    /// accepts a connection and never answers fails no query. Default 300;
+    /// `0` imposes no bound.
+    pub http_request_deadline_secs: u64,
 }
 
 /// The SDK protocol AXIAM's handles use.
@@ -265,6 +268,7 @@ impl Default for DbConfig {
             record_cache_max_entries: crate::record_cache::DEFAULT_RECORD_CACHE_MAX_ENTRIES,
             engine: DbEngine::Http,
             ws_request_deadline_secs: 60,
+            http_request_deadline_secs: 300,
         }
     }
 }

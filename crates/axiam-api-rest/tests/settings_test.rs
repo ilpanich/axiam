@@ -1124,3 +1124,32 @@ async fn server_cert_allowed_names_are_set_by_the_org_and_only_narrowed_by_a_ten
         serde_json::json!([".plant.lakeside.internal"])
     );
 }
+
+/// H-103: a token whose `org_id` is not the organization of the caller's own
+/// record reaches no organization-level route. The server sets the claim at
+/// every mint; this is the second line behind that.
+#[actix_rt::test]
+async fn an_organization_claim_that_is_not_the_callers_own_is_refused() {
+    let (db, org_id, _tenant_id, _user_id) = setup_db().await;
+    let auth = test_auth_config();
+    let (scope, operator, _) =
+        org_scope_support::org_operator(&db, &auth, org_id, "org-admin").await;
+    let other = SurrealOrganizationRepository::new(db.clone())
+        .create(CreateOrganization {
+            name: "Other Org".into(),
+            slug: "other-org".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let forged = org_scope_support::user_token(&auth, operator, scope, other);
+    let app = test_app!(db, auth);
+
+    let req = test::TestRequest::get()
+        .uri(&format!("/api/v1/organizations/{other}/settings"))
+        .insert_header(("Authorization", format!("Bearer {forged}")))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 403);
+}

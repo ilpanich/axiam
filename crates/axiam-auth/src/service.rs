@@ -4,7 +4,7 @@ use axiam_core::at_rest::{AtRestKeyring, Location};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::directory::{
     DirectoryAuthError, SharedDirectoryAuditSink, SharedDirectoryAuthenticator,
-    SharedDirectoryGroupMapper,
+    SharedDirectoryGroupMapper, same_directory_entry,
 };
 use axiam_core::models::password_history::CreatePasswordHistoryEntry;
 use axiam_core::models::reactor::{
@@ -915,7 +915,7 @@ impl<
 
         let marker = user.directory_external_id.as_deref().unwrap_or_default();
         match outcome {
-            Ok(identity) if identity.external_id.eq_ignore_ascii_case(marker) => {
+            Ok(identity) if same_directory_entry(marker, &identity.external_id) => {
                 // QR3-1 (SA-13, N16): the credential has verified; a suspended
                 // tenant is refused now, before its memberships are rewritten.
                 //
@@ -2949,7 +2949,7 @@ impl<
             .authenticate(tenant_id, &user.username, password)
             .await
         {
-            Ok(identity) if identity.external_id.eq_ignore_ascii_case(&marker) => {
+            Ok(identity) if same_directory_entry(&marker, &identity.external_id) => {
                 // Asked again after the bind, as in `verify_current_password`.
                 if self
                     .user_repo

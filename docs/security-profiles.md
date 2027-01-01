@@ -368,7 +368,10 @@ AXIAM outside the guard's assumptions or to patch the binary — and a guard tha
 gets patched around protects nobody.
 
 **`AXIAM__PKI__SSRF_ALLOWED_HOSTS`** is that exception: a comma-separated list
-of host names (or literal IPs), matched **exactly**.
+of host names (or literal IPs), matched **exactly**. An entry may end in
+`:port`, and then exempts that port only; without one it exempts every port of
+the host. Name the port where you know it. An IPv6 literal takes brackets
+(`[fd00::1]:8443`).
 
 ```
 AXIAM__PKI__SSRF_ALLOWED_HOSTS=keycloak.internal,idp.corp.example

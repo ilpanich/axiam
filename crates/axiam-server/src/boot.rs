@@ -658,6 +658,16 @@ pub async fn report_deployment_operators<C: Connection>(
     Ok(report)
 }
 
+/// The bound on one REST request for the configured database engine.
+fn rest_request_deadline(db: &axiam_db::DbConfig) -> Option<std::time::Duration> {
+    // `0` is `Some(ZERO)`, which the middleware reads as no bound.
+    Some(std::time::Duration::from_secs(match db.engine {
+        axiam_db::DbEngine::Ws => db.ws_request_deadline_secs,
+        // H-114: a datastore that never answers must not hold requests.
+        axiam_db::DbEngine::Http => db.http_request_deadline_secs,
+    }))
+}
+
 /// Everything [`compose_app`] reads, owned once and cloned per worker.
 ///
 /// A struct rather than a long argument list so that the composition the
@@ -691,8 +701,8 @@ pub struct AppDeps<C: Connection + Clone + 'static> {
     pub rate_limit: RateLimitConfig,
     /// Which optional route groups are mounted.
     pub route_options: RouteOptions,
-    /// The REST request deadline of the WebSocket database engine
-    /// (`AXIAM__DB__WS_REQUEST_DEADLINE_SECS`); `None` with the HTTP engine.
+    /// The REST request deadline of the database engine in use
+    /// (`AXIAM__DB__{HTTP,WS}_REQUEST_DEADLINE_SECS`); `None` or zero for none.
     pub request_deadline: Option<std::time::Duration>,
 }
 
@@ -4227,8 +4237,7 @@ where
         app_state,
         rate_limit: rate_limit_cfg,
         route_options,
-        request_deadline: (config.db.engine == axiam_db::DbEngine::Ws)
-            .then(|| std::time::Duration::from_secs(config.db.ws_request_deadline_secs)),
+        request_deadline: rest_request_deadline(&config.db),
     };
     let http_server = HttpServer::new(move || compose_app(deps.clone()))
         // D3 native mTLS: lift the rustls-VERIFIED client certificate off the TLS
@@ -5267,5 +5276,22 @@ mod tests {
                 "{message}"
             );
         }
+    }
+
+    /// H-114: a REST request is bounded with either database engine.
+    #[test]
+    fn a_rest_request_is_bounded_with_either_database_engine() {
+        use super::rest_request_deadline;
+        use std::time::Duration;
+
+        let http = config_from(&[]);
+        assert_eq!(
+            rest_request_deadline(&http.db),
+            Some(Duration::from_secs(300))
+        );
+        let off = config_from(&[("AXIAM__DB__HTTP_REQUEST_DEADLINE_SECS", "0")]);
+        assert_eq!(rest_request_deadline(&off.db), Some(Duration::ZERO));
+        let ws = config_from(&[("AXIAM__DB__ENGINE", "ws")]);
+        assert_eq!(rest_request_deadline(&ws.db), Some(Duration::from_secs(60)));
     }
 }

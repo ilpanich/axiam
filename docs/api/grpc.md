@@ -35,6 +35,12 @@ audit row. Any other caller gets `PERMISSION_DENIED`.
 beside `email` (from 1.10.0). Where it is `false` or absent, the address may be
 no more than what the account's holder entered: do not recognise a person by it.
 
+`GetUser`, like REST's `GET /api/v1/users/{user_id}`, is a read of the account,
+not a release of OIDC claims: both return `email` whatever scopes the token
+carries. The `email` scope governs the ID token, UserInfo and
+`GetUserInfo`. A client that must not reach them is given a token for a resource
+([resource indicators](resource-indicators.md)), which both refuse.
+
 ## Server
 
 The gRPC server is started by `axiam-server` alongside the REST/AMQP

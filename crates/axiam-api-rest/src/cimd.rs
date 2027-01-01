@@ -342,6 +342,9 @@ async fn audit_quota_refusal<C: Connection + Clone>(
     }
 }
 
+/// How much of a `client_id` URL an audit row holds, in bytes.
+const AUDITED_CLIENT_ID_MAX: usize = 256;
+
 /// Record the first time a document becomes a client in this tenant.
 ///
 /// The same shape as T21.4's registration event, with `managed_by: cimd`, so
@@ -355,6 +358,16 @@ async fn audit_materialisation<C: Connection + Clone>(
     tenant_id: Uuid,
     client_id: &str,
 ) {
+    // H-064: a stranger chose this URL, so the row holds only so much of it.
+    let mut metadata = serde_json::json!({
+        "managed_by": ManagedBy::Cimd.as_str(),
+        "client_id": client_id,
+    });
+    if client_id.len() > AUDITED_CLIENT_ID_MAX {
+        let cut = client_id.floor_char_boundary(AUDITED_CLIENT_ID_MAX);
+        metadata["client_id"] = format!("{}...", &client_id[..cut]).into();
+        metadata["client_id_truncated"] = true.into();
+    }
     if let Err(e) = state
         .audit_repo
         .append(CreateAuditLogEntry {
@@ -365,10 +378,7 @@ async fn audit_materialisation<C: Connection + Clone>(
             resource_id: None,
             outcome: AuditOutcome::Success,
             ip_address: crate::extractors::client_info::client_ip(http_req),
-            metadata: Some(serde_json::json!({
-                "managed_by": ManagedBy::Cimd.as_str(),
-                "client_id": client_id,
-            })),
+            metadata: Some(metadata),
             organization_id: None,
         })
         .await

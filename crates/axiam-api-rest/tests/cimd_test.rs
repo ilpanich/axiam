@@ -48,12 +48,12 @@ use axiam_core::models::settings::{CimdPolicy, SetOrgSettings, system_defaults};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::CreateUser;
 use axiam_core::repository::{
-    OAuth2ClientRepository, OrganizationRepository, SettingsRepository, TenantRepository,
-    UserRepository,
+    AuditLogFilter, AuditLogRepository, OAuth2ClientRepository, OrganizationRepository, Pagination,
+    SettingsRepository, TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
-    SurrealOAuth2ClientRepository, SurrealOrganizationRepository, SurrealSettingsRepository,
-    SurrealTenantRepository, SurrealUserRepository,
+    SurrealAuditLogRepository, SurrealOAuth2ClientRepository, SurrealOrganizationRepository,
+    SurrealSettingsRepository, SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_oauth2::cimd::ClientMetadataCache;
 use axiam_test_support::MockServer;
@@ -1306,4 +1306,63 @@ async fn ta_68_a_document_naming_an_unsigned_algorithm_is_materialised_without_i
         let stored = stored_client(&f, &client_id).await.expect("materialised");
         assert_eq!(stored.id_token_signed_response_alg, None, "{unsupported}");
     }
+}
+
+/// H-064: the audit row of a materialisation holds the `client_id`, a URL a
+/// stranger chose, at a bounded length.
+#[actix_rt::test]
+async fn the_registration_row_of_a_very_long_client_id_is_bounded() {
+    let f = setup().await;
+    let server = MockServer::start().await;
+    let long_path = format!("/{}/client.json", "a".repeat(2_000));
+    let client_id = format!("{}{long_path}", server.uri());
+    Mock::given(method("GET"))
+        .and(path(long_path.as_str()))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(vscode_document(&client_id))
+                .insert_header("content-type", "application/json"),
+        )
+        .mount(&server)
+        .await;
+    set_org_settings(&f, cimd_policy(&host_of(&client_id))).await;
+    let app = test_app!(f);
+
+    let challenge = pkce_challenge(VERIFIER);
+    let query = format!(
+        "response_type=code&client_id={client_id}&redirect_uri={ACTUAL_CALLBACK}\
+         &scope=openid&code_challenge={challenge}&code_challenge_method=S256&resource={MCP}"
+    );
+    let (status, _, body) = get_authorize!(app, f, query);
+    assert_eq!(status, 302, "{body}");
+    assert!(
+        stored_client(&f, &client_id).await.is_some(),
+        "the client itself is stored whole"
+    );
+
+    let rows = SurrealAuditLogRepository::new(f.db.clone())
+        .list(
+            f.tenant_id,
+            AuditLogFilter {
+                action: Some("oauth2.client_registered".into()),
+                ..Default::default()
+            },
+            Pagination {
+                offset: 0,
+                limit: 10,
+                search: None,
+            },
+        )
+        .await
+        .unwrap()
+        .items;
+    assert_eq!(rows.len(), 1);
+    let recorded = rows[0].metadata["client_id"].as_str().unwrap();
+    assert!(
+        recorded.len() <= 300,
+        "{} bytes in the audit row",
+        recorded.len()
+    );
+    assert!(client_id.starts_with(recorded.trim_end_matches("...")));
+    assert_eq!(rows[0].metadata["client_id_truncated"], json!(true));
 }

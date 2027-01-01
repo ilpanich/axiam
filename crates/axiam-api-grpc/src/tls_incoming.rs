@@ -76,6 +76,7 @@
 //!   listener recovers on its own.
 
 use std::io;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -323,37 +324,11 @@ async fn accept_loop(
         let accepted = tokio::select! {
             biased;
             () = ready_tx.closed() => return,
-            accepted = listener.accept() => accepted,
+            accepted = accept(&listener, &mut exhaustion_warned) => accepted,
         };
         let (tcp, peer) = match accepted {
             Ok(accepted) => accepted,
-            Err(e) if is_transient_accept_error(&e) => {
-                // A connection reset between the SYN and our accept(), a
-                // signal — none of these say anything about the listener's
-                // health.
-                tracing::debug!(error = %e, "gRPC TLS listener: transient accept error, continuing");
-                continue;
-            }
-            Err(e) if is_resource_exhaustion(&e) => {
-                if exhaustion_warned.is_none_or(|at| at.elapsed() >= EXHAUSTION_WARN_INTERVAL) {
-                    exhaustion_warned = Some(Instant::now());
-                    tracing::warn!(
-                        error = %e,
-                        "gRPC TLS listener: no file descriptor or memory for a new connection; \
-                         connections wait until some is free. Raise the process's open-file \
-                         limit if this comes back. Logged at most once a minute."
-                    );
-                }
-                tokio::select! {
-                    () = ready_tx.closed() => return,
-                    () = tokio::time::sleep(EXHAUSTION_PAUSE) => continue,
-                }
-            }
             Err(e) => {
-                tracing::error!(
-                    error = %e,
-                    "gRPC TLS listener: unrecoverable accept error — the listener is stopping"
-                );
                 let _ = fatal.send(e);
                 return;
             }
@@ -425,6 +400,72 @@ async fn accept_loop(
     }
 }
 
+/// The next connection on `listener`, for both listeners: a connection's own
+/// error is passed over, a lack of descriptors or memory waited out. `Err` means
+/// the listener itself is finished.
+async fn accept(
+    listener: &TcpListener,
+    exhaustion_warned: &mut Option<Instant>,
+) -> io::Result<(TcpStream, SocketAddr)> {
+    loop {
+        match listener.accept().await {
+            Ok(accepted) => return Ok(accepted),
+            Err(e) if is_transient_accept_error(&e) => {
+                // A connection reset between the SYN and our accept(), a
+                // signal — none of these say anything about the listener's
+                // health.
+                tracing::debug!(error = %e, "gRPC listener: transient accept error, continuing");
+            }
+            Err(e) if is_resource_exhaustion(&e) => {
+                if exhaustion_warned.is_none_or(|at| at.elapsed() >= EXHAUSTION_WARN_INTERVAL) {
+                    *exhaustion_warned = Some(Instant::now());
+                    tracing::warn!(
+                        error = %e,
+                        "gRPC listener: no file descriptor or memory for a new connection; \
+                         connections wait until some is free. Raise the process's open-file \
+                         limit if this comes back. Logged at most once a minute."
+                    );
+                }
+                tokio::time::sleep(EXHAUSTION_PAUSE).await;
+            }
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    "gRPC listener: unrecoverable accept error — the listener is stopping"
+                );
+                return Err(e);
+            }
+        }
+    }
+}
+
+/// [`tls_incoming`] without TLS.
+///
+/// tonic's own incoming (pinned 0.14.11) yields a lack of descriptors as an
+/// error its server logs at `trace` and passes over, so it asks `accept()`
+/// again at once and spins a core for as long as the lack lasts.
+pub(crate) fn plain_incoming(
+    listener: TcpListener,
+    fatal: oneshot::Sender<io::Error>,
+) -> impl Stream<Item = io::Result<TcpStream>> + Send + 'static {
+    futures::stream::unfold(
+        (listener, fatal, None),
+        |(listener, fatal, mut warned)| async move {
+            match accept(&listener, &mut warned).await {
+                Ok((tcp, _)) => {
+                    // As `serve()` sets it; `serve_with_incoming` does not.
+                    let _ = tcp.set_nodelay(true);
+                    Some((Ok(tcp), (listener, fatal, warned)))
+                }
+                Err(e) => {
+                    let _ = fatal.send(e);
+                    None
+                }
+            }
+        },
+    )
+}
+
 /// Whether an `accept()` error describes this connection or the listener.
 ///
 /// Mirrors tonic's own `handle_tcp_accept_error`
@@ -455,7 +496,6 @@ fn is_resource_exhaustion(e: &io::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::net::SocketAddr;
     use std::sync::Mutex;
 
     use futures::StreamExt as _;

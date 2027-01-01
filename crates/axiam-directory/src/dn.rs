@@ -11,12 +11,13 @@
 //! # What is folded
 //!
 //! * **Attribute types** are case-folded (`CN` = `cn`). A numeric OID is kept
-//!   as written, and a leading `oid.` is dropped (RFC 2253's spelling).
+//!   as written, and an `oid.` before one is dropped (RFC 2253's spelling).
 //! * **Values** are unescaped (`\,` and `\2C` are the same comma; a run of
 //!   `\C3\A9` bytes is the one character `é`), then case-folded and had their
 //!   insignificant space handled the way `caseIgnoreMatch` does: unescaped
-//!   leading and trailing spaces are dropped and every inner run of white space
-//!   is one space. A `#`-prefixed BER value is compared as its lowercase hex.
+//!   leading and trailing spaces are dropped and every inner run of ASCII white
+//!   space is one space. A letter outside ASCII whose lower case is inside it is
+//!   left as it is. A `#`-prefixed BER value is compared as its lowercase hex.
 //! * **Spacing around the separators** (`,` `;` `+` and `=`) is ignored. RFC
 //!   4514 itself writes none, but RFC 2253 and the tools that print DNs for
 //!   people put a space after the comma, and a mapping an administrator pasted
@@ -270,8 +271,14 @@ fn fold_type(raw: &str) -> Result<String, DnError> {
     if raw.is_empty() {
         return Err(DnError::MissingType);
     }
-    let raw = match raw.get(..4) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("oid.") => &raw[4..],
+    // `oid.` introduces a numeric identifier, never a short name (H-082).
+    let raw = match (raw.get(..4), raw.get(4..)) {
+        (Some(prefix), Some(rest))
+            if prefix.eq_ignore_ascii_case("oid.")
+                && rest.starts_with(|c: char| c.is_ascii_digit()) =>
+        {
+            rest
+        }
         _ => raw,
     };
     let numeric = raw.chars().all(|c| c.is_ascii_digit() || c == '.')
@@ -365,7 +372,9 @@ fn fold_value(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_space = false;
     for c in text.chars() {
-        if c.is_whitespace() {
+        // ASCII only (H-082): a directory may well keep two names apart that
+        // differ in a non-breaking or a wide space.
+        if c.is_ascii_whitespace() {
             in_space = true;
             continue;
         }
@@ -373,7 +382,13 @@ fn fold_value(text: &str) -> String {
             out.push(' ');
         }
         in_space = false;
-        out.extend(c.to_lowercase());
+        // Nor does a letter outside ASCII become one inside it (KELVIN SIGN
+        // would read as `k`).
+        if !c.is_ascii() && c.to_lowercase().any(|l| l.is_ascii()) {
+            out.push(c);
+        } else {
+            out.extend(c.to_lowercase());
+        }
     }
     if in_space {
         out.push(' ');
@@ -414,6 +429,23 @@ mod tests {
         assert_eq!(key("cn = staff , ou = groups,dc=example ,dc=com"), want);
         assert_eq!(key("cn=staff;ou=groups;dc=example;dc=com"), want);
         assert_eq!(key("  cn=staff,ou=groups,dc=example,dc=com  "), want);
+    }
+
+    /// H-082: folds a directory does not apply must not make two names equal.
+    #[test]
+    fn unusual_spellings_stay_apart() {
+        let staff = key("cn=domain admins,dc=x");
+        for other in ["cn=domain\u{a0}admins,dc=x", "cn=domain\u{2003}admins,dc=x"] {
+            assert_ne!(key(other), staff, "{other:?}");
+        }
+        // KELVIN SIGN lowercases to an ASCII `k`.
+        assert_ne!(key("cn=\u{212a}ey,dc=x"), key("cn=key,dc=x"));
+        assert_eq!(key("cn=domain\tadmins,dc=x"), staff, "ASCII white space");
+        // `oid.` introduces a numeric identifier and nothing else.
+        assert_eq!(normalize("oid.cn=staff,dc=x"), Err(DnError::BadType));
+        assert_eq!(key("OID.2.5.4.3=staff"), key("2.5.4.3=staff"));
+        // Letters outside ASCII are still compared without case.
+        assert_eq!(key("cn=M\u{dc}LLER,dc=x"), key("cn=m\u{fc}ller,dc=x"));
     }
 
     #[test]

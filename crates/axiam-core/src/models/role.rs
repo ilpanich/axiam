@@ -12,7 +12,10 @@ pub struct Role {
     pub tenant_id: Uuid,
     pub name: String,
     pub description: String,
-    /// Global roles grant permissions across all resources.
+    /// A global role applies to every resource, whatever resource its
+    /// assignment names: in the tenant it is assigned in and, assigned in the
+    /// organization scope, in every tenant of the organization that the
+    /// assignment's `tenant_scope` admits.
     pub is_global: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -23,6 +26,8 @@ pub struct CreateRole {
     pub tenant_id: Uuid,
     pub name: String,
     pub description: String,
+    /// Whether the role is global: see [`Role::is_global`]. It reaches every
+    /// tenant of the organization when assigned in the organization scope.
     pub is_global: bool,
 }
 
@@ -30,6 +35,8 @@ pub struct CreateRole {
 pub struct UpdateRole {
     pub name: Option<String>,
     pub description: Option<String>,
+    /// Whether the role is global: see [`Role::is_global`]. It reaches every
+    /// tenant of the organization when assigned in the organization scope.
     pub is_global: Option<bool>,
 }
 

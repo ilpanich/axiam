@@ -12,6 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An Art. 17 erasure left the erased account's id in the `action` of request rows, where the path names it, so the
   rows stayed linked to each other and to the pseudonym. Such a path segment is now made the nil UUID, and the
   upgrade does so once for accounts erased before (schema v167). Signatures over the audit log stay valid.
+- Low entries of the earlier audits (#1165). A role assignment or a scope that names a resource the tenant does
+  not have is answered `404` and not stored. Organization-level routes refuse a token whose `org_id` is not the
+  organization of the caller's own record. Directory identifiers that are free text are compared byte for byte at
+  sign-in and linking, as the sync job does, and group DNs no longer fold non-ASCII spaces or letters into ASCII.
+  An entry of `AXIAM__PKI__SSRF_ALLOWED_HOSTS` may name a port (`host:port`). A REST request is now bounded with
+  the HTTP database engine too (`AXIAM__DB__HTTP_REQUEST_DEADLINE_SECS`, 300 s). The plaintext gRPC listener waits
+  instead of spinning when no file descriptor is free. The audit row of a client ID metadata document holds at
+  most 256 bytes of its URL.
 - Notification rules were silent for four acts: a password refused over gRPC `ValidateCredentials` now raises
   `login_failure`; a user created, changed or deleted over SCIM raises `user_created`, `user_updated` or
   `user_deleted`; and a passkey or security key registered on an account, a factor removed and an

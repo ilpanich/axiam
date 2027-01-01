@@ -256,9 +256,19 @@ function surfaceOverride(
   return override?.[key] === true ? true : undefined;
 }
 
+/**
+ * A duration field in seconds. An unedited field keeps the stored seconds: the
+ * form rounds to minutes or days, and a server value need not be whole ones, so
+ * converting back would change the policy without anyone asking (TA-67).
+ */
+function toSecs(value: number, unit: number, stored: number): number {
+  return value === Math.round(stored / unit) ? stored : value * unit;
+}
+
 /** Convert the full form into a flat TenantSettingsOverride (seconds). */
 function toOverride(
   f: SettingsForm,
+  stored: SecuritySettings,
   surfaces: SurfaceContext
 ): TenantSettingsOverride {
   const saml = surfaceOverride(
@@ -276,11 +286,23 @@ function toOverride(
     password_history_count: f.password_history_count,
     hibp_check_enabled: f.hibp_check_enabled,
     mfa_enforced: f.mfa_enforced,
-    mfa_challenge_lifetime_secs: f.mfa_challenge_lifetime_min * SECS_PER_MIN,
+    mfa_challenge_lifetime_secs: toSecs(
+      f.mfa_challenge_lifetime_min,
+      SECS_PER_MIN,
+      stored.mfa.mfa_challenge_lifetime_secs
+    ),
     max_failed_login_attempts: f.max_failed_login_attempts,
     lockout_duration_secs: f.lockout_duration_min * SECS_PER_MIN,
-    access_token_lifetime_secs: f.access_token_lifetime_min * SECS_PER_MIN,
-    refresh_token_lifetime_secs: f.refresh_token_lifetime_days * SECS_PER_DAY,
+    access_token_lifetime_secs: toSecs(
+      f.access_token_lifetime_min,
+      SECS_PER_MIN,
+      stored.token.access_token_lifetime_secs
+    ),
+    refresh_token_lifetime_secs: toSecs(
+      f.refresh_token_lifetime_days,
+      SECS_PER_DAY,
+      stored.token.refresh_token_lifetime_secs
+    ),
     email_verification_required: f.email_verification_required,
     default_cert_validity_days: f.default_cert_validity_days,
     server_cert_allowed_names: cleanAllowedNames(f.server_cert_allowed_names),
@@ -484,7 +506,7 @@ export function SettingsPage() {
     }
     const effective = readOidcPolicy(settings!);
     updateMutation.mutate({
-      payload: toOverride(form, {
+      payload: toOverride(form, settings!, {
         effective,
         override: overrideQuery.isSuccess ? overrideQuery.data : undefined,
       }),

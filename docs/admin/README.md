@@ -678,6 +678,21 @@ The organization sets these and a tenant may override them, only tightening. The
 `AXIAM__AUTH__*` values of the deployment are the ceiling: a setting shortens
 them, never lengthens them.
 
+An organization that has saved no settings gets the deployment's values for the
+lifetimes and the grace period, and the settings API and the console show them.
+Saved settings are all stored at once: the first-run bootstrap writes them, and
+so does saving the settings form. From then on the organization keeps what is
+stored, so a deployment value raised later does not reach it until somebody
+saves the new value. A lowered one applies at once.
+
+Earlier releases stored the built-in lifetimes at the first-run bootstrap. Once,
+at the upgrade to 1.10.0, an organization whose settings were never saved again
+and still hold exactly 900 s, 30 days, 300 s and 24 h takes the deployment's
+values where they are higher; a lower deployment value bounds them anyway. The
+OPAQUE choice and every other setting stay as they are. A value somebody chose
+in the only save, equal to all four built-in ones, cannot be told apart and is
+raised too.
+
 | Setting | Effect | Ceiling |
 |---|---|---|
 | `access_token_lifetime_secs` | Lifetime of new access tokens (every sign-in and grant) | `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` (default 900) |

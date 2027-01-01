@@ -613,7 +613,8 @@ Examples:
 | `admin_notifications_enabled` | bool | Org/Tenant | false |
 
 The token and MFA challenge lifetimes and the grace period shorten the deployment's
-`AXIAM__AUTH__*` values and never lengthen them. `email_verification_required = false` stops the
+`AXIAM__AUTH__*` values and never lengthen them. An organization without a saved row gets those values
+(`deployment_defaults`, served to every reader by the settings repository). `email_verification_required = false` stops the
 password sign-in refusal of unverified accounts, `admin_notifications_enabled = false` stops
 notification-rule mail, and the certificate validities set the default and lower the cap.
 

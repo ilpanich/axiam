@@ -1381,13 +1381,29 @@ where
                 .with_minimisation(audit_minimisation),
         ),
     );
+    // TA-67 — the one settings repository, cloned to every reader: an
+    // organization that saved nothing gets this deployment's values.
+    let settings_repo = SurrealSettingsRepository::new(pool.handle_for_repo())
+        .with_deployment_defaults(axiam_auth::tenant_config::deployment_defaults(&config.auth));
+    // TA-67: first-run rows take them once, before anything reads a setting.
+    let adopted = settings_repo
+        .adopt_deployment_lifetimes()
+        .await
+        .expect("Failed to apply the deployment's lifetimes to the first-run settings");
+    if adopted > 0 {
+        tracing::info!(
+            organizations = adopted,
+            "organization settings never changed since their first save took the deployment's \
+             lifetimes"
+        );
+    }
     // #1166 — each tenant's effective settings, for every place that mints a
     // credential or decides a sign-in or a mail. Cached as long as the records
     // are, so a change is in force within that on every replica.
     let tenant_settings: axiam_core::models::tenant_settings::SharedTenantSettings = Arc::new(
         axiam_core::models::tenant_settings::CachedTenantSettings::new(
             tenant_repo.clone(),
-            SurrealSettingsRepository::new(pool.handle_for_repo()),
+            settings_repo.clone(),
             std::time::Duration::from_secs(config.db.record_cache_ttl_secs),
         ),
     );
@@ -1672,7 +1688,6 @@ where
     } else {
         webhook_delivery
     };
-    let settings_repo = SurrealSettingsRepository::new(pool.handle_for_repo());
     let opaque_credential_repo = {
         let repo = axiam_db::SurrealOpaqueCredentialRepository::new(pool.handle_for_repo());
         match &record_caches {

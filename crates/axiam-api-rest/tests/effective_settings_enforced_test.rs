@@ -459,3 +459,89 @@ async fn the_grace_period_is_enforced_and_bounded() {
         .await;
     assert_eq!(login!(app, world, "recent").status, 401, "shorter applies");
 }
+
+/// A deployment that raised every value above the built-in defaults (TA-67).
+fn raised_auth_config() -> AuthConfig {
+    AuthConfig {
+        access_token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 5_184_000,
+        mfa_challenge_lifetime_secs: 900,
+        email_verification_grace_period_hours: 72,
+        ..auth_config()
+    }
+}
+
+#[actix_rt::test]
+async fn without_a_saved_row_the_deployments_values_apply_and_are_shown() {
+    let world = World::new().await;
+    world.user("alice", true, 0).await;
+    world.user("pending", false, 48).await;
+    let auth = raised_auth_config();
+    let app = app!(world, auth);
+
+    let signed_in = login!(app, world, "alice");
+    assert_eq!(signed_in.status, 200, "{}", signed_in.body);
+    assert_eq!(signed_in.body["expires_in"], 3600, "access");
+    assert_eq!(lifetime(&signed_in.value("axiam_access")), 3600);
+    assert_eq!(signed_in.max_age("axiam_refresh"), 5_184_000, "refresh");
+    assert_eq!(login!(app, world, "pending").status, 200, "grace");
+
+    let jwt = signed_in.value("axiam_access");
+    let shown = send!(
+        app,
+        test::TestRequest::get()
+            .peer_addr(PEER.parse().unwrap())
+            .uri("/api/v1/settings")
+            .insert_header(("Authorization", format!("Bearer {jwt}")))
+    );
+    assert_eq!(shown.status, 200, "{}", shown.body);
+    assert_eq!(shown.body["token"]["access_token_lifetime_secs"], 3600);
+    assert_eq!(
+        shown.body["token"]["refresh_token_lifetime_secs"],
+        5_184_000
+    );
+    assert_eq!(shown.body["mfa"]["mfa_challenge_lifetime_secs"], 900);
+    assert_eq!(
+        shown.body["email"]["email_verification_grace_period_hours"],
+        72
+    );
+
+    // A tenant override is held against those values: 45 days is tighter than
+    // the deployment's 60, although looser than the built-in 30.
+    let saved = send!(
+        app,
+        test::TestRequest::put()
+            .peer_addr(PEER.parse().unwrap())
+            .uri("/api/v1/settings")
+            .insert_header(("Authorization", format!("Bearer {jwt}")))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF}")))
+            .insert_header(("X-CSRF-Token", CSRF))
+            .set_json(json!({ "refresh_token_lifetime_secs": 3_888_000 }))
+    );
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(
+        login!(app, world, "alice").max_age("axiam_refresh"),
+        3_888_000
+    );
+}
+
+#[actix_rt::test]
+async fn a_saved_row_still_shortens_a_raised_deployment() {
+    let world = World::new().await;
+    world.user("alice", true, 0).await;
+    world.user("pending", false, 48).await;
+    world
+        .settings(|s| {
+            s.access_token_lifetime_secs = 300;
+            s.refresh_token_lifetime_secs = 3600;
+            s.email_verification_grace_period_hours = 24;
+        })
+        .await;
+    let auth = raised_auth_config();
+    let app = app!(world, auth);
+
+    let signed_in = login!(app, world, "alice");
+    assert_eq!(signed_in.body["expires_in"], 300, "{}", signed_in.body);
+    assert_eq!(signed_in.max_age("axiam_refresh"), 3600);
+    assert_eq!(login!(app, world, "pending").status, 401);
+}

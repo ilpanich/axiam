@@ -522,10 +522,11 @@ pub async fn bootstrap<C: Connection + Clone>(
     // policy validated above. Written before the admin transaction so the
     // record is stored under the policy it was checked against.
     {
-        use axiam_core::models::settings::system_defaults;
         use axiam_core::repository::SettingsRepository as _;
 
-        let mut baseline = system_defaults();
+        // TA-67: the deployment's values, not the built-in ones, which would
+        // shorten what the operator raised.
+        let mut baseline = state.settings_repo.deployment_defaults().clone();
         baseline.opaque_mode = opaque_policy.opaque_mode;
         baseline.opaque_suite = opaque_policy.opaque_suite;
         baseline.opaque_ksf = opaque_policy.opaque_ksf;

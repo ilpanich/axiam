@@ -27,7 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   case, as it is looked up. Until now `a@x` and `A@x` had an allowance each, though both reached one person.
 - **Breaking.** The organization and tenant settings that were stored and never read now apply (#1166):
   `access_token_lifetime_secs`, `refresh_token_lifetime_secs`, `mfa_challenge_lifetime_secs` and the email
-  verification grace period can shorten the deployment's values (never lengthen them);
+  verification grace period can shorten the deployment's values (never lengthen them). An organization that has
+  saved no settings gets the deployment's values, and the settings API and console show them; the first-run
+  bootstrap now stores them too. Once, at the upgrade (schema v168), an organization whose settings were never
+  saved again and hold exactly the built-in lifetimes and grace period takes the deployment's higher values.
   `email_verification_required = false` and `admin_notifications_enabled = false` take effect (both are set to
   `true` once at upgrade, schema migration v164); `default_cert_validity_days` and `max_cert_validity_days`
   apply to leaf certificates and SAML IdP credentials, and `validity_days` is now optional when a certificate

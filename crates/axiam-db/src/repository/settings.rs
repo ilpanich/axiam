@@ -4,6 +4,8 @@ use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{TxFail, retry_on_write_conflict};
 use crate::repository::opaque_directory::{self, OpaqueDirectoryClaim};
+use std::sync::Arc;
+
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::opaque::{OpaqueKsf, OpaqueMode, OpaqueSuite};
 use axiam_core::models::settings::{
@@ -537,12 +539,31 @@ WHERE scope = $scope AND scope_id = $scope_id";
 #[derive(Clone)]
 pub struct SurrealSettingsRepository<C: Connection> {
     db: DbHandle<C>,
+    /// What an organization without a saved row gets.
+    defaults: Arc<SetOrgSettings>,
 }
 
 impl<C: Connection> SurrealSettingsRepository<C> {
     pub fn new(db: impl Into<DbHandle<C>>) -> Self {
         let db = db.into();
-        Self { db }
+        Self {
+            db,
+            defaults: Arc::new(system_defaults()),
+        }
+    }
+
+    /// Serve `defaults` to an organization that has saved no settings, in place
+    /// of [`system_defaults`]: the server builds them from its configuration,
+    /// and every reader of a deployment must get the same ones.
+    #[must_use]
+    pub fn with_deployment_defaults(mut self, defaults: SetOrgSettings) -> Self {
+        self.defaults = Arc::new(defaults);
+        self
+    }
+
+    /// What an organization without a saved row gets.
+    pub fn deployment_defaults(&self) -> &SetOrgSettings {
+        &self.defaults
     }
 
     /// Bind all settings fields from a SecuritySettings onto a query.
@@ -1018,13 +1039,13 @@ impl<C: Connection> SettingsRepository for SurrealSettingsRepository<C> {
         match self.fetch_row("org", &org_id.to_string()).await? {
             Some(s) => Ok(s),
             None => {
-                // Return system defaults with a deterministic ID and
+                // Return the deployment's defaults with a deterministic ID and
                 // stable timestamps so clients see consistent values
                 // across reads (no row persisted yet).
-                let defaults = system_defaults();
                 let deterministic_id =
                     Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("org:{org_id}").as_bytes());
-                let mut settings = settings_from_org_input(deterministic_id, org_id, &defaults);
+                let mut settings =
+                    settings_from_org_input(deterministic_id, org_id, &self.defaults);
                 settings.created_at = DateTime::<Utc>::UNIX_EPOCH;
                 settings.updated_at = DateTime::<Utc>::UNIX_EPOCH;
                 Ok(settings)
@@ -1220,6 +1241,46 @@ impl<C: Connection> SettingsRepository for SurrealSettingsRepository<C> {
             updated_at: DateTime::<Utc>::UNIX_EPOCH,
             ..org
         })
+    }
+}
+
+impl<C: Connection> SurrealSettingsRepository<C> {
+    /// Give the organization rows that schema v168 marked this deployment's
+    /// lifetimes and grace period, and clear the mark; returns how many (TA-67).
+    /// The server runs it at every start, and finds work only after the upgrade.
+    ///
+    /// A value is only raised: a lower server value already bounds what is in
+    /// effect, and lowering the row would drop tenant overrides that were
+    /// allowed under it. A row saved since the migration is left alone. The one
+    /// statement changes value and mark together, so a crash or a second replica
+    /// finds the row either done or still to do.
+    pub async fn adopt_deployment_lifetimes(&self) -> AxiamResult<usize> {
+        let defaults = &self.defaults;
+        let mut result = retry_on_write_conflict(|| async {
+            self.db
+                .current()
+                .query(
+                    "UPDATE security_settings SET \
+                     token_access_lifetime = math::max([token_access_lifetime, $access_secs]), \
+                     token_refresh_lifetime = math::max([token_refresh_lifetime, $refresh_secs]), \
+                     mfa_challenge_lifetime = math::max([mfa_challenge_lifetime, $mfa_secs]), \
+                     email_grace_period_hours = math::max([email_grace_period_hours, $grace_hours]), \
+                     adopt_deployment_lifetimes = NONE \
+                     WHERE adopt_deployment_lifetimes = true \
+                     AND updated_at - created_at < 1ms \
+                     RETURN VALUE scope_id",
+                )
+                .bind(("access_secs", defaults.access_token_lifetime_secs))
+                .bind(("refresh_secs", defaults.refresh_token_lifetime_secs))
+                .bind(("mfa_secs", defaults.mfa_challenge_lifetime_secs))
+                .bind(("grace_hours", defaults.email_verification_grace_period_hours))
+                .await?
+                .check()
+        })
+        .await
+        .map_err(DbError::from)?;
+        let adopted: Vec<String> = result.take(0).map_err(DbError::from)?;
+        Ok(adopted.len())
     }
 }
 

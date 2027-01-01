@@ -49,6 +49,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axiam_auth::config::AuthConfig;
+use axiam_auth::tenant_config::deployment_defaults;
 use axiam_auth::{
     AttestationCaCache, AuthService, EmailVerificationService, MfaMethodService, OpaqueServer,
     PasswordResetService, WebauthnService,
@@ -674,11 +675,15 @@ impl<C: Connection + Clone> AppState<C> {
         let assertion_replay_repo = SurrealAssertionReplayRepository::new(db.clone());
         let proof_replay_repo = SurrealProofReplayRepository::new(db.clone());
 
+        // TA-67: one repository, carrying the deployment's defaults, cloned to
+        // every reader as the composition root does.
+        let settings_repo = SurrealSettingsRepository::new(db.clone())
+            .with_deployment_defaults(deployment_defaults(&auth_config));
         // #1166: as the composition root wires it, with no caching, so a test
         // that changes a setting sees it at once.
         let tenant_settings: SharedTenantSettings = Arc::new(CachedTenantSettings::new(
             tenant_repo.clone(),
-            SurrealSettingsRepository::new(db.clone()),
+            settings_repo.clone(),
             std::time::Duration::ZERO,
         ));
         let auth_service = AuthService::new(
@@ -799,7 +804,7 @@ impl<C: Connection + Clone> AppState<C> {
             Arc::new(Default::default());
         let settings_policy = Arc::new(crate::scope_policy::SettingsScopePolicy::new(
             tenant_repo.clone(),
-            SurrealSettingsRepository::new(db.clone()),
+            settings_repo.clone(),
             Arc::clone(&tenant_org_cache),
         ));
         let scope_policy: axiam_oauth2::scope_ceiling::SharedScopePolicy = settings_policy.clone();
@@ -988,7 +993,7 @@ impl<C: Connection + Clone> AppState<C> {
             oauth2_registration_token_repo: SurrealOAuth2RegistrationTokenRepository::new(
                 db.clone(),
             ),
-            settings_repo: SurrealSettingsRepository::new(db.clone()),
+            settings_repo: settings_repo.clone(),
             tenant_settings,
             opaque_credential_repo: SurrealOpaqueCredentialRepository::new(db.clone()),
             opaque_setup_repo: SurrealOpaqueServerSetupRepository::new(db.clone()),
@@ -1153,13 +1158,13 @@ impl<C: Connection + Clone> AppState<C> {
                 gate.bind_observer(Arc::new(crate::ssf_emitter::SharedIssuerAudit::new(
                     SurrealOrganizationRepository::new(db.clone()),
                     SurrealTenantRepository::new(db.clone()),
-                    SurrealSettingsRepository::new(db.clone()),
+                    settings_repo.clone(),
                     SurrealAuditLogRepository::new(db.clone()),
                 )));
                 let emitter = crate::ssf_emitter::SsfEmitter::new(
                     stream_repo.clone(),
                     SurrealTenantRepository::new(db.clone()),
-                    SurrealSettingsRepository::new(db.clone()),
+                    settings_repo.clone(),
                     SurrealUserRepository::new(db.clone()),
                     auth_config_for_ssf,
                     gate.clone(),

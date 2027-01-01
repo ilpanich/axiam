@@ -1239,6 +1239,61 @@ async fn bootstrap_without_opaque_leaves_it_disabled() {
     );
 }
 
+/// TA-67 — the baseline bootstrap writes carries the deployment's own
+/// lifetimes, not the built-in ones, which would shorten a raised value.
+#[actix_rt::test]
+async fn bootstrap_seeds_the_deployments_lifetimes() {
+    let _guard = env_guard().await;
+    // SAFETY: serialized via env_lock.
+    unsafe {
+        std::env::set_var("AXIAM_BOOTSTRAP_ADMIN_EMAIL", "raised@example.com");
+    }
+
+    let db = setup_empty_db().await;
+    let token = first_boot_token(&db).await;
+    let auth = AuthConfig {
+        access_token_lifetime_secs: 3600,
+        refresh_token_lifetime_secs: 5_184_000,
+        mfa_challenge_lifetime_secs: 900,
+        email_verification_grace_period_hours: 72,
+        ..test_auth_config()
+    };
+    let authz = make_authz(&db);
+    let app = test_app!(db, auth, authz);
+
+    let req = test::TestRequest::post()
+        .uri("/api/v1/admin/bootstrap")
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .set_json(serde_json::json!({
+            "organization_name": "Raised Org",
+            "email": "raised@example.com",
+            "username": "raisedadmin",
+            "password": TEST_PASSWORD,
+            "setup_token": token,
+        }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    let status = resp.status().as_u16();
+    let body = test::read_body(resp).await;
+    // SAFETY: serialized via env_lock.
+    unsafe {
+        std::env::remove_var("AXIAM_BOOTSTRAP_ADMIN_EMAIL");
+    }
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&body));
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    let org_id: Uuid = body["organization_id"].as_str().unwrap().parse().unwrap();
+
+    use axiam_core::repository::SettingsRepository;
+    let stored = axiam_db::repository::SurrealSettingsRepository::new(db.clone())
+        .get_org_settings(org_id)
+        .await
+        .unwrap();
+    assert_eq!(stored.token.access_token_lifetime_secs, 3600);
+    assert_eq!(stored.token.refresh_token_lifetime_secs, 5_184_000);
+    assert_eq!(stored.mfa.mfa_challenge_lifetime_secs, 900);
+    assert_eq!(stored.email.email_verification_grace_period_hours, 72);
+}
+
 // ---------------------------------------------------------------------------
 // Signing in the way the browser actually does, after a first-run bootstrap
 // ---------------------------------------------------------------------------

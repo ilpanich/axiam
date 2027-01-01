@@ -869,6 +869,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "erased_accounts_audit_actions",
         sql: SCHEMA_V167,
     },
+    Migration {
+        version: 168,
+        name: "first_run_lifetimes_marked",
+        sql: SCHEMA_V168,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -2974,7 +2979,7 @@ impl Default for MigrationLease {
 /// version, rather than apply a non-additive migration below the highest
 /// recorded one; an operator resolves that gap by hand. A released build
 /// never leaves such a gap — every migration added since 1.1.0 is additive but
-/// v122, v131, v132, v147, v152, v163 and v164, which a unit test over [`MIGRATIONS`] holds — so the
+/// v122, v131, v132, v147, v152, v163, v164 and v168, which a unit test over [`MIGRATIONS`] holds — so the
 /// refusal is reached only by a datastore that ran a branch build. Each pending
 /// migration is applied atomically: the schema DDL and the version-record
 /// `CREATE` are wrapped in a single `BEGIN TRANSACTION … COMMIT TRANSACTION`
@@ -7188,6 +7193,27 @@ const SCHEMA_V167: &str = "\
 DEFINE TABLE IF NOT EXISTS erasure_proof SCHEMAFULL;
 ";
 
+// Schema v168 — TA-67: first-run settings rows follow the deployment.
+//
+// Bootstrap, and any first save of the settings form, stored the built-in
+// lifetimes (900 s, 30 days, 300 s, 24 h) whatever the server was configured
+// with, and nothing read them. Only here, once, are such organization rows
+// marked; the server gives the marked ones its own values when it starts
+// (`SurrealSettingsRepository::adopt_deployment_lifetimes`), which SQL cannot
+// know. The numbers are those of the releases before, so they are literals.
+//
+// "Never changed since the first save": one upsert sets both timestamps from
+// `time::now()`, and no migration or other writer moves `updated_at`. The two
+// were equal on every row measured; 1 ms allows an engine that reads the clock
+// twice, and is less than any second save takes.
+const SCHEMA_V168: &str = "\
+DEFINE FIELD IF NOT EXISTS adopt_deployment_lifetimes ON TABLE security_settings TYPE option<bool>;
+UPDATE security_settings SET adopt_deployment_lifetimes = true \
+    WHERE scope = 'org' AND updated_at - created_at < 1ms \
+    AND token_access_lifetime = 900 AND token_refresh_lifetime = 2592000 \
+    AND mfa_challenge_lifetime = 300 AND email_grace_period_hours = 24;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9976,8 +10002,11 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&167),
-            "v167 is the newest migration (TA-65: the data step that takes erased account ids \
+            Some(&168),
+            "v168 is the newest migration (TA-67: organization settings rows never changed \
+             since their first save are marked to take the deployment's lifetimes, a data \
+             step); \
+             v167 was (TA-65: the data step that takes erased account ids \
              out of the audit log's actions; its statement is a no-op); \
              v166 was (TA-25: the optional fields of a signed batch in \
              `audit_signature`, additive, no backfill); \
@@ -10421,11 +10450,13 @@ mod tests {
         // v163 is the sixth (#1109): it widens one too.
         // v164 is the seventh (#1166): it sets the two settings switches to what
         // the server did, which a late run would undo for an administrator.
+        // v168 is the eighth (TA-67): it marks the rows that exist at the
+        // upgrade, and a late run would mark rows saved since.
         let newer: Vec<&Migration> = MIGRATIONS
             .iter()
             .filter(|m| {
                 m.version > NEWEST_RELEASED_BEFORE_1_1_1
-                    && ![122, 131, 132, 147, 152, 163, 164].contains(&m.version)
+                    && ![122, 131, 132, 147, 152, 163, 164, 168].contains(&m.version)
             })
             .collect();
         assert!(
@@ -10447,7 +10478,8 @@ mod tests {
     /// v42's `REMOVE`, and every `OVERWRITE` (15, 16, 23, 46, 48, 52, 67, 81,
     /// 82, 102, 122) — the twice-overwritten fields among them — RS-1's v131,
     /// an `UPDATE` and a `REMOVE`, H-137's v132, an `UPDATE`, #1105's v147,
-    /// `UPDATE`s, #1110's v152 and #1109's v163, an `OVERWRITE` each, and #1166's v164, an `UPDATE`.
+    /// `UPDATE`s, #1110's v152 and #1109's v163, an `OVERWRITE` each, #1166's v164, an `UPDATE`,
+    /// and TA-67's v168, an `UPDATE`.
     /// Old migrations do not change, so this set does not either.
     #[test]
     fn the_additive_rule_refuses_exactly_the_reviewed_migrations() {
@@ -10460,7 +10492,7 @@ mod tests {
             refused,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 35, 41, 42, 43, 44,
-                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132, 147, 152, 163, 164
+                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132, 147, 152, 163, 164, 168
             ]
         );
         // The #704 case stays applicable late.

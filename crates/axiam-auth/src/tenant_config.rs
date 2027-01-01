@@ -3,11 +3,28 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use axiam_core::models::settings::SecuritySettings;
+use axiam_core::models::settings::{SecuritySettings, SetOrgSettings, system_defaults};
 use axiam_core::models::tenant_settings::{SharedTenantSettings, bounded_lifetime_secs};
 use uuid::Uuid;
 
 use crate::config::AuthConfig;
+
+/// What an organization that has saved no settings gets: the system defaults,
+/// with the deployment's own value wherever `AXIAM__AUTH__*` has one (TA-67).
+/// Otherwise a value an operator raised would be shortened to the built-in one.
+///
+/// The one place these are built; the settings repository serves them to every
+/// reader.
+#[must_use]
+pub fn deployment_defaults(config: &AuthConfig) -> SetOrgSettings {
+    SetOrgSettings {
+        access_token_lifetime_secs: config.access_token_lifetime_secs,
+        refresh_token_lifetime_secs: config.refresh_token_lifetime_secs,
+        mfa_challenge_lifetime_secs: config.mfa_challenge_lifetime_secs,
+        email_verification_grace_period_hours: config.email_verification_grace_period_hours,
+        ..system_defaults()
+    }
+}
 
 /// The tenant's settings, or `None` without a source (a harness that does not
 /// exercise them) and where they cannot be read — the deployment's values then
@@ -71,9 +88,7 @@ pub async fn config_for_tenant<'a>(
 #[cfg(test)]
 mod tests {
     use axiam_core::error::{AxiamError, AxiamResult};
-    use axiam_core::models::settings::{
-        SecuritySettings, settings_from_org_input, system_defaults,
-    };
+    use axiam_core::models::settings::settings_from_org_input;
     use axiam_core::models::tenant_settings::TenantSettingsSource;
 
     use super::*;

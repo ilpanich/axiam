@@ -644,6 +644,10 @@ export const OPERATE_PAGES: DocPage[] = [
           ["mfa_challenge_lifetime_secs", "Time to complete an MFA or passkey challenge. Never above the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` (default 300, 5 minutes), and at least 60 seconds."],
         ],
       },
+      {
+        type: "p",
+        text: "An organization that has saved no settings gets the deployment's `AXIAM__AUTH__*` values for these lifetimes and for the email verification grace period. Once settings are saved (the first-run bootstrap saves them), the stored values apply, still never above the deployment's.",
+      },
       { type: "h", id: "other", text: "Email, certificate, WebAuthn & OPAQUE policy" },
       {
         type: "table",

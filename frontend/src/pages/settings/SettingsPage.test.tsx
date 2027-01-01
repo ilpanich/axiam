@@ -176,6 +176,32 @@ describe("SettingsPage", () => {
     expect(apiMock.put).toHaveBeenCalledWith("/api/v1/settings", body);
   });
 
+  // TA-67: a server value need not be a whole minute or day, and a save of an
+  // unedited field must not round it.
+  it("keeps the stored seconds of a lifetime the administrator did not edit", async () => {
+    const uneven: SecuritySettings = {
+      ...settings,
+      mfa: { ...settings.mfa, mfa_challenge_lifetime_secs: 90 },
+      token: {
+        access_token_lifetime_secs: 1000,
+        refresh_token_lifetime_secs: 129_600, // 36 hours
+      },
+    };
+    apiMock.get.mockResolvedValue(res(uneven));
+    apiMock.put.mockResolvedValue(res(uneven));
+    renderWithProviders(<SettingsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Settings" }));
+
+    await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
+    const [, body] = apiMock.put.mock.calls[0];
+    expect(body).toMatchObject({
+      mfa_challenge_lifetime_secs: 90,
+      access_token_lifetime_secs: 1000,
+      refresh_token_lifetime_secs: 129_600,
+    });
+  });
+
   it("renders the effective OPAQUE policy in view mode", async () => {
     apiMock.get.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);

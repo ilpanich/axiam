@@ -1104,6 +1104,10 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-67 — Keep the server's lifetimes where nothing was saved
 
+> **EXECUTED** 2027-01-01 (T-602 amended). Without a saved row the four `AXIAM__AUTH__*` values (access, refresh, MFA challenge, grace) replace the built-in ones: `deployment_defaults`, served by the settings repository to every reader; bootstrap seeds them; the console no longer rounds an unedited lifetime.
+> Failed before: `without_a_saved_row_the_deployments_values_apply_and_are_shown` (access 900 for 3600), `bootstrap_seeds_the_deployments_lifetimes` (900 for 3600), `SettingsPage` "keeps the stored seconds" (1020 for 1000).
+> Not foreseen: 1.9 bootstrap stored the built-in lifetimes. Decided by the maintainer: v168 marks the organization rows never changed since the first save (`updated_at - created_at < 1ms`) that hold all four, and the server raises them to its values once (`adopt_deployment_lifetimes`); raise only, so tenant overrides stay valid. Rows saved again keep what is stored (**Act**). Accepted risk: exactly these values chosen in the only save. `settings_first_run_adoption_test` failed 3 of 4 with a stub step (900 for 1800). Certificate validities have no server setting and keep 365/730.
+
 **Origin:** review of TA-23, decided by the maintainer on 2027-01-01. **Where:** axiam. **Size:** S. **Model:** Sonnet (one source of default values).
 
 **Finding:** Since TA-23 an organization without saved settings gets the built-in defaults. An operator who raised a lifetime in the server configuration would lose that value at the upgrade.

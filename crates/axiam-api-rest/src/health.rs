@@ -245,6 +245,10 @@ pub async fn health<C: Connection + Clone>(state: Option<web::Data<AppState<C>>>
 }
 
 /// `GET /ready` — readiness probe. Checks DB connectivity.
+//
+// N-010, deliberately NOT a doc comment (utoipa lifts those into the spec): the
+// probe is anonymous and queries every pooled handle, so its answer is shared
+// for a second. A failed probe is kept as failed, never as ready.
 #[utoipa::path(
     get,
     path = "/ready",
@@ -255,15 +259,20 @@ pub async fn health<C: Connection + Clone>(state: Option<web::Data<AppState<C>>>
     )
 )]
 pub async fn ready<C: Connection + Clone>(state: web::Data<AppState<C>>) -> HttpResponse {
-    match state.health_checker.check().await {
-        Ok(()) => HttpResponse::Ok().json(ReadyResponse {
+    let ready = state
+        .ready_cache
+        .get_or_compute(|| async { state.health_checker.check().await.is_ok() })
+        .await;
+    if ready {
+        HttpResponse::Ok().json(ReadyResponse {
             status: "ok",
             database: "connected",
-        }),
-        Err(_) => HttpResponse::ServiceUnavailable().json(ReadyResponse {
+        })
+    } else {
+        HttpResponse::ServiceUnavailable().json(ReadyResponse {
             status: "unavailable",
             database: "disconnected",
-        }),
+        })
     }
 }
 

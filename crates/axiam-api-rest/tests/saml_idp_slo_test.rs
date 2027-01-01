@@ -1337,6 +1337,8 @@ async fn revocation_case(binding: SamlBinding) {
         !op_cookie_resolves(&w, w.tenant_id, &browser).await,
         "the OP cookie names nothing"
     );
+    // The feed is read at most once a second (N-010).
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     assert!(
         feed(&app).await.contains(&revocation_hash(session)),
         "the revocation feed shows the revocation"

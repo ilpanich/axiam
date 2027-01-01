@@ -1,5 +1,7 @@
 //! OAuth2 authorization and token endpoints.
 
+use std::sync::Arc;
+
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use axiam_auth::config::AuthConfig;
 use axiam_core::models::ciba::CIBA_GRANT_TYPE;
@@ -43,6 +45,7 @@ use crate::extractors::auth::{AuthenticatedUser, MaybeAuthenticatedUser};
 use crate::extractors::cert_auth::VerifiedClientCert;
 use crate::extractors::client_info::{client_ip, peer_ip};
 use crate::login_hop_record::{NewHop, SentAway, browser_bindings, clear_binding, resume_pushed};
+use crate::short_cache::RevocationFeedSnapshot;
 use crate::state::AppState;
 
 /// Cap for the caller-supplied `client_id` recorded in a failed-client-auth
@@ -4061,46 +4064,17 @@ pub async fn revocations<C: Connection + Clone>(
     req: HttpRequest,
     state: web::Data<AppState<C>>,
 ) -> HttpResponse {
-    let ttl = state.auth_config.access_token_lifetime_secs;
-    let repo = axiam_db::SurrealRevokedSessionRepository::new(state.db.clone());
-    let revoked = match repo.list_live(chrono::Utc::now()).await {
-        Ok(hashes) => hashes,
-        Err(e) => {
-            // A guard treats an unreachable feed exactly as it treats one it
-            // never fetched, so failing loudly here costs nothing a client can
-            // act on. Answering `200` with an empty list would be worse than
-            // failing: it asserts that nothing has been revoked.
-            tracing::warn!(error = %e, "revocation feed could not be read");
-            return HttpResponse::ServiceUnavailable().finish();
-        }
+    // N-010: read at most once a second, so an anonymous caller cannot turn
+    // the feed into datastore load. A revocation is listed at most that much
+    // later; `issued_at` is the time of the read.
+    let Some(snapshot) = state
+        .revocation_feed_cache
+        .get_or_compute(|| read_revocation_feed(&state))
+        .await
+    else {
+        return HttpResponse::ServiceUnavailable().finish();
     };
-
-    let document = RevocationFeedDocument {
-        alg: axiam_core::revocation_feed::REVOCATION_HASH_ALG.to_owned(),
-        issued_at: chrono::Utc::now().timestamp(),
-        ttl,
-        revoked,
-    };
-
-    // The ETag covers the entry list and nothing else. `issued_at` changes on
-    // every call by construction, so including it would make every poll a
-    // full transfer — which is the one thing a feed meant to be polled must
-    // not do.
-    let etag = {
-        use sha2::Digest as _;
-        let mut hasher = sha2::Sha256::new();
-        for entry in &document.revoked {
-            hasher.update(entry.as_bytes());
-            hasher.update(b"\n");
-        }
-        format!(
-            "\"{}\"",
-            base64::Engine::encode(
-                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-                hasher.finalize()
-            )
-        )
-    };
+    let etag = snapshot.etag.clone();
 
     // Half a poll interval's worth of caching at the shortest interval the
     // contract permits: long enough that a misbehaving poller cannot turn the
@@ -4124,7 +4098,59 @@ pub async fn revocations<C: Connection + Clone>(
         .content_type("application/json")
         .insert_header(("Cache-Control", cache_control))
         .insert_header(("ETag", etag))
-        .json(document)
+        .body(snapshot.body.clone())
+}
+
+/// One read of the revocation feed, serialized; `None` when the datastore
+/// could not be read (cached as that, never as an empty set).
+async fn read_revocation_feed<C: Connection + Clone>(
+    state: &AppState<C>,
+) -> Option<Arc<RevocationFeedSnapshot>> {
+    let repo = axiam_db::SurrealRevokedSessionRepository::new(state.db.clone());
+    let revoked = match repo.list_live(chrono::Utc::now()).await {
+        Ok(hashes) => hashes,
+        Err(e) => {
+            // A guard treats an unreachable feed exactly as it treats one it
+            // never fetched, so failing loudly here costs nothing a client can
+            // act on. Answering `200` with an empty list would be worse than
+            // failing: it asserts that nothing has been revoked.
+            tracing::warn!(error = %e, "revocation feed could not be read");
+            return None;
+        }
+    };
+
+    let document = RevocationFeedDocument {
+        alg: axiam_core::revocation_feed::REVOCATION_HASH_ALG.to_owned(),
+        issued_at: chrono::Utc::now().timestamp(),
+        ttl: state.auth_config.access_token_lifetime_secs,
+        revoked,
+    };
+
+    // The ETag covers the entry list and nothing else. `issued_at` changes on
+    // every read by construction, so including it would make every poll a
+    // full transfer — which is the one thing a feed meant to be polled must
+    // not do.
+    let etag = {
+        use sha2::Digest as _;
+        let mut hasher = sha2::Sha256::new();
+        for entry in &document.revoked {
+            hasher.update(entry.as_bytes());
+            hasher.update(b"\n");
+        }
+        format!(
+            "\"{}\"",
+            base64::Engine::encode(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                hasher.finalize()
+            )
+        )
+    };
+
+    let body = serde_json::to_vec(&document).ok()?;
+    Some(Arc::new(RevocationFeedSnapshot {
+        etag,
+        body: body.into(),
+    }))
 }
 
 /// `GET /oauth2/jwks` -- JSON Web Key Set.
@@ -4216,6 +4242,7 @@ pub async fn jwks<C: Connection + Clone>(
          body = UserInfoResponse),
         (status = 401, description = "Invalid, expired, revoked or missing access token, \
                                       or one whose account may no longer sign in"),
+        (status = 429, description = "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"),
     ),
     security(("bearer" = []))
 )]
@@ -4784,6 +4811,7 @@ impl std::fmt::Debug for UserInfoPostForm {
                        instead; presenting it both ways is refused."
     ),
     responses(
+        (status = 429, description = "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"),
         (status = 200, description = "UserInfo response — byte-identical to what \
                                       GET answers for the same token",
          body = UserInfoResponse),
@@ -5816,7 +5844,10 @@ async fn handle_provider_id_token<C: Connection + Clone>(
     // neither (no forwarded address the rule trusts and no peer) is refused
     // rather than pooled into one shared `unknown` bucket, where every such
     // caller would spend everyone else's allowance.
-    let Some(address) = client_ip(req) else {
+    let Some(address) = client_ip(req)
+        .and_then(|ip| ip.parse().ok())
+        .map(axiam_core::forwarded_for::rate_limit_address)
+    else {
         return build_oauth2_error_response(&OAuth2Error::InvalidRequest(
             "the caller's network address could not be determined".into(),
         ));
@@ -6812,6 +6843,8 @@ pub fn par_form_error(
         content = PushedAuthorizationRequest,
     ),
     responses(
+        (status = 429, description = "Rate limit exceeded: `slow_down` for the client, \
+                                      or `rate_limit_exceeded` for the address"),
         (status = 201, description = "Pushed authorization request stored",
          body = PushedAuthorizationResponse),
         (status = 400, description = "OAuth2 error", body = OAuth2ErrorResponse),

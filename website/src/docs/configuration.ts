@@ -517,11 +517,11 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "internet",
           ],
           ["AXIAM__RATE_LIMIT__LOGIN_PER_MIN", "Max /auth/login per minute per key.", "10"],
-          ["AXIAM__RATE_LIMIT__REGISTER_PER_MIN", "Max register requests per minute.", "5"],
+          ["AXIAM__RATE_LIMIT__REGISTER_PER_MIN", "Max register requests per minute. Also /api/v1/admin/bootstrap, per address.", "5"],
           ["AXIAM__RATE_LIMIT__TOKEN_PER_MIN", "Max /oauth2/token per minute.", "120"],
           [
             "AXIAM__RATE_LIMIT__PASSWORD_RESET_PER_MIN",
-            "Max password-reset requests per minute.",
+            "Max password-reset requests per minute. Also verify-email, resend-verification and reset/confirm, each in its own bucket.",
             "3",
           ],
           ["AXIAM__RATE_LIMIT__MFA_PER_MIN", "Max MFA enroll/confirm/verify per minute.", "5"],
@@ -532,7 +532,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__RATE_LIMIT__INTROSPECT_PER_MIN",
-            "Max /oauth2/introspect per minute.",
+            "Max /oauth2/introspect per minute. Also /oauth2/userinfo, per address.",
             "600",
           ],
           ["AXIAM__RATE_LIMIT__REVOKE_PER_MIN", "Max /oauth2/revoke per minute.", "60"],
@@ -654,7 +654,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__RATE_LIMIT__KEY",
-            "Bucket-key mode for token/introspect/revoke: ip | client_id | ip_client_id.",
+            "Bucket-key mode for token/introspect/revoke: ip | client_id | ip_client_id. An address is an IPv4 address or an IPv6 /64; under the client_id modes one address gets at most ten times the route's limit.",
             "ip",
           ],
           [

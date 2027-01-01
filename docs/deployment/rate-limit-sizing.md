@@ -587,6 +587,17 @@ tight, raise `AXIAM__RATE_LIMIT__LOGIN_PER_MIN` explicitly, knowing you
 are widening a password-guessing budget (and remembering that logins cost
 ~1/69th of a 2-core server each).
 
+**7. An address is an IPv4 address or an IPv6 /64.** Every per-address
+limit, REST and gRPC, counts the /64 as one caller; an IPv4-mapped address
+counts as its IPv4 one. Audit rows and logs keep the full address.
+
+**8. The client-keyed routes have an address backstop.** Under `client_id`
+and `ip_client_id`, `/oauth2/token`, `revoke`, `introspect` and
+`bc-authorize` admit from one address at most ten times their limit, so
+invented `client_id`s do not add up without end. It counts per replica and has
+no setting of its own: behind a gateway that is the only address AXIAM sees,
+count it in `AXIAM__RATE_LIMIT__TRUSTED_HOPS` or raise the route's limit.
+
 ---
 
 ## 6. Confirming what you shipped

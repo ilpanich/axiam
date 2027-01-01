@@ -173,6 +173,7 @@ pub(crate) async fn send_verification_email<C: Connection + Clone>(
     responses(
         (status = 200, description = "Email verified successfully"),
         (status = 400, description = "Invalid or expired token"),
+        (status = 429, description = "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"),
     )
 )]
 pub async fn verify_email<C: Connection + Clone>(
@@ -204,6 +205,7 @@ pub async fn verify_email<C: Connection + Clone>(
     request_body = ResendVerificationRequest,
     responses(
         (status = 200, description = "Verification email enqueued"),
+        (status = 429, description = "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"),
     )
 )]
 pub async fn resend_verification<C: Connection + Clone>(

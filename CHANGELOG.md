@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `true` once at upgrade, schema migration v164); `default_cert_validity_days` and `max_cert_validity_days`
   apply to leaf certificates and SAML IdP credentials, and `validity_days` is now optional when a certificate
   is requested.
+- Per-address rate limits did not hold everywhere (#1164, #1175). An IPv6 client is now counted by its /64, on REST
+  and gRPC; audit rows keep the full address. `verify-email`, `resend-verification`, `reset/confirm`,
+  `/admin/bootstrap` and `/oauth2/userinfo` are now limited, `/oauth2/par` is limited across replicas, and under
+  `AXIAM__RATE_LIMIT__KEY=client_id` or `ip_client_id` an address backstop stops a caller that invents client ids.
+  `/ready` and `/oauth2/revocations` read the database at most once a second; a revocation is listed at most that
+  much later.
 - An Art. 17 erasure left identifiers of the erased person in the audit log: `metadata.user_id` and the
   provider's subject or address in federated sign-in, link and link-offer rows, the directory entry id, the
   account id in further rows others wrote, and the address of sign-in attempts nobody was signed in for. They

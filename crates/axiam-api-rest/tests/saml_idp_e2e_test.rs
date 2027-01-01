@@ -818,6 +818,8 @@ mod with_saml {
 
         // The session is gone and the feed says so.
         assert_eq!(browser.me(&app).await, 401, "the session is refused");
+        // The feed is read at most once a second (N-010).
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         assert!(
             feed(&app).await.contains(&revocation_hash(session)),
             "the revocation feed shows the revocation"

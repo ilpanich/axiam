@@ -29,7 +29,7 @@
 //! [`TrustedProxies::configured`] — one parse per process.
 
 use std::env::VarError;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, OnceLock};
 
 use crate::ip_class::{IpNetwork, IpNetworkError};
@@ -311,6 +311,20 @@ pub fn select_client_ip(
     SelectedClientIp {
         ip: peer,
         discarded_hops,
+    }
+}
+
+/// The address a per-address limit or counter keys on (H-112): an
+/// IPv4-mapped address is the IPv4 one, and any other IPv6 address is its /64,
+/// which is what one client is assigned and can walk through at will.
+///
+/// For keys only. Audit rows and logs keep the full address, and trusted-proxy
+/// matching happens before this, on the address as it arrived.
+#[must_use]
+pub fn rate_limit_address(ip: IpAddr) -> IpAddr {
+    match crate::ip_class::canonical(ip) {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & (u128::MAX << 64))),
+        v4 @ IpAddr::V4(_) => v4,
     }
 }
 

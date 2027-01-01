@@ -72,7 +72,9 @@ use std::sync::Arc;
 
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::CachedUserIdentity;
-use axiam_core::forwarded_for::{TrustedProxies, forwarded_for_header, select_client_ip};
+use axiam_core::forwarded_for::{
+    TrustedProxies, forwarded_for_header, rate_limit_address, select_client_ip,
+};
 use uuid::Uuid;
 
 use crate::config::rate_limit::RateLimitKeyMode;
@@ -201,7 +203,9 @@ impl KeyExtractor for XForwardedForKeyExtractor {
         if let Some(hops_seen) = discarded_hops {
             super::xff_metrics::record_discarded_xff(hops_seen, self.trusted_hops);
         }
-        ip.ok_or_else(|| SimpleKeyExtractionError::new("no peer address"))
+        // H-112: every per-address limiter keys on what this returns.
+        ip.map(rate_limit_address)
+            .ok_or_else(|| SimpleKeyExtractionError::new("no peer address"))
     }
 
     /// Returns a JSON 429 response with Retry-After header per D-03.

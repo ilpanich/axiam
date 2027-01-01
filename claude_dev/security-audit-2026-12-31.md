@@ -812,6 +812,10 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-21 — Close the rate-limit gaps
 
+> **EXECUTED** 2027-01-01. Shipped: one `rate_limit_address` (IPv6 /64, mapped as IPv4) for the REST and gRPC keys and the native sign-in bucket; both layers on `verify-email`, `resend-verification`, `reset/confirm`, `/admin/bootstrap`, PAR and `userinfo` (`introspect_per_min`); an address backstop (10x) on the client-keyed routes; `/ready` and the feed read at most once a second (T-601).
+> Failed before: `rate_limit_gaps_test` (all 7: no 429 on the routes, the /64 walk and invented client ids; 8 probes for 8 callers; the feed re-read at once) and `the_grpc_key_is_the_64_and_a_mapped_address_is_its_ipv4` (full addresses).
+> Not foreseen: `bc-authorize` is client-keyed too and got the backstop; `ip_client_id` is mintable as well, so the backstop is not tied to `client_id`.
+
 **Origin:** #1175, #1164, H-110, H-112. **Where:** axiam. **Size:** M. **Model:** Sonnet (existing limiter, more routes).
 
 **Do:** Add the limiter to `verify-email`, `resend-verification`, `reset/confirm` and `/admin/bootstrap`. Key IPv6 clients by /64 for REST and gRPC. Add a per-address backstop to `KEY=client_id` and the shared limiter to `/oauth2/par`. Limit `userinfo`. Answer `/ready` and the revocation feed from a value cached for one or two seconds.

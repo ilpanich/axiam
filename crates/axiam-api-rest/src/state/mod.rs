@@ -96,6 +96,7 @@ use tokio::sync::Semaphore;
 
 use crate::extractors::auth::SessionValidator;
 use crate::health::HealthChecker;
+use crate::short_cache::{RevocationFeedSnapshot, ShortCache};
 use crate::webhook::WebhookDeliveryService;
 
 // ---------------------------------------------------------------------------
@@ -305,6 +306,10 @@ pub struct AppState<C: Connection + Clone> {
     /// repositories do, or they permanently 401 after an eviction.
     pub db: DbHandle<C>,
     pub health_checker: Arc<dyn HealthChecker>,
+    /// N-010: the answers of `GET /ready` and `GET /oauth2/revocations`, shared
+    /// by every worker.
+    pub ready_cache: Arc<ShortCache<bool>>,
+    pub revocation_feed_cache: Arc<ShortCache<Option<Arc<RevocationFeedSnapshot>>>>,
     /// T-129: last-known outcome of each background sweep, surfaced by
     /// `GET /health/jobs` so a job that silently stopped running is
     /// alertable rather than merely logged.
@@ -944,6 +949,8 @@ impl<C: Connection + Clone> AppState<C> {
             auth_config,
             db: db.clone(),
             health_checker: Arc::new(crate::health::AlwaysHealthy),
+            ready_cache: Arc::default(),
+            revocation_feed_cache: Arc::default(),
             job_health: Arc::new(crate::health::NoJobs),
             deployment_profile: axiam_core::models::deployment::DeploymentProfile::Full,
             deployment_operators: Default::default(),

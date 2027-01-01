@@ -1137,6 +1137,8 @@ async fn sign_on(app: &impl TestApp, w: &World, p: &Prepared, post_binding: bool
 
 /// The revocation feed's entries.
 async fn revocation_feed(app: &impl TestApp) -> Vec<String> {
+    // The feed is read at most once a second (N-010).
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     let resp = actix_web::test::call_service(
         app,
         actix_web::test::TestRequest::get()

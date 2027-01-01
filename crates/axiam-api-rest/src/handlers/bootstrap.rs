@@ -300,6 +300,7 @@ static BOOTSTRAP_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(
         (status = 400, description = "Invalid request (missing required fields)"),
         (status = 403, description = "Bootstrap gate not satisfied: missing, invalid or consumed setup token, or email mismatch (one undifferentiated reason). Also the answer to any call after a successful bootstrap"),
         (status = 409, description = "A concurrent bootstrap with the same setup token won the race"),
+        (status = 429, description = "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"),
     )
 )]
 pub async fn bootstrap<C: Connection + Clone>(

@@ -3874,6 +3874,8 @@ where
         auth_config: auth_config.clone(),
         db: db_handle.clone(),
         health_checker: health_checker.clone(),
+        ready_cache: Arc::default(),
+        revocation_feed_cache: Arc::default(),
         // T-129: the same tracker the cleanup loop writes to.
         job_health: std::sync::Arc::new(job_health.clone()),
         deployment_profile,

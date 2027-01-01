@@ -44,6 +44,13 @@ const CIBA_LIST_BACKSTOP_FACTOR: u32 = 10;
 /// scales a different knob and the two are tuned apart.
 const FEDERATION_FLOW_BACKSTOP_FACTOR: u32 = 10;
 
+/// N-011: how many times a client's allowance the per-address backstop of the
+/// client-keyed OAuth2 routes admits. With `AXIAM__RATE_LIMIT__KEY` set to
+/// `client_id` or `ip_client_id` the key is read from the unauthenticated
+/// request, so this is what bounds a caller that invents a new id each time.
+/// NAT-sized, as [`FEDERATION_FLOW_BACKSTOP_FACTOR`] is.
+const CLIENT_ID_BACKSTOP_FACTOR: u32 = 10;
+
 /// RADIUS Live profile (W6.4): how many times the per-caller allowance of the decision
 /// route (`network_decide_per_min`) its per-address backstop admits. Sized so
 /// that several FreeRADIUS servers behind one address never meet it, while a
@@ -183,6 +190,16 @@ fn build_federation_flow_backstop(
     requests_per_min: u32,
 ) -> Governor<XForwardedForKeyExtractor, NoOpMiddleware> {
     build_governor(requests_per_min.saturating_mul(FEDERATION_FLOW_BACKSTOP_FACTOR))
+}
+
+/// N-011: the outermost layer of each client-keyed OAuth2 route, an
+/// address-keyed governor at [`CLIENT_ID_BACKSTOP_FACTOR`] times the route's
+/// own limit. In-process only, as [`build_federation_flow_backstop`] is; in the
+/// default `ip` mode the limit beneath it is reached first.
+fn build_client_id_backstop(
+    requests_per_min: u32,
+) -> Governor<XForwardedForKeyExtractor, NoOpMiddleware> {
+    build_governor(requests_per_min.saturating_mul(CLIENT_ID_BACKSTOP_FACTOR))
 }
 
 /// Register health and readiness routes.
@@ -488,13 +505,25 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                 ))
                 .route(web::post().to(handlers::webauthn::finish_discoverable_authentication::<C>)),
         )
-        .route(
-            "/verify-email",
-            web::post().to(handlers::email_verification::verify_email::<C>),
+        // #1175: the token and mail routes of the account lifecycle are limited
+        // as `/reset` is, each in a bucket of its own.
+        .service(
+            web::resource("/verify-email")
+                .wrap(build_governor(rate_limit_cfg.password_reset_per_min))
+                .wrap(RateLimitShared::<C>::new(
+                    "verify_email",
+                    rate_limit_cfg.password_reset_per_min,
+                ))
+                .route(web::post().to(handlers::email_verification::verify_email::<C>)),
         )
-        .route(
-            "/resend-verification",
-            web::post().to(handlers::email_verification::resend_verification::<C>),
+        .service(
+            web::resource("/resend-verification")
+                .wrap(build_governor(rate_limit_cfg.password_reset_per_min))
+                .wrap(RateLimitShared::<C>::new(
+                    "resend_verification",
+                    rate_limit_cfg.password_reset_per_min,
+                ))
+                .route(web::post().to(handlers::email_verification::resend_verification::<C>)),
         )
         .service(
             web::resource("/reset")
@@ -505,9 +534,14 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                 ))
                 .route(web::post().to(handlers::password_reset::request_reset::<C>)),
         )
-        .route(
-            "/reset/confirm",
-            web::post().to(handlers::password_reset::confirm_reset::<C>),
+        .service(
+            web::resource("/reset/confirm")
+                .wrap(build_governor(rate_limit_cfg.password_reset_per_min))
+                .wrap(RateLimitShared::<C>::new(
+                    "password_reset_confirm",
+                    rate_limit_cfg.password_reset_per_min,
+                ))
+                .route(web::post().to(handlers::password_reset::confirm_reset::<C>)),
         )
         // Token-gated lookup that lets an unauthenticated reset page compute
         // an OPAQUE record. Shares `/reset`'s budget: it is unauthenticated
@@ -2082,6 +2116,12 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
         // --- Admin Bootstrap (public — no auth required) ---
         .service(
             web::resource("/admin/bootstrap")
+                // H-110: anonymous, and each call reads the datastore.
+                .wrap(build_governor(rate_limit_cfg.register_per_min))
+                .wrap(RateLimitShared::<C>::new(
+                    "admin_bootstrap",
+                    rate_limit_cfg.register_per_min,
+                ))
                 .route(web::post().to(handlers::bootstrap::bootstrap::<C>)),
         )
         // --- GDPR Art. 15 Export ---
@@ -2369,6 +2409,7 @@ fn oauth2_scope<C: surrealdb::Connection + Clone>(
                     rate_limit_cfg.token_per_min,
                     rate_limit_cfg.key,
                 ))
+                .wrap(build_client_id_backstop(rate_limit_cfg.token_per_min))
                 // T21.3 / D1 — as on `/authorize`. Only a repeated
                 // `resource` is answered differently; every other body
                 // actix cannot deserialize keeps today's response.
@@ -2390,6 +2431,7 @@ fn oauth2_scope<C: surrealdb::Connection + Clone>(
                     rate_limit_cfg.revoke_per_min,
                     rate_limit_cfg.key,
                 ))
+                .wrap(build_client_id_backstop(rate_limit_cfg.revoke_per_min))
                 .route(web::post().to(handlers::oauth2::revoke::<C>)),
         )
         .service(
@@ -2403,6 +2445,7 @@ fn oauth2_scope<C: surrealdb::Connection + Clone>(
                     rate_limit_cfg.introspect_per_min,
                     rate_limit_cfg.key,
                 ))
+                .wrap(build_client_id_backstop(rate_limit_cfg.introspect_per_min))
                 .route(web::post().to(handlers::oauth2::introspect::<C>)),
         )
         // B2 / RFC 8628 §3.1. Its own bucket rather than the token
@@ -2451,6 +2494,7 @@ fn oauth2_scope<C: surrealdb::Connection + Clone>(
                     rate_limit_cfg.bc_authorize_per_min,
                     rate_limit_cfg.key,
                 ))
+                .wrap(build_client_id_backstop(rate_limit_cfg.bc_authorize_per_min))
                 // A body `web::Form` cannot read is answered as the token
                 // endpoint's errors are: a JSON object (CIBA Core §13).
                 .app_data(
@@ -2468,6 +2512,12 @@ fn oauth2_scope<C: surrealdb::Connection + Clone>(
         .service(
             web::resource("/par")
                 .wrap(build_governor(rate_limit_cfg.par_per_min))
+                // N-012: the floor is shared too, or it multiplies with the
+                // replicas. Not `oauth2_par`: that is the per-client bucket.
+                .wrap(RateLimitShared::<C>::new(
+                    "oauth2_par_address",
+                    rate_limit_cfg.par_per_min,
+                ))
                 // RFC 9126 §2.3 — a body `web::Form` cannot deserialize is
                 // rejected before the handler runs, and actix's default
                 // rendering is `text/plain`. The PAR endpoint's errors are
@@ -2577,26 +2627,24 @@ fn oauth2_scope<C: surrealdb::Connection + Clone>(
         .route("/jwks", web::get().to(handlers::oauth2::jwks::<C>))
         // W6 / OIDC Core §5.3: the UserInfo endpoint MUST accept both
         // methods. Same shape as `/end_session` above — one resource, two
-        // routes — but deliberately **without** the rate-limit wraps those
-        // endpoints carry, for two reasons.
+        // routes.
         //
-        //   * Every one of the wrapped endpoints (`/end_session`,
-        //     `/device_authorization`, `/par`, `/token`) is reachable
-        //     unauthenticated, and each accepted request either allocates
-        //     state or terminates it. UserInfo does neither: it requires a
-        //     valid access token, so its abuse ceiling is already the token
-        //     endpoint's own bucket, and it reads one row.
-        //   * Adding one would change what `GET /oauth2/userinfo` does
-        //     under load, which is exactly the byte-identical behaviour
-        //     invariant 4 protects — rows 17-20 of
-        //     `docs/compliance/oidc-conformance.md` are its twin. A wave
-        //     that adds a method must not also add a 429.
+        // N-013: limited per address at `introspect_per_min`, the size of the
+        // other read a resource server makes with a token, so an application
+        // polling it normally is not refused and a deployment profile raises
+        // the two together. The token endpoint's bucket does not bound it: one
+        // token can be presented for as long as it lives.
         //
         // GET keeps taking `AuthenticatedUser`, so an unauthenticated GET
         // is the same 401 it was, produced in the same order. POST resolves
         // its own token because RFC 6750 §2.2 puts one carrier in the body.
         .service(
             web::resource("/userinfo")
+                .wrap(build_governor(rate_limit_cfg.introspect_per_min))
+                .wrap(RateLimitShared::<C>::new(
+                    "oauth2_userinfo",
+                    rate_limit_cfg.introspect_per_min,
+                ))
                 // The handler reads the principal's own account; let the
                 // session check read it in the same round trip.
                 .app_data(crate::extractors::auth::PrefetchAccount)
@@ -2609,15 +2657,11 @@ fn oauth2_scope<C: surrealdb::Connection + Clone>(
         //
         // The plan for this item said "rate-limited like `jwks`", and checking
         // what that meant is the reason this comment exists: `/oauth2/jwks`
-        // carries no limiter. Nor should this. Every wrapped endpoint in this
-        // scope is unauthenticated AND allocates or terminates state; the feed
-        // does neither, it answers one indexed read of a set bounded by the
-        // revocation rate over one access-token lifetime, and the caching
-        // headers are what a conformant poller actually costs. Adding a
-        // limiter would also make the feed fail *differently* under load, and
-        // a guard that gets a 429 must behave as though the feed were
-        // unreachable — which it does, but that is a subtlety worth not
-        // introducing for an endpoint shaped like the JWKS.
+        // carries no limiter. Nor should this. The handler answers from a value
+        // read at most once a second (N-010, `crate::short_cache`), so a flood
+        // costs no datastore work, and a limiter would make the feed fail
+        // *differently* under load: a guard that gets a 429 must behave as
+        // though the feed were unreachable.
         oauth2_scope = oauth2_scope.route(
             "/revocations",
             web::get().to(handlers::oauth2::revocations::<C>),

@@ -71,7 +71,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axiam_core::forwarded_for::{
-    TrustedProxies, configured_trusted_hops, forwarded_for_header, select_client_ip,
+    TrustedProxies, configured_trusted_hops, forwarded_for_header, rate_limit_address,
+    select_client_ip,
 };
 use axiam_db::SharedRateLimitCounter;
 use axiam_db::repository::SurrealRateLimitBucketRepository;
@@ -229,7 +230,10 @@ impl KeyExtractor for GrpcTrustedHopsKeyExtractor {
         if let Some(hops_seen) = selected.discarded_hops {
             record_discarded_xff(hops_seen, self.trusted_hops);
         }
-        selected.ip.ok_or(GovernorError::UnableToExtractKey)
+        selected
+            .ip
+            .map(rate_limit_address)
+            .ok_or(GovernorError::UnableToExtractKey)
     }
 }
 
@@ -1603,6 +1607,23 @@ mod tests {
             "…but the family must be bounded — an unbounded prefix match on the \
              attacker-controlled :path is what residual 4 closed"
         );
+    }
+
+    /// H-112 (#1164): an IPv6 client owns a whole /64, and a mapped address is
+    /// the IPv4 one, as on REST.
+    #[test]
+    fn the_grpc_key_is_the_64_and_a_mapped_address_is_its_ipv4() {
+        let extractor = GrpcTrustedHopsKeyExtractor::new(0);
+        let key = |peer: &str| {
+            extractor
+                .extract(&req_with_xff_and_peer(None, peer.parse().unwrap()))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(key("[2001:db8:1:2:aaaa::1]:1"), key("[2001:db8:1:2::9]:1"));
+        assert_ne!(key("[2001:db8:1:2::1]:1"), key("[2001:db8:1:3::1]:1"));
+        assert_eq!(key("[::ffff:203.0.113.9]:1"), "203.0.113.9");
+        assert_eq!(key("203.0.113.10:1"), "203.0.113.10");
     }
 
     #[test]

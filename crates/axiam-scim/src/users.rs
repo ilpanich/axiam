@@ -48,6 +48,7 @@ use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::audit::ActorType;
 use axiam_core::models::email_address::{EmailSource, validate_email_format};
+use axiam_core::models::notification_rule::NotificationEventType;
 use axiam_core::models::user::{
     Address, CreateUser, ReplacedAddress, UpdateUser, User, UserStatus,
 };
@@ -73,9 +74,11 @@ use axiam_api_rest::state::AppState;
 
 use crate::auth::{ScimPrincipal, require_scim_provision};
 use crate::error::ScimError;
+use crate::groups::attribute_token_write;
 use crate::patch::{PatchRequest, UserPatchDelta, parse_user_patch};
 use crate::schema::{SCIM_LIST_RESPONSE_SCHEMA, USER_SCHEMA};
 use crate::scim_metadata;
+use axiam_audit::raise_notification;
 
 // ---------------------------------------------------------------------------
 // Wire types
@@ -638,6 +641,7 @@ pub async fn create<C: Connection + Clone>(
     body: DeferredJson<ScimUserWrite>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
+    attribute_token_write(&state, &http_req, &user).await;
     let req = read_or_return!(body).into_inner();
 
     let email = primary_email(&req.emails).ok_or_else(|| {
@@ -689,6 +693,9 @@ pub async fn create<C: Connection + Clone>(
             ua,
         )
         .await?;
+    // Committed, as the events below: raised here so that a later failure of
+    // this request cannot drop them (TA-66).
+    raise_notification(&http_req, NotificationEventType::UserCreated);
 
     // CreateUser has no `status` field — every new user starts
     // PendingVerification regardless of what was requested, which SCIM's
@@ -877,6 +884,7 @@ pub async fn replace<C: Connection + Clone>(
     body: DeferredJson<ScimUserWrite>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
+    attribute_token_write(&state, &http_req, &user).await;
     let id = path.into_inner();
     require_first_party_for_own_record(&user, id)?;
     let body = read_or_return!(body);
@@ -950,6 +958,7 @@ pub async fn replace<C: Connection + Clone>(
             },
         )
         .await?;
+    raise_notification(&http_req, NotificationEventType::UserUpdated);
 
     // D7 parity with handlers::users::update: a PUT can narrow access via
     // `status`, so flush this subject's cached authz decisions. The write is
@@ -1209,6 +1218,7 @@ pub async fn patch<C: Connection + Clone>(
     body: DeferredJson<PatchRequest>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
+    attribute_token_write(&state, &http_req, &user).await;
     let id = path.into_inner();
     require_first_party_for_own_record(&user, id)?;
     let body = read_or_return!(body);
@@ -1300,6 +1310,7 @@ pub async fn patch<C: Connection + Clone>(
             .user_repo
             .update_with_replaced_address(user.tenant_id(), id, update)
             .await?;
+        raise_notification(&http_req, NotificationEventType::UserUpdated);
         // Committed: a failure from here on is answered after the events are out.
         let mut failed: Option<AxiamError> = authz
             .get_ref()
@@ -1386,6 +1397,7 @@ pub async fn delete<C: Connection + Clone>(
     path: web::Path<Uuid>,
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
+    attribute_token_write(&state, &http_req, &user).await;
     let id = path.into_inner();
     require_first_party_for_own_record(&user, id)?;
     let tenant_id = user.tenant_id();
@@ -1416,6 +1428,7 @@ pub async fn delete<C: Connection + Clone>(
             None => 0,
         };
         state.user_repo.delete(tenant_id, id).await?;
+        raise_notification(&http_req, NotificationEventType::UserDeleted);
         if let Some(t) = target.as_ref() {
             certificates_revoked +=
                 axiam_api_rest::subject_credentials::revoke_late_certificates(&state, t).await;

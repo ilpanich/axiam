@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Notification rules were silent for four acts: a password refused over gRPC `ValidateCredentials` now raises
+  `login_failure`; a user created, changed or deleted over SCIM raises `user_created`, `user_updated` or
+  `user_deleted`; and a passkey or security key registered on an account, a factor removed and an
+  administrator's MFA reset raise `mfa_enrollment_changed`. A failed `client_credentials` request concerns a
+  client, not a person, and raises none.
 - **Breaking.** A CIBA `login_hint` identifies a person by an email address only where somebody vouches for it. A
   hint with an `@` is now looked up as an address and no longer as a username first, and names an account only if
   the address is verified or was assigned by an administrator, SCIM or the directory. Until now a person who had

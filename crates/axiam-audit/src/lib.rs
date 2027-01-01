@@ -13,7 +13,7 @@ pub use loss::{RequestAuditLoss, RequestAuditLossSnapshot};
 pub use middleware::{
     AuditAttribution, AuditEvent, AuditEventSink, AuditMiddleware, AuditOrganization,
     AuditRequestMetadata, AuditSignInAttempt, AuditSupplementalRow, ClientIpRule,
-    PENDING_ORGANIZATION_WAIT, PendingAuditOrganization, raise_notification,
+    PENDING_ORGANIZATION_WAIT, PendingAuditOrganization, QueuedSink, raise_notification,
 };
 pub use notification::{
     NotificationDispatcher, NotificationGate, NotificationSink, NotifyingAuditLog,

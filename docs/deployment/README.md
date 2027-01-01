@@ -2174,6 +2174,12 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   it kept running with all AMQP work stopped. **Act** if the broker account has narrower rights than the
   [documented ones](#the-rights-of-the-broker-account): it needs `configure`, `write` and `read` on
   `^axiam\.reactor\.replies\..*`. **Act** if nothing restarts the process when it ends.
+- **More acts raise notifications.** A password refused over gRPC `ValidateCredentials` is a `login_failure`,
+  SCIM user writes raise `user_created`, `user_updated` and `user_deleted`, and registering or removing a
+  factor (an MFA reset included) raises `mfa_enrollment_changed`. The audit rows of SCIM user writes with a
+  provisioning token move from the system log to the tenant's log. **Act** if such a rule goes to people who do
+  not expect provisioning or self-service changes: a SCIM sync raises `user_updated` for each write, bounded by
+  the rule's window.
 
 ### Who vouches for an email address
 

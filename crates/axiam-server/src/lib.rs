@@ -20,6 +20,7 @@ pub mod cleanup;
 pub mod cli;
 pub mod device_grant_scan;
 pub mod fatal_stop;
+pub mod grpc_notification;
 pub mod healthcheck;
 pub mod job_health;
 pub mod legacy_env;

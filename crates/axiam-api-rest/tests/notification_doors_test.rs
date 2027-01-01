@@ -517,3 +517,140 @@ async fn another_spelling_of_a_route_or_id_raises_the_same_event() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// A `none`-attestation registration response over `challenge`, for a fresh
+/// P-256 credential (`webauthn_test.rs` writes it the same way).
+fn registration(challenge: &str) -> serde_json::Value {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use sha2::{Digest, Sha256};
+
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let point = key.public_key_raw();
+    let cred_id = Uuid::new_v4().as_bytes().to_vec();
+    let mut cose = vec![0xA5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20];
+    cose.extend_from_slice(&point[1..33]);
+    cose.extend_from_slice(&[0x22, 0x58, 0x20]);
+    cose.extend_from_slice(&point[33..65]);
+    let mut auth_data = Sha256::digest(b"localhost").to_vec();
+    auth_data.push(0x45); // UP | UV | AT
+    auth_data.extend_from_slice(&0u32.to_be_bytes());
+    auth_data.extend_from_slice(&[0u8; 16]); // AAGUID
+    auth_data.extend_from_slice(&u16::try_from(cred_id.len()).unwrap().to_be_bytes());
+    auth_data.extend_from_slice(&cred_id);
+    auth_data.extend_from_slice(&cose);
+    let mut att = b"\xA3\x63fmt\x64none\x67attStmt\xA0\x68authData\x58".to_vec();
+    att.push(u8::try_from(auth_data.len()).unwrap());
+    att.extend_from_slice(&auth_data);
+    let client_data = serde_json::to_vec(&json!({
+        "type": "webauthn.create", "challenge": challenge,
+        "origin": "http://localhost:8090", "crossOrigin": false,
+    }))
+    .unwrap();
+    json!({
+        "id": URL_SAFE_NO_PAD.encode(&cred_id),
+        "rawId": URL_SAFE_NO_PAD.encode(&cred_id),
+        "type": "public-key",
+        "response": {
+            "attestationObject": URL_SAFE_NO_PAD.encode(&att),
+            "clientDataJSON": URL_SAFE_NO_PAD.encode(&client_data),
+        },
+        "extensions": {}
+    })
+}
+
+/// TA-66 (R-11): a factor added to or removed from an account that exists is
+/// `mfa_enrollment_changed`.
+#[actix_web::test]
+async fn every_factor_change_raises_mfa_enrollment_changed() {
+    let fx = Fx::new().await;
+    let app = app!(fx);
+    let mut failures = Vec::new();
+    let token = fx.token();
+
+    macro_rules! send {
+        ($req:expr, $uri:expr, $body:expr) => {{
+            let resp = test::call_service(
+                &app,
+                $req.uri($uri)
+                    .peer_addr(peer())
+                    .insert_header(("Authorization", format!("Bearer {token}")))
+                    .set_json($body)
+                    .to_request(),
+            )
+            .await;
+            assert!(resp.status().is_success(), "{} {}", $uri, resp.status());
+            resp
+        }};
+    }
+    macro_rules! ceremony {
+        ($start:expr, $finish:expr, $extra:expr) => {{
+            let resp = send!(test::TestRequest::post(), $start, $extra);
+            let started: serde_json::Value = test::read_body_json(resp).await;
+            let challenge = started["challenge"]["publicKey"]["challenge"]
+                .as_str()
+                .unwrap();
+            let mut body = $extra;
+            body["state_token"] = started["state_token"].clone();
+            body["credential_name"] = json!("key");
+            body["response"] = registration(challenge);
+            let resp = send!(test::TestRequest::post(), $finish, body);
+            let finished: serde_json::Value = test::read_body_json(resp).await;
+            finished
+        }};
+    }
+
+    // Two passkeys on the caller's own account, then one removed again.
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let created = ceremony!(
+            "/api/v1/auth/webauthn/register/start",
+            "/api/v1/auth/webauthn/register/finish",
+            json!({ "current_password": fx.password })
+        );
+        ids.push(created["id"].as_str().unwrap().to_owned());
+        fx.expect("register", &[Event::MfaEnrollmentChanged], &mut failures)
+            .await;
+    }
+    send!(
+        test::TestRequest::delete(),
+        &format!("/api/v1/users/{}/mfa-methods/{}", fx.users[0], ids[0]),
+        json!({ "current_password": fx.password })
+    );
+    fx.expect("delete", &[Event::MfaEnrollmentChanged], &mut failures)
+        .await;
+
+    // An administrator resets another account's factors.
+    send!(
+        test::TestRequest::post(),
+        &format!("/api/v1/users/{}/reset-mfa", fx.users[1]),
+        json!({})
+    );
+    fx.expect("admin reset", &[Event::MfaEnrollmentChanged], &mut failures)
+        .await;
+
+    // The first factor of an existing account, under an enforcing tenant.
+    let mut defaults = system_defaults();
+    defaults.mfa_enforced = true;
+    SurrealSettingsRepository::new(fx.db.clone())
+        .set_org_settings(fx.org_id, defaults)
+        .await
+        .unwrap();
+    let resp = post!(
+        app,
+        "/api/v1/auth/login",
+        json!({ "org_id": fx.org_id, "tenant_id": fx.tenant_id,
+                "username_or_email": "d3", "password": fx.password })
+    );
+    assert_eq!(resp.status().as_u16(), 403);
+    let setup: serde_json::Value = test::read_body_json(resp).await;
+    ceremony!(
+        "/api/v1/auth/webauthn/setup/register/start",
+        "/api/v1/auth/webauthn/setup/register/finish",
+        json!({ "setup_token": setup["setup_token"] })
+    );
+    fx.expect("setup", &[Event::MfaEnrollmentChanged], &mut failures)
+        .await;
+
+    assert!(failures.is_empty(), "{failures:#?}");
+}

@@ -211,7 +211,7 @@ async fn approve_members<C: Connection + Clone>(
 /// File a provisioning token's membership write under the token's tenant, so
 /// that the tenant's notification rules see it (F-14). A JWT caller's row is
 /// there already.
-async fn attribute_token_write<C: Connection + Clone>(
+pub(crate) async fn attribute_token_write<C: Connection + Clone>(
     state: &AppState<C>,
     req: &HttpRequest,
     user: &ScimPrincipal,

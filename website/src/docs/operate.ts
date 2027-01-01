@@ -1577,7 +1577,7 @@ export const OPERATE_PAGES: DocPage[] = [
       },
       {
         type: "p",
-        text: `Notification rules are decided on the route the server matched: a refused credential at a sign-in route is \`login_failure\`, and every role grant or group membership, over REST or SCIM, is \`role_assigned\` ([which acts raise what](${GH_BLOB}/docs/admin/README.md#which-acts-raise-a-notification)).`,
+        text: `Notification rules are decided on the route the server matched: a refused credential at a sign-in route is \`login_failure\` (gRPC \`ValidateCredentials\` too), every role grant or group membership, over REST or SCIM, is \`role_assigned\`, and user and MFA factor changes raise their events ([which acts raise what](${GH_BLOB}/docs/admin/README.md#which-acts-raise-a-notification)).`,
       },
       {
         type: "p",

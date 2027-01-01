@@ -9,8 +9,8 @@
 
 use std::future::{Future, Ready, ready};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use actix_web::HttpMessage;
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform};
@@ -353,12 +353,74 @@ pub struct AuditMiddleware {
     client_ip_rule: ClientIpRule,
 }
 
-/// The audit worker's way to the sink: the sink's queue, and the count of rows
-/// whose notification it refused.
+/// A sink behind a bounded queue and a task of its own, for a writer that is not
+/// a request and must not wait on the notification rules: a row that finds the
+/// queue full loses its notification, counted and logged, as a request's does.
+pub struct QueuedSink(SinkQueue);
+
+impl QueuedSink {
+    /// Spawn the task that hands `sink` what is queued for it.
+    pub fn spawn(sink: Arc<dyn AuditEventSink>, capacity: usize) -> Self {
+        Self(SinkQueue::spawn(sink, capacity, Arc::default()))
+    }
+}
+
+impl AuditEventSink for QueuedSink {
+    fn on_event<'a>(
+        &'a self,
+        event: &'a AuditEvent,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        self.0.offer(event.clone());
+        Box::pin(async {})
+    }
+
+    fn wants(&self, event: &AuditEvent) -> bool {
+        self.0.sink.wants(event)
+    }
+}
+
+/// The way to a sink: its queue, and the count of rows whose notification that
+/// queue refused.
 struct SinkQueue {
     sink: Arc<dyn AuditEventSink>,
     tx: mpsc::Sender<AuditEvent>,
     dropped: Arc<AtomicU64>,
+    /// When a drop was last logged.
+    reported: Mutex<Option<Instant>>,
+}
+
+impl SinkQueue {
+    fn spawn(sink: Arc<dyn AuditEventSink>, capacity: usize, dropped: Arc<AtomicU64>) -> Self {
+        let (tx, rx) = mpsc::channel(capacity);
+        tokio::spawn(sink_worker(rx, Arc::clone(&sink)));
+        Self {
+            sink,
+            tx,
+            dropped,
+            reported: Mutex::new(None),
+        }
+    }
+
+    /// Queue `event` if the sink wants it, without waiting.
+    fn offer(&self, event: AuditEvent) {
+        if !self.sink.wants(&event) || self.tx.try_send(event).is_ok() {
+            return;
+        }
+        let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut reported = self
+            .reported
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if reported.is_none_or(|t| t.elapsed() >= NOTIFICATION_DROP_REPORT_INTERVAL) {
+            *reported = Some(Instant::now());
+            tracing::warn!(
+                target: "axiam.audit.notification",
+                notifications_dropped_total = dropped,
+                "the notification queue is full: rows are being recorded without being \
+                 offered to the notification rules (logged at most once a minute)"
+            );
+        }
+    }
 }
 
 impl AuditMiddleware {
@@ -409,15 +471,8 @@ impl AuditMiddleware {
         let shutting_down = Arc::new(AtomicBool::new(false));
         let loss = RequestAuditLoss::new(dead_letter);
         let notifications_dropped = Arc::new(AtomicU64::new(0));
-        let sink = sink.map(|sink| {
-            let (sink_tx, sink_rx) = mpsc::channel(capacity);
-            tokio::spawn(sink_worker(sink_rx, Arc::clone(&sink)));
-            SinkQueue {
-                sink,
-                tx: sink_tx,
-                dropped: Arc::clone(&notifications_dropped),
-            }
-        });
+        let sink =
+            sink.map(|sink| SinkQueue::spawn(sink, capacity, Arc::clone(&notifications_dropped)));
         tokio::spawn(audit_worker(
             rx,
             repo,
@@ -587,7 +642,6 @@ async fn audit_worker<A: AuditLogRepository>(
     loss: RequestAuditLoss,
 ) {
     let mut written: u64 = 0;
-    let mut last_drop_report: Option<Instant> = None;
     let mut batch: Vec<(AuditEvent, DateTime<Utc>)> = Vec::with_capacity(MAX_APPEND_BATCH);
     while let Some(queued) = rx.recv().await {
         // Take what is already queued, up to `MAX_APPEND_BATCH` rows, without
@@ -664,22 +718,8 @@ async fn audit_worker<A: AuditLogRepository>(
                 // runs on its own task. A full queue costs this row its
                 // notification, not the next row its place in the audit
                 // channel (R1W2-01).
-                if let Some(ref queue) = sink
-                    && queue.sink.wants(&event)
-                    && queue.tx.try_send(event).is_err()
-                {
-                    let dropped = queue.dropped.fetch_add(1, Ordering::Relaxed) + 1;
-                    if last_drop_report
-                        .is_none_or(|t| t.elapsed() >= NOTIFICATION_DROP_REPORT_INTERVAL)
-                    {
-                        last_drop_report = Some(Instant::now());
-                        tracing::warn!(
-                            target: "axiam.audit.notification",
-                            notifications_dropped_total = dropped,
-                            "the notification queue is full: rows are being recorded without being \
-                             offered to the notification rules (logged at most once a minute)"
-                        );
-                    }
+                if let Some(ref queue) = sink {
+                    queue.offer(event);
                 }
             }
         }

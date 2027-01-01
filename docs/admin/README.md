@@ -697,20 +697,27 @@ deployment's; certificate issuance is refused instead.
 
 ## Which acts raise a notification
 
-For sign-ins, role grants and group memberships, the route the server matched
-decides the event, not the path as the client spelled it.
+For a REST request the route the server matched decides the event, not the path
+as the client spelled it.
 
 - **`login_failure`** is a refused credential: password, OPAQUE `login/finish`,
   TOTP, passkey or security key, client certificate (`/auth/device`), a federated
-  return or handoff, and the native provider ID token grant. A first step (a
-  password that still owes MFA, an OPAQUE or WebAuthn `start`) is none, and a
-  request refused before the server knows its tenant reaches no rule.
+  return or handoff, the native provider ID token grant, and gRPC
+  `ValidateCredentials`. A first step (a password that still owes MFA, an OPAQUE
+  or WebAuthn `start`) is none, and a request refused before the server knows its
+  tenant reaches no rule. A failed `client_credentials` request concerns a
+  client, not a person, and raises none.
 - With OPAQUE a wrong password usually fails in the client, which then sends no
   `login/finish`: there is no failure to report. The attempt still counts toward
   the lockout, so **`account_locked`** fires.
 - **`role_assigned`** and **`role_unassigned`** cover role grants to users, groups
   and service accounts and every change of group membership, over REST and SCIM.
   Deleting a group or role raises neither.
+- **`user_created`**, **`user_updated`** and **`user_deleted`** cover the REST and
+  SCIM user writes; a SCIM deactivation (`active: false`) is `user_updated`, as
+  over REST.
+- **`mfa_enrollment_changed`** covers a TOTP enrolment, a passkey or security key
+  registered, a factor removed and an MFA reset.
 - Writes that do not pass through REST or SCIM (directory synchronization,
   federation group mapping) raise no event.
 - A row the audit store refused is still offered to the rules (it goes to the

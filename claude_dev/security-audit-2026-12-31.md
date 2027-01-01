@@ -1058,6 +1058,15 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-66 — Raise events for the acts still missing
 
+> **EXECUTED** 2027-01-01 (T-594 amended). gRPC refusals: `auth.credentials_validated` `Failure` maps to
+> `login_failure`; `grpc_notification::grpc_audit_log` queues the row (`QueuedSink`) for the rules. SCIM user writes
+> raise `user_created`/`user_updated`/`user_deleted` (no bulk exists); passkey registration, factor removal and MFA
+> reset raise `mfa_enrollment_changed`. `client_credentials` raises none (documented).
+> - **Failed before:** `grpc_credential_notification_test` (no mail), `a_scim_user_write_raises_its_event` (nil
+>   tenant, no event), `every_factor_change_raises_mfa_enrollment_changed` (no event on five requests).
+> - **Not foreseen:** the gRPC rows bypassed the audit middleware, so a mapping alone reaches no rule; SCIM
+>   provisioning-token user rows had no tenant, as TA-13 found for groups.
+
 **Origin:** R-11 (low), found in the reviews of wave 1. **Where:** axiam. **Size:** S. **Model:** Sonnet (continues TA-13).
 
 **Finding:** No notification is raised for a password refused over gRPC `ValidateCredentials`, for users created or deleted over SCIM, and for a passkey added to an existing account.

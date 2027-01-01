@@ -21,6 +21,11 @@ use crate::models::account_lockout::AUDIT_LOGIN_ACCOUNT_LOCKED_OUT;
 pub const PASSWORD_CHANGED_REVOCATION_FAILED_ACTION: &str =
     "auth.password_changed_revocation_failed";
 
+/// The audit action every gRPC `ValidateCredentials` answer is recorded under:
+/// `Success` for a valid credential, `Failure` for a refused one (a
+/// `login_failure`), `Denied` for a caller refused before any lookup.
+pub const CREDENTIALS_VALIDATED_ACTION: &str = "auth.credentials_validated";
+
 /// Events that can trigger an admin notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -109,8 +114,8 @@ impl NotificationEventType {
     /// be here or on its list of exceptions.
     ///
     /// Events that a route cannot decide on its own are raised by the handler
-    /// (`axiam_audit::raise_notification`): SCIM group membership, and a
-    /// refused sign-in answered by a redirect.
+    /// (`axiam_audit::raise_notification`): SCIM users and group membership,
+    /// and a refused sign-in answered by a redirect.
     pub fn from_audit_action(action: &str, outcome: &str) -> Vec<Self> {
         // Not requests.
         match (action, outcome) {
@@ -122,6 +127,8 @@ impl NotificationEventType {
             (PASSWORD_CHANGED_REVOCATION_FAILED_ACTION, "Success") => {
                 return vec![Self::PasswordChanged];
             }
+            // A password refused over gRPC, as one refused at a REST sign-in.
+            (CREDENTIALS_VALIDATED_ACTION, "Failure") => return vec![Self::LoginFailure],
             // The row the outbound dispatcher's consumer writes when a delivery
             // is dead-lettered (`<kind slug>.delivery_failed`).
             ("scim_push.delivery_failed", "Failure") => return vec![Self::ScimDeliveryFailed],
@@ -183,9 +190,16 @@ fn success_event(method: &str, route: &str) -> Option<NotificationEventType> {
     use NotificationEventType as E;
     Some(match (method, route) {
         // Security events
-        ("POST", "/auth/mfa/enroll" | "/auth/mfa/confirm" | "/auth/mfa/setup/confirm") => {
-            E::MfaEnrollmentChanged
-        }
+        (
+            "POST",
+            "/auth/mfa/enroll"
+            | "/auth/mfa/confirm"
+            | "/auth/mfa/setup/confirm"
+            | "/auth/webauthn/register/finish"
+            | "/auth/webauthn/setup/register/finish"
+            | "/users/{user_id}/reset-mfa",
+        )
+        | ("DELETE", "/users/{user_id}/mfa-methods/{method_id}") => E::MfaEnrollmentChanged,
         // QR14-1: a self-service password change notifies as a reset does.
         ("POST", "/auth/reset/confirm" | "/auth/password/change") => E::PasswordChanged,
         ("POST", "/auth/reset") => E::PasswordResetRequested,

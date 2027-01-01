@@ -31,7 +31,7 @@ const EVENTS: &[(&str, Option<E>, Option<E>)] = &[
     ("POST /api/v1/auth/opaque/login/finish", Some(E::LoginFailure), None),
     ("POST /api/v1/auth/mfa/verify", Some(E::LoginFailure), None),
     ("POST /api/v1/auth/mfa/setup/confirm", Some(E::LoginFailure), Some(E::MfaEnrollmentChanged)),
-    ("POST /api/v1/auth/webauthn/setup/register/finish", Some(E::LoginFailure), None),
+    ("POST /api/v1/auth/webauthn/setup/register/finish", Some(E::LoginFailure), Some(E::MfaEnrollmentChanged)),
     ("POST /api/v1/auth/webauthn/authenticate/finish", Some(E::LoginFailure), None),
     ("POST /api/v1/auth/webauthn/authenticate/discoverable/finish", Some(E::LoginFailure), None),
     ("POST /api/v1/auth/device", Some(E::LoginFailure), None),
@@ -58,6 +58,9 @@ const EVENTS: &[(&str, Option<E>, Option<E>)] = &[
     // The other events.
     ("POST /api/v1/auth/mfa/enroll", None, Some(E::MfaEnrollmentChanged)),
     ("POST /api/v1/auth/mfa/confirm", None, Some(E::MfaEnrollmentChanged)),
+    ("POST /api/v1/auth/webauthn/register/finish", None, Some(E::MfaEnrollmentChanged)),
+    ("DELETE /api/v1/users/{user_id}/mfa-methods/{method_id}", None, Some(E::MfaEnrollmentChanged)),
+    ("POST /api/v1/users/{user_id}/reset-mfa", None, Some(E::MfaEnrollmentChanged)),
     ("POST /api/v1/auth/reset", None, Some(E::PasswordResetRequested)),
     ("POST /api/v1/auth/reset/confirm", None, Some(E::PasswordChanged)),
     ("POST /api/v1/auth/password/change", None, Some(E::PasswordChanged)),
@@ -95,6 +98,26 @@ const RAISED_BY_HANDLER: &[(&str, &str, &str)] = &[
         "PATCH /scim/v2/Groups/{id}",
         include_str!("../../axiam-scim/src/groups.rs"),
         "membership_removed(",
+    ),
+    (
+        "POST /scim/v2/Users",
+        include_str!("../../axiam-scim/src/users.rs"),
+        "NotificationEventType::UserCreated",
+    ),
+    (
+        "PUT /scim/v2/Users/{id}",
+        include_str!("../../axiam-scim/src/users.rs"),
+        "NotificationEventType::UserUpdated",
+    ),
+    (
+        "PATCH /scim/v2/Users/{id}",
+        include_str!("../../axiam-scim/src/users.rs"),
+        "NotificationEventType::UserUpdated",
+    ),
+    (
+        "DELETE /scim/v2/Users/{id}",
+        include_str!("../../axiam-scim/src/users.rs"),
+        "NotificationEventType::UserDeleted",
     ),
 ];
 
@@ -151,7 +174,6 @@ const EXCEPTIONS: &[(&str, &[&str])] = &[
     ("account self-service and recovery; no sign-in, no grant", &[
         "POST /api/v1/auth/opaque/register/start",
         "POST /api/v1/auth/webauthn/register/start",
-        "POST /api/v1/auth/webauthn/register/finish",
         "POST /api/v1/auth/verify-email",
         "POST /api/v1/auth/resend-verification",
         "GET /api/v1/auth/reset/context",
@@ -213,17 +235,11 @@ const EXCEPTIONS: &[(&str, &[&str])] = &[
     ]),
     ("user lifecycle and credentials: not a sign-in or a grant", &[
         "POST /api/v1/users/{user_id}/unlock",
-        "POST /api/v1/users/{user_id}/reset-mfa",
         "POST /api/v1/users/{user_id}/federation-link-invitations",
-        "DELETE /api/v1/users/{user_id}/mfa-methods/{method_id}",
         "POST /api/v1/account-lock-reports/{report_id}/unlock",
         "DELETE /api/v1/federation-links/{id}",
         "POST /api/v1/service-accounts/{sa_id}/rotate-secret",
         "POST /api/v1/service-accounts/{sa_id}/bind-certificate",
-        "POST /scim/v2/Users",
-        "PUT /scim/v2/Users/{id}",
-        "PATCH /scim/v2/Users/{id}",
-        "DELETE /scim/v2/Users/{id}",
         "POST /scim/v2/Bulk",
     ]),
     ("configuration and key management: signs nobody in and grants no role or permission", &[

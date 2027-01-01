@@ -622,6 +622,7 @@ where
 /// mails each recipient once per row it sees (W5 F4 review, T-418). The gate
 /// is how a wrapper's owner coalesces them; there is deliberately no
 /// constructor without one.
+#[derive(Clone)]
 pub struct NotifyingAuditLog<A, T> {
     inner: A,
     sink: std::sync::Arc<dyn crate::middleware::AuditEventSink>,

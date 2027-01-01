@@ -63,10 +63,9 @@ pub const GET_USER_PERMISSION: &str = "users:get";
 /// one service account that needs it.
 pub const VALIDATE_CREDENTIALS_PERMISSION: &str = "users:validate_credentials";
 
-/// The audit action every `ValidateCredentials` answer is recorded under —
-/// `Success` for a valid credential, `Failure` for a refused credential,
-/// `Denied` for a caller refused `PERMISSION_DENIED` before any lookup.
-pub const CREDENTIALS_VALIDATED_ACTION: &str = "auth.credentials_validated";
+/// The audit action of every `ValidateCredentials` answer. Defined in
+/// `axiam-core`, which raises `login_failure` for its `Failure` rows.
+pub use axiam_core::models::notification_rule::CREDENTIALS_VALIDATED_ACTION;
 
 /// A boxed, sendable future — the shape the two object-safe seams below
 /// return.

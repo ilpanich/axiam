@@ -3369,7 +3369,13 @@ where
     // comment near `session_client_repo` above), so this reuses the
     // `audit_repo` instance built earlier from `pool.handle_for_repo()`
     // rather than calling `pool` again.
-    let grpc_reactor_audit_repo = audit_repo.clone();
+    // Behind the notification rules (TA-66): `ValidateCredentials` writes its
+    // rows itself, and a refused password there is a `login_failure`.
+    let grpc_reactor_audit_repo = crate::grpc_notification::grpc_audit_log(
+        audit_repo.clone(),
+        Arc::clone(&notification_sink),
+        tenant_repo.clone(),
+    );
     let grpc_reactor_routing_invalidator = Arc::clone(&reactor_routing_invalidator);
     // SEC-101: read off the SAME gate the REST layer holds, so the gRPC and
     // REST reactor-admin surfaces cannot disagree about whether a registration

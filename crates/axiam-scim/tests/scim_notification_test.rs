@@ -309,3 +309,94 @@ async fn a_provisioning_token_membership_write_raises_its_event() {
         );
     }
 }
+
+/// TA-66 (R-11): a user created, deactivated or deleted over SCIM raises the
+/// event the REST door raises for the same act.
+#[actix_web::test]
+async fn a_scim_user_write_raises_its_event() {
+    use actix_web::http::Method;
+
+    let f = Fixture::new().await;
+    let resolver: Arc<dyn ScimTokenResolver> = Arc::new(StubResolver {
+        handle: f.handle.clone(),
+        principal: ScimTokenPrincipal {
+            token_id: Uuid::new_v4(),
+            user_id: f.provisioner,
+            tenant_id: f.tenant_id,
+        },
+    });
+    let authz: Arc<dyn AuthzChecker> = Arc::new(AuthorizationEngine::new(
+        SurrealRoleRepository::new(f.db.clone()),
+        SurrealPermissionRepository::new(f.db.clone()),
+        SurrealResourceRepository::new(f.db.clone()),
+        SurrealScopeRepository::new(f.db.clone()),
+        SurrealGroupRepository::new(f.db.clone()),
+    ));
+    let sink = Arc::new(Sink::default());
+    let audit = AuditMiddleware::spawn_with_sink(
+        SurrealAuditLogRepository::new(f.db.clone()),
+        Some(sink.clone() as Arc<dyn AuditEventSink>),
+    );
+    let app = test::init_service(
+        App::new()
+            .wrap(audit.clone())
+            .app_data(web::Data::new(f.auth.clone()))
+            .app_data(web::Data::new(authz))
+            .app_data(web::Data::new(resolver))
+            .app_data(web::Data::new(AppState::for_test(
+                f.db.clone(),
+                f.auth.clone(),
+            )))
+            .configure(axiam_scim::scim_routes::<TestDb>),
+    )
+    .await;
+
+    macro_rules! scim {
+        ($method:expr, $uri:expr, $body:expr) => {{
+            let resp = test::call_service(
+                &app,
+                test::TestRequest::default()
+                    .method($method)
+                    .uri($uri)
+                    .peer_addr("203.0.113.9:5000".parse().unwrap())
+                    .insert_header(("Authorization", format!("Bearer {}", f.handle)))
+                    .set_json($body)
+                    .to_request(),
+            )
+            .await;
+            assert!(resp.status().is_success(), "{} {}", $uri, resp.status());
+            resp
+        }};
+    }
+    let user = json!({
+        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+        "userName": "sam", "emails": [{ "value": "sam@example.com" }], "active": true,
+    });
+    let resp = scim!(Method::POST, "/scim/v2/Users", user.clone());
+    let created: serde_json::Value = test::read_body_json(resp).await;
+    let uri = format!("/scim/v2/Users/{}", created["id"].as_str().unwrap());
+    scim!(
+        Method::PATCH,
+        &uri,
+        json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                "Operations": [{ "op": "replace", "path": "active", "value": false }] })
+    );
+    scim!(Method::PUT, &uri, user);
+    scim!(Method::DELETE, &uri, json!({}));
+
+    assert!(audit.drain(Duration::from_secs(10)).await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let rows = sink.0.lock().unwrap().clone();
+    let seen: Vec<(Uuid, Vec<Event>)> = rows
+        .iter()
+        .map(|(tenant, _, events)| (*tenant, events.clone()))
+        .collect();
+    let expected = [
+        Event::UserCreated,
+        Event::UserUpdated,
+        Event::UserUpdated,
+        Event::UserDeleted,
+    ]
+    .map(|event| (f.tenant_id, vec![event]));
+    assert_eq!(seen, expected, "{rows:?}");
+}

@@ -1,15 +1,9 @@
 //! Actix-Web application factory — composable route and middleware builders.
 
-use actix_governor::Governor;
-use actix_governor::GovernorConfig;
-use actix_governor::GovernorConfigBuilder;
-use actix_governor::KeyExtractor;
-use actix_governor::governor::clock::QuantaInstant;
-use actix_governor::governor::middleware::NoOpMiddleware;
-use actix_governor::governor::middleware::RateLimitingMiddleware;
 use actix_web::web;
 use axiam_core::limiter_sweep::{self, SweepOutcome};
 use axiam_db::DbClient;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use utoipa_swagger_ui::SwaggerUi;
 
@@ -20,6 +14,7 @@ use crate::handlers;
 use crate::middleware::authz::AuthzMiddleware;
 use crate::middleware::csrf::CsrfMiddleware;
 use crate::middleware::rate_limit_shared::RateLimitShared;
+use crate::middleware::request_quota::{BucketKey, RequestQuota};
 use crate::middleware::tenant_path::TenantPathScope;
 use crate::openapi::api_doc;
 
@@ -57,21 +52,27 @@ const CLIENT_ID_BACKSTOP_FACTOR: u32 = 10;
 /// burst of calls with a token that does not authenticate does.
 pub const NETWORK_DECIDE_BACKSTOP_FACTOR: u32 = 10;
 
-/// #673 (R110W2-05): wrap `config` in its middleware and register its map with
-/// the sweeper (`axiam_core::limiter_sweep`).
+/// #673 (R110W2-05): the in-process limiter of one route, `requests_per_min`
+/// a minute per key, its map registered with the sweeper
+/// (`axiam_core::limiter_sweep`).
 ///
-/// `actix-governor` evicts nothing, so a map grows by one cell per key it has
+/// The limiter evicts nothing, so a map grows by one cell per key it has
 /// seen — an address an IPv6 sender rotates at will, or a principal. Every
 /// in-process governor of this crate is finished here, so every one is swept by
 /// the one interval task the composition root spawns. The registry holds the
 /// limiter weakly: it never outlives the app that built it.
-fn governor_swept<K, M>(config: GovernorConfig<K, M>) -> Governor<K, M>
+///
+/// # Panics
+///
+/// On a limit of 0, which `RateLimitConfig::validate` refuses at boot.
+fn governor_swept<E>(requests_per_min: u32, keys: E) -> RequestQuota<E>
 where
-    K: KeyExtractor,
-    K::Key: Send + Sync + 'static,
-    M: RateLimitingMiddleware<QuantaInstant> + Send + Sync + 'static,
+    E: BucketKey,
+    E::Key: Send + Sync + 'static,
 {
-    let weak = Arc::downgrade(&config.limiter());
+    let per_min = NonZeroU32::new(requests_per_min).expect("a rate limit is at least 1");
+    let quota = RequestQuota::per_minute(per_min, keys);
+    let weak = Arc::downgrade(quota.limiter());
     limiter_sweep::register(move || match weak.upgrade() {
         Some(limiter) => {
             limiter.retain_recent();
@@ -82,10 +83,10 @@ where
         }
         None => SweepOutcome::Dropped,
     });
-    Governor::new(&config)
+    quota
 }
 
-/// Build a per-endpoint Governor middleware instance from a requests-per-minute
+/// Build a per-endpoint in-process limiter from a requests-per-minute
 /// limit.
 ///
 /// Each call creates an independent in-memory store — never share configs
@@ -99,9 +100,7 @@ where
 /// of inventing a parallel one. It stays IP-keyed; use
 /// `build_client_aware_governor` only for the three OAuth2 endpoints that
 /// carry a form-encoded `client_id`.
-pub fn build_governor(
-    requests_per_min: u32,
-) -> Governor<XForwardedForKeyExtractor, NoOpMiddleware> {
+pub fn build_governor(requests_per_min: u32) -> RequestQuota<XForwardedForKeyExtractor> {
     // SEC-048: trusted_hops=0 default, overridden via
     // AXIAM__RATE_LIMIT__TRUSTED_HOPS. 0 is CORRECT behind a single appending
     // proxy — both shipped topologies (k8s/ingress.yml, the Compose/Pi stack)
@@ -114,16 +113,10 @@ pub fn build_governor(
     //
     // #711: and only from a peer `AXIAM__RATE_LIMIT__TRUSTED_PROXIES` names,
     // when it names any; every other peer is keyed on itself.
-    let config = GovernorConfigBuilder::default()
-        .requests_per_minute(requests_per_min as u64)
-        .burst_size(requests_per_min)
-        .key_extractor(XForwardedForKeyExtractor::configured())
-        .finish()
-        .expect("valid governor config");
-    governor_swept(config)
+    governor_swept(requests_per_min, XForwardedForKeyExtractor::configured())
 }
 
-/// D8: build a per-endpoint Governor middleware instance for the three
+/// D8: build a per-endpoint in-process limiter for the three
 /// endpoints where an OAuth2 client identity (`client_id`) is available —
 /// `/oauth2/token`, `/oauth2/revoke`, `/oauth2/introspect` ONLY.
 ///
@@ -142,17 +135,11 @@ pub fn build_governor(
 fn build_client_aware_governor(
     requests_per_min: u32,
     key_mode: RateLimitKeyMode,
-) -> Governor<ClientAwareKeyExtractor, NoOpMiddleware> {
-    let config = GovernorConfigBuilder::default()
-        .requests_per_minute(requests_per_min as u64)
-        .burst_size(requests_per_min)
-        .key_extractor(ClientAwareKeyExtractor::new(
-            XForwardedForKeyExtractor::configured(),
-            key_mode,
-        ))
-        .finish()
-        .expect("valid governor config");
-    governor_swept(config)
+) -> RequestQuota<ClientAwareKeyExtractor> {
+    governor_swept(
+        requests_per_min,
+        ClientAwareKeyExtractor::new(XForwardedForKeyExtractor::configured(), key_mode),
+    )
 }
 
 /// #633: the in-process governor for a route keyed on its **verified**
@@ -170,9 +157,7 @@ fn build_client_aware_governor(
 /// `extractors::rate_limit::confirm_principal_session`); without that verdict
 /// it keys on the address. Always wrap it **before** (inside) the
 /// `keyed_on_principal` shared layer.
-fn build_principal_governor(
-    requests_per_min: u32,
-) -> Governor<ClientAwareKeyExtractor, NoOpMiddleware> {
+fn build_principal_governor(requests_per_min: u32) -> RequestQuota<ClientAwareKeyExtractor> {
     build_client_aware_governor(requests_per_min, RateLimitKeyMode::Principal)
 }
 
@@ -188,7 +173,7 @@ fn build_principal_governor(
 /// only has to bound how many principals one address can spend at once.
 fn build_federation_flow_backstop(
     requests_per_min: u32,
-) -> Governor<XForwardedForKeyExtractor, NoOpMiddleware> {
+) -> RequestQuota<XForwardedForKeyExtractor> {
     build_governor(requests_per_min.saturating_mul(FEDERATION_FLOW_BACKSTOP_FACTOR))
 }
 
@@ -196,9 +181,7 @@ fn build_federation_flow_backstop(
 /// address-keyed governor at [`CLIENT_ID_BACKSTOP_FACTOR`] times the route's
 /// own limit. In-process only, as [`build_federation_flow_backstop`] is; in the
 /// default `ip` mode the limit beneath it is reached first.
-fn build_client_id_backstop(
-    requests_per_min: u32,
-) -> Governor<XForwardedForKeyExtractor, NoOpMiddleware> {
+fn build_client_id_backstop(requests_per_min: u32) -> RequestQuota<XForwardedForKeyExtractor> {
     build_governor(requests_per_min.saturating_mul(CLIENT_ID_BACKSTOP_FACTOR))
 }
 

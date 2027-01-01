@@ -3,8 +3,7 @@
 //!
 //! [`RateLimitShared`] consults the process-wide write-behind
 //! [`SharedRateLimitCounter`] (`axiam-db::rate_limit_counter`) BEFORE the
-//! existing per-replica in-memory `Governor`/`GovernorLayer`
-//! (`server.rs::build_governor`, kept byte-for-byte unchanged as the
+//! existing per-replica in-memory limiter (`server.rs::build_governor`, the
 //! fail-open fallback). This closes the multi-replica HPA gap where
 //! per-replica in-memory buckets otherwise multiply the effective rate
 //! limit by the replica count.
@@ -55,7 +54,6 @@ use std::future::{Future, Ready, ready};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use actix_governor::KeyExtractor;
 use actix_web::body::EitherBody;
 use actix_web::dev::{Payload, Service, ServiceRequest, ServiceResponse, Transform};
 use actix_web::http::StatusCode;
@@ -95,7 +93,7 @@ fn window_start(now: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 /// Builds the same-shaped 429 response the in-memory governor returns
-/// (`extractors::rate_limit::XForwardedForKeyExtractor::exceed_rate_limit_response`),
+/// (`middleware::request_quota::too_many_requests`),
 /// so clients see one consistent rate-limit contract regardless of which
 /// layer rejected the request.
 fn too_many_requests_response() -> HttpResponse {
@@ -247,7 +245,7 @@ impl<C: Connection + Clone> RateLimitShared<C> {
     /// [`RateLimitKeyMode::IpClientId`], this middleware peeks (and
     /// restores) the request body to read `client_id`, and stashes it into
     /// the request extensions (as [`RateLimitClientId`]) so the downstream
-    /// in-memory `Governor`'s `ClientAwareKeyExtractor` on the SAME
+    /// in-memory limiter's `ClientAwareKeyExtractor` on the SAME
     /// resource can reuse it without a second body read. When `key_mode` is
     /// [`RateLimitKeyMode::Ip`] this is exactly as if `new()` had been
     /// called — the body is never touched.
@@ -417,7 +415,7 @@ where
             // `client_id` and restore the payload so the handler's
             // `web::Form<..>` extractor still sees the full body
             // untouched. This ALSO stashes the result into request
-            // extensions for the downstream in-memory `Governor`'s
+            // extensions for the downstream in-memory limiter's
             // `ClientAwareKeyExtractor` to reuse (see
             // `extractors::rate_limit::RateLimitClientId`).
             //

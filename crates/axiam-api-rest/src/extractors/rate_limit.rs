@@ -59,13 +59,9 @@
 //! existed. The rule is [`axiam_core::forwarded_for::TrustedProxies`], shared
 //! with the gRPC extractor.
 
-use actix_governor::governor::NotUntil;
-use actix_governor::governor::clock::{Clock, DefaultClock, QuantaInstant};
-use actix_governor::{KeyExtractor, SimpleKeyExtractionError};
 use actix_web::HttpMessage;
-use actix_web::HttpResponse;
 use actix_web::dev::ServiceRequest;
-use actix_web::http::header::{ContentType, HeaderMap, RETRY_AFTER};
+use actix_web::http::header::HeaderMap;
 use actix_web::web;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -79,6 +75,7 @@ use uuid::Uuid;
 
 use crate::config::rate_limit::RateLimitKeyMode;
 use crate::extractors::auth::{SessionValidator, admissible_session};
+use crate::middleware::request_quota::{BucketKey, NoBucketKey};
 use crate::middleware::tenant_path::TenantPathBinding;
 
 /// Extracts client IP from X-Forwarded-For header, falls back to peer address.
@@ -183,11 +180,9 @@ fn select_rate_limit_ip(
     (selected.ip, selected.discarded_hops)
 }
 
-impl KeyExtractor for XForwardedForKeyExtractor {
-    type Key = IpAddr;
-    type KeyExtractionError = SimpleKeyExtractionError<&'static str>;
-
-    fn extract(&self, req: &ServiceRequest) -> Result<Self::Key, Self::KeyExtractionError> {
+impl XForwardedForKeyExtractor {
+    /// The address `req` is limited on, or the refusal of a request with none.
+    pub fn extract(&self, req: &ServiceRequest) -> Result<IpAddr, NoBucketKey> {
         let (ip, discarded_hops) = select_rate_limit_ip(
             req.headers(),
             req.peer_addr(),
@@ -205,27 +200,15 @@ impl KeyExtractor for XForwardedForKeyExtractor {
         }
         // H-112: every per-address limiter keys on what this returns.
         ip.map(rate_limit_address)
-            .ok_or_else(|| SimpleKeyExtractionError::new("no peer address"))
+            .ok_or(NoBucketKey("no peer address"))
     }
+}
 
-    /// Returns a JSON 429 response with Retry-After header per D-03.
-    ///
-    /// Body: `{"error":"rate_limit_exceeded","retry_after":<seconds>}`
-    fn exceed_rate_limit_response(
-        &self,
-        negative: &NotUntil<QuantaInstant>,
-        mut response: actix_web::HttpResponseBuilder,
-    ) -> HttpResponse {
-        let wait_secs = negative
-            .wait_time_from(DefaultClock::default().now())
-            .as_secs();
-        response
-            .content_type(ContentType::json())
-            .insert_header((RETRY_AFTER, wait_secs.to_string()))
-            .body(format!(
-                r#"{{"error":"rate_limit_exceeded","retry_after":{}}}"#,
-                wait_secs
-            ))
+impl BucketKey for XForwardedForKeyExtractor {
+    type Key = IpAddr;
+
+    fn bucket_key(&self, req: &ServiceRequest) -> Result<Self::Key, NoBucketKey> {
+        self.extract(req)
     }
 }
 
@@ -237,15 +220,15 @@ impl KeyExtractor for XForwardedForKeyExtractor {
 /// request body by
 /// [`crate::middleware::rate_limit_shared::RateLimitShared`]'s
 /// client-identity-aware constructor, so [`ClientAwareKeyExtractor`] (used
-/// by the in-memory `Governor` on the SAME resource) doesn't need to peek
+/// by the in-memory limiter on the SAME resource) doesn't need to peek
 /// the body a second time.
 ///
 /// Ordering guarantee this relies on: in `server.rs`, `RateLimitShared` is
 /// always the OUTER `.wrap()` (last one added — see the module docs on
-/// `RateLimitShared`), so it always runs BEFORE the `Governor` middleware
+/// `RateLimitShared`), so it always runs BEFORE the in-memory limiter
 /// and always inserts this extension (`None` when no `client_id` could be
 /// parsed, or when the configured key mode is `ip`) before delegating.
-/// `Governor`'s [`ClientAwareKeyExtractor`] treats a *missing* extension
+/// limiter's [`ClientAwareKeyExtractor`] treats a *missing* extension
 /// (e.g. if the two middlewares were ever mis-ordered) identically to
 /// `None` — it falls back to the IP key, never panics.
 #[derive(Debug, Clone, Default)]
@@ -469,7 +452,7 @@ pub fn bucket_key_part(
 
 /// D8 key extractor for the token/introspect/revoke endpoints: honors
 /// `AXIAM__RATE_LIMIT__KEY` (`ip` | `client_id` | `ip_client_id`) to key the
-/// in-memory `Governor` bucket on the OAuth2 `client_id`, the `(ip,
+/// in-memory limiter bucket on the OAuth2 `client_id`, the `(ip,
 /// client_id)` pair, or (default, unchanged behavior) IP alone.
 ///
 /// **Never wire this onto `/auth/login` or any other endpoint without a
@@ -495,13 +478,10 @@ impl ClientAwareKeyExtractor {
             key_mode,
         }
     }
-}
 
-impl KeyExtractor for ClientAwareKeyExtractor {
-    type Key = String;
-    type KeyExtractionError = SimpleKeyExtractionError<&'static str>;
-
-    fn extract(&self, req: &ServiceRequest) -> Result<Self::Key, Self::KeyExtractionError> {
+    /// The bucket `req` is counted in, or the refusal of a request with no
+    /// address, whatever the mode.
+    pub fn extract(&self, req: &ServiceRequest) -> Result<String, NoBucketKey> {
         let ip = self.ip_extractor.extract(req)?;
 
         let client_id = req
@@ -521,33 +501,23 @@ impl KeyExtractor for ClientAwareKeyExtractor {
             client_id.as_deref(),
             principal.as_ref(),
         )
-        .ok_or_else(|| SimpleKeyExtractionError::new("no bucket key"))
+        .ok_or(NoBucketKey("no bucket key"))
     }
+}
 
-    /// Same 429 contract as [`XForwardedForKeyExtractor`] — clients must
-    /// see one consistent rate-limit response shape regardless of which key
-    /// mode rejected the request.
-    fn exceed_rate_limit_response(
-        &self,
-        negative: &NotUntil<QuantaInstant>,
-        mut response: actix_web::HttpResponseBuilder,
-    ) -> HttpResponse {
-        let wait_secs = negative
-            .wait_time_from(DefaultClock::default().now())
-            .as_secs();
-        response
-            .content_type(ContentType::json())
-            .insert_header((RETRY_AFTER, wait_secs.to_string()))
-            .body(format!(
-                r#"{{"error":"rate_limit_exceeded","retry_after":{}}}"#,
-                wait_secs
-            ))
+impl BucketKey for ClientAwareKeyExtractor {
+    type Key = String;
+
+    fn bucket_key(&self, req: &ServiceRequest) -> Result<Self::Key, NoBucketKey> {
+        self.extract(req)
     }
 }
 
 #[cfg(test)]
 mod client_aware_tests {
     use super::*;
+    use crate::middleware::request_quota::RequestQuota;
+    use actix_web::http::header::RETRY_AFTER;
     use actix_web::test::TestRequest;
     use std::net::SocketAddr;
 
@@ -719,32 +689,31 @@ mod client_aware_tests {
         assert_eq!(key, "203.0.113.9");
     }
 
-    /// Builds a `NotUntil` "rate limited" outcome directly from a real
-    /// `governor::RateLimiter`, without going through a full `actix_governor`
-    /// `Governor` middleware/request cycle: consume a 1-per-hour direct quota
-    /// once (succeeds), then again (fails) — the failure is exactly the
-    /// `NotUntil<QuantaInstant>` both `exceed_rate_limit_response` impls
-    /// take. Neither impl is reached by any HTTP-round-trip test in this
-    /// crate: those exercise `RateLimitShared`'s own 429 body
-    /// (`middleware::rate_limit_shared::too_many_requests_response`), never
-    /// the in-memory `Governor`'s per-`KeyExtractor` override.
-    fn rate_limited_not_until() -> NotUntil<QuantaInstant> {
-        use actix_governor::governor::{Quota, RateLimiter};
-        use std::num::NonZeroU32;
+    /// The second answer of a limiter of one a minute keyed by `keys`: a
+    /// refusal. (TA-80: these two tests called the extractors' own refusal
+    /// builder before the limiter was replaced.)
+    async fn refusal<E: BucketKey>(keys: E) -> actix_web::dev::ServiceResponse {
+        use actix_web::HttpResponse;
+        use actix_web::dev::{Service, ServiceFactory, Transform, fn_service};
 
-        let quota = Quota::per_hour(NonZeroU32::new(1).unwrap());
-        let limiter = RateLimiter::direct(quota);
-        limiter.check().expect("first request must be allowed");
-        limiter
-            .check()
-            .expect_err("second request within the same window must be rate-limited")
+        let inner = fn_service(|req: ServiceRequest| async move {
+            Ok::<_, actix_web::Error>(req.into_response(HttpResponse::Ok().finish()))
+        });
+        let inner = inner.new_service(()).await.unwrap();
+        let limiter = RequestQuota::per_minute(std::num::NonZeroU32::MIN, keys);
+        let service = limiter.new_transform(inner).await.unwrap();
+        let first = service
+            .call(req_with_client_id(PEER_A, None))
+            .await
+            .unwrap();
+        assert!(first.status().is_success());
+        let second = service.call(req_with_client_id(PEER_A, None)).await;
+        second.unwrap().map_into_boxed_body()
     }
 
-    #[test]
-    fn xff_extractor_exceed_rate_limit_response_shape() {
-        let negative = rate_limited_not_until();
-        let extractor = XForwardedForKeyExtractor::default();
-        let resp = extractor.exceed_rate_limit_response(&negative, HttpResponse::TooManyRequests());
+    #[actix_web::test]
+    async fn xff_extractor_exceed_rate_limit_response_shape() {
+        let resp = refusal(XForwardedForKeyExtractor::default()).await;
 
         assert_eq!(
             resp.status(),
@@ -762,14 +731,13 @@ mod client_aware_tests {
         );
     }
 
-    #[test]
-    fn client_aware_extractor_exceed_rate_limit_response_shape() {
-        let negative = rate_limited_not_until();
-        let extractor = ClientAwareKeyExtractor::new(
+    #[actix_web::test]
+    async fn client_aware_extractor_exceed_rate_limit_response_shape() {
+        let resp = refusal(ClientAwareKeyExtractor::new(
             XForwardedForKeyExtractor::default(),
             RateLimitKeyMode::Ip,
-        );
-        let resp = extractor.exceed_rate_limit_response(&negative, HttpResponse::TooManyRequests());
+        ))
+        .await;
 
         assert_eq!(
             resp.status(),

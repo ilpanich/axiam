@@ -4072,7 +4072,7 @@ A/B-measured. There is no security implication either way.
 
 Every authentication/OAuth2 endpoint is rate-limited (see
 `crates/axiam-api-rest/src/config/rate_limit.rs`) by two cooperating layers:
-a per-replica in-memory `Governor`, and a process-wide, write-behind shared
+a per-replica in-memory limiter, and a process-wide, write-behind shared
 counter (`axiam_db::rate_limit_counter::SharedRateLimitCounter`,
 `middleware::rate_limit_shared`) that closes the multi-replica gap. Both
 layers derive their bucket key the same way. `GET /api/v1/users` is **not**
@@ -4113,7 +4113,7 @@ unlimited, matching its siblings `GET /roles` and `GET /resources`.
 | `AXIAM__RATE_LIMIT__TRUSTED_PROXIES` | The proxies whose `X-Forwarded-For` is read at all: CIDR blocks or addresses, comma-separated (default empty), e.g. `10.42.0.0/16`. A request whose transport peer is inside the list is keyed under `TRUSTED_HOPS` as above; **every other request is keyed on its peer**, whatever it wrote. **`none`** (case-insensitive, the whole value): no proxy sits in front, so no peer's header is read and every request is keyed on its peer on both listeners, audit rows included; it draws no boot `WARN`, and `none` beside other entries stops the boot. Empty: every peer's header is read, as before 1.1.1, and a server with native TLS on (either listener) logs one `WARN` at boot saying so. An entry that does not parse, or a value that is not valid UTF-8, stops the boot (#732; the bytes are not echoed). Both listeners (REST and gRPC) read it. **Audit rows follow the same rule** (#752): the request row's `ip_address`, the `ip_address` of the handlers' own rows (except the deliberately peer-only rows below) and the `http.client_ip` log field are the address the limiters key on — the peer unless it is listed, then the rightmost untrusted hop — and the request row's `metadata.forwarded_for_claimed` keeps the leftmost `X-Forwarded-For` entry as the caller wrote it when that differs. **Every `X-Forwarded-For` field line is read** (#796): repeated lines are one list, joined in the order received (RFC 9110 §5.3), so a proxy that adds its own line rather than appending to the client's (HAProxy's `option forwardfor`) is read through its line; a header with a line that is not visible ASCII is treated as absent, and the peer is used. **Exception (SEC-087):** the rows written by the OAuth2 token, CIBA, SAML IdP and SAML SLO handlers (`handlers/oauth2.rs`, `handlers/ciba.rs`, `handlers/saml_idp.rs`, `handlers/saml_idp_slo.rs`) record the transport peer in `ip_address` whatever `TRUSTED_PROXIES` says, because a caller cannot forge it (amended 2026-10-23, R112-13). See [Deriving `TRUSTED_HOPS`](#deriving-trusted_hops) (#711, T-212). |
 | `AXIAM__RATE_LIMIT__KEY` | Bucket-key derivation mode: `ip` (default) \| `client_id` \| `ip_client_id`. See below. In every mode an address is an IPv4 address or an IPv6 /64, and under the two `client_id` modes one address is admitted at most ten times the route's limit (per replica). |
 | `AXIAM__RATE_LIMIT__PROFILE` | Deployment posture preset: `internet` (default — the shipped values above, unchanged) \| `gateway` \| `mesh`. Sets the machine-traffic family (key mode, token/introspect/revoke/authz, device login, and the gRPC authz ceiling) coherently in one variable; never changes the human endpoints. See [Sizing your rate limits](rate-limit-sizing.md). |
-| `AXIAM__RATE_LIMIT__SHARED` | Enables (`on`, default) or disables (`off`) the cross-replica shared counter. `off` is a **single-replica escape hatch**: it skips the shared layer entirely (no state, no store call, no flusher) and leaves the per-replica in-memory `Governor` as the sole limiter. Do not set `off` behind an HPA/multiple replicas — it re-opens the N× effective-limit multiplication the shared counter exists to close. |
+| `AXIAM__RATE_LIMIT__SHARED` | Enables (`on`, default) or disables (`off`) the cross-replica shared counter. `off` is a **single-replica escape hatch**: it skips the shared layer entirely (no state, no store call, no flusher) and leaves the per-replica in-memory limiter as the sole limiter. Do not set `off` behind an HPA/multiple replicas — it re-opens the N× effective-limit multiplication the shared counter exists to close. |
 | `AXIAM__RATE_LIMIT__SHARED_SYNC_MS` | Write-behind flush interval for the shared counter, in milliseconds (default `1000`, clamped `50`–`60000`). Directly scales the cross-replica overshoot bound — see [Shared-store consistency model](#shared-store-consistency-model-write-behind) below. |
 
 The gRPC listener has its own per-second ceilings, one bucket per gRPC
@@ -4327,7 +4327,7 @@ replicas, `sync_interval` 1 s, aggregate arrival 40 req/s ⇒ worst case ≈
 `3 × 10 × 1 s` = **~30 requests of overshoot** inside a 60 s window (≈30% of
 the limit), shrinking linearly as `AXIAM__RATE_LIMIT__SHARED_SYNC_MS` is
 lowered. Overshoot is additionally capped by the **per-replica in-memory
-`Governor` on the same endpoint**, which is completely unchanged by this
+limiter on the same endpoint**, which is completely unchanged by this
 design: it still runs on every wrapped endpoint and still makes a full,
 independent per-replica decision — the shared layer's job is only to stop
 the *aggregate* across replicas from reaching `replicas × limit`, and after

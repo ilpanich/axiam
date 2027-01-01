@@ -414,7 +414,7 @@ jobs:
       #   RUSTSEC-2026-0258 — h2 unbounded empty DATA frames (DoS). THIS ONE IS REACHABLE, unlike
       #     every entry above, and is ignored only because no fix exists to take. Two copies of h2
       #     resolve: the 0.4.x copy (reqwest/tonic/hyper) IS patched — Cargo.lock pins 0.4.16 — but
-      #     `h2 0.3.27` arrives via actix-http <- actix-web/actix-governor and serves the REST
+      #     `h2 0.3.27` arrives via actix-http <- actix-web and serves the REST
       #     listener, and the advisory patches >=0.4.16 only, with no 0.3.x backport
       #     (`cargo update -p h2@0.3.27` locks 0 packages). The newest actix-http (3.25.1 on
       #     2026-12-30) still requires h2 ^0.3.27. Availability-only,
@@ -1167,6 +1167,8 @@ jobs:
           cargo test -p axiam-api-rest --test rate_limit_client_identity_test
           cargo test -p axiam-api-rest --test rate_limit_keying_test
           cargo test -p axiam-api-rest --test users_rate_limit_split_test
+          cargo test -p axiam-api-rest --test request_quota_test
+          cargo test -p axiam-api-rest --test governor_sweep_test
       # R5.2 tail: SCIM shipped (R3.1) with no limiter at all. This proves the
       # `scim_per_min` bucket is ENFORCED on the real `/scim/v2` wiring, not
       # merely configured — the whole point of adding it.

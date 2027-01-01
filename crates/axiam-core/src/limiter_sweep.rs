@@ -2,7 +2,7 @@
 //! R110W2-05).
 //!
 //! A keyed `governor` limiter keeps one cell per key it has seen, and neither
-//! `actix-governor` nor `tower_governor` ever evicts one. The key is an
+//! the REST layer over it nor `tower_governor` ever evicts one. The key is an
 //! address (which an IPv6 sender rotates at will) or, on the five federation
 //! routes, a verified principal, so every map grows with the number of distinct
 //! keys seen since start. A cell replenishes within a minute, after which it

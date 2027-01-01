@@ -7,7 +7,6 @@
 //! header on every request to get a fresh rate-limit bucket per request,
 //! completely evading brute-force protection.
 
-use actix_governor::KeyExtractor;
 use actix_web::HttpMessage;
 use actix_web::http::StatusCode;
 use actix_web::test::TestRequest;
@@ -16,8 +15,10 @@ use axiam_api_rest::extractors::rate_limit::{
     ClientAwareKeyExtractor, RateLimitClientId, XForwardedForKeyExtractor,
 };
 use axiam_api_rest::extractors::xff_metrics;
+use axiam_api_rest::middleware::request_quota::RequestQuota;
 use axiam_core::forwarded_for::TrustedProxies;
 use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroU32;
 
 /// Fixed loopback peer address representing the real (trusted) TCP peer —
 /// e.g. the connection accepted from a reverse proxy or, in the
@@ -486,6 +487,24 @@ async fn a_request_with_no_xff_is_not_counted() {
     );
 }
 
+/// TA-80: no address is no key, in every mode: a `client_id` alone does not
+/// stand in for it, so such a request is refused and not merely keyed.
+#[actix_web::test]
+async fn without_an_address_no_mode_yields_a_key() {
+    for mode in [
+        RateLimitKeyMode::Ip,
+        RateLimitKeyMode::ClientId,
+        RateLimitKeyMode::IpClientId,
+        RateLimitKeyMode::Principal,
+    ] {
+        let extractor = ClientAwareKeyExtractor::new(XForwardedForKeyExtractor::default(), mode);
+        let req = TestRequest::get().to_srv_request();
+        req.extensions_mut()
+            .insert(RateLimitClientId(Some("client-a".to_owned())));
+        assert!(extractor.extract(&req).is_err(), "{mode:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // #711 / #686 (R110-01) — `AXIAM__RATE_LIMIT__TRUSTED_PROXIES`
 // ---------------------------------------------------------------------------
@@ -496,19 +515,13 @@ async fn a_request_with_no_xff_is_not_counted() {
 async fn two_logins_from_one_peer(
     extractor: XForwardedForKeyExtractor,
 ) -> (StatusCode, StatusCode) {
-    use actix_governor::{Governor, GovernorConfigBuilder};
     use actix_web::{App, HttpResponse, test, web};
 
-    let config = GovernorConfigBuilder::default()
-        .requests_per_minute(1)
-        .burst_size(1)
-        .key_extractor(extractor)
-        .finish()
-        .expect("valid governor config");
+    let limiter = RequestQuota::per_minute(NonZeroU32::MIN, extractor);
     let app = test::init_service(
         App::new().service(
             web::resource("/api/v1/auth/login")
-                .wrap(Governor::new(&config))
+                .wrap(limiter)
                 .route(web::post().to(HttpResponse::Ok)),
         ),
     )
@@ -579,7 +592,6 @@ async fn with_the_list_empty_every_peers_header_is_read_as_before() {
 /// its one bucket.
 #[actix_web::test]
 async fn two_forwarded_for_lines_from_a_listed_peer_key_on_the_last_line() {
-    use actix_governor::{Governor, GovernorConfigBuilder};
     use actix_web::{App, HttpResponse, test, web};
 
     let proxies = TrustedProxies::parse("203.0.113.0/24").unwrap();
@@ -596,16 +608,11 @@ async fn two_forwarded_for_lines_from_a_listed_peer_key_on_the_last_line() {
         "the client's forged first line chose the key through a listed proxy"
     );
 
-    let config = GovernorConfigBuilder::default()
-        .requests_per_minute(1)
-        .burst_size(1)
-        .key_extractor(extractor)
-        .finish()
-        .expect("valid governor config");
+    let limiter = RequestQuota::per_minute(NonZeroU32::MIN, extractor);
     let app = test::init_service(
         App::new().service(
             web::resource("/api/v1/auth/login")
-                .wrap(Governor::new(&config))
+                .wrap(limiter)
                 .route(web::post().to(HttpResponse::Ok)),
         ),
     )

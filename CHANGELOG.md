@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in force flagged as mTLS trust anchors; one more is `409`, and those flagged already stay. The FIDO metadata
   signer's chain must be one a TLS client would accept for a server, and its common name is not read. With
   `CLIENT_AUTH=off` and a `CLIENT_CA_PATH`, flagging a CA now reads that bundle, as the next start does.
+- **Rate limiter (TA-80).** `actix-governor` is replaced by our own middleware; same limits and answers.
 - **Mail templates and address classes (TA-35).** A save of a mail template that carries a link now
   refuses event handler attributes, links other than `https`, `http` and `mailto`, and `{{action_url}}`
   in text that a comment or an inline tag joins to something else; stored templates are still sent.

@@ -41,4 +41,23 @@ async fn a_map_that_saw_n_distinct_keys_holds_none_after_a_sweep() {
     // The registry does not keep a map alive: dropping the app drops it.
     drop(app);
     assert_eq!(sweep_all().limiters, 0);
+
+    // A cell that has not replenished is kept: a sweep forgives nobody (TA-80).
+    let app = test::init_service(
+        App::new().service(
+            web::resource("/")
+                .wrap(build_governor(1))
+                .route(web::get().to(HttpResponse::Ok)),
+        ),
+    )
+    .await;
+    for expected in [200, 429] {
+        let req = test::TestRequest::get()
+            .uri("/")
+            .peer_addr("192.0.2.1:4000".parse().unwrap())
+            .to_request();
+        let res = test::call_service(&app, req).await;
+        assert_eq!(res.status().as_u16(), expected);
+        assert_eq!(sweep_all().cells, 1);
+    }
 }

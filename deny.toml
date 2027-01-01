@@ -75,7 +75,7 @@ ignore = [
     #     keyed by advisory ID, not by version, so it would ALSO mask this advisory if the 0.4
     #     copy were ever rolled back below 0.4.16 — check `h2` in Cargo.lock before assuming a
     #     silent audit means only the actix path is affected.
-    #   * `h2 0.3.27` arrives via actix-http <- actix-web / actix-governor and is what serves the
+    #   * `h2 0.3.27` arrives via actix-http <- actix-web and is what serves the
     #     REST listener. The advisory patches `>=0.4.16` only; there is no 0.3.x backport, and
     #     `cargo update -p h2@0.3.27` locks 0 packages. The newest actix-http,
     #     3.25.1 on 2026-12-30, still requires h2 ^0.3.27, so there is nothing upstream to pick
@@ -167,19 +167,6 @@ confidence-threshold = 0.8
 # Per-crate exceptions for non-standard or copyleft licenses where the
 # dependency is necessary and the license reviewed acceptable.
 exceptions = [
-    # actix-governor 0.10.0: GPL-3.0-or-later (rate limiter middleware).
-    # actix-governor is used in axiam-api-rest for rate limiting.
-    # GPL-3.0 in a library is acceptable when linking a server binary (AXIAM is AGPL/Apache dual
-    # concern — the project is Apache-2.0, and linking GPL code into a server binary is permitted
-    # under GPL's network-server exception in most practical interpretations; however, this
-    # should be reviewed against AXIAM's distribution requirements).
-    # Alternatively: if this creates a license conflict, replace actix-governor with a MIT/Apache
-    # rate-limiter (e.g., actix-web-lab or a custom tower middleware).
-    # Review date: 2026-06-04.
-    { allow = ["GPL-3.0-or-later"], name = "actix-governor" },
-    # Checked 2027-01-01: every entry below still names a crate of the graph whose
-    # licence is not in `allow` (`cargo metadata --all-features`).
-    # surrealdb family: BUSL-1.1 (Business Source License 1.1).
     # SurrealDB is AXIAM's core database. BUSL-1.1 converts to Apache-2.0 after 4 years.
     # Production use is permitted for non-production-use cases and for companies meeting the
     # "Additional Use Grant" in the SurrealDB BUSL. Since AXIAM embeds SurrealDB as a

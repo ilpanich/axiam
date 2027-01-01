@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use actix_governor::KeyExtractor;
 use actix_web::test::{self, TestRequest};
 use actix_web::{App, web};
 use axiam_api_rest::config::rate_limit::RateLimitKeyMode;

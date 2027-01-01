@@ -94,7 +94,6 @@ actix-web = { version = "4.21", default-features = false, features = [
 actix-rt = "2"
 actix-http = "3"
 actix-cors = "0.7"
-actix-governor = "0.10"
 tower_governor = { version = "0.8", features = ["tonic"] }
 governor = "0.10"
 tower = { version = "0.5", features = ["util"] }

@@ -36,18 +36,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "actix-governor"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a7ffa43d3e1e92518355ffbc82c146b5f0fe24fba87f19f405270da7a7b3c1e"
-dependencies = [
- "actix-http",
- "actix-web",
- "futures",
- "governor",
-]
-
-[[package]]
 name = "actix-http"
 version = "3.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -806,7 +794,6 @@ name = "axiam-api-rest"
 version = "1.9.0"
 dependencies = [
  "actix-cors",
- "actix-governor",
  "actix-http",
  "actix-rt",
  "actix-web",

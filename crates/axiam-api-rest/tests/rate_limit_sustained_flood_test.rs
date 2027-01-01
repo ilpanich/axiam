@@ -35,14 +35,13 @@
 //! List it without running the (long) body:
 //!   cargo test -p axiam-api-rest --test rate_limit_sustained_flood_test -- --list
 
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
-use actix_governor::Governor;
-use actix_governor::GovernorConfigBuilder;
-use actix_governor::governor::middleware::NoOpMiddleware;
 use actix_web::{App, HttpResponse, test, web};
 use axiam_api_rest::extractors::rate_limit::XForwardedForKeyExtractor;
 use axiam_api_rest::middleware::rate_limit_shared::RateLimitShared;
+use axiam_api_rest::middleware::request_quota::RequestQuota;
 use axiam_api_rest::state::AppState;
 use axiam_auth::config::AuthConfig;
 use surrealdb::Surreal;
@@ -79,22 +78,15 @@ async fn ok_handler() -> HttpResponse {
     HttpResponse::Ok().finish()
 }
 
-/// Mirrors `server.rs`'s private `build_governor()` byte-for-byte (that
-/// function is not `pub`, so integration tests cannot call it directly) —
-/// same builder calls, same `requests_per_minute`/`burst_size` pairing, same
-/// key extractor. `trusted_hops` is hardcoded to 0 rather than read from
+/// The limiter `server.rs`'s `build_governor()` makes: same constructor, same
+/// rate, same key extractor. `trusted_hops` is hardcoded to 0 rather than read from
 /// `AXIAM__RATE_LIMIT__TRUSTED_HOPS`: this test's peer address is not behind
 /// a proxy, so the env-driven hop count is not part of what it verifies.
-fn build_governor_for_test(
-    requests_per_min: u32,
-) -> Governor<XForwardedForKeyExtractor, NoOpMiddleware> {
-    let config = GovernorConfigBuilder::default()
-        .requests_per_minute(requests_per_min as u64)
-        .burst_size(requests_per_min)
-        .key_extractor(XForwardedForKeyExtractor::with_trusted_hops(0))
-        .finish()
-        .expect("valid governor config");
-    Governor::new(&config)
+fn build_governor_for_test(requests_per_min: u32) -> RequestQuota<XForwardedForKeyExtractor> {
+    RequestQuota::per_minute(
+        NonZeroU32::new(requests_per_min).unwrap(),
+        XForwardedForKeyExtractor::with_trusted_hops(0),
+    )
 }
 
 /// One resource, wrapped by BOTH layers in production's wrap order — governor

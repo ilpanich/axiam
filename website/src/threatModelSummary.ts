@@ -63,43 +63,43 @@ export interface ThreatModelSummary {
 export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
  "version": "2.52.0",
  "diagramCount": 10,
- "total": 580,
+ "total": 594,
  "open": 25,
- "mitigated": 545,
+ "mitigated": 559,
  "notApplicable": 10,
  "areas": [
   {
    "id": 0,
    "title": "System diagram",
-   "total": 44,
+   "total": 47,
    "open": 3,
    "notApplicable": 0
   },
   {
    "id": 1,
    "title": "Authentication & session management",
-   "total": 50,
+   "total": 51,
    "open": 0,
    "notApplicable": 0
   },
   {
    "id": 2,
    "title": "OAuth2 / OIDC authorization server",
-   "total": 101,
+   "total": 104,
    "open": 0,
    "notApplicable": 0
   },
   {
    "id": 3,
    "title": "Federation — SAML SP & OIDC relying party",
-   "total": 139,
+   "total": 140,
    "open": 3,
    "notApplicable": 0
   },
   {
    "id": 4,
    "title": "Authorization engine — RBAC, hierarchy & scopes",
-   "total": 33,
+   "total": 35,
    "open": 0,
    "notApplicable": 0
   },
@@ -113,7 +113,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   {
    "id": 6,
    "title": "Audit, webhooks, email & notifications",
-   "total": 60,
+   "total": 64,
    "open": 3,
    "notApplicable": 0
   },
@@ -142,37 +142,37 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
  "categories": [
   {
    "name": "Spoofing",
-   "total": 136,
+   "total": 139,
    "open": 5,
    "notApplicable": 2
   },
   {
    "name": "Tampering",
-   "total": 104,
+   "total": 105,
    "open": 4,
    "notApplicable": 2
   },
   {
    "name": "Repudiation",
-   "total": 18,
+   "total": 20,
    "open": 1,
    "notApplicable": 0
   },
   {
    "name": "Information disclosure",
-   "total": 128,
+   "total": 129,
    "open": 7,
    "notApplicable": 1
   },
   {
    "name": "Denial of service",
-   "total": 68,
+   "total": 71,
    "open": 4,
    "notApplicable": 4
   },
   {
    "name": "Elevation of privilege",
-   "total": 126,
+   "total": 130,
    "open": 4,
    "notApplicable": 1
   }
@@ -186,19 +186,19 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   },
   {
    "name": "High",
-   "total": 218,
+   "total": 219,
    "open": 12,
    "notApplicable": 6
   },
   {
    "name": "Medium",
-   "total": 259,
+   "total": 270,
    "open": 9,
    "notApplicable": 3
   },
   {
    "name": "Low",
-   "total": 60,
+   "total": 62,
    "open": 2,
    "notApplicable": 1
   }

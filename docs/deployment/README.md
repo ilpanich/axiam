@@ -1947,7 +1947,6 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 - **Account-lock reports and SCIM.** A reported account is pushed to outbound SCIM targets as soon as it is
   locked, and deactivated there. **Act** if a downstream application relied on the account staying active
   until a reviewer had decided.
-
 - **Provisioned attributes.** `PUT /api/v1/users/{id}` now merges `metadata` instead of replacing it: an
   absent key stays, `null` removes it. On their own account a person can no longer write `scim`, `oidc`,
   `federation_config_id`, `external_subject` or `provisioned_by` (ignored), nor change the `username` once the
@@ -1955,7 +1954,6 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   answers `409` for a name another account holds, as username or address. **Act** if a client removes keys by
   leaving them out (send `null`), or lets people rename themselves in such a tenant; and look for accounts
   whose `metadata.scim` or `username` the holder may have set before the upgrade, which are kept as they are.
-
 - **Compressed request bodies are refused.** A REST request whose `Content-Encoding` is not `identity` gets
   `415`. **Act** if a client, a SCIM provider or a gateway in front of AXIAM compresses request bodies:
   turn that off. Responses were not compressed before and are not now.
@@ -1993,7 +1991,6 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   `session-revoked` events and the revocation feed name each `sid` an application holds besides the
   session's current id, so a session can give several events, and a suspension now sends them too. Schema v161,
   additive.
-
 - **Four-eyes reactor.** `grant.pre_assign` is now also asked before a permission is granted to a role, before
   somebody joins a group that holds a role (REST, SCIM, directory sign-in and sync), before a role's `is_global`
   changes and before a deny is removed. **Act** if a reactor is registered on it: make it read the new values of
@@ -2006,7 +2003,6 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   unread. **Act** if a caller batches more than 100 checks (split the list), if the log says at start that a stored
   name `is longer than the limit` (rename it, and update the callers that send it), or if you publish audit events
   with very large `metadata` (watch `axiam.audit.events.dlq`).
-
 - **Replayed refresh tokens of devices.** A refresh token of a device grant that is used a second time now ends
   that device's grant, as it ends the session of a browser sign-in, and the audit row says `revoked_family`. Two
   overlapping uses of any refresh token count as well. For tokens from before the upgrade a replay ends all grants
@@ -2021,13 +2017,21 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   gave the CIBA grant to an application that registered itself: a refresh token it got from CIBA before the upgrade,
   or that a 1.9.0 replica rotated meanwhile, cannot be told from one of a sign-in and is refused once, unless the
   user also has a consent on record; the user approves a new request.
-
 - **Notification rules fire for more acts.** `login_failure` now covers OPAQUE, MFA, passkey, certificate,
   federated and native sign-ins; `role_assigned` and `role_unassigned` cover grants to groups and service
   accounts and group membership, over REST and SCIM. **Act** if a `role_assigned` rule goes to people who
   expect direct user grants only, or if your SCIM provider writes many memberships: each rule's window bounds
   the mail. The audit rows of those sign-ins and of SCIM group writes with a provisioning token move from the
   system log to the tenant's log ([which acts raise what](../admin/README.md#which-acts-raise-a-notification)).
+- **Directory accounts and the first factor — act** if you use the LDAP /
+  Active Directory source. Registering a passkey or confirming a TOTP
+  authenticator now needs `current_password`, the directory password, also for
+  the account's first factor: missing is `400`, wrong is `401` and counts
+  toward the lockout. While the directory is unreachable the enrolment answers
+  `401`. A client or SDK integration that enrolled directory users without it
+  must ask for the password. Forced enrolment through the setup token is
+  unchanged. Factors enrolled before the upgrade stay: **check** the passkeys of
+  directory accounts if you suspect a session was stolen.
 
 ### Who vouches for an email address
 
@@ -2081,16 +2085,6 @@ answers `401` and closes the connection; the gRPC listener closes a new
 connection and answers `UNAUTHENTICATED` on an open one. A client that renews
 its certificate has to open a new connection with the new one, which also means
 building a new gRPC channel.
-
-- **Directory accounts and the first factor — act** if you use the LDAP /
-  Active Directory source. Registering a passkey or confirming a TOTP
-  authenticator now needs `current_password`, the directory password, also for
-  the account's first factor: missing is `400`, wrong is `401` and counts
-  toward the lockout. While the directory is unreachable the enrolment answers
-  `401`. A client or SDK integration that enrolled directory users without it
-  must ask for the password. Forced enrolment through the setup token is
-  unchanged. Factors enrolled before the upgrade stay: **check** the passkeys of
-  directory accounts if you suspect a session was stolen.
 
 ### Audit rows are in the log of the tenant acted on
 

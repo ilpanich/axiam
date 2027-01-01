@@ -280,7 +280,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-37 | Threat model, compliance and operator guides | all tasks | axiam | M | – | **Sonnet** |
 | TA-50 | Integration review and release 1.10.0 | M-9 | all 12 | M | yes | **Opus** |
 
-52 tasks: **29 for Sonnet, 23 for Opus**.
+54 tasks: **31 for Sonnet, 23 for Opus**.
 
 ### 6.2 Order and dependencies
 
@@ -590,6 +590,9 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 > **Not foreseen.** actix matches the pattern on the raw path until routing has run. SCIM provisioning-token rows
 > had no tenant, so a mapping alone would have reached no rule. An OPAQUE wrong password usually sends no request
 > the server can judge; `account_locked` is the alert there.
+> Four unit tests went with the code they tested: three of `normalise_audit_action`, which the route pattern replaces,
+> and one of a raw path with two ids, which `another_spelling_of_a_route_or_id_raises_the_same_event` and the route
+> table now cover.
 
 **Origin:** V-02, F-14, H-125, M-12. **Where:** axiam. **Size:** M. **Model:** Sonnet (table-driven, after TA-12).
 

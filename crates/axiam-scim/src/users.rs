@@ -1200,12 +1200,12 @@ pub async fn patch<C: Connection + Clone>(
         refuse_password_write_under_opaque_required(&state, user.tenant_id()).await?;
     }
     let password_hash = match &delta.password {
-        Some(pw) => Some(state.auth_config.peppers().hash(pw).map_err(|e| {
-            ScimError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("password hashing failed: {e}"),
-            )
-        })?),
+        Some(pw) => Some(
+            state
+                .hash_gate()
+                .hash(state.auth_config.peppers(), pw)
+                .await?,
+        ),
         None => None,
     };
 

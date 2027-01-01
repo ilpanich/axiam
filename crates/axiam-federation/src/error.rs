@@ -36,6 +36,10 @@ pub enum FederationError {
     #[error("User provisioning failed: {0}")]
     ProvisioningFailed(String),
 
+    /// The hash gate stayed busy, so no account was written: a `503`.
+    #[error("{0}")]
+    Overloaded(String),
+
     /// Provisioning a first-time federated user collided with an existing
     /// account's username or email (a UNIQUE violation). Kept apart from
     /// [`Self::ProvisioningFailed`] so native sign-in can refuse it as a token
@@ -241,7 +245,8 @@ impl From<FederationError> for axiam_core::error::AxiamError {
             // of inventing a new status/variant.
             FederationError::DiscoveryFailed(msg)
             | FederationError::TokenExchangeFailed(msg)
-            | FederationError::JwksFetchFailed(msg) => {
+            | FederationError::JwksFetchFailed(msg)
+            | FederationError::Overloaded(msg) => {
                 axiam_core::error::AxiamError::ServiceUnavailable(msg)
             }
             // The refusal the session step gives, so the answer does not

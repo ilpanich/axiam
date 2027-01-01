@@ -235,8 +235,9 @@ macro_rules! test_app {
             Arc::new(RecordingOutbox::default())
         )
     };
-    ($db:expr, $auth:expr, $recorder:expr, $gate:expr, $outbox:expr) => {{
+    ($db:expr, $auth:expr, $recorder:expr, $gate:expr, $outbox:expr $(, $permits:ident)?) => {{
         let mut state = AppState::for_test($db.clone(), $auth.clone());
+        $($permits = state.crypto_semaphore.clone();)?
         state.ssf.bind_outbox($outbox.clone() as Arc<dyn SsfOutbox>);
         state.auth_service = state.auth_service.clone().with_reactor_gate($gate);
         state.mail.mail_outbound_publisher = Arc::new($recorder.clone());
@@ -2887,4 +2888,69 @@ async fn the_password_of_a_reported_account_is_scrambled_in_the_configured_form(
         assert_ne!(unlocked, scrambled);
         assert!(unlocked.starts_with(form), "unlock: not in the form {form}");
     }
+}
+
+/// R-01: the hashes of the lock and of the unlock take a permit. The report is
+/// public and its answer says nothing, so it waits for one rather than drop the
+/// lock; the reviewer's unlock answers 503 and changes nothing.
+#[actix_rt::test]
+async fn the_lock_and_the_unlock_hash_under_a_permit() {
+    let f = setup(true).await;
+    let auth = AuthConfig {
+        max_concurrent_hashes: 1,
+        hash_acquire_timeout_secs: 0,
+        ..test_auth_config()
+    };
+    let recorder = RecordingPublisher::default();
+    let permits;
+    let app = test_app!(
+        f.db,
+        auth,
+        recorder,
+        axiam_core::models::reactor::noop_reactor_gate(),
+        Arc::new(RecordingOutbox::default()),
+        permits
+    );
+    change_own_email(&app, &f).await;
+    let (tenant, change, token) = notice_link(&recorder.sent);
+    let admin = admin_session(&app, &f).await;
+    let users = SurrealUserRepository::new(f.db.clone());
+    let read = || async { users.get_by_id(f.tenant_id, f.user_id).await.unwrap() };
+    let before = read().await;
+
+    let held = permits.clone().try_acquire_owned().expect("the one permit");
+    let mut report = std::pin::pin!(test::call_service(
+        &app,
+        report_request(&tenant, &change, &token)
+    ));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), &mut report)
+            .await
+            .is_err(),
+        "the report waits for a permit"
+    );
+    assert_eq!(read().await.password_hash, before.password_hash);
+    drop(held);
+    assert_eq!(report.await.status().as_u16(), 200);
+    let locked = read().await;
+    assert_eq!(locked.status, UserStatus::Locked);
+    assert_ne!(locked.password_hash, before.password_hash);
+
+    let resp = test::call_service(
+        &app,
+        admin
+            .request(test::TestRequest::get().uri("/api/v1/account-lock-reports?status=open"))
+            .to_request(),
+    )
+    .await;
+    let listed: Value = test::read_body_json(resp).await;
+    let report_id = listed["items"][0]["id"].as_str().unwrap().to_owned();
+
+    let _held = permits.try_acquire_owned().expect("the one permit");
+    let body = json!({ "resolution_note": "confirmed", "outcome": "restore_previous" });
+    let resp = unlock_with(&app, &admin, &report_id, body).await;
+    assert_eq!(resp.status().as_u16(), 503);
+    let still = read().await;
+    assert_eq!(still.status, UserStatus::Locked);
+    assert_eq!(still.password_hash, locked.password_hash);
 }

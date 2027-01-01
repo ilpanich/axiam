@@ -400,6 +400,19 @@ pub async fn bootstrap<C: Connection + Clone>(
         }));
     }
 
+    // Apply the server-configured password pepper (REQ-14 AC-1) — the same
+    // pepper the user repository uses at login-time verification. Previously
+    // this hashed with `None`, so a deployment that set AXIAM__AUTH__PEPPER
+    // could never authenticate the bootstrap admin (login verifies WITH the
+    // pepper, but this stored a hash computed WITHOUT it → "invalid credentials").
+    //
+    // R-01: before anything is written, so that a busy hash gate (503) leaves
+    // the deployment untouched.
+    let password_hash = state
+        .hash_gate()
+        .hash(state.auth_config.peppers(), &req.password)
+        .await?;
+
     // 4. Provision the organization and default tenant. Get-or-create by slug
     //    so a retry after a transient mid-flight failure reuses the same
     //    org/tenant instead of leaking duplicates (the `bootstrap_lock:global`
@@ -546,8 +559,6 @@ pub async fn bootstrap<C: Connection + Clone>(
     // is seeded into `password_history` in the same transaction too
     // (Pitfall 5 — bootstrap bypasses `create_with_consent`).
     //
-    // Password hashing is Argon2id and must happen before the transaction.
-    //
     // SurrealDB v3 quirk: BEGIN TRANSACTION occupies result slot 0;
     // the first statement result is at .take(1). (See MEMORY.md)
     let user_id = new_id();
@@ -579,8 +590,12 @@ pub async fn bootstrap<C: Connection + Clone>(
                 .register_start(&setup, ksf_params, &request)
                 .map_err(AxiamError::from)?;
             let ksf = ksf_from(ksf_params)?;
-            let outcome = client_state
-                .finish(&req.password, &started.registration_response, &ksf)
+            let password = zeroize::Zeroizing::new(req.password.clone());
+            let response = started.registration_response.clone();
+            let outcome = state
+                .hash_gate()
+                .run(move || client_state.finish(&password, &response, &ksf))
+                .await?
                 .map_err(|e| AxiamApiError(AxiamError::Internal(e.to_string())))?;
             let enrolled = opaque
                 .register_finish(&started.opaque_session, &outcome.record)
@@ -588,17 +603,6 @@ pub async fn bootstrap<C: Connection + Clone>(
             Some(enrolled)
         }
     };
-
-    // Apply the server-configured password pepper (REQ-14 AC-1) — the same
-    // pepper the user repository uses at login-time verification. Previously
-    // this hashed with `None`, so a deployment that set AXIAM__AUTH__PEPPER
-    // could never authenticate the bootstrap admin (login verifies WITH the
-    // pepper, but this stored a hash computed WITHOUT it → "invalid credentials").
-    let password_hash = state
-        .auth_config
-        .peppers()
-        .hash(&req.password)
-        .map_err(|e| AxiamApiError(AxiamError::Internal(e.to_string())))?;
 
     // The RELATE uses backtick record IDs (required when type::record() is not
     // supported inside RELATE per SurrealDB v3 quirk).

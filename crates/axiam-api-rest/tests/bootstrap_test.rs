@@ -1621,3 +1621,68 @@ async fn h105_the_bootstrap_record_is_read_only() {
         .check();
     assert!(rewritten.is_err());
 }
+
+/// R-01: bootstrap hashes under a permit, and a busy gate writes nothing.
+#[actix_rt::test]
+async fn bootstrap_waits_for_a_hash_permit() {
+    let _guard = env_guard().await;
+    // SAFETY: serialized via env_lock.
+    unsafe {
+        std::env::remove_var("AXIAM_BOOTSTRAP_ADMIN_EMAIL");
+    }
+    let db = setup_empty_db().await;
+    let token = first_boot_token(&db).await;
+    let auth = AuthConfig {
+        max_concurrent_hashes: 1,
+        hash_acquire_timeout_secs: 0,
+        ..test_auth_config()
+    };
+    let state = AppState::for_test(db.clone(), auth.clone());
+    let permits = state.crypto_semaphore.clone();
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new(make_authz(&db)))
+            .app_data(web::Data::new(state))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+    let bootstrap = || {
+        test::TestRequest::post()
+            .uri("/api/v1/admin/bootstrap")
+            .peer_addr(TEST_PEER.parse().unwrap())
+            .set_json(serde_json::json!({
+                "organization_name": "Gate Org",
+                "email": "admin@example.com",
+                "username": "gateadmin",
+                "password": TEST_PASSWORD,
+                "setup_token": token,
+            }))
+            .to_request()
+    };
+
+    let held = permits.clone().try_acquire_owned().expect("the one permit");
+    assert_eq!(
+        test::call_service(&app, bootstrap())
+            .await
+            .status()
+            .as_u16(),
+        503
+    );
+    assert!(
+        SurrealOrganizationRepository::new(db.clone())
+            .get_by_slug("gate-org")
+            .await
+            .is_err(),
+        "a busy gate writes nothing"
+    );
+
+    drop(held);
+    assert_eq!(
+        test::call_service(&app, bootstrap())
+            .await
+            .status()
+            .as_u16(),
+        201
+    );
+}

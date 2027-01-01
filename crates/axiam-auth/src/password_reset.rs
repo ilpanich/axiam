@@ -352,16 +352,30 @@ where
         opaque: Option<crate::opaque::OpaqueEnrolled>,
     ) -> AxiamResult<ConfirmedReset> {
         let token_hash = token::hash_refresh_token(raw_token);
+        let invalid_link = |e| match e {
+            AxiamError::NotFound { .. } => AxiamError::from(AuthError::ResetTokenInvalid),
+            other => other,
+        };
+        let gate = HashGate {
+            semaphore: &self.crypto_semaphore,
+            wait: std::time::Duration::from_secs(self.hash_acquire_timeout_secs),
+        };
+
+        // R-01: hashed before the link is spent, so that a busy gate (503)
+        // leaves it usable; and only for a live link, so that a caller without
+        // one buys no hash work.
+        self.token_repo
+            .get_by_token_hash(tenant_id, &token_hash)
+            .await
+            .map_err(invalid_link)?;
+        let new_hash = gate.hash(peppers.clone(), new_password).await?;
 
         // Atomically consume the token.
         let consumed = self
             .token_repo
             .consume(tenant_id, &token_hash)
             .await
-            .map_err(|e| match e {
-                AxiamError::NotFound { .. } => AxiamError::from(AuthError::ResetTokenInvalid),
-                other => other,
-            })?;
+            .map_err(invalid_link)?;
 
         // Look up the user.
         let user = self
@@ -444,10 +458,7 @@ where
             user.id,
             &self.history_repo,
             http_client,
-            HashGate {
-                semaphore: &self.crypto_semaphore,
-                wait: std::time::Duration::from_secs(self.hash_acquire_timeout_secs),
-            },
+            gate,
         )
         .await?;
 
@@ -456,9 +467,6 @@ where
                 message: check.error_message(),
             });
         }
-
-        // Hash the new password.
-        let new_hash = peppers.hash(new_password)?;
 
         // Store the old password in history.
         self.history_repo
@@ -1469,12 +1477,21 @@ mod tests {
         ) -> AxiamResult<axiam_core::models::password_reset::PasswordResetToken> {
             unimplemented!()
         }
+        /// A live link: the reset looks it up before it consumes it.
         async fn get_by_token_hash(
             &self,
-            _t: Uuid,
-            _h: &str,
+            tenant_id: Uuid,
+            token_hash: &str,
         ) -> AxiamResult<axiam_core::models::password_reset::PasswordResetToken> {
-            unimplemented!()
+            Ok(axiam_core::models::password_reset::PasswordResetToken {
+                id: Uuid::new_v4(),
+                tenant_id,
+                user_id: Uuid::new_v4(),
+                token_hash: token_hash.to_owned(),
+                expires_at: Utc::now() + chrono::Duration::hours(1),
+                consumed_at: None,
+                created_at: Utc::now(),
+            })
         }
         async fn consume(
             &self,

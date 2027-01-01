@@ -556,3 +556,62 @@ async fn a_failed_revocation_fails_the_write_and_the_retry_completes_it() {
         assert_all_revoked(&db, tenant_id, target, &raw_refresh, shape).await;
     }
 }
+
+/// R-01: a SCIM write of a password, on create and on PATCH, hashes under a
+/// permit; with every permit taken it answers 503 and writes nothing.
+#[actix_rt::test]
+async fn a_scim_password_write_waits_for_a_hash_permit() {
+    let (db, org_id, tenant_id) = setup_tenant().await;
+    let auth = AuthConfig {
+        max_concurrent_hashes: 1,
+        hash_acquire_timeout_secs: 0,
+        ..test_auth_config()
+    };
+    let provisioner = user_with_role(&db, tenant_id, "admin").await;
+    let token = mint_token(&auth, provisioner, tenant_id, org_id);
+    let target = user_with_role(&db, tenant_id, "viewer").await;
+    let state = AppState::for_test(db.clone(), auth.clone());
+    let permits = state.crypto_semaphore.clone();
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new(make_authz(&db)))
+            .app_data(web::Data::new(state))
+            .configure(axiam_scim::scim_routes::<TestDb>),
+    )
+    .await;
+    let users = SurrealUserRepository::new(db.clone());
+    let before = users.get_by_id(tenant_id, target).await.unwrap();
+    let patch = test::TestRequest::patch()
+        .peer_addr(peer())
+        .uri(&format!("/scim/v2/Users/{target}"))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .set_json(json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [
+                { "op": "replace", "path": "password", "value": generated_secret("new-pw") }
+            ]
+        }))
+        .to_request();
+    let create = test::TestRequest::post()
+        .peer_addr(peer())
+        .uri("/scim/v2/Users")
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .set_json(json!({
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "gated",
+            "emails": [{ "value": "gated@example.com", "primary": true }],
+            "password": generated_secret("pw")
+        }))
+        .to_request();
+
+    let _held = permits.try_acquire_owned().expect("the one permit");
+    assert_eq!(test::call_service(&app, patch).await.status().as_u16(), 503);
+    let after = users.get_by_id(tenant_id, target).await.unwrap();
+    assert_eq!(after.password_hash, before.password_hash);
+    assert_eq!(
+        test::call_service(&app, create).await.status().as_u16(),
+        503
+    );
+    assert!(users.get_by_username(tenant_id, "gated").await.is_err());
+}

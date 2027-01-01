@@ -468,6 +468,14 @@ pub struct AppState<C: Connection + Clone> {
 }
 
 impl<C: Connection + Clone> AppState<C> {
+    /// The process-wide hash gate, for a handler that hashes itself.
+    pub fn hash_gate(&self) -> axiam_auth::crypto_gate::HashGate<'_> {
+        axiam_auth::crypto_gate::HashGate {
+            semaphore: &self.crypto_semaphore,
+            wait: std::time::Duration::from_secs(self.auth_config.hash_acquire_timeout_secs),
+        }
+    }
+
     /// Switch on X4's external token-exchange path.
     ///
     /// A method on the assembled state rather than a constructor parameter,
@@ -605,13 +613,16 @@ impl<C: Connection + Clone> AppState<C> {
 
         // As the composition root attaches it, without the mails. A lock an
         // OPAQUE start sets is recorded at once.
-        let user_repo = SurrealUserRepository::new(db.clone()).with_lockout_sink(Arc::new(
-            axiam_audit::AccountLockoutAudit::new(
+        let user_repo = SurrealUserRepository::new(db.clone())
+            .with_hash_gate(
+                Arc::clone(&crypto_semaphore),
+                std::time::Duration::from_secs(auth_config.hash_acquire_timeout_secs),
+            )
+            .with_lockout_sink(Arc::new(axiam_audit::AccountLockoutAudit::new(
                 SurrealAuditLogRepository::new(db.clone()),
                 SurrealUserRepository::new(db.clone()),
                 std::time::Duration::ZERO,
-            ),
-        ));
+            )));
         // G-5 (D-52): the repository reports a revocation to a sink that is bound
         // once the emitter exists (below) and that does nothing until an outbox is
         // wired, so the repository issues the queries it always did.

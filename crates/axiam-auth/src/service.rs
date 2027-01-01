@@ -2663,9 +2663,7 @@ impl<
         }
 
         // 3. Hash new password.
-        let permit = gate.acquire().await?;
-        let new_hash = self.config.peppers().hash(new_password)?;
-        drop(permit);
+        let new_hash = gate.hash(self.config.peppers(), new_password).await?;
 
         // 4. Store old password in history before overwriting.
         history_repo

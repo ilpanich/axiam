@@ -244,6 +244,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-51 | Bound the body drain of a refused gRPC call | A-01 (TA-38) | axiam | S | – | **Opus** |
 | TA-52 | Keep gRPC up when descriptors run out | A-02 (TA-38) | axiam | S | – | **Opus** |
 | TA-53 | Default ACS indexes in linear time | A-03 (TA-38) | axiam | S | – | **Sonnet** |
+| TA-57 | Put every Argon2 run under the hash gate | R-01 (review of TA-04) | axiam | S | – | **Sonnet** |
 | | **Wave 2: open issues and residuals** | | | | | |
 | TA-20 | Make cached authority trustworthy | #1176, H-035 | axiam | M | yes | **Opus** |
 | TA-21 | Close the rate-limit gaps | #1175, #1164, H-110, H-112 | axiam | M | yes | **Sonnet** |
@@ -650,6 +651,24 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 **Do:** Keep the next free index across elements. Refuse no document that imports today.
 
 **Done when:** A full-size document without indexes is read within seconds, and mixed present and absent indexes are assigned as before.
+##### TA-57 — Put every Argon2 run under the hash gate
+
+> **EXECUTED (2027-01-01).** `HashGate::hash` and `run` take a permit and hash on the blocking pool; the user repository
+> takes the gate (`with_hash_gate`), which covers account creation, directory provisioning and linking, and federation.
+> A reset looks its link up and hashes before it spends it. T-571 amended.
+> Failed before: `hash_sites_test` (both: a refused reset spent its link; calls outside the gate), `create_user_waits_for_a_hash_permit`
+> (201), `bootstrap_waits_for_a_hash_permit` (201), `a_scim_password_write_waits_for_a_hash_permit` (200),
+> `the_lock_and_the_unlock_hash_under_a_permit` (did not wait).
+> **Not foreseen.** The repository doors and bootstrap's OPAQUE client half. The public lock report answers 200 whatever happens,
+> so it waits without limit instead of dropping the lock. One-time start-up hashing (dummy hash, pepper tag) stays as it is.
+
+**Origin:** R-01 (low, found in the review of TA-04). **Where:** axiam. **Size:** S. **Model:** Sonnet.
+
+**Finding:** Some Argon2id runs took no permit of the process-wide hash semaphore and ran on the async worker, so the bound on concurrent hash work did not cover them.
+
+**Do:** Give every request-reachable Argon2 run a permit for the hash work alone, on the blocking pool. A reset must not spend its link more often because of it.
+
+**Done when:** With every permit held, each of these doors waits or answers 503 instead of hashing.
 
 #### Wave 2: open issues and residuals
 

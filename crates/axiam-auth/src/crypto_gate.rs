@@ -21,10 +21,14 @@
 //! `grpc_admin_validate` benchmark cell drove 50 concurrent verifications
 //! through the ungated path and returned ~44% `INTERNAL`.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axiam_core::error::{AxiamError, AxiamResult};
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{AcquireError, Semaphore, SemaphorePermit};
+use zeroize::Zeroizing;
+
+use crate::password::Peppers;
 
 /// Acquire a permit from the crypto semaphore, bounded by `timeout`.
 ///
@@ -40,7 +44,14 @@ pub async fn acquire_hash_permit(
     semaphore: &Semaphore,
     timeout: Duration,
 ) -> AxiamResult<SemaphorePermit<'_>> {
-    match tokio::time::timeout(timeout, semaphore.acquire()).await {
+    within(timeout, semaphore.acquire()).await
+}
+
+async fn within<P>(
+    timeout: Duration,
+    acquire: impl Future<Output = Result<P, AcquireError>>,
+) -> AxiamResult<P> {
+    match tokio::time::timeout(timeout, acquire).await {
         Ok(Ok(permit)) => Ok(permit),
         Ok(Err(_closed)) => Err(AxiamError::Internal("crypto semaphore closed".into())),
         Err(_elapsed) => Err(AxiamError::ServiceUnavailable(
@@ -54,7 +65,7 @@ pub async fn acquire_hash_permit(
 #[derive(Clone, Copy)]
 pub struct HashGate<'a> {
     /// The process-wide hash semaphore.
-    pub semaphore: &'a Semaphore,
+    pub semaphore: &'a Arc<Semaphore>,
     /// How long to wait for a permit.
     pub wait: Duration,
 }
@@ -63,6 +74,29 @@ impl<'a> HashGate<'a> {
     /// As [`acquire_hash_permit`].
     pub async fn acquire(self) -> AxiamResult<SemaphorePermit<'a>> {
         acquire_hash_permit(self.semaphore, self.wait).await
+    }
+
+    /// Run `work`, which costs a password hash, on the blocking pool under a
+    /// permit. The permit goes with the work and ends with it.
+    pub async fn run<T: Send + 'static>(
+        self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> AxiamResult<T> {
+        let permit = within(self.wait, Arc::clone(self.semaphore).acquire_owned()).await?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work()
+        })
+        .await
+        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))
+    }
+
+    /// The hash to store for `password` ([`Peppers::hash`]), as [`Self::run`].
+    pub async fn hash(self, peppers: Peppers, password: &str) -> AxiamResult<String> {
+        let password = Zeroizing::new(password.to_owned());
+        self.run(move || peppers.hash(&password))
+            .await?
+            .map_err(AxiamError::from)
     }
 }
 

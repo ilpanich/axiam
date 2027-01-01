@@ -4,6 +4,7 @@
 //! (Argon2id, OWASP-recommended parameters). An optional pepper (server-side
 //! secret) can be provided at construction time via `with_pepper`.
 
+use axiam_auth::crypto_gate::HashGate;
 use axiam_auth::password::Peppers;
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
@@ -18,8 +19,10 @@ use axiam_core::provisioning::ProvisioningSink;
 use axiam_core::repository::{PaginatedResult, Pagination, UserRepository};
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
+use std::time::Duration;
 use surrealdb::Connection;
 use surrealdb_types::SurrealValue;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::error::DbError;
@@ -686,6 +689,9 @@ pub struct SurrealUserRepository<C: Connection> {
     db: DbHandle<C>,
     /// How this repository hashes the passwords it stores.
     peppers: Peppers,
+    /// The process-wide hash semaphore and how long to wait for it. `None` only
+    /// in tests and tools.
+    hash_gate: Option<(Arc<Semaphore>, Duration)>,
     /// Told of every committed change to a provisioned field (G-6, D-57).
     /// `None` is a repository nobody provisions from; an unbound `Late` handle
     /// is the same thing until the composition root binds it.
@@ -701,6 +707,7 @@ impl<C: Connection> Clone for SurrealUserRepository<C> {
         Self {
             db: self.db.clone(),
             peppers: self.peppers.clone(),
+            hash_gate: self.hash_gate.clone(),
             provisioning_sink: self.provisioning_sink.clone(),
             lockout_sink: self.lockout_sink.clone(),
             record_caches: self.record_caches.clone(),
@@ -714,6 +721,7 @@ impl<C: Connection> SurrealUserRepository<C> {
         Self {
             db,
             peppers: Peppers::default(),
+            hash_gate: None,
             provisioning_sink: None,
             lockout_sink: None,
             record_caches: None,
@@ -727,6 +735,7 @@ impl<C: Connection> SurrealUserRepository<C> {
         Self {
             db,
             peppers,
+            hash_gate: None,
             provisioning_sink: None,
             lockout_sink: None,
             record_caches: None,
@@ -956,19 +965,41 @@ impl<C: Connection> SurrealUserRepository<C> {
 }
 
 impl<C: Connection> SurrealUserRepository<C> {
+    /// Hash under this semaphore: the server's, which bounds all hash work.
+    #[must_use]
+    pub fn with_hash_gate(mut self, semaphore: Arc<Semaphore>, wait: Duration) -> Self {
+        self.hash_gate = Some((semaphore, wait));
+        self
+    }
+
+    /// Every password this repository stores is hashed here.
+    async fn stored_hash(&self, password: &str) -> AxiamResult<String> {
+        match &self.hash_gate {
+            Some((semaphore, wait)) => {
+                let gate = HashGate {
+                    semaphore,
+                    wait: *wait,
+                };
+                gate.hash(self.peppers.clone(), password).await
+            }
+            None => self
+                .peppers
+                .hash(password)
+                .map_err(|e| classify_write_error(e, "user").into()),
+        }
+    }
+
     /// An unusable password: the Argon2id hash of 32 random bytes nobody
     /// holds, so the column keeps its shape (a valid PHC string that every
     /// verifier parses) without being a hash of anything guessable. Never
     /// empty: the empty string is the erasure tombstone, and a verifier handed
     /// one errors instead of answering "no".
-    fn unusable_password_hash(&self) -> AxiamResult<String> {
+    async fn unusable_password_hash(&self) -> AxiamResult<String> {
         use rand::Rng;
         let mut bytes = [0u8; 32];
         rand::rng().fill_bytes(&mut bytes);
         let secret = zeroize::Zeroizing::new(hex::encode(bytes));
-        self.peppers
-            .hash(&secret)
-            .map_err(|e| classify_write_error(e, "user").into())
+        self.stored_hash(&secret).await
     }
 }
 
@@ -1149,10 +1180,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         let id_str = id.to_string();
         let tenant_id_str = input.tenant_id.to_string();
 
-        let password_hash = self
-            .peppers
-            .hash(&input.password)
-            .map_err(|e| classify_write_error(e, "user"))?;
+        let password_hash = self.stored_hash(&input.password).await?;
 
         let metadata = input
             .metadata
@@ -2034,7 +2062,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 DbError::Migration("a directory external id must not be empty".into()).into(),
             );
         }
-        let unusable = self.unusable_password_hash()?;
+        let unusable = self.unusable_password_hash().await?;
         let id_str = user_id.to_string();
         let result = self
             .db
@@ -2173,7 +2201,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             .await?;
         let id = input.id;
         let id_str = id.to_string();
-        let unusable = self.unusable_password_hash()?;
+        let unusable = self.unusable_password_hash().await?;
         // One CREATE: the row is born `Active`, marked, with a hash nobody
         // holds. There is no earlier state to be left behind by a failure
         // between two writes, and the unique indexes (username, email, marker)
@@ -3308,10 +3336,7 @@ impl<C: Connection> SurrealUserRepository<C> {
         // left untouched.
         let ph_id_str = new_id().to_string();
 
-        let password_hash = self
-            .peppers
-            .hash(&input.password)
-            .map_err(|e| classify_write_error(e, "user"))?;
+        let password_hash = self.stored_hash(&input.password).await?;
 
         let metadata = input
             .metadata
@@ -3743,5 +3768,69 @@ mod tests {
             "UserRowWithId Debug must never leak mfa_secret: {debug_str}"
         );
         assert!(debug_str.contains("REDACTED"));
+    }
+
+    /// R-01: every door that stores a password, or an unusable one, takes a
+    /// permit of the hash gate and writes nothing without one.
+    #[tokio::test]
+    async fn no_password_is_hashed_without_a_permit() {
+        let db = surrealdb::Surreal::new::<surrealdb::engine::local::Mem>(())
+            .await
+            .unwrap();
+        db.use_ns("test").use_db("test").await.unwrap();
+        crate::run_migrations(&db).await.unwrap();
+        let tenant_id = Uuid::new_v4();
+        let input = |name: &str| CreateUser {
+            tenant_id,
+            username: name.into(),
+            email: format!("{name}@example.com"),
+            password: axiam_test_support::test_password(),
+            metadata: None,
+        };
+        let existing = SurrealUserRepository::new(db.clone())
+            .create(input("existing"))
+            .await
+            .unwrap()
+            .id;
+        let permits = Arc::new(Semaphore::new(1));
+        let repo =
+            SurrealUserRepository::new(db).with_hash_gate(Arc::clone(&permits), Duration::ZERO);
+        let _held = permits.try_acquire().unwrap();
+
+        let busy = |r: AxiamResult<User>| {
+            assert!(matches!(r, Err(AxiamError::ServiceUnavailable(_))), "{r:?}")
+        };
+        busy(repo.create(input("a")).await);
+        busy(
+            repo.create_with_consent(
+                input("b"),
+                EmailSource::Owner,
+                "terms_of_service",
+                "current",
+                None,
+                None,
+            )
+            .await,
+        );
+        busy(
+            repo.create_directory_account(CreateDirectoryAccount {
+                id: new_id(),
+                tenant_id,
+                username: "c".into(),
+                email: "c@example.com".into(),
+                external_id: "entry-c".into(),
+                metadata: serde_json::json!({}),
+            })
+            .await,
+        );
+        busy(
+            repo.mark_directory_account(tenant_id, existing, "entry-d")
+                .await,
+        );
+        for name in ["a", "b", "c"] {
+            assert!(repo.get_by_username(tenant_id, name).await.is_err());
+        }
+        let untouched = repo.get_by_id(tenant_id, existing).await.unwrap();
+        assert!(untouched.directory_external_id.is_none());
     }
 }

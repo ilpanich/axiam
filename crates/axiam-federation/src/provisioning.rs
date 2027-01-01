@@ -226,6 +226,9 @@ where
                     renamed += 1;
                     candidate = username_variant(&username);
                 }
+                Err(AxiamError::ServiceUnavailable(msg)) => {
+                    return Err(FederationError::Overloaded(msg));
+                }
                 Err(e) => {
                     return Err(FederationError::ProvisioningFailed(format!(
                         "Failed to create user: {e}"

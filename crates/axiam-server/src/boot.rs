@@ -1166,6 +1166,10 @@ where
         "crypto hash gate configured (B1)"
     );
     let crypto_semaphore = Arc::new(tokio::sync::Semaphore::new(crypto_hash_permits));
+    let user_repo = user_repo.with_hash_gate(
+        Arc::clone(&crypto_semaphore),
+        std::time::Duration::from_secs(config.auth.hash_acquire_timeout_secs),
+    );
 
     // SEC-022/SECHRD-08: Resolve the mandatory AMQP master signing key. In a
     // debug build this falls back to a documented dev-only default when

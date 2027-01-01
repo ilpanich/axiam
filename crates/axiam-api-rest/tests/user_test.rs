@@ -916,3 +916,57 @@ async fn an_update_naming_the_same_address_keeps_the_links() {
             .is_ok()
     );
 }
+
+/// R-01: with every hash permit taken, creating a user answers 503 and writes
+/// nothing, instead of hashing beside the gate.
+#[actix_rt::test]
+async fn create_user_waits_for_a_hash_permit() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = AuthConfig {
+        max_concurrent_hashes: 1,
+        hash_acquire_timeout_secs: 0,
+        ..test_auth_config()
+    };
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let state = AppState::for_test(db.clone(), auth.clone());
+    let permits = state.crypto_semaphore.clone();
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new(state))
+            .app_data(web::Data::new(
+                Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
+            ))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+    let create = || {
+        test::TestRequest::post()
+            .insert_header(("X-Forwarded-For", "127.0.0.1"))
+            .uri("/api/v1/users")
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .set_json(serde_json::json!({
+                "username": "alice",
+                "email": "alice@example.com",
+                "password": "securepass123"
+            }))
+            .to_request()
+    };
+
+    let held = permits.clone().try_acquire_owned().expect("the one permit");
+    assert_eq!(
+        test::call_service(&app, create()).await.status().as_u16(),
+        503
+    );
+    let users = SurrealUserRepository::new(db.clone());
+    assert!(users.get_by_username(tenant_id, "alice").await.is_err());
+
+    drop(held);
+    assert_eq!(
+        test::call_service(&app, create()).await.status().as_u16(),
+        201
+    );
+}

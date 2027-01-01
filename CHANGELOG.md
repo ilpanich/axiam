@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after an MFA reset or any other revocation of its user, and device grants and sign-in handoff codes are void
   after a suspension. A session that the console refreshed in the meantime counts as the same one. Adds
   a schema migration; see the [upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100).
+- Every password hash a request causes now takes one of the process-wide hashing permits and runs off the request
+  threads. Account creation (API, SCIM, federation and directory provisioning), directory linking, a SCIM password
+  write, the completion of a password reset, the account-lock report and unlock, and bootstrap could hash beside that
+  bound. When every permit is held these now answer `503`, and a reset keeps its link; the public account-lock report
+  waits for a permit instead.
 - The gRPC listener no longer collects the body of a refused call in memory. It read that body to its end, for
   callers without a token and over their rate limit too, so whoever reached the port could fill the server's
   memory. It now discards at most 64 KiB of it, for at most one second, answers and resets the stream. A client

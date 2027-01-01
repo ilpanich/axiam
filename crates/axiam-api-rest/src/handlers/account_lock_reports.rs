@@ -473,6 +473,17 @@ async fn redeem_and_lock<C: Connection + Clone>(
         return Ok(());
     }
 
+    // R-01: the password the lock puts in place is hashed under the hash gate,
+    // and before the link is spent. The answer says nothing, so a busy gate
+    // must not drop the lock: this one waits its turn.
+    let gate = axiam_auth::crypto_gate::HashGate {
+        wait: std::time::Duration::MAX,
+        ..state.hash_gate()
+    };
+    let scramble = gate
+        .hash(state.auth_config.peppers(), &generate_token())
+        .await?;
+
     // One transaction: spent, siblings voided, account locked and its address
     // restored (or unverified), its pending links deleted, the report filed
     // `lock_incomplete`.
@@ -500,7 +511,7 @@ async fn redeem_and_lock<C: Connection + Clone>(
     )
     .await;
 
-    complete_lock(state, authz, &notice, &report, ip).await
+    complete_lock(state, authz, &notice, &report, scramble, ip).await
 }
 
 /// The rest of the lock, after the redemption's transaction locked the account
@@ -511,6 +522,7 @@ async fn complete_lock<C: Connection + Clone>(
     authz: &AuthzData,
     notice: &EmailChangeNotice,
     report: &AccountLockReport,
+    scramble: String,
     ip: Option<String>,
 ) -> Result<(), AxiamError> {
     let (tenant_id, user_id) = (notice.tenant_id, notice.user_id);
@@ -532,7 +544,7 @@ async fn complete_lock<C: Connection + Clone>(
         return Ok(());
     }
 
-    let failed = wipe_credentials(state, authz, tenant_id, user_id, true).await;
+    let failed = wipe_credentials(state, authz, tenant_id, user_id, Some(scramble)).await;
     if !failed.contains(&"password") {
         mail_password_changed(state, tenant_id, user_id, PasswordChangedBy::MailedLink).await;
     }
@@ -618,7 +630,7 @@ async fn record_lock_incomplete<C: Connection + Clone>(
 /// (O-7b, D-a). Every step runs whatever the others did; the names of the
 /// steps that failed are returned.
 ///
-/// * The password (`scramble_password`), through the user repository's write
+/// * The password (the hash `scramble`, of a value nobody holds), through the user repository's write
 ///   of the hash: the same path the unlock takes, which deletes the OPAQUE
 ///   record and moves the credential epoch in its transaction. A directory
 ///   account has no local password (the repository refuses one); its
@@ -634,29 +646,25 @@ async fn wipe_credentials<C: Connection + Clone>(
     authz: &AuthzData,
     tenant_id: Uuid,
     user_id: Uuid,
-    scramble_password: bool,
+    scramble: Option<String>,
 ) -> Vec<&'static str> {
     let mut failed = Vec::new();
-    if scramble_password {
+    if let Some(hash) = scramble {
         match state.user_repo.get_by_id(tenant_id, user_id).await {
             Ok(account) if account.is_directory_account() => {}
             Ok(_) => {
-                let written = match state.auth_config.peppers().hash(&generate_token()) {
-                    Ok(hash) => state
-                        .user_repo
-                        .update(
-                            tenant_id,
-                            user_id,
-                            UpdateUser {
-                                password_hash: Some(hash),
-                                password_unusable: true,
-                                ..Default::default()
-                            },
-                        )
-                        .await
-                        .map(|_| ()),
-                    Err(e) => Err(AxiamError::Crypto(e.to_string())),
-                };
+                let written = state
+                    .user_repo
+                    .update(
+                        tenant_id,
+                        user_id,
+                        UpdateUser {
+                            password_hash: Some(hash),
+                            password_unusable: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await;
                 if let Err(error) = written {
                     tracing::error!(%tenant_id, %user_id, %error, "O-7b: password not scrambled");
                     failed.push("password");
@@ -865,7 +873,20 @@ pub async fn unlock<C: Connection + Clone>(
 
     // Complete the lock's wipe (a no-op after a complete lock): every factor,
     // every session and refresh token. A failure stops here, report open.
-    let failed = wipe_credentials(&state, &authz, tenant_id, report.user_id, false).await;
+    let peppers = state.auth_config.peppers();
+    // R-01: before the wipe, so that a busy hash gate (503) changes nothing.
+    let new_password_hash = if account.is_directory_account() {
+        None
+    } else {
+        Some(
+            state
+                .hash_gate()
+                .hash(peppers.clone(), &generate_token())
+                .await?,
+        )
+    };
+
+    let failed = wipe_credentials(&state, &authz, tenant_id, report.user_id, None).await;
     if !failed.is_empty() {
         return Err(AxiamError::Internal(format!(
             "the unlock could not complete the lock ({}); the report stays open, retry",
@@ -874,7 +895,6 @@ pub async fn unlock<C: Connection + Clone>(
         .into());
     }
 
-    let peppers = state.auth_config.peppers();
     // The password goes in the same write: an account must never be Active
     // with a password the person who changed its address may know. A
     // directory account's password is its directory's, and the repository
@@ -889,13 +909,9 @@ pub async fn unlock<C: Connection + Clone>(
         resolves_lock_report: true,
         ..Default::default()
     };
-    if !account.is_directory_account() {
+    if let Some(hash) = new_password_hash {
         update.password_unusable = true;
-        update.password_hash = Some(
-            peppers
-                .hash(&generate_token())
-                .map_err(|e| AxiamError::Crypto(e.to_string()))?,
-        );
+        update.password_hash = Some(hash);
     }
     if account.status == UserStatus::Locked {
         update.status = status_after_unlock(report.previous_status.as_ref());

@@ -629,7 +629,8 @@ mod tests {
         use axiam_db::run_migrations;
 
         fn free_gate() -> HashGate<'static> {
-            static PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            static PERMITS: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
+                std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(1)));
             HashGate {
                 semaphore: &PERMITS,
                 wait: std::time::Duration::from_secs(5),

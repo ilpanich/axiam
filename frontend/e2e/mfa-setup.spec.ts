@@ -12,7 +12,7 @@ test.use({ storageState: { cookies: [], origins: [] } });
 // Two contracts under test:
 //
 // 1. An MFA-mandated login (mfa_setup_required + setup_token) must land on
-//    the public /auth/mfa-setup route carrying setup_token in the URL (not
+//    the public /auth/mfa-setup route carrying setup_token in the URL fragment (not
 //    router state), enroll, and never strand the user back on /login.
 // 2. After a hard reload, the Topbar must restore the tenant from the
 //    /auth/me tenant_slug/org_slug fields (26-05 backend half) with no
@@ -79,9 +79,10 @@ test.describe("MFA-setup no-dead-end (CORR-05b / D-16)", () => {
     // enroll -> confirm -> dashboard test below for why).
     await expect(page).toHaveURL(
       new RegExp(
-        `/auth/mfa-setup\\?setup_token=${mockSetupToken}&return_to=${encodeURIComponent(
-          returnTo
-        ).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`
+        `/auth/mfa-setup\\?return_to=${encodeURIComponent(returnTo).replace(
+          /[.*+?^${}()|[\]\\]/g,
+          "\\$&"
+        )}#setup_token=${mockSetupToken}`
       )
     );
 

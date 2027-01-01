@@ -845,23 +845,25 @@ export function LoginPage() {
       }
 
       // CQ-F31 / D-16: MFA setup required — navigate to the public
-      // /auth/mfa-setup route with setup_token as a URL query param (NOT
+      // /auth/mfa-setup route with setup_token in the URL fragment (NOT
       // router state, which is lost on /profile/mfa's auth-guard redirect
       // and on refresh/bookmark — the dead-end this route replaces). This
       // happens when the user's account requires MFA but they haven't
       // enrolled yet (mfa_setup_required returned from backend).
       if (data.mfa_setup_required) {
-        let setupUrl = `/auth/mfa-setup?setup_token=${encodeURIComponent(data.setup_token ?? "")}`;
         // M-4 (R-D): carry the pending `/oauth2/authorize` request through
         // forced setup, so a new user of an enforcing tenant who arrived via
         // a `browser_sso` client's login hop lands back in the relying
         // party once enrolment finishes, rather than in the admin UI.
         // Re-validated here rather than trusted from the state above, for
         // the same reason `resumeLoginHop` re-validates before it navigates.
+        let setupUrl = "/auth/mfa-setup";
         const pendingReturnTo = sanitizeReturnTo(returnTo);
         if (pendingReturnTo) {
-          setupUrl += `&return_to=${encodeURIComponent(pendingReturnTo)}`;
+          setupUrl += `?return_to=${encodeURIComponent(pendingReturnTo)}`;
         }
+        // B-03: the token goes in the fragment, so a reload logs none.
+        setupUrl += `#setup_token=${encodeURIComponent(data.setup_token ?? "")}`;
         navigate(setupUrl);
         return;
       }

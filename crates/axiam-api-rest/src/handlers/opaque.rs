@@ -589,7 +589,7 @@ async fn resolve_workspace<C: Connection + Clone>(
         }
         // A tenant row names its own organization, so a caller holding a tenant
         // id needs nothing else — and some callers hold nothing else. The
-        // emailed password-reset link carries `?token=…&tenant_id=…` and no
+        // emailed password-reset link carries `?tenant_id=…#token=…` and no
         // organization; the page opening it has no session to learn one from.
         // Demanding one made enrolment impossible from the one flow that must
         // work under `opaque_mode = required`, so a reset wrote a password and

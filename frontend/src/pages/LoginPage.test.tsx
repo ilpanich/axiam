@@ -537,7 +537,7 @@ describe("LoginPage — credentials step", () => {
     await submitCredentials();
     await waitFor(() =>
       expect(navigate).toHaveBeenCalledWith(
-        "/auth/mfa-setup?setup_token=setup-abc",
+        "/auth/mfa-setup#setup_token=setup-abc",
       ),
     );
   });
@@ -549,7 +549,7 @@ describe("LoginPage — credentials step", () => {
     await goToCredentials();
     await submitCredentials();
     await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith("/auth/mfa-setup?setup_token="),
+      expect(navigate).toHaveBeenCalledWith("/auth/mfa-setup#setup_token="),
     );
   });
 
@@ -572,7 +572,7 @@ describe("LoginPage — credentials step", () => {
     await submitCredentials();
     await waitFor(() =>
       expect(navigate).toHaveBeenCalledWith(
-        `/auth/mfa-setup?setup_token=setup-abc&return_to=${encodeURIComponent(returnTo)}`,
+        `/auth/mfa-setup?return_to=${encodeURIComponent(returnTo)}#setup_token=setup-abc`,
       ),
     );
   });
@@ -589,7 +589,7 @@ describe("LoginPage — credentials step", () => {
     await submitCredentials();
     await waitFor(() =>
       expect(navigate).toHaveBeenCalledWith(
-        "/auth/mfa-setup?setup_token=setup-abc",
+        "/auth/mfa-setup#setup_token=setup-abc",
       ),
     );
   });

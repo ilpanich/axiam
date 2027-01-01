@@ -317,6 +317,13 @@ Key manifests:
   (`axiam.example.com`, four occurrences) and the TLS `secretName` before
   applying. gRPC (port 50051) is intentionally **not** exposed through Ingress —
   it is reachable only in-cluster via the `axiam-server` ClusterIP service.
+  **Access logs:** mailed links and some API routes carry a token in the query
+  string, and `ingress-nginx`'s default log format records the request line and
+  the `Referer`. In the controller's ConfigMap set `log-format-upstream` with
+  `$request_method $uri $server_protocol` in place of `$request`, without
+  `$http_referer`, and do the same on any other proxy or load balancer in front.
+  The data export link carries its token in the path
+  (`/api/v1/account/export/…`), so restrict who reads those logs.
 
 - [`k8s/certs/`](../../k8s/certs/) — **cert-manager `Certificate` and `Issuer`
   examples, and a hard requirement rather than an extra.** Three Secrets are
@@ -2413,6 +2420,10 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   longer drops stored overrides the form does not show. **Act** if you set overrides over the API and have since
   saved them in the console: compare `GET /api/v1/tenants/{tenant_id}/settings` with what you meant to set, above
   all `webauthn_user_verification`, `sensitive_scopes_enabled`, `refresh_reuse_response` and the lockout backoff.
+- **Mailed links carry their token in the fragment.** Password reset and email verification links are now
+  `…?tenant_id=…#token=…`; links mailed before still work, and custom mail templates need no change. The console's
+  access log records no query string or `Referer`. **Act** if a page of your own serves `/auth/reset-password` or
+  `/auth/verify-email` and reads `?token=`, and give your ingress the log format described under the Kubernetes files.
 
 ### Who vouches for an email address
 

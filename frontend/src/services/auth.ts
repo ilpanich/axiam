@@ -73,7 +73,7 @@ export const authService = {
    *
    * Backend `ConfirmResetBody` requires `tenant_id` (a UUID) — the emailed
    * reset link carries it directly (Open Question 2, mirroring the
-   * already-shipped VerifyEmailPage `?token=…&tenant_id=…` pattern) — see
+   * already-shipped VerifyEmailPage `?tenant_id=…#token=…` pattern) — see
    * ResetPasswordPage.
    */
   confirmPasswordReset: (

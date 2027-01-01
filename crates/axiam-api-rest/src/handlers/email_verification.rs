@@ -59,9 +59,8 @@ const VERIFICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// must answer identically whatever happened (D-15). The account stays
 /// activatable either way — `resend-verification` mints a fresh token.
 ///
-/// The `action_url` is a relative frontend route carrying the raw token and the
-/// tenant id, matching the `VerifyEmailPage` route (`/auth/verify-email?token=…
-/// &tenant_id=…`) and the shape `gdpr.rs` uses for its cancel link.
+/// The `action_url` names the `VerifyEmailPage` route
+/// (`/auth/verify-email?tenant_id=…#token=…`).
 pub async fn enqueue_verification_email<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
@@ -473,20 +472,30 @@ mod tests {
         let tenant_id = Uuid::new_v4();
         let expires_at = Utc::now() + chrono::Duration::hours(24);
 
-        // Exactly what `resend_verification` now builds into template_context.
-        let verify_url = axiam_auth::config::absolute_link(
-            "https://id.example.com",
-            &format!("/auth/verify-email?token={raw_token}&tenant_id={tenant_id}"),
+        // Exactly what both senders publish.
+        let config = axiam_auth::config::AuthConfig {
+            oauth2_issuer_url: "https://id.example.com".into(),
+            ..Default::default()
+        };
+        let mail = axiam_auth::verification::verification_mail(
+            &config,
+            tenant_id,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "user@example.com",
+            raw_token,
+            expires_at,
         );
+        let verify_url = mail.template_context["action_url"].as_str().unwrap();
         assert!(
             verify_url.starts_with("https://id.example.com/auth/verify-email?"),
             "a mailed link must be absolute, or the mail client renders `http:///…`: {verify_url}"
         );
-        let template_context = serde_json::json!({
-            "token": raw_token,
-            "action_url": verify_url,
-            "expiry_time": expires_at.to_rfc3339(),
-        });
+        // B-03: only the fragment never reaches a server or its logs.
+        let (sent, fragment) = verify_url.split_once('#').expect("a fragment");
+        assert!(!sent.contains(raw_token), "{verify_url}");
+        assert_eq!(fragment, format!("token={raw_token}"));
+        let template_context = mail.template_context.clone();
 
         // Mirror `axiam-amqp::mail_consumer::build_template_context`'s
         // JSON-object -> TemplateContext conversion (string values as-is).

@@ -27,7 +27,8 @@ const TOKEN_EXPIRY_HOURS: i64 = 24;
 /// account is still pending (U-5) — so the mail is byte-for-byte the same.
 ///
 /// The `action_url` is absolute: a mail client has no origin to resolve a
-/// relative link against.
+/// relative link against. The token rides in the fragment, which no access log,
+/// proxy or `Referer` carries (B-03).
 #[must_use]
 pub fn verification_mail(
     config: &crate::config::AuthConfig,
@@ -39,7 +40,7 @@ pub fn verification_mail(
     expires_at: chrono::DateTime<Utc>,
 ) -> OutboundMailMessage {
     let verify_url = config.public_link(&format!(
-        "/auth/verify-email?token={raw_token}&tenant_id={tenant_id}"
+        "/auth/verify-email?tenant_id={tenant_id}#token={raw_token}"
     ));
     OutboundMailMessage {
         mail_type: MailType::EmailVerification,

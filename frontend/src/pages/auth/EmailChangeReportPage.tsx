@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Link, useLocation, useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { ShieldAlert, CheckCircle2, MailOpen } from "lucide-react";
 import { PublicLayout } from "@/components/layout/PublicLayout";
 import { Button } from "@/components/ui/button";
+import { useLinkToken } from "@/hooks/useLinkToken";
 import { accountLockReportService } from "@/services/accountLockReports";
 
 type PageState = "confirm" | "sending" | "done";
@@ -17,15 +18,10 @@ type PageState = "confirm" | "sending" | "done";
  */
 export function EmailChangeReportPage() {
   const [searchParams] = useSearchParams();
-  const { hash } = useLocation();
   const tenantId = searchParams.get("tenant_id");
   const changeId = searchParams.get("change_id");
-  // O-7b: the secret travels in the fragment (`#token=`), which the browser
-  // never sends to a server, so no access log or proxy sees it. Links mailed
-  // before that change carried it in the query; they are still honoured.
-  const token =
-    new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash).get("token") ??
-    searchParams.get("token");
+  // O-7b: the secret travels in the fragment (`#token=`).
+  const token = useLinkToken();
   const complete = Boolean(tenantId && changeId && token);
   const [state, setState] = useState<PageState>("confirm");
 
@@ -37,7 +33,6 @@ export function EmailChangeReportPage() {
     } catch {
       // Deliberately the same outcome: the page must not distinguish cases.
     }
-    window.history.replaceState({}, document.title, window.location.pathname);
     setState("done");
   }
 

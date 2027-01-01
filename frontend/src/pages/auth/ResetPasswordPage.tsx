@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordPolicyChecker, checkPasswordPolicy } from "@/components/PasswordPolicyChecker";
 import { getApiErrorMessage } from "@/lib/apiError";
+import { useLinkToken } from "@/hooks/useLinkToken";
 import {
   OpaqueUnsupportedError,
   buildEnrollmentForReset,
@@ -32,10 +33,9 @@ interface ResetPasswordState {
 
 export function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
-  const token = searchParams.get("token");
+  const token = useLinkToken();
   // Backend requires the tenant id alongside the token (Open Question 2);
-  // the emailed reset link carries it directly, mirroring the
-  // already-shipped VerifyEmailPage `?token=…&tenant_id=…` pattern.
+  // the emailed reset link carries it directly.
   const tenantId = searchParams.get("tenant_id") ?? searchParams.get("tenant");
 
   const [newPassword, setNewPassword] = useState("");
@@ -73,10 +73,8 @@ export function ResetPasswordPage() {
         // under `opaque_mode: required` would be unable to log in at all.
         const opaque = await buildEnrollmentForReset({ tenantId, password: newPw });
         await authService.confirmPasswordReset(tenantId, token, newPw, opaque);
-        window.history.replaceState({}, document.title, window.location.pathname);
         return { error: null, success: true };
       } catch (err) {
-        window.history.replaceState({}, document.title, window.location.pathname);
         const msg =
           err instanceof OpaqueUnsupportedError
             ? err.message

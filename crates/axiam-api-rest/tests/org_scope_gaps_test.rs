@@ -474,7 +474,7 @@ async fn an_org_admin_can_change_their_own_password_while_acting_on_a_child_tena
 
 /// The password-reset page holds a `tenant_id` and a token, and nothing else.
 ///
-/// The emailed link carries `?token=…&tenant_id=…`; there is no organization in
+/// The emailed link carries `?tenant_id=…#token=…`; there is no organization in
 /// it, and the page has no session to learn one from. Demanding an organization
 /// made enrolment impossible from the one flow that has to work under
 /// `opaque_mode = required` — a user who forgot their password could complete

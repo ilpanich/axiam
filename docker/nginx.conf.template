@@ -43,9 +43,22 @@
 # that does not verify is a misconfiguration to fix, not a check to disable, and
 # an escape hatch here would be the first thing reached for at 3am.
 
+# B-03: mailed links and their landing pages can carry a token, so the access
+# log has no query string and no Referer, whatever the request. A download link
+# carries its token in the path: that one is cut as well. Only the access log
+# can be told this; an error line quotes the request as sent.
+map $request_uri $axiam_log_path {
+    "~^/api/v1/account/export/" "/api/v1/account/export/-";
+    "~^(?<axiam_path>[^?]*)" $axiam_path;
+}
+log_format axiam '$remote_addr - $remote_user [$time_local] '
+                 '"$request_method $axiam_log_path $server_protocol" '
+                 '$status $body_bytes_sent "$http_user_agent"';
+
 server {
     listen 8080;
     server_name _;
+    access_log /var/log/nginx/access.log axiam;
 
     root /usr/share/nginx/html;
     index index.html;

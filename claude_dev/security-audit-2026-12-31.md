@@ -272,6 +272,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-71 | Ask four eyes before a denied scope is deleted | R-16 (low) | axiam | S | TA-63 | **Opus** |
 | TA-72 | Events for two account acts still missing | R-15 (low) | axiam | S | TA-66 | **Opus** |
 | TA-55 | Console: keep stored overrides, refuse unknown OPAQUE parameters | B-01, H3 (low) | axiam | S | – | **Sonnet** |
+| TA-56 | Keep link tokens out of query strings and access logs | B-03 (low) | axiam | S | – | **Sonnet** |
 | TA-74 | Switch MFA on only for a factor that exists | R-18 (low) | axiam | S | – | **Opus** |
 | TA-79 | Switch MFA off when linking removes the only factor | R-21 (low) | axiam | S | – | **Opus** |
 | | **Wave 3: server hardening** | | | | | |
@@ -1304,6 +1305,26 @@ offered" and sent the password to `/auth/login`, whatever the mode; an unknown s
 **Do:** Start each save from the stored override. Refuse unknown parameters in every mode (CONTRACT §23.4 rules 3, 4).
 
 **Done when:** An unrelated save keeps every member of the override, and no refused exchange is followed by the password.
+
+##### TA-56 — Keep link tokens out of query strings and access logs
+
+> **EXECUTED 2027-01-01.** Reset and verification links carry the token in the fragment; the pages (the email-change
+> report too) read fragment or query, clear the bar on load and keep the token in state; forced MFA setup moved to the
+> fragment as well. The console's nginx logs paths only, with the export token cut. Ingress advice and notes written.
+> Failed before: `action_url_is_substituted_in_rendered_{password_reset,verification}_email`,
+> `a_pending_account_is_quietly_sent_one_fresh_mail_per_cooldown`, the `linkTokens.test.tsx` cases (6),
+> `uses its own format, without query string or Referer`, the access-log step of the console image check.
+> Left as they are: links that open an API route (deletion cancel, data export), the device page's `user_code`
+> and the CIBA `request_id` (the sign-in resume would drop a fragment). The link base is the issuer's own origin.
+
+**Origin:** B-03 (low), found in the TA-38 audit (unit B). **Where:** axiam. **Size:** S. **Model:** Sonnet.
+
+**Finding:** Password reset and email verification links carried the token in the query, and the console's nginx logged
+the request line and the `Referer`.
+
+**Do:** Put the token in the fragment, accept the query for mails already sent, and redact the access log.
+
+**Done when:** No mailed console link has a secret before `#`, and the access log holds no query string.
 
 ##### TA-74 — Switch MFA on only for a factor that exists
 

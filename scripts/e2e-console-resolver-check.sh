@@ -29,6 +29,7 @@
 #   - each proxied request reaches the backend with its URI as the client sent
 #     it (the pre-fix form forwarded the unparsed URI too — this pins that);
 #   - a backend recreated on a different IP is found, again with no restart;
+#   - the access log carries no query string, no Referer and no download token;
 #   - an operator-set AXIAM_BACKEND_RESOLVER is rendered verbatim and works —
 #     the twin of the default: a deployment that sets it keeps its value.
 
@@ -142,6 +143,16 @@ s=$(status "$PORT" /oauth2-clients)
 [[ "$s" = 200 ]] && [[ "$(body "$PORT" /oauth2-clients)" != "A /oauth2-clients" ]] \
     || fail "/oauth2-clients is an SPA route and must not be proxied"
 pass "/oauth2-clients stays with the SPA"
+
+# --- the access log holds no token (B-03) ----------------------------------
+curl -s -o /dev/null --max-time 10 -H "Referer: http://x.test/?token=SECRET-R" \
+    "http://127.0.0.1:${PORT}/auth/reset-password?token=SECRET-Q&tenant_id=t"
+curl -s -o /dev/null --max-time 10 "http://127.0.0.1:${PORT}/api/v1/account/export/SECRET-P"
+logged=$(docker logs axiam-console 2>/dev/null)
+if grep -q SECRET <<<"$logged"; then fail "the access log holds a token"; fi
+grep -q 'GET /auth/reset-password HTTP' <<<"$logged" || fail "the request is not in the access log"
+grep -q 'GET /api/v1/account/export/- HTTP' <<<"$logged" || fail "the export path was not cut"
+pass "the access log holds no query string, Referer or download token"
 
 # --- 3. the backend moves ---------------------------------------------------
 docker rm -f axiam-server >/dev/null

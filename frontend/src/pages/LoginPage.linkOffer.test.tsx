@@ -213,7 +213,7 @@ describe("LoginPage with a stored link offer", () => {
     await panel();
     await signIn();
     await waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith(expect.stringContaining("/auth/mfa-setup?")),
+      expect(navigate).toHaveBeenCalledWith(expect.stringContaining("/auth/mfa-setup")),
     );
     expect(readLinkOffer()).not.toBeNull();
     expect(apiMock.post).not.toHaveBeenCalledWith(COMPLETE_URL, expect.anything());

@@ -4,6 +4,7 @@
 //! and confirm the reset with a new password.
 
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
+use axiam_auth::config::AuthConfig;
 use axiam_core::error::AxiamError;
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::repository::{OrganizationRepository, TenantRepository};
@@ -245,6 +246,14 @@ pub async fn request_reset<C: Connection + Clone>(
     Ok(HttpResponse::Ok().json(serde_json::json!({ "sent": true })))
 }
 
+/// The link a password-reset mail carries. The token rides in the fragment,
+/// which no access log, proxy or `Referer` carries (B-03).
+fn reset_link(config: &AuthConfig, tenant_id: Uuid, raw_token: &str) -> String {
+    config.public_link(&format!(
+        "/auth/reset-password?tenant_id={tenant_id}#token={raw_token}"
+    ))
+}
+
 /// Enqueue the password-reset mail for a token [`PasswordResetService::
 /// mint_reset`] minted. Two callers: `POST /auth/reset` (the user's own
 /// "forgot password") and a reviewer's unlock of a reported account (O-7,
@@ -279,12 +288,10 @@ pub(crate) async fn send_reset_mail<C: Connection + Clone>(
     // action_url the same way gdpr.rs builds cancel_url — a
     // relative-path frontend route carrying the raw token plus the
     // resolved tenant_id UUID (Open Question 2, mirroring the
-    // already-shipped VerifyEmailPage `?token=…&tenant_id=…`).
+    // already-shipped VerifyEmailPage `?tenant_id=…#token=…`).
     // Absolute against the issuer origin: a mail client cannot
     // resolve a relative link (it rendered as `http:///auth/…`).
-    let reset_url = state.auth_config.public_link(&format!(
-        "/auth/reset-password?token={raw_token}&tenant_id={tenant_id}"
-    ));
+    let reset_url = reset_link(&state.auth_config, tenant_id, raw_token);
 
     let msg = OutboundMailMessage {
         mail_type: MailType::PasswordReset,
@@ -746,12 +753,17 @@ mod tests {
         let tenant_id = Uuid::new_v4();
         let expires_at = Utc::now() + chrono::Duration::hours(1);
 
-        // Exactly what `request_reset` now builds into template_context.
-        let reset_url = axiam_auth::config::absolute_link(
-            "https://id.example.com",
-            &format!("/auth/reset-password?token={raw_token}&tenant_id={tenant_id}"),
-        );
+        // Exactly what `request_reset` builds into template_context.
+        let config = AuthConfig {
+            oauth2_issuer_url: "https://id.example.com".into(),
+            ..AuthConfig::default()
+        };
+        let reset_url = super::reset_link(&config, tenant_id, raw_token);
         assert!(reset_url.starts_with("https://id.example.com/auth/reset-password?"));
+        // B-03: only the fragment never reaches a server or its logs.
+        let (sent, fragment) = reset_url.split_once('#').expect("a fragment");
+        assert!(!sent.contains(raw_token), "{reset_url}");
+        assert_eq!(fragment, format!("token={raw_token}"));
         let template_context = serde_json::json!({
             "token": raw_token,
             "action_url": reset_url,

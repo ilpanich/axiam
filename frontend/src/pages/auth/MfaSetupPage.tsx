@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { Loader2, ShieldAlert, KeyRound, Fingerprint, Usb } from "lucide-react";
 import { authService } from "@/services/auth";
 import {
@@ -36,14 +36,19 @@ type PageState = "no-token" | "loading" | "enroll-error" | "ready";
 // /profile/mfa with router state, which is nested under AppLayout's auth
 // guard and dead-ends an unauthenticated setup-token carrier back at /login
 // on refresh/bookmark (D-16). This route is a top-level sibling of
-// /auth/reset-password, OUTSIDE the auth guard, and carries setup_token as a
-// URL query param — bookmark/refresh-safe, mirroring ResetPasswordPage.
+// /auth/reset-password, OUTSIDE the auth guard, and carries setup_token in the
+// URL fragment — bookmark/refresh-safe.
 
 export function MfaSetupPage() {
   const navigate = useNavigate();
   const { setUser, setTenantContext } = useAuthStore();
   const [searchParams] = useSearchParams();
-  const setupToken = searchParams.get("setup_token");
+  const { hash } = useLocation();
+  // From the fragment, or the query of a tab opened before 1.10.0. It stays in
+  // the bar until the enrolment ends, so that a reload works.
+  const setupToken =
+    new URLSearchParams(hash.replace(/^#/, "")).get("setup_token") ??
+    searchParams.get("setup_token");
   // M-4 (R-D): the OAuth2 login-hop `return_to` LoginPage's mfa_setup_required
   // branch carried through here. Read once, alongside `setupToken`, from the
   // URL this page was loaded with — `resumeLoginHop` (below) re-validates it
@@ -115,8 +120,8 @@ export function MfaSetupPage() {
    * are unchanged by the move).
    */
   const completeSetup = async () => {
-    // Strips setup_token *and* return_to together — both live in the query
-    // string this component read, and `pathname` alone drops it entirely.
+    // Strips setup_token *and* return_to together: `pathname` alone drops the
+    // query string and the fragment.
     window.history.replaceState({}, document.title, window.location.pathname);
     // Hydrate tenant context via fetchCurrentUser() (relying on the
     // 26-05 /auth/me tenant_slug/org_slug), not ambient login-form

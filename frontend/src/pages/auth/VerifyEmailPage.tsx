@@ -6,6 +6,7 @@ import { PublicLayout } from "@/components/layout/PublicLayout";
 import { Button } from "@/components/ui/button";
 import { useAuthStore } from "@/stores/auth";
 import { getApiErrorMessage } from "@/lib/apiError";
+import { useLinkToken } from "@/hooks/useLinkToken";
 
 // ---------------------------------------------------------------------------
 // API error response type
@@ -23,9 +24,9 @@ type VerifyState = "idle" | "loading" | "success" | "error" | "no-token";
 
 export function VerifyEmailPage() {
   const [searchParams] = useSearchParams();
-  const token = searchParams.get("token");
+  const token = useLinkToken();
   // Backend requires the tenant id alongside the token; the verification
-  // link must carry it (e.g. `?token=…&tenant_id=…`). Accept `tenant_id`
+  // link must carry it (`?tenant_id=…#token=…`). Accept `tenant_id`
   // or the shorter `tenant` alias.
   const tenantId = searchParams.get("tenant_id") ?? searchParams.get("tenant");
   const { isAuthenticated } = useAuthStore();
@@ -64,10 +65,8 @@ export function VerifyEmailPage() {
       setVerifyState("loading");
       try {
         await authService.verifyEmail(tenantId!, token!);
-        window.history.replaceState({}, document.title, window.location.pathname);
         setVerifyState("success");
       } catch (err) {
-        window.history.replaceState({}, document.title, window.location.pathname);
         const msg = getApiErrorMessage(
           err,
           "Verification failed. The link may be expired or already used."

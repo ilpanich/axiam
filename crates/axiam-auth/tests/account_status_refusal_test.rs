@@ -513,12 +513,9 @@ async fn a_pending_account_is_quietly_sent_one_fresh_mail_per_cooldown() {
         assert_eq!(sent[0].mail_type, MailType::EmailVerification);
         assert_eq!(sent[0].to_address, "victim@example.com", "its own address");
         assert_eq!(sent[0].user_id, fx.victim);
-        assert!(
-            sent[0].template_context["action_url"]
-                .as_str()
-                .unwrap()
-                .contains("/auth/verify-email?token=")
-        );
+        let url = sent[0].template_context["action_url"].as_str().unwrap();
+        assert!(url.contains("/auth/verify-email?tenant_id="), "{url}");
+        assert!(url.contains("#token="), "{url}");
     }
 
     // A second attempt inside the cooldown sends nothing, and the caller can

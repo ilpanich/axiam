@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Breaking.** **Tokens out of mailed links' query strings and out of the console's access log (TA-56).** Password
+  reset and email verification links carry the token in the URL fragment (`?tenant_id=…#token=…`); links already
+  sent still work. The pages remove it from the address bar on load, as the email-change report and forced MFA setup
+  links now do. The console's nginx logs no query string and no `Referer`. A page of your own that reads `?token=`
+  has to read the fragment.
 - **Console: settings saves and OPAQUE refusals (TA-55).** A save on the **Settings** page or of a tenant's
   security overrides starts from the stored override, so a value the form does not show is no longer dropped, and
   it is refused while that override is loading or could not be read. An OPAQUE `suite`, `ksf` or cost the console

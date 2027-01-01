@@ -322,7 +322,7 @@ export async function buildEnrollmentForTenant(args: {
 /**
  * Build the enrolment for a password reset.
  *
- * The emailed link carries `?token=…&tenant_id=…` and nothing else — there is no
+ * The emailed link carries `?tenant_id=…#token=…` and nothing else — there is no
  * session to learn an organization from, which is why this passes only the
  * tenant. The server resolves the organization from the tenant record.
  *

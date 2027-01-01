@@ -2499,7 +2499,8 @@ pub fn grpc_tls(config: Arc<ServerConfig>) -> axiam_api_grpc::GrpcTls {
 ///
 /// // Hand it to the listener. Pointing the REST listener at the same two
 /// // files makes both serve from one resolver, so one SIGHUP renews both.
-/// let tls = axiam_api_grpc::GrpcTls::Rustls(Arc::new(config));
+/// // `None`: no client certificate is requested, so there is none to judge.
+/// let tls = axiam_api_grpc::GrpcTls::Rustls(Arc::new(config), None);
 /// axiam_server::tls::spawn_leaf_reloader(3600);
 /// # let _ = tls;
 /// # Ok(())

@@ -3526,6 +3526,22 @@ pub trait RefreshTokenRepository: Send + Sync {
         session_id: Uuid,
     ) -> impl Future<Output = AxiamResult<u64>> + Send;
 
+    /// TA-08 (M-10) — revoke every refresh token of the grant that `token`
+    /// belongs to, when that grant has no session. Idempotent, and like
+    /// [`Self::revoke_all_for_session`] it does not stamp `rotated_at`.
+    ///
+    /// The scope is the client and [`RefreshToken::family_id`]; for a row from
+    /// before schema v157 that is every such row of its user and client, and
+    /// whatever they were rotated into since. Nothing for a token of a session.
+    ///
+    /// A successor that is being written meanwhile does not survive: a rotation
+    /// writes it first and retires its predecessor afterwards, so this either
+    /// sees the successor or takes the predecessor away, and a rotation that
+    /// finds no live predecessor revokes what it wrote.
+    ///
+    /// Returns the number of tokens newly revoked.
+    fn revoke_family(&self, token: &RefreshToken) -> impl Future<Output = AxiamResult<u64>> + Send;
+
     /// #844 (D-N43) — revoke every refresh token of a session **lineage**: the
     /// tokens that recorded `lineage_id`, those of a row written before schema
     /// v115 under the session that keys the lineage, and those issued under

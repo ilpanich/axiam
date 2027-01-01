@@ -498,6 +498,7 @@ impl Sessions {
                 amr: Vec::new(),
                 dpop_jkt: None,
                 lineage_id: Some(lineage),
+                family_id: None,
                 expires_at: Utc::now() + chrono::Duration::hours(hours),
             })
             .await

@@ -110,8 +110,10 @@ enum RefusedReplayResponse {
     /// The session the token named was invalidated and its refresh tokens
     /// revoked.
     RevokedSession,
-    /// Refused only: the tenant's policy is `refuse`, or the token named no
-    /// session.
+    /// The token's grant has no session (a device grant): every refresh token
+    /// of its family was revoked (TA-08, M-10).
+    RevokedFamily,
+    /// Refused only: the tenant's policy is `refuse`.
     Refused,
     /// The revocation was due and at least one of its two writes failed
     /// (F4-W1-02, #822): the session may still be live, or its refresh tokens
@@ -121,7 +123,8 @@ enum RefusedReplayResponse {
     RevocationFailed {
         /// `SessionRepository::invalidate` failed.
         session: bool,
-        /// `RefreshTokenRepository::revoke_all_for_session` failed.
+        /// `RefreshTokenRepository::revoke_all_for_session` or
+        /// `revoke_family` failed.
         refresh_tokens: bool,
     },
     /// Refused, and nothing revoked, because the presenter was not proven to
@@ -138,6 +141,7 @@ impl RefusedReplayResponse {
     const fn as_str(self) -> &'static str {
         match self {
             Self::RevokedSession => "revoked_session",
+            Self::RevokedFamily => "revoked_family",
             Self::Refused => "refused",
             Self::RefusedUnverifiedPresenter => "refused_unverified_presenter",
             Self::RevocationFailed { .. } => "revocation_failed",
@@ -1145,7 +1149,8 @@ where
     /// A **refused** replay also gets the tenant's response to it (G-C, #818),
     /// applied between the two records by [`Self::respond_to_refused_replay`]
     /// so the audit row can say what was done: `response` is
-    /// `revoked_session`, `refused`, `refused_unverified_presenter` (#821) or
+    /// `revoked_session`, `revoked_family` (TA-08), `refused`,
+    /// `refused_unverified_presenter` (#821) or
     /// `revocation_failed` (#822, with `failed_writes` naming which of
     /// `session_invalidate` and `refresh_tokens_revoke` failed), and absent
     /// (`null`) on a presentation the `fapi2` grace accepted, where there is
@@ -1247,7 +1252,7 @@ where
                     },
                     "rotated_at": replayed.rotated_at.map(|t| t.to_rfc3339()),
                     // G-C (#818) — what the refusal did: `revoked_session`,
-                    // `refused`, `refused_unverified_presenter` (#821) or
+                    // `revoked_family`, `refused`, `refused_unverified_presenter` (#821) or
                     // `revocation_failed` (#822); `null` on an accepted
                     // presentation. Names an outcome, never the token or its
                     // digest.
@@ -1281,6 +1286,10 @@ where
     /// included. Only that session: another session of the same user, on the
     /// same client or another, is untouched.
     ///
+    /// A grant without a session, which is a device grant, has a family of its
+    /// own instead, and every refresh token of it is revoked (TA-08, M-10). Its
+    /// access token names no session and ends with its lifetime.
+    ///
     /// # Only the token's own, proven client revokes (#821)
     ///
     /// The revocation runs only when the presenter is the token's holder of
@@ -1293,7 +1302,7 @@ where
     /// token's bytes — out of a log, a crash dump, a proxy — is therefore
     /// evidence, not a way to sign the user out through some other client of
     /// the tenant, and a sender-constrained token stays worthless without its
-    /// key. The order is policy, then session, then presenter, so the value
+    /// key. The order is policy, then presenter, so the value
     /// says the presenter was what stopped a revocation that would otherwise
     /// have run.
     ///
@@ -1321,21 +1330,39 @@ where
         if !policy.revokes_session() {
             return RefusedReplayResponse::Refused;
         }
-        // A grant with no session behind it (a device-grant or machine token)
-        // has no family to revoke beyond the token itself, which is already
-        // dead.
-        let Some(session_id) = replayed.session_id else {
-            return RefusedReplayResponse::Refused;
-        };
         if !self.presenter_may_revoke(client, replayed, ctx) {
             tracing::warn!(
-                %session_id,
+                session_id = ?replayed.session_id,
                 client_id = %client.client_id,
                 "oauth2: refresh-token replay refused; the presenter is not the token's own, \
-                 proven client, so the session is left alone (#821)"
+                 proven client, so its session or family is left alone (#821)"
             );
             return RefusedReplayResponse::RefusedUnverifiedPresenter;
         }
+        let Some(session_id) = replayed.session_id else {
+            return match self.refresh_token_repo.revoke_family(replayed).await {
+                Ok(count) => {
+                    tracing::warn!(
+                        client_id = %client.client_id,
+                        refresh_tokens_revoked = count,
+                        "oauth2: refresh-token replay refused; revoked the token's family (TA-08)"
+                    );
+                    RefusedReplayResponse::RevokedFamily
+                }
+                Err(e) => {
+                    tracing::error!(
+                        error = %e,
+                        client_id = %client.client_id,
+                        "oauth2: refresh-token replay refused but the token's family could not \
+                         be revoked; the request is still denied"
+                    );
+                    RefusedReplayResponse::RevocationFailed {
+                        session: false,
+                        refresh_tokens: true,
+                    }
+                }
+            };
+        };
 
         let invalidated = match self.session_repo.invalidate(tenant_id, session_id).await {
             Ok(()) => true,
@@ -2889,6 +2916,7 @@ where
                     dpop_jkt: refresh_jkt,
                     expires_at: refresh_expires,
                     lineage_id: Some(lineage_id),
+                    family_id: None,
                 })
                 .await
                 .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
@@ -3392,7 +3420,7 @@ where
             // marked and the row audited with `token_client_id`. The
             // presenter is not the token's client, so `presenter_may_revoke`
             // fails and nothing is revoked (`refused_unverified_presenter`,
-            // or `refused` under a `refuse` policy or a session-less row).
+            // or `refused` under a `refuse` policy).
             // The answer is unchanged. A live row never rotated is not a
             // replay and stays the plain refusal it has always been.
             if stored.rotated_at.is_some() {
@@ -3648,6 +3676,7 @@ where
                 // session `stored.session_id` names may be long gone, and the
                 // lineage it belonged to is what a logout ends.
                 lineage_id: stored.lineage_id,
+                family_id: stored.family_id,
             })
             .await
             .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
@@ -3716,6 +3745,11 @@ where
         // case: both methods report NotFound on exactly the condition `revoke`
         // did — no live row matched — so a genuinely concurrent second use is
         // still caught and still answered "already consumed".
+        //
+        // TA-08: the retirement is also what keeps a successor from outliving a
+        // revocation of its session or family that ran since the predecessor
+        // was read. That revocation took the predecessor, so it is not found
+        // here and the successor goes too; no second look is needed.
         let retirement = match crate::fapi::refresh_rotation_grace_secs(&client) {
             Some(grace_secs) => {
                 self.refresh_token_repo
@@ -3747,6 +3781,20 @@ where
             }
 
             return if matches!(revoke_err, AxiamError::NotFound { .. }) {
+                // N-096 — the token was live when this request read it. If it
+                // was rotated since, two requests used it at once, and which of
+                // them a thief sent cannot be told: a replay like any later one
+                // (RFC 9700 §4.14.2). The winner wrote its successor before it
+                // retired the token, so the revocation finds it. A token that a
+                // logout took says no `rotated_at` and is no replay; neither is
+                // one that was already accepted, and recorded, under the
+                // `fapi2` grace and has expired since.
+                if stored.rotated_at.is_none()
+                    && let Some(rotated) = self.rotated_predecessor(tenant_id, &token_hash).await
+                {
+                    self.record_refresh_replay(tenant_id, &client, &rotated, false, ctx)
+                        .await;
+                }
                 Err(OAuth2Error::InvalidGrant(
                     "refresh token already consumed".into(),
                 ))

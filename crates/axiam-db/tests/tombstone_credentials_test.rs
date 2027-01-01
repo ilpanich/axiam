@@ -291,6 +291,7 @@ async fn plant_late_credentials(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: 
             acr: None,
             amr: Vec::new(),
             lineage_id: None,
+            family_id: None,
         })
         .await
         .unwrap();

@@ -637,6 +637,7 @@ impl Harness {
                 dpop_jkt: None,
                 expires_at: Utc::now() + Age::days(30),
                 lineage_id: None,
+                family_id: None,
             })
             .await
             .unwrap();

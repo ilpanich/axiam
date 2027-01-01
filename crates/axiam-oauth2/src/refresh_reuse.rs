@@ -5,7 +5,8 @@
 //! not revoke anything. This module is where the token endpoint learns, per
 //! tenant, whether it now should: the tenant's effective
 //! `oauth2.refresh_reuse_response` (the organization baseline merged with the
-//! tenant override), `revoke_session` unless somebody chose `refuse`.
+//! tenant override), `revoke_session` unless somebody chose `refuse`. For a
+//! grant without a session, `revoke_session` means its family (TA-08).
 //!
 //! # Why a port
 //!

@@ -1605,6 +1605,7 @@ async fn populate_tenant(db: &Surreal<TestDb>, tenant_id: Uuid) -> (String, Stri
                 dpop_jkt: None,
                 expires_at: Utc::now() + Duration::days(30),
                 lineage_id: None,
+                family_id: None,
             })
             .await
             .unwrap();

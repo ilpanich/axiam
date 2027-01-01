@@ -81,6 +81,7 @@ async fn insert_token_expiring(
         amr: Vec::new(),
         dpop_jkt: None,
         lineage_id: None,
+        family_id: None,
     })
     .await
     .unwrap();

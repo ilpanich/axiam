@@ -99,6 +99,7 @@ async fn insert_token(
         acr: None,
         amr: Vec::new(),
         lineage_id: None,
+        family_id: None,
     })
     .await
     .unwrap();
@@ -208,5 +209,155 @@ async fn ta07_a_revocation_deletes_the_device_grants_in_its_scope() {
     assert!(
         exists(elsewhere, &of_other_tenant).await,
         "another tenant's stays"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// TA-08 (N-097): a revocation outlasts a write conflict
+// ---------------------------------------------------------------------------
+
+/// Every write to a refresh token conflicts for the next 150 ms, as it does
+/// while another transaction that wrote the same rows is being committed.
+async fn conflict_for_a_moment(db: &Surreal<surrealdb::engine::local::Db>) {
+    let until = (Utc::now() + Duration::milliseconds(150)).to_rfc3339();
+    db.query(format!(
+        "DEFINE EVENT OVERWRITE ta08_conflict ON TABLE oauth2_refresh_token \
+         WHEN time::now() < d'{until}' \
+         THEN {{ THROW 'Transaction conflict: This transaction can be retried' }}"
+    ))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn ta08_every_bulk_revocation_is_retried_on_a_write_conflict() {
+    let (db, tenant_id, user_id, _) = setup().await;
+    let repo = SurrealRefreshTokenRepository::new(db.clone());
+    for which in ["user", "client", "session", "lineage", "tenant"] {
+        let _ = db
+            .query("REMOVE EVENT ta08_conflict ON TABLE oauth2_refresh_token")
+            .await;
+        let session_id = Uuid::new_v4();
+        let hash = insert_token(&repo, tenant_id, user_id).await;
+        db.query("UPDATE oauth2_refresh_token SET session_id = $s WHERE token_hash = $h")
+            .bind(("s", session_id.to_string()))
+            .bind(("h", hash.clone()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        conflict_for_a_moment(&db).await;
+        let revoked = match which {
+            "user" => repo.revoke_all_for_user(tenant_id, user_id).await,
+            "client" => repo.revoke_all_for_client(tenant_id, "test-client").await,
+            "session" => repo.revoke_all_for_session(tenant_id, session_id).await,
+            "lineage" => {
+                repo.revoke_all_for_lineage(tenant_id, session_id, session_id)
+                    .await
+            }
+            _ => repo.revoke_all_for_tenant(tenant_id).await,
+        };
+        assert_eq!(revoked.map_err(|e| e.to_string()), Ok(1), "{which}");
+        assert!(
+            repo.get_by_token_hash(tenant_id, &hash).await.is_err(),
+            "{which}"
+        );
+    }
+}
+
+/// The retirement at a rotation too: the loser of a race then reads "already
+/// retired" and not a datastore error.
+#[tokio::test]
+async fn ta08_a_retirement_is_retried_on_a_write_conflict() {
+    let (db, tenant_id, user_id, _) = setup().await;
+    let repo = SurrealRefreshTokenRepository::new(db.clone());
+    for which in ["revoke", "revoke_rotated", "supersede"] {
+        let _ = db
+            .query("REMOVE EVENT ta08_conflict ON TABLE oauth2_refresh_token")
+            .await;
+        let hash = insert_token(&repo, tenant_id, user_id).await;
+        conflict_for_a_moment(&db).await;
+        let done = match which {
+            "revoke" => repo.revoke(tenant_id, &hash).await,
+            "revoke_rotated" => repo.revoke_rotated(tenant_id, &hash).await,
+            _ => repo.supersede(tenant_id, &hash, Utc::now()).await,
+        };
+        assert_eq!(done.map_err(|e| e.to_string()), Ok(()), "{which}");
+        assert!(repo.get_by_token_hash(tenant_id, &hash).await.is_err());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TA-08: the family of a grant without a session
+// ---------------------------------------------------------------------------
+
+/// A family is one grant of one client; a rotation stays in it, and a token of
+/// a session is in none.
+#[tokio::test]
+async fn ta08_a_family_is_one_grant() {
+    let (db, tenant_id, user_id, other_user) = setup().await;
+    let repo = SurrealRefreshTokenRepository::new(db.clone());
+    let read = async |hash: &str| repo.get_by_token_hash(tenant_id, hash).await;
+
+    let first = read(&insert_token(&repo, tenant_id, user_id).await)
+        .await
+        .unwrap();
+    let second = read(&insert_token(&repo, tenant_id, user_id).await)
+        .await
+        .unwrap();
+    assert!(first.family_id.is_some());
+    assert_ne!(first.family_id, second.family_id);
+    assert_eq!(repo.revoke_family(&first).await.unwrap(), 1);
+    assert_eq!(repo.revoke_family(&first).await.unwrap(), 0);
+    assert!(read(&second.token_hash).await.is_ok());
+
+    // Rows of 1.9.0, of two users, two clients and a session.
+    let theirs = insert_token(&repo, tenant_id, other_user).await;
+    let elsewhere = insert_token(&repo, tenant_id, user_id).await;
+    let in_a_session = insert_token(&repo, tenant_id, user_id).await;
+    db.query(
+        "UPDATE oauth2_refresh_token UNSET family_id; \
+         UPDATE oauth2_refresh_token SET client_id = 'other' WHERE token_hash = $elsewhere; \
+         UPDATE oauth2_refresh_token SET session_id = $sid WHERE token_hash = $in_a_session",
+    )
+    .bind(("elsewhere", elsewhere.clone()))
+    .bind(("in_a_session", in_a_session.clone()))
+    .bind(("sid", Uuid::new_v4().to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let old = read(&second.token_hash).await.unwrap();
+    assert_eq!(old.family_id, Some(user_id));
+    assert_eq!(read(&in_a_session).await.unwrap().family_id, None);
+    assert_eq!(repo.revoke_family(&old).await.unwrap(), 1);
+    assert!(read(&second.token_hash).await.is_err());
+    for kept in [&theirs, &elsewhere, &in_a_session] {
+        assert!(read(kept).await.is_ok());
+    }
+    assert_eq!(
+        repo.revoke_family(&read(&in_a_session).await.unwrap())
+            .await
+            .unwrap(),
+        0
+    );
+
+    // A replay is something a client can cause: it must not read every token
+    // of the client.
+    let mut plan = db
+        .query(
+            "EXPLAIN UPDATE oauth2_refresh_token WITH INDEX idx_refresh_token_family \
+             SET revoked = true WHERE tenant_id = 't' AND family_id = 'f' \
+               AND client_id = 'c' AND revoked = false",
+        )
+        .await
+        .unwrap();
+    let plan: Option<String> = plan.take(0).unwrap();
+    let plan = plan.expect("a plan");
+    assert!(
+        plan.contains("index: idx_refresh_token_family, access: ['t', 'f']"),
+        "{plan}"
     );
 }

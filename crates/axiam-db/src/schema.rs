@@ -813,6 +813,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "federation_callback_url_mode",
         sql: SCHEMA_V156,
     },
+    Migration {
+        version: 157,
+        name: "refresh_token_family",
+        sql: SCHEMA_V157,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -6956,9 +6961,29 @@ const SCHEMA_V156: &str = "\
 DEFINE FIELD IF NOT EXISTS callback_url_mode ON TABLE federation_config TYPE option<string>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v157 — TA-08: the family of a refresh token without a session
+// -----------------------------------------------------------------------
+//
+// Optional and not backfilled: a row without one is read as its `user_id`, and
+// so is a row that an earlier release writes during a rolling upgrade. The
+// index is for the replay that revokes a family.
+const SCHEMA_V157: &str = "\
+DEFINE FIELD IF NOT EXISTS family_id ON TABLE oauth2_refresh_token TYPE option<string>;
+DEFINE INDEX IF NOT EXISTS idx_refresh_token_family ON TABLE oauth2_refresh_token FIELDS tenant_id, family_id;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TA-08 — v157 adds one optional field and an index.
+    #[test]
+    fn v157_is_additive() {
+        assert!(is_additive(SCHEMA_V157));
+        assert_eq!(SCHEMA_V157.matches("TYPE option<string>;").count(), 1);
+        assert_eq!(SCHEMA_V157.matches(';').count(), 2);
+    }
 
     /// TA-07 — v155 adds two optional fields and an index.
     #[test]
@@ -9669,8 +9694,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&156),
-            "v156 is the newest migration (F-09: the optional `federation_config.callback_url_mode`, additive, no backfill); \
+            Some(&157),
+            "v157 is the newest migration (TA-08: the family of a refresh token \
+             without a session, additive, no backfill); \
+             v156 was (F-09: the optional `federation_config.callback_url_mode`, additive, no backfill); \
              v155 was (TA-07: the lineage of a grant's \
              session, additive, no backfill); v154 was (TA-01: the unique index \
              on the address without letter case, additive, after the data step of \

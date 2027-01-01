@@ -634,6 +634,9 @@ impl RefreshTokenRepository for FlakyRefreshTokenRepo {
             .revoke_all_for_session(tenant_id, session_id)
             .await
     }
+    async fn revoke_family(&self, token: &RefreshToken) -> AxiamResult<u64> {
+        self.inner.revoke_family(token).await
+    }
     async fn revoke_all_for_lineage(
         &self,
         tenant_id: Uuid,
@@ -705,6 +708,7 @@ async fn sign_in_with_a_grant(
             dpop_jkt: None,
             expires_at: Utc::now() + Duration::days(30),
             lineage_id: None,
+            family_id: None,
         })
         .await
         .unwrap();
@@ -909,6 +913,7 @@ async fn grant_then_console_refresh(
             dpop_jkt: None,
             expires_at: Utc::now() + Duration::days(30),
             lineage_id: None,
+            family_id: None,
         })
         .await
         .unwrap();
@@ -1431,6 +1436,7 @@ async fn session_delete_failure_world() -> (
             dpop_jkt: None,
             expires_at: Utc::now() + Duration::days(30),
             lineage_id: None,
+            family_id: None,
         })
         .await
         .unwrap();

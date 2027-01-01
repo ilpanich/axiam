@@ -177,6 +177,7 @@ mod tests {
                 dpop_jkt: None,
                 expires_at: Utc::now() + Duration::days(1),
                 lineage_id: None,
+                family_id: None,
             })
             .await
             .unwrap();

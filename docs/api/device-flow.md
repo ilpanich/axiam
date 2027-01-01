@@ -205,6 +205,11 @@ and the device runs the flow again. A confidential client's refresh tokens
 are unchanged. See
 [Refresh tokens of a DPoP-bound public client](../admin/public-clients.md#refresh-tokens-of-a-dpop-bound-public-client).
 
+A refresh token works once. If a device's refresh token is used a second time,
+all refresh tokens of that device are revoked and it runs the flow again
+([One token sent twice](../deployment/README.md#refresh-token-replay-revokes-the-session-g-c-818)).
+Send one refresh at a time and store the new token before you use it.
+
 ## Rate limits
 
 Three buckets, none of them sized from benchmark capacity:

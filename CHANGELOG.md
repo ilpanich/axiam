@@ -56,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write, the completion of a password reset, the account-lock report and unlock, and bootstrap could hash beside that
   bound. When every permit is held these now answer `503`, and a reset keeps its link; the public account-lock report
   waits for a permit instead.
+- A refresh token of a device grant that is used a second time now ends that device's grant. Until now it was only
+  refused, so whoever had rotated a stolen token first kept a working one. The audit row
+  `oauth2.refresh_token_replayed` says `revoked_family`. Two overlapping refreshes with one token count as such a
+  second use for every client, and a revocation no longer gives up when it collides with a rotation. Adds a schema
+  migration; see the [upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100).
 - The gRPC listener no longer collects the body of a refused call in memory. It read that body to its end, for
   callers without a token and over their rate limit too, so whoever reached the port could fill the server's
   memory. It now discards at most 64 KiB of it, for at most one second, answers and resets the stream. A client

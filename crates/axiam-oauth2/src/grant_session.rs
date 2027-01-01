@@ -193,6 +193,7 @@ mod tests {
                 dpop_jkt: None,
                 expires_at: Utc::now() + chrono::Duration::days(1),
                 lineage_id: Some(session.lineage_id),
+                family_id: None,
             })
             .await
             .unwrap();

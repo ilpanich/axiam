@@ -265,8 +265,8 @@ of the plan): inside it a presentation is accepted, rotated again and marked
 already been used. The window is sender-constrained, the conformance runs were
 made with it, and in-window reuse detection remains §6's improvement rather than
 a fix. A token revoked at logout is not a replay (`find_rotated` requires
-`rotated_at`) and revokes nothing. So is a replayed token that names no session
-(a grant with no session behind it). The two rotation lanes, the `NotFound` to
+`rotated_at`) and revokes nothing. A replayed token that names no session (a
+device grant's) revoked nothing either until 1.10.0; see §8. The two rotation lanes, the `NotFound` to
 the loser of a race, and the seven-day retention bound of 2026-10-22 (T-254) are
 unchanged. A replay later than that bound is neither recorded nor revoking.
 
@@ -303,7 +303,7 @@ Otherwise the answer is the same `invalid_grant` with the same description, so
 nothing distinguishes "another client's token" from "consumed"; the replay is
 still marked and audited; nothing is revoked; and the row's `response` is
 `refused_unverified_presenter`. The checks run after the policy and the session
-(policy `refuse` or no session → `refused`), so the value always means a
+(policy `refuse` → `refused`; until 1.10.0 also no session), so the value always means a
 revocation that would otherwise have run was withheld. A rotated token leaked
 through a log, a dump or a proxy is evidence, not a way to sign the user out;
 a sender-constrained token stays worthless without its key. A public client
@@ -337,7 +337,8 @@ client's answer is unchanged.
 | A `fapi2` replay after the grace revokes; inside it, nothing is revoked | `token_service.rs::g_c_a_fapi2_replay_after_the_grace_revokes_the_session`, `::g_c_a_fapi2_replay_inside_the_grace_is_accepted_and_revokes_nothing` |
 | A superseded row refused off `fapi2` revokes | `token_service.rs::g_c_a_superseded_row_refused_off_fapi_revokes_the_session` |
 | `refuse` keeps §3's behaviour | `token_service.rs::g_c_the_refuse_setting_restores_the_previous_behaviour` |
-| A logout-revoked token, or a replay naming no session, revokes nothing | `token_service.rs::g_c_a_logout_revoked_token_presented_again_revokes_nothing`, `::g_c_a_replay_naming_no_session_revokes_nothing` |
+| A logout-revoked token revokes nothing | `token_service.rs::g_c_a_logout_revoked_token_presented_again_revokes_nothing` |
+| A replay naming no session revokes its family (§8) | `token_service.rs::g_c_a_replay_naming_no_session_revokes_its_family`, `device_flow_test.rs::ta08_*` |
 | A failed revocation still answers `invalid_grant`, and the row says `revocation_failed` with the failed write(s) (#822) — the token write, the session write, or both | `token_service.rs::g_c_a_failed_revocation_still_answers_invalid_grant`, `::f4w102_a_failed_session_invalidation_is_audited_as_revocation_failed`, `::f4w102_failed_writes_is_null_unless_the_revocation_failed` |
 | The row carries `response` and never the token | `token_service.rs::g_c_the_audit_row_carries_the_response_and_never_the_token` |
 | Only the token's own, proven client revokes (#821): another client, or a bound token without its key's proof, revokes nothing and is audited `refused_unverified_presenter`; the proven own client, and a public client's own bearer token, revoke | `token_service.rs::f4w101_a_replay_through_another_client_revokes_nothing`, `::f4w101_a_bound_replay_without_its_proof_revokes_nothing`, `::f4w101_a_bound_replay_with_its_proof_revokes_the_session`, `::f4w101_a_public_clients_own_bearer_replay_revokes_the_session` |
@@ -352,3 +353,29 @@ The §5 tests are unchanged. The threat model records this as a dated amendment
 to T-37 and T-254 at model 2.45.0. The operator's account is
 `docs/deployment/README.md`, "Refresh-token replay revokes the session (G-C,
 #818)", with the upgrade note, and `docs/admin/organization-scope.md`.
+
+## 8. 2027-01-01: a device grant has a family too (TA-08)
+
+§7 left a replayed token that names no session at "refused, nothing revoked". It
+did not say that the successor of such a token is live. For a device grant that
+meant that a thief who rotated first locked the device out and kept the chain
+(finding F-16 of the 2026-12-31 audit). The owner decided: **revoke the family**
+(M-10).
+
+- **The family.** `family_id` (schema v157) is written with the first token of a
+  grant that has no session and copied at every rotation. It is a column of its
+  own and not a lineage: logout, back-channel logout and the session checks read
+  lineages, and none of them may find a device there.
+- **Old rows** have no family and do not name their successor. They are read as
+  one family per user and client. A replay then ends more than one device's
+  grant if the user has several at that client, and never fewer.
+- **The race** with a rotation needs no second look. The rotation writes the
+  successor and then retires the predecessor only if that is still live. A
+  revocation that missed the successor took the predecessor, so the rotation
+  fails and revokes what it wrote. For this the revocation must not give up on a
+  write conflict with that retirement; it is retried.
+- **Two refreshes at once.** The loser was refused and nothing else. It is a
+  replay now, as §7 and the deployment guide already described it, if the token
+  was rotated and not revoked in the meantime.
+- **What stays.** The presenter rule, the `refuse` setting and the `fapi2` window.
+  The access token of a device names no session and runs out on its own.

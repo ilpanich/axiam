@@ -853,6 +853,7 @@ mod single_use_serialisation {
             acr: None,
             amr: Vec::new(),
             lineage_id: None,
+            family_id: None,
         })
         .await
         .unwrap();

@@ -1975,6 +1975,14 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   name `is longer than the limit` (rename it, and update the callers that send it), or if you publish audit events
   with very large `metadata` (watch `axiam.audit.events.dlq`).
 
+- **Replayed refresh tokens of devices.** A refresh token of a device grant that is used a second time now ends
+  that device's grant, as it ends the session of a browser sign-in, and the audit row says `revoked_family`. Two
+  overlapping uses of any refresh token count as well. For tokens from before the upgrade a replay ends all grants
+  that the same user gave the same client's devices before it
+  ([details](#refresh-token-replay-revokes-the-session-g-c-818)). Adds schema v157. **Act** if a device
+  application refreshes from several places at once, or if an alert matches the values of `response`. While both
+  versions run side by side, a token that a 1.9.0 replica rotated counts as one from before the upgrade.
+
 ### Who vouches for an email address
 
 1.10.0 records who wrote the address of each account (schema v153 and v154). It
@@ -5861,8 +5869,8 @@ way but revokes nothing; its audit row says
 `response: "refused_unverified_presenter"` and names the token's client in
 `token_client_id` beside the presenting `client_id`. (That value means a
 revocation that would otherwise have run was withheld: under
-`oauth2.refresh_reuse_response = refuse`, or when the replayed token names no
-session, nothing would have run, and the row says `refused` instead.) The same record is made
+`oauth2.refresh_reuse_response = refuse` nothing would have run, and the row
+says `refused` instead.) The same record is made
 when a `fapi2` client's just-rotated token (still inside its 60-second grace)
 is presented through another client; that presentation keeps its existing
 answer, `invalid_grant` "refresh token was not issued to this client". A
@@ -5892,6 +5900,30 @@ exercised silently, and only the token's own client can exercise it (above).
 Nothing outside that sign-in is touched: another device or browser of the same
 user, on the same client or another, keeps working.
 
+**Device grants (since 1.10.0).** A refresh token that a device obtained
+(RFC 8628) names no session. Its family is the device's own chain of refresh
+tokens: a refused replay revokes all of them, and the audit row says
+`response: "revoked_family"`. The user's sessions and other devices keep
+working, and the device has to be approved again. Its last access token names no
+session either, so it runs out within its lifetime (15 minutes by default).
+Refresh tokens from before 1.10.0 do not record which device they belong to. A
+replay of one therefore signs out every device that the same user approved for
+the same client before the upgrade.
+
+**One token sent twice.** Any second use of a refresh token counts as a replay,
+whether it comes later or overlaps with the first one, and whoever sends it:
+the server cannot tell a retry from a thief.
+
+- A client that lost the response to a refresh and sends it again gets
+  `invalid_grant`. The successor it never received is revoked as well, so it has
+  to sign in again, or have the device approved again.
+- A client that sends one token in two requests at the same time gets at most
+  one answer with tokens, and those are revoked too. Let concurrent callers wait
+  for one refresh, as the AXIAM SDKs do.
+- A `fapi2` client may repeat a refresh for 60 seconds.
+- Under `refuse` the second request is only refused, and the tokens of the first
+  one stay valid.
+
 What is **not** a replay, and revokes nothing: a `fapi2` client's retry inside
 its 60-second grace window (accepted, as FAPI 2.0 requires); a token revoked by
 a logout of its session (D-N39), by `/oauth2/revoke` (RFC 7009), by a password
@@ -5904,14 +5936,14 @@ The behaviour is the security setting `oauth2.refresh_reuse_response`
 
 | Value | On a refused replay |
 |---|---|
-| `revoke_session` **(default)** | Refuse, mark, audit, and revoke the session and its refresh tokens |
+| `revoke_session` **(default)** | Refuse, mark, audit, and revoke the session and its refresh tokens; for a device grant, its refresh tokens |
 | `refuse` | Refuse, mark and audit only — the 1.1.x behaviour |
 
 It is ordered like every other security setting: an organization baseline
 that tenants inherit and may only **tighten** (`revoke_session` > `refuse`).
 The audit row's `response` key records which response was applied:
-`revoked_session`, `refused` (the policy is `refuse`, or the token named no
-session), `refused_unverified_presenter` or `revocation_failed` (see above).
+`revoked_session`, `revoked_family` (a device grant), `refused` (the policy is
+`refuse`), `refused_unverified_presenter` or `revocation_failed` (see above).
 
 **Upgrade note.** The new default changes behaviour for every client on the
 `standard` profile. A client that loses a rotation response and retries with

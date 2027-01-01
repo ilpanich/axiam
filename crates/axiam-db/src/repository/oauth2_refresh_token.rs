@@ -41,6 +41,18 @@ fn decode_lineage(stored: Option<&str>, session_id: Option<Uuid>) -> Result<Opti
     Ok(parse_opt_session(stored)?.or(session_id))
 }
 
+/// The family of a grant without a session (TA-08). A row written before v157
+/// has none and reads as its `user_id`, the one value that all rows which could
+/// be its successor share; [`RefreshToken::family_id`] says what that means.
+fn decode_family(
+    stored: Option<&str>,
+    session_id: Option<Uuid>,
+    user_id: Option<Uuid>,
+) -> Result<Option<Uuid>, DbError> {
+    let stored = parse_opt_session(stored)?;
+    Ok(stored.or(user_id.filter(|_| session_id.is_none())))
+}
+
 /// The statement a new token's `$lineage` is resolved by, in the query that
 /// creates it, when the caller did not supply one (#844).
 ///
@@ -113,6 +125,9 @@ struct RefreshTokenRow {
     /// before schema v115; [`decode_lineage`] reads that as `session_id`.
     #[surreal(default)]
     lineage_id: Option<String>,
+    /// TA-08 — see [`decode_family`].
+    #[surreal(default)]
+    family_id: Option<String>,
 }
 
 #[derive(Debug, SurrealValue)]
@@ -160,6 +175,9 @@ struct RefreshTokenRowWithId {
     /// before schema v115; [`decode_lineage`] reads that as `session_id`.
     #[surreal(default)]
     lineage_id: Option<String>,
+    /// TA-08 — see [`decode_family`].
+    #[surreal(default)]
+    family_id: Option<String>,
 }
 
 impl RefreshTokenRowWithId {
@@ -186,6 +204,7 @@ impl RefreshTokenRowWithId {
             scopes: self.scopes,
             session_id,
             lineage_id: decode_lineage(self.lineage_id.as_deref(), session_id)?,
+            family_id: decode_family(self.family_id.as_deref(), session_id, user_id)?,
             expires_at: self.expires_at,
             revoked: self.revoked,
             created_at: self.created_at,
@@ -252,6 +271,66 @@ impl<C: Connection> SurrealRefreshTokenRepository<C> {
         Ok(())
     }
 
+    /// Run `UPDATE … RETURN AFTER` statements and count the rows they changed.
+    ///
+    /// N-097 — retried on a write conflict. A revocation collides with the
+    /// rotation of a token it revokes, and giving up would leave the successor
+    /// live: exactly the token it is after. A conflicted statement commits
+    /// nothing, and the retry sees what the rotation wrote.
+    async fn update_counting(
+        &self,
+        statements: &'static str,
+        ids: &[(&'static str, String)],
+    ) -> AxiamResult<u64> {
+        let changed = retry_on_write_conflict(|| async {
+            let db = self.db.current();
+            let mut query = db.query(statements);
+            for (name, value) in ids {
+                query = query.bind((*name, value.clone()));
+            }
+            // Checked: a statement that failed must not count as "none to revoke".
+            let mut result = query.await?.check()?;
+            let mut changed = 0;
+            for index in 0..result.num_statements() {
+                let rows: Vec<RefreshTokenRow> = result.take(index)?;
+                changed += rows.len() as u64;
+            }
+            Ok::<_, DbError>(changed)
+        })
+        .await?;
+        Ok(changed)
+    }
+
+    /// [`Self::update_counting`] for one token: `NotFound` when no row matched.
+    async fn retire(
+        &self,
+        statement: &'static str,
+        tenant_id: Uuid,
+        token_hash: &str,
+        grace_until: Option<DateTime<Utc>>,
+    ) -> AxiamResult<()> {
+        let rows = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(statement)
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("token_hash", token_hash.to_owned()))
+                .bind(("grace_until", grace_until))
+                .await?
+                .check()?;
+            let rows: Vec<RefreshTokenRow> = result.take(0)?;
+            Ok::<_, DbError>(rows)
+        })
+        .await?;
+        take_first_or_not_found(
+            rows,
+            "oauth2_refresh_token",
+            &format!("token_hash={token_hash}"),
+        )?;
+        Ok(())
+    }
+
     /// Revoke every refresh token of a tenant — with its sessions, the first
     /// step of a tenant deletion (#523, D-4) and of a suspension (SA-13).
     /// Returns how many were live.
@@ -271,22 +350,24 @@ impl<C: Connection> SurrealRefreshTokenRepository<C> {
             None,
         )
         .await?;
-        let mut result = self
-            .db
-            .current()
-            .query(
-                "SELECT count() AS total FROM oauth2_refresh_token \
-                     WHERE tenant_id = $tenant_id AND revoked = false GROUP ALL; \
-                 UPDATE oauth2_refresh_token SET revoked = true \
-                     WHERE tenant_id = $tenant_id AND revoked = false",
-            )
-            .bind(("tenant_id", tenant_id.to_string()))
-            .await
-            .map_err(DbError::from)?
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let counted: Vec<crate::helpers::CountRow> = result.take(0).map_err(DbError::from)?;
-        Ok(counted.first().map_or(0, |r| r.total))
+        let revoked = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "SELECT count() AS total FROM oauth2_refresh_token \
+                         WHERE tenant_id = $tenant_id AND revoked = false GROUP ALL; \
+                     UPDATE oauth2_refresh_token SET revoked = true \
+                         WHERE tenant_id = $tenant_id AND revoked = false",
+                )
+                .bind(("tenant_id", tenant_id.to_string()))
+                .await?
+                .check()?;
+            let counted: Vec<crate::helpers::CountRow> = result.take(0)?;
+            Ok::<_, DbError>(counted.first().map_or(0, |r| r.total))
+        })
+        .await?;
+        Ok(revoked)
     }
 }
 
@@ -306,6 +387,11 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
             (None, None) => "LET $lineage = NONE;",
             (None, Some(_)) => RESOLVE_LINEAGE,
         };
+        // TA-08: a grant without a session starts a family here, so no issue
+        // path can forget it.
+        let family_id = input
+            .family_id
+            .or_else(|| input.session_id.is_none().then(new_id));
 
         let result = self
             .db
@@ -326,6 +412,7 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
                  amr = $amr, \
                  dpop_jkt = $dpop_jkt, \
                  lineage_id = $lineage, \
+                 family_id = $family_id, \
                  expires_at = $expires_at, \
                  revoked = false"
             ))
@@ -343,6 +430,7 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
             .bind(("acr", input.acr))
             .bind(("amr", Amr::encode_list(&input.amr)))
             .bind(("dpop_jkt", input.dpop_jkt))
+            .bind(("family_id", family_id.map(|f| f.to_string())))
             .bind(("expires_at", input.expires_at))
             .await
             .map_err(DbError::from)?;
@@ -375,6 +463,7 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
             scopes: row.scopes,
             session_id,
             lineage_id: decode_lineage(row.lineage_id.as_deref(), session_id)?,
+            family_id: decode_family(row.family_id.as_deref(), session_id, user_id)?,
             expires_at: row.expires_at,
             revoked: row.revoked,
             created_at: row.created_at,
@@ -427,39 +516,22 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
     }
 
     async fn revoke(&self, tenant_id: Uuid, token_hash: &str) -> AxiamResult<()> {
-        let token_hash_owned = token_hash.to_string();
-        let tenant_id_str = tenant_id.to_string();
-
         // Only revoke tokens that are not already revoked — this
         // provides atomic single-use semantics for refresh token
         // rotation.  If no rows are updated (token already revoked or
         // not found) we return NotFound so callers can detect
         // concurrent use.
-        let mut result = self
-            .db
-            .current()
-            .query(
-                "UPDATE oauth2_refresh_token SET revoked = true \
-                 WHERE tenant_id = $tenant_id \
-                   AND token_hash = $token_hash \
-                   AND revoked = false \
-                 RETURN AFTER",
-            )
-            .bind(("tenant_id", tenant_id_str))
-            .bind(("token_hash", token_hash_owned.clone()))
-            .await
-            .map_err(DbError::from)?;
-
-        let rows: Vec<RefreshTokenRow> = result.take(0).map_err(DbError::from)?;
-        if rows.is_empty() {
-            return Err(DbError::NotFound {
-                entity: "oauth2_refresh_token".into(),
-                id: format!("token_hash={token_hash_owned}"),
-            }
-            .into());
-        }
-
-        Ok(())
+        self.retire(
+            "UPDATE oauth2_refresh_token SET revoked = true \
+             WHERE tenant_id = $tenant_id \
+               AND token_hash = $token_hash \
+               AND revoked = false \
+             RETURN AFTER",
+            tenant_id,
+            token_hash,
+            None,
+        )
+        .await
     }
 
     async fn supersede(
@@ -468,9 +540,6 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
         token_hash: &str,
         grace_until: chrono::DateTime<chrono::Utc>,
     ) -> AxiamResult<()> {
-        let token_hash_owned = token_hash.to_string();
-        let tenant_id_str = tenant_id.to_string();
-
         // `expires_at < $grace_until` in the SET, not just in the WHERE: the
         // trait's one-way rule. The WHERE decides *whether* this token is still
         // live; the conditional in the SET decides that the write can only ever
@@ -491,41 +560,23 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
         // Unconditional, unlike the expiry: a token rotated twice inside one
         // window was rotated most recently now, and that is the instant an
         // operator correlating an audit row wants.
-        let mut result = self
-            .db
-            .current()
-            .query(
-                "UPDATE oauth2_refresh_token SET \
-                 expires_at = IF expires_at < $grace_until THEN expires_at ELSE $grace_until END, \
-                 rotated_at = time::now() \
-                 WHERE tenant_id = $tenant_id \
-                   AND token_hash = $token_hash \
-                   AND revoked = false \
-                   AND expires_at > time::now() \
-                 RETURN AFTER",
-            )
-            .bind(("tenant_id", tenant_id_str))
-            .bind(("token_hash", token_hash_owned.clone()))
-            .bind(("grace_until", grace_until))
-            .await
-            .map_err(DbError::from)?;
-
-        let rows: Vec<RefreshTokenRow> = result.take(0).map_err(DbError::from)?;
-        if rows.is_empty() {
-            return Err(DbError::NotFound {
-                entity: "oauth2_refresh_token".into(),
-                id: format!("token_hash={token_hash_owned}"),
-            }
-            .into());
-        }
-
-        Ok(())
+        self.retire(
+            "UPDATE oauth2_refresh_token SET \
+             expires_at = IF expires_at < $grace_until THEN expires_at ELSE $grace_until END, \
+             rotated_at = time::now() \
+             WHERE tenant_id = $tenant_id \
+               AND token_hash = $token_hash \
+               AND revoked = false \
+               AND expires_at > time::now() \
+             RETURN AFTER",
+            tenant_id,
+            token_hash,
+            Some(grace_until),
+        )
+        .await
     }
 
     async fn revoke_rotated(&self, tenant_id: Uuid, token_hash: &str) -> AxiamResult<()> {
-        let token_hash_owned = token_hash.to_string();
-        let tenant_id_str = tenant_id.to_string();
-
         // The rotation path for every client that is not `fapi2` (T-254), and
         // the behaviour every client had before 065f37c: the predecessor is
         // revoked outright and a second presentation finds no live row.
@@ -537,34 +588,20 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
         // guard that keeps two concurrent rotations from both finding a live
         // row is the same guard on both lanes, so the loser gets NotFound and
         // the single-use race stays closed whichever profile the client is on.
-        let mut result = self
-            .db
-            .current()
-            .query(
-                "UPDATE oauth2_refresh_token SET \
-                 revoked = true, \
-                 rotated_at = time::now() \
-                 WHERE tenant_id = $tenant_id \
-                   AND token_hash = $token_hash \
-                   AND revoked = false \
-                   AND expires_at > time::now() \
-                 RETURN AFTER",
-            )
-            .bind(("tenant_id", tenant_id_str))
-            .bind(("token_hash", token_hash_owned.clone()))
-            .await
-            .map_err(DbError::from)?;
-
-        let rows: Vec<RefreshTokenRow> = result.take(0).map_err(DbError::from)?;
-        if rows.is_empty() {
-            return Err(DbError::NotFound {
-                entity: "oauth2_refresh_token".into(),
-                id: format!("token_hash={token_hash_owned}"),
-            }
-            .into());
-        }
-
-        Ok(())
+        self.retire(
+            "UPDATE oauth2_refresh_token SET \
+             revoked = true, \
+             rotated_at = time::now() \
+             WHERE tenant_id = $tenant_id \
+               AND token_hash = $token_hash \
+               AND revoked = false \
+               AND expires_at > time::now() \
+             RETURN AFTER",
+            tenant_id,
+            token_hash,
+            None,
+        )
+        .await
     }
 
     async fn find_rotated(
@@ -611,23 +648,18 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
         // Revoke all non-revoked tokens for the user atomically. Skip already-revoked
         // tokens so the returned count reflects only newly-revoked tokens.
         // RETURN AFTER gives us the updated rows for counting.
-        let mut result = self
-            .db
-            .current()
-            .query(
-                "UPDATE oauth2_refresh_token SET revoked = true \
-                 WHERE tenant_id = $tenant_id \
-                   AND user_id = $user_id \
-                   AND revoked = false \
-                 RETURN AFTER",
-            )
-            .bind(("tenant_id", tenant_id.to_string()))
-            .bind(("user_id", user_id.to_string()))
-            .await
-            .map_err(DbError::from)?;
-
-        let rows: Vec<RefreshTokenRow> = result.take(0).map_err(DbError::from)?;
-        Ok(rows.len() as u64)
+        self.update_counting(
+            "UPDATE oauth2_refresh_token SET revoked = true \
+             WHERE tenant_id = $tenant_id \
+               AND user_id = $user_id \
+               AND revoked = false \
+             RETURN AFTER",
+            &[
+                ("tenant_id", tenant_id.to_string()),
+                ("user_id", user_id.to_string()),
+            ],
+        )
+        .await
     }
 
     async fn revoke_all_for_session(&self, tenant_id: Uuid, session_id: Uuid) -> AxiamResult<u64> {
@@ -635,23 +667,63 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
         // not the user's. One statement, so the count is what this call
         // revoked and a second call (a second replay) revokes none.
         // `rotated_at` is left as it is — see the trait.
-        let mut result = self
-            .db
-            .current()
-            .query(
+        self.update_counting(
+            "UPDATE oauth2_refresh_token SET revoked = true \
+             WHERE tenant_id = $tenant_id \
+               AND session_id = $session_id \
+               AND revoked = false \
+             RETURN AFTER",
+            &[
+                ("tenant_id", tenant_id.to_string()),
+                ("session_id", session_id.to_string()),
+            ],
+        )
+        .await
+    }
+
+    async fn revoke_family(&self, token: &RefreshToken) -> AxiamResult<u64> {
+        let Some(family_id) = token.family_id else {
+            return Ok(0);
+        };
+        let ids = [
+            ("tenant_id", token.tenant_id.to_string()),
+            ("client_id", token.client_id.clone()),
+            ("family_id", family_id.to_string()),
+        ];
+        // Rows from before v157 first, the named family second. A rotation
+        // turns the one into the other, so in the opposite order a token that
+        // is rotated between the two statements would be seen by neither.
+        let unnamed = if token.user_id == Some(family_id) {
+            self.update_counting(
                 "UPDATE oauth2_refresh_token SET revoked = true \
                  WHERE tenant_id = $tenant_id \
-                   AND session_id = $session_id \
+                   AND client_id = $client_id \
+                   AND user_id = $family_id \
+                   AND !session_id \
+                   AND !family_id \
                    AND revoked = false \
                  RETURN AFTER",
+                &ids,
             )
-            .bind(("tenant_id", tenant_id.to_string()))
-            .bind(("session_id", session_id.to_string()))
-            .await
-            .map_err(DbError::from)?;
-
-        let rows: Vec<RefreshTokenRow> = result.take(0).map_err(DbError::from)?;
-        Ok(rows.len() as u64)
+            .await?
+        } else {
+            0
+        };
+        // The index by name: left alone, the planner also reads every token
+        // of the client, and a client can cause replays.
+        let named = self
+            .update_counting(
+                "UPDATE oauth2_refresh_token WITH INDEX idx_refresh_token_family \
+                 SET revoked = true \
+                 WHERE tenant_id = $tenant_id \
+                   AND family_id = $family_id \
+                   AND client_id = $client_id \
+                   AND revoked = false \
+                 RETURN AFTER",
+                &ids,
+            )
+            .await?;
+        Ok(unnamed + named)
     }
 
     async fn revoke_all_for_lineage(
@@ -671,58 +743,42 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
         // one issued under the session being logged out matches
         // `session_id = $session_id`. Every row either clause reaches is in
         // this lineage, so neither widens the scope beyond it.
-        let result = self
-            .db
-            .current()
-            .query(
-                "UPDATE oauth2_refresh_token SET revoked = true \
-                 WHERE tenant_id = $tenant_id \
-                   AND lineage_id = $lineage_id \
-                   AND revoked = false \
-                 RETURN AFTER; \
-                 UPDATE oauth2_refresh_token SET revoked = true \
-                 WHERE tenant_id = $tenant_id \
-                   AND session_id IN $session_ids \
-                   AND revoked = false \
-                 RETURN AFTER",
-            )
-            .bind(("tenant_id", tenant_id.to_string()))
-            .bind(("lineage_id", lineage_id.to_string()))
-            .bind((
-                "session_ids",
-                vec![lineage_id.to_string(), session_id.to_string()],
-            ))
-            .await
-            .map_err(DbError::from)?;
-
-        // A statement-level failure must surface: a logout told "revoked"
+        //
+        // `update_counting` also checks each statement: a logout told "revoked"
         // when nothing was is the half-ended state D-N43 refuses.
-        let mut result = result
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let by_lineage: Vec<RefreshTokenRow> = result.take(0).map_err(DbError::from)?;
-        let by_session: Vec<RefreshTokenRow> = result.take(1).map_err(DbError::from)?;
-        Ok((by_lineage.len() + by_session.len()) as u64)
+        self.update_counting(
+            "UPDATE oauth2_refresh_token SET revoked = true \
+             WHERE tenant_id = $tenant_id \
+               AND lineage_id = $lineage_id \
+               AND revoked = false \
+             RETURN AFTER; \
+             UPDATE oauth2_refresh_token SET revoked = true \
+             WHERE tenant_id = $tenant_id \
+               AND session_id IN [$lineage_id, $session_id] \
+               AND revoked = false \
+             RETURN AFTER",
+            &[
+                ("tenant_id", tenant_id.to_string()),
+                ("lineage_id", lineage_id.to_string()),
+                ("session_id", session_id.to_string()),
+            ],
+        )
+        .await
     }
 
     async fn revoke_all_for_client(&self, tenant_id: Uuid, client_id: &str) -> AxiamResult<u64> {
-        let mut result = self
-            .db
-            .current()
-            .query(
-                "UPDATE oauth2_refresh_token SET revoked = true \
-                 WHERE tenant_id = $tenant_id \
-                   AND client_id = $client_id \
-                   AND revoked = false \
-                 RETURN AFTER",
-            )
-            .bind(("tenant_id", tenant_id.to_string()))
-            .bind(("client_id", client_id.to_string()))
-            .await
-            .map_err(DbError::from)?;
-
-        let rows: Vec<RefreshTokenRow> = result.take(0).map_err(DbError::from)?;
-        Ok(rows.len() as u64)
+        self.update_counting(
+            "UPDATE oauth2_refresh_token SET revoked = true \
+             WHERE tenant_id = $tenant_id \
+               AND client_id = $client_id \
+               AND revoked = false \
+             RETURN AFTER",
+            &[
+                ("tenant_id", tenant_id.to_string()),
+                ("client_id", client_id.to_string()),
+            ],
+        )
+        .await
     }
 
     async fn delete_all_for_user(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<u64> {
@@ -821,6 +877,7 @@ mod tests {
             acr: None,
             amr: Vec::new(),
             lineage_id: None,
+            family_id: None,
         })
         .await
         .unwrap()
@@ -855,6 +912,7 @@ mod tests {
                 acr: None,
                 amr: Vec::new(),
                 lineage_id: None,
+                family_id: None,
             })
             .await
             .unwrap();
@@ -903,6 +961,7 @@ mod tests {
             acr: None,
             amr: Vec::new(),
             lineage_id: None,
+            family_id: None,
         })
         .await
         .unwrap();
@@ -958,6 +1017,7 @@ mod tests {
                 acr: Some("urn:axiam:acr:mfa".into()),
                 amr: amr.clone(),
                 lineage_id: None,
+                family_id: None,
             })
             .await
             .unwrap();
@@ -1008,6 +1068,7 @@ mod tests {
             acr: Some("urn:axiam:acr:1fa".into()),
             amr: vec![Amr::Pwd],
             lineage_id: None,
+            family_id: None,
         })
         .await
         .unwrap();
@@ -1057,6 +1118,7 @@ mod tests {
             acr: None,
             amr: Vec::new(),
             lineage_id: None,
+            family_id: None,
         };
         let created = repo.create(input.clone()).await.unwrap();
         assert_eq!(created.dpop_jkt.as_deref(), Some("jkt-of-the-device-key"));
@@ -1321,6 +1383,7 @@ mod tests {
             acr: None,
             amr: Vec::new(),
             lineage_id: None,
+            family_id: None,
         })
         .await
         .unwrap();

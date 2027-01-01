@@ -468,6 +468,17 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-08 — Revoke the family of a device grant
 
+> **EXECUTED (2027-01-01).** A refresh token without a session gets a `family_id` when it is written (migration `refresh_token_family`), rotation
+> copies it, and a refused replay by the token's own client revokes it (`revoke_family`, audit `response` `revoked_family`).
+> A rotation race needs no second look: the successor is written first and the predecessor retired only if it is still live.
+> Every bulk revocation of refresh tokens and the retirement are retried on a write conflict. T-37 and T-254 are corrected.
+> Failed before, in `device_flow_test`: `ta08_a_replayed_device_refresh_token_ends_its_family_only` and `ta08_a_replay_of_a_1_9_0_row_leaves_no_live_successor` (the
+> successor still refreshed), `ta08_a_lost_concurrent_refresh_is_a_replay` (one live token), `ta08_a_replay_by_another_client_leaves_the_device_signed_in` (audited as `refused`);
+> in `oauth2_refresh_revoke_all` `ta08_every_bulk_revocation_is_retried_on_a_write_conflict` and `ta08_a_retirement_is_retried_on_a_write_conflict` (`Transaction conflict`).
+> **Not foreseen.** A 1.9.0 row names no successor, so a family at its next rotation alone would miss one rotated before the upgrade. Old rows are
+> read as one family per user and client, which can end more than one device's grant. N-096 revokes as any replay does: the deployment guide
+> already promised that for concurrent refreshes.
+
 **Origin:** F-16, M-10. **Where:** axiam. **Size:** M. **Model:** Opus (token families, rotation races and existing rows).
 
 **Do:** Give every grant without a session a family identifier at mint, copy it on rotation, and revoke by it on a refused replay after the presenter was checked. Rows without one get it at their next rotation. Record a lost concurrent redemption as a replay where that is safe (RFC 9700 §4.14.2), and retry bulk revocations on a write conflict. Correct T-37, T-254, the README and the pinned test.

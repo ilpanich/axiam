@@ -32,7 +32,7 @@
 //! that limit is the design rather than an omission.
 //! `oauth2.refresh_token_replayed` names the presenting client and the
 //! token's own client, the profile, the disposition (T-254), the response
-//! (G-C: `revoked_session`, `refused`, `refused_unverified_presenter`,
+//! (G-C: `revoked_session`, `revoked_family`, `refused`, `refused_unverified_presenter`,
 //! `revocation_failed`) and any revocation write that failed — never the token
 //! or its digest; a sensitive-scope release names the claim by name
 //! (T-241); a JIT provision names the provider and the external subject

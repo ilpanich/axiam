@@ -1257,6 +1257,18 @@ pub struct RefreshToken {
     /// revocation matches that way.
     #[serde(default)]
     pub lineage_id: Option<Uuid>,
+    /// TA-08 (M-10) — what a replay of this token revokes when the grant has no
+    /// session (a device grant): an id that the first token gets and every
+    /// rotation copies. Not a lineage, so that nothing takes it for a session
+    /// that could be ended or checked. `None` exactly for a grant with a
+    /// session, whose family is that session's tokens.
+    ///
+    /// A row written before schema v157 has none and reads as its `user_id`:
+    /// it does not say which token succeeded which, so all such rows of one
+    /// user and client are one family. Compare it only together with
+    /// [`Self::client_id`].
+    #[serde(default)]
+    pub family_id: Option<Uuid>,
 }
 
 /// Input for creating a new refresh token.
@@ -1292,6 +1304,10 @@ pub struct CreateRefreshToken {
     /// covers a code redeemed after the browser's session rotated — else
     /// `session_id` itself.
     pub lineage_id: Option<Uuid>,
+    /// TA-08 — see [`RefreshToken::family_id`]. `Some` at rotation (the
+    /// predecessor's, copied). `None` on every issue path, where the datastore
+    /// starts a new family for a grant without a session.
+    pub family_id: Option<Uuid>,
     pub expires_at: DateTime<Utc>,
 }
 

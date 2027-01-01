@@ -653,6 +653,7 @@ where
                     dpop_jkt: refresh_jkt,
                     expires_at: now + chrono::Duration::seconds(self.refresh_token_lifetime_secs),
                     lineage_id: None,
+                    family_id: None,
                 })
                 .await
                 .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;

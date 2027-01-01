@@ -590,7 +590,9 @@ struct MockRefreshRepo {
     /// the log is how a test asserts it happened — and that it named the
     /// replayed session and no other.
     session_revocations: Arc<Mutex<Vec<Uuid>>>,
-    /// G-C — make `revoke_all_for_session` fail, to pin that a failed
+    /// TA-08 — the family every `revoke_family` call named.
+    family_revocations: Arc<Mutex<Vec<Option<Uuid>>>>,
+    /// G-C — make `revoke_all_for_session` and `revoke_family` fail, to pin that a failed
     /// revocation does not change the client's answer.
     session_revocation_fails: bool,
     /// SR16-1 — the hash every `revoke` call was made with, when a test asks
@@ -608,6 +610,7 @@ impl MockRefreshRepo {
             retired: Arc::new(Mutex::new(Vec::new())),
             created: Arc::new(Mutex::new(Vec::new())),
             session_revocations: Arc::new(Mutex::new(Vec::new())),
+            family_revocations: Arc::new(Mutex::new(Vec::new())),
             session_revocation_fails: false,
             revoked_hashes: None,
         }
@@ -662,6 +665,7 @@ impl RefreshTokenRepository for MockRefreshRepo {
                 amr: i.amr,
                 dpop_jkt: i.dpop_jkt,
                 lineage_id: i.lineage_id,
+                family_id: i.family_id,
             })
         } else {
             Err(AxiamError::Database("create failed".into()))
@@ -732,6 +736,17 @@ impl RefreshTokenRepository for MockRefreshRepo {
         self.session_revocations.lock().unwrap().push(session_id);
         if self.session_revocation_fails {
             Err(AxiamError::Database("revoke_all_for_session failed".into()))
+        } else {
+            Ok(1)
+        }
+    }
+    async fn revoke_family(&self, token: &RefreshToken) -> AxiamResult<u64> {
+        self.family_revocations
+            .lock()
+            .unwrap()
+            .push(token.family_id);
+        if self.session_revocation_fails {
+            Err(AxiamError::Database("revoke_family failed".into()))
         } else {
             Ok(1)
         }
@@ -995,6 +1010,7 @@ fn make_refresh(user_id: Option<Uuid>, client_id: &str, scopes: &[&str]) -> Refr
         amr: Vec::new(),
         dpop_jkt: None,
         lineage_id: None,
+        family_id: None,
     }
 }
 
@@ -5605,31 +5621,97 @@ async fn f4w102_failed_writes_is_null_unless_the_revocation_failed() {
     assert!(metadata["failed_writes"].is_null());
 }
 
-/// A replayed token that names no session has no family beyond itself; the
-/// refusal revokes nothing and says `refused`.
+/// TA-08 (F-16, M-10) — a replayed token that names no session revokes the
+/// family of its grant, and no session. `refuse` keeps its meaning, and a
+/// failed revocation is audited as one.
 #[tokio::test]
-async fn g_c_a_replay_naming_no_session_revokes_nothing() {
-    let raw = generate_refresh_token();
-    let mut stored = t254_stored(&raw, Uuid::new_v4(), true);
-    stored.session_id = None;
-    let refresh_repo = MockRefreshRepo::new().with_rotated(stored);
+async fn g_c_a_replay_naming_no_session_revokes_its_family() {
+    use axiam_core::models::settings::RefreshReuseResponse;
+    for (policy, fails, response, revokes) in [
+        (None, false, "revoked_family", true),
+        (None, true, "revocation_failed", true),
+        (Some(RefreshReuseResponse::Refuse), false, "refused", false),
+    ] {
+        let raw = generate_refresh_token();
+        let family_id = Uuid::new_v4();
+        let mut stored = t254_stored(&raw, Uuid::new_v4(), true);
+        stored.session_id = None;
+        stored.family_id = Some(family_id);
+        let mut refresh_repo = MockRefreshRepo::new().with_rotated(stored);
+        refresh_repo.session_revocation_fails = fails;
+        let families = Arc::clone(&refresh_repo.family_revocations);
 
-    let (svc, logs) = build_g_c(
-        ClientOutcome::Found(make_client(&["refresh_token"], &["api"])),
-        refresh_repo,
-        None,
-    );
-    let err = svc
-        .exchange(Uuid::new_v4(), refresh_req(&raw), &no_cert())
-        .await
-        .expect_err("still refused");
-    assert_refused_as_consumed(&err);
-    assert!(logs.invalidated.lock().unwrap().is_empty());
-    assert!(logs.revoked_sessions.lock().unwrap().is_empty());
-    let metadata = only_replay_audit(&logs.audit)
-        .metadata
-        .expect("the audit row carries metadata");
-    assert_eq!(metadata["response"], "refused");
+        let (svc, logs) = build_g_c(
+            ClientOutcome::Found(make_client(&["refresh_token"], &["api"])),
+            refresh_repo,
+            policy,
+        );
+        let err = svc
+            .exchange(Uuid::new_v4(), refresh_req(&raw), &no_cert())
+            .await
+            .expect_err("still refused");
+        assert_refused_as_consumed(&err);
+        assert!(logs.invalidated.lock().unwrap().is_empty());
+        assert!(logs.revoked_sessions.lock().unwrap().is_empty());
+        let expected: Vec<_> = revokes.then_some(Some(family_id)).into_iter().collect();
+        assert_eq!(*families.lock().unwrap(), expected, "{response}");
+        let metadata = only_replay_audit(&logs.audit)
+            .metadata
+            .expect("the audit row carries metadata");
+        assert_eq!(metadata["response"], response);
+        if fails {
+            assert_eq!(
+                metadata["failed_writes"],
+                serde_json::json!(["refresh_tokens_revoke"])
+            );
+        }
+    }
+}
+
+/// N-096 — two requests read one token as live and the other one retired it.
+/// The loser is a replay, recorded and answered like a later one. Not when the
+/// token was taken by a logout (no rotated row), nor when it was already
+/// accepted under the `fapi2` grace, which ran out since.
+#[tokio::test]
+async fn ta08_the_loser_of_a_concurrent_refresh_is_a_replay() {
+    for (rotated_meanwhile, already_recorded) in [(true, false), (false, false), (true, true)] {
+        let raw = generate_refresh_token();
+        let session_id = Uuid::new_v4();
+        let (client, ctx) = if already_recorded {
+            fapi2_refresh_client()
+        } else {
+            (make_client(&["refresh_token"], &["api"]), no_cert())
+        };
+        let mut refresh_repo =
+            MockRefreshRepo::new().with_get(t254_stored(&raw, session_id, already_recorded));
+        if rotated_meanwhile {
+            refresh_repo = refresh_repo.with_rotated(t254_stored(&raw, session_id, true));
+        }
+        refresh_repo.revoke = RevokeMode::NotFound;
+
+        let (svc, logs) = build_g_c(ClientOutcome::Found(client), refresh_repo, None);
+        let mut req = refresh_req(&raw);
+        if already_recorded {
+            req.client_secret = None;
+        }
+        let err = svc
+            .exchange(Uuid::new_v4(), req, &ctx)
+            .await
+            .expect_err("the loser is refused");
+        assert_refused_as_consumed(&err);
+
+        let replay = rotated_meanwhile && !already_recorded;
+        let expected: Vec<Uuid> = replay.then_some(session_id).into_iter().collect();
+        assert_eq!(*logs.revoked_sessions.lock().unwrap(), expected);
+        let refusals: Vec<String> = logs
+            .audit
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e.metadata.as_ref()?["response"].as_str().map(Into::into))
+            .collect();
+        assert_eq!(refusals.len(), usize::from(replay), "{refusals:?}");
+    }
 }
 
 /// The audit row carries the response and the session, and never the token

@@ -381,6 +381,7 @@ async fn oauth2_refresh_token(fx: &Fixture) -> String {
             dpop_jkt: None,
             expires_at: Utc::now() + Duration::days(30),
             lineage_id: None,
+            family_id: None,
         })
         .await
         .unwrap();

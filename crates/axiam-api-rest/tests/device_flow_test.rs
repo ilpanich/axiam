@@ -215,6 +215,9 @@ fn token_in_session(f: &Fixture, session_id: Uuid) -> String {
 
 macro_rules! test_app {
     ($f:expr) => {
+        test_app!($f, RateLimitConfig::default())
+    };
+    ($f:expr, $limits:expr) => {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($f.auth.clone()))
@@ -225,9 +228,7 @@ macro_rules! test_app {
                 .app_data(web::Data::new(
                     Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
                 ))
-                .configure(|cfg| {
-                    register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())
-                }),
+                .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &$limits)),
         )
         .await
     };
@@ -1635,6 +1636,7 @@ async fn a_public_dpop_clients_unbound_refresh_token_is_refused() {
             dpop_jkt: None,
             expires_at: Utc::now() + Duration::days(1),
             lineage_id: None,
+            family_id: None,
         })
         .await
         .unwrap();
@@ -1709,6 +1711,230 @@ async fn a_confidential_or_bearer_clients_refresh_is_unchanged() {
     );
     assert_eq!(status, 200, "unexpected answer (body withheld)");
     assert_eq!(body["token_type"], "Bearer");
+}
+
+// ---------------------------------------------------------------------------
+// TA-08 (F-16, M-10) — a replayed device refresh token ends its family
+// ---------------------------------------------------------------------------
+
+/// A public client that may refresh, with its `client_id`.
+async fn refreshing_client(f: &Fixture, name: &str) -> String {
+    create_device_client(&f.db, f.tenant_id, name, ClientAuthMethod::None, |c| {
+        c.grant_types.push("refresh_token".into())
+    })
+    .await
+    .0
+}
+
+/// Approve and poll a device of `$client`: its first refresh token.
+macro_rules! enrol_device {
+    ($f:expr, $app:expr, $client:expr) => {{
+        let (code, _) = seed_grant_for(&$f, $client, DeviceGrantStatus::Approved, 600, 0).await;
+        let (status, body) = post_token!($app, $f.tenant_id, poll_body($client, &code));
+        assert_eq!(status, 200, "unexpected answer (body withheld)");
+        body["refresh_token"].as_str().unwrap().to_owned()
+    }};
+}
+
+/// Present a refresh token: the successor, or the error code.
+macro_rules! refresh {
+    ($f:expr, $app:expr, $client:expr, $token:expr) => {{
+        let (_, body) = post_token!($app, $f.tenant_id, refresh_body($client, $token, ""));
+        match body["refresh_token"].as_str() {
+            Some(successor) => Ok(successor.to_owned()),
+            None => Err(body["error"].as_str().unwrap_or_default().to_owned()),
+        }
+    }};
+}
+
+/// The `response` of every refresh-replay audit row, in order.
+async fn replay_responses(f: &Fixture) -> Vec<String> {
+    let mut res =
+        f.db.query(
+            "SELECT VALUE metadata.response FROM \
+             (SELECT metadata, timestamp FROM audit_log \
+              WHERE action = 'oauth2.refresh_token_replayed' ORDER BY timestamp)",
+        )
+        .await
+        .unwrap();
+    res.take(0).unwrap()
+}
+
+async fn run(f: &Fixture, statement: &str) {
+    f.db.query(statement).await.unwrap().check().unwrap();
+}
+
+#[actix_web::test]
+async fn ta08_a_replayed_device_refresh_token_ends_its_family_only() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let client = refreshing_client(&f, "ta08-tv").await;
+    let first = enrol_device!(f, app, &client);
+    let other_device = enrol_device!(f, app, &client);
+    let second = refresh!(f, app, &client, &first).unwrap();
+    let third = refresh!(f, app, &client, &second).unwrap();
+
+    assert_eq!(
+        refresh!(f, app, &client, &first),
+        Err("invalid_grant".into())
+    );
+    assert_eq!(
+        refresh!(f, app, &client, &third),
+        Err("invalid_grant".into()),
+        "the live successor of a replayed token"
+    );
+    assert_eq!(replay_responses(&f).await, ["revoked_family"]);
+    assert!(
+        refresh!(f, app, &client, &other_device).is_ok(),
+        "the same user's other device keeps its grant"
+    );
+}
+
+/// Rows that 1.9.0 wrote name no family and no successor. A replay ends every
+/// grant that the user gave this client's devices before the upgrade, whether
+/// or not it was rotated since, and nothing else.
+#[actix_web::test]
+async fn ta08_a_replay_of_a_1_9_0_row_leaves_no_live_successor() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let client = refreshing_client(&f, "ta08-old-tv").await;
+    let other_client = refreshing_client(&f, "ta08-old-radio").await;
+    for rotated_after_the_upgrade in [false, true] {
+        let first = enrol_device!(f, app, &client);
+        let radio = enrol_device!(f, app, &other_client);
+        let mut latest = refresh!(f, app, &client, &first).unwrap();
+        run(&f, "UPDATE oauth2_refresh_token UNSET family_id").await;
+        let new_device = enrol_device!(f, app, &client);
+        if rotated_after_the_upgrade {
+            latest = refresh!(f, app, &client, &latest).unwrap();
+        }
+
+        assert!(refresh!(f, app, &client, &first).is_err());
+        assert_eq!(
+            refresh!(f, app, &client, &latest),
+            Err("invalid_grant".into()),
+            "rotated after the upgrade: {rotated_after_the_upgrade}"
+        );
+        assert!(refresh!(f, app, &client, &new_device).is_ok());
+        assert!(refresh!(f, app, &other_client, &radio).is_ok());
+    }
+}
+
+/// N-096: the loser of two overlapping refreshes of one token. The event is
+/// the winner: it retires the token after this request read it as live.
+#[actix_web::test]
+async fn ta08_a_lost_concurrent_refresh_is_a_replay() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let client = refreshing_client(&f, "ta08-racing-tv").await;
+    let first = enrol_device!(f, app, &client);
+    let winners = refresh!(f, app, &client, &first).unwrap();
+    // Before the retirement: `first` is live again beside the winner's token.
+    run(
+        &f,
+        &format!(
+            "LET $first = (SELECT VALUE id FROM oauth2_refresh_token WHERE revoked = true); \
+             UPDATE $first SET revoked = false, rotated_at = NONE; \
+             DEFINE EVENT ta08_winner ON TABLE oauth2_refresh_token WHEN $event = 'CREATE' THEN {{ \
+                 UPDATE oauth2_refresh_token SET revoked = true, rotated_at = time::now() \
+                     WHERE token_hash = '{}'; }}",
+            axiam_auth::token::hash_refresh_token(&first)
+        ),
+    )
+    .await;
+    assert_eq!(
+        refresh!(f, app, &client, &first),
+        Err("invalid_grant".into())
+    );
+    assert_eq!(refresh_token_rows(&f).await, 3, "the loser wrote its own");
+    assert_eq!(live_refresh_token_rows(&f).await, 0);
+    assert!(refresh!(f, app, &client, &winners).is_err());
+    assert_eq!(replay_responses(&f).await, ["revoked_family"]);
+}
+
+/// A replay's revocation that runs while the successor is being written: it
+/// revokes the predecessor and cannot see the successor yet. The rotation then
+/// finds its predecessor gone and takes the successor back.
+#[actix_web::test]
+async fn ta08_a_successor_written_during_the_revocation_does_not_survive() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let client = refreshing_client(&f, "ta08-revoked-tv").await;
+    let first = enrol_device!(f, app, &client);
+    run(
+        &f,
+        "DEFINE EVENT ta08_revocation ON TABLE oauth2_refresh_token \
+         WHEN $event = 'CREATE' THEN { \
+             UPDATE oauth2_refresh_token SET revoked = true WHERE id != $after.id; }",
+    )
+    .await;
+    assert_eq!(
+        refresh!(f, app, &client, &first),
+        Err("invalid_grant".into())
+    );
+    assert_eq!(refresh_token_rows(&f).await, 2, "the successor was written");
+    assert_eq!(live_refresh_token_rows(&f).await, 0, "and taken back");
+    assert!(
+        replay_responses(&f).await.is_empty(),
+        "a token revoked and not rotated is no replay"
+    );
+}
+
+/// The same races without a stand-in: a replay beside a rotation of the live
+/// token, and one token sent twice at once. However they interleave, nothing
+/// of the family is left.
+#[actix_web::test]
+async fn ta08_no_interleaving_leaves_a_live_token() {
+    let f = setup().await;
+    // A request the limiter refuses never reaches the grant, and a client first
+    // seen late in a minute has little of its allowance left.
+    let app = test_app!(
+        f,
+        RateLimitConfig {
+            token_per_min: 100_000,
+            ..RateLimitConfig::default()
+        }
+    );
+    let client = refreshing_client(&f, "ta08-busy-tv").await;
+    for round in 0..5 {
+        let first = enrol_device!(f, app, &client);
+        let second = refresh!(f, app, &client, &first).unwrap();
+        let (_, replay): (Result<String, String>, Result<String, String>) =
+            tokio::join!(async { refresh!(f, app, &client, &second) }, async {
+                refresh!(f, app, &client, &first)
+            });
+        assert_eq!(replay, Err("invalid_grant".into()));
+        assert_eq!(live_refresh_token_rows(&f).await, 0, "replay, {round}");
+
+        let token = enrol_device!(f, app, &client);
+        let (a, b): (Result<String, String>, Result<String, String>) =
+            tokio::join!(async { refresh!(f, app, &client, &token) }, async {
+                refresh!(f, app, &client, &token)
+            });
+        let refused = Err("invalid_grant".to_owned());
+        assert!(
+            a == refused || b == refused,
+            "one token, two successors: {a:?} {b:?}"
+        );
+        assert_eq!(live_refresh_token_rows(&f).await, 0, "twice, {round}");
+    }
+}
+
+/// A dead token in the hands of another client of the tenant signs nobody out.
+#[actix_web::test]
+async fn ta08_a_replay_by_another_client_leaves_the_device_signed_in() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let client = refreshing_client(&f, "ta08-owner").await;
+    let stranger = refreshing_client(&f, "ta08-stranger").await;
+    let first = enrol_device!(f, app, &client);
+    let second = refresh!(f, app, &client, &first).unwrap();
+    assert_eq!(
+        refresh!(f, app, &stranger, &first),
+        Err("invalid_grant".into())
+    );
+    assert_eq!(replay_responses(&f).await, ["refused_unverified_presenter"]);
+    assert!(refresh!(f, app, &client, &second).is_ok());
 }
 
 const ISSUER: &str = "https://id.test.example";

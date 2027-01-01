@@ -435,6 +435,7 @@ async fn deleting_a_client_revokes_its_refresh_tokens() {
             dpop_jkt: None,
             expires_at: chrono::Utc::now() + chrono::Duration::days(30),
             lineage_id: None,
+            family_id: None,
         })
         .await
         .unwrap();

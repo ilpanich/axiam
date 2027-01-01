@@ -413,6 +413,7 @@ async fn the_session_sweep_is_paged_and_kept_rows_do_not_hold_it_up() {
                     amr: Vec::new(),
                     dpop_jkt: None,
                     lineage_id: Some(session.id),
+                    family_id: None,
                     expires_at: Utc::now() + Duration::days(1),
                 })
                 .await

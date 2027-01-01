@@ -362,6 +362,7 @@ pub async fn get<C: Connection + Clone>(
     request_body = UpdateRole,
     responses(
         (status = 409, description = "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
         (status = 200, description = "Role updated", body = Role),
         (status = 404, description = "Role not found"),
     ),
@@ -419,6 +420,7 @@ pub async fn update<C: Connection + Clone>(
     params(("role_id" = Uuid, Path, description = "Role ID")),
     responses(
         (status = 409, description = "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
         (status = 204, description = "Role deleted"),
         (status = 404, description = "Role not found"),
     ),
@@ -747,6 +749,8 @@ fn require_removed(removed: bool, role_id: Uuid) -> Result<(), AxiamError> {
     request_body = AssignRoleToUserRequest,
     responses(
         (status = 409, description = "`already_exists`: the subject already holds this role on this resource, or tenant-wide when the request names none, whatever `inherit` and `tenant_scope` say; the same role on another resource is another assignment. Or `conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
+        (status = 403, description = "The caller lacks the permission, the approver of the tenant (`grant.pre_assign`) refused, or the role or the user is not of this tenant"),
+        (status = 404, description = "`not_found`: the tenant has no such `resource_id`"),
         (status = 204, description = "Role assigned to user"),
     ),
     security(("bearer" = []), ("service_account" = []))
@@ -828,6 +832,7 @@ pub async fn assign_to_user<C: Connection + Clone>(
     ),
     responses(
         (status = 409, description = "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
         (status = 204, description = "Role unassigned from user"),
         (status = 404, description = "`not_found`: the user does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"),
     ),
@@ -913,8 +918,9 @@ pub async fn unassign_from_user<C: Connection + Clone>(
     request_body = AssignRoleToServiceAccountRequest,
     responses(
         (status = 409, description = "`already_exists`: the subject already holds this role on this resource, or tenant-wide when the request names none, whatever `inherit` and `tenant_scope` say; the same role on another resource is another assignment. Or `conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
+        (status = 403, description = "The caller lacks the permission, the approver of the tenant (`grant.pre_assign`) refused, or the role or the service account is not of this tenant"),
         (status = 204, description = "Role assigned to service account"),
-        (status = 404, description = "Role or service account not found in this tenant"),
+        (status = 404, description = "`not_found`: the tenant has no such `resource_id`"),
     ),
     security(("bearer" = []), ("service_account" = []))
 )]
@@ -999,6 +1005,7 @@ pub async fn assign_to_service_account<C: Connection + Clone>(
     ),
     responses(
         (status = 409, description = "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
         (status = 204, description = "Role unassigned from service account"),
         (status = 404, description = "`not_found`: the service account does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"),
     ),
@@ -1159,6 +1166,8 @@ pub async fn list_service_account_roles<C: Connection + Clone>(
     request_body = AssignRoleToGroupRequest,
     responses(
         (status = 409, description = "`already_exists`: the subject already holds this role on this resource, or tenant-wide when the request names none, whatever `inherit` and `tenant_scope` say; the same role on another resource is another assignment. Or `conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
+        (status = 403, description = "The caller lacks the permission, the approver of the tenant (`grant.pre_assign`) refused, or the role or the group is not of this tenant"),
+        (status = 404, description = "`not_found`: the tenant has no such `resource_id`"),
         (status = 204, description = "Role assigned to group"),
     ),
     security(("bearer" = []), ("service_account" = []))
@@ -1237,6 +1246,7 @@ pub async fn assign_to_group<C: Connection + Clone>(
     ),
     responses(
         (status = 409, description = "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
         (status = 204, description = "Role unassigned from group"),
         (status = 404, description = "`not_found`: the group does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"),
     ),

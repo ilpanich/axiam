@@ -296,6 +296,7 @@ pub struct ResourceSet {
     pub name: String,
     #[serde(rename = "type", default)]
     pub resource_type: String,
+    /// Each name is at most 256 bytes of UTF-8.
     #[serde(default)]
     pub resource_scopes: Vec<String>,
 }
@@ -312,6 +313,7 @@ pub struct ResourceSet {
     tag = "uma",
     request_body = ResourceSet,
     responses(
+        (status = 400, description = "`validation_error`: a name in `resource_scopes` is above 256 bytes"),
         (status = 201, description = "Resource set registered", body = ResourceSet),
         (status = 401, description = "Missing or invalid PAT"),
         (status = 403, description = "Token lacks the uma_protection scope"),
@@ -433,6 +435,7 @@ pub async fn read_resource_set<C: Connection + Clone>(
     params(("id" = Uuid, Path, description = "Resource set id")),
     request_body = ResourceSet,
     responses(
+        (status = 400, description = "`validation_error`: a new name in `resource_scopes` is above 256 bytes"),
         (status = 200, description = "Resource set updated", body = ResourceSet),
         (status = 403, description = "Token lacks the uma_protection scope, or a scope left out is one a role denies something for and the tenant's approver did not consent"),
         (status = 404, description = "No such resource set"),

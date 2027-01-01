@@ -145,6 +145,11 @@ jobs:
       - name: Webhook signature vectors are what their generator computes
         run: python3 scripts/gen-webhook-vectors.py --check
 
+      # CONTRACT 34.21 -- the same for the vectors of contract 1.77. The script
+      # also verifies every stored signature.
+      - name: Conformance vectors are what their generator computes
+        run: python3 scripts/gen-conformance-vectors.py --check
+
       # W5 -- the sign-in page's language list is written down twice: the
       # server's allow-list decides what `ui_locales` can ever select, and the
       # SPA's catalogue decides what can actually be rendered. Drift is silent

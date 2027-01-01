@@ -1486,6 +1486,52 @@ mod declared_refusal_tests {
         );
     }
 
+    /// Contract 1.77: the answers the four-eyes question, the two limits and
+    /// the password-hash gate can give.
+    #[test]
+    fn contract_1_77_answers_are_declared() {
+        let scope = "/api/v1/resources/{resource_id}/scopes/{scope_id}";
+        let asked = [
+            ("put", "/api/v1/permissions/{permission_id}"),
+            ("put", "/api/v1/resources/{resource_id}"),
+            ("delete", "/api/v1/resources/{resource_id}"),
+            ("put", scope),
+            ("delete", scope),
+            ("delete", "/api/v1/network/segments/{id}"),
+        ];
+        assert_declares("403", &asked);
+        assert_declares("409", &asked);
+        assert_declares(
+            "404",
+            &[
+                ("post", "/api/v1/roles/{role_id}/users"),
+                ("post", "/api/v1/roles/{role_id}/groups"),
+                ("post", "/api/v1/roles/{role_id}/service-accounts"),
+            ],
+        );
+        assert_declares(
+            "400",
+            &[
+                ("post", "/api/v1/permissions"),
+                ("put", "/api/v1/permissions/{permission_id}"),
+                ("post", "/api/v1/resources/{resource_id}/scopes"),
+                ("put", scope),
+                ("post", "/uma2/rreg/resource_set"),
+                ("put", "/uma2/rreg/resource_set/{id}"),
+            ],
+        );
+        assert_declares(
+            "503",
+            &[
+                ("post", "/api/v1/users"),
+                ("post", "/api/v1/admin/bootstrap"),
+                ("post", "/api/v1/account-lock-reports/{report_id}/unlock"),
+                ("post", "/api/v1/auth/federation/oidc/callback"),
+                ("post", "/api/v1/auth/federation/oauth2/callback"),
+            ],
+        );
+    }
+
     #[test]
     fn role_and_permission_writes_declare_409_stale_version() {
         assert_declares("409", STALE);

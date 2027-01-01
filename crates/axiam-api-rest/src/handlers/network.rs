@@ -1296,7 +1296,9 @@ async fn name_the_stranded_profile<C: Connection + Clone>(
         (status = 404, description = "No such segment in this tenant"),
         (status = 409, description = "`reason_code` `stale_version`: the segment changed since \
                                       `version` was read (a reply profile written on it since \
-                                      counts); or `has_children`: it has child resources",
+                                      counts); or `has_children`: it has child resources; or \
+                                      no `reason_code`: the denies for its scopes changed \
+                                      while the approver was asked",
          body = NetworkConflictResponse),
         (status = 429, description = "Rate limit"),
     ),

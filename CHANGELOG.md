@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Breaking.** **SDK contract 1.77 (TA-40).** What the eleven SDKs owe after this release's security work:
+  `ES384` beside `EdDSA`, each algorithm bound to its key type; `https` only, loopback excepted, with no opt-out;
+  a reactor's size and depth limits before the signature, which covers the received bytes; drift of a grant's
+  effect and scopes in a management manifest; guards on a type are inherited; ids that are not UUIDs refused
+  without a request; and the rest of CONTRACT §34.21. New: `sdks/conformance-vectors.json`, test vectors for
+  these clauses, with `scripts/gen-conformance-vectors.py`. The OpenAPI file now declares the limits and the
+  `400`, `403`, `404`, `409` and `503` answers it lacked. The server's behaviour does not change; an
+  application has to act when it takes the SDK release that implements 1.77.
 - **The device and CIBA approval pages name the requested service (TA-76).** When a request carries an RFC 8707
   `resource`, `GET /api/v1/device/verify` and the CIBA request and pending-list answers return it (a new optional
   field) and the approval page shows it, so a person sees what the token will be for before approving.

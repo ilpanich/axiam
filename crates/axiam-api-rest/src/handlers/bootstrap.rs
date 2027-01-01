@@ -340,6 +340,7 @@ async fn check_baseline_password<C: Connection + Clone>(
         (status = 403, description = "Bootstrap gate not satisfied: missing, invalid or consumed setup token, or email mismatch (one undifferentiated reason). Also the answer to any call after a successful bootstrap"),
         (status = 409, description = "A concurrent bootstrap with the same setup token won the race"),
         (status = 429, description = "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"),
+        (status = 503, description = "`service_unavailable`: the password-hash gate gave no permit within the bounded wait. Retry later"),
     )
 )]
 pub async fn bootstrap<C: Connection + Clone>(

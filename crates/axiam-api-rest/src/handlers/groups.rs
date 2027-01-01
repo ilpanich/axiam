@@ -223,6 +223,8 @@ pub async fn delete<C: Connection + Clone>(
     params(("group_id" = Uuid, Path, description = "Group ID")),
     request_body = AddMemberRequest,
     responses(
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
+        (status = 409, description = "`conflict`: the members of the group changed while the approver was asked; send the request again"),
         (status = 204, description = "Member added"),
     ),
     security(("bearer" = []), ("service_account" = []))
@@ -354,9 +356,10 @@ pub async fn remove_member<C: Connection + Clone>(
     params(("group_id" = Uuid, Path, description = "Group ID")),
     request_body = AddServiceAccountMemberRequest,
     responses(
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
         (status = 204, description = "Service account added to the group"),
         (status = 404, description = "Group or service account not found in this tenant"),
-        (status = 409, description = "Already a member"),
+        (status = 409, description = "Already a member, or the members of the group changed while the approver was asked"),
     ),
     security(("bearer" = []), ("service_account" = []))
 )]

@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.9.0",
-    "x-axiam-spec-digest": "sha256:2aadddb2d029541f698a4a5d1e715ab6ec265da91b8fadf5e1d24ce3a2db6bd8"
+    "x-axiam-spec-digest": "sha256:59d2aabebff0be78d9e184411ec86d2bdaf7193d3d429b7f03583224ab4915fb"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -543,7 +543,7 @@
           "users"
         ],
         "summary": "`POST /api/v1/account-lock-reports/{report_id}/unlock`",
-        "description": "Unlocks the account of an open report, sending the password reset to the\naddress the reviewer chose (`outcome`, O-7b D-b): the report's `old_email`\n(`restore_previous`) or its `new_email` (`reject_report`), and no other.\nIn order: the lock's credential wipe is completed (every TOTP secret and\nWebAuthn credential, every session and refresh token); the account is put\non the chosen address, marked verified, its password replaced by an\nunusable one, and a `Locked` account returned to the status it had before\nthe report: `Inactive` or `Locked` stay so, any other status and one that\nwas not recorded become `Active`. An account whose erasure is pending stays\n`Inactive`, and cancelling the erasure restores that status. An account that\nhad no password of its own still has none. The report is resolved\nLAST (L3), so an unlock that fails part-way leaves it open and can simply\nbe retried; then the reset mail is sent.",
+        "description": "Unlocks the account of an open report, sending the password reset to the\naddress the reviewer chose (`outcome`, O-7b D-b): the report's `old_email`\n(`restore_previous`) or its `new_email` (`reject_report`), and no other.\nIn order: the lock's credential wipe is completed (every TOTP secret and\nWebAuthn credential, every session and refresh token); then, in one\ntransaction that requires the report to be open, the account is put\non the chosen address, marked verified, its password replaced by an\nunusable one, and a `Locked` account returned to the status it had before\nthe report: `Inactive` or `Locked` stay so, any other status and one that\nwas not recorded become `Active`. An account whose erasure is pending stays\n`Inactive`, and cancelling the erasure restores that status. An account that\nhad no password of its own still has none, and the report is resolved. An\nunlock that fails before that transaction committed leaves the report open\nand can simply be retried; one that loses to another reviewer changes\nnothing and answers `409`. Then the reset mail is sent.",
         "operationId": "unlock",
         "parameters": [
           {
@@ -589,6 +589,9 @@
           },
           "409": {
             "description": "`conflict`: the report is already resolved, or the address `outcome` chose belongs to another account of the tenant (use the other outcome or resolve the conflict first); the report stays open"
+          },
+          "503": {
+            "description": "`service_unavailable`: the password-hash gate gave no permit within the bounded wait. Retry later"
           }
         },
         "security": [
@@ -732,7 +735,7 @@
           "gdpr"
         ],
         "summary": "`DELETE /api/v1/account/consents/oidc-scopes/{client_id}` — withdraw.",
-        "description": "Art. 7(3): as easy to withdraw as to give. One call, no grace period, no\nconfirmation step, and it takes effect on the **next UserInfo call with the\ntoken the relying party already holds** — not on the next token. That is\nthe property T8.4 asserts, and it is why the release gate re-reads the\nrecord on every call rather than trusting the one taken at authorization.\n\nWithdraws every scope set consented to for this relying party, not one of\nthem: a subject saying \"stop giving my address to this app\" does not mean\n\"stop giving it under the two-scope record but carry on under the\none-scope one\".\n\nAnswers `200` whether or not anything was there, and says how many records\nwent. A subject who withdraws twice is not told off, and an attacker who\nguesses `client_id`s learns nothing from the status code — though they\nwould have to be the subject to ask at all.\n\nA [`ConsoleSignIn`], like the grant: withdrawing is the person's own act\ntoo, and a relying party holding one of its user's tokens must not be able\nto strip a consent the user gave another client (T-447, S-3).",
+        "description": "Art. 7(3): as easy to withdraw as to give. One call, no grace period, no\nconfirmation step, and it takes effect on the **next UserInfo call with the\ntoken the relying party already holds** — not on the next token. That is\nthe property T8.4 asserts, and it is why the release gate re-reads the\nrecord on every call rather than trusting the one taken at authorization.\n\nFor a client that registered itself the consent is what lets it act for the\nuser at all, so its grants from this user end too (TA-19): refresh tokens,\nand codes, device grants and CIBA requests not redeemed yet. An access token\nalready issued works until it expires. An administrator's client keeps its\ngrants, as its access never rested on the consent.\n\nWithdraws every scope set consented to for this relying party, not one of\nthem: a subject saying \"stop giving my address to this app\" does not mean\n\"stop giving it under the two-scope record but carry on under the\none-scope one\".\n\nAnswers `200` whether or not anything was there, and says how many records\nwent. A subject who withdraws twice is not told off, and an attacker who\nguesses `client_id`s learns nothing from the status code — though they\nwould have to be the subject to ask at all. A `503` means that it did not\nget through: repeating the call completes it, even if no record is left.\n\nA [`ConsoleSignIn`], like the grant: withdrawing is the person's own act\ntoo, and a relying party holding one of its user's tokens must not be able\nto strip a consent the user gave another client (T-447, S-3).",
         "operationId": "withdraw_oidc_scope_consent",
         "parameters": [
           {
@@ -754,6 +757,9 @@
           },
           "403": {
             "description": "The token is not a console sign-in's: AXIAM minted it for an OAuth2 client"
+          },
+          "503": {
+            "description": "The withdrawal could not be completed; repeat the request"
           }
         },
         "security": [
@@ -911,13 +917,19 @@
             }
           },
           "400": {
-            "description": "Invalid request (missing required fields)"
+            "description": "Invalid request (missing required fields, or a password the default password policy refuses)"
           },
           "403": {
             "description": "Bootstrap gate not satisfied: missing, invalid or consumed setup token, or email mismatch (one undifferentiated reason). Also the answer to any call after a successful bootstrap"
           },
           "409": {
             "description": "A concurrent bootstrap with the same setup token won the race"
+          },
+          "429": {
+            "description": "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"
+          },
+          "503": {
+            "description": "`service_unavailable`: the password-hash gate gave no permit within the bounded wait. Retry later"
           }
         }
       }
@@ -1372,6 +1384,152 @@
         ]
       }
     },
+    "/api/v1/audit-logs/system/verify": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "`GET /api/v1/audit-logs/system/verify`",
+        "description": "As `GET /api/v1/audit-logs/verify`, for the system entries of the caller's\norganization, with the access rules of `GET /api/v1/audit-logs/system`. The\nsystem entries that name no organization are verified on the server, with\n`axiam-server verify-audit`.",
+        "operationId": "verify_system",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The first time to look at; without it, the oldest row.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The last time to look at; without it, the newest row.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `next_cursor` of the answer before.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What is wrong with the part that was looked at",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditVerification"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed time or cursor"
+          },
+          "403": {
+            "description": "The caller is not an organization-level principal, is one whose role assignments are restricted to particular tenants, or lacks `audit_logs:list_system`"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/audit-logs/verify": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "`GET /api/v1/audit-logs/verify`",
+        "description": "Compares the tenant's audit log with its signatures: names every signed\nentry that was changed or deleted, every entry that was inserted, and every\nsigned batch that was changed or removed. One call looks at a bounded part;\npass `next_cursor` back as `cursor` for the next.\n\nNot seen: a change of who acted, on what and from where, which the\nsignatures leave out for the right to erasure, and the removal of the newest\nbatches, which `head` shows against an earlier answer.\n\nRequires `audit_logs:list`. The answer holds ids, times and counts of\nentries that permission reads in full, so it has none of its own.",
+        "operationId": "verify",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The first time to look at; without it, the oldest row.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The last time to look at; without it, the newest row.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `next_cursor` of the answer before.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What is wrong with the part that was looked at",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditVerification"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed time or cursor"
+          },
+          "403": {
+            "description": "The caller lacks `audit_logs:list`"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/auth/account/delete/cancel": {
       "get": {
         "tags": [
@@ -1612,6 +1770,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`service_unavailable`: the first sign-in creates the account, and the password-hash gate gave no permit within the bounded wait. Start the sign-in again later"
           }
         }
       }
@@ -1695,6 +1856,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`service_unavailable`: the first sign-in creates the account, and the password-hash gate gave no permit within the bounded wait. Start the sign-in again later"
           }
         }
       }
@@ -1721,6 +1885,47 @@
         "responses": {
           "303": {
             "description": "Redirect to the SPA with a single-use handoff code; with `error=account_exists`, `state` and, when the provider can be linked to the existing account, `axiam_link_offer`; for a step-up at a linked provider, to its redirect URI with `state` and `code`, or with `state` and `error`"
+          },
+          "401": {
+            "description": "State not found or expired"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/federation/oidc/callback/form/{config_id}": {
+      "post": {
+        "tags": [
+          "federation-sso"
+        ],
+        "summary": "`POST /api/v1/auth/federation/oidc/callback/form/{config_id}`",
+        "description": "[`oidc_form_callback_public`] at the URL a provider has for itself (T-65).",
+        "operationId": "oidc_provider_form_callback_public",
+        "parameters": [
+          {
+            "name": "config_id",
+            "in": "path",
+            "description": "The provider this URL is registered at",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "application/x-www-form-urlencoded with `state`, `code`, and optionally `iss` and Apple's `user`",
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "303": {
+            "description": "As at the shared form callback; with `error=provider_mismatch` when the answer is not from the provider the sign-in was started at, which can then still be finished"
           },
           "401": {
             "description": "State not found or expired"
@@ -1969,6 +2174,7 @@
           "auth"
         ],
         "summary": "`POST /api/v1/auth/mfa/confirm`",
+        "description": "Make the enrolled authenticator app the account's. Takes the current\npassword, and on an account that already has a second factor a proof of it\n(`factor_proof`). Ends the account's other sessions and OAuth2 refresh\ntokens, and mails the account.",
         "operationId": "confirm_mfa",
         "requestBody": {
           "content": {
@@ -1992,13 +2198,16 @@
             }
           },
           "400": {
-            "description": "`validation_error`: `current_password` is missing (required for every factor, the first included, unless the account's password is held by a directory)"
+            "description": "`validation_error`: `current_password` is missing (required for every factor, the first included; a directory account sends its directory password)"
           },
           "401": {
-            "description": "Unauthorized, a wrong TOTP code, or a wrong `current_password`"
+            "description": "Unauthorized, a wrong TOTP code, a wrong `current_password`, or a `factor_proof` that is wrong, used or expired"
           },
           "403": {
-            "description": "`authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"
+            "description": "`step_up_required` with `reason_code` `second_factor`: the account has a second factor and `factor_proof` is missing. `step_up_required` without one, or `step_up_unavailable`: the account has no password and confirms with a `step_up_token`, or cannot. `authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"
+          },
+          "500": {
+            "description": "The authenticator is active, but ending the other sessions or revoking the refresh tokens failed"
           }
         },
         "security": [
@@ -2378,6 +2587,9 @@
         "responses": {
           "200": {
             "description": "Verification email enqueued"
+          },
+          "429": {
+            "description": "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"
           }
         }
       }
@@ -2511,6 +2723,9 @@
           },
           "400": {
             "description": "Invalid or expired token"
+          },
+          "429": {
+            "description": "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"
           }
         }
       }
@@ -2664,7 +2879,7 @@
           "webauthn"
         ],
         "summary": "`POST /api/v1/auth/webauthn/register/finish`",
-        "description": "Complete a WebAuthn passkey registration ceremony.\n\nX3 wave 3: routes through\n[`WebauthnService::finish_registration_for_policy`], which dispatches on\nwhich ceremony the state token was minted for and re-checks it against\nthe policy **currently** in force (see that method's docs for why a\npolicy tightened mid-ceremony still denies).",
+        "description": "Complete a WebAuthn passkey registration ceremony.\n\nX3 wave 3: routes through\n[`WebauthnService::finish_registration_for_policy`], which dispatches on\nwhich ceremony the state token was minted for and re-checks it against\nthe policy **currently** in force (see that method's docs for why a\npolicy tightened mid-ceremony still denies).\n\nEnds the account's other sessions and OAuth2 refresh tokens, and mails the\naccount (TA-30).",
         "operationId": "finish_registration",
         "requestBody": {
           "content": {
@@ -2688,13 +2903,16 @@
             }
           },
           "400": {
-            "description": "`validation_error`: `current_password` is missing (required for every factor, the first included, unless the account's password is held by a directory)"
+            "description": "`validation_error`: `current_password` is missing (required for every factor, the first included; a directory account sends its directory password)"
           },
           "401": {
-            "description": "Unauthorized, or a wrong `current_password`"
+            "description": "Unauthorized, a wrong `current_password`, or a `factor_proof` that is wrong, used or expired"
           },
           "403": {
-            "description": "Denied by the tenant's attestation policy (this security key model is not permitted by your organization), or `authorization_denied`: a console sign-in is required and this token was minted for an OAuth2 client"
+            "description": "Denied by the tenant's attestation policy (this security key model is not permitted by your organization); `step_up_required` with `reason_code` `second_factor`: the account has a second factor and `factor_proof` is missing; `step_up_required` without one, or `step_up_unavailable`: the account has no password and confirms with a `step_up_token`, or cannot; or `authorization_denied`: a console sign-in is required and this token was minted for an OAuth2 client"
+          },
+          "500": {
+            "description": "The credential is registered, but ending the other sessions or revoking the refresh tokens failed"
           }
         },
         "security": [
@@ -2822,6 +3040,39 @@
         }
       }
     },
+    "/api/v1/auth/webauthn/step-up/start": {
+      "post": {
+        "tags": [
+          "webauthn"
+        ],
+        "summary": "`POST /api/v1/auth/webauthn/step-up/start`",
+        "description": "Begin the ceremony that proves a passkey or security key of the caller's\naccount, for a request that changes the account's factors or providers. The\nanswer goes into `factor_proof` of that request. Opens no session.",
+        "operationId": "start_factor_step_up",
+        "responses": {
+          "200": {
+            "description": "Authentication challenge",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartAuthenticationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized, or the account has no passkey or security key"
+          },
+          "403": {
+            "description": "`authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/authz/check": {
       "post": {
         "tags": [
@@ -2850,6 +3101,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "An action or scope above 256 bytes"
           },
           "401": {
             "description": "Unauthenticated"
@@ -2896,6 +3150,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "More than 100 checks, or an action or scope above 256 bytes"
           },
           "401": {
             "description": "Unauthenticated"
@@ -3595,6 +3852,10 @@
                           "has_bundled_mark",
                           "allow_sha1_signatures",
                           "manages_accounts",
+                          "shared_callback_url",
+                          "shared_callback_url_available",
+                          "enforce_idp_issuer",
+                          "extra_acs_urls",
                           "created_at",
                           "updated_at"
                         ],
@@ -3667,6 +3928,17 @@
                           "enabled": {
                             "type": "boolean"
                           },
+                          "enforce_idp_issuer": {
+                            "type": "boolean",
+                            "description": "SAML only: whether a response with another issuer is refused. `false`\nfor a provider from before 1.10.0 until it is turned on."
+                          },
+                          "extra_acs_urls": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "SAML only: the ACS URLs outside AXIAM the signed-in link may use."
+                          },
                           "has_bundled_mark": {
                             "type": "boolean",
                             "description": "Whether AXIAM ships this provider's own mark. When true the button uses\nit and `button_icon` is refused; when false the button reads\n\"Sign in with <provider>\" and may carry a custom icon."
@@ -3674,6 +3946,13 @@
                           "id": {
                             "type": "string",
                             "format": "uuid"
+                          },
+                          "idp_entity_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "SAML only: the IdP's entity ID; `null` until the metadata was fetched."
                           },
                           "idp_metadata_signing_cert_pem": {
                             "type": [
@@ -3727,6 +4006,14 @@
                               "type": "string"
                             },
                             "description": "Scopes as stored. Empty means \"use the per-kind default\"; see\n`effective_scopes`."
+                          },
+                          "shared_callback_url": {
+                            "type": "boolean",
+                            "description": "Whether the provider returns the browser to the callback URL that\nproviders from before 1.10.0 share, instead of to its own."
+                          },
+                          "shared_callback_url_available": {
+                            "type": "boolean",
+                            "description": "Whether `shared_callback_url` may be turned on."
                           },
                           "tenant_id": {
                             "type": "string",
@@ -3826,6 +4113,18 @@
         ],
         "summary": "`GET /api/v1/federation-configs/callback-urls`",
         "operationId": "federation_callback_urls",
+        "parameters": [
+          {
+            "name": "config_id",
+            "in": "query",
+            "description": "Also answer the callback URLs this provider has for itself",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The redirect / callback URLs to register at an identity provider, built from this deployment's issuer and SPA origins",
@@ -4017,7 +4316,7 @@
           "federation"
         ],
         "summary": "`DELETE /api/v1/federation-links/{id}`",
-        "description": "An administrator's unlink. It keeps no last-way-in rule — an administrator\nmay remove an account's only sign-in method, for instance to cut off a\ncompromised provider account — and its audit row\n(`federation.identity_unlinked`, `by_administrator: true`) records that the\nrule was not applied (U-bundle review L3).",
+        "description": "An administrator's unlink. It keeps no last-way-in rule — an administrator\nmay remove an account's only sign-in method, for instance to cut off a\ncompromised provider account — and its audit row\n(`federation.identity_unlinked`, `by_administrator: true`) records that the\nrule was not applied (U-bundle review L3). Ends the sessions and OAuth2\nrefresh tokens of the account, so that the provider account cut off keeps\nnone (TA-30).",
         "operationId": "delete_link",
         "parameters": [
           {
@@ -4037,6 +4336,9 @@
           },
           "404": {
             "description": "Federation link not found"
+          },
+          "500": {
+            "description": "Link deleted, but ending the account's sessions or revoking its refresh tokens failed"
           }
         },
         "security": [
@@ -4082,7 +4384,7 @@
             "description": "Wrong current password, or provider not available"
           },
           "403": {
-            "description": "Not a console sign-in, or the account has no password of its own (`step_up_required` or `step_up_unavailable`): this operation takes no step-up token, `/api/v1/users/me/federation-links/start` does"
+            "description": "Not a console sign-in, or the account has no password of its own (`step_up_required` or `step_up_unavailable`): this operation takes no step-up token, `/api/v1/users/me/federation-links/start` does; or `step_up_required` with `reason_code` `second_factor`: the account has a second factor and `factor_proof` is missing"
           }
         },
         "security": [
@@ -4635,6 +4937,12 @@
         "responses": {
           "204": {
             "description": "Member added"
+          },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
+          },
+          "409": {
+            "description": "`conflict`: the members of the group changed while the approver was asked; send the request again"
           }
         },
         "security": [
@@ -4921,11 +5229,14 @@
           "204": {
             "description": "Service account added to the group"
           },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
+          },
           "404": {
             "description": "Group or service account not found in this tenant"
           },
           "409": {
-            "description": "Already a member"
+            "description": "Already a member, or the members of the group changed while the approver was asked"
           }
         },
         "security": [
@@ -6043,7 +6354,7 @@
             "description": "No such segment in this tenant"
           },
           "409": {
-            "description": "`reason_code` `stale_version`: the segment changed since `version` was read (a reply profile written on it since counts); or `has_children`: it has child resources",
+            "description": "`reason_code` `stale_version`: the segment changed since `version` was read (a reply profile written on it since counts); or `has_children`: it has child resources; or no `reason_code`: the denies for its scopes changed while the approver was asked",
             "content": {
               "application/json": {
                 "schema": {
@@ -6517,6 +6828,17 @@
                           "id": {
                             "type": "string",
                             "format": "uuid"
+                          },
+                          "id_token_signed_response_alg": {
+                            "oneOf": [
+                              {
+                                "$ref": "#/components/schemas/TokenSigningAlg",
+                                "description": "#1109 — the algorithm of this client's ID and logout tokens; absent when\nit has none registered and gets the deployment's."
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
                           "jwks": {
                             "type": [
@@ -7664,6 +7986,9 @@
           },
           "404": {
             "description": "CA certificate not found"
+          },
+          "409": {
+            "description": "The organization already has 32 flagged CAs that are active and in date. Those keep their flag; un-flag one to flag another"
           }
         },
         "security": [
@@ -9111,6 +9436,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`validation_error`: `action` is above 256 bytes"
           }
         },
         "security": [
@@ -9205,8 +9533,17 @@
               }
             }
           },
+          "400": {
+            "description": "`validation_error`: `action` is above 256 bytes"
+          },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
+          },
           "404": {
             "description": "Permission not found"
+          },
+          "409": {
+            "description": "`conflict`: the `action` changed while the approver was asked; send the request again"
           }
         },
         "security": [
@@ -9239,6 +9576,9 @@
         "responses": {
           "204": {
             "description": "Permission deleted"
+          },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
           },
           "404": {
             "description": "Permission not found"
@@ -9912,7 +10252,7 @@
             "description": "The merged registration would be enabled in the minimal profile (AXIAM__AMQP__ENABLED=false), which has no reactor transport"
           },
           "503": {
-            "description": "An enabled registration is refused: this build composes no reactor transport, or its mode is listen, which nothing is dispatched to"
+            "description": "An enabled registration is refused: this build composes no reactor transport, or its mode is listen, which nothing is dispatched to; or other updates kept coming first (repeat the request)"
           }
         },
         "security": [
@@ -10213,8 +10553,14 @@
               }
             }
           },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "409": {
+            "description": "`conflict`: the parent changed while the approver was asked; send the request again"
           }
         },
         "security": [
@@ -10248,8 +10594,14 @@
           "204": {
             "description": "Resource deleted"
           },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
+          },
           "404": {
             "description": "Resource not found"
+          },
+          "409": {
+            "description": "`conflict`: the denies for a scope of this resource changed while the approver was asked; send the request again"
           }
         },
         "security": [
@@ -10431,6 +10783,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`validation_error`: `name` is above 256 bytes"
+          },
+          "404": {
+            "description": "The tenant has no such resource"
           }
         },
         "security": [
@@ -10545,8 +10903,17 @@
               }
             }
           },
+          "400": {
+            "description": "`validation_error`: `name` is above 256 bytes"
+          },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
+          },
           "404": {
             "description": "Scope not found"
+          },
+          "409": {
+            "description": "`conflict`: the `name` changed while the approver was asked; send the request again"
           }
         },
         "security": [
@@ -10590,8 +10957,14 @@
           "204": {
             "description": "Scope deleted"
           },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
+          },
           "404": {
             "description": "Scope not found"
+          },
+          "409": {
+            "description": "`conflict`: the denies for this scope changed while the approver was asked; send the request again"
           }
         },
         "security": [
@@ -10687,7 +11060,7 @@
                           },
                           "is_global": {
                             "type": "boolean",
-                            "description": "Global roles grant permissions across all resources."
+                            "description": "A global role applies to every resource, whatever resource its\nassignment names: in the tenant it is assigned in and, assigned in the\norganization scope, in every tenant of the organization that the\nassignment's `tenant_scope` admits."
                           },
                           "name": {
                             "type": "string"
@@ -10853,6 +11226,9 @@
               }
             }
           },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
+          },
           "404": {
             "description": "Role not found"
           },
@@ -10897,6 +11273,9 @@
         "responses": {
           "204": {
             "description": "Role deleted"
+          },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
           },
           "404": {
             "description": "Role not found"
@@ -10998,6 +11377,12 @@
           "204": {
             "description": "Role assigned to group"
           },
+          "403": {
+            "description": "The caller lacks the permission, the approver of the tenant (`grant.pre_assign`) refused, or the role or the group is not of this tenant"
+          },
+          "404": {
+            "description": "`not_found`: the tenant has no such `resource_id`"
+          },
           "409": {
             "description": "`already_exists`: the subject already holds this role on this resource, or tenant-wide when the request names none, whatever `inherit` and `tenant_scope` say; the same role on another resource is another assignment. Or `conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
             "content": {
@@ -11064,6 +11449,9 @@
         "responses": {
           "204": {
             "description": "Role unassigned from group"
+          },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
           },
           "404": {
             "description": "`not_found`: the group does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"
@@ -11164,6 +11552,9 @@
           "204": {
             "description": "Permission granted to role"
           },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
+          },
           "409": {
             "description": "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
             "content": {
@@ -11217,6 +11608,9 @@
         "responses": {
           "204": {
             "description": "Permission revoked from role"
+          },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
           },
           "409": {
             "description": "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
@@ -11314,8 +11708,11 @@
           "204": {
             "description": "Role assigned to service account"
           },
+          "403": {
+            "description": "The caller lacks the permission, the approver of the tenant (`grant.pre_assign`) refused, or the role or the service account is not of this tenant"
+          },
           "404": {
-            "description": "Role or service account not found in this tenant"
+            "description": "`not_found`: the tenant has no such `resource_id`"
           },
           "409": {
             "description": "`already_exists`: the subject already holds this role on this resource, or tenant-wide when the request names none, whatever `inherit` and `tenant_scope` say; the same role on another resource is another assignment. Or `conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
@@ -11383,6 +11780,9 @@
         "responses": {
           "204": {
             "description": "Role unassigned from service account"
+          },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
           },
           "404": {
             "description": "`not_found`: the service account does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"
@@ -11484,6 +11884,12 @@
           "204": {
             "description": "Role assigned to user"
           },
+          "403": {
+            "description": "The caller lacks the permission, the approver of the tenant (`grant.pre_assign`) refused, or the role or the user is not of this tenant"
+          },
+          "404": {
+            "description": "`not_found`: the tenant has no such `resource_id`"
+          },
           "409": {
             "description": "`already_exists`: the subject already holds this role on this resource, or tenant-wide when the request names none, whatever `inherit` and `tenant_scope` say; the same role on another resource is another assignment. Or `conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
             "content": {
@@ -11550,6 +11956,9 @@
         "responses": {
           "204": {
             "description": "Role unassigned from user"
+          },
+          "403": {
+            "description": "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"
           },
           "404": {
             "description": "`not_found`: the user does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"
@@ -12852,7 +13261,7 @@
           "directory"
         ],
         "summary": "`POST /api/v1/tenants/{tenant_id}/directory/links` — link a local account to\nits directory entry (D-28).",
-        "description": "The directory resolves the entry from the account's own username; the caller\nsupplies only the account. Marks the account, deletes its WebAuthn\ncredentials and federation links, revokes its `User`-type certificates and\nthen all its sessions\nand OAuth2 refresh tokens (TOTP is kept): **the owner is signed out\neverywhere**. Idempotent: an account already linked to that entry gets `200`\nwith `was_already_linked: true` and the revocations run again.",
+        "description": "The directory resolves the entry from the account's own username; the caller\nsupplies only the account. Marks the account, deletes its WebAuthn\ncredentials and federation links, revokes its `User`-type certificates and\nthen all its sessions\nand OAuth2 refresh tokens (TOTP is kept; without it MFA is switched off,\nbecause no second factor is left): **the owner is signed out everywhere**. Idempotent: an account already linked to that entry gets `200`\nwith `was_already_linked: true` and the revocations run again.",
         "operationId": "link_account",
         "parameters": [
           {
@@ -12900,7 +13309,7 @@
             "description": "No enabled directory, the entry is linked to another account, or the account to a different entry"
           },
           "503": {
-            "description": "The directory cannot be asked"
+            "description": "The directory cannot be asked, or the password-hash gate gave no permit within the bounded wait. Retry later"
           }
         },
         "security": [
@@ -15011,6 +15420,12 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "`conflict`: `username` or `email` is another account's username or address"
+          },
+          "503": {
+            "description": "`service_unavailable`: the password-hash gate gave no permit within the bounded wait. Retry later"
           }
         },
         "security": [
@@ -15129,7 +15544,7 @@
             "description": "Wrong current password, or a step-up token that is unknown, spent or expired; with `state`, an attempt that is unknown, expired, used or another's, or an ID token or sign-in from before its start"
           },
           "403": {
-            "description": "The account has no password of its own: `step_up_required` (confirm at a linked provider, `/step-up/start`) or `step_up_unavailable` (with `reason_code`; `message` says what to do instead). `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it is linked to a provider that manages its accounts"
+            "description": "The account has no password of its own: `step_up_required` (confirm at a linked provider, `/step-up/start`) or `step_up_unavailable` (with `reason_code`; `message` says what to do instead). `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it is linked to a provider that manages its accounts. `step_up_required` with `reason_code` `second_factor`: the account has a second factor and `factor_proof` is missing"
           },
           "409": {
             "description": "The provider identity is linked to another account"
@@ -15221,7 +15636,7 @@
             "description": "The offer cannot be used (`reason_code` `link_offer_invalid`), or, without a `reason_code`, the password or the step-up token is wrong"
           },
           "403": {
-            "description": "`step_up_required` with `reason_code` `current_password`: send the current password. `step_up_required` without one: confirm by a new sign-in at a linked provider. `step_up_unavailable`: neither is possible, or, with `reason_code` `managed_by_provider`, only an administrator changes the account's providers. The offer stays"
+            "description": "`step_up_required` with `reason_code` `current_password`: send the current password. `step_up_required` without one: confirm by a new sign-in at a linked provider. `step_up_required` with `reason_code` `second_factor`: send `factor_proof` as well. `step_up_unavailable`: neither is possible, or, with `reason_code` `managed_by_provider`, only an administrator changes the account's providers. The offer stays"
           },
           "409": {
             "description": "`reason_code` `signed_in_to_another_account`: the session is not the account's, and the offer stays. Without one: the provider account is linked to another account"
@@ -15270,7 +15685,7 @@
             "description": "Wrong current password, or a step-up token that is unknown, spent or expired"
           },
           "403": {
-            "description": "The account has no password of its own: `step_up_required` (confirm at a linked provider, `/step-up/start`) or `step_up_unavailable` (with `reason_code`; `message` says what to do instead). `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it is linked to a provider that manages its accounts"
+            "description": "The account has no password of its own: `step_up_required` (confirm at a linked provider, `/step-up/start`) or `step_up_unavailable` (with `reason_code`; `message` says what to do instead). `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it is linked to a provider that manages its accounts. `step_up_required` with `reason_code` `second_factor`: the account has a second factor and `factor_proof` is missing"
           },
           "404": {
             "description": "No such provider for the caller's tenant"
@@ -15332,7 +15747,7 @@
           "federation"
         ],
         "summary": "`POST /api/v1/users/me/federation-links/step-up/start`",
-        "description": "Confirm a change to the caller's links by signing in again at a provider\nthat is already linked. For an account without a password of its own; any\nother uses its password. Sets the browser-binding cookie; the browser comes\nback to `redirect_uri` with `code` and `state`, for `/step-up/complete`.",
+        "description": "Confirm a change to the caller's links or second factors by signing in\nagain at a provider that is already linked. For an account without a password of its own; any\nother uses its password. Sets the browser-binding cookie; the browser comes\nback to `redirect_uri` with `code` and `state`, for `/step-up/complete`.",
         "operationId": "start_step_up",
         "requestBody": {
           "content": {
@@ -15378,7 +15793,7 @@
           "federation"
         ],
         "summary": "`DELETE /api/v1/users/me/federation-links/{link_id}`",
-        "description": "Remove one of the caller's own provider links. Requires the caller's\ncurrent password or a step-up token, as a link does (U-bundle review L3), and mails the\naccount. Refused with `409` when it is the account's last way to sign in.",
+        "description": "Remove one of the caller's own provider links. Requires the caller's\ncurrent password or a step-up token, as a link does (U-bundle review L3), and mails the\naccount. Refused with `409` when it is the account's last way to sign in.\nEnds the account's other sessions and its OAuth2 refresh tokens: a session\ndoes not say which provider it came through (TA-30).",
         "operationId": "unlink",
         "parameters": [
           {
@@ -15413,13 +15828,16 @@
             "description": "Wrong current password, or a step-up token that is unknown, spent or expired"
           },
           "403": {
-            "description": "The account has no password of its own: `step_up_required` (confirm at a linked provider, `/step-up/start`) or `step_up_unavailable` (with `reason_code`; `message` says what to do instead). `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it is linked to a provider that manages its accounts"
+            "description": "The account has no password of its own: `step_up_required` (confirm at a linked provider, `/step-up/start`) or `step_up_unavailable` (with `reason_code`; `message` says what to do instead). `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it is linked to a provider that manages its accounts. `step_up_required` with `reason_code` `second_factor`: the account has a second factor and `factor_proof` is missing"
           },
           "404": {
             "description": "No such link on the caller's account"
           },
           "409": {
             "description": "It is the account's last way to sign in"
+          },
+          "500": {
+            "description": "Unlinked, but ending the other sessions or revoking the refresh tokens failed"
           }
         },
         "security": [
@@ -15500,6 +15918,7 @@
           "users"
         ],
         "summary": "`PUT /api/v1/users/{user_id}`",
+        "description": "`metadata` is merged into the stored object (RFC 7386): an absent key keeps\nits value, `null` removes it. On the own account the keys a provisioning\nsource writes (`scim`, `oidc`, `federation_config_id`, `external_subject`,\n`provisioned_by`) are ignored, and `username` cannot be changed once SCIM or\na directory serves the tenant.",
         "operationId": "update",
         "parameters": [
           {
@@ -15535,19 +15954,19 @@
             }
           },
           "400": {
-            "description": "`validation_error`, including a self-service email change without `current_password`, and `status: Deleted` or `status: Anonymized`, which only a deletion or an erasure sets"
+            "description": "`validation_error`, including a self-service email change without `current_password`, a change of one's own `username` in a tenant served by SCIM or a directory, a `metadata` that is no object, and `status: Deleted` or `status: Anonymized`, which only a deletion or an erasure sets"
           },
           "401": {
             "description": "A self-service email change with a wrong `current_password`"
           },
           "403": {
-            "description": "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"
+            "description": "Missing `users:update` on another user, or missing `users:admin` to change the status of a `Locked` account to another one, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"
           },
           "404": {
             "description": "User not found"
           },
           "409": {
-            "description": "`conflict`: `status: Active` or `PendingVerification` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"
+            "description": "`conflict`: the new `username` or `email` is another account's username or address; `status: Active` or `PendingVerification` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"
           }
         },
         "security": [
@@ -15714,7 +16133,7 @@
           "users"
         ],
         "summary": "`DELETE /api/v1/users/{user_id}/mfa-methods/{method_id}`",
-        "description": "Remove a specific MFA method. Returns 400 if it is the last\nmethod and MFA is enabled.\n\n**The person's own act (SR4-1).** On the caller's OWN account a token AXIAM\nminted for an OAuth2 client is refused `403` (a console sign-in is required);\nan administrator with `users:admin` acting on another user is not.",
+        "description": "Remove a specific MFA method. Returns 400 if it is the last\nmethod and MFA is enabled. Mails the account and ends its sessions and\nOAuth2 refresh tokens, except the session of a caller who owns it.\n\n**The person's own act (SR4-1).** On the caller's OWN account a token AXIAM\nminted for an OAuth2 client is refused `403` (a console sign-in is required);\nan administrator with `users:admin` acting on another user is not.",
         "operationId": "delete_mfa_method",
         "parameters": [
           {
@@ -15738,7 +16157,7 @@
           }
         ],
         "requestBody": {
-          "description": "On the caller's OWN account: the current password (SB-08). An administrator removing another user's method sends no body.",
+          "description": "On the caller's OWN account: the current password (SB-08) and a proof of a second factor, the removed one or another. An administrator removing another user's method sends no body.",
           "content": {
             "application/json": {
               "schema": {
@@ -15762,13 +16181,16 @@
             "description": "Cannot remove last MFA method, or `validation_error`: the caller is removing a method from their own account and `current_password` is missing"
           },
           "401": {
-            "description": "Unauthorized, or a wrong `current_password` on the caller's own account"
+            "description": "Unauthorized, or a wrong `current_password` or `factor_proof` on the caller's own account"
           },
           "403": {
-            "description": "Cannot delete another user's MFA methods, or `authorization_denied`: a console sign-in is required and the caller is acting on their own account with a token minted for an OAuth2 client"
+            "description": "Cannot delete another user's MFA methods, `step_up_required` with `reason_code` `second_factor`: the caller is removing a method from their own account without a `factor_proof`, or `authorization_denied`: a console sign-in is required and the caller is acting on their own account with a token minted for an OAuth2 client"
           },
           "404": {
             "description": "Method not found"
+          },
+          "500": {
+            "description": "The method is removed, but ending the sessions or revoking the refresh tokens failed"
           }
         },
         "security": [
@@ -15784,7 +16206,7 @@
           "users"
         ],
         "summary": "`POST /api/v1/users/{user_id}/reset-mfa`",
-        "description": "Reset MFA for a user — evicts **every** factor: the WebAuthn credentials\nas well as the TOTP secret, clears `mfa_enabled`, and revokes all existing\nsessions (T-34). Requires `users:admin` (caller must be in the same\ntenant), or that the caller is the target.\n\nA caller resetting their **own** account is refused with `403\nmfa_enforced` where their tenant's effective policy enforces MFA (D-1,\nT-267): the reset is otherwise the one self-service path below the floor\nan administrator set. `users:admin` is unaffected — an administrator\nresetting a locked-out user is what the endpoint exists for.\n\n**The person's own act (SR4-1).** On the caller's own account a token AXIAM\nminted for an OAuth2 client is refused `403`; an administrator acting on\nanother user keeps accepting one.",
+        "description": "Reset MFA for a user — evicts **every** factor: the WebAuthn credentials\nas well as the TOTP secret, clears `mfa_enabled`, and revokes all existing\nsessions (T-34). Requires `users:admin` (caller must be in the same\ntenant), or that the caller is the target.\n\nA caller resetting their **own** account is refused with `403\nmfa_enforced` where their tenant's effective policy enforces MFA (D-1,\nT-267): the reset is otherwise the one self-service path below the floor\nan administrator set. `users:admin` is unaffected — an administrator\nresetting a locked-out user is what the endpoint exists for.\n\n**The person's own act (SR4-1).** On the caller's own account a token AXIAM\nminted for an OAuth2 client is refused `403`; an administrator acting on\nanother user keeps accepting one.\n\nThe way back for a person who lost the only factor: an administrator needs\nno proof of it, the person does. The account is mailed.",
         "operationId": "reset_mfa",
         "parameters": [
           {
@@ -15799,7 +16221,7 @@
           }
         ],
         "requestBody": {
-          "description": "On the caller's OWN account: the current password (SB-08). An administrator resetting another user sends no body.",
+          "description": "On the caller's OWN account: the current password (SB-08) and a proof of a second factor. An administrator resetting another user sends no body.",
           "content": {
             "application/json": {
               "schema": {
@@ -15823,10 +16245,10 @@
             "description": "`validation_error`: the caller is resetting their own account and `current_password` is missing"
           },
           "401": {
-            "description": "Unauthorized, or a wrong `current_password` on the caller's own account"
+            "description": "Unauthorized, or a wrong `current_password` or `factor_proof` on the caller's own account"
           },
           "403": {
-            "description": "Forbidden — cross-tenant access, `mfa_enforced`: the caller is resetting their own account and their tenant enforces MFA, so only an administrator may reset it, or `authorization_denied`: the caller is resetting their own account with a token minted for an OAuth2 client (a console sign-in is required)"
+            "description": "Forbidden — cross-tenant access, `step_up_required` with `reason_code` `second_factor`: the caller is resetting their own account without a `factor_proof`, `mfa_enforced`: the caller is resetting their own account and their tenant enforces MFA, so only an administrator may reset it, or `authorization_denied`: the caller is resetting their own account with a token minted for an OAuth2 client (a console sign-in is required)"
           },
           "404": {
             "description": "User not found"
@@ -15960,7 +16382,7 @@
         ],
         "responses": {
           "200": {
-            "description": "User unlocked. `status` is `Active`, or `Inactive` for a locked directory account that its directory has disabled or no longer has",
+            "description": "User unlocked; a password disabled by 100 failed attempts in a row is accepted again. `status` is `Active`, or `Inactive` for a locked directory account that its directory has disabled or no longer has",
             "content": {
               "application/json": {
                 "schema": {
@@ -17200,6 +17622,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Rate limit exceeded: `slow_down` for the client, or `rate_limit_exceeded` for the address"
           }
         }
       }
@@ -17670,6 +18095,9 @@
           },
           "401": {
             "description": "Invalid, expired, revoked or missing access token, or one whose account may no longer sign in"
+          },
+          "429": {
+            "description": "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"
           }
         },
         "security": [
@@ -17712,6 +18140,9 @@
           },
           "401": {
             "description": "Invalid, expired, revoked or missing access token, or one whose account may no longer sign in"
+          },
+          "429": {
+            "description": "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"
           }
         },
         "security": [
@@ -17727,7 +18158,7 @@
           "pki"
         ],
         "summary": "`GET`/`HEAD /pki/v1/{org_id}/ca/{ca_id}/crl`",
-        "description": "The CA's current CRL (RFC 5280 §5), DER, as `application/pkix-crl`:\nsigned with the CA's own key, `nextUpdate` a configured interval after\n`thisUpdate` (`AXIAM__PKI__CRL_NEXT_UPDATE_SECS`, one day by default), with\na CRL number and an authority key identifier, and an entry for every\ncertificate the CA signed and revoked that has not expired. Every\ncertificate AXIAM signs names this URL in its CRL distribution points\nextension when the deployment has a public base URL.\n\nUnauthenticated, because a relying party fetches the list before it can\nvalidate anything, and rate-limited per IP (`AXIAM__RATE_LIMIT__CRL_PER_MIN`).\n`ETag` is the list's digest and `Last-Modified` its `thisUpdate`; a matching\n`If-None-Match` answers `304`. `Cache-Control: public, max-age` runs to the\norigin's next scheduled re-sign — at most half the `nextUpdate` interval —\nand not to `nextUpdate` (#608): a shared cache revalidates with the `ETag`\nthat often rather than serving a list from before a revocation for the\nwhole interval. Every replica signs the same state in the same refresh\nepoch to the same bytes, CRL number and `ETag`, so revalidating behind a\nload balancer answers `304` wherever it lands.\n\n`404` for a CA that does not exist in that organization and, alike, for one\nthat publishes no list: a revoked or expired CA (its status is on its\nparent's list), an imported trust anchor AXIAM holds no key for, and a CA\nwhose key Vault's PKI engine holds.\n\n`503` when the list has to be re-signed and no permit of the crypto\nsemaphore — shared with issuance and password hashing — came free within\nfive seconds (#607), and also when the request waited that long (`permit_wait`)\non another request's in-flight re-sign of the same CA, since waiters share\nthat re-sign's outcome, failure included. A list that has not changed is served\nfrom the cache and needs no permit, so the route keeps answering relying\nparties that already hold the current list while the gate is saturated.",
+        "description": "The CA's current CRL (RFC 5280 §5), DER, as `application/pkix-crl`:\nsigned with the CA's own key, `nextUpdate` a configured interval after\n`thisUpdate` (`AXIAM__PKI__CRL_NEXT_UPDATE_SECS`, one day by default), with\na CRL number and an authority key identifier, and an entry for every\ncertificate the CA signed and revoked that has not expired. Every\ncertificate AXIAM signs names this URL in its CRL distribution points\nextension when the deployment has a public base URL.\n\nUnauthenticated, because a relying party fetches the list before it can\nvalidate anything, and rate-limited per IP (`AXIAM__RATE_LIMIT__CRL_PER_MIN`).\n`ETag` is the list's digest and `Last-Modified` its `thisUpdate`; a matching\n`If-None-Match` answers `304`. `Cache-Control: public, max-age` runs to the\norigin's next scheduled re-sign — at most half the `nextUpdate` interval —\nand not to `nextUpdate` (#608): a shared cache revalidates with the `ETag`\nthat often rather than serving a list from before a revocation for the\nwhole interval. Every replica states the same list and CRL number for the\nsame state in the same refresh epoch. For an Ed25519 or RSA CA the bytes and\n`ETag` match too, so revalidating behind a load balancer answers `304`\nwherever it lands; an ECDSA signature is randomised, so theirs differ.\n\n`404` for a CA that does not exist in that organization and, alike, for one\nthat publishes no list: a revoked or expired CA (its status is on its\nparent's list), an imported trust anchor AXIAM holds no key for, and a CA\nwhose key Vault's PKI engine holds.\n\n`503` when the list has to be re-signed and no permit of the crypto\nsemaphore — shared with issuance and password hashing — came free within\nfive seconds (#607), and also when the request waited that long (`permit_wait`)\non another request's in-flight re-sign of the same CA, since waiters share\nthat re-sign's outcome, failure included. A list that has not changed is served\nfrom the cache and needs no permit, so the route keeps answering relying\nparties that already hold the current list while the gate is saturated.",
         "operationId": "get_crl",
         "parameters": [
           {
@@ -18391,6 +18822,9 @@
               }
             }
           },
+          "400": {
+            "description": "`validation_error`: a name in `resource_scopes` is above 256 bytes"
+          },
           "401": {
             "description": "Missing or invalid PAT"
           },
@@ -18450,7 +18884,7 @@
           "uma"
         ],
         "summary": "`PUT /uma2/rreg/resource_set/{id}` — update a resource set (FedAuthz §2.2.3).",
-        "description": "The scope list is **replaced**, not merged: FedAuthz defines the update as\nputting the resource set's new state, and a merge would make it impossible\nto remove a scope. Removing a scope narrows what tickets may be requested,\nso a silent merge would keep an authority the resource server tried to drop.",
+        "description": "The scope list is **replaced**, not merged: FedAuthz defines the update as\nputting the resource set's new state, and a merge would make it impossible\nto remove a scope. Removing a scope narrows what tickets may be requested,\nso a silent merge would keep an authority the resource server tried to drop.\nWhere the tenant approves grants (`grant.pre_assign`), dropping a scope that a\nrole denies something for needs the approver's consent: otherwise the answer\nis a `403` and the set stays as it was.",
         "operationId": "update_resource_set",
         "parameters": [
           {
@@ -18485,8 +18919,17 @@
               }
             }
           },
+          "400": {
+            "description": "`validation_error`: a new name in `resource_scopes` is above 256 bytes"
+          },
+          "403": {
+            "description": "Token lacks the uma_protection scope, or a scope left out is one a role denies something for and the tenant's approver did not consent"
+          },
           "404": {
             "description": "No such resource set"
+          },
+          "409": {
+            "description": "What the roles deny for a scope left out changed while the approver decided; send the request again"
           }
         },
         "security": [
@@ -18517,8 +18960,14 @@
           "204": {
             "description": "Resource set deleted"
           },
+          "403": {
+            "description": "Token lacks the uma_protection scope, or a role denies something for a scope of the set and the tenant's approver did not consent"
+          },
           "404": {
             "description": "No such resource set"
+          },
+          "409": {
+            "description": "What the roles deny for a scope of the set changed while the approver decided; send the request again"
           }
         },
         "security": [
@@ -18991,10 +19440,87 @@
           "roles"
         ]
       },
+      "AuditChainHead": {
+        "type": "object",
+        "description": "The newest signed batch. To notice that the newest batches were removed,\ncompare it with an earlier answer or with the server's log.",
+        "required": [
+          "sequence",
+          "digest",
+          "signed_at"
+        ],
+        "properties": {
+          "digest": {
+            "type": "string",
+            "description": "Its SHA-256 digest, in hexadecimal."
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its number, counted from 0.",
+            "minimum": 0
+          },
+          "signed_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was signed."
+          }
+        }
+      },
       "AuditExportFile": {
         "type": "string",
         "format": "binary",
         "description": "The body of an audit export as the OpenAPI document names it: raw bytes,\nbecause the manifest line vouches for the exact bytes before it."
+      },
+      "AuditFinding": {
+        "type": "object",
+        "description": "One discrepancy. It names rows and batches by id and number only.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/AuditFindingKind",
+            "description": "What is wrong."
+          },
+          "row_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The audit row, for a finding about a row."
+          },
+          "sequence": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The number of the batch in its chain: the one that signed the row, or\nthe one the finding is about.",
+            "minimum": 0
+          },
+          "timestamp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The time of the row, or of the batch."
+          }
+        }
+      },
+      "AuditFindingKind": {
+        "type": "string",
+        "description": "What is wrong with the signed evidence over the audit log (TA-25).",
+        "enum": [
+          "row_changed",
+          "row_deleted",
+          "row_inserted",
+          "batch_invalid",
+          "batch_unknown_key",
+          "batch_missing",
+          "batch_chain_broken"
+        ]
       },
       "AuditLogEntry": {
         "type": "object",
@@ -19065,6 +19591,81 @@
           "Failure",
           "Denied"
         ]
+      },
+      "AuditVerification": {
+        "type": "object",
+        "description": "The result of comparing a part of the audit log with its signatures\n(TA-25). `axiam_core::audit_evidence` says what it proves and what not.",
+        "required": [
+          "signing_enabled",
+          "rows_verified",
+          "rows_pending",
+          "rows_aged_out",
+          "batches_verified",
+          "findings"
+        ],
+        "properties": {
+          "batches_verified": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Batches whose signature was checked and fits.",
+            "minimum": 0
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditFinding"
+            },
+            "description": "What is wrong. Empty: nothing, in the part that was looked at."
+          },
+          "head": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AuditChainHead",
+                "description": "The newest batch of the chain, whatever the range."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where to go on: pass it as `cursor`, with the same range. Absent when the\nrange is done."
+          },
+          "oldest_pending_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The time of the oldest of them."
+          },
+          "rows_aged_out": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Signed rows that retention deleted.",
+            "minimum": 0
+          },
+          "rows_pending": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rows not signed yet.",
+            "minimum": 0
+          },
+          "rows_verified": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rows that are what was signed.",
+            "minimum": 0
+          },
+          "signing_enabled": {
+            "type": "boolean",
+            "description": "Whether this server has a key and signs new rows."
+          }
+        }
       },
       "AuthnRequestParamsMode": {
         "type": "string",
@@ -19139,7 +19740,7 @@
               "string",
               "null"
             ],
-            "description": "A username or e-mail address in the tenant."
+            "description": "An e-mail address if it contains an `@`, which names an account only\nwhere the address is vouched for; a username in the tenant otherwise."
           },
           "login_hint_token": {
             "type": [
@@ -19221,7 +19822,7 @@
       },
       "BatchCheckAccessBody": {
         "type": "object",
-        "description": "Body for a batch authorization check.",
+        "description": "Body for a batch authorization check. At most 100 checks; each `action` and\n`scope` is at most 256 bytes.",
         "required": [
           "checks"
         ],
@@ -19231,7 +19832,8 @@
             "items": {
               "$ref": "#/components/schemas/CheckAccessBody"
             },
-            "description": "Ordered list of checks to evaluate."
+            "description": "Ordered list of checks to evaluate. At most 100.",
+            "maxItems": 100
           }
         }
       },
@@ -19592,11 +20194,13 @@
           "default_cert_validity_days": {
             "type": "integer",
             "format": "int32",
+            "description": "Validity of a certificate whose request names none, held to the cap.",
             "minimum": 0
           },
           "max_cert_validity_days": {
             "type": "integer",
             "format": "int32",
+            "description": "The longest validity an issued certificate may have; it only lowers the\ndeployment's ceiling.",
             "minimum": 0
           },
           "server_cert_allowed_names": {
@@ -19676,7 +20280,8 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "The action to check (e.g. `\"users:get\"`)."
+            "description": "The action to check (e.g. `\"users:get\"`). At most 256 bytes of UTF-8.",
+            "maxLength": 256
           },
           "resource_id": {
             "type": "string",
@@ -19688,7 +20293,8 @@
               "string",
               "null"
             ],
-            "description": "Optional scope for sub-resource granularity."
+            "description": "Optional scope for sub-resource granularity. At most 256 bytes of UTF-8.",
+            "maxLength": 256
           },
           "subject_id": {
             "type": [
@@ -19769,6 +20375,13 @@
               "type": "string"
             },
             "description": "The authentication classes the request asked for that AXIAM implements\n(`urn:axiam:acr:1fa`, `urn:axiam:acr:mfa`). Empty when it asked for none."
+          },
+          "resource": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The RFC 8707 resource the tokens will be for. Absent when the client\nasked for none. Render it as **text**."
           },
           "scopes": {
             "type": "array",
@@ -19876,11 +20489,12 @@
       },
       "CibaRequestSigningAlg": {
         "type": "string",
-        "description": "The JWS algorithm a CIBA client signs its authentication requests with\n(CIBA Core §4 `backchannel_authentication_request_signing_alg`, §7.1.1).\n\nExactly the three algorithms AXIAM verifies on any client-signed JWT\n(`axiam_oauth2::jose::PERMITTED_ALGORITHMS`): FAPI 2.0 §5.3.1.1's list. A\nregistration naming anything else — `RS256`, `HS256`, `none` — is refused\nrather than stored, so no row can hold an algorithm the verifier would not\nhonour (D-61).",
+        "description": "The JWS algorithm a CIBA client signs its authentication requests with\n(CIBA Core §4 `backchannel_authentication_request_signing_alg`, §7.1.1).\n\nExactly the algorithms AXIAM verifies on any client-signed JWT\n(`axiam_oauth2::jose::PERMITTED_ALGORITHMS`): FAPI 2.0 §5.3.1.1's list and ES384. A\nregistration naming anything else — `RS256`, `HS256`, `none` — is refused\nrather than stored, so no row can hold an algorithm the verifier would not\nhonour (D-61).",
         "enum": [
           "PS256",
           "ES256",
-          "EdDSA"
+          "EdDSA",
+          "ES384"
         ]
       },
       "CibaStepUpRequired": {
@@ -20011,9 +20625,24 @@
           "code"
         ],
         "properties": {
+          "callback_config_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The provider id at the end of the callback path the browser came back\nto (T-65). Required when the provider has a callback URL of its own."
+          },
           "code": {
             "type": "string",
             "description": "The authorization code the provider returned."
+          },
+          "iss": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `iss` parameter of the provider's answer (RFC 9207), as received.\nRequired when the provider announces that it sends it."
           },
           "state": {
             "type": "string",
@@ -20034,6 +20663,17 @@
               "null"
             ],
             "description": "The caller's current password. Only needed when the session does not\ncome from a sign-in made after the offer, or comes from a provider."
+          },
+          "factor_proof": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FactorProof",
+                "description": "Proof of a second factor of the account. Required with either proof when\nit has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "offer": {
             "type": "string",
@@ -20056,9 +20696,24 @@
           "code"
         ],
         "properties": {
+          "callback_config_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The provider id at the end of the callback path the browser came back\nto (T-65). Required when the provider has a callback URL of its own."
+          },
           "code": {
             "type": "string",
             "description": "The `code` the browser came back with."
+          },
+          "iss": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `iss` parameter of the provider's answer (RFC 9207), as received.\nRequired when the provider announces that it sends it."
           },
           "state": {
             "type": "string",
@@ -20357,9 +21012,7 @@
         "required": [
           "issuer_ca_id",
           "subject",
-          "cert_type",
-          "key_algorithm",
-          "validity_days"
+          "cert_type"
         ],
         "properties": {
           "cert_type": {
@@ -20370,7 +21023,8 @@
             "format": "uuid"
           },
           "key_algorithm": {
-            "$ref": "#/components/schemas/KeyAlgorithm"
+            "$ref": "#/components/schemas/KeyAlgorithm",
+            "description": "`EcdsaP384` when omitted. `Ed25519` can still be chosen, but NIST\ndisallows it for new signatures after 2027-12-31."
           },
           "metadata": {},
           "subject": {
@@ -20396,9 +21050,12 @@
             "description": "The user account a `User` certificate is issued for (#533), returned as\nthe certificate's `user_id`. Optional; accepted only for\n`cert_type: User`, and it must name a user of this tenant that has not\nbeen deleted or erased. A `metadata.user_id` in the same request must\nagree with it. Revoking the account's certificates — directory linking,\ndeletion, erasure — matches on it."
           },
           "validity_days": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
-            "description": "Validity duration in days.",
+            "description": "Validity duration in days, at most the tenant's cap. Without it the\ntenant's `default_cert_validity_days` applies, held to that cap.",
             "minimum": 0
           }
         }
@@ -20484,6 +21141,23 @@
           "client_secret": {
             "type": "string",
             "description": "OAuth2 client secret registered with the external IdP."
+          },
+          "extra_acs_urls": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "SAML only: Assertion Consumer Service URLs outside AXIAM that the\nsigned-in link (`/api/v1/federation/saml/authn-request`) may use,\ncompared exactly. The server's own ACS URL needs no entry."
+          },
+          "idp_entity_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SAML only: the IdP's entity ID, which the `Issuer` of its responses has\nto equal. Omitted, it is taken from the metadata at the first sign-in."
           },
           "idp_metadata_signing_cert_pem": {
             "type": [
@@ -20858,7 +21532,7 @@
               "string",
               "null"
             ],
-            "description": "G-7 — CIBA Core §4: `PS256`, `ES256` or `EdDSA`. When set, every\nbackchannel authentication request must be a signed `request` JWT under\nthis algorithm, verified against `jwks` or `jwks_uri` (exactly one is\nrequired; an inline `jwks` must hold a key of the algorithm). Required\nfor a `fapi2` client holding the CIBA grant."
+            "description": "G-7 — CIBA Core §4: `PS256`, `ES256`, `EdDSA` or `ES384`. When set, every\nbackchannel authentication request must be a signed `request` JWT under\nthis algorithm, verified against `jwks` or `jwks_uri` (exactly one is\nrequired; an inline `jwks` must hold a key of the algorithm). Required\nfor a `fapi2` client holding the CIBA grant."
           },
           "backchannel_client_notification_endpoint": {
             "type": [
@@ -20914,6 +21588,13 @@
               "type": "string"
             },
             "description": "Grant types this client is authorized to use."
+          },
+          "id_token_signed_response_alg": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "#1109 — OIDC Dynamic Client Registration §2: the algorithm of this\nclient's ID and logout tokens, `EdDSA` or `ES384`. `400` unless a key of\nthis deployment signs it (`id_token_signing_alg_values_supported`). Omit\nfor the deployment's own choice. When the deployment later stops signing\nit, the client's grants are refused with `unauthorized_client`."
           },
           "jwks": {
             "type": [
@@ -21061,7 +21742,9 @@
         ],
         "properties": {
           "action": {
-            "type": "string"
+            "type": "string",
+            "description": "At most 256 bytes of UTF-8.",
+            "maxLength": 256
           },
           "description": {
             "type": "string"
@@ -21102,12 +21785,12 @@
         "required": [
           "name",
           "purpose",
-          "algorithm",
           "email"
         ],
         "properties": {
           "algorithm": {
-            "$ref": "#/components/schemas/PgpKeyAlgorithm"
+            "$ref": "#/components/schemas/PgpKeyAlgorithm",
+            "description": "`Rsa4096` when omitted. `Ed25519` can still be chosen, but NIST\ndisallows it for new signatures after 2027-12-31."
           },
           "email": {
             "type": "string",
@@ -21278,7 +21961,8 @@
             "type": "string"
           },
           "is_global": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether the role is global: see [`Role::is_global`]. It reaches every\ntenant of the organization when assigned in the organization scope."
           },
           "name": {
             "type": "string"
@@ -21301,7 +21985,8 @@
             "type": "string"
           },
           "is_global": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "A global role applies to every resource, whatever resource its\nassignment names: in the tenant it is assigned in and, assigned in the\norganization scope, in every tenant of the organization that the\nassignment's `tenant_scope` admits."
           },
           "name": {
             "type": "string"
@@ -21390,7 +22075,9 @@
             "type": "string"
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "At most 256 bytes of UTF-8.",
+            "maxLength": 256
           }
         }
       },
@@ -22202,12 +22889,12 @@
           "email_verification_grace_period_hours": {
             "type": "integer",
             "format": "int32",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` applies.",
+            "description": "Hours an unverified account may still sign in with a password, never above\nthe deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`.",
             "minimum": 0
           },
           "email_verification_required": {
             "type": "boolean",
-            "description": "Stored and returned by the settings API, but not read by the server:\npassword sign-in refuses an unverified account after the deployment's\n`AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`, whatever this says."
+            "description": "Whether password sign-in refuses an unverified account once the grace\nperiod has passed."
           }
         }
       },
@@ -22242,6 +22929,33 @@
           }
         }
       },
+      "FactorProof": {
+        "type": "object",
+        "description": "Proof of a second factor the account already has: either `totp_code`, or\n`state_token` and `response`.",
+        "properties": {
+          "response": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The authenticator's answer to that challenge."
+          },
+          "state_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `state_token` of `POST /api/v1/auth/webauthn/step-up/start`."
+          },
+          "totp_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A code of the account's authenticator app. Each works once, so the one\nused to sign in does not."
+          }
+        }
+      },
       "FailurePolicy": {
         "type": "string",
         "description": "What the server does when an interceptor does not produce a usable reply —\ntimeout, transport failure, bad signature, stale nonce, or a patch the\nallow-list rejects.",
@@ -22254,7 +22968,8 @@
         "type": "object",
         "description": "The URLs an operator registers at an identity provider (U-2a).\n\n`GET /api/v1/federation-configs/callback-urls`. Built by the server from the\nsame two values that decide where a sign-in may return —\n`AuthConfig::effective_issuer()` and `AXIAM__AUTH__SSO_SPA_ORIGINS` — so what\nthe admin UI shows is by construction what [`require_deployment_spa_origin`]\nwill accept. Contains no secret.",
         "required": [
-          "spa_callback_urls"
+          "spa_callback_urls",
+          "provider_spa_callback_urls"
         ],
         "properties": {
           "oidc_form_post_url": {
@@ -22262,7 +22977,21 @@
               "string",
               "null"
             ],
-            "description": "Sign in with Apple (`response_mode=form_post`): the server endpoint\nApple posts to. `null` when the issuer is not a usable HTTPS origin."
+            "description": "The same for Sign in with Apple (`response_mode=form_post`): the server\nendpoint Apple posts to. `null` when the issuer is not a usable HTTPS\norigin."
+          },
+          "provider_oidc_form_post_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `config_id`: what that Sign in with Apple provider registers."
+          },
+          "provider_spa_callback_urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "With `config_id`: what that OIDC or OAuth2 provider (Google, Microsoft,\nGitHub, Facebook, generic) registers, on the same origins. Register the\none for the address users sign in from. Empty without `config_id`."
           },
           "saml_acs_url": {
             "type": [
@@ -22276,7 +23005,7 @@
             "items": {
               "type": "string"
             },
-            "description": "OIDC and OAuth2 providers (Google, Microsoft, GitHub, Facebook, generic):\nthe SPA callback route on the issuer's origin first, then on each\norigin in `AXIAM__AUTH__SSO_SPA_ORIGINS`. Register the one for the\naddress users sign in from."
+            "description": "The SPA callback route on the issuer's origin first, then on each\norigin in `AXIAM__AUTH__SSO_SPA_ORIGINS`. OIDC and OAuth2 providers\nfrom before 1.10.0 use it while their `shared_callback_url` is on."
           }
         }
       },
@@ -22304,6 +23033,10 @@
           "has_bundled_mark",
           "allow_sha1_signatures",
           "manages_accounts",
+          "shared_callback_url",
+          "shared_callback_url_available",
+          "enforce_idp_issuer",
+          "extra_acs_urls",
           "created_at",
           "updated_at"
         ],
@@ -22376,6 +23109,17 @@
           "enabled": {
             "type": "boolean"
           },
+          "enforce_idp_issuer": {
+            "type": "boolean",
+            "description": "SAML only: whether a response with another issuer is refused. `false`\nfor a provider from before 1.10.0 until it is turned on."
+          },
+          "extra_acs_urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "SAML only: the ACS URLs outside AXIAM the signed-in link may use."
+          },
           "has_bundled_mark": {
             "type": "boolean",
             "description": "Whether AXIAM ships this provider's own mark. When true the button uses\nit and `button_icon` is refused; when false the button reads\n\"Sign in with <provider>\" and may carry a custom icon."
@@ -22383,6 +23127,13 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "idp_entity_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SAML only: the IdP's entity ID; `null` until the metadata was fetched."
           },
           "idp_metadata_signing_cert_pem": {
             "type": [
@@ -22436,6 +23187,14 @@
               "type": "string"
             },
             "description": "Scopes as stored. Empty means \"use the per-kind default\"; see\n`effective_scopes`."
+          },
+          "shared_callback_url": {
+            "type": "boolean",
+            "description": "Whether the provider returns the browser to the callback URL that\nproviders from before 1.10.0 share, instead of to its own."
+          },
+          "shared_callback_url_available": {
+            "type": "boolean",
+            "description": "Whether `shared_callback_url` may be turned on."
           },
           "tenant_id": {
             "type": "string",
@@ -22606,13 +23365,31 @@
               "string",
               "null"
             ],
-            "description": "The caller's current password. Required to register any passkey or\nsecurity key, the first included, so a signed-in session alone cannot\nplant one (SB-08). Not needed only by an account with no local password\n(a directory account) registering its first factor."
+            "description": "The caller's current password. Required to register any passkey or\nsecurity key, the first included, so a signed-in session alone cannot\nplant one (SB-08). A directory account sends its directory password."
+          },
+          "factor_proof": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FactorProof",
+                "description": "Proof of a second factor of the account. Required when it has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "response": {
             "type": "object"
           },
           "state_token": {
             "type": "string"
+          },
+          "step_up_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token of a new sign-in at a linked provider\n(`/api/v1/users/me/federation-links/step-up/start`), in place of the\npassword, for an account without one."
           }
         }
       },
@@ -22726,6 +23503,13 @@
           "client_id": {
             "type": "string",
             "description": "The relying party the claims would be released to."
+          },
+          "resource": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The RFC 8707 `resource` of the authorization request, if it names one.\nRecorded for a self-registered client only, whose consent covers that\ntarget and no other."
           },
           "scopes": {
             "type": "array",
@@ -23026,7 +23810,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "1 to 730, default 365; never beyond the CA's own expiry.",
+            "description": "1 to 730, default 365, both lowered by the tenant's certificate settings;\nnever beyond the CA's own expiry.",
             "default": 365,
             "maximum": 730,
             "minimum": 1
@@ -23139,6 +23923,13 @@
           },
           "x": {
             "type": "string"
+          },
+          "y": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The second coordinate of an `EC` key. An `OKP` key has none."
           }
         }
       },
@@ -23302,7 +24093,7 @@
           },
           "step_up_token": {
             "type": "string",
-            "description": "Takes the place of `current_password` on one start, native link or\nunlink of this session."
+            "description": "Takes the place of `current_password` on one start, native link, unlink\nor change of a second factor of this session."
           }
         }
       },
@@ -23777,7 +24568,25 @@
               "string",
               "null"
             ],
-            "description": "The caller's current password. Required to enrol any factor, the\nfirst included, so a signed-in session alone cannot plant or replace\none (SB-08). Not needed only by an account with no local password (a\ndirectory account) enrolling its first factor."
+            "description": "The caller's current password. Required to enrol any factor, the\nfirst included, so a signed-in session alone cannot plant or replace\none (SB-08). A directory account sends its directory password."
+          },
+          "factor_proof": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FactorProof",
+                "description": "Proof of a second factor of the account. Required when it has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "step_up_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token of a new sign-in at a linked provider\n(`/api/v1/users/me/federation-links/step-up/start`), in place of the\npassword, for an account without one."
           },
           "totp_code": {
             "type": "string"
@@ -23863,7 +24672,7 @@
           "mfa_challenge_lifetime_secs": {
             "type": "integer",
             "format": "int64",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies.",
+            "description": "Lifetime of MFA and WebAuthn challenges, at least 60 seconds and never\nabove the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS`.",
             "minimum": 0
           },
           "mfa_enforced": {
@@ -24130,6 +24939,17 @@
               "null"
             ],
             "description": "The caller's current password (step-up). Required, or `step_up_token`."
+          },
+          "factor_proof": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FactorProof",
+                "description": "Proof of a second factor of the account. Required when it has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "id_token": {
             "type": "string",
@@ -24625,7 +25445,8 @@
           "user_updated",
           "service_account_created",
           "service_account_deleted",
-          "scim_delivery_failed"
+          "scim_delivery_failed",
+          "audit_signing_failed"
         ]
       },
       "NotificationPolicy": {
@@ -24637,7 +25458,7 @@
         "properties": {
           "admin_notifications_enabled": {
             "type": "boolean",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe tenant's notification rules decide what is mailed."
+            "description": "Whether the tenant's notification rules send mail."
           }
         }
       },
@@ -24773,9 +25594,24 @@
           "code"
         ],
         "properties": {
+          "callback_config_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The provider id at the end of the callback path the browser came back\nto (T-65). Required when the provider has a callback URL of its own."
+          },
           "code": {
             "type": "string",
             "description": "The authorization code returned by the provider."
+          },
+          "iss": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `iss` parameter of the provider's answer (RFC 9207), as received.\nRequired when the provider announces that it sends it."
           },
           "state": {
             "type": "string",
@@ -24947,6 +25783,17 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "id_token_signed_response_alg": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TokenSigningAlg",
+                "description": "#1109 — the algorithm of this client's ID and logout tokens; absent when\nit has none registered and gets the deployment's."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "jwks": {
             "type": [
@@ -25158,6 +26005,17 @@
             ],
             "description": "U-2b — the caller's current password (step-up). Required: linking a\nprovider adds a way to sign in to the caller's account."
           },
+          "factor_proof": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FactorProof",
+                "description": "Proof of a second factor of the account. Required when it has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "nonce": {
             "type": "string",
             "description": "Nonce for replay protection (generated by the caller). Ignored: the\nserver generates and keeps its own."
@@ -25200,6 +26058,14 @@
           "nonce"
         ],
         "properties": {
+          "callback_config_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The provider id at the end of the callback path the browser came back\nto (T-65). Required when the provider has a callback URL of its own."
+          },
           "code": {
             "type": "string",
             "description": "Authorization code returned by the external IdP."
@@ -25208,6 +26074,13 @@
             "type": "string",
             "format": "uuid",
             "description": "ID of the federation config used in the authorization request."
+          },
+          "iss": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `iss` parameter of the provider's answer (RFC 9207), as received.\nRequired when the provider announces that it sends it."
           },
           "nonce": {
             "type": "string",
@@ -25586,8 +26459,23 @@
           "code"
         ],
         "properties": {
+          "callback_config_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The provider id at the end of the callback path the browser came back\nto (T-65). Required when the provider has a callback URL of its own."
+          },
           "code": {
             "type": "string"
+          },
+          "iss": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `iss` parameter of the provider's answer (RFC 9207), as received.\nRequired when the provider announces that it sends it."
           },
           "state": {
             "type": "string"
@@ -27048,7 +27936,7 @@
               "string",
               "null"
             ],
-            "description": "CIBA Core §4 — `PS256`, `ES256` or `EdDSA`, with `jwks` or `jwks_uri`\nholding a key of that algorithm. When registered, every backchannel\nauthentication request must be a signed `request` JWT (D-61)."
+            "description": "CIBA Core §4 — `PS256`, `ES256`, `EdDSA` or `ES384`, with `jwks` or `jwks_uri`\nholding a key of that algorithm. When registered, every backchannel\nauthentication request must be a signed `request` JWT (D-61)."
           },
           "backchannel_client_notification_endpoint": {
             "type": [
@@ -27087,6 +27975,13 @@
               "type": "string"
             },
             "description": "RFC 7591 §2 `grant_types`. Defaults to `[\"authorization_code\"]`, as\n§2 specifies."
+          },
+          "id_token_signed_response_alg": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "OIDC Dynamic Client Registration §2 — `EdDSA` or `ES384`, one that this\ndeployment signs with (`id_token_signing_alg_values_supported`). Absent,\nor naming one it does not sign with: the deployment's own choice."
           },
           "jwks": {
             "description": "RFC 7591 §2 `jwks` — an inline JWK Set, for `private_key_jwt`."
@@ -27208,6 +28103,13 @@
               "type": "string"
             },
             "description": "The stored grant types."
+          },
+          "id_token_signed_response_alg": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "OIDC Dynamic Client Registration §2, as stored. Absent when the client\nregistered none and gets the deployment's algorithm."
           },
           "jwks": {
             "description": "RFC 7591 §2 `jwks`, as stored, for a `private_key_jwt` client.\n\nEchoed so that an RFC 7592 §2.2 replacement — which is a full\nreplacement, and treats an omitted member as a request to delete it —\ncan be built from a read without silently dropping the client's keys."
@@ -27465,9 +28367,16 @@
           "dead_letter_configured",
           "dead_letter_full",
           "recent_loss",
-          "outbound_abandoned_dropped"
+          "outbound_abandoned_dropped",
+          "anonymous_dropped"
         ],
         "properties": {
+          "anonymous_dropped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Anonymous `401` / `404` rows that record no decision and were not\nrecorded: their queue was full, or the append failed. Counted apart,\nnot written to the dead-letter file, and not a `recent_loss`.",
+            "minimum": 0
+          },
           "dead_letter_configured": {
             "type": "boolean",
             "description": "Whether `AXIAM__GDPR_AUDIT_DLQ_FILE` names a dead-letter file."
@@ -27716,7 +28625,8 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Each name is at most 256 bytes of UTF-8."
           },
           "type": {
             "type": "string"
@@ -27852,7 +28762,7 @@
           },
           "is_global": {
             "type": "boolean",
-            "description": "Global roles grant permissions across all resources."
+            "description": "A global role applies to every resource, whatever resource its\nassignment names: in the tenant it is assigned in and, assigned in the\norganization scope, in every tenant of the organization that the\nassignment's `tenant_scope` admits."
           },
           "name": {
             "type": "string"
@@ -29469,12 +30379,12 @@
           "access_token_lifetime_secs": {
             "type": "integer",
             "format": "int64",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies.",
+            "description": "Lifetime of new access tokens, at least 60 seconds and never above the\ndeployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`.",
             "minimum": 0
           },
           "admin_notifications_enabled": {
             "type": "boolean",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe tenant's notification rules decide what is mailed."
+            "description": "Whether the tenant's notification rules send mail."
           },
           "cimd": {
             "$ref": "#/components/schemas/CimdPolicy",
@@ -29529,12 +30439,12 @@
           "email_verification_grace_period_hours": {
             "type": "integer",
             "format": "int32",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` applies.",
+            "description": "Hours an unverified account may still sign in with a password, never above\nthe deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`.",
             "minimum": 0
           },
           "email_verification_required": {
             "type": "boolean",
-            "description": "Stored and returned by the settings API, but not read by the server:\npassword sign-in refuses an unverified account after the deployment's\n`AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`, whatever this says."
+            "description": "Whether password sign-in refuses an unverified account once the grace\nperiod has passed."
           },
           "external_client_allowed_resources": {
             "type": "array",
@@ -29572,7 +30482,7 @@
           "mfa_challenge_lifetime_secs": {
             "type": "integer",
             "format": "int64",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies.",
+            "description": "Lifetime of MFA and WebAuthn challenges, at least 60 seconds and never\nabove the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS`.",
             "minimum": 0
           },
           "mfa_enforced": {
@@ -29607,7 +30517,7 @@
           "refresh_token_lifetime_secs": {
             "type": "integer",
             "format": "int64",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies.",
+            "description": "Lifetime of new refresh tokens and sessions, at least 60 seconds and never\nabove the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS`.",
             "minimum": 0
           },
           "require_digits": {
@@ -29766,8 +30676,7 @@
         "required": [
           "issuer_ca_id",
           "csr_pem",
-          "cert_type",
-          "validity_days"
+          "cert_type"
         ],
         "properties": {
           "cert_type": {
@@ -29801,9 +30710,12 @@
             "description": "See [`CreateCertificateRequest::user_id`]."
           },
           "validity_days": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int32",
-            "description": "Validity duration in days.",
+            "description": "See [`CreateCertificateRequest::validity_days`].",
             "minimum": 0
           }
         }
@@ -30635,6 +31547,17 @@
             ],
             "description": "The caller's current password (step-up). Required, or `step_up_token`."
           },
+          "factor_proof": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FactorProof",
+                "description": "Proof of a second factor of the account. Required when it has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "federation_config_id": {
             "type": "string",
             "format": "uuid",
@@ -30763,13 +31686,31 @@
       "StepUpRequest": {
         "type": "object",
         "description": "Body of `DELETE /api/v1/users/{user_id}/mfa-methods/{method_id}` and\n`POST /api/v1/users/{user_id}/reset-mfa` when the caller acts on their OWN\naccount (SB-08): the step-up those two take. An administrator acting on\nanother user sends no body.",
-        "required": [
-          "current_password"
-        ],
         "properties": {
           "current_password": {
-            "type": "string",
-            "description": "The caller's current password, re-verified as\n`POST /api/v1/auth/password/change` re-verifies it."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password, re-verified as\n`POST /api/v1/auth/password/change` re-verifies it; a directory account\nsends its directory password. Required, or `step_up_token`."
+          },
+          "factor_proof": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FactorProof",
+                "description": "Proof of a second factor of the account. Required when it has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "step_up_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token of a new sign-in at a linked provider\n(`/api/v1/users/me/federation-links/step-up/start`), in place of the\npassword, for an account without one."
           }
         }
       },
@@ -30819,7 +31760,8 @@
           "federation_linked",
           "federation_link_invitation",
           "federation_unlinked",
-          "password_changed"
+          "password_changed",
+          "sign_in_factor_changed"
         ]
       },
       "TemplateSource": {
@@ -30901,7 +31843,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies.",
+            "description": "Lifetime of new access tokens, at least 60 seconds and never above the\ndeployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`.",
             "minimum": 0
           },
           "admin_notifications_enabled": {
@@ -30909,7 +31851,7 @@
               "boolean",
               "null"
             ],
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe tenant's notification rules decide what is mailed."
+            "description": "Whether the tenant's notification rules send mail."
           },
           "cimd": {
             "oneOf": [
@@ -30991,7 +31933,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` applies.",
+            "description": "Hours an unverified account may still sign in with a password, never above\nthe deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`.",
             "minimum": 0
           },
           "email_verification_required": {
@@ -30999,7 +31941,7 @@
               "boolean",
               "null"
             ],
-            "description": "Stored and returned by the settings API, but not read by the server:\npassword sign-in refuses an unverified account after the deployment's\n`AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`, whatever this says."
+            "description": "Whether password sign-in refuses an unverified account once the grace\nperiod has passed."
           },
           "external_client_allowed_resources": {
             "type": [
@@ -31061,7 +32003,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies.",
+            "description": "Lifetime of MFA and WebAuthn challenges, at least 60 seconds and never\nabove the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS`.",
             "minimum": 0
           },
           "mfa_enforced": {
@@ -31121,7 +32063,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies.",
+            "description": "Lifetime of new refresh tokens and sessions, at least 60 seconds and never\nabove the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS`.",
             "minimum": 0
           },
           "require_digits": {
@@ -31425,13 +32367,13 @@
           "access_token_lifetime_secs": {
             "type": "integer",
             "format": "int64",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies.",
+            "description": "Lifetime of new access tokens, at least 60 seconds and never above the\ndeployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`.",
             "minimum": 0
           },
           "refresh_token_lifetime_secs": {
             "type": "integer",
             "format": "int64",
-            "description": "Stored and returned by the settings API, but not read by the server:\nthe deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies.",
+            "description": "Lifetime of new refresh tokens and sessions, at least 60 seconds and never\nabove the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS`.",
             "minimum": 0
           }
         }
@@ -31649,6 +32591,14 @@
           }
         }
       },
+      "TokenSigningAlg": {
+        "type": "string",
+        "description": "A JWS algorithm AXIAM can sign its own tokens with (#1109).\n\nWhat a client may register as `id_token_signed_response_alg`, and what a key\nof the deployment signs: Ed25519 keys sign [`Self::EdDsa`], P-384 keys\n[`Self::Es384`], and neither the other.",
+        "enum": [
+          "EdDSA",
+          "ES384"
+        ]
+      },
       "Uma2Configuration": {
         "type": "object",
         "description": "The UMA 2.0 discovery document (§2).",
@@ -31719,6 +32669,17 @@
               "null"
             ],
             "description": "The caller's current password (step-up). Required, or `step_up_token`."
+          },
+          "factor_proof": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FactorProof",
+                "description": "Proof of a second factor of the account. Required when it has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "step_up_token": {
             "type": [
@@ -32024,6 +32985,30 @@
               "null"
             ]
           },
+          "enforce_idp_issuer": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "SAML only: `true` refuses responses with another issuer than\n`idp_entity_id`, for a provider from before 1.10.0. It cannot be turned\noff again."
+          },
+          "extra_acs_urls": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "SAML only: replaces the extra ACS URLs; see the create request."
+          },
+          "idp_entity_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SAML only: the IdP's entity ID. Explicit `null` clears it, and the next\nfetch of the metadata fills it again; omitted leaves it. A change is\naudited (`federation.identity_source_changed`)."
+          },
           "idp_metadata_signing_cert_pem": {
             "type": [
               "string",
@@ -32092,6 +33077,13 @@
               "type": "string"
             },
             "description": "Scopes to request. Replaced wholesale; empty restores the per-kind default."
+          },
+          "shared_callback_url": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Migration flag for a provider from before 1.10.0: `true` keeps the\ncallback URL such providers share, `false` moves this one to its own,\nwhich has to be registered at the provider first. `true` is refused for\na provider created since. A change is audited\n(`federation.shared_callback_url_changed`)."
           },
           "token_endpoint": {
             "type": [
@@ -32284,6 +33276,13 @@
               "type": "string"
             }
           },
+          "id_token_signed_response_alg": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "#1109 — see the create DTO. `\"\"` clears."
+          },
           "jwks": {
             "type": [
               "string",
@@ -32458,7 +33457,9 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "At most 256 bytes of UTF-8.",
+            "maxLength": 256
           },
           "description": {
             "type": [
@@ -32598,7 +33599,8 @@
             "type": [
               "boolean",
               "null"
-            ]
+            ],
+            "description": "Whether the role is global: see [`Role::is_global`]. It reaches every\ntenant of the organization when assigned in the organization scope."
           },
           "name": {
             "type": [
@@ -32638,7 +33640,9 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "At most 256 bytes of UTF-8.",
+            "maxLength": 256
           }
         }
       },
@@ -32749,7 +33753,9 @@
             ],
             "format": "date-time"
           },
-          "metadata": {},
+          "metadata": {
+            "description": "A **merge patch** (RFC 7386), applied inside the write: an absent key\nkeeps the stored value, `null` removes it, objects merge key by key and\nany other value replaces. It must be an object. Concurrent writers\ntherefore keep each other's keys (TA-02)."
+          },
           "mfa_enabled": {
             "type": [
               "boolean",
@@ -33382,7 +34388,7 @@
       },
       "VerifyResponse": {
         "type": "object",
-        "description": "The consent screen's data. Deliberately minimal: a client id and the\nscopes being asked for. Nothing here identifies the device or its network.",
+        "description": "The consent screen's data. Deliberately minimal: a client id, the scopes\nbeing asked for and the resource. Nothing here identifies the device or its network.",
         "required": [
           "found"
         ],
@@ -33396,6 +34402,13 @@
           "found": {
             "type": "boolean",
             "description": "`false` for unknown, expired, or already-decided codes alike."
+          },
+          "resource": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The RFC 8707 resource the token will be for. Absent when the device\nasked for none."
           },
           "scopes": {
             "type": [

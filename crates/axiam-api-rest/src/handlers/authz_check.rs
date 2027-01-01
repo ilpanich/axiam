@@ -39,11 +39,13 @@ use crate::state::AppState;
 /// Body for a single authorization check.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CheckAccessBody {
-    /// The action to check (e.g. `"users:get"`).
+    /// The action to check (e.g. `"users:get"`). At most 256 bytes of UTF-8.
+    #[schema(max_length = 256)]
     pub action: String,
     /// The resource UUID the action targets.
     pub resource_id: Uuid,
-    /// Optional scope for sub-resource granularity.
+    /// Optional scope for sub-resource granularity. At most 256 bytes of UTF-8.
+    #[schema(max_length = 256)]
     pub scope: Option<String>,
     /// Subject to check on behalf of.
     ///
@@ -80,7 +82,8 @@ pub struct CheckAccessResponse {
 /// `scope` is at most 256 bytes.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct BatchCheckAccessBody {
-    /// Ordered list of checks to evaluate.
+    /// Ordered list of checks to evaluate. At most 100.
+    #[schema(max_items = 100)]
     pub checks: Vec<CheckAccessBody>,
 }
 

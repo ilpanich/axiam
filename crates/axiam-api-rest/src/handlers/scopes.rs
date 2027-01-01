@@ -55,12 +55,16 @@ async fn scope_of_path<C: Connection + Clone>(
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CreateScopeRequest {
+    /// At most 256 bytes of UTF-8.
+    #[schema(max_length = 256)]
     pub name: String,
     pub description: String,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UpdateScopeRequest {
+    /// At most 256 bytes of UTF-8.
+    #[schema(max_length = 256)]
     pub name: Option<String>,
     pub description: Option<String>,
 }
@@ -77,6 +81,7 @@ pub struct UpdateScopeRequest {
     params(("resource_id" = Uuid, Path, description = "Resource ID")),
     request_body = CreateScopeRequest,
     responses(
+        (status = 400, description = "`validation_error`: `name` is above 256 bytes"),
         (status = 201, description = "Scope created", body = Scope),
         (status = 404, description = "The tenant has no such resource"),
     ),
@@ -174,6 +179,9 @@ pub async fn get<C: Connection + Clone>(
     ),
     request_body = UpdateScopeRequest,
     responses(
+        (status = 400, description = "`validation_error`: `name` is above 256 bytes"),
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
+        (status = 409, description = "`conflict`: the `name` changed while the approver was asked; send the request again"),
         (status = 200, description = "Scope updated", body = Scope),
         (status = 404, description = "Scope not found"),
     ),
@@ -229,6 +237,8 @@ pub async fn update<C: Connection + Clone>(
         ("scope_id" = Uuid, Path, description = "Scope ID"),
     ),
     responses(
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
+        (status = 409, description = "`conflict`: the denies for this scope changed while the approver was asked; send the request again"),
         (status = 204, description = "Scope deleted"),
         (status = 404, description = "Scope not found"),
     ),

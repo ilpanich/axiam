@@ -473,7 +473,7 @@ const UPDATE_ROUNDS: usize = 5;
         (status = 200, description = "Reactor updated", body = ReactorResponse),
         (status = 400, description = "The merged registration is invalid"),
         (status = 409, description = "The merged registration would be enabled in the minimal profile (AXIAM__AMQP__ENABLED=false), which has no reactor transport"),
-        (status = 503, description = "An enabled registration is refused: this build composes no reactor transport, or its mode is listen, which nothing is dispatched to"),
+        (status = 503, description = "An enabled registration is refused: this build composes no reactor transport, or its mode is listen, which nothing is dispatched to; or other updates kept coming first (repeat the request)"),
     ),
     security(("bearer" = []))
 )]

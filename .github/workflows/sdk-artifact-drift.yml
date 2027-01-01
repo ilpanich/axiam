@@ -8,9 +8,10 @@ name: SDK Artifact Drift (cross-repo)
 #   sdks/opaque-test-vectors.json -> <sdk repo>/opaque-test-vectors.json
 #   proto/axiam/v1/*.proto        -> <sdk repo>/proto/axiam/v1/*.proto
 #
-# One more goes into every SDK repo, at a path that differs per repo (the table is
+# Two more go into every SDK repo, at a path that differs per repo (the table is
 # PER_REPO_ARTIFACT_PATHS in the script):
 #   sdks/webhook-signature-vectors.json -> <sdk repo>/<its test tree>
+#   sdks/conformance-vectors.json       -> <sdk repo>/<its test tree>
 #
 # Plus one tree vendored into a SINGLE repo:
 #   crates/axiam-opaque/src -> axiam-rust-sdk/vendor/axiam-opaque/src

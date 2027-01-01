@@ -227,6 +227,7 @@ pub fn changed_names(writes: [(Option<&String>, &str); 2]) -> Vec<String> {
     responses(
         (status = 201, description = "User created", body = UserResponse),
         (status = 409, description = "`conflict`: `username` or `email` is another account's username or address"),
+        (status = 503, description = "`service_unavailable`: the password-hash gate gave no permit within the bounded wait. Retry later"),
     ),
     security(("bearer" = []))
 )]

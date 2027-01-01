@@ -1081,7 +1081,7 @@ pub async fn delete_directory<C: Connection + Clone>(
         (status = 404, description = "Unknown account, or the directory has no single entry for it"),
         (status = 409, description = "No enabled directory, the entry is linked to another \
                                       account, or the account to a different entry"),
-        (status = 503, description = "The directory cannot be asked"),
+        (status = 503, description = "The directory cannot be asked, or the password-hash gate gave no permit within the bounded wait. Retry later"),
     ),
     security(("bearer" = []))
 )]

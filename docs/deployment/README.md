@@ -2466,7 +2466,11 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   `users:admin`. **Act** if a script, provisioning system or bootstrap sets passwords shorter than 15, and make
   sure administrators have a passkey, or working mail and a verified address (the reset needs both). For a sole
   administrator with neither, see [the administrator guide](../admin/README.md#password-disabled-after-100-failed-attempts).
-
+- **SDKs (contract 1.77).** 1.10.0 implements contract 1.77; an SDK built against 1.76 keeps working, except that it
+  refuses tokens signed with `ES384`, which a deployment gets only by configuring it. **Act** when you upgrade an SDK
+  to the release that implements 1.77: it refuses a base URL with `http` unless the host is a loopback address, with
+  no setting to change that, and a guard declared on a type also covers the types derived from it
+  ([§34.21](../../sdks/CONTRACT.md)).
 
 ### Who vouches for an email address
 

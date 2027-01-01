@@ -6,7 +6,7 @@
 const BLOB = "https://github.com/ilpanich/axiam/blob/main/sdks/CONTRACT.md";
 
 /** The contract version these anchors were derived from. */
-export const CONTRACT_VERSION = "1.76";
+export const CONTRACT_VERSION = "1.77";
 
 /** Section number (without the `§`) to its GitHub heading anchor. */
 export const CONTRACT_ANCHORS: Record<string, string> = {
@@ -201,6 +201,7 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "27.16": "#§2716-model-and-behaviour-notes-contract-174",
  "27.17": "#§2717-model-and-behaviour-notes-contract-175",
  "27.18": "#§2718-model-and-behaviour-notes-contract-176",
+ "27.19": "#§2719-model-and-behaviour-notes-contract-177",
  "28.0": "#§280-the-division-of-labour",
  "28.1": "#§281-canonical-operation-set",
  "28.2": "#§282-the-document-and-its-validation-normative",
@@ -291,6 +292,7 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "34.18": "#§3418-contract-174--security-audit-2026-12-16-remediation",
  "34.19": "#§3419-contract-175--decided-items-of-the-2026-12-16-audit-round",
  "34.20": "#§3420-contract-176--client-visible-changes-of-axiam-190",
+ "34.21": "#§3421-contract-177--the-clauses-of-the-1100-security-round",
  "36.1": "#§361-canonical-operation-set",
  "36.2": "#§362-shapes-normative",
  "36.3": "#§363-server-rules-every-sdk-can-observe-normative",

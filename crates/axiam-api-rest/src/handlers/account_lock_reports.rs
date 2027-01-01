@@ -840,6 +840,7 @@ fn status_after_unlock(before: Option<&UserStatus>) -> Option<UserStatus> {
         (status = 403, description = "Missing `users:review_lock_reports`, a token minted for an OAuth2 client, or the report is about the caller's own account"),
         (status = 404, description = "No such report in the tenant, or its account no longer exists"),
         (status = 409, description = "`conflict`: the report is already resolved, or the address `outcome` chose belongs to another account of the tenant (use the other outcome or resolve the conflict first); the report stays open"),
+        (status = 503, description = "`service_unavailable`: the password-hash gate gave no permit within the bounded wait. Retry later"),
     ),
     security(("bearer" = []))
 )]

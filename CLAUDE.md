@@ -112,8 +112,8 @@ A new or moved use needs its entry in the same commit (`scripts/check-crypto-pri
 The eleven client SDKs are **not** in this repository — each lives in its own
 `ilpanich/axiam-<lang>-sdk` repo (rust, typescript, python, java, kotlin, csharp,
 php, go, swift, c, cplusplus) and vendors a copy of `sdks/CONTRACT.md`,
-`sdks/openapi.json`, `sdks/management-registry.json`, `sdks/webhook-signature-vectors.json`
-and `proto/`, which are maintained here and must be re-synced
+`sdks/openapi.json`, `sdks/management-registry.json`, `sdks/webhook-signature-vectors.json`,
+`sdks/conformance-vectors.json` and `proto/`, which are maintained here and must be re-synced
 downstream when they change.
 
 Seven of them — Rust, TypeScript, Python, Java, C#, PHP, Go — implement the full

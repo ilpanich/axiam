@@ -386,6 +386,7 @@ jobs:
           python3 -m coverage run scripts/gen-management-registry.py --self-test
           python3 -m coverage run scripts/gen-management-registry.py --check
           python3 -m coverage run scripts/gen-webhook-vectors.py --check
+          python3 -m coverage run scripts/gen-conformance-vectors.py --check
           python3 -m coverage run -m unittest discover -s scripts -p 'test_*.py'
           python3 -m coverage combine
           python3 -m coverage report

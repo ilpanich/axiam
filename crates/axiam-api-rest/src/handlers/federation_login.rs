@@ -1113,6 +1113,7 @@ pub async fn oauth2_start_public<C: Connection + Clone>(
         (status = 409, description = "The address already has an account that is not linked to \
          this provider; `link_offer`, when present, offers to link it",
          body = LinkOfferConflictResponse),
+        (status = 503, description = "`service_unavailable`: the first sign-in creates the account, and the password-hash gate gave no permit within the bounded wait. Start the sign-in again later"),
     )
 )]
 pub async fn oauth2_callback_public<C: Connection + Clone>(

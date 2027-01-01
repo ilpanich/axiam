@@ -25,12 +25,16 @@ use axiam_authz::network_gate::NetworkWrite;
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CreatePermissionRequest {
+    /// At most 256 bytes of UTF-8.
+    #[schema(max_length = 256)]
     pub action: String,
     pub description: String,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UpdatePermissionRequest {
+    /// At most 256 bytes of UTF-8.
+    #[schema(max_length = 256)]
     pub action: Option<String>,
     pub description: Option<String>,
 }
@@ -74,6 +78,7 @@ pub struct RolePermissionPath {
     tag = "permissions",
     request_body = CreatePermissionRequest,
     responses(
+        (status = 400, description = "`validation_error`: `action` is above 256 bytes"),
         (status = 201, description = "Permission created", body = Permission),
     ),
     security(("bearer" = []), ("service_account" = []))
@@ -171,6 +176,9 @@ pub async fn get<C: Connection + Clone>(
     params(("permission_id" = Uuid, Path, description = "Permission ID")),
     request_body = UpdatePermissionRequest,
     responses(
+        (status = 400, description = "`validation_error`: `action` is above 256 bytes"),
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
+        (status = 409, description = "`conflict`: the `action` changed while the approver was asked; send the request again"),
         (status = 200, description = "Permission updated", body = Permission),
         (status = 404, description = "Permission not found"),
     ),
@@ -235,6 +243,7 @@ pub async fn update<C: Connection + Clone>(
     tag = "permissions",
     params(("permission_id" = Uuid, Path, description = "Permission ID")),
     responses(
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
         (status = 204, description = "Permission deleted"),
         (status = 404, description = "Permission not found"),
     ),
@@ -286,6 +295,7 @@ pub async fn delete<C: Connection + Clone>(
     request_body = GrantPermissionRequest,
     responses(
         (status = 409, description = "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
         (status = 204, description = "Permission granted to role"),
     ),
     security(("bearer" = []), ("service_account" = []))
@@ -513,6 +523,7 @@ async fn resolve_grant_scopes<C: Connection + Clone>(
     ),
     responses(
         (status = 409, description = "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
         (status = 204, description = "Permission revoked from role"),
     ),
     security(("bearer" = []), ("service_account" = []))

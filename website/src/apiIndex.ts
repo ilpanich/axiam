@@ -24,8 +24,8 @@ export interface ApiGroup {
 
 /** The API version the document was exported from. */
 export const API_VERSION = "1.9.0";
-export const API_OPERATION_COUNT = 319;
-export const API_PATH_COUNT = 220;
+export const API_OPERATION_COUNT = 323;
+export const API_PATH_COUNT = 224;
 
 export const API_INDEX: ApiGroup[] = [
  {
@@ -64,7 +64,7 @@ export const API_INDEX: ApiGroup[] = [
    {
     "method": "POST",
     "path": "/api/v1/auth/mfa/confirm",
-    "summary": ""
+    "summary": "Make the enrolled authenticator app the account's."
    },
    {
     "method": "POST",
@@ -193,6 +193,11 @@ export const API_INDEX: ApiGroup[] = [
     "path": "/api/v1/auth/webauthn/setup/register/start",
     "summary": "Begin registering a passkey or security key as the **first** factor, during a forced first-login enrolment.",
     "public": true
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/auth/webauthn/step-up/start",
+    "summary": "Begin the ceremony that proves a passkey or security key of the caller's account, for a request that changes the account's factors or providers."
    },
    {
     "method": "GET",
@@ -479,6 +484,12 @@ export const API_INDEX: ApiGroup[] = [
    },
    {
     "method": "POST",
+    "path": "/api/v1/auth/federation/oidc/callback/form/{config_id}",
+    "summary": "[`oidc_form_callback_public`] at the URL a provider has for itself (T-65).",
+    "public": true
+   },
+   {
+    "method": "POST",
     "path": "/api/v1/auth/federation/oidc/start",
     "summary": "Generates a server-side state+nonce pair, persists it in `federation_login_state` (10-min TTL), and returns the IdP authorization URL.",
     "public": true
@@ -667,7 +678,7 @@ export const API_INDEX: ApiGroup[] = [
    {
     "method": "POST",
     "path": "/api/v1/users/me/federation-links/step-up/start",
-    "summary": "Confirm a change to the caller's links by signing in again at a provider that is already linked."
+    "summary": "Confirm a change to the caller's links or second factors by signing in again at a provider that is already linked."
    }
   ]
  },
@@ -799,7 +810,7 @@ export const API_INDEX: ApiGroup[] = [
    {
     "method": "PUT",
     "path": "/api/v1/users/{user_id}",
-    "summary": ""
+    "summary": "`metadata` is merged into the stored object (RFC 7386): an absent key keeps its value, `null` removes it."
    },
    {
     "method": "DELETE",
@@ -1749,6 +1760,16 @@ export const API_INDEX: ApiGroup[] = [
     "method": "GET",
     "path": "/api/v1/audit-logs/system",
     "summary": "Returns audit entries for unauthenticated/system requests (nil tenant_id)."
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/audit-logs/system/verify",
+    "summary": "As `GET /api/v1/audit-logs/verify`, for the system entries of the caller's organization, with the access rules of `GET /api/v1/audit-logs/system`."
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/audit-logs/verify",
+    "summary": "Compares the tenant's audit log with its signatures: names every signed entry that was changed or deleted, every entry that was inserted, and every signed batch that was changed or removed."
    },
    {
     "method": "GET",

@@ -678,6 +678,7 @@ These files are authored here and **vendored** into every SDK repo:
 | `sdks/opaque-test-vectors.json` | `opaque-test-vectors.json` |
 | `proto/` | `proto/` |
 | `sdks/webhook-signature-vectors.json` | in the test tree: `testdata/` (Rust, TypeScript), `tests/fixtures/` (Python), `src/test/resources/` (Java, Kotlin), `tests/Axiam.Sdk.Tests/Fixtures/` (C#), `webhook/testdata/` (Go), `tests/Fixtures/` (PHP), `Tests/AxiamSDKTests/Support/` (Swift), `tests/testdata/` (C, C++) |
+| `sdks/conformance-vectors.json` | the same directories, except Go: `testdata/` |
 | `crates/axiam-amqp/tests/fixtures/v2_reference_vectors.json` | `testdata/v2_reference_vectors.json` (Rust/TS/Python/Go; C#/Java/PHP carry their own equivalent fixture in their test tree) |
 
 This repo's CI still guards the **sources**: `sdk-openapi-drift.yml` fails if
@@ -695,7 +696,7 @@ for. `scripts/mass-tag.sh` runs that script with `--write` right after it bumps
 
 A stale copy **downstream** is now detected by `sdk-artifact-drift.yml`, which runs
 `scripts/check-sdk-artifact-drift.py` daily. It compares the git **blob hash** of
-`CONTRACT.md`, `openapi.json`, the webhook vectors (at each repo's own path) and the
+`CONTRACT.md`, `openapi.json`, the webhook and conformance vectors (at each repo's own path) and the
 `proto/axiam/v1/*.proto` set in each SDK repo's default branch against this repo's sources, and fails with a per-repo staleness report naming every
 artifact that drifted. This is the single sharpest edge introduced by the multi-repo split —
 a silently stale `proto/` in one SDK produces stubs that compile fine and talk to the server

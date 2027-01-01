@@ -1560,6 +1560,18 @@ approval page showed it.
 
 ##### TA-40 — Contract 1.77
 
+> **EXECUTED (2027-01-01).** CONTRACT 1.77 amends its clauses in place and sums them up in §34.21, with what each SDK
+> changes and the vector group or the reason for none; §8 no longer says that an audit event can be recorded twice.
+> `sdks/conformance-vectors.json` (13 groups, 239 cases, test keys only) is written and checked by
+> `scripts/gen-conformance-vectors.py`, which also verifies every stored signature; CI, the coverage job and the SDK
+> drift check know it. Spec and registry regenerated (216 → 218 operations); the missing `400`, `403`, `404`, `409`,
+> `503`, `maxLength` and `maxItems` are declared, and `contract_1_77_answers_are_declared` holds the answers.
+> The `proto/` files gained comments only. The exemption in `frontend/src/test/apiRoutes.test.ts` is gone.
+> Not foreseen: a role assignment names an unknown role or subject with `403`, not `404` (documented so); a vector file
+> for five DPoP and JWS key types needs its own small verifier, because the check runs with the standard library only.
+> Left open: whether an SDK compares the discovery `issuer` (TA-47 says yes, §12.3 rule 6 says no); the contract is
+> unchanged there.
+
 **Origin:** all C tasks, P-1, P-8, M-3, M-15. **Where:** axiam. **Size:** M. **Model:** Opus (normative text that eleven SDKs implement).
 
 **Do:** Write the clauses in one revision: ES384; https only; batch and name limits; step-up of directory accounts; manifest drift of effect and scopes, applied as revoke then grant; reactor limits before the signature and verification over the received bytes; the revocation feed polled in the background with one flight; a caller's cancellation is not a failed fetch; type-level guards are inherited. Add conformance vectors for each. Regenerate the OpenAPI file and the registry.

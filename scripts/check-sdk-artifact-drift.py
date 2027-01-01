@@ -8,7 +8,7 @@ Why this exists (publishing-and-secrets.md §8): these artifacts are authored
     sdks/openapi.json             -> <sdk repo>/openapi.json
     sdks/management-registry.json -> <sdk repo>/management-registry.json
     proto/axiam/v1/*.proto        -> <sdk repo>/proto/axiam/v1/*.proto
-    sdks/webhook-signature-vectors.json
+    sdks/webhook-signature-vectors.json, sdks/conformance-vectors.json
                                   -> <sdk repo>/<its test tree> (see
                                      ``PER_REPO_ARTIFACT_PATHS``)
 
@@ -163,6 +163,19 @@ PER_REPO_ARTIFACT_PATHS = {
         "axiam-swift-sdk": "Tests/AxiamSDKTests/Support/webhook-signature-vectors.json",
         "axiam-c-sdk": "tests/testdata/webhook-signature-vectors.json",
         "axiam-cplusplus-sdk": "tests/testdata/webhook-signature-vectors.json",
+    },
+    "sdks/conformance-vectors.json": {
+        "axiam-rust-sdk": "testdata/conformance-vectors.json",
+        "axiam-typescript-sdk": "testdata/conformance-vectors.json",
+        "axiam-python-sdk": "tests/fixtures/conformance-vectors.json",
+        "axiam-java-sdk": "src/test/resources/conformance-vectors.json",
+        "axiam-kotlin-sdk": "src/test/resources/conformance-vectors.json",
+        "axiam-csharp-sdk": "tests/Axiam.Sdk.Tests/Fixtures/conformance-vectors.json",
+        "axiam-go-sdk": "testdata/conformance-vectors.json",
+        "axiam-php-sdk": "tests/Fixtures/conformance-vectors.json",
+        "axiam-swift-sdk": "Tests/AxiamSDKTests/Support/conformance-vectors.json",
+        "axiam-c-sdk": "tests/testdata/conformance-vectors.json",
+        "axiam-cplusplus-sdk": "tests/testdata/conformance-vectors.json",
     },
 }
 for _source, _paths in PER_REPO_ARTIFACT_PATHS.items():

@@ -187,6 +187,8 @@ pub async fn get<C: Connection + Clone>(
     params(("resource_id" = Uuid, Path, description = "Resource ID")),
     request_body = UpdateResourceRequest,
     responses(
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
+        (status = 409, description = "`conflict`: the parent changed while the approver was asked; send the request again"),
         (status = 200, description = "Resource updated", body = Resource),
         (status = 404, description = "Resource not found"),
     ),
@@ -254,6 +256,8 @@ pub async fn update<C: Connection + Clone>(
     tag = "resources",
     params(("resource_id" = Uuid, Path, description = "Resource ID")),
     responses(
+        (status = 403, description = "The caller lacks the permission, or the approver of the tenant (`grant.pre_assign`) refused"),
+        (status = 409, description = "`conflict`: the denies for a scope of this resource changed while the approver was asked; send the request again"),
         (status = 204, description = "Resource deleted"),
         (status = 404, description = "Resource not found"),
     ),

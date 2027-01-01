@@ -896,7 +896,7 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 > `a_p384_pair_signs_es384` ("not an Ed25519 public key in PEM").
 > **Not foreseen.** Publishing both keys is not enough for a per-client choice: the second one has to sign too, hence a second pair.
 > 1.9 does not start with a P-384 key, so a change begins after the last 1.9 replica. Registration used to ignore
-> `id_token_signed_response_alg`; an application that sends `RS256` is now refused. ES384 is outside FAPI 2.0's algorithm list.
+> `id_token_signed_response_alg`; an application that sends `RS256` is now refused (changed by TA-68, which also covers `ES384` without a key). ES384 is outside FAPI 2.0's algorithm list.
 
 **Origin:** #1109, M-7, P-11, NIST 2026-12-30. **Where:** axiam. **Size:** L. **Model:** Opus (two algorithms in one key ring).
 
@@ -1105,6 +1105,17 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 **Done when:** Without a saved row, a raised server value holds for tokens, refresh tokens and the grace period; with one, the saved value does.
 
 ##### TA-68 — Ignore an algorithm AXIAM does not sign at registration
+
+> **EXECUTED (2027-01-01).** DCR (registration and RFC 7592 update) and CIMD (first fetch and refetch) drop any value no
+> configured key signs (`id_token_alg::keep_available`): `RS256`, `none`, and `ES384` without a P-384 key. `none` was
+> ignored before TA-26 and OIDC Registration §2 allows it to a code-flow client. The admin API refuses as before. A
+> client whose key is taken away keeps TA-26's refusal of grants until an update or refetch, which drops the value.
+> No profile sets an ID token algorithm, and self-registered clients are `standard`.
+> Failed before: `ta_68_an_algorithm_axiam_does_not_sign_is_dropped` (`400` for `RS256`),
+> `ta_68_a_document_naming_an_unsigned_algorithm_is_materialised_without_it` (no client),
+> `a_registration_names_only_…` (`400` for `ES384`), `a_document_names_only_…` (no client),
+> `ta_68_a_refetch_drops_an_algorithm_no_key_signs_any_more` (kept `ES384`).
+> Not foreseen: a refused refetch left the old row in place, `ES384` included.
 
 **Origin:** review of TA-26, decided by the maintainer on 2027-01-01. **Where:** axiam. **Size:** S. **Model:** Sonnet.
 

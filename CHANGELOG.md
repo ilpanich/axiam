@@ -223,7 +223,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was never well-formed XML.
 - AXIAM can sign its tokens with ES384. A P-384 key pair in place of the Ed25519 one is enough, and a second pair
   (`AXIAM__AUTH__JWT_SECOND_PRIVATE_KEY_PEM`, `AXIAM__AUTH__JWT_SECOND_PUBLIC_KEY_PEM`) signs beside it for the
-  clients that register `id_token_signed_response_alg` (admin API, DCR, CIMD). **EdDSA stays the default** and
+  clients that register `id_token_signed_response_alg` (admin API, DCR, CIMD; DCR and CIMD ignore a value no
+  configured key signs, such as `RS256`, and register the client without it). **EdDSA stays the default** and
   nothing changes for a deployment that configures nothing. The key decides the algorithm, never the token's header. The
   key set, discovery and the change from one algorithm to the other without a refused token are in the deployment
   guide. ES384 is also accepted for client assertions, DPoP proofs and signed CIBA requests. A registered key whose

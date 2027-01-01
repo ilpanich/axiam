@@ -1,10 +1,13 @@
 //! `id_token_signed_response_alg` (OIDC Dynamic Client Registration §2): which
 //! algorithm signs a client's ID tokens, and its logout tokens (#1109).
 //!
-//! A client may register only what a key of the deployment signs today. When the
-//! operator later takes that key away, the client's grants are refused and name
+//! A client registers only what a key of the deployment signs today. The admin
+//! API refuses anything else; a client that registers itself (DCR, a client ID
+//! metadata document) has it dropped and gets the default (TA-68). When the
+//! operator later takes the key away, the client's grants are refused and name
 //! the reason: a token of another algorithm would be one the client did not
-//! agree to, and one it may not be able to check.
+//! agree to, and one it may not be able to check. An update or a refetch of the
+//! registration drops the algorithm like a first registration does.
 
 use axiam_auth::config::AuthConfig;
 use axiam_core::models::oauth2_client::{OAuth2Client, TokenSigningAlg};
@@ -36,6 +39,14 @@ pub fn parse(raw: Option<&str>) -> Result<Option<TokenSigningAlg>, String> {
     })
 }
 
+/// Read the value of a client that registers itself (DCR, a client ID metadata
+/// document). One AXIAM never signs with, `none` included, reads as absent.
+/// What the deployment signs is then decided by [`keep_available`].
+#[must_use]
+pub fn parse_self_registered(raw: Option<&str>) -> Option<TokenSigningAlg> {
+    parse(raw).ok().flatten()
+}
+
 /// Whether a key of this deployment signs `alg`. `None` is always available.
 ///
 /// # Errors
@@ -55,6 +66,18 @@ pub fn ensure_available(alg: Option<TokenSigningAlg>, config: &AuthConfig) -> Re
          signs it (available: {})",
         names(&available)
     ))
+}
+
+/// What a client that registers itself keeps of the algorithm it asked for:
+/// that one if a key of the deployment signs it, otherwise none, which gets the
+/// default key. Such clients sent values while the member was ignored, and
+/// RFC 7591 §3.2.1 lets the server answer with what it registered instead.
+#[must_use]
+pub fn keep_available(
+    alg: Option<TokenSigningAlg>,
+    config: &AuthConfig,
+) -> Option<TokenSigningAlg> {
+    alg.filter(|alg| ensure_available(Some(*alg), config).is_ok())
 }
 
 /// Refuse a grant to a client whose algorithm the deployment no longer signs.

@@ -277,7 +277,10 @@ and `y`.
 A client can register `id_token_signed_response_alg` (`EdDSA` or `ES384`) for its
 ID and logout tokens: `POST` and `PUT /api/v1/oauth2-clients`, dynamic
 registration and client metadata documents take it. A value that no key of the
-deployment signs is refused. An empty string in the `PUT` clears it. If the
+deployment signs (`ES384` without a P-384 key, `RS256`, `none`, ...) is refused
+by the admin API; dynamic registration and client metadata documents ignore it,
+and the client is registered without the member and gets the default. An empty
+string in the `PUT` clears it. If the
 operator later removes that key, the token endpoint answers the client with
 `unauthorized_client` instead of using another algorithm. Access tokens and
 security event tokens always have the deployment's default.

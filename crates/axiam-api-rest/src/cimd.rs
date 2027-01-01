@@ -190,14 +190,14 @@ pub async fn materialise_if_cimd<C: Connection + Clone>(
         &settings.oidc,
     )
     .await
-    .and_then(|validated| {
-        // #1109 — the document may name only an algorithm this deployment signs.
-        id_token_alg::ensure_available(
+    .map(|mut validated| {
+        // #1109, TA-68 — only an algorithm this deployment signs is registered,
+        // on the first fetch and on every later one.
+        validated.create.id_token_signed_response_alg = id_token_alg::keep_available(
             validated.create.id_token_signed_response_alg,
             &state.auth_config,
-        )
-        .map_err(cimd::CimdError::Refused)?;
-        Ok(validated)
+        );
+        validated
     }) {
         Ok(validated) => validated,
         Err(e) => {

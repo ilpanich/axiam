@@ -1419,7 +1419,9 @@ that client with `unauthorized_client` and says which algorithm is missing,
 before a code or refresh token is spent, and the server logs a warning. It is
 never given a token of another algorithm. Register another algorithm for the
 client, or configure the key again. To find such clients, list
-`GET /api/v1/oauth2-clients` and look at `id_token_signed_response_alg`.
+`GET /api/v1/oauth2-clients` and look at `id_token_signed_response_alg`. A client that registered
+itself also loses the value, and gets the default, when it next updates its
+registration or AXIAM fetches its metadata document again.
 
 If the private key of the second pair leaks, everything in the next section
 applies to it too: every replica accepts what it signs.
@@ -2213,8 +2215,9 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   assertions, DPoP proofs and signed CIBA requests. Adds schema v163. **Act** if you register a client's `jwks`
   with a `use` other than `sig`, or `key_ops` without `verify`: such a key no longer verifies an assertion or a
   CIBA request, and the client cannot authenticate until you register a signing key. **Act** if applications
-  register themselves with `id_token_signed_response_alg` (DCR, CIMD): it was ignored, and a value other than
-  `EdDSA`, such as `RS256`, is now refused. Before you use a P-384 key, read
+  register themselves with `id_token_signed_response_alg` (DCR, CIMD) and expect it to be ignored: a value a
+  configured key signs now takes effect, and any other, such as `RS256`, is still ignored. Before you use a P-384
+  key, read
   [Signing with ES384](#signing-with-es384): all replicas must run 1.10.0, and your verifiers must accept ES384.
 - **Stored settings take effect.** The token, MFA challenge, email verification and certificate settings of
   organizations and tenants now apply. A setting only shortens the deployment's `AXIAM__AUTH__*` value, and an

@@ -3389,51 +3389,109 @@ async fn f07_an_administrators_client_keeps_its_grant() {
 // #1109 — id_token_signed_response_alg
 // ---------------------------------------------------------------------------
 
-/// The endpoint registers only an algorithm a key of the deployment signs, and
-/// a refusal does not spend the initial access token. An update replaces the
-/// value, so leaving it out clears it.
+/// The endpoint registers only an algorithm a key of the deployment signs and
+/// leaves any other out (TA-68), `ES384` without a P-384 key included. An update
+/// replaces the value, so leaving it out clears it.
 #[actix_rt::test]
 async fn a_registration_names_only_an_algorithm_the_deployment_signs() {
     const ALG: &str = "id_token_signed_response_alg";
     let mut f = setup().await;
-    set_org_settings(&f, initial_access_token_policy())
-        .await
-        .unwrap();
+    set_org_settings(&f, anonymous_policy()).await.unwrap();
     let without = test_app!(f);
-    let (_, minted) = admin!(
-        without,
-        f,
-        post,
-        "/api/v1/oauth2-clients/registration-tokens",
-        json!({ "name": "once", "expires_in_hours": 1 })
-    );
-    let handle = minted["initial_access_token"].as_str().unwrap().to_owned();
     let mut body = inspector_registration();
-    for refused in ["ES384", "RS256", "none"] {
-        body[ALG] = json!(refused);
-        let (status, answer) = register!(without, f, body.clone(), Some(&handle));
-        assert_eq!(status, 400, "{answer}");
-        assert_eq!(answer["error"], "invalid_client_metadata");
-        assert!(answer.to_string().contains(ALG), "{answer}");
-    }
+    body[ALG] = json!("ES384");
+    let (status, dropped) = register!(without, f, body.clone());
+    assert_eq!(status, 201, "{dropped}");
+    assert!(dropped.get(ALG).is_none(), "{dropped}");
 
     let second = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
     f.auth.jwt_second_private_key_pem = second.serialize_pem();
     f.auth.jwt_second_public_key_pem = second.public_key_pem();
     let with = test_app!(f);
-    body[ALG] = json!("ES384");
-    let (status, registered) = register!(with, f, body, Some(&handle));
-    assert_eq!(status, 201, "the handle was not spent: {registered}");
+    let (status, registered) = register!(with, f, body);
+    assert_eq!(status, 201, "{registered}");
     assert_eq!(registered[ALG], "ES384");
 
     let (uri, token) = (config_path(&registered), rat(&registered));
     let (_, _, read) = manage!(with, get, &uri, bearer(&token));
     assert_eq!(read[ALG], "ES384");
-    let mut update = update_from(&read);
-    let (status, _, refused) = manage!(without, put, &uri, bearer(&token), Some(update.clone()));
-    assert_eq!(status, 400, "the key is gone: {refused}");
+    // The key is taken away: the next update drops the algorithm.
+    let (status, _, updated) =
+        manage!(without, put, &uri, bearer(&token), Some(update_from(&read)));
+    assert_eq!(status, 200, "{updated}");
+    assert!(updated.get(ALG).is_none(), "{updated}");
+
+    // With the key back, an update may name it again, and leaving it out clears it.
+    let token = rat(&updated);
+    let mut update = update_from(&updated);
+    update[ALG] = json!("ES384");
+    let (status, _, updated) = manage!(with, put, &uri, bearer(&token), Some(update));
+    assert_eq!((status, &updated[ALG]), (200, &json!("ES384")), "{updated}");
+    let token = rat(&updated);
+    let mut update = update_from(&updated);
     update.as_object_mut().unwrap().remove(ALG);
     let (status, _, updated) = manage!(with, put, &uri, bearer(&token), Some(update));
+    assert_eq!(status, 200, "{updated}");
+    assert!(updated.get(ALG).is_none(), "{updated}");
+}
+
+/// TA-68 — an algorithm AXIAM never signs with is dropped (RFC 7591 §3.2.1):
+/// the registration and an update succeed without the member, and ID tokens are
+/// signed with the default key.
+#[actix_rt::test]
+async fn ta_68_an_algorithm_axiam_does_not_sign_is_dropped() {
+    const ALG: &str = "id_token_signed_response_alg";
+    let f = setup().await;
+    set_org_settings(&f, anonymous_policy()).await.unwrap();
+    let app = test_app!(f);
+
+    let mut clients = Vec::new();
+    for unsupported in ["RS256", "PS256", "ES256", "none"] {
+        let mut body = inspector_registration();
+        body[ALG] = json!(unsupported);
+        let (status, registered) = register!(app, f, body);
+        assert_eq!(status, 201, "{unsupported}: {registered}");
+        assert!(registered.get(ALG).is_none(), "{registered}");
+        clients.push(registered);
+    }
+
+    let client_id = clients[0]["client_id"].as_str().unwrap().to_owned();
+    let (uri, token) = (config_path(&clients[0]), rat(&clients[0]));
+    let (_, _, read) = manage!(app, get, &uri, bearer(&token));
+    assert!(read.get(ALG).is_none(), "{read}");
+
+    let (status, body) = admin!(
+        app,
+        f,
+        post,
+        "/api/v1/account/consents/oidc-scopes",
+        json!({ "client_id": client_id, "scopes": ["openid", "profile"] })
+    );
+    assert_eq!(status, 200, "{body}");
+    let query = format!(
+        "response_type=code&client_id={client_id}&redirect_uri={INSPECTOR_CALLBACK}\
+         &scope=openid+profile&code_challenge={}&code_challenge_method=S256&resource={MCP}",
+        pkce_challenge(VERIFIER)
+    );
+    let (_, location) = get_authorize!(app, f, query);
+    let location = location.unwrap();
+    let code = param(&location, "code").unwrap_or_else(|| panic!("no code in {location}"));
+    let (status, tokens) = post_form!(
+        app,
+        f,
+        "/oauth2/token",
+        format!(
+            "grant_type=authorization_code&code={code}&redirect_uri={INSPECTOR_CALLBACK}\
+             &client_id={client_id}&code_verifier={VERIFIER}&resource={MCP}"
+        )
+    );
+    assert_eq!(status, 200, "{tokens}");
+    let header = jsonwebtoken::decode_header(tokens["id_token"].as_str().unwrap()).unwrap();
+    assert_eq!(header.alg, jsonwebtoken::Algorithm::EdDSA);
+
+    let mut update = update_from(&read);
+    update[ALG] = json!("RS256");
+    let (status, _, updated) = manage!(app, put, &uri, bearer(&token), Some(update));
     assert_eq!(status, 200, "{updated}");
     assert!(updated.get(ALG).is_none(), "{updated}");
 }

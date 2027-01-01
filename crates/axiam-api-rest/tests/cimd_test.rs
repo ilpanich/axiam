@@ -1179,12 +1179,78 @@ async fn f13_a_plain_http_client_works_only_while_http_is_permitted() {
     assert!(location.is_some(), "{body}");
 }
 
-/// #1109 — a document may name `id_token_signed_response_alg`, but only an
-/// algorithm a key of the deployment signs.
+/// #1109, TA-68 — a document keeps `id_token_signed_response_alg` only where a
+/// key of the deployment signs it; otherwise the client exists without it.
 #[actix_rt::test]
 async fn a_document_names_only_an_algorithm_the_deployment_signs() {
     use axiam_core::models::oauth2_client::TokenSigningAlg;
+    for has_key in [false, true] {
+        let mut f = setup().await;
+        if has_key {
+            add_es384_key(&mut f);
+        }
+        let (_server, client_id) = es384_publisher().await;
+        set_org_settings(&f, cimd_policy(&host_of(&client_id))).await;
+        let app = test_app!(f);
+        let _ = get_authorize!(app, f, es384_query(&client_id));
+        let stored = stored_client(&f, &client_id).await.expect("materialised");
+        assert_eq!(
+            stored.id_token_signed_response_alg,
+            has_key.then_some(TokenSigningAlg::Es384)
+        );
+    }
+}
+
+/// TA-68 — a document fetched again is read as at the first fetch: once no key
+/// signs its algorithm, the client loses it and gets the default.
+#[actix_rt::test]
+async fn ta_68_a_refetch_drops_an_algorithm_no_key_signs_any_more() {
+    use axiam_core::models::oauth2_client::TokenSigningAlg;
     let mut f = setup().await;
+    let without_key = f.auth.clone();
+    add_es384_key(&mut f);
+    let (_server, client_id) = es384_publisher().await;
+    set_org_settings(&f, cimd_policy(&host_of(&client_id))).await;
+    let state = app_state(&f);
+    let cache = state.oauth2.cimd_cache.clone();
+    let app = test_app!(f, state);
+    let _ = get_authorize!(app, f, es384_query(&client_id));
+    assert_eq!(
+        stored_client(&f, &client_id)
+            .await
+            .unwrap()
+            .id_token_signed_response_alg,
+        Some(TokenSigningAlg::Es384)
+    );
+
+    // The operator takes the key away, and the cached document expires.
+    f.auth = without_key;
+    let mut state = app_state(&f);
+    state.oauth2.cimd_cache = cache.clone();
+    let app = test_app!(f, state);
+    assert!(
+        cache
+            .backdate_for_test(f.tenant_id, &client_id, 100_000)
+            .await
+    );
+    let _ = get_authorize!(app, f, es384_query(&client_id));
+    assert_eq!(
+        stored_client(&f, &client_id)
+            .await
+            .unwrap()
+            .id_token_signed_response_alg,
+        None
+    );
+}
+
+fn add_es384_key(f: &mut Fixture) {
+    let second = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    f.auth.jwt_second_private_key_pem = second.serialize_pem();
+    f.auth.jwt_second_public_key_pem = second.public_key_pem();
+}
+
+/// A publisher whose document asks for ES384 ID tokens.
+async fn es384_publisher() -> (MockServer, String) {
     let server = MockServer::start().await;
     let client_id = format!("{}/client.json", server.uri());
     let mut document = vscode_document(&client_id);
@@ -1198,25 +1264,46 @@ async fn a_document_names_only_an_algorithm_the_deployment_signs() {
         )
         .mount(&server)
         .await;
-    set_org_settings(&f, cimd_policy(&host_of(&client_id))).await;
-    let query = format!(
+    (server, client_id)
+}
+
+fn es384_query(client_id: &str) -> String {
+    format!(
         "response_type=code&client_id={client_id}&redirect_uri={ACTUAL_CALLBACK}\
          &scope=openid&code_challenge={}&code_challenge_method=S256",
         pkce_challenge(VERIFIER)
-    );
+    )
+}
 
-    let without = test_app!(f);
-    let _ = get_authorize!(without, f, query.clone());
-    assert!(stored_client(&f, &client_id).await.is_none());
+/// TA-68 — an algorithm AXIAM never signs with is dropped from a document: the
+/// client exists, without the member, also after the document is fetched again.
+#[actix_rt::test]
+async fn ta_68_a_document_naming_an_unsigned_algorithm_is_materialised_without_it() {
+    for unsupported in ["RS256", "none"] {
+        let f = setup().await;
+        let server = MockServer::start().await;
+        let client_id = format!("{}/client.json", server.uri());
+        let mut document = vscode_document(&client_id);
+        document["id_token_signed_response_alg"] = json!(unsupported);
+        Mock::given(method("GET"))
+            .and(path("/client.json"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(document)
+                    .insert_header("content-type", "application/json"),
+            )
+            .mount(&server)
+            .await;
+        set_org_settings(&f, cimd_policy(&host_of(&client_id))).await;
+        let query = format!(
+            "response_type=code&client_id={client_id}&redirect_uri={ACTUAL_CALLBACK}\
+             &scope=openid&code_challenge={}&code_challenge_method=S256",
+            pkce_challenge(VERIFIER)
+        );
 
-    let second = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
-    f.auth.jwt_second_private_key_pem = second.serialize_pem();
-    f.auth.jwt_second_public_key_pem = second.public_key_pem();
-    let with = test_app!(f);
-    let _ = get_authorize!(with, f, query);
-    let stored = stored_client(&f, &client_id).await.expect("materialised");
-    assert_eq!(
-        stored.id_token_signed_response_alg,
-        Some(TokenSigningAlg::Es384)
-    );
+        let app = test_app!(f);
+        let _ = get_authorize!(app, f, query);
+        let stored = stored_client(&f, &client_id).await.expect("materialised");
+        assert_eq!(stored.id_token_signed_response_alg, None, "{unsupported}");
+    }
 }

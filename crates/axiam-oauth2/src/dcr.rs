@@ -205,8 +205,8 @@ pub struct RegistrationRequest {
     #[serde(default)]
     pub backchannel_user_code_parameter: Option<bool>,
     /// OIDC Dynamic Client Registration §2 — `EdDSA` or `ES384`, one that this
-    /// deployment signs with (`id_token_signing_alg_values_supported`). Absent:
-    /// the deployment's own choice.
+    /// deployment signs with (`id_token_signing_alg_values_supported`). Absent,
+    /// or naming one it does not sign with: the deployment's own choice.
     #[serde(default)]
     pub id_token_signed_response_alg: Option<String>,
 }
@@ -556,8 +556,7 @@ pub fn validate(
     })
     .map_err(|e| DcrError::InvalidClientMetadata(e.to_string()))?;
     let id_token_signed_response_alg =
-        crate::id_token_alg::parse(req.id_token_signed_response_alg.as_deref())
-            .map_err(DcrError::InvalidClientMetadata)?;
+        crate::id_token_alg::parse_self_registered(req.id_token_signed_response_alg.as_deref());
     let browser_driven = grant_types.iter().any(|g| g == "authorization_code");
 
     // --- redirect URIs ------------------------------------------------------

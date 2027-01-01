@@ -544,8 +544,7 @@ pub fn validate(
     }
 
     let id_token_signed_response_alg =
-        crate::id_token_alg::parse(doc.id_token_signed_response_alg.as_deref())
-            .map_err(CimdError::Refused)?;
+        crate::id_token_alg::parse_self_registered(doc.id_token_signed_response_alg.as_deref());
 
     let name = doc
         .client_name

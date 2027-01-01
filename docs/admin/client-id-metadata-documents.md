@@ -224,7 +224,7 @@ ignored, as RFC 7591 §2 requires.
 | `private_key_jwt` names **exactly one** of `jwks` or `jwks_uri`, and an `https` `jwks_uri` | RFC 7591 §2. AXIAM fetches that URI to obtain the credential that authenticates the client. |
 | A `none` document registers neither `jwks` nor `jwks_uri` | A client that authenticates with nothing does not also register a key. |
 | `grant_types` ⊆ `{authorization_code, refresh_token}`, and includes `authorization_code` | Client credentials and token exchange mint a token on the strength of the client's own identity, and the identity of a CIMD client is a file a stranger publishes. |
-| `id_token_signed_response_alg`, if present, is an algorithm that discovery lists in `id_token_signing_alg_values_supported` | AXIAM signs the client's ID and logout tokens with it. Until 1.10.0 the member was ignored. |
+| `id_token_signed_response_alg`, if discovery lists it in `id_token_signing_alg_values_supported` | AXIAM signs the client's ID and logout tokens with it. Any other value is ignored, on every fetch of the document, and the client gets the deployment's default. Until 1.10.0 the member was always ignored. |
 | `response_types` ⊆ `{code}` | AXIAM issues authorization codes. |
 | `scope` ⊆ `dcr_allowed_scopes` | The tenant's external-client scope list governs both external mechanisms. It is named for DCR because DCR defined it; a CIMD client is an externally registered client too. It may not contain `address` or `phone` — see [Dynamic client registration](dynamic-client-registration.md). |
 

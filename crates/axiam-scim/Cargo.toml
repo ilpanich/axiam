@@ -13,6 +13,10 @@ rust-version.workspace = true
 # guard, and AuthzMiddleware — no parallel storage or authorization stack.
 axiam-core = { workspace = true }
 axiam-api-rest = { workspace = true }
+# TA-13: a membership write says on its request row what it changed, so that
+# the notification rules see it. Inward (layer 2), and already in the graph
+# through axiam-api-rest.
+axiam-audit = { workspace = true }
 # G-6 (T23.6.2, D-57): the outbound SCIM client sends every request through the
 # shared SSRF guard (`axiam_federation::ssrf`, which re-exports axiam-pki's), so
 # no second HTTP client exists beside it. Already a dependency of
@@ -47,10 +51,6 @@ tokio = { workspace = true }
 
 [dev-dependencies]
 axiam-db = { workspace = true }
-# R112-08 (#801): the carrier-rule test reads the request row the audit
-# middleware writes. Inward (layer 2), and already in the graph through
-# axiam-api-rest.
-axiam-audit = { workspace = true }
 axiam-authz = { workspace = true }
 axiam-test-support = { workspace = true }
 actix-rt = { workspace = true }

@@ -17,6 +17,7 @@
 use actix_web::{HttpResponse, web};
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::{FederationConfig, FederationProtocol};
+use axiam_core::models::notification_rule::NotificationEventType;
 use axiam_core::repository::{
     FederationConfigRepository, FederationLoginState, FederationLoginStateRepository,
     LOGIN_STATE_LINK_STEP_UP, OrganizationRepository, SSO_HANDOFF_TTL_SECS, SsoHandoffCode,
@@ -861,6 +862,8 @@ pub async fn sso_handoff_public<C: Connection + Clone>(
             })
         })?;
 
+    crate::handlers::auth::attribute_sign_in_tenant(&state, &http_req, row.tenant_id).await;
+
     // #837 — the cross-site return that minted this code could not check the
     // browser (the IdP's POST carries no `Strict` cookie); this same-origin
     // redemption can, and it is the moment the code becomes a session.
@@ -1134,6 +1137,7 @@ pub async fn oauth2_callback_public<C: Connection + Clone>(
     )
     .await?;
     let login_state = consume_login_state(&state, &b.state).await?;
+    crate::handlers::auth::attribute_sign_in_tenant(&state, &http_req, login_state.tenant_id).await;
     // #837 — before the code is redeemed at the provider.
     require_browser_binding(
         &http_req,
@@ -1299,12 +1303,20 @@ async fn finish_form_callback<C: Connection + Clone>(
     // The state row is consumed whatever the outcome. A cancelled sign-in must
     // not leave a live state row behind for someone else to complete.
     let login_state = consume_form_state(&state, &f.state).await?;
+    if login_state.purpose.is_none() {
+        crate::handlers::auth::attribute_sign_in_tenant(&state, &http_req, login_state.tenant_id)
+            .await;
+    }
 
     if let Some(err) = f.error.as_deref().filter(|e| !e.is_empty()) {
         // The user cancelled, or the provider refused. Route them back to the
         // SPA with the reason rather than rendering an API error page at a URL
         // they did not navigate to.
         warn!(idp_error = %err, "federation form-post callback carried an error");
+        if login_state.purpose.is_none() {
+            // A redirect, so the status does not say the sign-in failed.
+            axiam_audit::raise_notification(&http_req, NotificationEventType::LoginFailure);
+        }
         return redirect_with_error(&state, &login_state.redirect_uri, err, &f.state);
     }
 
@@ -1462,6 +1474,10 @@ pub async fn saml_acs_form_public<C: Connection + Clone>(
     }
 
     let login_state = consume_form_state(&state, relay_state).await?;
+    if login_state.purpose.is_none() {
+        crate::handlers::auth::attribute_sign_in_tenant(&state, &http_req, login_state.tenant_id)
+            .await;
+    }
     // H-134 — as in the OIDC form callback.
     if login_state.purpose.is_some() {
         return super::federation_link_step_up::return_saml(

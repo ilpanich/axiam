@@ -1010,6 +1010,15 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         ))
     }
 
+    /// The `(tenant_id, org_id)` a state token names, read **after** verifying
+    /// its signature, issuer and expiry: what the caller may attribute the
+    /// request to, whatever becomes of the ceremony.
+    #[must_use]
+    pub fn verified_state_scope(&self, token: &str) -> Option<(Uuid, Uuid)> {
+        let claims = self.verified_state(token).ok()?;
+        Some((claims.tenant_id.parse().ok()?, claims.org_id.parse().ok()?))
+    }
+
     /// Read a state token's `purpose` claim **after** verifying its
     /// signature, issuer and expiry.
     ///

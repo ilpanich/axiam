@@ -112,6 +112,8 @@ fn sign_in(tenant_id: Uuid, outcome: AuditOutcome) -> AuditEvent {
             organization_id: None,
         },
         org_id: Uuid::new_v4(),
+        route: None,
+        raised: Vec::new(),
     }
 }
 

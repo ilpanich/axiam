@@ -234,12 +234,20 @@ pub(crate) async fn refuse_with_offer<C: Connection + Clone>(
         None => None,
     };
     match (door, offer) {
-        (Door::Form { start_state }, offer) => redirect_with_link_offer(
-            state,
-            &login_state.redirect_uri,
-            offer.as_deref(),
-            start_state,
-        ),
+        (Door::Form { start_state }, offer) => {
+            // A refused sign-in answered with a redirect (the JSON door's
+            // `409` says so by itself).
+            axiam_audit::raise_notification(
+                http_req,
+                axiam_core::models::notification_rule::NotificationEventType::LoginFailure,
+            );
+            redirect_with_link_offer(
+                state,
+                &login_state.redirect_uri,
+                offer.as_deref(),
+                start_state,
+            )
+        }
         (Door::Json, None) => Err(refusal.into()),
         (Door::Json, Some(offer)) => Ok(HttpResponse::Conflict()
             .insert_header((CACHE_CONTROL, "no-store"))

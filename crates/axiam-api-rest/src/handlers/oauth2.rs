@@ -1,6 +1,6 @@
 //! OAuth2 authorization and token endpoints.
 
-use actix_web::{HttpRequest, HttpResponse, web};
+use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use axiam_auth::config::AuthConfig;
 use axiam_core::models::ciba::CIBA_GRANT_TYPE;
 use axiam_core::models::uma::{UMA_CLAIM_TOKEN_FORMAT, UMA_TICKET_GRANT_TYPE};
@@ -5805,6 +5805,12 @@ async fn handle_provider_id_token<C: Connection + Clone>(
                 error_description: "too many native sign-in attempts from this address".into(),
             });
     }
+
+    // From here on this is a sign-in attempt for a tenant the authenticated
+    // client proved: its failure raises `login_failure` (F-14). Every other
+    // grant shares the route, so the pattern cannot say it.
+    crate::handlers::auth::attribute_sign_in_tenant(state, req, tenant_id).await;
+    req.extensions_mut().insert(axiam_audit::AuditSignInAttempt);
 
     let client_id = client.client().client_id.clone();
     let requested_provider = form.provider.clone();

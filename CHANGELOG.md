@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are cleared now, and once for accounts erased earlier (schema migration v159). Downloading another account's
   GDPR export is decided by the caller's grants in the tenant the export is in, not in the tenant selected with
   `X-Axiam-Tenant`.
+- Notification rules hear of sign-ins and grants through more routes. `login_failure` is raised by a failed OPAQUE,
+  MFA, passkey, certificate, federated and native sign-in, not only by a failed password; `role_assigned` and
+  `role_unassigned` by grants to groups and service accounts and by group membership, over REST and SCIM. Events
+  are decided on the route the server matched, so another spelling of a path or id (`%6cogin`, `urn:uuid:<id>`)
+  raises the same event; the recorded `action` is unchanged. The audit rows of those sign-ins, and of SCIM group
+  writes made with a provisioning token, are now in the tenant's log. **Check** your rules: expect more mail.
 - **Breaking.** A directory (LDAP / Active Directory) account must send its directory password as
   `current_password` to register a passkey or security key or to confirm a TOTP authenticator, the first
   factor included. Until now its first factor was enrolled on the session alone, so whoever held a hijacked

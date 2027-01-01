@@ -690,6 +690,27 @@ them changes nothing. What applies today:
 The `AXIAM__AUTH__*` settings are process-wide: they hold for every tenant of the
 deployment.
 
+## Which acts raise a notification
+
+For sign-ins, role grants and group memberships, the route the server matched
+decides the event, not the path as the client spelled it.
+
+- **`login_failure`** is a refused credential: password, OPAQUE `login/finish`,
+  TOTP, passkey or security key, client certificate (`/auth/device`), a federated
+  return or handoff, and the native provider ID token grant. A first step (a
+  password that still owes MFA, an OPAQUE or WebAuthn `start`) is none, and a
+  request refused before the server knows its tenant reaches no rule.
+- With OPAQUE a wrong password usually fails in the client, which then sends no
+  `login/finish`: there is no failure to report. The attempt still counts toward
+  the lockout, so **`account_locked`** fires.
+- **`role_assigned`** and **`role_unassigned`** cover role grants to users, groups
+  and service accounts and every change of group membership, over REST and SCIM.
+  Deleting a group or role raises neither.
+- Writes that do not pass through REST or SCIM (directory synchronization,
+  federation group mapping) raise no event.
+- A row the audit store refused is still offered to the rules (it goes to the
+  dead-letter file), so a mail can name an event the audit log does not hold.
+
 ## Being told that an account is locked
 
 When failed attempts lock an account, AXIAM writes one row to the audit trail:

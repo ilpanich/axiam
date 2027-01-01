@@ -1998,6 +1998,13 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   application refreshes from several places at once, or if an alert matches the values of `response`. While both
   versions run side by side, a token that a 1.9.0 replica rotated counts as one from before the upgrade.
 
+- **Notification rules fire for more acts.** `login_failure` now covers OPAQUE, MFA, passkey, certificate,
+  federated and native sign-ins; `role_assigned` and `role_unassigned` cover grants to groups and service
+  accounts and group membership, over REST and SCIM. **Act** if a `role_assigned` rule goes to people who
+  expect direct user grants only, or if your SCIM provider writes many memberships: each rule's window bounds
+  the mail. The audit rows of those sign-ins and of SCIM group writes with a provisioning token move from the
+  system log to the tenant's log ([which acts raise what](../admin/README.md#which-acts-raise-a-notification)).
+
 ### Who vouches for an email address
 
 1.10.0 records who wrote the address of each account (schema v153 and v154). It

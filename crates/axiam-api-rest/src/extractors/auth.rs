@@ -19,6 +19,7 @@ use axiam_auth::token::{
     validate_access_token,
 };
 use axiam_core::error::{AxiamError, AxiamResult};
+use axiam_core::models::notification_rule::route_without_mount;
 use axiam_core::models::role::{TenantReach, tenant_reach_of};
 use axiam_core::models::user::User;
 use axiam_db::SurrealSessionRepository;
@@ -994,10 +995,7 @@ fn concerns_the_home_tenant(req: &HttpRequest, subject_id: Uuid) -> bool {
     let Some(pattern) = req.match_pattern() else {
         return false;
     };
-    let route = ["/api/v1", "/t/{tenant_id}"]
-        .iter()
-        .find_map(|mount| pattern.strip_prefix(mount))
-        .unwrap_or(&pattern);
+    let route = route_without_mount(&pattern).unwrap_or(&pattern);
     if HOME_TENANT_ROUTES.iter().any(|home| {
         route
             .strip_prefix(home)

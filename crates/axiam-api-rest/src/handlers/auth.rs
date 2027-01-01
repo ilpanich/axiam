@@ -435,6 +435,28 @@ pub struct ChangePasswordRequest {
     pub opaque: Option<axiam_core::models::opaque::OpaqueEnrollment>,
 }
 
+/// File this sign-in request's audit row under the tenant it concerns, so that
+/// the tenant can read it and its notification rules see a failure (F-14).
+///
+/// Only for a tenant the server has proven — from a record or a token of its
+/// own, or a workspace it resolved — never from a bare header or body value.
+pub(crate) fn attribute_sign_in(req: &HttpRequest, tenant_id: Uuid, org_id: Uuid) {
+    req.extensions_mut()
+        .insert(axiam_audit::AuditAttribution { tenant_id, org_id });
+}
+
+/// [`attribute_sign_in`] where only the tenant is in hand. A tenant that cannot
+/// be read leaves the row unattributed rather than failing the sign-in.
+pub(crate) async fn attribute_sign_in_tenant<C: Connection + Clone>(
+    state: &AppState<C>,
+    req: &HttpRequest,
+    tenant_id: Uuid,
+) {
+    if let Ok(tenant) = state.tenant_repo.get_by_id(tenant_id).await {
+        attribute_sign_in(req, tenant_id, tenant.organization_id);
+    }
+}
+
 /// Build an `HttpResponse` that sets all three auth cookies and returns
 /// the `LoginSuccessResponse` body. A fresh CSRF token is generated on
 /// every call (D-02 — new CSRF token on login and refresh rotation).
@@ -1128,12 +1150,15 @@ pub async fn verify_mfa<C: Connection + Clone>(
         .decode_mfa_challenge_ids(&b.challenge_token)
         .await
     {
-        Ok((_user_id, tenant_id, org_id)) => state
-            .settings_repo
-            .get_effective_settings(org_id, tenant_id)
-            .await
-            .ok()
-            .map(|settings| settings.lockout),
+        Ok((_user_id, tenant_id, org_id)) => {
+            attribute_sign_in(&req, tenant_id, org_id);
+            state
+                .settings_repo
+                .get_effective_settings(org_id, tenant_id)
+                .await
+                .ok()
+                .map(|settings| settings.lockout)
+        }
         Err(_) => None,
     };
     let input = VerifyMfaInput {
@@ -1418,6 +1443,7 @@ pub async fn device_auth<C: Connection + Clone>(
     )
 )]
 pub async fn setup_enroll_mfa<C: Connection + Clone>(
+    req: HttpRequest,
     state: web::Data<AppState<C>>,
     body: web::Json<MfaSetupEnrollRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
@@ -1425,7 +1451,8 @@ pub async fn setup_enroll_mfa<C: Connection + Clone>(
     // token, and the account has no factor yet, asked of
     // `MfaMethodService::available_method_types`, which sees the WebAuthn
     // credential rows as well as the TOTP secret.
-    crate::handlers::webauthn::setup_token_registration_context(&state, &body.setup_token).await?;
+    crate::handlers::webauthn::setup_token_registration_context(&state, &req, &body.setup_token)
+        .await?;
     let out = state
         .auth_service
         .enroll_mfa_with_setup_token(&body.setup_token)
@@ -1464,7 +1491,8 @@ pub async fn setup_confirm_mfa<C: Connection + Clone>(
     // SA-43: the same first-factor-only guard as `setup_enroll_mfa` and the
     // WebAuthn setup twins. A pending TOTP enrolment is not a factor, so the
     // confirmation of the enrolment this token started is still admitted.
-    crate::handlers::webauthn::setup_token_registration_context(&state, &b.setup_token).await?;
+    crate::handlers::webauthn::setup_token_registration_context(&state, &req, &b.setup_token)
+        .await?;
     let spent = state
         .auth_service
         .store_totp_with_setup_token(&b.setup_token, &b.totp_code)

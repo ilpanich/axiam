@@ -95,149 +95,132 @@ impl NotificationEventType {
     /// example, a login failure maps to `LoginFailure`, while a
     /// successful user creation maps to `UserCreated`.
     ///
-    /// Audit middleware records actions with actual request paths (e.g.
-    /// `POST /api/v1/users/9d2f…`). This method normalises dynamic
-    /// path segments (UUIDs, hex IDs) to `{id}` before matching, so
-    /// both route templates and real paths are handled correctly.
+    /// For a request, `action` is `"{method} {route pattern}"`, the pattern the
+    /// router matched (`/api/v1/users/{user_id}`) and never the path the client
+    /// sent: one route has many spellings (`%6cogin`, `urn:uuid:<id>`), and
+    /// each must raise the same event (V-02). The other arms are the actions of
+    /// rows that are not requests.
     ///
-    /// # The paths must be the ones actually served
+    /// # The routes must be the ones actually served
     ///
-    /// Five arms of this table used to read `/auth/…` while every auth route is
-    /// mounted under `/api/v1/auth/…` (see `axiam-api-rest`'s `auth_scope`), so
-    /// `login_failure`, `account_locked` (now an action of its own),
-    /// `password_changed`, `password_reset_requested` and
-    /// `mfa_enrollment_changed` — the five
-    /// security events an administrator is most likely to want an alert for —
-    /// could never match anything. A prefix that is merely *plausible* is not
-    /// checked by the compiler; `notification_event_paths_match_served_routes`
-    /// in `axiam-api-rest`'s tests is what checks it now.
+    /// A route that is merely *plausible* is not checked by the compiler;
+    /// `notification_event_paths_match_served_routes` in `axiam-api-rest`'s
+    /// tests is what checks it, and requires every sign-in and grant route to
+    /// be here or on its list of exceptions.
+    ///
+    /// Events that a route cannot decide on its own are raised by the handler
+    /// (`axiam_audit::raise_notification`): SCIM group membership, and a
+    /// refused sign-in answered by a redirect.
     pub fn from_audit_action(action: &str, outcome: &str) -> Vec<Self> {
-        let normalised = normalise_audit_action(action);
-        match (normalised.as_str(), outcome) {
-            // Security events
-            ("POST /api/v1/auth/login", "Failure") => {
-                vec![Self::LoginFailure]
-            }
-            // Not a request's row: a locked account answers `401`, as a wrong
-            // password does.
-            (AUDIT_LOGIN_ACCOUNT_LOCKED_OUT, "Denied") => {
-                vec![Self::AccountLocked]
-            }
-            ("POST /api/v1/auth/mfa/enroll", "Success")
-            | ("POST /api/v1/auth/mfa/confirm", "Success")
-            | ("POST /api/v1/auth/mfa/setup/confirm", "Success") => {
-                vec![Self::MfaEnrollmentChanged]
-            }
-            ("PUT /api/v1/users/{id}", "Success") => {
-                // Password changes are tracked via a dedicated action
-                vec![Self::UserUpdated]
-            }
-            ("POST /api/v1/auth/reset/confirm", "Success") => {
-                vec![Self::PasswordChanged]
-            }
-            // QR14-1: a successful self-service password change notifies as a
-            // reset does. The failed-revocation case is the row below.
-            ("POST /api/v1/auth/password/change", "Success") => {
-                vec![Self::PasswordChanged]
-            }
+        // Not requests.
+        match (action, outcome) {
+            // A locked account answers `401`, as a wrong password does.
+            (AUDIT_LOGIN_ACCOUNT_LOCKED_OUT, "Denied") => return vec![Self::AccountLocked],
             // QR13-1: the row a password reset or change writes when the
             // credential committed but the session revocation failed (the
             // request row of that response is a `Failure`).
             (PASSWORD_CHANGED_REVOCATION_FAILED_ACTION, "Success") => {
-                vec![Self::PasswordChanged]
+                return vec![Self::PasswordChanged];
             }
-            ("POST /api/v1/auth/reset", "Success") => {
-                vec![Self::PasswordResetRequested]
-            }
-            // Privilege events
-            ("POST /api/v1/roles/{id}/users", "Success") => {
-                vec![Self::RoleAssigned]
-            }
-            ("DELETE /api/v1/roles/{id}/users/{id}", "Success") => vec![Self::RoleUnassigned],
-            ("POST /api/v1/roles/{id}/permissions", "Success") => {
-                vec![Self::PermissionGranted]
-            }
-            ("DELETE /api/v1/roles/{id}/permissions/{id}", "Success") => {
-                vec![Self::PermissionRevoked]
-            }
-            // Certificate events
-            ("POST /api/v1/certificates", "Success") => {
-                vec![Self::CertificateIssued]
-            }
-            // The same event as generation: what an operator watching this
-            // wants to know is that a certificate now exists under their CA,
-            // which is equally true whichever way the key was made. A separate
-            // event would split one subscription into two and quietly stop
-            // telling anybody who had only subscribed to the first.
-            ("POST /api/v1/certificates/sign-csr", "Success") => {
-                vec![Self::CertificateIssued]
-            }
-            ("POST /api/v1/certificates/{id}/revoke", "Success") => vec![Self::CertificateRevoked],
-            ("POST /api/v1/organizations/{id}/ca-certificates/{id}/revoke", "Success") => {
-                vec![Self::CaCertificateRevoked]
-            }
-            // User lifecycle events
-            ("POST /api/v1/users", "Success") => {
-                vec![Self::UserCreated]
-            }
-            ("DELETE /api/v1/users/{id}", "Success") => {
-                vec![Self::UserDeleted]
-            }
-            ("POST /api/v1/service-accounts", "Success") => {
-                vec![Self::ServiceAccountCreated]
-            }
-            ("DELETE /api/v1/service-accounts/{id}", "Success") => {
-                vec![Self::ServiceAccountDeleted]
-            }
-            // Provisioning events. This action is not an HTTP request: it is the
-            // row the outbound dispatcher's consumer writes when a delivery is
-            // dead-lettered (`<kind slug>.delivery_failed`, outcome `Failure`),
-            // so it has no method or path to normalise.
-            ("scim_push.delivery_failed", "Failure") => vec![Self::ScimDeliveryFailed],
-            _ => vec![],
+            // The row the outbound dispatcher's consumer writes when a delivery
+            // is dead-lettered (`<kind slug>.delivery_failed`).
+            ("scim_push.delivery_failed", "Failure") => return vec![Self::ScimDeliveryFailed],
+            _ => {}
         }
+        let Some((method, pattern)) = action.split_once(' ') else {
+            return vec![];
+        };
+        let Some(route) = route_without_mount(pattern) else {
+            return vec![];
+        };
+        let event = match outcome {
+            "Success" => success_event(method, route),
+            "Failure" if is_sign_in(method, route) => Some(Self::LoginFailure),
+            _ => None,
+        };
+        event.into_iter().collect()
     }
 }
 
-/// Normalise an audit action string by replacing dynamic path segments
-/// (UUIDs, hex strings of 8+ chars) with the placeholder `{id}`.
-///
-/// This lets the match table use a single canonical form regardless
-/// of whether the action was recorded with the route template
-/// (`/users/{user_id}`) or the real path (`/users/9d2f3a…`).
-fn normalise_audit_action(action: &str) -> String {
-    // Split on first space to separate method from path.
-    let (method, path) = match action.split_once(' ') {
-        Some(pair) => pair,
-        None => return action.to_string(),
-    };
+/// The REST mounts a route pattern may carry.
+const ROUTE_MOUNTS: &[&str] = &["/api/v1", "/t/{tenant_id}"];
 
-    let normalised_segments: Vec<&str> = path
-        .split('/')
-        .map(|seg| if is_dynamic_segment(seg) { "{id}" } else { seg })
-        .collect();
-
-    format!("{method} {}", normalised_segments.join("/"))
+/// `pattern` without its REST mount, if it has one.
+#[must_use]
+pub fn route_without_mount(pattern: &str) -> Option<&str> {
+    ROUTE_MOUNTS
+        .iter()
+        .find_map(|mount| pattern.strip_prefix(mount))
 }
 
-/// Returns `true` if a path segment looks like a dynamic ID:
-/// - a UUID (8-4-4-4-12 hex with dashes), or
-/// - a hex string of 8+ characters, or
-/// - any `{...}` route template placeholder.
-fn is_dynamic_segment(seg: &str) -> bool {
-    if seg.is_empty() {
-        return false;
-    }
-    // Route-template placeholders like `{user_id}`
-    if seg.starts_with('{') && seg.ends_with('}') {
-        return true;
-    }
-    // UUID: 32 hex + 4 dashes = 36 chars
-    if seg.len() == 36 && seg.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-        return true;
-    }
-    // Hex string of 8+ chars (covers short IDs, SurrealDB record IDs)
-    seg.len() >= 8 && seg.chars().all(|c| c.is_ascii_hexdigit())
+/// Whether a failed request on this route is a failed sign-in: a credential was
+/// presented and refused. A first step (`opaque/login/start`, a WebAuthn
+/// `start`) is not one.
+fn is_sign_in(method: &str, route: &str) -> bool {
+    method == "POST"
+        && matches!(
+            route,
+            "/auth/login"
+                | "/auth/opaque/login/finish"
+                | "/auth/mfa/verify"
+                | "/auth/mfa/setup/confirm"
+                | "/auth/webauthn/setup/register/finish"
+                | "/auth/webauthn/authenticate/finish"
+                | "/auth/webauthn/authenticate/discoverable/finish"
+                | "/auth/device"
+                | "/auth/federation/oidc/callback"
+                | "/auth/federation/oidc/callback/form"
+                | "/auth/federation/oidc/callback/form/{config_id}"
+                | "/auth/federation/oauth2/callback"
+                | "/auth/federation/handoff"
+                | "/auth/federation/saml/acs"
+                | "/auth/federation/saml/acs/form"
+        )
+}
+
+/// The event a successful request on this route raises.
+fn success_event(method: &str, route: &str) -> Option<NotificationEventType> {
+    use NotificationEventType as E;
+    Some(match (method, route) {
+        // Security events
+        ("POST", "/auth/mfa/enroll" | "/auth/mfa/confirm" | "/auth/mfa/setup/confirm") => {
+            E::MfaEnrollmentChanged
+        }
+        // QR14-1: a self-service password change notifies as a reset does.
+        ("POST", "/auth/reset/confirm" | "/auth/password/change") => E::PasswordChanged,
+        ("POST", "/auth/reset") => E::PasswordResetRequested,
+        // Privilege events: every grant and membership is `role_assigned` (M-12).
+        (
+            "POST",
+            "/roles/{role_id}/users"
+            | "/roles/{role_id}/groups"
+            | "/roles/{role_id}/service-accounts"
+            | "/groups/{group_id}/members"
+            | "/groups/{group_id}/service-accounts",
+        ) => E::RoleAssigned,
+        (
+            "DELETE",
+            "/roles/{role_id}/users/{user_id}"
+            | "/roles/{role_id}/groups/{group_id}"
+            | "/roles/{role_id}/service-accounts/{service_account_id}"
+            | "/groups/{group_id}/members/{user_id}"
+            | "/groups/{group_id}/service-accounts/{service_account_id}",
+        ) => E::RoleUnassigned,
+        ("POST", "/roles/{role_id}/permissions") => E::PermissionGranted,
+        ("DELETE", "/roles/{role_id}/permissions/{permission_id}") => E::PermissionRevoked,
+        // Certificate events. Signing a CSR is the same event as generation:
+        // either way a certificate now exists under the CA.
+        ("POST", "/certificates" | "/certificates/sign-csr") => E::CertificateIssued,
+        ("POST", "/certificates/{id}/revoke") => E::CertificateRevoked,
+        ("POST", "/organizations/{org_id}/ca-certificates/{id}/revoke") => E::CaCertificateRevoked,
+        // User lifecycle events
+        ("POST", "/users") => E::UserCreated,
+        ("PUT", "/users/{user_id}") => E::UserUpdated,
+        ("DELETE", "/users/{user_id}") => E::UserDeleted,
+        ("POST", "/service-accounts") => E::ServiceAccountCreated,
+        ("DELETE", "/service-accounts/{sa_id}") => E::ServiceAccountDeleted,
+        _ => return None,
+    })
 }
 
 impl std::fmt::Display for NotificationEventType {
@@ -656,22 +639,15 @@ mod tests {
     }
 
     #[test]
-    fn from_audit_action_with_real_uuid_path() {
-        // Audit middleware records actual UUIDs — must still match.
-        let events = NotificationEventType::from_audit_action(
+    fn a_path_as_the_client_sent_it_matches_nothing() {
+        // V-02: only the matched route pattern is compared, so no spelling of
+        // an id can decide whether an event is raised.
+        for action in [
             "DELETE /api/v1/users/9d2f3a7b-1c4e-4f8a-b2d6-5e9f1a3c7b8d",
-            "Success",
-        );
-        assert_eq!(events, vec![NotificationEventType::UserDeleted]);
-    }
-
-    #[test]
-    fn from_audit_action_with_real_uuid_nested_path() {
-        let events = NotificationEventType::from_audit_action(
-            "DELETE /api/v1/roles/aabbccdd-1122-3344-5566-778899aabbcc/users/11223344-5566-7788-99aa-bbccddeeff00",
-            "Success",
-        );
-        assert_eq!(events, vec![NotificationEventType::RoleUnassigned]);
+            "DELETE /api/v1/users/urn:uuid:9d2f3a7b-1c4e-4f8a-b2d6-5e9f1a3c7b8d",
+        ] {
+            assert!(NotificationEventType::from_audit_action(action, "Success").is_empty());
+        }
     }
 
     #[test]
@@ -687,30 +663,6 @@ mod tests {
         let events =
             NotificationEventType::from_audit_action("GET /api/v1/something-random", "Success");
         assert!(events.is_empty());
-    }
-
-    #[test]
-    fn normalise_preserves_static_segments() {
-        assert_eq!(
-            normalise_audit_action("POST /api/v1/users"),
-            "POST /api/v1/users"
-        );
-    }
-
-    #[test]
-    fn normalise_replaces_uuid_segments() {
-        assert_eq!(
-            normalise_audit_action("DELETE /api/v1/users/9d2f3a7b-1c4e-4f8a-b2d6-5e9f1a3c7b8d"),
-            "DELETE /api/v1/users/{id}"
-        );
-    }
-
-    #[test]
-    fn normalise_replaces_template_placeholders() {
-        assert_eq!(
-            normalise_audit_action("PUT /api/v1/users/{user_id}"),
-            "PUT /api/v1/users/{id}"
-        );
     }
 
     #[test]

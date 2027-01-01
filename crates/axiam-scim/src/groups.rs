@@ -22,10 +22,11 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use actix_web::{HttpRequest, HttpResponse, web};
+use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use axiam_core::error::AxiamError;
 use axiam_core::models::group::{CreateGroup, Group, UpdateGroup};
-use axiam_core::repository::{GroupRepository, Pagination};
+use axiam_core::models::notification_rule::NotificationEventType;
+use axiam_core::repository::{GroupRepository, Pagination, TenantRepository};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use surrealdb::Connection;
@@ -207,6 +208,34 @@ async fn approve_members<C: Connection + Clone>(
     Ok(grant_approval::approve_members(state, actor, group_id, kind, wanted, "scim").await?)
 }
 
+/// File a provisioning token's membership write under the token's tenant, so
+/// that the tenant's notification rules see it (F-14). A JWT caller's row is
+/// there already.
+async fn attribute_token_write<C: Connection + Clone>(
+    state: &AppState<C>,
+    req: &HttpRequest,
+    user: &ScimPrincipal,
+) {
+    if user.token_id().is_some()
+        && let Ok(tenant) = state.tenant_repo.get_by_id(user.tenant_id()).await
+    {
+        req.extensions_mut().insert(axiam_audit::AuditAttribution {
+            tenant_id: tenant.id,
+            org_id: tenant.organization_id,
+        });
+    }
+}
+
+/// Every membership is `role_assigned` (M-12). The route cannot say whether a
+/// SCIM write changed one, so each write that did says so.
+fn membership_added(req: &HttpRequest) {
+    axiam_audit::raise_notification(req, NotificationEventType::RoleAssigned);
+}
+
+fn membership_removed(req: &HttpRequest) {
+    axiam_audit::raise_notification(req, NotificationEventType::RoleUnassigned);
+}
+
 fn build_scim_metadata(external_id: &Option<String>) -> Value {
     let mut metadata = json!({});
     if let Some(ext) = external_id {
@@ -284,6 +313,7 @@ pub async fn create<C: Connection + Clone>(
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let req = read_or_return!(body).into_inner();
     refuse_too_many_members(&req)?;
+    attribute_token_write(&state, &http_req, &user).await;
 
     let created = state
         .group_repo
@@ -310,6 +340,7 @@ pub async fn create<C: Connection + Clone>(
             .group_repo
             .add_member(user.tenant_id(), member.value, created.id)
             .await?;
+        membership_added(&http_req);
         flush_member(&authz, user.tenant_id(), member.value).await?;
     }
 
@@ -407,30 +438,33 @@ async fn replace_members<G: GroupRepository>(
     group_id: Uuid,
     requested: HashSet<Uuid>,
     approved: Option<HashSet<Uuid>>,
-) -> Result<(), AxiamError> {
+) -> (Changed, Result<(), AxiamError>) {
+    let mut changed = Changed::default();
     let write = MembershipWrite::begin(tenant_id, group_id);
     // Every member, not a page of them (SCIM-1000): one that is not seen here
     // keeps the rights of the group, or is added a second time.
-    let current: HashSet<Uuid> = group_repo
-        .get_member_ids(tenant_id, group_id)
-        .await?
-        .into_iter()
-        .collect();
+    let current: HashSet<Uuid> = match group_repo.get_member_ids(tenant_id, group_id).await {
+        Ok(ids) => ids.into_iter().collect(),
+        Err(error) => return (changed, Err(error)),
+    };
     let to_add: Vec<Uuid> = requested.difference(&current).copied().collect();
     let to_remove: Vec<Uuid> = current.difference(&requested).copied().collect();
     if let Some(approved) = approved
         && !to_add.iter().all(|member| approved.contains(member))
     {
-        return Err(grant_approval::membership_changed());
+        return (changed, Err(grant_approval::membership_changed()));
     }
 
     let written = async {
         for member in &to_add {
             group_repo.add_member(tenant_id, *member, group_id).await?;
+            changed.added = true;
         }
         group_repo
             .remove_members(tenant_id, group_id, &to_remove)
-            .await
+            .await?;
+        changed.removed = !to_remove.is_empty();
+        Ok::<(), AxiamError>(())
     }
     .await;
 
@@ -450,8 +484,14 @@ async fn replace_members<G: GroupRepository>(
     ) {
         write.settled();
     }
-    flushed?;
-    written
+    (changed, flushed.and(written))
+}
+
+/// What a membership replacement wrote.
+#[derive(Default)]
+struct Changed {
+    added: bool,
+    removed: bool,
 }
 
 /// `PUT /scim/v2/Groups/{id}` — full replace, including membership
@@ -471,6 +511,7 @@ pub async fn replace<C: Connection + Clone>(
     let req = read_or_return!(body).into_inner();
     refuse_too_many_members(&req)?;
     let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
+    attribute_token_write(&state, &http_req, &user).await;
     let requested = req.members.iter().map(|m| m.value).collect();
     let approved = approve_members(&state, &user, id, &requested).await?;
 
@@ -507,7 +548,15 @@ pub async fn replace<C: Connection + Clone>(
         approved,
     ));
     match task.await {
-        Ok(replaced) => replaced?,
+        Ok((changed, replaced)) => {
+            if changed.added {
+                membership_added(&http_req);
+            }
+            if changed.removed {
+                membership_removed(&http_req);
+            }
+            replaced?;
+        }
         Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
         Err(join) => {
             return Err(AxiamError::Internal(format!(
@@ -541,6 +590,7 @@ pub async fn patch<C: Connection + Clone>(
     let body = read_or_return!(body);
     let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
     let delta: GroupPatchDelta = parse_group_patch(&body.into_inner())?;
+    attribute_token_write(&state, &http_req, &user).await;
     let wanted = delta
         .member_actions
         .iter()
@@ -582,6 +632,9 @@ pub async fn patch<C: Connection + Clone>(
                     .group_repo
                     .add_member(user.tenant_id(), *member_id, id)
                     .await;
+                if written.is_ok() {
+                    membership_added(&http_req);
+                }
                 CacheFlush::Subject(*member_id)
                     .after(authz.get_ref().as_ref(), user.tenant_id(), written)
                     .await?;
@@ -591,6 +644,7 @@ pub async fn patch<C: Connection + Clone>(
                     .group_repo
                     .remove_member(user.tenant_id(), *member_id, id)
                     .await?;
+                membership_removed(&http_req);
                 flush_member(&authz, user.tenant_id(), *member_id).await?;
             }
             MemberAction::RemoveAll => {
@@ -604,6 +658,7 @@ pub async fn patch<C: Connection + Clone>(
                     .invalidate_tenant(user.tenant_id())
                     .await?;
                 written?;
+                membership_removed(&http_req);
             }
         }
     }

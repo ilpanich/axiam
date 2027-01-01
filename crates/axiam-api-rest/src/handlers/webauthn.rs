@@ -277,6 +277,23 @@ fn peek_tenant_id(state_token: &str) -> Result<Uuid, AxiamApiError> {
     })
 }
 
+/// Attribute a finishing ceremony to the tenant its state token names, once the
+/// token's signature has verified — not [`peek_tenant_id`], which reads it
+/// unverified.
+fn attribute_ceremony<C: Connection + Clone>(
+    state: &AppState<C>,
+    req: &HttpRequest,
+    state_token: &str,
+) {
+    if let Some((tenant_id, org_id)) = state
+        .webauthn
+        .webauthn_service
+        .verified_state_scope(state_token)
+    {
+        crate::handlers::auth::attribute_sign_in(req, tenant_id, org_id);
+    }
+}
+
 // -------------------------------------------------------------------
 // Handlers
 // -------------------------------------------------------------------
@@ -591,6 +608,7 @@ async fn emit_registered<C: Connection + Clone>(
 ///    credential is the policy of the tenant the credential is stored in.
 pub(crate) async fn setup_token_registration_context<C: Connection + Clone>(
     state: &web::Data<AppState<C>>,
+    req: &HttpRequest,
     setup_token: &str,
 ) -> Result<(Uuid, Uuid, Uuid), AxiamApiError> {
     let (user_id, tenant_id, org_id) = state
@@ -598,6 +616,7 @@ pub(crate) async fn setup_token_registration_context<C: Connection + Clone>(
         .decode_setup_token(setup_token)
         .await
         .map_err(AxiamApiError)?;
+    crate::handlers::auth::attribute_sign_in(req, tenant_id, org_id);
 
     let existing = state
         .mfa_method_service
@@ -642,12 +661,13 @@ pub(crate) async fn setup_token_registration_context<C: Connection + Clone>(
     )
 )]
 pub async fn setup_start_registration<C: Connection + Clone>(
+    req: HttpRequest,
     state: web::Data<AppState<C>>,
     body: web::Json<SetupRegisterStartRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let b = body.into_inner();
     let (user_id, tenant_id, org_id) =
-        setup_token_registration_context(&state, &b.setup_token).await?;
+        setup_token_registration_context(&state, &req, &b.setup_token).await?;
 
     let policy = state
         .webauthn
@@ -716,7 +736,7 @@ pub async fn setup_finish_registration<C: Connection + Clone>(
 ) -> Result<HttpResponse, AxiamApiError> {
     let b = body.into_inner();
     let (user_id, tenant_id, _org_id) =
-        setup_token_registration_context(&state, &b.setup_token).await?;
+        setup_token_registration_context(&state, &req, &b.setup_token).await?;
 
     let policy = state
         .webauthn
@@ -904,6 +924,7 @@ fn discoverable_authentication_amr() -> Vec<Amr> {
     )
 )]
 pub async fn start_authentication<C: Connection + Clone>(
+    req: HttpRequest,
     state: web::Data<AppState<C>>,
     body: web::Json<StartAuthenticationRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
@@ -912,6 +933,7 @@ pub async fn start_authentication<C: Connection + Clone>(
         .decode_mfa_challenge_ids_at(&body.challenge_token)
         .await
         .map_err(|e| AxiamApiError(e.into()))?;
+    crate::handlers::auth::attribute_sign_in(&req, tenant_id, org_id);
 
     // Second-factor authentication follows the tenant's policy. Relaxing it
     // cannot relax a credential already enrolled under `required` — see
@@ -967,11 +989,13 @@ pub async fn start_authentication<C: Connection + Clone>(
     )
 )]
 pub async fn start_discoverable_authentication<C: Connection + Clone>(
+    req: HttpRequest,
     state: web::Data<AppState<C>>,
     body: web::Json<StartDiscoverableAuthenticationRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let b = body.into_inner();
     let (tenant_id, org_id) = resolve_workspace(&state, &b).await?;
+    crate::handlers::auth::attribute_sign_in(&req, tenant_id, org_id);
 
     let (challenge, state_token) = state
         .webauthn
@@ -1115,6 +1139,7 @@ pub async fn finish_discoverable_authentication<C: Connection + Clone>(
 
     let b = body.into_inner();
     let tenant_id = peek_tenant_id(&b.state_token)?;
+    attribute_ceremony(&state, &req, &b.state_token);
 
     let (user_id, org_id) = state
         .webauthn
@@ -1206,6 +1231,7 @@ pub async fn finish_authentication<C: Connection + Clone>(
 ) -> Result<HttpResponse, AxiamApiError> {
     let b = body.into_inner();
     let tenant_id = peek_tenant_id(&b.state_token)?;
+    attribute_ceremony(&state, &req, &b.state_token);
 
     // SA-06 (SR2-1): refuses a ceremony whose challenge predates a credential
     // change, with the answer an invalid state token gets, then finishes it.

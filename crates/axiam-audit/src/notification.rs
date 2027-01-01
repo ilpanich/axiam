@@ -252,7 +252,34 @@ impl<N: NotificationRuleRepository, W: NotificationWindowRepository> Notificatio
         details: &str,
         mail_publisher: &impl MailPublisher,
     ) -> AxiamResult<usize> {
-        let event_types = NotificationEventType::from_audit_action(action, outcome);
+        let events = NotificationEventType::from_audit_action(action, outcome);
+        self.dispatch_events(
+            events,
+            tenant_id,
+            org_id,
+            action,
+            outcome,
+            actor_id,
+            details,
+            mail_publisher,
+        )
+        .await
+    }
+
+    /// [`Self::dispatch`] for events already decided: a request row's come from
+    /// its route and its handler, not from `action`.
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_events(
+        &self,
+        event_types: Vec<NotificationEventType>,
+        tenant_id: Uuid,
+        org_id: Uuid,
+        action: &str,
+        outcome: &str,
+        actor_id: Option<Uuid>,
+        details: &str,
+        mail_publisher: &impl MailPublisher,
+    ) -> AxiamResult<usize> {
         if event_types.is_empty() {
             return Ok(0);
         }
@@ -457,13 +484,7 @@ where
     /// notification event: no rule could match any other, so the rest never
     /// take a place in the sink's queue.
     fn wants(&self, event: &crate::middleware::AuditEvent) -> bool {
-        let entry = &event.entry;
-        !entry.tenant_id.is_nil()
-            && !NotificationEventType::from_audit_action(
-                &entry.action,
-                &format!("{:?}", entry.outcome),
-            )
-            .is_empty()
+        !event.entry.tenant_id.is_nil() && !event.notification_events().is_empty()
     }
 
     fn flush(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -500,7 +521,8 @@ where
 
             match self
                 .dispatcher
-                .dispatch(
+                .dispatch_events(
+                    event.notification_events(),
                     entry.tenant_id,
                     event.org_id,
                     &entry.action,
@@ -632,6 +654,8 @@ where
                 .on_event(&crate::middleware::AuditEvent {
                     entry: input,
                     org_id,
+                    route: None,
+                    raised: Vec::new(),
                 })
                 .await;
         }
@@ -1200,6 +1224,8 @@ mod tests {
         sink.on_event(&AuditEvent {
             entry: entry(tenant_id, "POST /api/v1/auth/login", AuditOutcome::Failure),
             org_id,
+            route: None,
+            raised: Vec::new(),
         })
         .await;
 
@@ -1235,6 +1261,8 @@ mod tests {
                 AuditOutcome::Success,
             ),
             org_id: Uuid::new_v4(),
+            route: None,
+            raised: Vec::new(),
         })
         .await;
         assert_eq!(publisher.count(), 0);
@@ -1246,6 +1274,8 @@ mod tests {
                 AuditOutcome::Failure,
             ),
             org_id: Uuid::new_v4(),
+            route: None,
+            raised: Vec::new(),
         })
         .await;
         assert_eq!(publisher.count(), 1);
@@ -1267,6 +1297,8 @@ mod tests {
                 AuditOutcome::Failure,
             ),
             org_id: Uuid::nil(),
+            route: None,
+            raised: Vec::new(),
         })
         .await;
 
@@ -1289,6 +1321,8 @@ mod tests {
                 AuditOutcome::Failure,
             ),
             org_id: Uuid::new_v4(),
+            route: None,
+            raised: Vec::new(),
         })
         .await;
     }
@@ -1309,6 +1343,8 @@ mod tests {
                 AuditOutcome::Failure,
             ),
             org_id: Uuid::new_v4(),
+            route: None,
+            raised: Vec::new(),
         })
         .await;
 

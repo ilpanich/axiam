@@ -558,6 +558,16 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-13 — Raise notification events at every door
 
+> **EXECUTED (2027-01-01).** Events are decided on `"{method} {matched route pattern}"` (`AuditEvent::route`), mount
+> stripped; the recorded `action` is unchanged. Sign-in handlers attribute their row once the tenant is proven; SCIM
+> group writes and redirect refusals raise their events themselves. H-125: a row the store refused still notifies.
+> Failed before: `every_sign_in_door_raises_login_failure_for_its_tenant`, `every_grant_door_raises_its_event`,
+> `another_spelling_of_a_route_or_id_raises_the_same_event` (no event), `a_provisioning_token_membership_write_raises_its_event`
+> (nil tenant). The named route test now exists: `notification_event_paths_match_served_routes`. New threat T-594.
+> **Not foreseen.** actix matches the pattern on the raw path until routing has run. SCIM provisioning-token rows
+> had no tenant, so a mapping alone would have reached no rule. An OPAQUE wrong password usually sends no request
+> the server can judge; `account_locked` is the alert there.
+
 **Origin:** V-02, F-14, H-125, M-12. **Where:** axiam. **Size:** M. **Model:** Sonnet (table-driven, after TA-12).
 
 **Do:** Match events on the **route pattern**, not on the raw path. Cover OPAQUE, passkey, MFA and federated failures and grants to groups and service accounts, and group membership. Add the test that the code comment already names but that does not exist. Decide whether a failed append still notifies and say so.

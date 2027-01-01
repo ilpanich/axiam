@@ -125,6 +125,7 @@ pub async fn opaque_register_start<C: Connection + Clone>(
     )
 )]
 pub async fn opaque_login_start<C: Connection + Clone>(
+    req: HttpRequest,
     state: web::Data<AppState<C>>,
     body: web::Json<OpaqueLoginStartRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
@@ -137,6 +138,7 @@ pub async fn opaque_login_start<C: Connection + Clone>(
         b.tenant_slug.as_deref(),
     )
     .await?;
+    crate::handlers::auth::attribute_sign_in(&req, tenant_id, org_id);
 
     let (settings, opaque, setup) = enabled_opaque(&state, org_id, tenant_id).await?;
     let policy = &settings.opaque;
@@ -260,6 +262,17 @@ pub async fn opaque_login_finish<C: Connection + Clone>(
             // N5 (SB-10): an exchange `login/start` already charged is not
             // charged again — one exchange is one guess. Only an exchange
             // sealed before metering at the start existed is counted here.
+            // The session is the server's own seal, so its tenant is proven.
+            // Read for a decoy exchange too: both must take the same path.
+            let tenant = match rejection {
+                axiam_auth::OpaqueRejection::BadCredentials { tenant_id, .. } => {
+                    state.tenant_repo.get_by_id(tenant_id).await.ok()
+                }
+                axiam_auth::OpaqueRejection::Unusable => None,
+            };
+            if let Some(tenant) = &tenant {
+                crate::handlers::auth::attribute_sign_in(&req, tenant.id, tenant.organization_id);
+            }
             if let axiam_auth::OpaqueRejection::BadCredentials {
                 tenant_id,
                 user_id: Some(user_id),
@@ -271,19 +284,18 @@ pub async fn opaque_login_finish<C: Connection + Clone>(
                 // OPAQUE would lock on a different (and higher, deployment
                 // default) count than the administrator configured.
                 //
-                // Resolving it needs the organization, and the only thing in
-                // hand at this point is the tenant: `login_finish` rejected
-                // before establishing anything else. A lookup failure falls
-                // through to `None`, which meters against the deployment
-                // default rather than not metering at all.
-                let lockout_policy = match state.tenant_repo.get_by_id(tenant_id).await {
-                    Ok(tenant) => state
+                // Resolving it needs the organization, which the tenant read
+                // above supplies. A lookup failure falls through to `None`,
+                // which meters against the deployment default rather than not
+                // metering at all.
+                let lockout_policy = match &tenant {
+                    Some(tenant) => state
                         .settings_repo
                         .get_effective_settings(tenant.organization_id, tenant_id)
                         .await
                         .ok()
                         .map(|s| s.lockout),
-                    Err(_) => None,
+                    None => None,
                 };
 
                 // Best-effort: a bookkeeping failure must not turn a 401 into
@@ -309,6 +321,8 @@ pub async fn opaque_login_finish<C: Connection + Clone>(
             }));
         }
     };
+
+    crate::handlers::auth::attribute_sign_in(&req, verified.tenant_id, verified.org_id);
 
     let mut user = state
         .user_repo

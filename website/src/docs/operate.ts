@@ -1573,6 +1573,10 @@ export const OPERATE_PAGES: DocPage[] = [
       },
       {
         type: "p",
+        text: `Notification rules are decided on the route the server matched: a refused credential at a sign-in route is \`login_failure\`, and every role grant or group membership, over REST or SCIM, is \`role_assigned\` ([which acts raise what](${GH_BLOB}/docs/admin/README.md#which-acts-raise-a-notification)).`,
+      },
+      {
+        type: "p",
         text: `The system log is read per organization, by an organization-level principal only: it returns the entries whose recorded organization is the caller's, and an entry whose organization the server could not resolve — every entry written before that rule existed among them — is returned to nobody. Which entries record which organization is in the [admin guide](${GH_BLOB}/docs/admin/README.md#who-reads-the-system-audit-log).`,
       },
       { type: "h", id: "gdpr", text: "Audit and the right to erasure" },

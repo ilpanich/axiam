@@ -3278,6 +3278,7 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
     )
     .await?;
     let login_state = consume_login_state(&state, &b.state).await?;
+    crate::handlers::auth::attribute_sign_in_tenant(&state, &http_req, login_state.tenant_id).await;
     // #837 — before the code is redeemed: this browser must be the one that
     // started the sign-in.
     require_browser_binding(
@@ -3529,6 +3530,7 @@ pub async fn saml_acs_public<C: Connection + Clone>(
 
     // Atomically consume the state row (single-use; expired → 401).
     let login_state = consume_login_state(&state, &b.relay_state).await?;
+    crate::handlers::auth::attribute_sign_in_tenant(&state, &http_req, login_state.tenant_id).await;
     // #837 — as `oidc_callback_public`: before the assertion is used.
     require_browser_binding(
         &http_req,

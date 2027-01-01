@@ -1,0 +1,519 @@
+//! Notification events are raised at every door (TA-13, V-02, F-14).
+//!
+//! Every request goes through the real routes behind the audit middleware; the
+//! sink records, per request row, the tenant it was filed under and the events
+//! a notification rule would see for it.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use actix_web::{App, test, web};
+use axiam_api_rest::RateLimitConfig;
+use axiam_api_rest::authz::{AllowAllAuthzChecker, AuthzChecker};
+use axiam_api_rest::register_api_v1_routes;
+use axiam_api_rest::state::AppState;
+use axiam_audit::AuditMiddleware;
+use axiam_audit::middleware::{AuditEvent, AuditEventSink};
+use axiam_auth::config::AuthConfig;
+use axiam_auth::token::{AUD_USER, issue_access_token};
+use axiam_core::models::group::CreateGroup;
+use axiam_core::models::notification_rule::NotificationEventType as Event;
+use axiam_core::models::opaque::{OpaqueKsf, OpaqueMode, OpaqueSuite};
+use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::role::CreateRole;
+use axiam_core::models::service_account::CreateServiceAccount;
+use axiam_core::models::settings::system_defaults;
+use axiam_core::models::tenant::{CreateTenant, TenantKind};
+use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
+use axiam_core::repository::{
+    GroupRepository, OrganizationRepository, RoleRepository, ServiceAccountRepository,
+    SettingsRepository, SsoHandoffCode, SsoHandoffCodeRepository, TenantRepository, UserRepository,
+};
+use axiam_db::{
+    SurrealAuditLogRepository, SurrealGroupRepository, SurrealOrganizationRepository,
+    SurrealRoleRepository, SurrealServiceAccountRepository, SurrealSettingsRepository,
+    SurrealSsoHandoffCodeRepository, SurrealTenantRepository, SurrealUserRepository,
+};
+use serde_json::json;
+use surrealdb::Surreal;
+use surrealdb::engine::local::{Db, Mem};
+use uuid::Uuid;
+
+#[derive(Default)]
+struct Sink(Mutex<Vec<Row>>);
+
+#[derive(Debug, Clone)]
+struct Row {
+    tenant_id: Uuid,
+    action: String,
+    events: Vec<Event>,
+}
+
+impl AuditEventSink for Sink {
+    fn on_event<'a>(
+        &'a self,
+        event: &'a AuditEvent,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        self.0.lock().unwrap().push(Row {
+            tenant_id: event.entry.tenant_id,
+            action: event.entry.action.clone(),
+            events: events_of(event),
+        });
+        Box::pin(async {})
+    }
+}
+
+fn events_of(event: &AuditEvent) -> Vec<Event> {
+    event.notification_events()
+}
+
+struct Fx {
+    db: Surreal<Db>,
+    org_id: Uuid,
+    tenant_id: Uuid,
+    users: Vec<Uuid>,
+    auth: AuthConfig,
+    password: String,
+    sink: Arc<Sink>,
+    audit: AuditMiddleware,
+}
+
+impl Fx {
+    async fn new() -> Self {
+        let db = Surreal::new::<Mem>(()).await.unwrap();
+        db.use_ns("test").use_db("test").await.unwrap();
+        axiam_db::run_migrations(&db).await.unwrap();
+        let org = SurrealOrganizationRepository::new(db.clone())
+            .create(CreateOrganization {
+                name: "O".into(),
+                slug: "o".into(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+        let tenant = SurrealTenantRepository::new(db.clone())
+            .create(CreateTenant {
+                organization_id: org.id,
+                kind: TenantKind::Standard,
+                name: "T".into(),
+                slug: "t".into(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+        let password = axiam_test_support::test_password();
+        let repo = SurrealUserRepository::new(db.clone());
+        let mut users = Vec::new();
+        for name in ["admin", "d1", "d2", "d3"] {
+            let user = repo
+                .create(CreateUser {
+                    tenant_id: tenant.id,
+                    username: name.into(),
+                    email: format!("{name}@example.com"),
+                    password: password.clone(),
+                    metadata: None,
+                })
+                .await
+                .unwrap();
+            repo.update(
+                tenant.id,
+                user.id,
+                UpdateUser {
+                    status: Some(UserStatus::Active),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            users.push(user.id);
+        }
+        let mut session_key = [0u8; 32];
+        let mut setup_key = [0u8; 32];
+        let mut mfa_key = [0u8; 32];
+        for key in [&mut session_key, &mut setup_key, &mut mfa_key] {
+            getrandom::fill(key).unwrap();
+        }
+        let auth = AuthConfig {
+            jwt_private_key_pem: concat!(
+                "-----BEGIN PRIVATE KEY-----\n",
+                "MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n",
+                "-----END PRIVATE KEY-----"
+            )
+            .into(),
+            jwt_public_key_pem: concat!(
+                "-----BEGIN PUBLIC KEY-----\n",
+                "MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n",
+                "-----END PUBLIC KEY-----"
+            )
+            .into(),
+            access_token_lifetime_secs: 900,
+            jwt_issuer: "axiam-test".into(),
+            opaque_session_key: Some(session_key),
+            opaque_setup_key: Some(setup_key),
+            mfa_encryption_key: Some(mfa_key),
+            ..AuthConfig::default()
+        };
+        let sink = Arc::new(Sink::default());
+        let audit = AuditMiddleware::spawn_with_sink(
+            SurrealAuditLogRepository::new(db.clone()),
+            Some(sink.clone() as Arc<dyn AuditEventSink>),
+        );
+        Self {
+            db,
+            org_id: org.id,
+            tenant_id: tenant.id,
+            users,
+            auth,
+            password,
+            sink,
+            audit,
+        }
+    }
+
+    fn token(&self) -> String {
+        issue_access_token(
+            self.users[0],
+            self.tenant_id,
+            self.org_id,
+            &[],
+            &self.auth,
+            Uuid::new_v4().to_string(),
+            AUD_USER,
+        )
+        .unwrap()
+    }
+
+    async fn rows(&self) -> Vec<Row> {
+        assert!(self.audit.drain(Duration::from_secs(10)).await);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        self.sink.0.lock().unwrap().clone()
+    }
+
+    /// The last row must be filed under the tenant and raise exactly `expected`.
+    async fn expect(&self, what: &str, expected: &[Event], failures: &mut Vec<String>) {
+        let row = self.rows().await.pop().expect("a request row");
+        if row.tenant_id != self.tenant_id || row.events != expected {
+            failures.push(format!(
+                "{what}: {} tenant={} events={:?}, want {expected:?}",
+                row.action, row.tenant_id, row.events
+            ));
+        }
+    }
+}
+
+macro_rules! app {
+    ($fx:expr) => {
+        test::init_service(
+            App::new()
+                .wrap($fx.audit.clone())
+                .app_data(web::Data::new($fx.auth.clone()))
+                .app_data(web::Data::new(AppState::<Db>::for_test(
+                    $fx.db.clone(),
+                    $fx.auth.clone(),
+                )))
+                .app_data(web::Data::new(
+                    Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
+                ))
+                .configure(|cfg| register_api_v1_routes::<Db>(cfg, &RateLimitConfig::default())),
+        )
+        .await
+    };
+}
+
+fn peer() -> SocketAddr {
+    "203.0.113.9:5000".parse().unwrap()
+}
+
+macro_rules! post {
+    ($app:expr, $uri:expr, $body:expr) => {
+        test::call_service(
+            &$app,
+            test::TestRequest::post()
+                .uri($uri)
+                .peer_addr(peer())
+                .set_json($body)
+                .to_request(),
+        )
+        .await
+    };
+}
+
+#[actix_web::test]
+async fn every_sign_in_door_raises_login_failure_for_its_tenant() {
+    let fx = Fx::new().await;
+    let mut defaults = system_defaults();
+    defaults.opaque_mode = OpaqueMode::Optional;
+    defaults.opaque_suite = OpaqueSuite::Ristretto255Sha512;
+    defaults.opaque_ksf = OpaqueKsf::Argon2id;
+    SurrealSettingsRepository::new(fx.db.clone())
+        .set_org_settings(fx.org_id, defaults)
+        .await
+        .unwrap();
+    let app = app!(fx);
+    let mut failures = Vec::new();
+
+    // OPAQUE: an exchange for a name that does not exist, and one that does.
+    for name in ["nobody", "d1"] {
+        let (_, ke1) = axiam_opaque::ClientLoginState::start("not-the-password-0").unwrap();
+        let resp = post!(
+            app,
+            "/api/v1/auth/opaque/login/start",
+            json!({ "org_id": fx.org_id, "tenant_id": fx.tenant_id,
+                    "username_or_email": name, "ke1": ke1 })
+        );
+        assert_eq!(resp.status().as_u16(), 200);
+        let started: serde_json::Value = test::read_body_json(resp).await;
+        // A first step is no failed sign-in.
+        fx.expect("opaque start", &[], &mut failures).await;
+        let resp = post!(
+            app,
+            "/api/v1/auth/opaque/login/finish",
+            json!({ "opaque_session": started["opaque_session"],
+                    "ke3": hex::encode([0u8; 64]) })
+        );
+        assert_eq!(resp.status().as_u16(), 401);
+        fx.expect("opaque finish", &[Event::LoginFailure], &mut failures)
+            .await;
+    }
+
+    // Second factor: the password step is no failure, the wrong code is one.
+    SurrealUserRepository::new(fx.db.clone())
+        .update(
+            fx.tenant_id,
+            fx.users[2],
+            UpdateUser {
+                mfa_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let resp = post!(
+        app,
+        "/api/v1/auth/login",
+        json!({ "org_id": fx.org_id, "tenant_id": fx.tenant_id,
+                "username_or_email": "d2", "password": fx.password })
+    );
+    assert_eq!(resp.status().as_u16(), 202);
+    let challenge: serde_json::Value = test::read_body_json(resp).await;
+    fx.expect("password step of MFA", &[], &mut failures).await;
+    let resp = post!(
+        app,
+        "/api/v1/auth/mfa/verify",
+        json!({ "challenge_token": challenge["challenge_token"], "totp_code": "000000" })
+    );
+    assert!(resp.status().is_client_error() || resp.status().is_server_error());
+    fx.expect("mfa verify", &[Event::LoginFailure], &mut failures)
+        .await;
+
+    // A passkey whose assertion does not verify.
+    let resp = post!(
+        app,
+        "/api/v1/auth/webauthn/authenticate/discoverable/start",
+        json!({ "org_id": fx.org_id, "tenant_id": fx.tenant_id })
+    );
+    assert_eq!(resp.status().as_u16(), 200);
+    let started: serde_json::Value = test::read_body_json(resp).await;
+    let resp = post!(
+        app,
+        "/api/v1/auth/webauthn/authenticate/discoverable/finish",
+        json!({ "state_token": started["state_token"], "response": {
+            "id": "AAAA", "rawId": "AAAA", "type": "public-key", "extensions": {},
+            "response": { "authenticatorData": "AAAA", "clientDataJSON": "AAAA",
+                          "signature": "AAAA", "userHandle": "AAAA" } } })
+    );
+    assert!(resp.status().is_client_error());
+    fx.expect("passkey finish", &[Event::LoginFailure], &mut failures)
+        .await;
+
+    // Federation: a handoff code redeemed by another browser.
+    let code = Uuid::new_v4().to_string();
+    SurrealSsoHandoffCodeRepository::new(fx.db.clone())
+        .insert(&SsoHandoffCode {
+            code_hash: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(code.as_bytes())),
+            tenant_id: fx.tenant_id,
+            user_id: fx.users[1],
+            redirect_uri: "https://app.example.com/".into(),
+            expires_at: chrono::Utc::now() + chrono::Duration::seconds(60),
+            authenticated_at: None,
+            browser_binding_hash: Some("0".repeat(64)),
+        })
+        .await
+        .unwrap();
+    let resp = post!(
+        app,
+        "/api/v1/auth/federation/handoff",
+        json!({ "code": code })
+    );
+    assert_eq!(resp.status().as_u16(), 401);
+    fx.expect("federation handoff", &[Event::LoginFailure], &mut failures)
+        .await;
+
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[actix_web::test]
+async fn every_grant_door_raises_its_event() {
+    let fx = Fx::new().await;
+    let role = SurrealRoleRepository::new(fx.db.clone())
+        .create(CreateRole {
+            tenant_id: fx.tenant_id,
+            name: "r".into(),
+            description: String::new(),
+            is_global: true,
+        })
+        .await
+        .unwrap()
+        .id;
+    let group = SurrealGroupRepository::new(fx.db.clone())
+        .create(CreateGroup {
+            tenant_id: fx.tenant_id,
+            name: "g".into(),
+            description: String::new(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let (account, _) = SurrealServiceAccountRepository::new(fx.db.clone())
+        .create(CreateServiceAccount {
+            tenant_id: fx.tenant_id,
+            name: "sa".into(),
+            description: None,
+        })
+        .await
+        .unwrap();
+    let sa = account.id;
+    let user = fx.users[1];
+    let app = app!(fx);
+    let mut failures = Vec::new();
+    let token = fx.token();
+
+    let cases: Vec<(actix_web::http::Method, String, serde_json::Value, Event)> = {
+        use actix_web::http::Method;
+        let (on, off) = (Event::RoleAssigned, Event::RoleUnassigned);
+        vec![
+            (
+                Method::POST,
+                format!("/api/v1/roles/{role}/groups"),
+                json!({ "group_id": group }),
+                on,
+            ),
+            (
+                Method::DELETE,
+                format!("/api/v1/roles/{role}/groups/{group}"),
+                json!({}),
+                off,
+            ),
+            (
+                Method::POST,
+                format!("/api/v1/roles/{role}/service-accounts"),
+                json!({ "service_account_id": sa }),
+                on,
+            ),
+            (
+                Method::DELETE,
+                format!("/api/v1/roles/{role}/service-accounts/{sa}"),
+                json!({}),
+                off,
+            ),
+            (
+                Method::POST,
+                format!("/api/v1/groups/{group}/members"),
+                json!({ "user_id": user }),
+                on,
+            ),
+            (
+                Method::DELETE,
+                format!("/api/v1/groups/urn:uuid:{group}/members/{user}"),
+                json!({}),
+                off,
+            ),
+            (
+                Method::POST,
+                format!("/api/v1/groups/{group}/service-accounts"),
+                json!({ "service_account_id": sa }),
+                on,
+            ),
+            (
+                Method::DELETE,
+                format!("/api/v1/groups/{group}/service-accounts/{sa}"),
+                json!({}),
+                off,
+            ),
+        ]
+    };
+    for (method, path, body, event) in cases {
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::default()
+                .method(method)
+                .uri(&path)
+                .peer_addr(peer())
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .set_json(body)
+                .to_request(),
+        )
+        .await;
+        let status = resp.status();
+        assert!(status.is_success(), "{path}: {status}");
+        fx.expect(&path, &[event], &mut failures).await;
+    }
+
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// V-02: another spelling of a route or id raises the same event, and the row
+/// keeps the spelling it was sent in.
+#[actix_web::test]
+async fn another_spelling_of_a_route_or_id_raises_the_same_event() {
+    let fx = Fx::new().await;
+    let app = app!(fx);
+    let mut failures = Vec::new();
+    let login = json!({ "org_id": fx.org_id, "tenant_id": fx.tenant_id,
+                        "username_or_email": "d1", "password": "not-the-password-0" });
+    for path in ["/api/v1/auth/login", "/api/v1/auth/%6cogin"] {
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri(path)
+                .peer_addr(peer())
+                .insert_header(("Authorization", "Bearer x"))
+                .set_json(&login)
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 401);
+        fx.expect(path, &[Event::LoginFailure], &mut failures).await;
+    }
+    // %XX of the first character of an id.
+    let first = fx.users[2].to_string();
+    let escaped = format!("%{:02X}{}", first.as_bytes()[0], &first[1..]);
+    let token = fx.token();
+    for id in [
+        fx.users[1].to_string(),
+        escaped,
+        format!("urn:uuid:{}", fx.users[3]),
+    ] {
+        let path = format!("/api/v1/users/{id}");
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::delete()
+                .uri(&path)
+                .peer_addr(peer())
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 204, "{path}");
+        fx.expect(&path, &[Event::UserDeleted], &mut failures).await;
+        let row = fx.rows().await.pop().unwrap();
+        assert_eq!(
+            row.action,
+            format!("DELETE {path}"),
+            "the recorded action is as sent"
+        );
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

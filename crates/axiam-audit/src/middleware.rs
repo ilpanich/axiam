@@ -19,6 +19,7 @@ use axiam_core::forwarded_for::{
     select_client_ip,
 };
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
+use axiam_core::models::notification_rule::NotificationEventType;
 use axiam_core::repository::AuditLogRepository;
 use chrono::{DateTime, Utc};
 use std::time::{Duration, Instant};
@@ -111,6 +112,31 @@ pub struct AuditSupplementalRow {
     pub metadata: serde_json::Value,
 }
 
+/// A handler's statement that its request is a sign-in attempt, on a route
+/// that also serves other things (`/oauth2/token`): if the request fails, it
+/// raises `login_failure`. Routes that only sign in are known by their pattern.
+///
+/// The event reaches a tenant's rules only if the row does — insert an
+/// [`AuditAttribution`] with it.
+#[derive(Debug, Clone, Copy)]
+pub struct AuditSignInAttempt;
+
+/// Events a handler raises on its request row because the route and status do
+/// not say what happened. Inserted through [`raise_notification`].
+#[derive(Debug, Clone, Default)]
+struct AuditRaisedEvents(Vec<NotificationEventType>);
+
+/// Raise `event` on the row of this request, whatever its status: call it once
+/// the thing has happened.
+pub fn raise_notification(req: &actix_web::HttpRequest, event: NotificationEventType) {
+    let mut extensions = req.extensions_mut();
+    let mut raised = extensions.remove::<AuditRaisedEvents>().unwrap_or_default();
+    if !raised.0.contains(&event) {
+        raised.0.push(event);
+    }
+    extensions.insert(raised);
+}
+
 /// The organization a request the middleware records in the **system**
 /// partition (nil tenant) concerns (SA-02, N1).
 ///
@@ -197,6 +223,29 @@ pub struct AuditEvent {
     pub entry: CreateAuditLogEntry,
     /// The organization owning `entry.tenant_id`, or nil when unknown.
     pub org_id: Uuid,
+    /// For a request row, `"{method} {route pattern}"` as the router matched
+    /// it — the pattern empty when nothing matched. Notification events are
+    /// decided on this, never on the path in `entry.action`, which is the
+    /// client's spelling. `None` for a row that is not a request.
+    pub route: Option<String>,
+    /// Events the handler raised ([`raise_notification`],
+    /// [`AuditSignInAttempt`]), beside those of the route.
+    pub raised: Vec<NotificationEventType>,
+}
+
+impl AuditEvent {
+    /// The notification events this row raises.
+    pub fn notification_events(&self) -> Vec<NotificationEventType> {
+        let action = self.route.as_deref().unwrap_or(&self.entry.action);
+        let mut events =
+            NotificationEventType::from_audit_action(action, &format!("{:?}", self.entry.outcome));
+        for event in &self.raised {
+            if !events.contains(event) {
+                events.push(*event);
+            }
+        }
+        events
+    }
 }
 
 /// Something that reacts to an audit event after it has been recorded.
@@ -268,6 +317,9 @@ const NOTIFICATION_DROP_REPORT_INTERVAL: Duration = Duration::from_secs(60);
 
 /// What travels on the worker's channel: an entry, or [`AuditMiddleware::drain`]'s
 /// barrier, acknowledged once every entry queued before it has been written.
+// Nearly every queued item is an `Event`: boxing it would add an allocation per
+// request to save space for the rare `Barrier`.
+#[allow(clippy::large_enum_variant)]
 enum Queued {
     /// An entry and the moment the request finished — carried beside it, as the
     /// organization is, so a dead-letter line can say when the event happened
@@ -419,6 +471,8 @@ impl AuditMiddleware {
                 event: AuditEvent {
                     entry,
                     org_id: Uuid::nil(),
+                    route: None,
+                    raised: Vec::new(),
                 },
                 occurred_at: Utc::now(),
                 pending_organization: None,
@@ -578,6 +632,11 @@ async fn audit_worker<A: AuditLogRepository>(
             // Append first. The audit record is the guarantee; a notification
             // is best-effort on top of it, and an event nobody was emailed
             // about is a far smaller failure than one that was never recorded.
+            //
+            // A row the store refused is still offered to the rules (H-125):
+            // it is counted and dead-lettered, not gone, and a failing store is
+            // no reason to stay silent about a failed sign-in or a new grant.
+            // The mail can therefore name an event the audit log does not hold.
             //
             // One result per row, in order: a row the store refused is counted,
             // logged (rate-limited) and dead-lettered on its own, as it was
@@ -783,6 +842,9 @@ where
                 pending_org,
                 supplement,
                 handler_metadata,
+                route,
+                sign_in,
+                raised,
             ) = match fut.await {
                 Ok(res) => {
                     let s = res.status().as_u16();
@@ -795,7 +857,12 @@ where
                     let pending_org = extensions.remove::<PendingAuditOrganization>();
                     let supplement = extensions.remove::<AuditSupplementalRow>();
                     let handler_metadata = extensions.remove::<AuditRequestMetadata>();
+                    let sign_in = extensions.contains::<AuditSignInAttempt>();
+                    let raised = extensions.remove::<AuditRaisedEvents>();
                     drop(extensions);
+                    // Read after routing: before it, actix matches the path as
+                    // sent, which another spelling of the route fails (V-02).
+                    let route = res.request().match_pattern();
                     (
                         s,
                         Ok(res),
@@ -805,11 +872,27 @@ where
                         pending_org,
                         supplement,
                         handler_metadata,
+                        route,
+                        sign_in,
+                        raised.unwrap_or_default().0,
                     )
                 }
                 Err(err) => {
                     let s = err.as_response_error().status_code().as_u16();
-                    (s, Err(err), None, None, None, None, None, None)
+                    // Refused by a middleware: no handler ran.
+                    (
+                        s,
+                        Err(err),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        false,
+                        Vec::new(),
+                    )
                 }
             };
 
@@ -946,6 +1029,12 @@ where
                 }
             });
 
+            let route = Some(format!("{method} {}", route.unwrap_or_default()));
+            let mut raised = raised;
+            if sign_in && matches!(entry.outcome, AuditOutcome::Failure) {
+                raised.push(NotificationEventType::LoginFailure);
+            }
+
             // `try_send`, never `send`: a full channel must not hold the
             // response. The row it refuses is counted and offered to the
             // dead-letter queue — also non-blocking.
@@ -953,7 +1042,12 @@ where
                 &tx,
                 &loss,
                 Queued::Event {
-                    event: AuditEvent { entry, org_id },
+                    event: AuditEvent {
+                        entry,
+                        org_id,
+                        route,
+                        raised,
+                    },
                     occurred_at,
                     pending_organization,
                 },
@@ -964,7 +1058,12 @@ where
                     &tx,
                     &loss,
                     Queued::Event {
-                        event: AuditEvent { entry, org_id },
+                        event: AuditEvent {
+                            entry,
+                            org_id,
+                            route: None,
+                            raised: Vec::new(),
+                        },
                         occurred_at,
                         pending_organization: None,
                     },

@@ -2180,6 +2180,10 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   provisioning token move from the system log to the tenant's log. **Act** if such a rule goes to people who do
   not expect provisioning or self-service changes: a SCIM sync raises `user_updated` for each write, bounded by
   the rule's window.
+- **Four-eyes approval of renames and moves.** Where a reactor intercepts `grant.pre_assign`, it is now also asked
+  before the `action` of a permission, the parent of a resource or the name of a scope changes (`grantee_kind`
+  `permission_action`, `resource_parent`, `scope_name`). **Act** if you have such a reactor: a strict one refuses
+  these changes until it knows the values ([What `grant.pre_assign` asks about](../admin/reactors.md#what-grantpre_assign-asks-about)).
 
 ### Who vouches for an email address
 

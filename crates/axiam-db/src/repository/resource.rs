@@ -12,8 +12,8 @@ use uuid::Uuid;
 use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{
-    CountRow, TxFail, classify_write_error, paginate, retry_on_write_conflict, search_bind,
-    search_filter, take_first_or_not_found,
+    CountRow, TxFail, changed_since_read, classify_write_error, paginate, retry_on_write_conflict,
+    search_bind, search_filter, take_first_or_not_found,
 };
 
 #[derive(Debug, SurrealValue)]
@@ -132,6 +132,9 @@ pub struct SurrealResourceRepository<C: Connection> {
 /// The message `claim_parent` throws when the parent is gone. Matched on the
 /// way back out, so the caller sees `NotFound` rather than an opaque error.
 const PARENT_GONE: &str = "parent resource not found";
+
+/// Thrown when a re-parent found another parent than the one it was to replace.
+const PARENT_CHANGED: &str = "resource parent changed";
 
 /// SQL that claims `parent_id` for a child about to be attached to it (#308).
 ///
@@ -309,6 +312,7 @@ impl<C: Connection> SurrealResourceRepository<C> {
         tenant_id: Uuid,
         id: Uuid,
         input: UpdateResource,
+        expected_parent: Option<Option<Uuid>>,
     ) -> Result<Resource, TxFail> {
         let id_str = id.to_string();
         let tenant_id_str = tenant_id.to_string();
@@ -363,15 +367,29 @@ impl<C: Connection> SurrealResourceRepository<C> {
         // RELATE=12] when a new parent is claimed, or [UPDATE=2] when the
         // child is being detached.
         let parent_id_changed = input.parent_id.is_some();
+        // Only a write that names a parent has one to have been asked about.
+        let expected_parent = expected_parent.filter(|_| parent_id_changed);
         if parent_id_changed {
             let claim = match &input.parent_id {
                 Some(Some(_)) => format!("{} {}", claim_hierarchy(), claim_parent()),
                 _ => String::new(),
             };
+            // Before anything is deleted: the parent is still the one the
+            // four-eyes hook was asked about (TA-63).
+            let unchanged = if expected_parent.is_some() {
+                format!(
+                    "LET $unchanged = (SELECT VALUE id FROM type::record('resource', $id) \
+                     WHERE tenant_id = $tenant_id AND parent_id = $expected_parent); \
+                     IF array::len($unchanged) = 0 {{ THROW '{PARENT_CHANGED}'; }};"
+                )
+            } else {
+                String::new()
+            };
             // Both edge endpoints are bound record ids (`$child`, `$new_parent`),
             // never text formatted into the statement.
             query = format!(
                 "BEGIN TRANSACTION; \
+                 {unchanged} \
                  DELETE child_of WHERE in = $child AND in.tenant_id = $tenant_id; \
                  {claim} {query}"
             );
@@ -396,6 +414,10 @@ impl<C: Connection> SurrealResourceRepository<C> {
             .bind(("tenant_id", tenant_id_str));
         if parent_id_changed {
             builder = builder.bind(("child", RecordId::new("resource", id_str.clone())));
+        }
+        let claimed_slots = if expected_parent.is_some() { 2 } else { 0 };
+        if let Some(expected) = expected_parent {
+            builder = builder.bind(("expected_parent", expected.map(|p| p.to_string())));
         }
         if let Some(Some(new_parent)) = &input.parent_id {
             builder = builder.bind((
@@ -422,6 +444,9 @@ impl<C: Connection> SurrealResourceRepository<C> {
         let errors = result.take_errors();
         if !errors.is_empty() {
             let msgs: Vec<String> = errors.into_values().map(|e| e.to_string()).collect();
+            if msgs.iter().any(|m| m.contains(PARENT_CHANGED)) {
+                return Err(TxFail::Refused(changed_since_read("the resource's parent")));
+            }
             return Err(match &input.parent_id {
                 Some(Some(new_parent)) => reparent_error(msgs, tenant_id, &new_parent.to_string()),
                 _ => TxFail::Db(classify_write_error(msgs.join("; "), "resource")),
@@ -436,10 +461,41 @@ impl<C: Connection> SurrealResourceRepository<C> {
             (true, _) => 2,
             (false, _) => 0,
         };
-        let rows: Vec<ResourceRow> = result.take(stmt_idx).map_err(DbError::from)?;
+        let rows: Vec<ResourceRow> = result
+            .take(stmt_idx + claimed_slots)
+            .map_err(DbError::from)?;
         let row = take_first_or_not_found(rows, "resource", &id_str)?;
 
         Ok(row_to_resource(row, id)?)
+    }
+
+    /// [`ResourceRepository::update`], moving the resource only while its parent
+    /// is still `expected_parent` (`Some(None)`: none): the one the four-eyes
+    /// hook was asked about (TA-63).
+    ///
+    /// # Errors
+    ///
+    /// As the trait method, plus `Conflict` when the parent is another one now.
+    pub async fn update_claimed(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        input: UpdateResource,
+        expected_parent: Option<Option<Uuid>>,
+    ) -> AxiamResult<Resource> {
+        // CQ-B08: self-parent is always a cycle, and needs no datastore to say
+        // so. Every other cycle is found by the walk inside the transaction.
+        if input.parent_id == Some(Some(id)) {
+            return Err(cycle_refusal());
+        }
+        // A re-parent onto a new parent claims the tenant's hierarchy row
+        // (`claim_hierarchy`), so two overlapping ones conflict; the loser runs
+        // again on a fresh snapshot, where its walk sees the winner's edge. A
+        // conflicted transaction committed nothing, so the replay cannot
+        // double-apply.
+        retry_on_write_conflict(|| self.update_once(tenant_id, id, input.clone(), expected_parent))
+            .await
+            .map_err(AxiamError::from)
     }
 
     /// Create a resource and stamp the UMA client that registered it (X2).
@@ -639,19 +695,7 @@ impl<C: Connection> ResourceRepository for SurrealResourceRepository<C> {
         id: Uuid,
         input: UpdateResource,
     ) -> AxiamResult<Resource> {
-        // CQ-B08: self-parent is always a cycle, and needs no datastore to say
-        // so. Every other cycle is found by the walk inside the transaction.
-        if input.parent_id == Some(Some(id)) {
-            return Err(cycle_refusal());
-        }
-        // A re-parent onto a new parent claims the tenant's hierarchy row
-        // (`claim_hierarchy`), so two overlapping ones conflict; the loser runs
-        // again on a fresh snapshot, where its walk sees the winner's edge. A
-        // conflicted transaction committed nothing, so the replay cannot
-        // double-apply.
-        retry_on_write_conflict(|| self.update_once(tenant_id, id, input.clone()))
-            .await
-            .map_err(AxiamError::from)
+        self.update_claimed(tenant_id, id, input, None).await
     }
 
     async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {

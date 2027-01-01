@@ -4,8 +4,9 @@
 //! The four-eyes hook is a veto over what widens access, and a role assignment
 //! (`handlers::roles`) is one way of several: a permission granted to a role
 //! reaches every holder of it, a group passes its roles on to a new member, a
-//! role made global reaches the whole tenant, and under deny-override a deny
-//! taken away is access given. Each function here is called after the caller's
+//! role made global reaches the whole tenant, under deny-override a deny taken
+//! away is access given, and a renamed action or scope or a moved resource
+//! changes what the existing grants reach. Each function here is called after the caller's
 //! permission check and the network gate and **before the first write** of the
 //! request, and asks once.
 //!
@@ -17,16 +18,21 @@
 //! Without a reactor on the event nothing is read from the datastore.
 //!
 //! Not asked: taking away a role without a deny, a permission that is only
-//! allowed, a membership or a group.
+//! allowed, a membership or a group; and a change of a description, of a
+//! resource's name, type or metadata, which no check reads.
 
 use std::collections::HashSet;
 
 use axiam_core::error::{AxiamError, AxiamResult};
+use axiam_core::limits::check_name_len;
 use axiam_core::membership_approval::{MembershipQuestion, ask, roles_to_approve};
 use axiam_core::models::permission::PermissionEffect;
 use axiam_core::models::reactor::{ReactorGate, events::GRANT_PRE_ASSIGN};
 use axiam_core::models::role::{RoleClaim, RoleEpochs};
-use axiam_core::repository::{GroupRepository, PermissionRepository, RoleRepository};
+use axiam_core::models::scope::Scope;
+use axiam_core::repository::{
+    GroupRepository, PermissionRepository, ResourceRepository, RoleRepository,
+};
 use serde_json::{Value, json};
 use surrealdb::Connection;
 use uuid::Uuid;
@@ -244,6 +250,106 @@ pub async fn approve_permission_removal<C: Connection + Clone>(
         "permission_ids": [permission_id],
     });
     question(state, actor, "permissions:delete", change).await
+}
+
+// A grant names a permission, an assignment a resource and a scoped grant a
+// scope, each by id. The action, the parent and the scope name are what a check
+// matches them by, so changing one changes who may do what with no grant
+// written (TA-63). Each returns the old value the write has to find.
+
+/// A permission's `action` is about to be written.
+pub async fn approve_permission_action<C: Connection + Clone>(
+    state: &AppState<C>,
+    actor: Actor,
+    permission_id: Uuid,
+    action: Option<&str>,
+) -> Result<Option<String>, AxiamApiError> {
+    let Some(new) = action else { return Ok(None) };
+    if !is_intercepted(state, actor).await {
+        return Ok(None);
+    }
+    check_name_len("action", new)?;
+    let old = state
+        .permission_repo
+        .get_by_id(actor.tenant_id, permission_id)
+        .await?
+        .action;
+    if old != new {
+        let change = json!({
+            "grantee_kind": "permission_action",
+            "permission_id": permission_id,
+            "old_action": old,
+            "new_action": new,
+        });
+        question(state, actor, "permissions:update", change).await?;
+    }
+    Ok(Some(old))
+}
+
+/// A resource is about to be given `parent_id` as its parent.
+///
+/// A move the write refuses anyway (no such parent, or a cycle) is not asked
+/// about.
+pub async fn approve_resource_parent<C: Connection + Clone>(
+    state: &AppState<C>,
+    actor: Actor,
+    resource_id: Uuid,
+    parent_id: Option<Option<Uuid>>,
+) -> Result<Option<Option<Uuid>>, AxiamApiError> {
+    let Some(new) = parent_id else {
+        return Ok(None);
+    };
+    if !is_intercepted(state, actor).await {
+        return Ok(None);
+    }
+    let resources = &state.resource_repo;
+    let old = resources
+        .get_by_id(actor.tenant_id, resource_id)
+        .await?
+        .parent_id;
+    if old == new {
+        return Ok(Some(old));
+    }
+    if let Some(parent) = new {
+        resources.get_by_id(actor.tenant_id, parent).await?;
+        let above = resources.get_ancestors(actor.tenant_id, parent).await?;
+        if parent == resource_id || above.iter().any(|r| r.id == resource_id) {
+            return Ok(Some(old));
+        }
+    }
+    let change = json!({
+        "grantee_kind": "resource_parent",
+        "resource_id": resource_id,
+        "old_parent_id": old,
+        "new_parent_id": new,
+    });
+    question(state, actor, "resources:update", change).await?;
+    Ok(Some(old))
+}
+
+/// A scope's name is about to be written.
+pub async fn approve_scope_name<C: Connection + Clone>(
+    state: &AppState<C>,
+    actor: Actor,
+    scope: &Scope,
+    name: Option<&str>,
+) -> Result<Option<String>, AxiamApiError> {
+    let Some(new) = name else { return Ok(None) };
+    if !is_intercepted(state, actor).await {
+        return Ok(None);
+    }
+    check_name_len("name", new)?;
+    if scope.name != new {
+        let change = json!({
+            "grantee_kind": "scope_name",
+            "scope_id": scope.id,
+            "resource_id": scope.resource_id,
+            "old_name": scope.name,
+            "new_name": new,
+        });
+        question(state, actor, "scopes:update", change).await?;
+    }
+    Ok(Some(scope.name.clone()))
 }
 
 /// The permissions the role denies.

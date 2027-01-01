@@ -71,14 +71,17 @@ const GUARDED_WRITES: &[&str] = &[
     // The reserved permission namespace (§4.2).
     "permission_repo.create(",
     "permission_repo.update(",
+    "permission_repo.update_claimed(",
     "permission_repo.delete(",
     "perm_repo.create(",
     "perm_repo.update(",
+    "perm_repo.update_claimed(",
     "perm_repo.delete(",
     // The reserved resource subtree (§4.1).
     "resource_repo.create(",
     "resource_repo.create_uma_registered(",
     "resource_repo.update(",
+    "resource_repo.update_claimed(",
     "resource_repo.delete(",
     // Segment and reply-profile writes (the W6.3 routes). These also cannot
     // compile without a `NetworkWriteClearance`; naming them here pins the

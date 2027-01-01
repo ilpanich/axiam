@@ -201,13 +201,21 @@ pub async fn update<C: Connection + Clone>(
         },
     )
     .await?;
+    // A new action changes what every grant of the permission allows or denies.
+    let expected = grant_approval::approve_permission_action(
+        &state,
+        (&principal).into(),
+        permission_id,
+        req.action.as_deref(),
+    )
+    .await?;
     let input = UpdatePermission {
         action: req.action,
         description: req.description,
     };
     let permission = state
         .permission_repo
-        .update(principal.tenant_id, permission_id, input)
+        .update_claimed(principal.tenant_id, permission_id, input, expected)
         .await?;
     // D7 (REVOCATION — security critical): changing a permission's `action`
     // narrows access (a subject allowed for the old action is now denied).

@@ -12,6 +12,7 @@ use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
 use crate::extractors::body::DeferredJson;
+use crate::grant_approval;
 use crate::network_gate::CacheFlush;
 use crate::read_or_return;
 use crate::state::AppState;
@@ -183,15 +184,23 @@ pub async fn update<C: Connection + Clone>(
         .check(&principal, authz.get_ref().as_ref())
         .await?;
     let body = read_or_return!(body);
-    scope_of_path(state.get_ref(), principal.tenant_id, &path).await?;
+    let scope = scope_of_path(state.get_ref(), principal.tenant_id, &path).await?;
     let req = body.into_inner();
+    // A scoped check finds the scope by name, so a new name moves its grants.
+    let expected = grant_approval::approve_scope_name(
+        &state,
+        (&principal).into(),
+        &scope,
+        req.name.as_deref(),
+    )
+    .await?;
     let input = UpdateScope {
         name: req.name,
         description: req.description,
     };
     let scope = state
         .scope_repo
-        .update(principal.tenant_id, path.scope_id, input)
+        .update_claimed(principal.tenant_id, path.scope_id, input, expected)
         .await?;
     // D7 (REVOCATION — security critical): decisions are cached by scope *name*.
     // Renaming a scope narrows access for requests using the old name — flush

@@ -12,20 +12,22 @@ use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{AUD_USER, issue_access_token};
 use axiam_core::models::group::CreateGroup;
 use axiam_core::models::organization::CreateOrganization;
-use axiam_core::models::permission::{CreatePermission, PermissionEffect};
-use axiam_core::models::reactor::SharedReactorGate;
+use axiam_core::models::permission::{CreatePermission, PermissionEffect, UpdatePermission};
+use axiam_core::models::reactor::{SharedReactorGate, noop_reactor_gate};
+use axiam_core::models::resource::{CreateResource, UpdateResource};
 use axiam_core::models::role::{AssignmentScope, CreateRole, UpdateRole};
+use axiam_core::models::scope::{CreateScope, UpdateScope};
 use axiam_core::models::service_account::CreateServiceAccount;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
-    GroupRepository, OrganizationRepository, PermissionRepository, RoleRepository,
-    ServiceAccountRepository, TenantRepository, UserRepository,
+    GroupRepository, OrganizationRepository, PermissionRepository, ResourceRepository,
+    RoleRepository, ScopeRepository, ServiceAccountRepository, TenantRepository, UserRepository,
 };
 use axiam_db::{
     SurrealGroupRepository, SurrealOrganizationRepository, SurrealPermissionRepository,
-    SurrealRoleRepository, SurrealServiceAccountRepository, SurrealTenantRepository,
-    SurrealUserRepository,
+    SurrealResourceRepository, SurrealRoleRepository, SurrealScopeRepository,
+    SurrealServiceAccountRepository, SurrealTenantRepository, SurrealUserRepository,
 };
 use serde_json::{Value, json};
 use surrealdb::Surreal;
@@ -74,6 +76,13 @@ struct World {
     denied: Uuid,
     /// In no grant.
     unused: Uuid,
+    /// A root resource holding the scope `view`.
+    top: Uuid,
+    /// A child of `top`.
+    leaf: Uuid,
+    /// Another root resource.
+    other: Uuid,
+    scope: Uuid,
 }
 
 impl World {
@@ -175,8 +184,24 @@ impl World {
             allowed: actions[0],
             denied: actions[1],
             unused: actions[2],
+            top: Self::resource(&db, tenant, "top", None).await,
+            leaf: Uuid::nil(),
+            other: Self::resource(&db, tenant, "other", None).await,
+            scope: Uuid::nil(),
             db,
         };
+        let mut world = world;
+        world.leaf = Self::resource(&world.db, tenant, "leaf", Some(world.top)).await;
+        world.scope = SurrealScopeRepository::new(world.db.clone())
+            .create(CreateScope {
+                tenant_id: tenant,
+                resource_id: world.top,
+                name: "view".into(),
+                description: String::new(),
+            })
+            .await
+            .unwrap()
+            .id;
         let everywhere = AssignmentScope::global;
         for role in [world.plain, world.deny] {
             roles
@@ -193,6 +218,20 @@ impl World {
             .await
             .unwrap();
         world
+    }
+
+    async fn resource(db: &Surreal<Db>, tenant: Uuid, name: &str, parent: Option<Uuid>) -> Uuid {
+        SurrealResourceRepository::new(db.clone())
+            .create(CreateResource {
+                tenant_id: tenant,
+                name: name.into(),
+                resource_type: "project".into(),
+                parent_id: parent,
+                metadata: None,
+            })
+            .await
+            .unwrap()
+            .id
     }
 
     async fn group(db: &Surreal<Db>, tenant: Uuid, name: &str) -> Uuid {
@@ -224,11 +263,15 @@ impl World {
                  SELECT type::string(in) AS i, type::string(out) AS o \
                      FROM member_of ORDER BY i, o; \
                  SELECT type::string(id) AS i, name, is_global FROM role ORDER BY i; \
-                 SELECT type::string(id) AS i, action FROM permission ORDER BY i;",
+                 SELECT type::string(id) AS i, action FROM permission ORDER BY i; \
+                 SELECT type::string(id) AS i, parent_id FROM resource ORDER BY i; \
+                 SELECT type::string(in) AS i, type::string(out) AS o \
+                     FROM child_of ORDER BY i, o; \
+                 SELECT type::string(id) AS i, name FROM scope ORDER BY i;",
             )
             .await
             .unwrap();
-        (0..5)
+        (0..8)
             .flat_map(|statement| read.take::<Vec<Value>>(statement).unwrap())
             .collect()
     }
@@ -386,6 +429,36 @@ fn doors(w: &World) -> Vec<Door> {
                 "permission_ids": [w.denied],
             }),
         ),
+        (
+            "a permission's action renamed",
+            "PUT",
+            format!("/permissions/{}", w.allowed),
+            Some(json!({ "action": "reports:export" })),
+            json!({
+                "grantee_kind": "permission_action", "permission_id": w.allowed,
+                "old_action": "reports:read", "new_action": "reports:export",
+            }),
+        ),
+        (
+            "a resource moved",
+            "PUT",
+            format!("/resources/{}", w.leaf),
+            Some(json!({ "parent_id": w.other })),
+            json!({
+                "grantee_kind": "resource_parent", "resource_id": w.leaf,
+                "old_parent_id": w.top, "new_parent_id": w.other,
+            }),
+        ),
+        (
+            "a scope renamed",
+            "PUT",
+            format!("/resources/{}/scopes/{}", w.top, w.scope),
+            Some(json!({ "name": "purge" })),
+            json!({
+                "grantee_kind": "scope_name", "scope_id": w.scope, "resource_id": w.top,
+                "old_name": "view", "new_name": "purge",
+            }),
+        ),
     ]
 }
 
@@ -445,7 +518,7 @@ async fn an_answer_the_event_does_not_have_refuses_too() {
 
 #[actix_web::test]
 async fn an_approved_change_is_written() {
-    for door in 0..10 {
+    for door in 0..13 {
         let w = World::new().await;
         let before = w.graph().await;
         let (name, method, path, body, expected) = doors(&w).swap_remove(door);
@@ -512,6 +585,55 @@ async fn what_widens_nothing_is_not_asked() {
             format!("/roles/{plain}/users/{}", w.user),
             None,
             204,
+        ),
+        (
+            "a permission's description",
+            "PUT",
+            format!("/permissions/{}", w.allowed),
+            Some(json!({ "description": "d" })),
+            200,
+        ),
+        (
+            "a permission's action as it was",
+            "PUT",
+            format!("/permissions/{}", w.allowed),
+            Some(json!({ "action": "reports:read" })),
+            200,
+        ),
+        (
+            "a resource's name, type and metadata",
+            "PUT",
+            format!("/resources/{}", w.leaf),
+            Some(json!({ "name": "n", "resource_type": "t", "metadata": { "a": 1 } })),
+            200,
+        ),
+        (
+            "a resource's parent as it was",
+            "PUT",
+            format!("/resources/{}", w.leaf),
+            Some(json!({ "parent_id": w.top })),
+            200,
+        ),
+        (
+            "a move under its own child",
+            "PUT",
+            format!("/resources/{}", w.top),
+            Some(json!({ "parent_id": w.leaf })),
+            400,
+        ),
+        (
+            "a move under nothing that exists",
+            "PUT",
+            format!("/resources/{}", w.leaf),
+            Some(json!({ "parent_id": Uuid::new_v4() })),
+            404,
+        ),
+        (
+            "a scope's description",
+            "PUT",
+            format!("/resources/{}/scopes/{}", w.top, w.scope),
+            Some(json!({ "description": "d" })),
+            200,
         ),
         (
             "an unused permission deleted",
@@ -594,4 +716,88 @@ async fn a_narrowed_role_is_asked_about_if_it_denies_something() {
             (json!(w.deny), json!(false)),
         ]
     );
+}
+
+/// Without a reactor on the event the same writes go through.
+#[actix_web::test]
+async fn without_a_reactor_a_change_of_meaning_is_written() {
+    let w = World::new().await;
+    let gate = noop_reactor_gate();
+    for (name, method, path, body, _) in doors(&w).split_off(10) {
+        let before = w.graph().await;
+        let (status, text) = w.send(&gate, method, &path, body).await;
+        assert_eq!(status, 200, "{name}: {text}");
+        assert_ne!(w.graph().await, before, "{name}");
+    }
+}
+
+/// An old value that changed while the approver was deciding is not written
+/// over.
+#[actix_web::test]
+async fn a_meaning_that_changed_during_the_question_is_not_written() {
+    for door in 10..13 {
+        let w = World::new().await;
+        let (name, method, path, body, _) = doors(&w).swap_remove(door);
+        let db = w.db.clone();
+        let (tenant, permission, leaf, scope) = (w.tenant, w.allowed, w.leaf, w.scope);
+        let (gate, _) = event_gate::meanwhile(GRANT, move || {
+            let db = db.clone();
+            async move {
+                match door {
+                    10 => {
+                        let input = UpdatePermission {
+                            action: Some("reports:other".into()),
+                            description: None,
+                        };
+                        let repo = SurrealPermissionRepository::new(db);
+                        repo.update(tenant, permission, input).await.unwrap();
+                    }
+                    11 => {
+                        let input = UpdateResource {
+                            parent_id: Some(None),
+                            ..Default::default()
+                        };
+                        let repo = SurrealResourceRepository::new(db);
+                        repo.update(tenant, leaf, input).await.unwrap();
+                    }
+                    _ => {
+                        let input = UpdateScope {
+                            name: Some("other".into()),
+                            description: None,
+                        };
+                        let repo = SurrealScopeRepository::new(db);
+                        repo.update(tenant, scope, input).await.unwrap();
+                    }
+                }
+            }
+        });
+        let (status, text) = w.send(&gate, method, &path, body).await;
+        assert_eq!(status, 409, "{name}: {text}");
+        let graph = serde_json::to_string(&w.graph().await).unwrap();
+        for unwanted in ["reports:export", r#""name":"purge""#] {
+            assert!(!graph.contains(unwanted), "{name}: written over: {graph}");
+        }
+        let resources = SurrealResourceRepository::new(w.db.clone());
+        let parent = resources.get_by_id(tenant, leaf).await.unwrap().parent_id;
+        assert_ne!(parent, Some(w.other), "{name}");
+    }
+}
+
+/// A resource at the root has no parent to compare with, and is moved too.
+#[actix_web::test]
+async fn an_approved_move_of_a_root_resource_is_written() {
+    let w = World::new().await;
+    let (gate, seen) = event_gate::allowing();
+    let body = json!({ "parent_id": w.top });
+    let (status, text) = w
+        .send(&gate, "PUT", &format!("/resources/{}", w.other), Some(body))
+        .await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(
+        event_gate::calls(&seen, GRANT)[0]["old_parent_id"],
+        Value::Null
+    );
+    let resources = SurrealResourceRepository::new(w.db.clone());
+    let moved = resources.get_by_id(w.tenant, w.other).await.unwrap();
+    assert_eq!(moved.parent_id, Some(w.top));
 }

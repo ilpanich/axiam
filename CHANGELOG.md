@@ -87,6 +87,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   membership, not the sign-in, and is audited as `directory.groups_refused`. The new values of `grantee_kind`
   and their fields are in `docs/admin/reactors.md`; a reactor that exists must refuse those it does not know.
   Without a reactor on the event nothing changes.
+- The four-eyes hook `grant.pre_assign` is also asked before a change of what existing grants mean: a new
+  `action` of a permission, a new parent of a resource and a new name of a scope. The new values of
+  `grantee_kind` are `permission_action`, `resource_parent` and `scope_name`, each with the old and the new
+  value; a value that changed while the reactor decided makes the request a `409`. Without a reactor on the
+  event nothing changes.
 - **Breaking.** What one request can cost is bounded. An authorization check with an action or scope longer
   than 256 bytes, and a batch check of more than 100 items, is refused (REST `400`, gRPC `INVALID_ARGUMENT`,
   AMQP a signed refusal). Permissions and scopes can no longer be created or renamed with a longer name; the

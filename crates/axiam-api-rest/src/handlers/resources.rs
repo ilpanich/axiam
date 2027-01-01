@@ -11,6 +11,7 @@ use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
 use crate::extractors::body::DeferredJson;
+use crate::grant_approval;
 use crate::network_gate::{self, CacheFlush};
 use crate::read_or_return;
 use crate::state::AppState;
@@ -217,6 +218,14 @@ pub async fn update<C: Connection + Clone>(
         },
     )
     .await?;
+    // A new parent changes which assignments reach the resource and its subtree.
+    let expected = grant_approval::approve_resource_parent(
+        &state,
+        (&principal).into(),
+        resource_id,
+        req.parent_id,
+    )
+    .await?;
     let input = UpdateResource {
         name: req.name,
         resource_type: req.resource_type,
@@ -225,7 +234,7 @@ pub async fn update<C: Connection + Clone>(
     };
     let resource = state
         .resource_repo
-        .update(principal.tenant_id, resource_id, input)
+        .update_claimed(principal.tenant_id, resource_id, input, expected)
         .await?;
     // D7 (REVOCATION — security critical): a resource update can re-parent it,
     // changing which ancestor-scoped roles cascade down and thereby NARROWING

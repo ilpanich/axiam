@@ -1028,6 +1028,14 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-63 — Ask the four-eyes hook when a permission or resource changes meaning
 
+> **EXECUTED 2027-01-01.** `grant.pre_assign` is asked before a permission's `action`, a resource's parent and a
+> scope's name change (`grantee_kind` `permission_action`, `resource_parent`, `scope_name`, old and new value); each
+> write holds only over the old value (`409`). T-593 amended.
+> Failed before: `a_refusing_reactor_stops_each_door_and_nothing_is_written` (3 doors: 200, not 403),
+> `a_meaning_that_changed_during_the_question_is_not_written` (200, not 409), `an_approved_change_is_written`.
+> Not foreseen: the scope name is a third way in. A resource's name and type are read by no access check; no
+> gRPC, AMQP or SCIM door writes permissions, resources or scopes.
+
 **Origin:** R-07 (low to medium), found in the reviews of wave 1. **Where:** axiam. **Size:** M. **Model:** Sonnet (two more doors of TA-03's hook).
 
 **Finding:** Renaming the action of a permission, or moving a resource to another parent, changes who may do what, and neither asks `grant.pre_assign`.

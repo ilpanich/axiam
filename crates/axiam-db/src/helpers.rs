@@ -691,6 +691,16 @@ pub fn search_bind(pagination: &Pagination) -> String {
     pagination.search_term().unwrap_or_default()
 }
 
+/// A write that named the old value found another one: the value changed after
+/// it was read for the four-eyes question (TA-63).
+pub(crate) fn changed_since_read(what: &str) -> axiam_core::error::AxiamError {
+    axiam_core::error::AxiamError::Conflict {
+        reason: format!(
+            "{what} changed while the change was being approved; send the request again"
+        ),
+    }
+}
+
 #[cfg(test)]
 mod search_tests {
     use super::*;

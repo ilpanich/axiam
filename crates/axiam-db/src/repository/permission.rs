@@ -18,8 +18,8 @@ use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::over_long_rows;
 use crate::helpers::{
-    CountRow, classify_write_error, paginate, retry_on_write_conflict, search_bind, search_filter,
-    take_first_or_not_found,
+    CountRow, changed_since_read, classify_write_error, paginate, retry_on_write_conflict,
+    search_bind, search_filter, take_first_or_not_found,
 };
 use crate::repository::role::{
     Claims, Epoch, NETWORK_ACTION_REGEX, NETWORK_GRANT_TO_GROUP_HELD_ROLE, ROLE_EPOCH_STALE,
@@ -380,6 +380,86 @@ impl<C: Connection> SurrealPermissionRepository<C> {
         .await
     }
 
+    /// [`PermissionRepository::update`], writing only while the action is still
+    /// `expected_action`: the one the four-eyes hook was asked about (TA-63).
+    ///
+    /// # Errors
+    ///
+    /// As the trait method, plus `Conflict` when the action is another one now.
+    pub async fn update_claimed(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        input: UpdatePermission,
+        expected_action: Option<String>,
+    ) -> AxiamResult<Permission> {
+        if let Some(action) = &input.action {
+            check_name_len("action", action)?;
+        }
+        let id_str = id.to_string();
+        let tenant_id_str = tenant_id.to_string();
+
+        let mut sets = Vec::new();
+        if input.action.is_some() {
+            sets.push("action = $action");
+        }
+        if input.description.is_some() {
+            sets.push("description = $description");
+        }
+        sets.push("updated_at = time::now()");
+
+        let query = format!(
+            "UPDATE type::record('permission', $id) SET {} \
+             WHERE tenant_id = $tenant_id{}",
+            sets.join(", "),
+            if expected_action.is_some() {
+                " AND action = $expected"
+            } else {
+                ""
+            }
+        );
+
+        let db = self.db.current();
+        let mut builder = db
+            .query(&query)
+            .bind(("id", id_str.clone()))
+            .bind(("tenant_id", tenant_id_str));
+
+        if let Some(action) = input.action {
+            builder = builder.bind(("action", action));
+        }
+        if let Some(description) = input.description {
+            builder = builder.bind(("description", description));
+        }
+        let claimed = expected_action.is_some();
+        if let Some(expected) = expected_action {
+            builder = builder.bind(("expected", expected));
+        }
+
+        let result = builder.await.map_err(DbError::from)?;
+        let mut result = result
+            .check()
+            .map_err(|e| classify_write_error(e.to_string(), "permission"))?;
+
+        let rows: Vec<PermissionRow> = result.take(0).map_err(DbError::from)?;
+        if claimed && rows.is_empty() {
+            return Err(changed_since_read("the permission's action"));
+        }
+        let row = take_first_or_not_found(rows, "permission", &id_str)?;
+
+        let tenant_id = Uuid::parse_str(&row.tenant_id)
+            .map_err(|e| DbError::Migration(format!("invalid tenant UUID: {e}")))?;
+
+        Ok(Permission {
+            id,
+            tenant_id,
+            action: row.action,
+            description: row.description,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
     /// [`PermissionRepository::revoke_from_role`], claiming `claim`
     /// (R110W6-04).
     ///
@@ -619,59 +699,7 @@ impl<C: Connection> PermissionRepository for SurrealPermissionRepository<C> {
         id: Uuid,
         input: UpdatePermission,
     ) -> AxiamResult<Permission> {
-        if let Some(action) = &input.action {
-            check_name_len("action", action)?;
-        }
-        let id_str = id.to_string();
-        let tenant_id_str = tenant_id.to_string();
-
-        let mut sets = Vec::new();
-        if input.action.is_some() {
-            sets.push("action = $action");
-        }
-        if input.description.is_some() {
-            sets.push("description = $description");
-        }
-        sets.push("updated_at = time::now()");
-
-        let query = format!(
-            "UPDATE type::record('permission', $id) SET {} \
-             WHERE tenant_id = $tenant_id",
-            sets.join(", ")
-        );
-
-        let db = self.db.current();
-        let mut builder = db
-            .query(&query)
-            .bind(("id", id_str.clone()))
-            .bind(("tenant_id", tenant_id_str));
-
-        if let Some(action) = input.action {
-            builder = builder.bind(("action", action));
-        }
-        if let Some(description) = input.description {
-            builder = builder.bind(("description", description));
-        }
-
-        let result = builder.await.map_err(DbError::from)?;
-        let mut result = result
-            .check()
-            .map_err(|e| classify_write_error(e.to_string(), "permission"))?;
-
-        let rows: Vec<PermissionRow> = result.take(0).map_err(DbError::from)?;
-        let row = take_first_or_not_found(rows, "permission", &id_str)?;
-
-        let tenant_id = Uuid::parse_str(&row.tenant_id)
-            .map_err(|e| DbError::Migration(format!("invalid tenant UUID: {e}")))?;
-
-        Ok(Permission {
-            id,
-            tenant_id,
-            action: row.action,
-            description: row.description,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
+        self.update_claimed(tenant_id, id, input, None).await
     }
 
     async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {

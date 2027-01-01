@@ -214,6 +214,9 @@ nothing of the request is written.
 | `group_members` | Somebody joins a group that holds a role | `group_id`, `role_ids` (what the group holds), `member_kind` (`user` or `service_account`), `member_ids` (the new members only), `door` (`rest`, `scim` or `directory`) |
 | `role_scope` | `is_global` of a role changes: to `true`, or to `false` if the role denies something | `role_id`, `is_global` (the new value) |
 | `deny_removal` | A deny goes away | `removed`, `permission_ids` (what was denied) and, by `removed`: `grant` (revoked from the role) and `role` (deleted): `role_id`; `assignment` (the role is taken from a holder): `role_id`, `holder_kind`, `holder_id`, `resource_id`; `permission` (deleted): `role_ids` |
+| `permission_action` | The `action` of a permission changes (`PUT /permissions/{id}`) | `permission_id`, `old_action`, `new_action` |
+| `resource_parent` | A resource gets another parent (`PUT /resources/{id}`) | `resource_id`, `old_parent_id`, `new_parent_id` (`null`: no parent) |
+| `scope_name` | A scope is renamed (`PUT /resources/{id}/scopes/{scope_id}`) | `scope_id`, `resource_id`, `old_name`, `new_name` |
 
 Every payload also has `tenant_id`, `actor_id` and `actor_type` (`user` or
 `service_account`). In the directory mapping nobody asked for the change:
@@ -225,8 +228,8 @@ approve a change that it did not understand.
 
 - **One question per request.** A SCIM `PUT` or `PATCH` that adds 50 people to a
   group sends one question with 50 `member_ids`. What was approved is what is
-  written: if the group or the role changes while the reactor decides, the
-  request answers `409` and can be sent again.
+  written: if the group, the role or the old value named in the question changes
+  while the reactor decides, the request answers `409` and can be sent again.
 - **The directory mapping** asks one question per user and group, at sign-in and
   in a sync run. A refusal, or a `fail_closed` reactor that does not answer, leaves
   out that membership and not the sign-in. It is recorded as
@@ -244,6 +247,8 @@ approve a change that it did not understand.
 - removing somebody from a group and deleting a group, also where the group
   carries a deny: offboarding must not wait for an approver;
 - taking away a role or a permission that denies nothing;
+- a new description of a permission or scope, and a new name, type or metadata
+  of a resource: no access check reads them;
 - a SCIM group that is created with members: a new group holds no role;
 - what the server does itself: the first administrator, the seeded roles, and
   the erasure of a deleted account.

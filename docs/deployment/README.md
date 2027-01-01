@@ -2393,6 +2393,10 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   not the flagged CA. **Act** if tenants still use certificates below a revoked or expired organization CA, if a
   request is signed with RSA and SHA-1 (sign it with SHA-256), or if a device's CA signs with SHA-1 (issue a new
   chain).
+- **Licence notices.** The images carry their notices in `/usr/share/licenses/axiam-server/` and
+  `/usr/share/licenses/axiam-frontend/`, and `axiam-server-<arch>-linux.tar.gz` now holds them beside the binary.
+  The label `org.opencontainers.image.licenses` is an SPDX expression of everything in the image, no longer only
+  `Apache-2.0`. **Act** if a script expects one file in the tarball or compares the label.
 
 ### Who vouches for an email address
 

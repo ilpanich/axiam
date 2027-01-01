@@ -167,11 +167,14 @@ confidence-threshold = 0.8
 # Per-crate exceptions for non-standard or copyleft licenses where the
 # dependency is necessary and the license reviewed acceptable.
 exceptions = [
-    # SurrealDB is AXIAM's core database. BUSL-1.1 converts to Apache-2.0 after 4 years.
-    # Production use is permitted for non-production-use cases and for companies meeting the
-    # "Additional Use Grant" in the SurrealDB BUSL. Since AXIAM embeds SurrealDB as a
-    # server-side dependency (not redistributing SurrealDB itself as a product),
-    # this is reviewed as acceptable for AXIAM's open-source development.
+    # Checked 2027-01-01: every entry below still names a crate of the graph whose
+    # licence is not in `allow` (`cargo metadata --all-features`).
+    # surrealdb family: BUSL-1.1 (Business Source License 1.1).
+    # SurrealDB is AXIAM's core database. Its Additional Use Grant allows production use except
+    # as a "Database Service", and each version changes to Apache-2.0 on its Change Date, at the
+    # latest four years after it was published. THIRD_PARTY_NOTICES.md lists the crates of this
+    # family that the server binary contains, and travels with every release artifact; the
+    # others are resolved for tests and tools only.
     # Review date: 2027-04-01.
     { allow = ["BUSL-1.1"], name = "surrealdb" },
     { allow = ["BUSL-1.1"], name = "surrealdb-core" },

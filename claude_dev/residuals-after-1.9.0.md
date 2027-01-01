@@ -186,6 +186,6 @@ that changes an answer, a default or a public type and therefore needs the maint
   the VM script switches right after its health checks when asked to.
 - Caddy on the VM: without a matching SNI the fallback TLS policy sets neither a floor nor curves, and
   the template leaves out P-256 and P-384.
-- Licences: the dates of the exceptions in `deny.toml` have passed, and `actix-governor` is
-  GPL-3.0-or-later in an Apache-2.0 project. The second is a legal judgement for the maintainer.
+- Licences: closed by TA-80. `actix-governor` is replaced, the exceptions in `deny.toml` were checked, and every
+  release artifact carries its licence notices.
 - ilpanich/axiam#1142 and ilpanich/axiam#1109 stay open.

@@ -33,8 +33,9 @@ claude_dev/
 .env.*
 .env.local
 
-# Documentation files
+# Documentation files, except the notices both images carry
 *.md
+!THIRD_PARTY_NOTICES.md
 
 # Images
 *.png

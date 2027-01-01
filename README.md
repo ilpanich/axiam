@@ -286,7 +286,9 @@ benchmarks that consume each SDK from its published package. See
 [`benchmarks/docs/methodology.md`](benchmarks/docs/methodology.md).
 
 ## License
-Apache License v2.0
+AXIAM is licensed under the [Apache License 2.0](LICENSE). The server and the container
+images also contain software under other licences, among them the SurrealDB client crates
+(BUSL-1.1): see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 
 ## Support the project

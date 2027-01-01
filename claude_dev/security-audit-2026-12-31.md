@@ -281,6 +281,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-34 | Stored keys and secrets | P-9, residuals 2.2 | axiam | M | yes | **Sonnet** |
 | TA-35 | Mail templates and address classes | ASVS 1.2 | axiam | S | – | **Sonnet** |
 | TA-36 | Build, release and deployment | H-031, H-033, residuals 2.5, CISA Bad Practices, SBOM 2.1 | all 12 | M | yes | **Sonnet** |
+| TA-80 | Replace actix-governor; ship licence notices | residuals 2.5 | axiam | M | – | **Opus** |
 | | **Wave 4: contract** | | | | | |
 | TA-40 | Contract 1.77 | all C tasks, P-1, P-8, M-3, M-15 | axiam | M | yes | **Opus** |
 | | **Wave 5: SDKs** | | | | | |
@@ -297,7 +298,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-37 | Threat model, compliance and operator guides | all tasks | axiam | M | – | **Sonnet** |
 | TA-50 | Integration review and release 1.10.0 | M-9 | all 12 | M | yes | **Opus** |
 
-71 tasks: **39 for Sonnet, 32 for Opus**.
+72 tasks: **39 for Sonnet, 33 for Opus**.
 
 ### 6.2 Order and dependencies
 
@@ -1411,12 +1412,32 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 > The C# SDK's SonarQube job was first limited to pushes. The maintainer wants pull requests analysed
 > too, so its build now runs in a container without tokens, on a copy of the checkout, and only checked
 > analysis records come back (`scripts/sonar_accept.py` there). Its first real run is on GitHub.
+> and arguments, stale counts, the Caddy fallback policy and the `actix-governor` licence (TA-80).
 
 **Origin:** H-031, H-033, residuals 2.5, CISA Bad Practices, SBOM 2.1. **Where:** all 12. **Size:** M. **Model:** Sonnet (workflow edits in twelve repositories).
 
 **Do:** Run SonarQube builds of pull requests without `id-token: write`. Verify the cosign identity in `install.sh` and pin the digest. Move `latest` only forward. Mount single CA files instead of whole TLS directories. Pin docfx, the Gradle wrapper and `grpcio-tools`. Take the CocoaPods token out of the CI job. Add `SECURITY.md` to all eleven SDK repositories. Compare the SBOM with the minimum elements of 2026 and check the CBOM against its schema. Renew or remove the exceptions in `deny.toml`. Correct the RabbitMQ arguments and the egress policy in `k8s/`.
 
 **Done when:** Each workflow change is seen green once; a fork or pull-request build cannot obtain a signing identity.
+
+##### TA-80 — Replace actix-governor; ship licence notices
+
+> **EXECUTED (2027-01-01).** `middleware::request_quota` is the in-process limiter of every REST route: a layer of our own over
+> `governor`, same limits, answers, sweep and failure behaviour. `request_quota_test` pinned them on the old layer first and passes
+> unchanged on the new. Measured against the old layer (release build, limiter alone, 1 and 4 threads): no case costs more CPU time
+> beyond the noise, an admitted request allocates once less, a refused one costs a fraction. No threat number, no migration.
+> `THIRD_PARTY_NOTICES.md` names the components under other than permissive licences; `scripts/gen-third-party-licenses.py` lists
+> all others with their texts from the locked graph and fails on an unknown licence or a missing text. Both images and the release
+> tarballs carry them, and the image label names every licence in the image.
+> Open: the bundles of `release-opaque.yml` carry no such list yet; the image builds and workflows are seen green only after a push.
+
+**Origin:** residuals 2.5. **Where:** axiam. **Size:** M. **Model:** Opus (a security layer that must behave the same).
+
+**Finding:** The REST limiter came from `actix-governor` (GPL-3.0-or-later), and no release artifact carried the licence notices of what it contains.
+
+**Do:** Replace the layer with a small one of our own on `governor`, pinned by tests on the old one first and not slower. Write the notices and generate the full list when an artifact is built.
+
+**Done when:** `actix-governor` is out of the graph with the same limits and answers, and each image and tarball carries its notices.
 
 #### Wave 4: contract
 
@@ -1580,7 +1601,7 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 | 2.2 Keys, certificates and stored secrets | TA-23 (validity settings), TA-25 (audit batches), TA-33 (SHA-1, #957), the rest TA-34 |
 | 2.3 Messaging, mail and background work | TA-16 (mail), TA-20 (caches), TA-22 (broker); a private CA for outbound hosts is not scheduled (P-10) |
 | 2.4 SDKs | TA-45 (Java DPoP), TA-47 (custom CA), the rest TA-48 |
-| 2.5 Tests, tools and documents | TA-36; the licence of `actix-governor` is a legal question for the maintainer |
+| 2.5 Tests, tools and documents | TA-36; licences: TA-80 |
 
 ## 9. Outside this round
 

@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   signer's chain must be one a TLS client would accept for a server, and its common name is not read. With
   `CLIENT_AUTH=off` and a `CLIENT_CA_PATH`, flagging a CA now reads that bundle, as the next start does.
 - **Rate limiter (TA-80).** `actix-governor` is replaced by our own middleware; same limits and answers.
+- **Licence notices (TA-80).** [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) names the components under other
+  than permissive licences. Both images (`/usr/share/licenses/`) and the release tarballs carry it with the licence
+  texts and a list of all other dependencies, written when the artifact is built; a build with an unknown licence or a
+  missing text fails. The image label `org.opencontainers.image.licenses` names every licence in the image.
 - **Mail templates and address classes (TA-35).** A save of a mail template that carries a link now
   refuses event handler attributes, links other than `https`, `http` and `mailto`, and `{{action_url}}`
   in text that a comment or an inline tag joins to something else; stored templates are still sent.

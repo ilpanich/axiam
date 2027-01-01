@@ -27,6 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libxmlsec1-openssl \
         clang \
         pkg-config \
+        python3 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
@@ -115,6 +116,21 @@ RUN set -eux; \
     fi \
     && strip target/release/axiam-server
 
+# The notices that travel with the binary (THIRD_PARTY_NOTICES.md). The list of all
+# dependencies comes from the graph just built, for this architecture and with
+# its features; an unknown licence or a missing text fails the build.
+COPY LICENSE THIRD_PARTY_NOTICES.md deny.toml ./
+COPY licenses/ licenses/
+COPY scripts/gen-third-party-licenses.py scripts/gen-third-party-licenses.py
+RUN set -eux; \
+    notices=/rootfs/usr/share/licenses/axiam-server; \
+    mkdir -p "${notices}"; \
+    python3 scripts/gen-third-party-licenses.py --cargo Cargo.toml:axiam-server \
+        --features "${CARGO_FEATURES}" --notices \
+        --title "axiam-server: third-party licences" -o "${notices}/THIRD_PARTY_LICENSES.txt"; \
+    cp -r LICENSE THIRD_PARTY_NOTICES.md licenses "${notices}/"; \
+    chmod -R a+rX "${notices}"
+
 # Enumerate runtime .so dependencies for verification (Pitfall 1: distroless has no apt).
 # This step lets CI confirm exactly which shared libraries the binary needs.
 # The cc-debian12 variant already provides glibc, libgcc, libssl3, libstdc++6, ca-certs.
@@ -162,6 +178,11 @@ RUN set -eux; \
         # the soname — the same semantics as the `COPY --from` this replaces.
         cp -aL "${libdir}/${lib}" "/rootfs${libdir}/${lib}"; \
         test -f "/rootfs${libdir}/${lib}" && ! test -L "/rootfs${libdir}/${lib}"; \
+        # Each library brings its package's copyright file, as distroless has
+        # them for its own packages. The dpkg record may name /lib, not /usr/lib.
+        pkg="$(dpkg-query -S "*/${lib}" | head -n 1 | cut -d: -f1)"; \
+        mkdir -p "/rootfs/usr/share/doc/${pkg}"; \
+        cp -L "/usr/share/doc/${pkg}/copyright" "/rootfs/usr/share/doc/${pkg}/copyright"; \
     done; \
     ls -l "/rootfs${libdir}"
 
@@ -226,11 +247,14 @@ RUN set -eux; \
 # cc variant includes: glibc, libgcc1, libssl3, libstdc++6, ca-certificates.
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 
+# The licences of everything in the image: AXIAM, the crates, the operating
+# system's packages (THIRD_PARTY_NOTICES.md). Checked against the crates by
+# scripts/gen-third-party-licenses.py in CI; release.yml repeats it.
 LABEL org.opencontainers.image.title="axiam-server" \
       org.opencontainers.image.description="AXIAM — Access eXtended Identity and Authorization Management" \
       org.opencontainers.image.vendor="AXIAM Contributors" \
       org.opencontainers.image.source="https://github.com/ilpanich/axiam" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="Apache-2.0 AND 0BSD AND BSD-2-Clause AND BSD-3-Clause AND BUSL-1.1 AND CC0-1.0 AND CDLA-Permissive-2.0 AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-or-later WITH GCC-exception-3.1 AND ISC AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND MIT AND MPL-2.0 AND Unicode-3.0 AND Unicode-DFS-2016 AND Zlib AND bzip2-1.0.6"
 
 # ---------------------------------------------------------------------------
 # SAML runtime libraries (distroless has no apt — COPY from builder, D-08)

@@ -103,7 +103,37 @@ RUN test -n "$(find dist/assets -name 'axiam_opaque_bg-*.wasm' -print -quit)" \
     || { echo "OPAQUE wasm missing from the bundle — the stub was used" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
-# Stage 2: Serve with unprivileged nginx (listens on 8080, runs as uid 101)
+# Stage 3: The notices of what the bundle contains
+# ---------------------------------------------------------------------------
+# From the crates the wasm was built from and the npm packages the lock file
+# marks as the console's own, plus the three build tools whose code ends up in
+# the bundle. An unknown licence or a missing text fails the build. Alpine ships
+# no licence texts, so those of the GNU licences come from this Debian stage.
+FROM wasm AS notices
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY LICENSE THIRD_PARTY_NOTICES.md deny.toml ./
+COPY licenses/ licenses/
+COPY scripts/gen-third-party-licenses.py scripts/gen-third-party-licenses.py
+COPY --from=builder /app/package-lock.json frontend/package-lock.json
+COPY --from=builder /app/node_modules frontend/node_modules
+RUN set -eux; \
+    out=/out/share/licenses/axiam-frontend; \
+    mkdir -p "${out}" /out/share/common-licenses; \
+    python3 scripts/gen-third-party-licenses.py \
+        --cargo crates/axiam-opaque-wasm/Cargo.toml:axiam-opaque-wasm \
+        --target wasm32-unknown-unknown \
+        --npm frontend --npm-also vite --npm-also rolldown --npm-also tailwindcss \
+        --title "axiam-frontend: third-party licences" -o "${out}/THIRD_PARTY_LICENSES.txt"; \
+    cp -r LICENSE THIRD_PARTY_NOTICES.md licenses "${out}/"; \
+    for text in GPL-2 GPL-3 LGPL-2.1 LGPL-3; do \
+        cp "/usr/share/common-licenses/${text}" /out/share/common-licenses/; \
+    done; \
+    chmod -R a+rX /out/share
+
+# ---------------------------------------------------------------------------
+# Stage 4: Serve with unprivileged nginx (listens on 8080, runs as uid 101)
 # ---------------------------------------------------------------------------
 FROM nginxinc/nginx-unprivileged:1.31-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
 
@@ -143,6 +173,9 @@ RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
 
 # Copy built assets from builder
 COPY --from=builder /app/dist /usr/share/nginx/html
+
+# LICENSE, THIRD_PARTY_NOTICES.md and the generated THIRD_PARTY_LICENSES.txt.
+COPY --from=notices /out/share/ /usr/share/
 
 # Copy the nginx config TEMPLATE. The stock entrypoint renders
 # /etc/nginx/templates/*.template into /etc/nginx/conf.d/ at container start,
@@ -196,10 +229,13 @@ RUN --mount=type=tmpfs,target=/tmp \
 
 EXPOSE 8080
 
+# The licences of everything in the image: AXIAM, the npm packages and crates,
+# Alpine's packages (THIRD_PARTY_NOTICES.md). Checked against the packages by
+# scripts/gen-third-party-licenses.py in CI; release.yml repeats it.
 LABEL org.opencontainers.image.title="axiam-frontend" \
       org.opencontainers.image.description="AXIAM IAM admin dashboard" \
       org.opencontainers.image.vendor="AXIAM Contributors" \
       org.opencontainers.image.source="https://github.com/ilpanich/axiam" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="Apache-2.0 AND 0BSD AND BSD-2-Clause AND BSD-3-Clause AND Beerware AND FTL AND GD AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-or-later AND IJG AND ISC AND LGPL-2.1-or-later AND LGPL-3.0-or-later AND Libpng AND MIT AND MPL-2.0 AND Unicode-3.0 AND X11 AND Zlib AND bzip2-1.0.6 AND curl AND libtiff"
 
 CMD ["nginx", "-g", "daemon off;"]

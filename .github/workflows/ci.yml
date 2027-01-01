@@ -212,6 +212,9 @@ jobs:
       - name: Every Dockerfile COPY source survives .dockerignore
         run: python3 scripts/check-docker-context.py
 
+      - name: Licence notices generator self-test (fixtures)
+        run: python3 scripts/gen-third-party-licenses.py --self-test
+
       # The Vault seeder's one invariant -- a secret already present is never
       # regenerated -- was unit-tested from the day it was written, and the
       # tests ran nowhere. They still passed while the shell around them turned
@@ -317,6 +320,13 @@ jobs:
           ./target/debug/axiam-server --dump-crypto-policy > "$RUNNER_TEMP/crypto-policy.json"
           python3 scripts/gen-cbom.py --policy "$RUNNER_TEMP/crypto-policy.json" -o "$RUNNER_TEMP/axiam.cbom.cdx.json"
           python3 scripts/gen-cbom.py --validate "$RUNNER_TEMP/axiam.cbom.cdx.json"
+      # The release writes this list again for each artifact and fails on the same
+      # grounds; here a new dependency fails its own pull request instead.
+      - name: Every crate of the server has a known licence and its text
+        run: |
+          cargo fetch --locked
+          python3 scripts/gen-third-party-licenses.py --cargo Cargo.toml:axiam-server --features jemalloc \
+            --notices --label docker/Dockerfile.server -o "$RUNNER_TEMP/server-licenses.txt"
 
   build-no-saml:
     name: Build (SAML off / --no-default-features)
@@ -958,6 +968,15 @@ jobs:
       - name: Frontend accessibility smoke (axe-core)
         working-directory: frontend
         run: npm run test:a11y
+      # Not `--locked` for the fetch: the wasm crate's lock file also holds the
+      # versions of this repository's crates, which a release bump moves.
+      - name: Everything in the console has a known licence and its text
+        run: |
+          cargo fetch --manifest-path crates/axiam-opaque-wasm/Cargo.toml --target wasm32-unknown-unknown
+          python3 scripts/gen-third-party-licenses.py \
+            --cargo crates/axiam-opaque-wasm/Cargo.toml:axiam-opaque-wasm --target wasm32-unknown-unknown \
+            --npm frontend --npm-also vite --npm-also rolldown --npm-also tailwindcss \
+            --label docker/Dockerfile.frontend -o "$RUNNER_TEMP/frontend-licenses.txt"
 
   website-quality:
     name: Website Lint + Type Check + Build

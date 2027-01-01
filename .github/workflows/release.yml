@@ -328,8 +328,12 @@ jobs:
         include:
           - image: server
             description: "AXIAM — Access eXtended Identity and Authorization Management"
+            # The label of docker/Dockerfile.server; ci.yml checks that they agree.
+            licenses: "Apache-2.0 AND 0BSD AND BSD-2-Clause AND BSD-3-Clause AND BUSL-1.1 AND CC0-1.0 AND CDLA-Permissive-2.0 AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-or-later WITH GCC-exception-3.1 AND ISC AND LGPL-2.0-or-later AND LGPL-2.1-or-later AND MIT AND MPL-2.0 AND Unicode-3.0 AND Unicode-DFS-2016 AND Zlib AND bzip2-1.0.6"
           - image: frontend
             description: "AXIAM IAM admin dashboard"
+            # The label of docker/Dockerfile.frontend; ci.yml checks that they agree.
+            licenses: "Apache-2.0 AND 0BSD AND BSD-2-Clause AND BSD-3-Clause AND Beerware AND FTL AND GD AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-or-later AND IJG AND ISC AND LGPL-2.1-or-later AND LGPL-3.0-or-later AND Libpng AND MIT AND MPL-2.0 AND Unicode-3.0 AND X11 AND Zlib AND bzip2-1.0.6 AND curl AND libtiff"
     steps:
       # For scripts/release-moving-tags.sh, and the tag list it reads.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -390,7 +394,7 @@ jobs:
             org.opencontainers.image.description=${{ matrix.description }}
             org.opencontainers.image.vendor=AXIAM Contributors
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.licenses=${{ matrix.licenses }}
             org.opencontainers.image.created={{commit_date 'YYYY-MM-DDTHH:mm:ss[Z]'}}
           # `created` is pinned to the commit date (the action's default is the
           # time of the run), so re-running this job over the same per-arch
@@ -832,8 +836,18 @@ jobs:
       - name: Strip binary
         run: strip target/release/axiam-server
 
+      # The licence notices beside the binary, the list of all dependencies from
+      # the graph just built. An unknown licence or a missing text fails here.
+      - name: Write the licence notices
+        run: |
+          scripts/gen-third-party-licenses.py --cargo Cargo.toml:axiam-server --notices \
+            --title "axiam-server: third-party licences" -o target/release/THIRD_PARTY_LICENSES.txt
+          cp -r LICENSE THIRD_PARTY_NOTICES.md licenses target/release/
+
       - name: Create tarball
-        run: tar czf "axiam-server-${{ matrix.arch }}-linux.tar.gz" -C target/release axiam-server
+        run: >-
+          tar czf "axiam-server-${{ matrix.arch }}-linux.tar.gz" -C target/release
+          axiam-server LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt licenses
 
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

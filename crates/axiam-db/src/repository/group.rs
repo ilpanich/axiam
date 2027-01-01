@@ -76,6 +76,7 @@ struct MemberRow {
     last_failed_login_at: Option<DateTime<Utc>>,
     locked_until: Option<DateTime<Utc>>,
     email_verified_at: Option<DateTime<Utc>>,
+    email_provenance: Option<super::user::EmailProvenanceRow>,
     // Read only for `lockout_state`; the member's own fields are not hydrated.
     federation_provisioned_at: Option<DateTime<Utc>>,
     credential_changed_at: Option<DateTime<Utc>>,
@@ -149,6 +150,7 @@ impl MemberRow {
             last_failed_login_at: self.last_failed_login_at,
             locked_until,
             email_verified_at: self.email_verified_at,
+            email_provenance: super::user::decode_email_provenance(self.email_provenance),
             // Group queries do not fetch GDPR deletion fields — safe defaults.
             deletion_pending: false,
             scheduled_purge_at: None,

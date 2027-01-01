@@ -16,6 +16,7 @@
 pub mod attestation_metadata_source;
 mod connection;
 pub mod deployment_operator;
+pub mod email_backfill;
 pub mod engine_attestation;
 mod error;
 mod handle;

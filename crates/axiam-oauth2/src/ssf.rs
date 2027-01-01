@@ -37,8 +37,8 @@
 //! of AXIAM's ID tokens (`subject_types_supported: ["public"]`), so it discloses
 //! nothing a relying party did not already hold. `email` only when an
 //! administrator asked for it, and only for an address something vouched for —
-//! D-25's rule, `email_verified_at` set or the account `Active`; for any other
-//! account the event is **not sent** on that stream ([`SsfError::EmailNotVouched`]),
+//! D-25's rule, [`User::email_is_vouched_for`]; for any other account
+//! the event is **not sent** on that stream ([`SsfError::EmailNotVouched`]),
 //! never with a different identifier. `session-revoked` names the session too,
 //! as a complex subject (`user` + `session` = the `sid` of the ID token).
 
@@ -52,7 +52,7 @@ use axiam_core::models::ssf::{
     SsfStreamStatus, SsfStreamUpdate, SsfSubjectFormat, VERIFICATION_EVENT_URI,
     shared_issuer_gate_holds,
 };
-use axiam_core::models::user::{User, UserStatus};
+use axiam_core::models::user::User;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -424,8 +424,8 @@ pub struct SsfSubject {
     pub user_id: Uuid,
     /// The account's email address, if any.
     pub email: Option<String>,
-    /// Whether something vouched for the address (D-25: `email_verified_at`
-    /// set, or the account `Active`).
+    /// Whether somebody vouches for the address
+    /// ([`User::email_is_vouched_for`]).
     pub email_vouched: bool,
     /// The session, for `session-revoked` (the ID token's `sid`).
     pub session_id: Option<Uuid>,
@@ -443,13 +443,6 @@ impl std::fmt::Debug for SsfSubject {
     }
 }
 
-/// D-25's rule, the one the SAML IdP applies to an email `NameID`: an address
-/// is asserted when something vouches for it.
-#[must_use]
-pub fn email_is_vouched_for(user: &User) -> bool {
-    user.email_verified_at.is_some() || user.status == UserStatus::Active
-}
-
 impl SsfSubject {
     /// The subject a user is, as of now. Capture it **before** the change the
     /// event reports when the change destroys the address (an erasure).
@@ -458,7 +451,7 @@ impl SsfSubject {
         Self {
             user_id: user.id,
             email: Some(user.email.clone()).filter(|e| !e.trim().is_empty()),
-            email_vouched: email_is_vouched_for(user),
+            email_vouched: user.email_is_vouched_for(),
             session_id: None,
         }
     }
@@ -1419,7 +1412,9 @@ mod tests {
     fn one_tenant() -> SharedIssuerCheck {
         SharedIssuerCheck::evaluate(false, 1)
     }
+    use axiam_core::models::email_address::{EmailProvenance, EmailSource};
     use axiam_core::models::ssf::SsfStatusActor;
+    use axiam_core::models::user::UserStatus;
     use jsonwebtoken::{Algorithm, DecodingKey, Validation};
     use std::sync::OnceLock;
 
@@ -1924,6 +1919,9 @@ mod tests {
         user.email_verified_at = None;
         user.status = UserStatus::Active;
         assert!(SsfSubject::from_user(&user).email_vouched);
+        // TA-01: the holder of an active account changed it.
+        user.email = "victim@example.test".into();
+        assert!(!SsfSubject::from_user(&user).email_vouched);
         assert_eq!(SsfSubject::from_user(&user).session_id, None);
     }
 
@@ -1944,6 +1942,11 @@ mod tests {
             last_failed_login_at: None,
             locked_until: None,
             email_verified_at: None,
+            email_provenance: Some(EmailProvenance {
+                source: EmailSource::Administrator,
+                at: now,
+                address: "u@example.test".into(),
+            }),
             deletion_pending: false,
             scheduled_purge_at: None,
             phone_number: None,

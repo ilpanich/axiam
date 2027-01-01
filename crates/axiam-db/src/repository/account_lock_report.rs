@@ -313,9 +313,9 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
         // * Every other unused notice of the account is voided (H2a): a chain
         //   A -> B -> C reported from A leaves B no link to take it back.
         // * The previous address is restored only when no OTHER account of the
-        //   tenant holds it (the unique index would refuse it). Otherwise the
+        //   tenant holds it, in any letter case. Otherwise the
         //   account keeps its address, which is no longer trusted: its
-        //   verification is cleared (H2b).
+        //   verification is cleared (H2b) and nobody vouches for it (M-1).
         // * Either way every unconsumed reset and verification token of the
         //   account is deleted: they were mailed to an address of the dispute,
         //   and the unlock mails a fresh reset to the address the reviewer
@@ -354,18 +354,24 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
                  LET $lockable = $account != NONE \
                      AND $account.status NOT IN ['Deleted', 'Anonymized']; \
                  LET $holders = (SELECT VALUE id FROM user WHERE tenant_id = $tenant_id \
-                     AND email = $notice.old_email AND id != type::record('user', $uid)); \
+                     AND email_folded = string::lowercase(string::trim($notice.old_email)) \
+                     AND id != type::record('user', $uid)); \
                  LET $restore = $lockable AND array::len($holders) == 0; \
                  UPDATE email_change_notice SET used_at = time::now() \
                      WHERE tenant_id = $tenant_id AND user_id = $uid AND used_at IS NONE; \
                  IF $restore { \
                      UPDATE type::record('user', $uid) SET status = 'Locked', \
                          email = $notice.old_email, email_verified_at = time::now(), \
+                         email_provenance = { source: 'verification', at: time::now(), \
+                             address: $notice.old_email }, \
                          updated_at = time::now() \
                      WHERE tenant_id = $tenant_id; \
                  } ELSE IF $lockable { \
                      UPDATE type::record('user', $uid) SET status = 'Locked', \
-                         email_verified_at = NONE, updated_at = time::now() \
+                         email_verified_at = NONE, \
+                         email_provenance = { source: 'owner', at: time::now(), \
+                             address: email }, \
+                         updated_at = time::now() \
                      WHERE tenant_id = $tenant_id; \
                  }; \
                  IF $lockable { \

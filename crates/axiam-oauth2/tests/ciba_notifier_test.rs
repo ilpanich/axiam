@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::ciba::{CibaUserNotification, CibaUserNotifier};
+use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
@@ -91,6 +92,7 @@ async fn world_with(mail: RecordingMail) -> World {
             user.id,
             UpdateUser {
                 status: Some(UserStatus::Active),
+                email_vouched_by: Some(EmailSource::Administrator),
                 ..Default::default()
             },
         )
@@ -315,6 +317,35 @@ async fn an_address_nothing_vouches_for_is_not_mailed() {
         .unwrap();
     w.notifier.notify(notification(&w, None)).await.unwrap();
     assert_eq!(sent(&w).len(), 1, "a verified address is mailed");
+}
+
+/// TA-01 (F-01): the holder of an `Active` account changes its address. The
+/// tenant's sender does not mail the new one on a client's word until somebody
+/// vouches for it.
+#[tokio::test]
+async fn a_self_changed_address_is_not_mailed_until_somebody_vouches_for_it() {
+    let w = world().await;
+    let users = SurrealUserRepository::new(w.db.clone());
+    let writes = |update: UpdateUser| users.update(w.tenant_id, w.user_id, update);
+    writes(UpdateUser {
+        email: Some("stranger@example.com".into()),
+        unverify_changed_email: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    w.notifier.notify(notification(&w, None)).await.unwrap();
+    assert!(sent(&w).is_empty(), "a claimed address is not mailed");
+
+    writes(UpdateUser {
+        email: Some("work@example.com".into()),
+        email_vouched_by: Some(EmailSource::Administrator),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    w.notifier.notify(notification(&w, None)).await.unwrap();
+    assert_eq!(sent(&w).len(), 1, "an administrator's address is mailed");
 }
 
 #[tokio::test]

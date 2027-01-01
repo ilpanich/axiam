@@ -231,8 +231,8 @@ pub enum SamlIdpError {
     /// The SP asks for an email `NameID` and the user has no email address.
     #[error("the user has no email address for an emailAddress NameID")]
     NameIdUnavailable,
-    /// The SP asks for an email `NameID` and nothing vouches for the user's
-    /// address (D-25): it was never verified and the account is not `Active`.
+    /// The SP asks for an email `NameID` and nobody vouches for the user's
+    /// address (D-25, [`User::email_is_vouched_for`]).
     #[error("the user's email address is not vouched for")]
     NameIdUnverified,
     /// A persistent `NameID` is required and the deployment holds no
@@ -740,7 +740,10 @@ impl SamlIdpIssuer {
             }
             NameIdFormat::EmailAddress => {
                 let email = user_email(user).ok_or(SamlIdpError::NameIdUnavailable)?;
-                if !email_is_vouched_for(user) {
+                // D-25, T-313: never with a weaker identifier instead. The
+                // `email` attribute is held to the same rule (omitted, not
+                // refused), since an SP may key accounts on it just as well.
+                if !user.email_is_vouched_for() {
                     return Err(SamlIdpError::NameIdUnverified);
                 }
                 email.to_owned()
@@ -762,23 +765,6 @@ fn user_email(user: &User) -> Option<&str> {
     (!email.is_empty()).then_some(email)
 }
 
-/// Whether something vouches for the user's address (D-25, T-313): it was
-/// verified (`email_verified_at`), or the account is `Active` — which only the
-/// verification flow, an administrator, SCIM or the directory path make it, and
-/// each of those either proved the address or wrote it.
-///
-/// What this refuses is the account T-313 is about: one still
-/// `PendingVerification` with an address nobody checked — a self-registration
-/// inside its grace period, or an account provisioned pending and never
-/// activated. Such an account keeps working at every SP whose `NameID` is the
-/// pairwise identifier; at an email-keyed SP it is answered
-/// `InvalidNameIDPolicy`, never with a weaker identifier. The `email` attribute
-/// is held to the same rule (omitted, not refused), since an SP may key
-/// accounts on it just as well.
-fn email_is_vouched_for(user: &User) -> bool {
-    user.email_verified_at.is_some() || user.status == axiam_core::models::user::UserStatus::Active
-}
-
 /// The values of one attribute source for this user, in a stable order, empty
 /// values dropped. An attribute with no values is not emitted at all.
 fn attribute_values(source: AttributeSource, req: &SsoIssuance<'_>) -> Vec<String> {
@@ -793,7 +779,7 @@ fn attribute_values(source: AttributeSource, req: &SsoIssuance<'_>) -> Vec<Strin
         AttributeSource::Username => single(Some(req.user.username.clone())),
         AttributeSource::Email => single(
             user_email(req.user)
-                .filter(|_| email_is_vouched_for(req.user))
+                .filter(|_| req.user.email_is_vouched_for())
                 .map(str::to_owned),
         ),
         AttributeSource::DisplayName => single(profile().name),

@@ -26,6 +26,7 @@ use axiam_core::error::AxiamResult;
 use axiam_core::models::ciba::{
     CIBA_GRANT_TYPE, CibaClientMetadata, CibaDeliveryMode, CibaRequestStatus,
 };
+use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::models::oauth2_client::{
     AuthnRequestParamsMode, ClientAuthMethod, ClientProfile, CreateOAuth2Client, ManagedBy,
@@ -129,6 +130,7 @@ async fn active_user(db: &Surreal<TestDb>, tenant_id: Uuid, name: &str) -> Uuid 
             user.id,
             UpdateUser {
                 status: Some(UserStatus::Active),
+                email_vouched_by: Some(EmailSource::Administrator),
                 ..Default::default()
             },
         )

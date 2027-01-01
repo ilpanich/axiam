@@ -8,6 +8,7 @@ use axiam_auth::password::Peppers;
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
 use axiam_core::models::account_lockout::{AccountLockout, AccountLockoutSink};
+use axiam_core::models::email_address::{EmailProvenance, EmailSource, fold_email};
 use axiam_core::models::email_verification::EmailVerificationRedemption;
 use axiam_core::models::user::{
     Address, CollisionAttribute, CreateDirectoryAccount, CreateUser, IdentityCollision,
@@ -107,6 +108,8 @@ pub(crate) struct UserRow {
     last_failed_login_at: Option<DateTime<Utc>>,
     locked_until: Option<DateTime<Utc>>,
     email_verified_at: Option<DateTime<Utc>>,
+    /// M-1 (schema v153).
+    email_provenance: Option<EmailProvenanceRow>,
     /// GDPR Art. 17 — set when user requests account deletion (D-08).
     deletion_pending: Option<bool>,
     /// Scheduled purge date when deletion_pending is true (D-08).
@@ -210,6 +213,8 @@ struct UserRowWithId {
     last_failed_login_at: Option<DateTime<Utc>>,
     locked_until: Option<DateTime<Utc>>,
     email_verified_at: Option<DateTime<Utc>>,
+    /// M-1 (schema v153).
+    email_provenance: Option<EmailProvenanceRow>,
     /// GDPR Art. 17 — set when user requests account deletion (D-08).
     deletion_pending: Option<bool>,
     /// Scheduled purge date when deletion_pending is true (D-08).
@@ -317,6 +322,11 @@ const TOMBSTONE_WRITE_REASON: &str =
 /// caller's own check still refuses the write. Only the reviewed unlock
 /// (`UpdateUser::resolves_lock_report`) passes. Read back as `409 conflict`.
 const OPEN_LOCK_REPORT: &str = "axiam:open_lock_report";
+
+/// What `update`'s transaction `THROW`s when another account of the tenant
+/// holds the new address, in any letter case (TA-01). Read back as the
+/// `AlreadyExists` the unique indexes give.
+const ADDRESS_TAKEN: &str = "axiam:address_taken";
 
 /// The statuses of a tombstone, as SurrealQL.
 pub(crate) const TOMBSTONE_STATUSES: &str = "['Deleted', 'Anonymized']";
@@ -492,6 +502,25 @@ impl From<&Address> for AddressRow {
     }
 }
 
+/// The `user.email_provenance` object, as SurrealDB stores it (M-1).
+#[derive(Debug, SurrealValue)]
+pub(crate) struct EmailProvenanceRow {
+    source: Option<String>,
+    at: Option<DateTime<Utc>>,
+    address: Option<String>,
+}
+
+/// Decode who an address comes from. A record that is incomplete, or names a
+/// source this release does not know, speaks for no address.
+pub(crate) fn decode_email_provenance(row: Option<EmailProvenanceRow>) -> Option<EmailProvenance> {
+    let row = row?;
+    Some(EmailProvenance {
+        source: EmailSource::parse(&row.source?)?,
+        at: row.at?,
+        address: row.address?,
+    })
+}
+
 /// Decode a stored address, dropping one that has no members.
 ///
 /// "Stored but empty" and "not stored" are the same state to every reader, and
@@ -560,6 +589,7 @@ impl UserRow {
             last_failed_login_at: self.last_failed_login_at,
             locked_until,
             email_verified_at: self.email_verified_at,
+            email_provenance: decode_email_provenance(self.email_provenance),
             deletion_pending: self.deletion_pending.unwrap_or(false),
             scheduled_purge_at: self.scheduled_purge_at,
             phone_number: self.phone_number,
@@ -606,6 +636,7 @@ impl UserRowWithId {
             last_failed_login_at: self.last_failed_login_at,
             locked_until,
             email_verified_at: self.email_verified_at,
+            email_provenance: decode_email_provenance(self.email_provenance),
             deletion_pending: self.deletion_pending.unwrap_or(false),
             scheduled_purge_at: self.scheduled_purge_at,
             // W7 — hydrated here, unlike `mfa_secret` above, and the
@@ -848,6 +879,28 @@ impl<C: Connection> SurrealUserRepository<C> {
         Ok(())
     }
 
+    /// Refuse an address another account of the tenant holds, in any letter
+    /// case, before an account is created with it. The unique index decides a
+    /// race; this covers the accounts it does not (v153), which are not new.
+    async fn refuse_taken_address(&self, tenant_id: Uuid, email: &str) -> AxiamResult<()> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT count() AS total FROM user \
+                 WHERE tenant_id = $tenant_id AND email_folded = $email_folded GROUP ALL",
+            )
+            .bind(("tenant_id", tenant_id.to_string()))
+            .bind(("email_folded", fold_email(email)))
+            .await
+            .map_err(DbError::from)?;
+        let held: Vec<CountRow> = result.take(0).map_err(DbError::from)?;
+        if held.first().is_some_and(|row| row.total > 0) {
+            return Err(address_taken().into());
+        }
+        Ok(())
+    }
+
     /// The shared body of the two collision probes: any account of the tenant
     /// whose username or email equals one of `names` ignoring case, leaving
     /// `exclude` out when given.
@@ -916,6 +969,56 @@ impl<C: Connection> SurrealUserRepository<C> {
         self.peppers
             .hash(&secret)
             .map_err(|e| classify_write_error(e, "user").into())
+    }
+}
+
+/// Another account of the tenant holds the address.
+fn address_taken() -> DbError {
+    DbError::AlreadyExists {
+        entity: "user".into(),
+    }
+}
+
+/// The assignment of `email_provenance` in `update`'s statement (M-1), or
+/// `None` for a write that says nothing about the address.
+///
+/// A changed address is its writer's, `$email_source`; so another letter case
+/// is another address here, as it is for `email_verified_at`. An unchanged one
+/// keeps what is recorded: repeating it, as every `PUT` does, neither clears
+/// the record nor vouches for what the holder claimed.
+fn provenance_clause(input: &UpdateUser) -> Option<String> {
+    let address = if input.email.is_some() {
+        "$email"
+    } else {
+        "email"
+    };
+    if matches!(input.email_verified_at, Some(Some(_))) {
+        return Some(format!(
+            "email_provenance = {{ source: '{}', at: $email_verified_at, address: {address} }}",
+            EmailSource::Verification.as_str()
+        ));
+    }
+    let written = format!("{{ source: $email_source, at: time::now(), address: {address} }}");
+    let withdraws = input.email_verified_at == Some(None);
+    // D-25: activating an account vouches for the address a federated sign-in
+    // reported, which nobody has spoken for.
+    let activates = input.status == Some(UserStatus::Active) && input.email_vouched_by.is_some();
+    let mut kept = String::from("email_provenance");
+    if withdraws {
+        kept = format!(
+            "(IF email_provenance.source = '{}' THEN NONE ELSE email_provenance END)",
+            EmailSource::Verification.as_str()
+        );
+    }
+    if activates {
+        kept = format!("({kept} ?? {written})");
+    }
+    if input.email.is_some() {
+        Some(format!(
+            "email_provenance = IF $previous_email = $email THEN {kept} ELSE {written} END"
+        ))
+    } else {
+        (withdraws || activates).then(|| format!("email_provenance = {kept}"))
     }
 }
 
@@ -998,7 +1101,7 @@ impl<C: Connection> SurrealUserRepository<C> {
                         tenant_id, username, email, password_hash, status, \
                         mfa_enabled, \
                         failed_login_attempts, last_failed_login_at, \
-                        locked_until, email_verified_at, \
+                        locked_until, email_verified_at, email_provenance, \
                         deletion_pending, scheduled_purge_at, \
                         phone_number, phone_number_verified_at, address, \
                         directory_external_id, credential_changed_at, credential_version, \
@@ -1039,6 +1142,10 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
     }
 
     async fn create_with_id(&self, id: Uuid, input: CreateUser) -> AxiamResult<User> {
+        // No `email_provenance`: this is the account of a federated sign-in,
+        // whose provider reported the address (D-25).
+        self.refuse_taken_address(input.tenant_id, &input.email)
+            .await?;
         let id_str = id.to_string();
         let tenant_id_str = input.tenant_id.to_string();
 
@@ -1161,16 +1268,23 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             .current()
             .query(
                 "SELECT meta::id(id) AS record_id, * FROM user \
-                 WHERE tenant_id = $tenant_id AND email = $email \
+                 WHERE tenant_id = $tenant_id AND email_folded = $email_folded \
                    AND status != 'Deleted'",
             )
             .bind(("tenant_id", tenant_id_str))
-            .bind(("email", email.to_string()))
+            .bind(("email_folded", fold_email(email)))
             .await
             .map_err(DbError::from)?;
 
-        let rows: Vec<UserRowWithId> = result.take(0).map_err(DbError::from)?;
-        let row = rows.into_iter().next().ok_or_else(|| DbError::NotFound {
+        let mut rows: Vec<UserRowWithId> = result.take(0).map_err(DbError::from)?;
+        // Accounts from before the address was unique without letter case may
+        // share one: each is then found by its exact spelling only.
+        let found = match rows.iter().position(|row| row.email == email) {
+            Some(exact) => Some(rows.swap_remove(exact)),
+            None if rows.len() == 1 => rows.pop(),
+            None => None,
+        };
+        let row = found.ok_or_else(|| DbError::NotFound {
             entity: "user".into(),
             id: format!("email={email}"),
         })?;
@@ -1251,6 +1365,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 "no_password_version = IF {NO_OWN_PASSWORD} \
                  THEN (credential_version ?? 0) + 1 ELSE NONE END"
             );
+            let provenance = provenance_clause(&input);
             let mut sets: Vec<&str> = Vec::new();
             // First, so that it reads the row before this write changes the
             // credential, however the `SET` list is evaluated (S5g-M2).
@@ -1270,6 +1385,14 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                     );
                 }
                 sets.push("email = $email");
+                // Another address no longer collides (v153): `ADDRESS_TAKEN`.
+                sets.push(
+                    "email_collision = IF $previous_email = $email \
+                         THEN email_collision ELSE NONE END",
+                );
+            }
+            if let Some(provenance) = &provenance {
+                sets.push(provenance);
             }
             if input.password_hash.is_some() {
                 sets.push("password_hash = $password_hash");
@@ -1507,7 +1630,16 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                              FROM type::record('user', $id) WHERE tenant_id = $tenant_id; ",
                     );
                     previous_slot = Some(slot + 1);
-                    slot += 2;
+                    // Not left to the unique index alone: it does not cover an
+                    // account that collided when the index came (v153).
+                    q.push_str(&format!(
+                        "IF $previous_email != NONE AND $previous_email != $email \
+                             AND array::len((SELECT VALUE id FROM user \
+                                 WHERE tenant_id = $tenant_id AND email_folded = $email_folded \
+                                   AND id != type::record('user', $id) LIMIT 1)) > 0 \
+                             {{ THROW '{ADDRESS_TAKEN}'; }}; "
+                    ));
+                    slot += 3;
                 }
                 if rotates_hash {
                     // QR6-1 (owner decision "Enforce in the repository"): a
@@ -1599,8 +1731,14 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 builder = builder.bind(("username", username));
             }
             if let Some(email) = input.email {
-                builder = builder.bind(("email", email));
+                builder = builder
+                    .bind(("email_folded", fold_email(&email)))
+                    .bind(("email", email));
             }
+            builder = builder.bind((
+                "email_source",
+                input.email_vouched_by.unwrap_or(EmailSource::Owner).as_str(),
+            ));
             if let Some(password_hash) = input.password_hash {
                 builder = builder.bind(("password_hash", password_hash));
             }
@@ -1709,6 +1847,9 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                                  resolve it with POST /api/v1/account-lock-reports/{id}/unlock"
                             .into(),
                     }));
+                }
+                if thrown(&combined, ADDRESS_TAKEN) {
+                    return Err(TxFail::Db(address_taken()));
                 }
                 if thrown(&combined, CREDENTIAL_TARGET_MISSING) {
                     return Err(TxFail::Db(DbError::NotFound {
@@ -2028,6 +2169,8 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 DbError::Migration("a directory external id must not be empty".into()).into(),
             );
         }
+        self.refuse_taken_address(input.tenant_id, &input.email)
+            .await?;
         let id = input.id;
         let id_str = id.to_string();
         let unusable = self.unusable_password_hash()?;
@@ -2049,6 +2192,8 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                  last_failed_login_at = NONE, \
                  locked_until = NONE, \
                  email_verified_at = NONE, \
+                 email_provenance = { source: $email_source, at: time::now(), \
+                     address: $email }, \
                  directory_external_id = $external_id, \
                  metadata = $metadata",
             )
@@ -2058,6 +2203,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             .bind(("email", input.email))
             .bind(("password_hash", unusable))
             .bind(("external_id", input.external_id))
+            .bind(("email_source", EmailSource::Directory.as_str()))
             .bind(("metadata", input.metadata))
             .await
             .map_err(DbError::from)?;
@@ -2106,7 +2252,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                         tenant_id, username, email, password_hash, status, \
                         mfa_enabled, \
                         failed_login_attempts, last_failed_login_at, \
-                        locked_until, email_verified_at, \
+                        locked_until, email_verified_at, email_provenance, \
                         deletion_pending, scheduled_purge_at, \
                         phone_number, phone_number_verified_at, address, \
                         directory_external_id, credential_changed_at, credential_version, \
@@ -2146,7 +2292,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                         tenant_id, username, email, password_hash, status, \
                         mfa_enabled, \
                         failed_login_attempts, last_failed_login_at, \
-                        locked_until, email_verified_at, \
+                        locked_until, email_verified_at, email_provenance, \
                         deletion_pending, scheduled_purge_at, \
                         phone_number, phone_number_verified_at, address, \
                         directory_external_id, credential_changed_at, credential_version, \
@@ -2801,6 +2947,8 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
              LET $verified = IF $redeemed.email != NONE { \
                  (UPDATE type::record('user', $redeemed.user_id) SET \
                      email_verified_at = time::now(), \
+                     email_provenance = { source: 'verification', at: time::now(), \
+                         address: $redeemed.email }, \
                      status = IF status = 'PendingVerification' THEN 'Active' ELSE status END, \
                      updated_at = time::now() \
                   WHERE tenant_id = $tenant_id AND email = $redeemed.email \
@@ -2853,11 +3001,10 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         }
         if row.verified {
             let user_id = parse_uuid(&row.user_id, "user_id")?;
-            if row.was_pending {
-                // The status moved (`PendingVerification` → `Active`), which a
-                // downstream directory is told about, as `update` does.
-                self.notify_user_changed(tenant_id, user_id).await;
-            }
+            // A downstream directory is told, as `update` tells it: the status
+            // may have moved (`PendingVerification` → `Active`), and an address
+            // it was not sent because its owner had only claimed it now is.
+            self.notify_user_changed(tenant_id, user_id).await;
             return Ok(EmailVerificationRedemption::Verified { user_id });
         }
         if row.same_address && row.already_verified {
@@ -3133,14 +3280,20 @@ impl<C: Connection> SurrealUserRepository<C> {
     /// deletes user rows (anonymize-in-place preserves FK integrity), so a
     /// compensating delete could not satisfy this invariant — the transaction
     /// is required.
+    ///
+    /// `vouched_by` is who creates the account, and so vouches for its address
+    /// (M-1).
     pub async fn create_with_consent(
         &self,
         input: CreateUser,
+        vouched_by: EmailSource,
         consent_type: &str,
         consent_version: &str,
         ip_address: Option<String>,
         user_agent: Option<String>,
     ) -> AxiamResult<User> {
+        self.refuse_taken_address(input.tenant_id, &input.email)
+            .await?;
         let id = new_id();
         let id_str = id.to_string();
         let consent_id = new_id().to_string();
@@ -3181,6 +3334,8 @@ impl<C: Connection> SurrealUserRepository<C> {
                  last_failed_login_at = NONE, \
                  locked_until = NONE, \
                  email_verified_at = NONE, \
+                 email_provenance = { source: $email_source, at: time::now(), \
+                     address: $email }, \
                  metadata = $metadata; \
                  CREATE type::record('consent', $consent_id) SET \
                  tenant_id = $tenant_id, \
@@ -3205,6 +3360,7 @@ impl<C: Connection> SurrealUserRepository<C> {
             .bind(("password_hash", password_hash))
             .bind(("status", "PendingVerification".to_string()))
             .bind(("metadata", metadata))
+            .bind(("email_source", vouched_by.as_str()))
             .bind(("consent_type", consent_type.to_string()))
             .bind(("consent_version", consent_version.to_string()))
             .bind(("ip_address", ip_address))
@@ -3444,6 +3600,7 @@ mod tests {
                     password: "InitialStr0ngPassword!".into(),
                     metadata: None,
                 },
+                EmailSource::Administrator,
                 "terms_of_service",
                 "v1",
                 Some("127.0.0.1".into()),

@@ -1127,6 +1127,8 @@ async fn changed_attributes_are_applied_through_the_cleaners() {
     let after = h.user(alice_id).await;
     assert_eq!(after.username, "alice.renamed");
     assert_eq!(after.email, "alice.renamed@example.com");
+    // TA-01: unverified, but the directory vouches for it.
+    assert!(after.email_verified_at.is_none() && after.email_is_vouched_for());
     assert_eq!(after.metadata["oidc"]["name"], "Alice Renamed");
     assert_eq!(after.status, UserStatus::Active);
     assert_eq!(after.directory_external_id.as_deref(), Some(ALICE_UUID));

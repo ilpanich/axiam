@@ -193,7 +193,7 @@ where
         tenant_id: Uuid,
         email: &str,
         peppers: &Peppers,
-    ) -> AxiamResult<Option<Uuid>> {
+    ) -> AxiamResult<Option<User>> {
         self.dummy_hash_wait(peppers).await;
 
         let user = match self.user_repo.get_by_email(tenant_id, email).await {
@@ -207,7 +207,7 @@ where
             .link_protocols(tenant_id, user_id)
             .await?;
 
-        Ok(user.filter(|u| may_reset(u, links)).map(|u| u.id))
+        Ok(user.filter(|u| may_reset(u, links)))
     }
 
     /// Mint the reset link of an account [`Self::find_resettable`] found.
@@ -271,7 +271,7 @@ where
         peppers: &Peppers,
     ) -> AxiamResult<Option<(String, Uuid, chrono::DateTime<chrono::Utc>)>> {
         match self.find_resettable(tenant_id, email, peppers).await? {
-            Some(user_id) => self.mint_reset(tenant_id, user_id, expiry_hours).await,
+            Some(user) => self.mint_reset(tenant_id, user.id, expiry_hours).await,
             None => Ok(None),
         }
     }

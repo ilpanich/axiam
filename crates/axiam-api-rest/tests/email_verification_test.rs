@@ -326,7 +326,7 @@ async fn resend_verification_pending_user_enqueues_mail() {
 
     wait_until(|| !sent_handle.lock().unwrap().is_empty()).await;
     settle().await;
-    let sent = sent_handle.lock().unwrap();
+    let sent = sent_handle.lock().unwrap().clone();
     assert_eq!(
         sent.len(),
         1,
@@ -334,6 +334,23 @@ async fn resend_verification_pending_user_enqueues_mail() {
     );
     assert_eq!(sent[0].tenant_id, f.tenant_id);
     assert_eq!(sent[0].user_id, f.pending_user_id);
+
+    // TA-01: another spelling finds the account, and the mail goes to the
+    // stored one.
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/resend-verification")
+        .set_json(json!({
+            "tenant_id": f.tenant_id,
+            "email": "Pending-User@Example.com",
+        }))
+        .to_request();
+    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 200);
+    wait_until(|| sent_handle.lock().unwrap().len() == 2).await;
+    assert_eq!(
+        sent_handle.lock().unwrap()[1].to_address,
+        "pending-user@example.com"
+    );
 }
 
 /// A resent mail carries the token the capped mint made — one token per mail.

@@ -2058,7 +2058,9 @@ async fn l4_failed_variant_spellings_of_an_unlocked_account_lock_it() {
         let outcome = svc.login(input(&h, spelled, &fresh_credential())).await;
         assert!(is_invalid_credentials(&outcome), "{spelled:?}");
     }
-    assert_eq!(directory.provision_calls(), 3);
+    // TA-01: the address finds its account in any letter case, so the third
+    // is refused by the local password, as the exact spelling is.
+    assert_eq!(directory.provision_calls(), 2);
 
     let bob = h.users.get_by_id(h.tenant_id, h.local_user).await.unwrap();
     assert_eq!(
@@ -2078,7 +2080,7 @@ async fn l4_failed_variant_spellings_of_an_unlocked_account_lock_it() {
     assert!(is_invalid_credentials(&outcome));
     let outcome = svc.login(input(&h, "bob ", &fresh_credential())).await;
     assert!(is_invalid_credentials(&outcome));
-    assert_eq!(directory.provision_calls(), 3);
+    assert_eq!(directory.provision_calls(), 2);
 }
 
 // -----------------------------------------------------------------------

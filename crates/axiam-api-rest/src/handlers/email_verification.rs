@@ -239,7 +239,7 @@ pub async fn resend_verification<C: Connection + Clone>(
                         &state,
                         user.tenant_id,
                         user_id,
-                        &req.email,
+                        &user.email,
                         &raw_token,
                         expires_at,
                     )

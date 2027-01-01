@@ -464,6 +464,19 @@ where
     async fn create_user(&self, run: &mut Run, user: &User) -> Step<()> {
         let target = run.target.clone();
         let representation = UserRepresentation::new(user, &target, true);
+        if representation.user_name.is_none() {
+            // TA-01: the `userName` here is the address, and its owner only
+            // claims it. Any other name would be one the target's mapping does
+            // not give; the change that vouches for the address is delivered
+            // like every other, and creates the user then.
+            tracing::info!(
+                tenant_id = %target.tenant_id,
+                target_id = %target.id,
+                user_id = %user.id,
+                "outbound SCIM: the user is created downstream once the address is verified"
+            );
+            return Ok(());
+        }
         let body = encode(&representation)?;
         let url = resource_url(&target.base_url, USERS, None, None)?;
         let response = self

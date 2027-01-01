@@ -11,6 +11,7 @@ use std::str::FromStr;
 use std::sync::OnceLock;
 
 use axiam_core::ca_keys::CaKeyCustody;
+use axiam_core::models::email_address::{EmailProvenance, EmailSource};
 use axiam_core::models::group::Group;
 use axiam_core::models::role::Role;
 use axiam_core::models::saml_idp_credential::{SamlIdpCredential, SamlIdpCredentialStatus};
@@ -208,6 +209,11 @@ fn user_in(tenant_id: Uuid) -> User {
         last_failed_login_at: None,
         locked_until: None,
         email_verified_at: None,
+        email_provenance: Some(EmailProvenance {
+            source: EmailSource::Administrator,
+            at: now(),
+            address: "ada@example.test".into(),
+        }),
         deletion_pending: false,
         scheduled_purge_at: None,
         phone_number: None,
@@ -1789,8 +1795,9 @@ fn an_email_name_id_is_the_address_and_a_missing_address_is_a_refusal() {
     }
 }
 
-/// **T-313, D-25.** An email `NameID` is issued only for an address something
-/// vouches for: verified, or an `Active` account. A `PendingVerification`
+/// **T-313, D-25.** An email `NameID` is issued only for an address somebody
+/// vouches for: verified, or written by an administrator, SCIM or the directory
+/// into an account that was activated. A `PendingVerification`
 /// account with an unverified address — a self-registration in its grace
 /// period — is refused at an email-keyed SP, the `email` attribute is omitted
 /// for it, and it still signs on where the `NameID` is pairwise.
@@ -1834,6 +1841,47 @@ fn t_313_an_unverified_pending_address_is_never_asserted() {
         ),
         vec!["ada@example.test".to_owned()]
     );
+}
+
+/// **T-313 as amended by TA-01 (F-01).** An `Active` account whose holder
+/// changed the address is refused like a pending one, and so is a padded
+/// address, which an SP would read as somebody else's.
+#[test]
+fn t_313_a_self_changed_address_of_an_active_account_is_never_asserted() {
+    let claimed = |email: &str, source, address: &str| {
+        let mut case = Case::new();
+        case.sp.attribute_mappings = vec![AttributeMapping {
+            saml_name: "mail".into(),
+            name_format: None,
+            source: AttributeSource::Email,
+        }];
+        case.user.email = email.into();
+        case.user.email_provenance = Some(EmailProvenance {
+            source,
+            at: now(),
+            address: address.into(),
+        });
+        case
+    };
+    for mut case in [
+        claimed("v@corp.test", EmailSource::Owner, "v@corp.test"),
+        // The address moved and nobody recorded whose word it is.
+        claimed(
+            "v@corp.test",
+            EmailSource::Administrator,
+            "ada@example.test",
+        ),
+        claimed(" v@corp.test", EmailSource::Administrator, " v@corp.test"),
+    ] {
+        case.sp.name_id_format = NameIdFormat::EmailAddress;
+        assert_eq!(
+            case.issue().expect_err("a claim is not asserted"),
+            SamlIdpError::NameIdUnverified
+        );
+        case.sp.name_id_format = NameIdFormat::Persistent;
+        let xml = decode(&case.issue_ok());
+        assert!(!xml.contains("v@corp.test"));
+    }
 }
 
 #[test]

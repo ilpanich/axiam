@@ -793,7 +793,20 @@ static MIGRATIONS: &[Migration] = &[
         name: "email_template_all_kinds",
         sql: SCHEMA_V152,
     },
+    Migration {
+        version: 153,
+        name: "user_email_provenance",
+        sql: SCHEMA_V153,
+    },
+    Migration {
+        version: EMAIL_KEY_VERSION,
+        name: "user_email_unique_without_case",
+        sql: SCHEMA_V154,
+    },
 ];
+
+/// The migration that needs [`crate::email_backfill`] to have run.
+const EMAIL_KEY_VERSION: u32 = 154;
 
 // -----------------------------------------------------------------------
 // Schema v1 — initial table definitions
@@ -3159,6 +3172,11 @@ async fn apply_pending_migrations<C: Connection>(db: &Surreal<C>) -> Result<(), 
                 );
             }
 
+            // Data that v154 builds on, and that v154's record marks as done.
+            if migration.version == EMAIL_KEY_VERSION {
+                crate::email_backfill::run(db).await?;
+            }
+
             // Wrap the schema DDL and the version-record CREATE in a single
             // transaction (CQ-B06).  If the DDL succeeds but the CREATE
             // fails, the whole block is rolled back and the migration will
@@ -3181,7 +3199,18 @@ async fn apply_pending_migrations<C: Connection>(db: &Surreal<C>) -> Result<(), 
             // version is not recorded yet and the check below would call it a
             // failure. Retry: either this attempt lands, or the other starter's
             // record refuses it and that check sees the version.
-            let applied = retry_on_write_conflict(|| async { db.query(&txn).await?.check() }).await;
+            let apply = || retry_on_write_conflict(|| async { db.query(&txn).await?.check() });
+            let mut applied = apply().await;
+            if migration.version == EMAIL_KEY_VERSION
+                && applied
+                    .as_ref()
+                    .is_err_and(|e| is_unique_violation(&e.to_string()))
+            {
+                // A replica of the previous release wrote a colliding address
+                // since the data step looked: look again.
+                crate::email_backfill::run(db).await?;
+                applied = apply().await;
+            }
             if let Err(e) = applied {
                 // The transaction rolled back whole. If the version is
                 // recorded now, another starter applied it (the unique
@@ -6849,6 +6878,50 @@ DEFINE FIELD OVERWRITE kind ON TABLE email_template TYPE string
                       'password_changed'];
 ";
 
+// -----------------------------------------------------------------------
+// Schema v153 — TA-01: who an account's address comes from (M-1)
+// -----------------------------------------------------------------------
+//
+// * `email_provenance` — the source, the time and the address it speaks for,
+//   written in the statement that writes the address. `NONE`: nobody said.
+// * `email_folded` — the address without surrounding whitespace and letter
+//   case (`axiam_core::models::email_address::fold_email`), for the lookups.
+// * `email_key` — the same value, for v154's unique index. `NONE` for an
+//   account whose address another account already held at the upgrade, as long
+//   as it keeps that address (`email_collision`: the backfill sets it, a
+//   change of the address clears it).
+//
+// The last two are derived by the schema, so every writer fills them, a
+// replica of an earlier release included. Rows from before are filled by
+// `crate::email_backfill`, which runs before v154.
+const SCHEMA_V153: &str = "\
+DEFINE FIELD IF NOT EXISTS email_provenance ON TABLE user TYPE option<object>;
+DEFINE FIELD IF NOT EXISTS email_provenance.source ON TABLE user TYPE option<string>
+    ASSERT $value = NONE OR $value IN
+        ['owner', 'verification', 'administrator', 'scim', 'directory', 'upgrade'];
+DEFINE FIELD IF NOT EXISTS email_provenance.at ON TABLE user TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS email_provenance.address ON TABLE user TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS email_collision ON TABLE user TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS email_folded ON TABLE user TYPE option<string>
+    VALUE string::lowercase(string::trim(email));
+DEFINE FIELD IF NOT EXISTS email_key ON TABLE user TYPE option<string>
+    VALUE IF email_collision = string::lowercase(string::trim(email)) THEN NONE
+        ELSE string::lowercase(string::trim(email)) END;
+DEFINE INDEX IF NOT EXISTS idx_user_tenant_email_folded ON TABLE user
+    COLUMNS tenant_id, email_folded;
+";
+
+// -----------------------------------------------------------------------
+// Schema v154 — TA-01: an address is taken in every letter case
+// -----------------------------------------------------------------------
+//
+// Beside v1's index on the exact address. An account that collides today has no
+// `email_key` (v153) and does not stop the index; it is reported instead.
+const SCHEMA_V154: &str = "\
+DEFINE INDEX IF NOT EXISTS idx_user_tenant_email_key ON TABLE user
+    COLUMNS tenant_id, email_key UNIQUE;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9543,8 +9616,11 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&152),
-            "v152 is the newest migration (#1110: the `email_template.kind` \
+            Some(&154),
+            "v154 is the newest migration (TA-01: the unique index on the \
+             address without letter case, additive, after the data step of \
+             `email_backfill`); v153 was (TA-01: who an address comes from, \
+             additive); v152 was (#1110: the `email_template.kind` \
              ASSERT admits every template kind); v151 was (#1106: the optional \
              `webauthn_credential.algorithm`, additive, filled by the server at start); \
              v150 was (#1121: the optional \

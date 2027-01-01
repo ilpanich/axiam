@@ -887,7 +887,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
         type: "list",
         items: [
           "**A target is one downstream.** A tenant can register several; each has its own URL, credential, scope and policy.",
-          "**What is sent is a fixed set of attributes.** A user's `userName` (the AXIAM username, or the e-mail address, your choice), `name.givenName`, `name.familyName`, `displayName`, the primary `emails` value, `active` and `externalId`. A group's `displayName`, `externalId` and `members`. There is no mapping language, and no attribute is sent that is not in that list.",
+          "**What is sent is a fixed set of attributes.** A user's `userName` (the AXIAM username, or the e-mail address, your choice), `name.givenName`, `name.familyName`, `displayName`, the primary `emails` value, `active` and `externalId`. A group's `displayName`, `externalId` and `members`. There is no mapping language, and no attribute is sent that is not in that list. An address the person changed themselves is held back until they verify it; the rest is sent, and a user whose `userName` would be that address is created once it is verified.",
           "**`externalId` is the AXIAM id**, and the id the downstream assigns is remembered on a *link* record. That pair is how AXIAM finds its own accounts again.",
           "**Delivery is level-triggered.** A change queues a *reference* (a user or group id and nothing else), and every attempt re-reads the target, the person and the link and sends what the downstream should look like *now*. Retries, reordering and duplicates therefore converge, and no attribute of a person ever sits in a queue.",
           "**Human administrators only.** The registry holds a credential to an outbound endpoint and decides where a tenant's people are sent, so a service-account token is refused with `401`. Reading needs `scim_targets:read`; registering, replacing, deleting and reconciling need `scim_targets:write`. Both are seeded per tenant.",
@@ -1599,7 +1599,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
           ],
           [
             "`subject_format`",
-            "How a person is named in the stream's SETs. `iss_sub` (the default) is `{iss, sub}` with the `sub` of AXIAM's ID tokens, so a receiver that is also an OIDC relying party can match it. `email` names the person by address, and **only the administrator can choose it**, because it decides what personal data leaves. An address is sent only if AXIAM vouches for it (verified, or the account is active); for any other account the event is **not sent on that stream** — never with `iss_sub` instead.",
+            "How a person is named in the stream's SETs. `iss_sub` (the default) is `{iss, sub}` with the `sub` of AXIAM's ID tokens, so a receiver that is also an OIDC relying party can match it. `email` names the person by address, and **only the administrator can choose it**, because it decides what personal data leaves. An address is sent only if AXIAM vouches for it (verified, or written by an administrator, SCIM or the directory; one the person entered waits for its verification); for any other account the event is **not sent on that stream** — never with `iss_sub` instead.",
           ],
           [
             "`events_allowed`",

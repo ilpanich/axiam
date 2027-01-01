@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::email_address::{EmailProvenance, EmailSource};
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 pub enum UserStatus {
     Active,
@@ -117,6 +119,13 @@ pub struct User {
     pub last_failed_login_at: Option<DateTime<Utc>>,
     pub locked_until: Option<DateTime<Utc>>,
     pub email_verified_at: Option<DateTime<Utc>>,
+    /// Who [`Self::email`] comes from (M-1), written in the same statement as
+    /// the address. `None` when nobody said: a federated sign-in, whose
+    /// address is what the provider reported. Read it through
+    /// [`Self::email_is_vouched_for`]. Never serialised or documented as API.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub email_provenance: Option<EmailProvenance>,
     /// GDPR Art. 17 — set when user requests account deletion (D-08).
     pub deletion_pending: bool,
     /// Scheduled purge date when `deletion_pending` is true (D-08).
@@ -293,6 +302,41 @@ impl User {
     #[must_use]
     pub fn credential_version_stale(&self, version: Option<i64>) -> bool {
         version.is_some_and(|v| v != self.credential_version)
+    }
+
+    /// Whether somebody other than the account's holder stands behind the
+    /// address (D-25 as amended by M-1). The one rule for everything that tells
+    /// a third party the address is this person's, or mails it on a third
+    /// party's word: the SAML `NameID` and attribute, the subject of a security
+    /// event, the CIBA mail.
+    ///
+    /// Either the address is verified, or whoever wrote it vouches for it. The
+    /// status says nothing in its favour, because the holder of an `Active`
+    /// account can change the address; an account still `PendingVerification`
+    /// waits for the verification or an administrator, whoever wrote it.
+    #[must_use]
+    pub fn email_is_vouched_for(&self) -> bool {
+        let assigned = self.status != UserStatus::PendingVerification
+            && self
+                .email_provenance
+                .as_ref()
+                .is_some_and(|p| p.source.vouches() && p.address == self.email);
+        // An earlier release stored what it was given: with whitespace around
+        // it, the value reads as somebody else's address once it is trimmed.
+        self.email == self.email.trim() && (self.email_verified_at.is_some() || assigned)
+    }
+
+    /// Whether the address is known to be nothing but the holder's own claim:
+    /// changed by the holder, or by a writer that left no record, and not
+    /// verified since. Narrower than "not vouched for": an address a federated
+    /// sign-in reported is not one.
+    #[must_use]
+    pub fn email_is_unproven_claim(&self) -> bool {
+        self.email_verified_at.is_none()
+            && self
+                .email_provenance
+                .as_ref()
+                .is_some_and(|p| !p.source.vouches() || p.address != self.email)
     }
 
     /// Whether the address is the placeholder a federated sign-in makes up for
@@ -488,6 +532,15 @@ pub struct UpdateUser {
     #[serde(skip)]
     #[schema(ignore = true)]
     pub unverify_changed_email: bool,
+    /// Who writes this update and vouches for its address (M-1). `None` for a
+    /// change of one's own account, and for a writer that says nothing: a
+    /// changed address is then the holder's claim. An unchanged address keeps
+    /// the provenance it has, except that activating the account (`status`
+    /// `Active`) vouches for an address nobody spoke for. An
+    /// `email_verified_at` in the same write vouches by itself. Internal-only.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub email_vouched_by: Option<EmailSource>,
 }
 
 /// The address an account had until a write replaced it, as the write's own
@@ -550,6 +603,7 @@ impl std::fmt::Debug for User {
             .field("last_failed_login_at", &self.last_failed_login_at)
             .field("locked_until", &self.locked_until)
             .field("email_verified_at", &self.email_verified_at)
+            .field("email_provenance", &self.email_provenance)
             .field("deletion_pending", &self.deletion_pending)
             .field("scheduled_purge_at", &self.scheduled_purge_at)
             .field(
@@ -900,6 +954,7 @@ mod tests {
             last_failed_login_at: None,
             locked_until: None,
             email_verified_at: None,
+            email_provenance: None,
             deletion_pending: false,
             scheduled_purge_at: None,
             phone_number: Some("+390212345678".into()),
@@ -916,6 +971,54 @@ mod tests {
             credential_changed_at: None,
             credential_version: 0,
         }
+    }
+
+    /// M-1: the source decides, for the address it names; the status and a
+    /// padded value only withhold.
+    #[test]
+    fn an_address_is_vouched_for_by_who_wrote_it() {
+        let user = |email: &str, status: UserStatus, by: Option<(EmailSource, &str)>| User {
+            email: email.into(),
+            status,
+            email_provenance: by.map(|(source, address)| EmailProvenance {
+                source,
+                at: Utc::now(),
+                address: address.into(),
+            }),
+            ..a_user()
+        };
+        for source in EmailSource::ALL {
+            let active = user("u@a.test", UserStatus::Active, Some((source, "u@a.test")));
+            assert_eq!(active.email_is_vouched_for(), source != EmailSource::Owner);
+            assert_eq!(
+                active.email_is_unproven_claim(),
+                source == EmailSource::Owner
+            );
+            let mut pending = User {
+                status: UserStatus::PendingVerification,
+                ..active.clone()
+            };
+            assert!(!pending.email_is_vouched_for(), "{source:?}");
+            pending.email_verified_at = Some(Utc::now());
+            assert!(pending.email_is_vouched_for(), "{source:?}");
+        }
+        // Nobody said.
+        let silent = user("u@a.test", UserStatus::Active, None);
+        assert!(!silent.email_is_vouched_for() && !silent.email_is_unproven_claim());
+        // The address moved and its record did not.
+        let moved = user(
+            "v@a.test",
+            UserStatus::Active,
+            Some((EmailSource::Administrator, "u@a.test")),
+        );
+        assert!(!moved.email_is_vouched_for() && moved.email_is_unproven_claim());
+        // Stored with whitespace by an earlier release.
+        let padded = user(
+            " u@a.test",
+            UserStatus::Active,
+            Some((EmailSource::Upgrade, " u@a.test")),
+        );
+        assert!(!padded.email_is_vouched_for());
     }
 
     /// X7 G8 — neither value reaches `Debug`, and presence still does.

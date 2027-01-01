@@ -205,7 +205,7 @@ pub async fn request_reset<C: Connection + Clone>(
         .find_resettable(tenant_id, &req.email, &state.auth_config.peppers())
         .await?;
 
-    if let Some(user_id) = found {
+    if let Some(account) = found {
         // H-134: only an account that qualifies causes this work, so the
         // answer does not wait for it. Its outcome is logged, never returned.
         let state = state.clone();
@@ -213,12 +213,19 @@ pub async fn request_reset<C: Connection + Clone>(
             match state
                 .mail
                 .password_reset_service
-                .mint_reset(tenant_id, user_id, expiry_hours)
+                .mint_reset(tenant_id, account.id, expiry_hours)
                 .await
             {
                 Ok(Some((raw_token, user_id, expires_at))) => {
+                    // To the address of the account, not to the spelling the
+                    // request gave.
                     send_reset_mail(
-                        &state, tenant_id, user_id, &req.email, &raw_token, expires_at,
+                        &state,
+                        tenant_id,
+                        user_id,
+                        &account.email,
+                        &raw_token,
+                        expires_at,
                     )
                     .await;
                 }

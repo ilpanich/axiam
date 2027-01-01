@@ -675,7 +675,7 @@ async fn deleting_an_account_leaves_an_older_namesakes_certificate_alone() {
         .await
         .unwrap();
     // Created after the certificate, named after its CN in another case.
-    let upper = create_user_no_role(&db, tenant_id, "Alice", "ALICE@example.com").await;
+    let upper = create_user_no_role(&db, tenant_id, "Alice", "namesake@example.com").await;
     let app = test_app!(db, auth);
 
     let req = test::TestRequest::delete()

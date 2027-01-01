@@ -623,6 +623,7 @@ pub async fn bootstrap<C: Connection + Clone>(
            last_failed_login_at = NONE, \
            locked_until = NONE, \
            email_verified_at = NONE, \
+           email_provenance = { source: 'administrator', at: time::now(), address: $email }, \
            metadata = {}"
             .to_string(),
         format!(

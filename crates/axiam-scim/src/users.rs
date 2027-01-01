@@ -47,6 +47,7 @@ use actix_web::http::StatusCode;
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::audit::ActorType;
+use axiam_core::models::email_address::{EmailSource, validate_email_format};
 use axiam_core::models::user::{
     Address, CreateUser, ReplacedAddress, UpdateUser, User, UserStatus,
 };
@@ -669,6 +670,7 @@ pub async fn create<C: Connection + Clone>(
         &mut input,
     )
     .await?;
+    validate_email_format(&input.email)?;
 
     // Mirrors handlers::users::create exactly (axiam-api-rest): the
     // Art. 7 proof-of-consent row is written in the SAME transaction as the
@@ -677,7 +679,14 @@ pub async fn create<C: Connection + Clone>(
     let ua = user_agent(&http_req);
     let created = state
         .user_repo
-        .create_with_consent(input, "terms_of_service", "current", ip_address, ua)
+        .create_with_consent(
+            input,
+            EmailSource::Scim,
+            "terms_of_service",
+            "current",
+            ip_address,
+            ua,
+        )
         .await?;
 
     // CreateUser has no `status` field — every new user starts
@@ -758,6 +767,23 @@ fn require_first_party_for_own_record(user: &ScimPrincipal, id: Uuid) -> Result<
     Ok(())
 }
 
+/// Who vouches for an address the caller writes into the account `id` (M-1):
+/// the provisioning client, except for the account it is signed in as, which
+/// for a provisioning token is the one it is bound to. Changing that one is
+/// self-service, as at `PUT /api/v1/users/{id}`.
+fn vouches_for(caller: &ScimPrincipal, id: Uuid) -> Option<EmailSource> {
+    (caller.user_id() != id).then_some(EmailSource::Scim)
+}
+
+/// N-047: `400` for an address that is none, unless it is the one the account
+/// already has: a sync repeats it.
+fn refuse_malformed_change(current: &User, address: &str) -> Result<(), ScimError> {
+    if current.email != address {
+        validate_email_format(address)?;
+    }
+    Ok(())
+}
+
 /// `409` when `current` would be set `Active` while it has an open
 /// account-lock report (O-7c).
 ///
@@ -834,6 +860,7 @@ pub async fn replace<C: Connection + Clone>(
     let email = primary_email(&req.emails).ok_or_else(|| {
         ScimError::invalid_value("\"emails\" with at least one entry is required")
     })?;
+    refuse_malformed_change(&current, &email)?;
 
     // PUT is a full replace of the SCIM-visible representation: rebuild the
     // "scim" metadata sub-object from scratch, but leave any OTHER top-level
@@ -879,6 +906,7 @@ pub async fn replace<C: Connection + Clone>(
                 phone_number: Some(primary_phone(&req.phone_numbers)),
                 address: Some(primary_address(&req.addresses)),
                 hold_while_locked: true,
+                email_vouched_by: vouches_for(&user, id),
                 ..Default::default()
             },
         )
@@ -1181,6 +1209,10 @@ pub async fn patch<C: Connection + Clone>(
         None => None,
     };
 
+    if let Some(address) = &delta.email {
+        refuse_malformed_change(&current, address)?;
+    }
+
     let update = UpdateUser {
         username: delta.username.clone(),
         email: delta.email.clone(),
@@ -1201,6 +1233,7 @@ pub async fn patch<C: Connection + Clone>(
         phone_number: delta.phone_number.clone(),
         address: delta.address.clone(),
         hold_while_locked: true,
+        email_vouched_by: vouches_for(&user, id),
         ..Default::default()
     };
 

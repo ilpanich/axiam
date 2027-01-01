@@ -2331,6 +2331,7 @@ mod tests {
                     last_failed_login_at: None,
                     locked_until: None,
                     email_verified_at: None,
+                    email_provenance: None,
                     deletion_pending: false,
                     scheduled_purge_at: None,
                     phone_number: None,

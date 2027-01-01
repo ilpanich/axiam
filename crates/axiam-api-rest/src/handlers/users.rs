@@ -3,6 +3,7 @@
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_auth::policy::check_complexity;
 use axiam_core::error::AxiamError;
+use axiam_core::models::email_address::{EmailSource, validate_email_format};
 use axiam_core::models::settings::PasswordPolicy;
 use axiam_core::models::user::{CreateUser, UpdateUser, User, UserStatus};
 use axiam_core::repository::{PaginatedResult, Pagination, UserRepository};
@@ -24,20 +25,6 @@ use axiam_oauth2::ssf::{ChangeType, CredentialType, InitiatingEntity, SsfSubject
 // -----------------------------------------------------------------------
 // Input validation helpers (CQ-B26)
 // -----------------------------------------------------------------------
-
-/// Validate email format: must contain exactly one '@' with non-empty local
-/// and domain parts, and the domain must contain at least one '.'.
-fn validate_email_format(email: &str) -> Result<(), AxiamError> {
-    let mut parts = email.splitn(2, '@');
-    let local = parts.next().unwrap_or("");
-    let domain = parts.next().unwrap_or("");
-    if local.is_empty() || domain.is_empty() || !domain.contains('.') {
-        return Err(AxiamError::Validation {
-            message: "email must be a valid email address".into(),
-        });
-    }
-    Ok(())
-}
 
 /// Minimum password policy applied at user-create time (CQ-B26).
 ///
@@ -232,6 +219,8 @@ pub async fn create<C: Connection + Clone>(
     // stored rather than a second write.
     crate::reactor_hooks::user_pre_create(&state.events.reactor_gate, user.tenant_id, &mut input)
         .await?;
+    // Again: a reactor may have put another address there.
+    validate_email_format(&input.email)?;
 
     // Capture IP and User-Agent for the Art. 7 proof-of-consent record.
     let ip_address = client_ip(&http_req);
@@ -242,7 +231,14 @@ pub async fn create<C: Connection + Clone>(
     // without proof-of-consent (REQ-8, threat T-5-consent-gap).
     let created = state
         .user_repo
-        .create_with_consent(input, "terms_of_service", "current", ip_address, user_agent)
+        .create_with_consent(
+            input,
+            EmailSource::Administrator,
+            "terms_of_service",
+            "current",
+            ip_address,
+            user_agent,
+        )
         .await?;
 
     // Note that nothing here depends on `created.username`. The SRP version
@@ -483,6 +479,10 @@ pub async fn update<C: Connection + Clone>(
         // read here may have changed by then (S3 re-check, N1). A writer that
         // sets the verification itself keeps its value.
         unverify_changed_email: true,
+        // M-1: an administrator vouches for an address they write into another
+        // account. Nobody vouches for one written into one's own, whatever the
+        // caller may do to others and whoever changed the request (below).
+        email_vouched_by: (!self_update).then_some(EmailSource::Administrator),
         ..Default::default()
     };
 
@@ -505,6 +505,14 @@ pub async fn update<C: Connection + Clone>(
     } else {
         None
     };
+
+    // N-047: an address is held to the format a creation demands, a reactor's
+    // too. One the account already has is not: a client repeats it.
+    if let Some(address) = &input.email
+        && before.as_ref().is_none_or(|b| b.email != *address)
+    {
+        validate_email_format(address)?;
+    }
 
     // O-7b (D-a): while an account-lock report is open, only the report's own
     // unlock reactivates the account (it completes the credential wipe and the
@@ -887,6 +895,7 @@ pub async fn unlock<C: Connection + Clone>(
 
 #[cfg(test)]
 mod consent_tests {
+    use axiam_core::models::email_address::EmailSource;
     use axiam_core::repository::ConsentRepository;
     use axiam_db::{SurrealConsentRepository, SurrealUserRepository};
     use surrealdb::Surreal;
@@ -919,6 +928,7 @@ mod consent_tests {
                     password: "Test1234!".to_string(),
                     metadata: None,
                 },
+                EmailSource::Administrator,
                 "terms_of_service",
                 "current",
                 Some("127.0.0.1".to_string()),

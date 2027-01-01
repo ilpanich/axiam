@@ -109,6 +109,7 @@ use axiam_core::models::directory_sync::{
     AUDIT_ACCOUNT_UPDATED, AUDIT_GROUPS_MAPPED, AUDIT_SYNC_ATTRIBUTE_SKIPPED, AUDIT_SYNC_RUN,
     AUDIT_SYNC_SAFETY_VALVE, AUDIT_SYNC_USER_SKIPPED, DirectorySyncResult, DirectorySyncState,
 };
+use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::ssf::SsfSystemAccountSink;
 use axiam_core::models::user::{AddressChangeSink, UpdateUser, User, UserStatus};
 use axiam_core::repository::{
@@ -1647,6 +1648,8 @@ where
         update.refuse_identity_if_locked = update.username.is_some() || update.email.is_some();
         // Nobody has confirmed the new address yet, whoever confirmed the old.
         update.unverify_changed_email = update.email.is_some();
+        // M-1: the directory assigns it, though.
+        update.email_vouched_by = Some(EmailSource::Directory);
         let mut result = self
             .users
             .update_with_replaced_address(tenant_id, user.id, update.clone())

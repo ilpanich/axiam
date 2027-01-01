@@ -38,6 +38,7 @@ use axiam_api_rest::state::AppState;
 use axiam_api_rest::{RateLimitConfig, RouteOptions, register_api_v1_routes_with};
 use axiam_auth::config::AuthConfig;
 use axiam_core::ca_keys::{CaKeyCustody, StoredCaKey};
+use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::saml_idp_credential::{
     SamlIdpCredentialStatus, SealedSamlIdpKey, StoreSamlIdpCredential,
@@ -204,6 +205,7 @@ async fn create_user(db: &Surreal<TestDb>, tenant_id: Uuid, username: &str) -> U
             user.id,
             UpdateUser {
                 status: Some(UserStatus::Active),
+                email_vouched_by: Some(EmailSource::Administrator),
                 ..Default::default()
             },
         )

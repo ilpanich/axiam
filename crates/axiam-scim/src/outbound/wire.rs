@@ -18,6 +18,11 @@
 //!
 //! An attribute AXIAM does not hold is **omitted**, never sent empty and never
 //! removed: the downstream may own it.
+//!
+//! So is an address its owner only claims ([`User::email_is_unproven_claim`],
+//! TA-01), as `emails` and as `userName`: a downstream that keys accounts on it
+//! would hand the claimant somebody else's. The other attributes are sent, the
+//! downstream keeps the address it has, and the verification sends the new one.
 
 use axiam_core::models::group::Group;
 use axiam_core::models::scim_target::{ScimTarget, UserNameSource};
@@ -60,16 +65,17 @@ pub struct UserRepresentation {
     /// The AXIAM user id.
     #[serde(rename = "externalId")]
     pub external_id: String,
-    /// See the module documentation.
-    #[serde(rename = "userName")]
-    pub user_name: String,
+    /// See the module documentation. `None` while it is an address that is
+    /// held back.
+    #[serde(rename = "userName", skip_serializing_if = "Option::is_none")]
+    pub user_name: Option<String>,
     /// `name.givenName` / `name.familyName`, when AXIAM holds either.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<NameRepresentation>,
     /// `displayName`, when AXIAM holds one.
     #[serde(rename = "displayName", skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    /// The primary email, when there is one.
+    /// The primary email, when there is one and it is not held back.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub emails: Vec<EmailRepresentation>,
     /// Whether the account is enabled downstream.
@@ -81,9 +87,10 @@ impl UserRepresentation {
     /// the deliverer decided it.
     #[must_use]
     pub fn new(user: &User, target: &ScimTarget, active: bool) -> Self {
+        let email = Some(&user.email).filter(|e| !e.is_empty() && !user.email_is_unproven_claim());
         let user_name = match target.user_name_from {
-            UserNameSource::Email if !user.email.is_empty() => user.email.clone(),
-            _ => user.username.clone(),
+            UserNameSource::Email if !user.email.is_empty() => email.cloned(),
+            _ => Some(user.username.clone()),
         };
         let given_name = scim_metadata::get_str(&user.metadata, "givenName");
         let family_name = scim_metadata::get_str(&user.metadata, "familyName");
@@ -97,14 +104,13 @@ impl UserRepresentation {
             user_name,
             name,
             display_name: scim_metadata::get_str(&user.metadata, "formatted"),
-            emails: if user.email.is_empty() {
-                Vec::new()
-            } else {
-                vec![EmailRepresentation {
-                    value: user.email.clone(),
+            emails: email
+                .map(|value| EmailRepresentation {
+                    value: value.clone(),
                     primary: true,
-                }]
-            },
+                })
+                .into_iter()
+                .collect(),
             active,
         }
     }
@@ -114,7 +120,10 @@ impl UserRepresentation {
     /// `displayName`, the primary `emails` value, `active`, `externalId`).
     #[must_use]
     pub fn patch(&self) -> PatchRequest {
-        let mut operations = vec![PatchOperation::replace("userName", json!(self.user_name))];
+        let mut operations = Vec::new();
+        if let Some(user_name) = &self.user_name {
+            operations.push(PatchOperation::replace("userName", json!(user_name)));
+        }
         if let Some(name) = &self.name {
             if let Some(given) = &name.given_name {
                 operations.push(PatchOperation::replace("name.givenName", json!(given)));
@@ -162,7 +171,9 @@ impl UserRepresentation {
     #[must_use]
     pub fn differs_from(&self, resource: &Value) -> bool {
         let folded = |a: Option<&str>, b: &str| !a.is_some_and(|a| a.eq_ignore_ascii_case(b));
-        if folded(text_at(resource, &["userName"]), &self.user_name) {
+        if let Some(user_name) = &self.user_name
+            && folded(text_at(resource, &["userName"]), user_name)
+        {
             return true;
         }
         if text_at(resource, &["externalId"]) != Some(self.external_id.as_str()) {
@@ -353,6 +364,7 @@ pub fn digest_of<T: Serialize>(representation: &T) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axiam_core::models::email_address::{EmailProvenance, EmailSource};
     use axiam_core::models::scim_target::{
         DeprovisionPolicy, ScimTargetAuth, ScimTargetScope, UserNameSource,
     };
@@ -392,6 +404,7 @@ mod tests {
             last_failed_login_at: None,
             locked_until: None,
             email_verified_at: None,
+            email_provenance: None,
             deletion_pending: false,
             scheduled_purge_at: None,
             phone_number: None,
@@ -424,7 +437,29 @@ mod tests {
         assert_eq!(json["schemas"], json!([USER_SCHEMA]));
 
         let by_email = UserRepresentation::new(&u, &target(UserNameSource::Email), true);
-        assert_eq!(by_email.user_name, "alice@example.com");
+        assert_eq!(by_email.user_name.as_deref(), Some("alice@example.com"));
+    }
+
+    /// TA-01: neither mapping tells a downstream an address its owner only
+    /// claims, and a resource that keeps the old one does not differ for it.
+    #[test]
+    fn an_address_its_owner_only_claims_is_held_back() {
+        let mut u = user();
+        u.email_provenance = Some(EmailProvenance {
+            source: EmailSource::Owner,
+            at: Utc::now(),
+            address: u.email.clone(),
+        });
+        for (by, names_user) in [
+            (UserNameSource::Username, true),
+            (UserNameSource::Email, false),
+        ] {
+            let repr = UserRepresentation::new(&u, &target(by), true);
+            assert_eq!(repr.user_name.is_some(), names_user);
+            let sent = serde_json::to_string(&(&repr, repr.patch())).unwrap();
+            assert!(!sent.contains("alice@example.com"), "{sent}");
+            assert!(sent.contains("givenName"), "the rest is sent: {sent}");
+        }
     }
 
     #[test]

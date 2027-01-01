@@ -5205,6 +5205,7 @@ mod personal_data_export_tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
             email_verified_at: None,
+            email_provenance: None,
             deletion_pending: false,
             scheduled_purge_at: None,
             totp_last_used_step: None,

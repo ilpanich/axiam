@@ -1,6 +1,7 @@
 //! Integration tests for User repository using in-memory SurrealDB.
 
 use axiam_auth::password::{Peppers, verify_password};
+use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateDirectoryAccount, CreateUser, UpdateUser, UserStatus};
@@ -910,7 +911,14 @@ async fn every_hash_written_here_follows_the_1_7_setting() {
         };
         let created = repo.create(input("created")).await.unwrap();
         let consenting = repo
-            .create_with_consent(input("consenting"), "terms_of_service", "1", None, None)
+            .create_with_consent(
+                input("consenting"),
+                EmailSource::Administrator,
+                "terms_of_service",
+                "1",
+                None,
+                None,
+            )
             .await
             .unwrap();
         let marked = repo.create(input("marked")).await.unwrap();

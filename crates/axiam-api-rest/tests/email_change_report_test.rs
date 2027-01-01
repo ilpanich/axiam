@@ -18,6 +18,7 @@ use axiam_api_rest::state::AppState;
 use axiam_auth::config::AuthConfig;
 use axiam_core::error::AxiamResult;
 use axiam_core::models::account_lock_report::AccountLockReportStatus;
+use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::settings::system_defaults;
@@ -607,6 +608,9 @@ async fn get_does_not_lock_and_post_locks_reverts_revokes_and_files_a_report() {
     assert_eq!(locked.status, UserStatus::Locked, "the account is locked");
     assert_eq!(locked.email, VICTIM_EMAIL, "the old address is back");
     assert!(locked.email_verified_at.is_some(), "and verified");
+    let vouched = locked.email_provenance.expect("TA-01: with its source");
+    assert_eq!(vouched.source, EmailSource::Verification);
+    assert_eq!(vouched.address, VICTIM_EMAIL);
     // PWD-NOTICE: the lock replaced the password; its owner is told once.
     assert_eq!(
         password_notices(&recorder.sent),
@@ -2274,6 +2278,10 @@ async fn h2b_an_old_address_held_by_another_account_is_not_restored() {
         account.email_verified_at.is_none(),
         "the current address is no longer trusted"
     );
+    assert!(
+        account.email_is_unproven_claim(),
+        "TA-01: it is held as the holder's claim"
+    );
     assert_eq!(
         count_rows(&f.db, pending_resets, f.user_id).await,
         0,
@@ -2324,6 +2332,30 @@ async fn h2b_an_old_address_held_by_another_account_is_not_restored() {
         .find(|m| m.mail_type == MailType::PasswordReset)
         .expect("a reset mail");
     assert_eq!(reset.to_address, b, "to the report's new address");
+}
+
+/// TA-01: an account is found by its address in any letter case, and the reset
+/// mail goes to the address as it is stored, not as it was typed.
+#[actix_rt::test]
+async fn ta_01_a_reset_is_mailed_to_the_stored_spelling() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .peer_addr(peer())
+            .uri("/api/v1/auth/reset")
+            .set_json(json!({ "tenant_id": f.tenant_id, "email": VICTIM_EMAIL.to_uppercase() }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    settle().await;
+    let sent = recorder.sent.lock().unwrap();
+    let to: Vec<_> = sent.iter().map(|m| m.to_address.as_str()).collect();
+    assert_eq!(to, [VICTIM_EMAIL]);
 }
 
 /// D-b: the unlock requires an `outcome`; `reject_report` puts the report's

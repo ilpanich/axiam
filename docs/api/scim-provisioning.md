@@ -242,7 +242,12 @@ Moving a company to a new mail domain therefore sends two mails per person.
 Until the link is followed, relying parties are told `email_verified: false` and
 no password reset is mailed to the address. Repeating the address the account has
 changes nothing. Addresses are compared as they are written, so another letter
-case is another address. The directory sync follows the same rule for the
+case is a change. It is not another person's, though: an address is unique in a
+tenant whatever its letter case (`409`, `uniqueness`). A changed address must be
+well-formed and without spaces around it (`400`, `invalidValue`). The provider
+vouches for the address it writes, so SAML service providers and event receivers
+go on being told it; only when the token writes the account it is bound to does
+the address wait for its verification there too. The directory sync follows the same rule for the
 addresses it writes.
 
 **Only an administrator unlocks an account.** While an account is locked, by an

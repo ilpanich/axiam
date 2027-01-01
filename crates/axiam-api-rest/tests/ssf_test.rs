@@ -27,6 +27,7 @@ use axiam_auth::token::{
 };
 use axiam_authz::AuthorizationEngine;
 use axiam_core::models::audit::AuditLogEntry;
+use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::oauth2_client::CreateOAuth2Client;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::role::{AssignmentScope, CreateRole};
@@ -192,6 +193,7 @@ async fn active_user(db: &Surreal<TestDb>, tenant_id: Uuid, name: &str) -> Uuid 
             user.id,
             UpdateUser {
                 status: Some(UserStatus::Active),
+                email_vouched_by: Some(EmailSource::Administrator),
                 ..Default::default()
             },
         )

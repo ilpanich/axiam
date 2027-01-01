@@ -21,9 +21,9 @@
 //! mailed only if the account may take part in the grant right now
 //! ([`user_may_be_subject`]: it may sign in, and is not under lockout), is not
 //! scheduled for deletion, and has an address **something vouches for** (D-25's
-//! rule, [`email_is_vouched_for`]: `email_verified_at` is set, or the account
-//! is `Active`). The last is the W5 F4 review's (D-74): a self-registered
-//! account inside its grace period can carry anybody's address, and a CIBA
+//! rule, [`email_is_vouched_for`]). The last is the W5 F4 review's
+//! (D-74): a self-registered account inside its grace period, or one whose
+//! holder changed the address, can carry anybody's address, and a CIBA
 //! client — which writes the `binding_message` the mail quotes — would
 //! otherwise have AXIAM mail that stranger up to three times a minute from the
 //! tenant's own sender. Anything else is a quiet no-op:
@@ -38,6 +38,8 @@
 //! per minute, whatever the clients asking and whatever the presets say
 //! (`handlers::ciba::USER_NOTIFICATIONS_PER_MIN`), because the thing protected
 //! is a person's attention.
+//!
+//! [`email_is_vouched_for`]: axiam_core::models::user::User::email_is_vouched_for
 
 use axiam_core::error::AxiamError;
 use axiam_core::models::ciba::{CibaNotifyFuture, CibaUserNotification, CibaUserNotifier};
@@ -47,7 +49,6 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::ciba::user_may_be_subject;
-use crate::ssf::email_is_vouched_for;
 
 /// What a mail says when the client sent no `binding_message`.
 const NO_BINDING_MESSAGE: &str = "(none)";
@@ -109,7 +110,7 @@ where
             || !user_may_be_subject(&user)
             || user.deletion_pending
             || user.email.trim().is_empty()
-            || !email_is_vouched_for(&user)
+            || !user.email_is_vouched_for()
         {
             tracing::debug!(
                 request_id = %notification.request_id,

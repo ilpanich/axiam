@@ -33,6 +33,7 @@ use axiam_core::ca_keys::{CaKeyCustody, StoredCaKey};
 use axiam_core::models::certificate::{
     CaCertificate, CreateCaCertificate, CreateIntermediateCa, KeyAlgorithm,
 };
+use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::group::CreateGroup;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::role::AssignmentScope;
@@ -180,6 +181,7 @@ async fn active_user(
             user.id,
             UpdateUser {
                 status: Some(UserStatus::Active),
+                email_vouched_by: Some(EmailSource::Administrator),
                 ..Default::default()
             },
         )

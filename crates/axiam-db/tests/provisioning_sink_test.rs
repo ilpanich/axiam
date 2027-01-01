@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::group::{CreateGroup, UpdateGroup};
 use axiam_core::models::service_account::CreateServiceAccount;
 use axiam_core::models::user::{CreateDirectoryAccount, CreateUser, UpdateUser, UserStatus};
@@ -121,6 +122,7 @@ async fn user_create_with_consent_reports_the_new_user() {
         .users
         .create_with_consent(
             new_user(f.tenant, "alice"),
+            EmailSource::Administrator,
             "terms_of_service",
             "1",
             None,

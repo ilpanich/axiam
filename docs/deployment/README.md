@@ -1949,6 +1949,50 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   ([Delivery and time limits](../admin/email-delivery.md#delivery-and-time-limits)). Mail order was never
   guaranteed and is less so now.
 
+### Who vouches for an email address
+
+1.10.0 records who wrote the address of each account (schema v153 and v154). It
+passes an address on in the SAML `NameID` and `email` attribute, in security
+events (SSF) and in outbound SCIM, and sends the CIBA approval mail to it, only
+if the address is verified or an administrator, SCIM or the directory wrote it.
+An address that the account's holder entered waits for its verification, for
+administrators too.
+
+The first start reads the audit log to sort the existing accounts:
+
+- An account whose holder demonstrably changed the address, and has not verified
+  it since, must verify it. The server logs each one as a warning with its tenant
+  and user id. **Check** that list: these people cannot sign on to a SAML service
+  provider that identifies them by email until they open the verification mail.
+  They can request it from their profile page. If an administrator has set the
+  address since, or the directory maintains it, the log does not show that: write
+  another address and then the right one, or let the holder verify it.
+- Every other account counts as vouched for and works as before.
+
+The log shows less than one might expect, so **check** suspicious accounts yourself:
+
+- **A change older than your audit retention is not detected.** The rows that
+  would show it are gone. If you prune the audit log, treat the result as covering
+  the retention period only.
+- The row that proves a change is the notice to the previous address
+  (`account.email_change_notice_sent`). It exists since 1.7.0 and only for a
+  previous address that was verified. A change without one is not detected.
+- The ordinary row of a `PUT /api/v1/users/{id}` does not say which fields
+  changed. The server logs how many active accounts updated their own record
+  without a notice, so that you know how much is open.
+
+An address is now unique in a tenant whatever its letter case. Accounts that
+already share one do not stop the upgrade: the server logs them, each keeps its
+address and is found by its exact spelling only, and nobody else can take it.
+**Act** on them by changing the address of all but one.
+
+A client that writes addresses over REST or SCIM can now get `400` for a
+malformed one or one with spaces around it, and `409` for one that is taken in
+another letter case.
+
+While both versions run side by side, an address that a 1.9.0 replica writes
+carries no record. It is held back until it is verified or written again.
+
 ## Upgrading from 1.8.0 to 1.9.0
 
 1.9.0 migrates the schema (v146 to v152) at its first start, adds optional

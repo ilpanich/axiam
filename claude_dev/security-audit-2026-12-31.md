@@ -354,6 +354,20 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-01 — Record who vouched for an email address
 
+> **EXECUTED 2026-12-31.** The user row records who wrote the address (`email_provenance`, schema v153), in the
+> statement that writes it; `User::email_is_vouched_for` in `axiam-core` replaces the three copies. Addresses are
+> validated on every change and unique without letter case (v154); outbound SCIM holds a holder's claim back (N-103).
+> A source test (`email_writers_gate.rs`) lists every writer.
+>
+> Failed before: `ta_01_a_self_changed_address_is_not_asserted_until_it_is_verified` and
+> `ta_01_a_reactor_patch_of_a_self_update_vouches_for_nothing` ("an address nobody vouched for was asserted");
+> `ta_01_an_update_validates_the_address_and_compares_it_without_case` and
+> `ta_01_a_malformed_or_taken_address_is_refused` (`' victim@example.com'`: 200, not 400); outbound SCIM
+> `ta_01_a_self_changed_address_is_held_back_until_it_is_verified` and `…_is_no_user_name_until_it_is_verified`.
+>
+> Not foreseen: the audit row of a `PUT /users/{id}` does not name the changed fields. The migration reads the row
+> of the notice to the previous address, which exists since 1.7.0 and only for a verified one; it counts the rest.
+
 **Origin:** F-01, M-1, M-2. **Where:** axiam. **Size:** L. **Model:** Opus (a trust decision that three protocols share, plus a migration).
 
 **Do:** Add the vouching source and time to the user row. Administrator, SCIM and directory writes and the verification set it; a self-service change clears it in the same write. Replace the three copies of the predicate (SAML IdP, SSF subject, CIBA mail) by one in `axiam-core`. Validate and trim the address on every update, and compare it without case for uniqueness; report existing collisions instead of failing the migration. Hold an unverified self-changed address back from outbound SCIM. Migrate per M-2. Amend D-25 and T-313.

@@ -399,6 +399,40 @@ pub const USER_COLUMNS: &[UserColumn] = &[
                sign-in links are deleted a grace period later. Both erasure \
                paths clear it. Not exported, like `directory_withdrawn_at`.",
     },
+    UserColumn {
+        name: "email_provenance",
+        erasure: Some(Erasure::ToNone),
+        export: None,
+        note: "M-1 (schema v153): who the address comes from, since when, and \
+               the address that is about, written only by the server in the \
+               statement that writes the address. Both erasure paths clear it. \
+               Not exported: it repeats `email` and says which system wrote it.",
+    },
+    UserColumn {
+        name: "email_folded",
+        erasure: None,
+        export: None,
+        note: "TA-01 (schema v153): `email` without letter case, which the \
+               address lookups read. Derived by the schema on every write of \
+               the row, so the erasure's replacement address replaces it too.",
+    },
+    UserColumn {
+        name: "email_collision",
+        erasure: Some(Erasure::ToNone),
+        export: None,
+        note: "TA-01 (schema v153): `email_folded` of an account whose address \
+               another account already held when the unique index came. Written \
+               only by that upgrade; both erasure paths clear it. Not exported: \
+               it says something about another account.",
+    },
+    UserColumn {
+        name: "email_key",
+        erasure: None,
+        export: None,
+        note: "TA-01 (schema v153): `email_folded` again, under the unique \
+               index, or nothing for an address that another account already \
+               held when the index came. Derived like `email_folded`.",
+    },
 ];
 
 /// What erasing an account does to a store outside the `user` row.
@@ -602,7 +636,9 @@ mod tests {
              federation_provisioned_at = NONE, \
              no_password_version = NONE, \
              directory_withdrawn_at = NONE, \
-             directory_missing_since = NONE"
+             directory_missing_since = NONE, \
+             email_provenance = NONE, \
+             email_collision = NONE"
         );
     }
 

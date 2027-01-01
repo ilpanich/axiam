@@ -2812,7 +2812,7 @@ async fn erasing_an_account_leaves_an_older_namesakes_certificate_alone() {
         .create(CreateUser {
             tenant_id,
             username: "Alice".into(),
-            email: "ALICE@example.com".into(),
+            email: "namesake@example.com".into(),
             password: test_password(),
             metadata: None,
         })

@@ -41,6 +41,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Importing SAML service-provider metadata no longer takes seconds of CPU for a document with many
   `AssertionConsumerService` elements without an `index`: the time grew with the square of their number. The
   indexes assigned are unchanged, and the import now runs off the request workers.
+- **Breaking.** An address that the holder of an account changed is no longer passed on as theirs until they
+  verify it. Until now an active account was enough: a user could enter somebody else's address and sign in
+  as that person at a SAML service provider that identifies people by email. It is now left out of the SAML
+  `NameID` and `email` attribute, of security events (SSF), of the CIBA approval mail and of outbound SCIM,
+  whose other attributes are still sent. An address written by an administrator, by SCIM or by the directory
+  counts at once, as before; administrators who change their own address verify it like anybody else. The
+  upgrade looks in the audit log for addresses changed this way and asks for their verification. Schema
+  migrations v153 and v154; see the
+  [upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100).
+- **Breaking.** Two accounts of a tenant can no longer have addresses that differ only in letter case or
+  surrounding spaces, and an account is found by its address in any letter case. Existing pairs stay and are
+  named in the server log. A changed address is checked when it is written, over REST and SCIM: a malformed
+  one, or one with spaces around it, is answered with `400`.
 
 ## [1.9.0] - 2026-12-31
 

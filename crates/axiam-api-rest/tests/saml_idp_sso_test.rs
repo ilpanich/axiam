@@ -37,6 +37,7 @@ use axiam_api_rest::state::AppState;
 use axiam_api_rest::{RateLimitConfig, RouteOptions, register_api_v1_routes_with};
 use axiam_auth::config::AuthConfig;
 use axiam_core::ca_keys::{CaKeyCustody, StoredCaKey};
+use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::group::CreateGroup;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::saml_idp_credential::{
@@ -185,6 +186,7 @@ async fn create_user(
             user.id,
             UpdateUser {
                 status: Some(status),
+                email_vouched_by: Some(EmailSource::Administrator),
                 ..Default::default()
             },
         )
@@ -2170,4 +2172,288 @@ async fn r110w2_03_assertion_signing_answers_the_retry_page_when_the_crypto_gate
         200,
         "served once a permit is free"
     );
+}
+
+// ---------------------------------------------------------------------------
+// TA-01 (F-01): who vouched for the address decides, not the account's status
+// ---------------------------------------------------------------------------
+
+const SP_MAIL: &str = "https://mail-keyed.example.test/metadata";
+const ACS_MAIL: &str = "https://mail-keyed.example.test/saml/acs";
+const NAME_ID_REFUSED: &str = "urn:oasis:names:tc:SAML:2.0:status:InvalidNameIDPolicy";
+
+/// Two service providers: one with a pairwise `NameID` and the address as an
+/// attribute, one keyed on the address itself.
+async fn register_mail_sps(w: &World) {
+    register_sp(w, sp_input()).await;
+    register_sp(
+        w,
+        SamlServiceProviderInput {
+            entity_id: SP_MAIL.into(),
+            name_id_format: NameIdFormat::EmailAddress,
+            acs_urls: vec![AcsEndpoint {
+                url: ACS_MAIL.into(),
+                binding: SamlBinding::HttpPost,
+                index: 0,
+                is_default: true,
+            }],
+            ..sp_input()
+        },
+    )
+    .await;
+}
+
+/// `PUT /api/v1/users/{target}` as `username`, over a console session.
+async fn put_user(
+    app: &impl TestApp,
+    w: &World,
+    username: &str,
+    target: Uuid,
+    body: serde_json::Value,
+) -> u16 {
+    let login = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/login")
+        .set_json(serde_json::json!({
+            "tenant_id": w.tenant_id,
+            "org_id": w.org_id,
+            "username_or_email": username,
+            "password": test_password(),
+        }))
+        .to_request();
+    let resp = test::call_service(app, login).await;
+    assert_eq!(resp.status().as_u16(), 200, "the sign-in must succeed");
+    let cookie = |name: &str| {
+        resp.response()
+            .cookies_0_18()
+            .find(|c| c.name() == name)
+            .map(|c| c.value().to_owned())
+            .expect("a session cookie")
+    };
+    let (access, csrf) = (cookie("axiam_access"), cookie("axiam_csrf"));
+    let req = test::TestRequest::put()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!("/api/v1/users/{target}"))
+        .insert_header((
+            "Cookie",
+            format!("axiam_access={access}; axiam_csrf={csrf}"),
+        ))
+        .insert_header(("X-CSRF-Token", csrf))
+        .set_json(body)
+        .to_request();
+    test::call_service(app, req).await.status().as_u16()
+}
+
+/// The address of `user` is verified through the mailed link.
+async fn verify_address(app: &impl TestApp, w: &World, user_id: Uuid) {
+    let account = SurrealUserRepository::new(w.db.clone())
+        .get_by_id(w.tenant_id, user_id)
+        .await
+        .unwrap();
+    let (token, _) = w
+        .state
+        .mail
+        .email_verification_service
+        .initiate_verification(w.tenant_id, user_id, &account.email)
+        .await
+        .unwrap();
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/verify-email")
+        .set_json(serde_json::json!({ "tenant_id": w.tenant_id, "token": token }))
+        .to_request();
+    assert_eq!(test::call_service(app, req).await.status().as_u16(), 200);
+}
+
+/// What the two service providers of [`register_mail_sps`] are told about the
+/// address of `username`, who signs in for it.
+struct Asserted {
+    /// The answer at the email-keyed provider.
+    keyed: String,
+    /// The answer at the provider that maps the `mail` attribute.
+    attribute: String,
+}
+
+async fn asserted(app: &impl TestApp, w: &World, username: &str) -> Asserted {
+    let mut browser = Browser::default();
+    browser.sign_in(app, w, username).await;
+    Asserted {
+        keyed: sign_on(app, &mut browser, w.tenant_id, SP_MAIL).await,
+        attribute: sign_on(app, &mut browser, w.tenant_id, SP_ENTITY).await,
+    }
+}
+
+impl Asserted {
+    #[track_caller]
+    fn names(&self, address: &str) {
+        assert!(is_success(&self.keyed), "{:?}", status_of(&self.keyed));
+        assert!(self.keyed.contains(&format!(">{address}</saml:NameID>")));
+        assert!(is_success(&self.attribute));
+        assert!(self.attribute.contains(&format!(">{address}<")));
+    }
+
+    #[track_caller]
+    fn withholds(&self, address: &str) {
+        assert!(
+            status_of(&self.keyed).contains(&NAME_ID_REFUSED.to_owned()),
+            "an address nobody vouched for was asserted: {:?}",
+            status_of(&self.keyed)
+        );
+        assert!(!self.keyed.contains("Assertion"));
+        assert!(
+            is_success(&self.attribute),
+            "the pairwise sign-on is served"
+        );
+        for xml in [&self.keyed, &self.attribute] {
+            assert!(!xml.contains(address), "the address must not be released");
+        }
+        assert!(!self.attribute.contains(r#"Name="mail""#));
+    }
+}
+
+/// **F-01.** An active, verified user changes the own address and keeps the
+/// session. The new address is a claim until its link is followed: no email
+/// `NameID`, no email attribute. (The checker allows everything here, so the
+/// caller is an administrator too: changing one's own address is self-service
+/// for an administrator as well.)
+#[actix_rt::test]
+async fn ta_01_a_self_changed_address_is_not_asserted_until_it_is_verified() {
+    let w = world().await;
+    register_mail_sps(&w).await;
+    let app = app!(w);
+    verify_address(&app, &w, w.user_id).await;
+    asserted(&app, &w, "alice").await.names("alice@example.com");
+
+    let change = serde_json::json!({
+        "email": "victim@corp.test",
+        "current_password": test_password(),
+    });
+    assert_eq!(put_user(&app, &w, "alice", w.user_id, change).await, 200);
+    asserted(&app, &w, "alice")
+        .await
+        .withholds("victim@corp.test");
+
+    // Repeating the address changes nothing about it.
+    let repeat = serde_json::json!({ "email": "victim@corp.test" });
+    assert_eq!(put_user(&app, &w, "alice", w.user_id, repeat).await, 200);
+    asserted(&app, &w, "alice")
+        .await
+        .withholds("victim@corp.test");
+
+    verify_address(&app, &w, w.user_id).await;
+    asserted(&app, &w, "alice").await.names("victim@corp.test");
+    let repeat = serde_json::json!({ "email": "victim@corp.test" });
+    assert_eq!(put_user(&app, &w, "alice", w.user_id, repeat).await, 200);
+    asserted(&app, &w, "alice").await.names("victim@corp.test");
+}
+
+/// The other half of the decision: an administrator's change still works at
+/// once, verified or not.
+#[actix_rt::test]
+async fn ta_01_an_address_written_by_an_administrator_is_asserted_at_once() {
+    let w = world().await;
+    register_mail_sps(&w).await;
+    create_user(&w.db, w.tenant_id, "admin", UserStatus::Active).await;
+    let app = app!(w);
+    let change = serde_json::json!({ "email": "alice.new@example.com" });
+    assert_eq!(put_user(&app, &w, "admin", w.user_id, change).await, 200);
+    let account = SurrealUserRepository::new(w.db.clone())
+        .get_by_id(w.tenant_id, w.user_id)
+        .await
+        .unwrap();
+    assert!(
+        account.email_verified_at.is_none(),
+        "an administrator's word is no verification"
+    );
+    asserted(&app, &w, "alice")
+        .await
+        .names("alice.new@example.com");
+}
+
+/// N-047 and the uniqueness half of F-01: an update is held to the format a
+/// creation is, and an address is the same one in any case.
+#[actix_rt::test]
+async fn ta_01_an_update_validates_the_address_and_compares_it_without_case() {
+    let w = world().await;
+    create_user(&w.db, w.tenant_id, "victim", UserStatus::Active).await;
+    let app = app!(w);
+    let before = SurrealUserRepository::new(w.db.clone())
+        .get_by_id(w.tenant_id, w.user_id)
+        .await
+        .unwrap();
+    for (address, expected) in [
+        (" victim@example.com", 400),
+        ("victim@example.com\t", 400),
+        ("victim@exam ple.com", 400),
+        ("not-an-address", 400),
+        ("VICTIM@Example.com", 409),
+        ("victim@example.com", 409),
+    ] {
+        let change = serde_json::json!({
+            "email": address,
+            "current_password": test_password(),
+        });
+        assert_eq!(
+            put_user(&app, &w, "alice", w.user_id, change).await,
+            expected,
+            "{address:?}"
+        );
+    }
+    let after = SurrealUserRepository::new(w.db.clone())
+        .get_by_id(w.tenant_id, w.user_id)
+        .await
+        .unwrap();
+    assert_eq!(after.email, before.email);
+}
+
+/// A `user.pre_update` reactor that rewrites the address.
+struct RewritesTheAddress(&'static str);
+
+impl axiam_core::models::reactor::DynReactorGate for RewritesTheAddress {
+    fn intercept_dyn<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        event: &'static str,
+        _payload: serde_json::Value,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = axiam_core::models::reactor::ReactorOutcome>
+                + Send
+                + 'a,
+        >,
+    > {
+        use axiam_core::models::reactor::ReactorOutcome;
+        let outcome = if event == "user.pre_update" {
+            ReactorOutcome::Mutate {
+                patch: BTreeMap::from([("email".to_owned(), self.0.to_owned())]),
+            }
+        } else {
+            ReactorOutcome::Allow
+        };
+        Box::pin(std::future::ready(outcome))
+    }
+
+    fn can_dispatch_dyn(&self) -> bool {
+        true
+    }
+}
+
+/// A reactor's patch belongs to the request it patches: an address it puts into
+/// a self update is as unproven as one the user typed, and is held to the same
+/// format.
+#[actix_rt::test]
+async fn ta_01_a_reactor_patch_of_a_self_update_vouches_for_nothing() {
+    for (patched, status) in [("victim@corp.test", 200), ("not-an-address", 400)] {
+        let mut w = world().await;
+        register_mail_sps(&w).await;
+        let mut state = AppState::clone(&w.state);
+        state.events.reactor_gate = Arc::new(RewritesTheAddress(patched));
+        w.state = web::Data::new(state);
+        let app = app!(w);
+        let change = serde_json::json!({ "metadata": { "display_name": "Alice" } });
+        assert_eq!(put_user(&app, &w, "alice", w.user_id, change).await, status);
+        if status == 200 {
+            asserted(&app, &w, "alice").await.withholds(patched);
+        }
+    }
 }

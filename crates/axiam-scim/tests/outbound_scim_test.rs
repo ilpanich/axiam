@@ -1718,3 +1718,125 @@ async fn a_group_reporting_ten_thousand_and_one_members_dead_letters_with_the_fi
         Some("the group has more members than a push carries")
     );
 }
+
+// ---------------------------------------------------------------------------
+// TA-01 (F-01, N-103): an address nobody vouched for stays here
+// ---------------------------------------------------------------------------
+
+/// A self-service change of address, together with a name the mapping carries.
+/// Nobody is named as vouching for the address.
+async fn claims(w: &World, user_id: Uuid, address: &str) {
+    w.users
+        .update(
+            w.tenant_id,
+            user_id,
+            UpdateUser {
+                email: Some(address.into()),
+                email_verified_at: Some(None),
+                metadata: Some(json!({"scim": {"givenName": "Alicia"}})),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// The owner follows the link that was mailed to the new address.
+async fn verifies(w: &World, user_id: Uuid, address: &str) {
+    use axiam_core::models::email_verification::EmailVerificationRedemption;
+    use axiam_core::repository::EmailVerificationTokenRepository;
+    let hash = format!("hash-{}", Uuid::new_v4().simple());
+    axiam_db::repository::SurrealEmailVerificationTokenRepository::new(w.db.clone())
+        .create(
+            axiam_core::models::email_verification::CreateEmailVerificationToken {
+                tenant_id: w.tenant_id,
+                user_id,
+                email: address.into(),
+                token_hash: hash.clone(),
+                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        w.users
+            .redeem_email_verification(w.tenant_id, &hash)
+            .await
+            .unwrap(),
+        EmailVerificationRedemption::Verified { .. }
+    ));
+}
+
+/// The claimed address is held back and every other field still flows; the
+/// verified address follows on its own.
+#[actix_rt::test]
+async fn ta_01_a_self_changed_address_is_held_back_until_it_is_verified() {
+    let w = World::new().await;
+    let (_target, user) = synced_user(&w, |_| {}).await;
+    claims(&w, user.id, "victim@corp.test").await;
+    assert!(all_delivered(&w.sync().await));
+    let patches = w.server.requests_of("PATCH", "/scim/v2/Users/");
+    assert_eq!(patches.len(), 1);
+    let ops = operations(&patches[0].body);
+    assert!(ops.contains(&("name.givenName".to_owned(), json!("Alicia"))));
+    assert!(
+        !ops.iter().any(|(path, _)| path == "emails"),
+        "the claimed address was sent downstream: {ops:?}"
+    );
+
+    w.server.clear_requests();
+    verifies(&w, user.id, "victim@corp.test").await;
+    assert!(all_delivered(&w.sync().await));
+    let patches = w.server.requests_of("PATCH", "/scim/v2/Users/");
+    assert_eq!(patches.len(), 1, "the verification is reported");
+    assert!(operations(&patches[0].body).contains(&(
+        "emails".to_owned(),
+        json!([{"value": "victim@corp.test", "primary": true}])
+    )));
+}
+
+/// Where the address is the downstream's `userName`, it is held back there too.
+#[actix_rt::test]
+async fn ta_01_a_self_changed_address_is_no_user_name_until_it_is_verified() {
+    use axiam_core::models::scim_target::UserNameSource;
+    let w = World::new().await;
+    let (_target, user) = synced_user(&w, |t| t.user_name_from = UserNameSource::Email).await;
+    claims(&w, user.id, "victim@corp.test").await;
+    assert!(all_delivered(&w.sync().await));
+    let patches = w.server.requests_of("PATCH", "/scim/v2/Users/");
+    assert_eq!(patches.len(), 1);
+    let ops = operations(&patches[0].body);
+    assert!(ops.contains(&("name.givenName".to_owned(), json!("Alicia"))));
+    assert!(
+        !ops.iter()
+            .any(|(path, _)| path == "emails" || path == "userName"),
+        "the claimed address was sent downstream: {ops:?}"
+    );
+
+    // A downstream that does not hold the account yet needs a userName, so the
+    // account is created there once its address is vouched for.
+    let late = w
+        .add_target(|t| {
+            t.name = "Second".into();
+            t.user_name_from = UserNameSource::Email;
+        })
+        .await;
+    w.server.clear_requests();
+    use axiam_core::outbound::OutboundPublisher;
+    w.queue
+        .enqueue(&reference_message(
+            w.tenant_id,
+            late.id,
+            ScimResourceType::User,
+            user.id,
+        ))
+        .await
+        .unwrap();
+    assert!(all_delivered(&w.sync().await));
+    assert!(w.server.requests_of("POST", "/scim/v2/Users").is_empty());
+    verifies(&w, user.id, "victim@corp.test").await;
+    assert!(all_delivered(&w.sync().await));
+    let posts = w.server.requests_of("POST", "/scim/v2/Users");
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].body["userName"], "victim@corp.test");
+}

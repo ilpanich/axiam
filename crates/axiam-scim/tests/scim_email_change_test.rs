@@ -194,6 +194,11 @@ async fn user_with_role(w: &World, role_name: &str) -> Uuid {
         )
         .await
         .unwrap();
+    give_role(w, user.id, role_name).await;
+    user.id
+}
+
+async fn give_role(w: &World, user_id: Uuid, role_name: &str) {
     let role_repo = SurrealRoleRepository::new(w.db.clone());
     let role = role_repo
         .list(
@@ -211,10 +216,9 @@ async fn user_with_role(w: &World, role_name: &str) -> Uuid {
         .find(|r| r.name == role_name)
         .unwrap_or_else(|| panic!("default role `{role_name}` not seeded"));
     role_repo
-        .assign_to_user(w.tenant_id, user.id, role.id, AssignmentScope::global())
+        .assign_to_user(w.tenant_id, user_id, role.id, AssignmentScope::global())
         .await
         .unwrap();
-    user.id
 }
 
 /// An active user whose address [`OLD`] is verified, and the world around it.
@@ -829,6 +833,80 @@ async fn the_link_locks_the_account_against_scim() {
             let told = if outcome == "restore_previous" { 2 } else { 1 };
             assert_eq!(notices(&f).len(), told, "{outcome}");
             assert_eq!(user.email_verified_at.is_some(), told == 1, "{outcome}");
+        }
+    }
+}
+
+/// TA-01 (N-047): an address written through SCIM is held to the format every
+/// other address is, and a value that merely looks like another account's
+/// address is refused.
+#[actix_rt::test]
+async fn ta_01_a_malformed_or_taken_address_is_refused() {
+    for put in [true, false] {
+        let f = Fixture::new().await;
+        SurrealUserRepository::new(f.w.db.clone())
+            .create(CreateUser {
+                tenant_id: f.w.tenant_id,
+                username: "victim".into(),
+                email: "victim@example.com".into(),
+                password: axiam_test_support::test_password(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+        for (address, expected) in [
+            (" victim@example.com", 400),
+            ("not-an-address", 400),
+            ("Victim@Example.com", 409),
+        ] {
+            let (status, body) = f.write(put, address).await;
+            assert_eq!(status, expected, "put={put} {address:?}: {body}");
+        }
+        assert_eq!(f.user().await.email, OLD);
+        assert!(f.sent().is_empty(), "nobody is mailed");
+    }
+}
+
+/// TA-01 (M-1): the provider vouches for an address it writes into somebody's
+/// account, but nobody does for one a token writes into the account it is
+/// bound to: that is a change of one's own address.
+#[actix_rt::test]
+async fn ta_01_the_provider_vouches_for_an_address_unless_the_account_is_its_own() {
+    for put in [true, false] {
+        for own in [false, true] {
+            let f = Fixture::new().await;
+            let caller = if own {
+                give_role(&f.w, f.target, "admin").await;
+                f.target
+            } else {
+                user_with_role(&f.w, "admin").await
+            };
+            for _ in 0..2 {
+                let req = if put {
+                    test::TestRequest::put().set_json(json!({
+                        "userName": "worker",
+                        "active": true,
+                        "emails": [{ "value": NEW, "primary": true }],
+                    }))
+                } else {
+                    test::TestRequest::patch().set_json(json!({
+                        "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                        "Operations": [{
+                            "op": "replace",
+                            "path": "emails",
+                            "value": [{ "value": NEW, "primary": true }],
+                        }],
+                    }))
+                };
+                let (status, body) = f.send_as(req, caller, Some(Uuid::new_v4())).await;
+                assert_eq!(status, 200, "put={put} own={own}: {body}");
+                let user = f.user().await;
+                assert_eq!(user.email, NEW);
+                assert!(user.email_verified_at.is_none());
+                // The second write repeats the address and changes nothing.
+                assert_eq!(user.email_is_vouched_for(), !own, "put={put}");
+                assert_eq!(user.email_is_unproven_claim(), own, "put={put}");
+            }
         }
     }
 }

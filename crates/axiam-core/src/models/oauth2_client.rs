@@ -1066,6 +1066,10 @@ impl DcrRegistrationReplacement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayedCode {
     pub session_id: Uuid,
+    /// The user the code was issued for, whose session it is.
+    pub user_id: Uuid,
+    /// The lineage of that session; `None` on a row from before 1.10.0.
+    pub lineage_id: Option<Uuid>,
     /// The PKCE `code_challenge` (S256) the code carried, if any.
     pub code_challenge: Option<String>,
     /// The RFC 9449 section 10 DPoP key thumbprint the code was bound to, if any.
@@ -1382,6 +1386,17 @@ pub struct CreateRefreshToken {
 // ---------------------------------------------------------------------------
 // Device Authorization Grant (RFC 8628) — B2
 // ---------------------------------------------------------------------------
+
+/// What became of a user's approval of a device (TA-61).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceApproval {
+    /// The grant is approved.
+    Recorded,
+    /// No such code, or it is expired or already decided.
+    NotPending,
+    /// The session it was given in has ended; the grant is still undecided.
+    SessionEnded,
+}
 
 /// Where a device-authorization request has got to.
 ///

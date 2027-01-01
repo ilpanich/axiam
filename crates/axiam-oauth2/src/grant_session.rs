@@ -18,9 +18,13 @@
 //! 1.10.0 has no lineage; it is looked up through
 //! [`SessionRepository::lineage_of`]. A datastore error refuses.
 //!
+//! A native sign-in creates its session itself, so it makes only the second
+//! check (TA-61).
+//!
 //! The device grant names no session. Its row is deleted by the revocations
-//! instead, and `DeviceAuthorizationService::poll` looks for the row again
-//! after the write.
+//! instead, and `DeviceAuthorizationService::poll_at` looks for the row again
+//! after the write. An approval under way meanwhile is recorded only while the
+//! approver's session is live (`DeviceGrantRepository::approve_in_session`).
 
 use std::time::Duration;
 

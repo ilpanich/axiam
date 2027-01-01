@@ -2152,6 +2152,13 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   `max_certificate_validity_days` metadata is above 730, or if organization or tenant settings hold short
   values that you never expected to apply: check them first.
 
+- **Replayed codes.** A replayed authorization code now also ends a console session that was refreshed since the
+  code was issued, with the refresh tokens of every application signed in through it, and their back-channel
+  logouts are sent. A redeemed device code that comes again writes one audit row, `oauth2.device_code_replayed`
+  ([what it means](../api/device-flow.md#a-device-code-used-twice)). Adds schema v165. **Act** if an application
+  of yours sends a code twice, for example after a timeout: its users are now signed out every time. **Act** if
+  an alert matches every `oauth2.*_replayed` action: a device that lost the answer to its last poll causes this
+  row too.
 
 ### Who vouches for an email address
 
@@ -6182,10 +6189,10 @@ before a refresh ends the console session that is live now, and back-channel
 logout reaches every client that joined, each with the `sid` it was issued.
 Nothing outside the sign-in is reached. No setting. A console session that
 refreshed *before* the upgrade has already lost the id its older grants name;
-those end as before (expiry, `/oauth2/revoke`, a user-wide revocation). The
-replay revocations ([What "the session" covers](#refresh-token-replay-revokes-the-session-g-c-818)
-above, and an authorization-code replay) keep their per-session scope; see
-`docs/api/logout.md`.
+those end as before (expiry, `/oauth2/revoke`, a user-wide revocation). Since
+1.10.0 an authorization-code replay ends the lineage too; a refresh-token replay
+([What "the session" covers](#refresh-token-replay-revokes-the-session-g-c-818)
+above) keeps its per-session scope. See `docs/api/logout.md`.
 
 ## Session revocation feed (optional, T-39 / T-143)
 

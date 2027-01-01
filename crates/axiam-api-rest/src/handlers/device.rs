@@ -48,9 +48,13 @@
 //! OWASP bar rather than the code length alone.
 
 use actix_web::{HttpResponse, web};
+use axiam_core::error::AxiamError;
+use axiam_core::models::oauth2_client::DeviceApproval;
+use axiam_core::repository::SessionRepository;
 use serde::{Deserialize, Serialize};
 use surrealdb::Connection;
 
+use crate::error::AxiamApiError;
 use crate::extractors::auth::ConsoleSignIn;
 use crate::extractors::body::DeferredJson;
 use crate::state::AppState;
@@ -133,6 +137,13 @@ pub async fn verify<C: Connection + Clone>(
     }
 }
 
+/// The answer of the authentication itself to a token whose session has ended.
+fn session_ended() -> HttpResponse {
+    HttpResponse::from_error(AxiamApiError::from(AxiamError::AuthenticationFailed {
+        reason: "session revoked or expired".into(),
+    }))
+}
+
 /// Record the user's approval or refusal.
 #[utoipa::path(
     post,
@@ -156,12 +167,36 @@ pub async fn decide<C: Connection + Clone>(
         Err(refusal) => return HttpResponse::from_error(refusal),
     };
     let body = body.into_inner();
-    match state
-        .oauth2
-        .device_authorization_service
-        .decide(user.tenant_id, &body.user_code, body.approved, user.user_id)
-        .await
-    {
+    let service = &state.oauth2.device_authorization_service;
+    let decided = if body.approved {
+        // TA-61 — the session may have ended since this request was
+        // authenticated, here or while the approval is written.
+        let session = match state
+            .session_repo
+            .get_by_id(user.principal_tenant_id, user.session_id)
+            .await
+        {
+            Ok(session) if session.user_id == user.user_id => session,
+            Ok(_) | Err(AxiamError::NotFound { .. }) => return session_ended(),
+            Err(e) => {
+                tracing::error!(error = %e, "the device approval could not read the session");
+                return HttpResponse::InternalServerError().finish();
+            }
+        };
+        match service
+            .approve(user.tenant_id, &body.user_code, &session)
+            .await
+        {
+            Ok(DeviceApproval::SessionEnded) => return session_ended(),
+            Ok(outcome) => Ok(outcome == DeviceApproval::Recorded),
+            Err(e) => Err(e),
+        }
+    } else {
+        service
+            .refuse(user.tenant_id, &body.user_code, user.user_id)
+            .await
+    };
+    match decided {
         Ok(ok) => HttpResponse::Ok().json(DecideResponse { ok }),
         Err(e) => {
             tracing::error!(error = %e, "device decision failed");

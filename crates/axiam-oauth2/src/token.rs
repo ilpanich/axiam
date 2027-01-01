@@ -2364,9 +2364,9 @@ where
     /// live, so invalidating the session left the refresh token the code
     /// minted — and every other refresh token issued under the same session,
     /// to this client or a sibling — able to mint fresh access tokens. They
-    /// are revoked with [`RefreshTokenRepository::revoke_all_for_session`], the
-    /// scope a refused refresh-token replay (G-C) and a logout (D-N39) use:
-    /// that session's tokens for every client, and nothing wider. A token
+    /// are revoked with [`RefreshTokenRepository::revoke_all_for_lineage`], the
+    /// scope of a logout (D-N39, D-N43): the tokens of that sign-in for every
+    /// client, and nothing wider. A token
     /// revoked here is not stamped `rotated_at`, so presenting it later is a
     /// stale credential, not a refresh-token replay.
     ///
@@ -2455,8 +2455,26 @@ where
         // refresh-token replay (G-C) and a logout (D-N39) already do. The two
         // writes are attempted independently, so one failing does not stop
         // the other, and the outcome is named in G-C's vocabulary.
-        let invalidated = match self.session_repo.invalidate(tenant_id, session_id).await {
-            Ok(()) => true,
+        //
+        // TA-61: the scope is the session's lineage, as at a logout. The row the
+        // code names is gone after the first console refresh. A lineage that
+        // cannot be read leaves the code's own session id.
+        let lineage = match replayed.lineage_id {
+            Some(lineage_id) => Ok(lineage_id),
+            None => self
+                .session_repo
+                .lineage_of(tenant_id, session_id)
+                .await
+                .map(|l| l.map_or(session_id, |l| l.lineage_id)),
+        };
+        let lineage_id = *lineage.as_ref().unwrap_or(&session_id);
+        let own = self.session_repo.invalidate(tenant_id, session_id).await;
+        let rest = self
+            .session_repo
+            .invalidate_lineage(tenant_id, lineage_id, replayed.user_id, Some(session_id))
+            .await;
+        let invalidated = match own.and(rest).and(lineage) {
+            Ok(_) => true,
             Err(e) => {
                 tracing::error!(
                     error = %e,
@@ -2470,7 +2488,7 @@ where
         };
         let revoked = match self
             .refresh_token_repo
-            .revoke_all_for_session(tenant_id, session_id)
+            .revoke_all_for_lineage(tenant_id, lineage_id, session_id)
             .await
         {
             Ok(count) => Some(count),

@@ -207,6 +207,7 @@ pub type DeviceAuthorizationServiceT<C> = DeviceAuthorizationService<
     SurrealDeviceGrantRepository<C>,
     SurrealRefreshTokenRepository<C>,
     SurrealUserRepository<C>,
+    SurrealAuditLogRepository<C>,
 >;
 
 /// G-7 — the CIBA service: `bc-authorize` and the approval API T23.7.2's
@@ -885,6 +886,7 @@ impl<C: Connection + Clone> AppState<C> {
             device_grant_repo.clone(),
             refresh_token_repo.clone(),
             user_repo.clone(),
+            SurrealAuditLogRepository::new(db.clone()),
             auth_config.clone(),
             2_592_000,
             verification_uri,

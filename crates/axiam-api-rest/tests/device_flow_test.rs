@@ -818,6 +818,240 @@ async fn ta07_a_device_grant_voided_with_the_refresh_token_write_revokes_it() {
 }
 
 // ---------------------------------------------------------------------------
+// TA-61 (R-05, R-08) — an approval overtaken by a revocation, a code used twice
+// ---------------------------------------------------------------------------
+
+/// `POST /api/v1/device/decide`: `(status, ok)`.
+macro_rules! decide_device {
+    ($app:expr, $token:expr, $user_code:expr, $approved:expr) => {{
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/device/decide")
+            .insert_header(("Authorization", format!("Bearer {}", $token)))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+            .set_json(serde_json::json!({"user_code": $user_code, "approved": $approved}))
+            .to_request();
+        let resp = test::call_service(&$app, req).await;
+        let status = resp.status().as_u16();
+        let body = test::read_body(resp).await;
+        let body = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+        (status, body["ok"].as_bool())
+    }};
+}
+
+/// The approval passed authentication (this app registers no session
+/// validator, so the token stands for a request that is past it), then every
+/// session of the user ended and the voiding pass ran, then the approval is
+/// written. It grants nothing, and the same user can still decide afresh.
+#[actix_web::test]
+async fn ta61_an_approval_overtaken_by_an_mfa_reset_grants_nothing() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let (device_code, user_code) =
+        seed_grant_with_interval(&f, DeviceGrantStatus::Pending, 600, 0).await;
+    let token = token_in_session(&f, live_session(&f.db, f.tenant_id, f.user_id).await);
+    AppState::for_test(f.db.clone(), f.auth.clone())
+        .mfa_method_service
+        .reset_mfa(f.tenant_id, f.user_id)
+        .await
+        .unwrap();
+
+    assert_eq!(decide_device!(app, token, user_code, true), (401, None));
+    let (status, body) = post_token!(app, f.tenant_id, poll_body(&f.client_id, &device_code));
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("authorization_pending")),
+        "minted after the reset"
+    );
+    assert_eq!(refresh_token_rows(&f).await, 0);
+
+    // The interval has passed.
+    run(&f, "UPDATE device_grant SET last_polled_at = NONE").await;
+    let token = token_in_session(&f, live_session(&f.db, f.tenant_id, f.user_id).await);
+    assert_eq!(
+        decide_device!(app, token, user_code, true),
+        (200, Some(true))
+    );
+    let (status, body) = post_token!(app, f.tenant_id, poll_body(&f.client_id, &device_code));
+    assert_eq!(
+        status, 200,
+        "a decision taken after the reset stands: {body}"
+    );
+}
+
+/// The same while the approval is being written: the event ends the session in
+/// the transaction of the approval's first write, after the handler looked the
+/// session up. With the voiding pass in the same gap the grant itself is gone.
+#[actix_web::test]
+async fn ta61_an_approval_overtaken_while_it_is_written_grants_nothing() {
+    for (revocation, decided, polled) in [
+        (
+            "DELETE session WHERE user_id = $after.user_id",
+            (401, None),
+            "authorization_pending",
+        ),
+        (
+            "DELETE session WHERE user_id = $after.user_id; \
+             DELETE device_grant WHERE user_id = $after.user_id",
+            (401, None),
+            "invalid_grant",
+        ),
+    ] {
+        let f = setup().await;
+        let app = test_app!(f);
+        let (device_code, user_code) =
+            seed_grant_with_interval(&f, DeviceGrantStatus::Pending, 600, 0).await;
+        let token = token_in_session(&f, live_session(&f.db, f.tenant_id, f.user_id).await);
+        run(
+            &f,
+            &format!(
+                "DEFINE EVENT ta61_race ON TABLE device_grant \
+                 WHEN $event = 'UPDATE' AND $before.user_id IS NONE AND $after.user_id != NONE \
+                 THEN {{ {revocation}; }}"
+            ),
+        )
+        .await;
+        assert_eq!(decide_device!(app, token, user_code, true), decided);
+        let (_, body) = post_token!(app, f.tenant_id, poll_body(&f.client_id, &device_code));
+        assert_eq!(body["error"], polled, "{revocation}");
+        assert_eq!(refresh_token_rows(&f).await, 0, "{revocation}");
+    }
+}
+
+/// An approval under way names its user before it asks for the session, so the
+/// voiding pass that follows the end of the sessions finds the grant.
+#[actix_web::test]
+async fn ta61_the_voiding_pass_finds_an_approval_under_way() {
+    use axiam_core::repository::RefreshTokenRepository;
+
+    let f = setup().await;
+    let (device_code, user_code) = seed_grant(&f, DeviceGrantStatus::Pending, 600).await;
+    let token = token_in_session(&f, live_session(&f.db, f.tenant_id, f.user_id).await);
+    let app = test_app!(f);
+    // The approval stops between its two writes, with the session still live.
+    run(
+        &f,
+        "DEFINE EVENT ta61_stop ON TABLE device_grant \
+         WHEN $event = 'UPDATE' AND $after.status = 'approved' THEN { THROW 'stopped here'; }",
+    )
+    .await;
+    assert_eq!(decide_device!(app, token, user_code, true), (500, None));
+    axiam_db::repository::SurrealRefreshTokenRepository::new(f.db.clone())
+        .revoke_all_for_user(f.tenant_id, f.user_id)
+        .await
+        .unwrap();
+    let left = SurrealDeviceGrantRepository::new(f.db.clone())
+        .get_by_device_code_hash(f.tenant_id, &hash_device_code(&device_code))
+        .await
+        .unwrap();
+    assert!(left.is_none(), "{left:?}");
+}
+
+/// A suspension needs no more than it has: it deletes every device grant of
+/// the tenant, the undecided ones included, so a late approval finds none.
+#[actix_web::test]
+async fn ta61_an_approval_after_a_suspensions_pass_finds_no_grant() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let (_, user_code) = seed_grant(&f, DeviceGrantStatus::Pending, 600).await;
+    let token = token_in_session(&f, live_session(&f.db, f.tenant_id, f.user_id).await);
+    axiam_db::repository::SurrealRefreshTokenRepository::new(f.db.clone())
+        .revoke_all_for_tenant(f.tenant_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        decide_device!(app, token, user_code, true),
+        (200, Some(false))
+    );
+}
+
+/// A device code that was redeemed and comes again is in the tenant's audit
+/// log once, however often it comes, and without the code. The answers are
+/// those of RFC 8628.
+#[actix_web::test]
+async fn ta61_a_redeemed_device_code_presented_again_is_audited_once() {
+    let f = setup().await;
+    let app = test_app!(f);
+    // The regular interval: the first repetition is answered `slow_down`.
+    let (device_code, _) = seed_grant(&f, DeviceGrantStatus::Approved, 600).await;
+    let poll = poll_body(&f.client_id, &device_code);
+    let (status, _) = post_token!(app, f.tenant_id, poll);
+    assert_eq!(status, 200);
+    assert!(device_code_replays(&f).await.is_empty(), "the redemption");
+
+    for expected in ["slow_down", "invalid_grant", "invalid_grant"] {
+        let (status, body) = post_token!(app, f.tenant_id, poll);
+        assert_eq!((status, body["error"].as_str()), (400, Some(expected)));
+        // The interval has passed.
+        run(&f, "UPDATE device_grant SET last_polled_at = NONE").await;
+    }
+
+    let rows = device_code_replays(&f).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.tenant_id, f.tenant_id);
+    assert_eq!(row.actor_id, f.user_id);
+    assert_eq!(
+        row.outcome,
+        axiam_core::models::audit::AuditOutcome::Failure
+    );
+    assert_eq!(row.metadata["client_id"], f.client_id);
+    assert_eq!(row.metadata["response"], "refused");
+    assert_eq!(
+        row.metadata["cause"],
+        "retry_after_lost_response_or_copied_code"
+    );
+    assert!(row.metadata["previous_poll_at"].is_string(), "{row:?}");
+    let stored = serde_json::to_string(row).unwrap();
+    for secret in [device_code.clone(), hash_device_code(&device_code)] {
+        assert!(!stored.contains(&secret), "the row holds the code");
+    }
+}
+
+/// Neither polling on, nor a code of another client, is a repetition.
+#[actix_web::test]
+async fn ta61_other_refused_polls_write_no_replay_row() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let (pending, _) = seed_grant_with_interval(&f, DeviceGrantStatus::Pending, 600, 0).await;
+    let (denied, _) = seed_grant_with_interval(&f, DeviceGrantStatus::Denied, 600, 0).await;
+    for code in [
+        pending.as_str(),
+        pending.as_str(),
+        denied.as_str(),
+        "no-such-code",
+    ] {
+        let (status, _) = post_token!(app, f.tenant_id, poll_body(&f.client_id, code));
+        assert_eq!(status, 400);
+    }
+    let other = refreshing_client(&f, "ta61-other").await;
+    let (redeemed, _) = seed_grant_with_interval(&f, DeviceGrantStatus::Approved, 600, 0).await;
+    let (status, _) = post_token!(app, f.tenant_id, poll_body(&f.client_id, &redeemed));
+    assert_eq!(status, 200);
+    let (_, body) = post_token!(app, f.tenant_id, poll_body(&other, &redeemed));
+    assert_eq!(body["error"], "invalid_grant");
+    assert!(device_code_replays(&f).await.is_empty());
+}
+
+async fn device_code_replays(f: &Fixture) -> Vec<axiam_core::models::audit::AuditLogEntry> {
+    use axiam_core::repository::{AuditLogFilter, AuditLogRepository, Pagination};
+
+    axiam_db::repository::SurrealAuditLogRepository::new(f.db.clone())
+        .list(
+            f.tenant_id,
+            AuditLogFilter {
+                action: Some("oauth2.device_code_replayed".into()),
+                ..Default::default()
+            },
+            Pagination::default(),
+        )
+        .await
+        .unwrap()
+        .items
+}
+
+// ---------------------------------------------------------------------------
 // #635 (R101W3-01) — the grant authenticates its client
 // ---------------------------------------------------------------------------
 
@@ -2172,7 +2406,7 @@ async fn approving_lets_the_device_collect_its_tokens() {
     let f = setup().await;
     let app = test_app!(f);
     let (device_code, user_code) = seed_grant(&f, DeviceGrantStatus::Pending, 600).await;
-    let token = mint_token(&f);
+    let token = token_in_session(&f, live_session(&f.db, f.tenant_id, f.user_id).await);
 
     let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
@@ -2199,7 +2433,7 @@ async fn deciding_twice_reports_failure_rather_than_overwriting() {
     let f = setup().await;
     let app = test_app!(f);
     let (_, user_code) = seed_grant(&f, DeviceGrantStatus::Pending, 600).await;
-    let token = mint_token(&f);
+    let token = token_in_session(&f, live_session(&f.db, f.tenant_id, f.user_id).await);
 
     let decide = |approved: bool| {
         let token = token.clone();

@@ -95,6 +95,8 @@ logout ends the **lineage**, not only the row it was handed:
 - Back-channel logout notifies every client that joined the sign-in, each with
   the `sid` its own ID token carried.
 
+The replay of an authorization code ends the lineage in the same way since 1.10.0.
+
 Nothing outside the sign-in is reached: a lineage is learnt only from rows the
 server wrote for that user, and the user's other sign-ins (other browsers,
 other devices) are other lineages. The `sid` claim is unchanged — it still names

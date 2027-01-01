@@ -431,6 +431,8 @@ impl AuthorizationCodeRepository for MockCodeRepo {
             Ok(self.get.as_ref().and_then(|c| {
                 Some(ReplayedCode {
                     session_id: c.session_id?,
+                    user_id: c.user_id,
+                    lineage_id: c.lineage_id,
                     code_challenge: c.code_challenge.clone(),
                     dpop_jkt: c.dpop_jkt.clone(),
                 })

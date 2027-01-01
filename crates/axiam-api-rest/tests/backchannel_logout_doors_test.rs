@@ -19,7 +19,7 @@ use axiam_auth::token::{
     AUD_USER, hash_browser_session_token, hash_refresh_token, issue_access_token,
 };
 use axiam_core::models::oauth2_client::{
-    CreateOAuth2Client, CreateRefreshToken, CreateSessionClient,
+    CreateAuthorizationCode, CreateOAuth2Client, CreateRefreshToken, CreateSessionClient,
 };
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::password_reset::CreatePasswordResetToken;
@@ -32,9 +32,9 @@ use axiam_core::models::ssf::{
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
-    OAuth2ClientRepository, OrganizationRepository, PasswordResetTokenRepository,
-    RefreshTokenRepository, SessionClientRepository, SessionRepository, SettingsRepository,
-    SsfStreamRepository, TenantRepository, UserRepository,
+    AuthorizationCodeRepository, OAuth2ClientRepository, OrganizationRepository,
+    PasswordResetTokenRepository, RefreshTokenRepository, SessionClientRepository,
+    SessionRepository, SettingsRepository, SsfStreamRepository, TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
     SurrealOAuth2ClientRepository, SurrealOrganizationRepository,
@@ -790,4 +790,71 @@ async fn a_refresh_token_replay_tells_nobody() {
     assert!(!w.is_live(session.id).await, "the replay ended the session");
     tokio::time::sleep(Wait::from_millis(600)).await;
     assert!(w.told().await.is_empty());
+}
+
+/// TA-61 (R-05): a replayed authorization code ends the session behind it. The
+/// relying party and the SSF stream hear of it, also when the console refreshed
+/// the session since, under the `sid` the relying party holds.
+#[actix_rt::test]
+async fn a_code_replay_after_a_console_refresh_tells_the_relying_party_once() {
+    let (w, state, outbox) = transmitting().await;
+    let app = app!(w, state);
+    let first = w.joined().await;
+    let raw = format!("code-{}", Uuid::new_v4());
+    let hash = axiam_oauth2::authorize::hash_code(&raw);
+    let redirect_uri = "https://portal.example.com/cb";
+    let codes = axiam_db::repository::SurrealAuthorizationCodeRepository::new(w.db.clone());
+    codes
+        .create(CreateAuthorizationCode {
+            tenant_id: w.tenant,
+            client_id: w.client_id.clone(),
+            user_id: w.alice,
+            code_hash: hash.clone(),
+            redirect_uri: redirect_uri.into(),
+            scopes: vec!["openid".into()],
+            code_challenge: None,
+            code_challenge_method: None,
+            nonce: None,
+            session_id: Some(first.id),
+            lineage_id: Some(first.lineage_id),
+            auth_time: None,
+            acr: None,
+            amr: Vec::new(),
+            dpop_jkt: None,
+            requested_userinfo_claims: Vec::new(),
+            resource: None,
+            expires_at: Utc::now() + Duration::minutes(5),
+        })
+        .await
+        .unwrap();
+    codes
+        .consume(w.tenant, &hash, &w.client_id, redirect_uri)
+        .await
+        .unwrap();
+    assert!(w.sessions().consume(w.tenant, first.id).await.unwrap());
+    let refreshed = w.session(w.tenant, w.alice, Some(first.lineage_id)).await;
+
+    for _ in 0..2 {
+        let req = test::TestRequest::post()
+            .peer_addr(PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/oauth2/token?tenant_id={}", w.tenant))
+            .set_form([
+                ("grant_type", "authorization_code"),
+                ("code", raw.as_str()),
+                ("redirect_uri", redirect_uri),
+                ("client_id", w.client_id.as_str()),
+                ("client_secret", w.client_secret.as_str()),
+            ])
+            .to_request();
+        assert_eq!(test::call_service(&app, req).await.status(), 400);
+    }
+    assert!(!w.is_live(refreshed.id).await, "the session is ended");
+    let told = w.settled().await;
+    assert_eq!(told.len(), 1, "exactly one logout token: {told:?}");
+    assert_eq!(told[0]["sid"], first.id.to_string());
+    let mut revoked: Vec<String> = outbox.revoked().into_iter().map(|(id, _)| id).collect();
+    revoked.sort();
+    let mut expected = vec![first.id.to_string(), refreshed.id.to_string()];
+    expected.sort();
+    assert_eq!(revoked, expected);
 }

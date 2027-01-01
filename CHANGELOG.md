@@ -204,6 +204,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   encryption used to. `key_algorithm` of a new certificate and `algorithm` of a new OpenPGP key may be left out and default
   to P-384 and RSA-4096, and Ed25519 shows a warning: NIST ends new signatures with it after 2027-12-31. Adds schema
   migration v163 (#1109).
+- The last gaps in ending grants are closed. A native sign-in (provider ID token) whose session was ended while it
+  was still being answered kept a working refresh token; it is now refused. A device approval under way while an
+  MFA reset or another revocation ended all of the user's sessions could land after it; it is now recorded only
+  while the session it was given in is live, and answered `401` otherwise. The replay of an authorization code also
+  ends a session that the console refreshed since, and tells its relying parties and SSF streams; it missed that
+  one. A device code presented again after it was redeemed is written to the tenant's audit log
+  (`oauth2.device_code_replayed`), once per device code and without it. Schema migration v165.
 
 ## [1.9.0] - 2026-12-31
 

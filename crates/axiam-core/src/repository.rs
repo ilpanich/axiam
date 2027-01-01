@@ -42,8 +42,8 @@ use crate::models::{
     oauth2_client::{
         AuthorizationCode, CreateAuthorizationCode, CreateDeviceGrant, CreateOAuth2Client,
         CreatePushedAuthRequest, CreateRefreshToken, CreateSessionClient,
-        DcrRegistrationReplacement, DeviceGrant, ManagedBy, OAuth2Client, PushedAuthRequest,
-        RefreshToken, ReplayedCode, SessionClient, UpdateOAuth2Client,
+        DcrRegistrationReplacement, DeviceApproval, DeviceGrant, ManagedBy, OAuth2Client,
+        PushedAuthRequest, RefreshToken, ReplayedCode, SessionClient, UpdateOAuth2Client,
     },
     oauth2_registration_token::{
         CreateOAuth2RegistrationToken, OAuth2RegistrationToken, RegistrationTokenRevocation,
@@ -2938,12 +2938,39 @@ pub trait DeviceGrantRepository: Send + Sync {
     /// statement: approving an already-denied (or already-redeemed) grant must
     /// not succeed, and a lost race must be visible to the caller as `false`
     /// rather than silently overwriting the earlier decision.
+    ///
+    /// It asks for no session: a person's approval goes through
+    /// [`Self::approve_in_session`].
     fn decide(
         &self,
         tenant_id: Uuid,
         user_code: &str,
         approved: bool,
         user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send;
+
+    /// Record the approval of `session`'s user, unless that session (its
+    /// lineage) has ended by then (TA-61).
+    ///
+    /// Whoever ends all sessions of a user ends them first and then deletes the
+    /// device grants that name the user. An approval under way at that moment
+    /// must not survive both steps, so an implementation names the user on the
+    /// grant in a write of its own **before** it looks at the session: either it
+    /// finds the session gone, or the deletion that follows finds the grant.
+    fn approve_in_session(
+        &self,
+        tenant_id: Uuid,
+        user_code: &str,
+        session: &Session,
+    ) -> impl Future<Output = AxiamResult<DeviceApproval>> + Send;
+
+    /// Claim the one audit row that a redeemed grant gets when its device code
+    /// is presented again (TA-61). `true` for the first caller only, and
+    /// `false` for a grant that is not redeemed.
+    fn claim_replay_record(
+        &self,
+        tenant_id: Uuid,
+        device_code_hash: &str,
     ) -> impl Future<Output = AxiamResult<bool>> + Send;
 
     /// Atomically redeem an **approved** grant, returning it exactly once.

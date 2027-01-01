@@ -2126,3 +2126,44 @@ async fn f07_a_native_grant_lasts_as_long_as_the_consent() {
         "only the other client's"
     );
 }
+
+// ===========================================================================
+// TA-61 (R-05) — the new session ends while its refresh token is written
+// ===========================================================================
+
+/// A revocation of all the user's sessions lands between the new session and
+/// its refresh token, so its pass over the tokens found nothing: the event ends
+/// the session in the transaction that writes the token.
+#[actix_web::test]
+async fn ta61_a_native_session_ending_with_the_refresh_token_write_leaves_no_token() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let app_client = native_client(&f, "ios-app").await;
+    f.db.query(
+        "DEFINE EVENT ta61_race ON TABLE oauth2_refresh_token WHEN $event = 'CREATE' THEN { \
+             DELETE session WHERE user_id = $after.user_id; }",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let nonce = &fresh_nonce();
+    let token = id_token(&f, nonce, "ada", json!({}));
+    let (status, body) = token_endpoint!(
+        app,
+        f,
+        grant_body(&app_client, SLUG, &token, nonce, "openid")
+    );
+    assert_refused_without_a_token(status, &body, "session ended meanwhile");
+    assert_eq!(session_rows(&f).await, 0);
+    let mut revoked =
+        f.db.query("SELECT VALUE revoked FROM oauth2_refresh_token")
+            .await
+            .unwrap();
+    assert_eq!(
+        revoked.take::<Vec<bool>>(0).unwrap(),
+        [true],
+        "the token was written, then revoked"
+    );
+}

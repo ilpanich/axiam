@@ -433,3 +433,72 @@ async fn a_poll_racing_the_redemption_never_refuses_an_unredeemed_grant() {
         );
     }
 }
+
+/// TA-61: an approval needs a live session of its user. A console refresh
+/// replaces the row and keeps the lineage, so the approval still stands; an
+/// expired, ended or foreign session approves nothing and leaves the grant
+/// undecided.
+#[tokio::test]
+async fn ta61_an_approval_is_recorded_only_while_its_session_lives() {
+    use axiam_core::models::oauth2_client::DeviceApproval;
+    use axiam_core::models::session::{Amr, CreateSession, Session};
+    use axiam_core::repository::SessionRepository;
+
+    let db = Surreal::new::<Mem>(()).await.unwrap();
+    db.use_ns("test").use_db("test").await.unwrap();
+    axiam_db::run_migrations(&db).await.unwrap();
+    let repo = SurrealDeviceGrantRepository::new(db.clone());
+    let sessions = axiam_db::repository::SurrealSessionRepository::new(db);
+    let tenant = Uuid::new_v4();
+    let user = Uuid::new_v4();
+    let sign_in = |lineage_id: Option<Uuid>, minutes: i64| {
+        sessions.create(CreateSession {
+            tenant_id: tenant,
+            user_id: user,
+            token_hash: Uuid::new_v4().to_string(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: Utc::now() + Duration::minutes(minutes),
+            authenticated_at: Utc::now(),
+            amr: vec![Amr::Pwd],
+            browser_token_hash: None,
+            lineage_id,
+        })
+    };
+    repo.create(grant(tenant, "BCDFGHJK", "hash-1", 600))
+        .await
+        .unwrap();
+    let approve = |session: Session| {
+        let repo = &repo;
+        async move {
+            repo.approve_in_session(tenant, "BCDFGHJK", &session)
+                .await
+                .unwrap()
+        }
+    };
+
+    let live = sign_in(None, 60).await.unwrap();
+    let foreign = Session {
+        user_id: Uuid::new_v4(),
+        ..live.clone()
+    };
+    let expired = sign_in(None, -1).await.unwrap();
+    let ended = sign_in(None, 60).await.unwrap();
+    sessions.invalidate(tenant, ended.id).await.unwrap();
+    for session in [foreign, expired, ended] {
+        assert_eq!(approve(session).await, DeviceApproval::SessionEnded);
+        let stored = repo.get_by_user_code(tenant, "BCDFGHJK").await.unwrap();
+        assert_eq!(stored.unwrap().status, DeviceGrantStatus::Pending);
+    }
+
+    assert!(sessions.consume(tenant, live.id).await.unwrap());
+    sign_in(Some(live.lineage_id), 60).await.unwrap();
+    assert_eq!(approve(live.clone()).await, DeviceApproval::Recorded);
+    let stored = repo.get_by_user_code(tenant, "BCDFGHJK").await.unwrap();
+    let stored = stored.unwrap();
+    assert_eq!(
+        (stored.status, stored.user_id),
+        (DeviceGrantStatus::Approved, Some(user))
+    );
+    assert_eq!(approve(live).await, DeviceApproval::NotPending);
+}

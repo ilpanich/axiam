@@ -48,11 +48,16 @@
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{AUD_USER, AccessTokenSpec, CnfClaim};
 use axiam_core::error::AxiamError;
+use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::oauth2_client::{
-    CreateDeviceGrant, CreateRefreshToken, DeviceGrantStatus, OAuth2Client,
+    CreateDeviceGrant, CreateRefreshToken, DeviceApproval, DeviceGrant, DeviceGrantStatus,
+    OAuth2Client,
 };
+use axiam_core::models::session::Session;
 use axiam_core::models::tenant_settings::SharedTenantSettings;
-use axiam_core::repository::{DeviceGrantRepository, RefreshTokenRepository, UserRepository};
+use axiam_core::repository::{
+    AuditLogRepository, DeviceGrantRepository, RefreshTokenRepository, UserRepository,
+};
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -66,6 +71,10 @@ use crate::token::TokenResponse;
 
 /// The grant type this service handles.
 pub const DEVICE_CODE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+/// The audit action of a redeemed device code that is presented again (TA-61).
+/// Written once per grant; never carries the code or its hash.
+pub const DEVICE_CODE_REPLAY_AUDIT_ACTION: &str = "oauth2.device_code_replayed";
 
 /// Both spellings of the device grant the admin API accepts in a client's
 /// `grant_types`: the URN, and the bare `device_code`.
@@ -191,10 +200,11 @@ pub struct DeviceAuthorizationResponse {
 /// cheap repository handle or configuration, so a clone is a handful of
 /// `Arc` bumps rather than a copy of anything.
 #[derive(Clone)]
-pub struct DeviceAuthorizationService<DG, RT, UR> {
+pub struct DeviceAuthorizationService<DG, RT, UR, AR> {
     device_repo: DG,
     refresh_token_repo: RT,
     user_repo: UR,
+    audit_repo: AR,
     auth_config: AuthConfig,
     refresh_token_lifetime_secs: i64,
     /// #1166 — as `TokenService`'s.
@@ -212,11 +222,12 @@ pub struct DeviceAuthorizationService<DG, RT, UR> {
     reactor_gate: axiam_core::models::reactor::SharedReactorGate,
 }
 
-impl<DG, RT, UR> DeviceAuthorizationService<DG, RT, UR>
+impl<DG, RT, UR, AR> DeviceAuthorizationService<DG, RT, UR, AR>
 where
     DG: DeviceGrantRepository,
     RT: RefreshTokenRepository,
     UR: UserRepository,
+    AR: AuditLogRepository,
 {
     /// The client and tenant repositories it once held are gone (#635): the
     /// client is read, authenticated and its tenant checked by
@@ -225,6 +236,7 @@ where
         device_repo: DG,
         refresh_token_repo: RT,
         user_repo: UR,
+        audit_repo: AR,
         auth_config: AuthConfig,
         refresh_token_lifetime_secs: i64,
         verification_uri: String,
@@ -233,6 +245,7 @@ where
             device_repo,
             refresh_token_repo,
             user_repo,
+            audit_repo,
             auth_config,
             refresh_token_lifetime_secs,
             tenant_settings: None,
@@ -431,6 +444,12 @@ where
             .filter(|g| g.client_id == client.client_id())
             .ok_or_else(|| OAuth2Error::InvalidGrant("unknown device code".into()))?;
 
+        // TA-61 — before the interval and the expiry, which would otherwise
+        // answer a repetition first. The answer stays what it was.
+        if grant.status == DeviceGrantStatus::Redeemed {
+            self.record_replay(&grant).await;
+        }
+
         let (_interval, too_fast) = self
             .device_repo
             .record_poll(tenant_id, &hash)
@@ -472,12 +491,19 @@ where
         // Atomically redeem. Between the read above and here, a concurrent
         // poll may have taken it — which is exactly why the check is not
         // "status was approved a moment ago" but "this statement redeemed it".
-        let redeemed = self
+        let Some(redeemed) = self
             .device_repo
             .redeem(tenant_id, &hash)
             .await
             .map_err(|e| OAuth2Error::ServerError(e.to_string()))?
-            .ok_or_else(|| OAuth2Error::InvalidGrant("device code has already been used".into()))?;
+        else {
+            // Lost to another poll, which is a second use too; the claim writes
+            // nothing if the grant expired or was deleted instead.
+            self.record_replay(&grant).await;
+            return Err(OAuth2Error::InvalidGrant(
+                "device code has already been used".into(),
+            ));
+        };
 
         let user_id = redeemed.user_id.ok_or_else(|| {
             // An approved grant without a user is a datastore inconsistency,
@@ -680,6 +706,65 @@ where
         })
     }
 
+    /// Write the audit row of a redeemed device code that its own client
+    /// presents again (TA-61), at most one per grant.
+    ///
+    /// The ordinary end of polling can cause it: a device that never got the
+    /// answer with its tokens polls once more. The server cannot tell that from
+    /// a copied code, so the row names both causes and nothing is revoked.
+    /// `previous_poll_at` helps to judge: in the first repetition it is the time
+    /// of the redeeming poll. A failure is logged and never changes the answer.
+    async fn record_replay(&self, grant: &DeviceGrant) {
+        match self
+            .device_repo
+            .claim_replay_record(grant.tenant_id, &grant.device_code_hash)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    tenant_id = %grant.tenant_id,
+                    "could not claim the audit row of a repeated device code; it is not recorded"
+                );
+                return;
+            }
+        }
+        tracing::warn!(
+            tenant_id = %grant.tenant_id,
+            client_id = %grant.client_id,
+            "a device code was presented again after it had been redeemed"
+        );
+        let entry = CreateAuditLogEntry {
+            tenant_id: grant.tenant_id,
+            actor_id: grant.user_id.unwrap_or_else(Uuid::nil),
+            actor_type: if grant.user_id.is_some() {
+                ActorType::User
+            } else {
+                ActorType::System
+            },
+            action: DEVICE_CODE_REPLAY_AUDIT_ACTION.into(),
+            resource_id: Some(grant.id),
+            outcome: AuditOutcome::Failure,
+            ip_address: None,
+            metadata: Some(serde_json::json!({
+                "client_id": grant.client_id,
+                "response": "refused",
+                "cause": "retry_after_lost_response_or_copied_code",
+                "previous_poll_at": grant.last_polled_at.map(|t| t.to_rfc3339()),
+            })),
+            organization_id: None,
+        };
+        if let Err(e) = self.audit_repo.append(entry).await {
+            tracing::error!(
+                error = %e,
+                tenant_id = %grant.tenant_id,
+                "failed to write the {DEVICE_CODE_REPLAY_AUDIT_ACTION} audit log"
+            );
+        }
+    }
+
     /// Look up a pending grant by the code a user typed, for the verification
     /// page. Returns `None` for unknown, expired, or already-decided codes —
     /// the page must not reveal which.
@@ -703,17 +788,34 @@ where
             .map(|g| (g.client_id, g.scopes)))
     }
 
-    /// Record the user's approval or refusal from the verification page.
+    /// Record the approval of `session`'s user from the verification page.
     ///
-    /// `false` means the code was unknown, expired, or already decided — the
-    /// caller shows one message for all three, because distinguishing them
-    /// would turn the verification page into an oracle for which codes are
-    /// live.
-    pub async fn decide(
+    /// [`DeviceApproval::NotPending`] means the code was unknown, expired, or
+    /// already decided — the caller shows one message for all three, because
+    /// distinguishing them would turn the verification page into an oracle for
+    /// which codes are live. [`DeviceApproval::SessionEnded`] says nothing about
+    /// the code: the caller is no longer signed in (TA-61).
+    pub async fn approve(
         &self,
         tenant_id: Uuid,
         typed_code: &str,
-        approved: bool,
+        session: &Session,
+    ) -> Result<DeviceApproval, OAuth2Error> {
+        let normalized = normalize_user_code(typed_code);
+        if normalized.is_empty() {
+            return Ok(DeviceApproval::NotPending);
+        }
+        self.device_repo
+            .approve_in_session(tenant_id, &normalized, session)
+            .await
+            .map_err(|e| OAuth2Error::ServerError(e.to_string()))
+    }
+
+    /// Record the user's refusal. `false` is [`DeviceApproval::NotPending`].
+    pub async fn refuse(
+        &self,
+        tenant_id: Uuid,
+        typed_code: &str,
         user_id: Uuid,
     ) -> Result<bool, OAuth2Error> {
         let normalized = normalize_user_code(typed_code);
@@ -721,7 +823,7 @@ where
             return Ok(false);
         }
         self.device_repo
-            .decide(tenant_id, &normalized, approved, user_id)
+            .decide(tenant_id, &normalized, false, user_id)
             .await
             .map_err(|e| OAuth2Error::ServerError(e.to_string()))
     }

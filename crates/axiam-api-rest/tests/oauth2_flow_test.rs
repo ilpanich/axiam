@@ -3950,3 +3950,34 @@ async fn ta07_a_failed_session_read_refuses_the_code() {
     );
     assert_eq!(p.live_refresh_tokens().await, 0);
 }
+
+/// TA-61 (R-05): the console refreshed its session after the code was issued,
+/// so the row the code names is gone. The replay ends the session that took its
+/// place, and a sign-in of the same user elsewhere stays. A 1.9.0 code, which
+/// names no lineage, is resolved through the participant record.
+#[actix_rt::test]
+async fn ta61_a_code_replay_ends_the_session_the_console_refreshed() {
+    use axiam_core::repository::SessionRepository;
+    use axiam_db::repository::SurrealSessionRepository;
+
+    for change in ["", "UPDATE oauth2_auth_code SET lineage_id = NONE"] {
+        let p = PendingCode::issue().await;
+        let (elsewhere, _) =
+            signed_in_session(&p.db, &p.auth, p.user_id, p.tenant_id, Uuid::new_v4()).await;
+        assert_eq!(p.redeem().await.0, 200);
+        p.run(change).await;
+        let second = p.rotate(p.session_id).await;
+        let third = p.rotate(second).await;
+
+        p.assert_refused().await;
+        let sessions = SurrealSessionRepository::new(p.db.clone());
+        assert!(
+            sessions.get_by_id(p.tenant_id, third).await.is_err(),
+            "the refreshed session outlived the replay ({change:?})"
+        );
+        assert!(
+            sessions.get_by_id(p.tenant_id, elsewhere).await.is_ok(),
+            "another sign-in is untouched"
+        );
+    }
+}

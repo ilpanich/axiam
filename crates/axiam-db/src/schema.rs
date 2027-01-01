@@ -853,6 +853,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "settings_switches_take_effect",
         sql: SCHEMA_V164,
     },
+    Migration {
+        version: 165,
+        name: "device_grant_replay_recorded",
+        sql: SCHEMA_V165,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -7120,6 +7125,16 @@ const SCHEMA_V164: &str = "\
 UPDATE security_settings SET email_verification_required = true, notif_admin_enabled = true;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v165 — TA-61: a redeemed device code presented again
+// -----------------------------------------------------------------------
+//
+// Set when the audit row of the repetition is claimed, so that a grant gets one
+// row however often its device polls on. Optional, no backfill.
+const SCHEMA_V165: &str = "\
+DEFINE FIELD IF NOT EXISTS replay_recorded_at ON TABLE device_grant TYPE option<datetime>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7135,6 +7150,13 @@ mod tests {
         assert!(SCHEMA_V163.contains(&own));
         assert!(SCHEMA_V163.contains(&list(ciba.to_vec())));
         assert_eq!(SCHEMA_V163.matches(';').count(), 2);
+    }
+
+    /// TA-61 — v165 adds one optional field.
+    #[test]
+    fn v165_is_additive() {
+        assert!(is_additive(SCHEMA_V165));
+        assert_eq!(SCHEMA_V165.matches(';').count(), 1);
     }
 
     /// TA-19 — v162 adds one optional field and an index.
@@ -9886,8 +9908,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&164),
-            "v164 is the newest migration (TA-23: the two settings switches are set to \
+            Some(&165),
+            "v165 is the newest migration (TA-61: the optional \
+              `device_grant.replay_recorded_at`, additive, no backfill); \
+            v164 was (TA-23: the two settings switches are set to \
              what the server did, a data step); v163 was (#1109: the optional \
              `oauth2_client.id_token_signed_response_alg` and ES384 for signed CIBA \
              requests, no backfill); v162 was (TA-19: whether a refresh token's grant has a \

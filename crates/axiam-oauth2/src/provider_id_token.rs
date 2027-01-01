@@ -654,22 +654,38 @@ where
                     dpop_jkt: refresh_jkt,
                     expires_at: now
                         + chrono::Duration::seconds(self.refresh_lifetime_secs(&minting)),
-                    lineage_id: None,
+                    lineage_id: Some(session.lineage_id),
                     family_id: None,
                     approved_singly: false,
                 })
                 .await
                 .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
-            if let Err(refusal) = crate::grant_consent::recheck_after_mint(
-                self.client_consents.as_ref(),
+            // TA-61: a revocation that ran since the session was written found
+            // no refresh token to revoke.
+            let session_stands = crate::grant_session::recheck_after_mint(
+                &self.session_repo,
                 &self.refresh_token_repo,
-                client,
+                tenant_id,
                 user_id,
-                &standing,
+                session.lineage_id,
                 &minted_hash,
             )
-            .await
-            {
+            .await;
+            let stands = match session_stands {
+                Ok(()) => {
+                    crate::grant_consent::recheck_after_mint(
+                        self.client_consents.as_ref(),
+                        &self.refresh_token_repo,
+                        client,
+                        user_id,
+                        &standing,
+                        &minted_hash,
+                    )
+                    .await
+                }
+                refused => refused,
+            };
+            if let Err(refusal) = stands {
                 self.end_refused_session(tenant_id, session.id).await;
                 return Err(refusal);
             }

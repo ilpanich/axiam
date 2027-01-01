@@ -81,6 +81,9 @@ fn parse_opt_uuid(raw: Option<&str>) -> Result<Option<Uuid>, DbError> {
 #[derive(Debug, SurrealValue)]
 struct ReplayedCodeRow {
     session_id: Option<String>,
+    user_id: String,
+    #[surreal(default)]
+    lineage_id: Option<String>,
     code_challenge: Option<String>,
     dpop_jkt: Option<String>,
 }
@@ -489,7 +492,7 @@ impl<C: Connection> AuthorizationCodeRepository for SurrealAuthorizationCodeRepo
             .db
             .current()
             .query(
-                "SELECT session_id, code_challenge, dpop_jkt FROM oauth2_auth_code \
+                "SELECT session_id, user_id, lineage_id, code_challenge, dpop_jkt FROM oauth2_auth_code \
                  WHERE tenant_id = $tenant_id \
                    AND code_hash = $code_hash \
                    AND client_id = $client_id \
@@ -511,6 +514,8 @@ impl<C: Connection> AuthorizationCodeRepository for SurrealAuthorizationCodeRepo
         Ok(rows.into_iter().next().and_then(|row| {
             Some(ReplayedCode {
                 session_id: Uuid::parse_str(&row.session_id?).ok()?,
+                user_id: Uuid::parse_str(&row.user_id).ok()?,
+                lineage_id: row.lineage_id.and_then(|id| Uuid::parse_str(&id).ok()),
                 code_challenge: row.code_challenge,
                 dpop_jkt: row.dpop_jkt,
             })

@@ -46,7 +46,10 @@
 
 use axiam_core::error::AxiamResult;
 use axiam_core::id::new_id;
-use axiam_core::models::oauth2_client::{CreateDeviceGrant, DeviceGrant, DeviceGrantStatus};
+use axiam_core::models::oauth2_client::{
+    CreateDeviceGrant, DeviceApproval, DeviceGrant, DeviceGrantStatus,
+};
+use axiam_core::models::session::Session;
 use axiam_core::repository::DeviceGrantRepository;
 use chrono::{DateTime, Utc};
 use surrealdb::Connection;
@@ -276,6 +279,107 @@ impl<C: Connection> DeviceGrantRepository for SurrealDeviceGrantRepository<C> {
         }
         let rows: Vec<IdRow> = result.take(0).map_err(DbError::from)?;
         Ok(!rows.is_empty())
+    }
+
+    async fn approve_in_session(
+        &self,
+        tenant_id: Uuid,
+        user_code: &str,
+        session: &Session,
+    ) -> AxiamResult<DeviceApproval> {
+        // First write: name the user on the still undecided grant. Committed
+        // before the session is read below, so a revocation that ends the
+        // session after that read deletes this row (`revoke_all_for_user`).
+        let claimed = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE device_grant SET user_id = $user_id \
+                     WHERE tenant_id = $tenant_id AND user_code = $user_code \
+                     AND status = 'pending' AND expires_at > time::now() \
+                     RETURN VALUE user_code",
+                )
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("user_code", user_code.to_string()))
+                .bind(("user_id", session.user_id.to_string()))
+                .await?
+                .check()?;
+            result.take::<Vec<String>>(0).map_err(DbError::from)
+        })
+        .await?;
+        if claimed.is_empty() {
+            return Ok(DeviceApproval::NotPending);
+        }
+
+        // Second write. The session is looked up by its lineage, in the two ways
+        // of `SessionRepository::lineage_is_live`. A deletion of the row in
+        // between, or at the same time (a write conflict, retried), leaves
+        // nothing to approve; so does another user who claimed the row since.
+        let (live, approved) = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "BEGIN TRANSACTION; \
+                     LET $live = array::len((SELECT VALUE user_id FROM session \
+                             WHERE tenant_id = $session_tenant AND lineage_id = $lineage_id \
+                             AND user_id = $user_id AND expires_at > time::now() LIMIT 1)) > 0 \
+                         OR array::len((SELECT VALUE user_id \
+                             FROM type::record('session', $lineage_id) \
+                             WHERE tenant_id = $session_tenant \
+                             AND user_id = $user_id AND expires_at > time::now())) > 0; \
+                     UPDATE device_grant SET status = 'approved' \
+                         WHERE $live AND tenant_id = $tenant_id AND user_code = $user_code \
+                         AND user_id = $user_id \
+                         AND status = 'pending' AND expires_at > time::now() \
+                         RETURN VALUE user_code; \
+                     RETURN $live; \
+                     COMMIT TRANSACTION",
+                )
+                .bind(("session_tenant", session.tenant_id.to_string()))
+                .bind(("lineage_id", session.lineage_id.to_string()))
+                .bind(("user_id", session.user_id.to_string()))
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("user_code", user_code.to_string()))
+                .await?
+                .check()?;
+            // BEGIN=0, LET=1, UPDATE=2, RETURN=3.
+            let approved: Vec<String> = result.take(2)?;
+            let live: Option<bool> = result.take(3)?;
+            Ok::<_, DbError>((live.unwrap_or(false), !approved.is_empty()))
+        })
+        .await?;
+        Ok(match (live, approved) {
+            (_, true) => DeviceApproval::Recorded,
+            (true, false) => DeviceApproval::NotPending,
+            (false, false) => DeviceApproval::SessionEnded,
+        })
+    }
+
+    async fn claim_replay_record(
+        &self,
+        tenant_id: Uuid,
+        device_code_hash: &str,
+    ) -> AxiamResult<bool> {
+        let claimed = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE device_grant SET replay_recorded_at = time::now() \
+                     WHERE tenant_id = $tenant_id AND device_code_hash = $hash \
+                     AND status = 'redeemed' AND replay_recorded_at IS NONE \
+                     RETURN VALUE user_code",
+                )
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("hash", device_code_hash.to_string()))
+                .await?
+                .check()?;
+            result.take::<Vec<String>>(0).map_err(DbError::from)
+        })
+        .await?;
+        Ok(!claimed.is_empty())
     }
 
     async fn redeem(

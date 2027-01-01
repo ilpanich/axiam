@@ -118,6 +118,22 @@ SHA-256 hash. An approved grant mints tokens **exactly once**: redemption is a
 single atomic statement, so two concurrent polls cannot both collect a token
 set from one human approval.
 
+### A device code used twice
+
+A redeemed device code that its client presents again gets the answers above
+(`invalid_grant`, or `slow_down` or `expired_token` if those apply) and, since
+1.10.0, one `oauth2.device_code_replayed` row in the tenant's audit log, however
+often it is repeated. Nothing is revoked, because the row has two possible
+causes, which its `cause` names: a device that never received the answer with
+its tokens polls once more (the harmless and usual one), or somebody else holds a
+copy of the code. `actor_id` is the user who approved, and `previous_poll_at` the
+time of the redeeming poll. Look closer if the user's device works: then the
+device did get its tokens and the repetition came from elsewhere. Or if the device
+does not work although the code was redeemed: then somebody else may have them.
+Revoke the user's sessions, which ends the device's grant too. The
+row never holds the code. A code that comes again after the expired grant was
+swept is unknown and not recorded.
+
 ## 3. Approve — the `/device` page
 
 Two endpoints back the page, both under `/api/v1`:
@@ -160,6 +176,11 @@ They are **authenticated and CSRF-protected**, which is why they live under
 
 Codes are normalized before lookup: `WXYZ-1234`, `wxyz 1234` and `WXYZ1234`
 are the same code.
+
+An approval counts only while the session it is given in is live. If the session
+ends meanwhile (an MFA reset, a revocation of all of the user's sessions), `decide`
+answers `401`, as for any request without a session, and the grant stays undecided
+or is deleted with the user's other grants.
 
 **Unknown, expired and already-decided codes all answer identically**
 (`found: false` / `ok: false`). Distinguishing them would turn the page into

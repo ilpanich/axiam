@@ -1922,6 +1922,7 @@ where
         device_grant_repo.clone(),
         SurrealRefreshTokenRepository::new(pool.handle_for_repo()),
         user_repo.clone(),
+        audit_repo.clone(),
         config.auth.clone(),
         i64::try_from(config.auth.refresh_token_lifetime_secs)
             .expect("refresh_token_lifetime_secs exceeds i64::MAX"),

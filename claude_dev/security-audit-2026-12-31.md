@@ -954,6 +954,19 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-61 — Close the last gaps in ending grants
 
+> **EXECUTED (2027-01-01).** (a) Native sign-in makes TA-07's check after the write. (b) `DeviceGrantRepository::approve_in_session` names the
+> user on the undecided grant, then approves it in a transaction that reads the session: either that finds the session gone (`401`), or the
+> deletion that follows finds the grant. (c) A code replay ends the session's lineage; TA-06's store then tells relying parties and SSF. (d)
+> `oauth2.device_code_replayed`, one row per grant (schema v165), names both causes, because a device that lost its answer polls once more.
+> T-584, T-250 and T-163 are amended.
+> Failed before: `ta61_a_native_session_ending_with_the_refresh_token_write_leaves_no_token` (`200` with a refresh token); in `device_flow_test`
+> `ta61_an_approval_overtaken_by_an_mfa_reset_grants_nothing` and `…_while_it_is_written_grants_nothing` (`200`, ok), `ta61_the_voiding_pass_finds_an_approval_under_way`
+> (grant left), `ta61_a_redeemed_device_code_presented_again_is_audited_once` (0 rows); `ta61_a_code_replay_ends_the_session_the_console_refreshed`
+> and, in `backchannel_logout_doors_test`, `a_code_replay_after_a_console_refresh_tells_the_relying_party_once` (session live).
+> **Not foreseen.** Not reproduced for a tenant suspension: it deletes undecided grants too, so a late approval finds none (pinned by a test).
+> A check of the session beside the approval is not enough, as the two rows do not conflict; hence the two writes. The
+> deployment guide documented (c) as the scope of both replays; for a refresh-token replay it stays so.
+
 **Origin:** R-05, R-08 (low), found in the reviews of wave 1. **Where:** axiam. **Size:** M. **Model:** Opus (races in the token code, continues TA-07 and TA-08).
 
 **Finding:** (a) Native sign-in writes its refresh token without looking at its new session again. (b) A device approval under way while the person's sessions are revoked can land after the revocation. (c) The replay of an authorization code ends the session by its row id and misses one the console refreshed since. (d) A redeemed `device_code` presented again leaves no trace in the audit log.

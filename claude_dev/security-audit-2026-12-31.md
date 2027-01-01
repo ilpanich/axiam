@@ -452,6 +452,10 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-11 — Ask directory accounts for their password
 
+> **EXECUTED** 2027-01-01. `require_password_step_up` (the directory branch of `require_link_step_up`, moved to `auth.rs`) now decides TOTP confirm, passkey finish and the link changes; the first-factor exemption and `has_confirmed_mfa_method` are gone. The console never sends an empty field. No Argon2 permit is involved in the directory bind.
+> Failed before: `directory_account_passkeys_need_the_directory_password` (201 without a password); `directory_account_totp_needs_the_directory_password` (200); `a_directory_that_is_down_refuses_the_enrolment` (201). The pin `directory_account_first_factor_needs_no_step_up` was inverted.
+> Email changes: no change needed. A directory account's own change already answers 400 with any password (`a_directory_account_cannot_change_its_own_email`); an administrator, SCIM and the sync write it as before. Removing a factor also stays refused. Threat: T-535 amended, no new number.
+
 **Origin:** F-03, M-3. **Where:** axiam. **Size:** M. **Model:** Sonnet (the helper exists for provider links; reuse it).
 
 **Do:** Move the directory branch of `require_link_step_up` into a shared helper and use it for the first and every later factor. Invert the pinned test. Check the hint in the console. Look at email changes of directory accounts in the same task.

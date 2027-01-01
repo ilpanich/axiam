@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Breaking.** A directory (LDAP / Active Directory) account must send its directory password as
+  `current_password` to register a passkey or security key or to confirm a TOTP authenticator, the first
+  factor included. Until now its first factor was enrolled on the session alone, so whoever held a hijacked
+  session could plant a passkey that signs in by itself. A wrong password counts toward the lockout, and an
+  unreachable directory refuses the enrolment.
 - A password sign-in no longer holds one of the process-wide password-hashing permits while a tenant's reactor
   answers. A few sign-ins of one tenant with a slow or absent reactor took every permit, so password sign-ins,
   changes and resets of all tenants answered `503`. A password change or reset, gRPC `ValidateCredentials` and CA

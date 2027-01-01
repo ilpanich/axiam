@@ -15,6 +15,9 @@ its 30-second window.
 
 **Profile → MFA methods → Passkeys & security keys.**
 
+Type your current password first; if your organization's directory manages your
+password, type that one. A signed-in session alone cannot add a factor.
+
 - **Add a passkey** — uses the authenticator built into the device you are
   on. Your browser will ask for a fingerprint, face, or device PIN.
 - **Add a security key** — uses a removable key. Your browser will ask you to

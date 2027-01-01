@@ -122,6 +122,7 @@ describe("MfaManagementPage", () => {
     });
 
     renderWithProviders(<MfaManagementPage />);
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(
       await screen.findByRole("button", { name: "Set up TOTP Authenticator" })
     );
@@ -136,6 +137,7 @@ describe("MfaManagementPage", () => {
     await waitFor(() =>
       expect(apiMock.post).toHaveBeenCalledWith("/api/v1/auth/mfa/confirm", {
         totp_code: "123456",
+        current_password: "pw-123",
       })
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -145,6 +147,7 @@ describe("MfaManagementPage", () => {
     apiMock.get.mockResolvedValue(res([]));
     apiMock.post.mockRejectedValue(new Error("network down"));
     renderWithProviders(<MfaManagementPage />);
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(
       await screen.findByRole("button", { name: "Set up TOTP Authenticator" })
     );
@@ -168,6 +171,7 @@ describe("MfaManagementPage", () => {
     });
 
     renderWithProviders(<MfaManagementPage />);
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(
       await screen.findByRole("button", { name: "Set up TOTP Authenticator" })
     );
@@ -199,6 +203,7 @@ describe("MfaManagementPage", () => {
     });
 
     renderWithProviders(<MfaManagementPage />);
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(
       await screen.findByRole("button", { name: "Set up TOTP Authenticator" })
     );
@@ -216,6 +221,7 @@ describe("MfaManagementPage", () => {
       res({ secret_base32: "SECRET2", totp_uri: "otpauth://totp/test3" })
     );
     renderWithProviders(<MfaManagementPage />);
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(
       await screen.findByRole("button", { name: "Set up TOTP Authenticator" })
     );
@@ -404,20 +410,18 @@ describe("MfaManagementPage — passkeys (C1)", () => {
     );
   });
 
-  it("sends a first passkey with an empty field as no password; the server decides (H1)", async () => {
-    // A directory account has no password to type; the server lets its first
-    // factor through and refuses every other account with a message.
+  // F-03: every account has a password to type here, a directory account its
+  // directory one, so an empty field is never sent.
+  it("does not register a first passkey without the current password", async () => {
     apiMock.get.mockResolvedValue(res([]));
-    registerMock.mockResolvedValue(undefined);
     renderWithProviders(<MfaManagementPage />);
 
     await userEvent.click(
       await screen.findByRole("button", { name: /add a passkey/i }),
     );
 
-    await waitFor(() =>
-      expect(registerMock).toHaveBeenCalledWith("Passkey", "platform"),
-    );
+    expect(await screen.findByText(/Enter your current password to/)).toBeInTheDocument();
+    expect(registerMock).not.toHaveBeenCalled();
   });
 
   it("registers a cross-platform authenticator for a security key", async () => {
@@ -425,12 +429,13 @@ describe("MfaManagementPage — passkeys (C1)", () => {
     registerMock.mockResolvedValue(undefined);
     renderWithProviders(<MfaManagementPage />);
 
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(
       await screen.findByRole("button", { name: /add a security key/i }),
     );
 
     await waitFor(() =>
-      expect(registerMock).toHaveBeenCalledWith("Security key", "cross-platform"),
+      expect(registerMock).toHaveBeenCalledWith("Security key", "cross-platform", "pw-123"),
     );
   });
 
@@ -464,6 +469,7 @@ describe("MfaManagementPage — passkeys (C1)", () => {
     registerMock.mockRejectedValue(err);
     renderWithProviders(<MfaManagementPage />);
 
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(
       await screen.findByRole("button", { name: /add a passkey/i }),
     );
@@ -479,6 +485,7 @@ describe("MfaManagementPage — passkeys (C1)", () => {
     registerMock.mockRejectedValue(err);
     renderWithProviders(<MfaManagementPage />);
 
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(
       await screen.findByRole("button", { name: /add a security key/i }),
     );

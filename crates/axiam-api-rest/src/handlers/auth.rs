@@ -9,6 +9,7 @@ use axiam_auth::token::{AccessTokenSpec, CnfClaim, validate_access_token};
 use axiam_core::error::AxiamError;
 use axiam_core::models::certificate::DeviceAuthResponse;
 use axiam_core::models::service_account::ServiceAccount;
+use axiam_core::models::settings::LockoutPolicy;
 use axiam_core::models::tenant::Tenant;
 use axiam_core::models::user::UserStatus;
 use axiam_core::repository::{
@@ -209,8 +210,7 @@ pub struct MfaConfirmRequest {
     pub totp_code: String,
     /// The caller's current password. Required to enrol any factor, the
     /// first included, so a signed-in session alone cannot plant or replace
-    /// one (SB-08). Not needed only by an account with no local password (a
-    /// directory account) enrolling its first factor.
+    /// one (SB-08). A directory account sends its directory password.
     #[serde(default)]
     pub current_password: Option<String>,
 }
@@ -269,6 +269,21 @@ pub(crate) async fn require_step_up<C: Connection + Clone>(
     current_password: Option<&str>,
     action: &str,
 ) -> Result<(), AxiamApiError> {
+    let password = supplied_password(current_password, action)?;
+    let tenant_id = user.principal_tenant_id;
+    let lockout = lockout_policy(state, tenant_id).await?;
+    state
+        .auth_service
+        .verify_current_password(tenant_id, user.user_id, password, Some(&lockout))
+        .await?;
+    Ok(())
+}
+
+/// The `current_password` of a step-up, present and of a bounded length.
+fn supplied_password<'a>(
+    current_password: Option<&'a str>,
+    action: &str,
+) -> Result<&'a str, AxiamApiError> {
     let Some(current_password) = current_password.filter(|p| !p.is_empty()) else {
         return Err(AxiamError::Validation {
             message: format!("current_password is required to {action}"),
@@ -282,54 +297,47 @@ pub(crate) async fn require_step_up<C: Connection + Clone>(
         }
         .into());
     }
-    let tenant_id = user.principal_tenant_id;
+    Ok(current_password)
+}
+
+async fn lockout_policy<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+) -> Result<LockoutPolicy, AxiamApiError> {
     let tenant = state.tenant_repo.get_by_id(tenant_id).await?;
     let settings = state
         .settings_repo
         .get_effective_settings(tenant.organization_id, tenant_id)
         .await?;
-    state
-        .auth_service
-        .verify_current_password(
-            tenant_id,
-            user.user_id,
-            current_password,
-            Some(&settings.lockout),
-        )
-        .await?;
-    Ok(())
+    Ok(settings.lockout)
 }
 
-/// Step-up for enrolling a factor on the caller's OWN account from a console
-/// session: `POST /auth/mfa/confirm` and `POST /auth/webauthn/register/finish`
-/// (SB-08; wave-3 review H1).
+/// [`require_step_up`] with the password checked where the account's password
+/// lives: a directory account's by a bind to its directory (F-03), any other
+/// against its local hash. A directory that cannot answer refuses.
 ///
-/// Required for **every** factor, the first included, whenever the account
-/// has a local password to re-verify. A passkey is a way into the account on
-/// its own — a discoverable credential signs in with a full session through
-/// `finish_discoverable_authentication`, without the password, and survives a
-/// password reset — so a hijacked session of a victim without MFA must not be
-/// able to plant one. A first TOTP factor planted the same way holds the victim
-/// at a second factor they do not have.
+/// For enrolling a factor on the caller's OWN account from a console session
+/// (`POST /auth/mfa/confirm`, `POST /auth/webauthn/register/finish`) and for
+/// changes to its provider links.
+///
+/// Required for **every** factor, the first included. A passkey is a way into
+/// the account on its own — a discoverable credential signs in with a full
+/// session through `finish_discoverable_authentication`, without the password,
+/// and survives a password reset — so a hijacked session of a victim without
+/// MFA must not be able to plant one (SB-08; wave-3 review H1). A first TOTP
+/// factor planted the same way holds the victim at a second factor they do not
+/// have.
 ///
 /// Not affected: the forced-enrolment paths (`/auth/mfa/setup/*`,
 /// `/auth/webauthn/setup/register/*`). They take no session; their only
 /// credential is the single-use setup token that sign-in mints after the
 /// primary credential was verified, and they add a first factor only.
 ///
-/// # Residual: accounts with no local password
-///
-/// A directory account (`User::is_directory_account`) has no local password —
-/// the directory holds it and `verify_current_password` refuses it — so it
-/// cannot step up. Its FIRST factor is therefore still enrolled on the session
-/// alone; once it holds a factor, later changes are refused here and go
-/// through an administrator (SB-08). An account provisioned by federation
-/// (OIDC/SAML JIT) carries an unguessable random local hash and no marker the
-/// caller cannot write (its `metadata` is self-editable), so it is NOT
-/// exempted: it is held to the step-up like any local account, fails closed,
-/// and enrols through the forced-enrolment path, an administrator, or after
-/// setting a password through a reset.
-pub(crate) async fn require_enrolment_step_up<C: Connection + Clone>(
+/// An account provisioned by federation (OIDC/SAML JIT) carries an unguessable
+/// random local hash and no marker the caller cannot write, so it is held to
+/// the local check, fails closed, and enrols through the forced-enrolment path,
+/// an administrator, or after setting a password through a reset.
+pub(crate) async fn require_password_step_up<C: Connection + Clone>(
     state: &AppState<C>,
     user: &AuthenticatedUser,
     current_password: Option<&str>,
@@ -337,35 +345,16 @@ pub(crate) async fn require_enrolment_step_up<C: Connection + Clone>(
 ) -> Result<(), AxiamApiError> {
     let tenant_id = user.principal_tenant_id;
     let account = state.user_repo.get_by_id(tenant_id, user.user_id).await?;
-    if account.is_directory_account()
-        && !has_confirmed_mfa_method(state, tenant_id, user.user_id).await?
-    {
-        return Ok(());
+    if !account.is_directory_account() {
+        return require_step_up(state, user, current_password, action).await;
     }
-    require_step_up(state, user, current_password, action).await
-}
-
-/// Whether the account already holds a confirmed second factor: a confirmed
-/// TOTP authenticator or any WebAuthn credential. A directory account's FIRST
-/// factor needs no step-up ([`require_enrolment_step_up`]); every other
-/// enrolment does.
-pub(crate) async fn has_confirmed_mfa_method<C: Connection + Clone>(
-    state: &AppState<C>,
-    tenant_id: Uuid,
-    user_id: Uuid,
-) -> Result<bool, AxiamApiError> {
-    use axiam_core::repository::WebauthnCredentialRepository as _;
-
-    let user = state.user_repo.get_by_id(tenant_id, user_id).await?;
-    if user.mfa_enabled && user.mfa_secret.is_some() {
-        return Ok(true);
-    }
-    Ok(!state
-        .webauthn
-        .webauthn_credential_repo
-        .list_by_user(tenant_id, user_id)
-        .await?
-        .is_empty())
+    let password = supplied_password(current_password, action)?;
+    let lockout = lockout_policy(state, tenant_id).await?;
+    state
+        .auth_service
+        .verify_directory_password(tenant_id, user.user_id, password, Some(&lockout))
+        .await?;
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -1068,7 +1057,7 @@ pub async fn enroll_mfa<C: Connection + Clone>(
     request_body = MfaConfirmRequest,
     responses(
         (status = 200, description = "MFA confirmed", body = MfaConfirmResponse),
-        (status = 400, description = "`validation_error`: `current_password` is missing (required for every factor, the first included, unless the account's password is held by a directory)"),
+        (status = 400, description = "`validation_error`: `current_password` is missing (required for every factor, the first included; a directory account sends its directory password)"),
         (status = 401, description = "Unauthorized, a wrong TOTP code, or a wrong `current_password`"),
         (status = 403, description = "`authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"),
     ),
@@ -1084,7 +1073,7 @@ pub async fn confirm_mfa<C: Connection + Clone>(
     // factor, or replaces the confirmed one, so it needs the current password,
     // as a password change does — the FIRST factor included. Checked before
     // the code, so a refused request consumes no TOTP step.
-    require_enrolment_step_up(
+    require_password_step_up(
         &state,
         &user,
         body.current_password.as_deref(),

@@ -188,11 +188,8 @@ export function MfaManagementPage() {
   // removing a factor needs the current password, as changing the password
   // does — a signed-in session alone must not be able to plant or swap a
   // factor it controls. That includes the FIRST factor: a passkey signs in on
-  // its own. The one exception is an account whose password the
-  // organization's directory holds; it has nothing to type here, and the
-  // server lets its first factor through. The page cannot tell the two apart,
-  // so the field is always shown and, for the first factor only, an empty one
-  // is sent as "no password" and the server answers.
+  // its own. An account whose password the organization's directory holds
+  // types that one (F-03), so an empty field is never sent.
   const [currentPassword, setCurrentPassword] = useState("");
   const [stepUpError, setStepUpError] = useState<string | null>(null);
 
@@ -202,28 +199,21 @@ export function MfaManagementPage() {
     enabled: !!userId,
   });
 
-  const hasFactor = methods.length > 0;
-
   /**
-   * The step-up to send: the typed password when there is one, `undefined`
-   * when the field is empty and the account has no factor yet (the server
-   * decides: a directory account needs none, any other account is refused
-   * with a message saying so), and `null` (with the reason shown) when the
-   * field is empty and the account already has a factor — the request is then
-   * not sent at all.
+   * The step-up to send: the typed password, or `null` (with the reason shown)
+   * when the field is empty — the request is then not sent at all.
    */
-  const stepUp = (): string | undefined | null => {
+  const stepUp = (): string | null => {
     if (currentPassword !== "") {
       setStepUpError(null);
       return currentPassword;
     }
-    if (!hasFactor) return undefined;
     setStepUpError("Enter your current password to change your MFA methods.");
     return null;
   };
 
   const deleteMutation = useMutation({
-    mutationFn: ({ id, password }: { id: string; password?: string }) =>
+    mutationFn: ({ id, password }: { id: string; password: string }) =>
       userService.deleteMfaMethod(userId!, id, password),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["mfaMethods"] });
@@ -244,7 +234,7 @@ export function MfaManagementPage() {
   });
 
   const confirmMutation = useMutation({
-    mutationFn: ({ code, password }: { code: string; password?: string }) =>
+    mutationFn: ({ code, password }: { code: string; password: string }) =>
       authService.confirmMfa(code, password),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["mfaMethods"] });
@@ -268,11 +258,8 @@ export function MfaManagementPage() {
     }: {
       name: string;
       kind: AuthenticatorKind;
-      password?: string;
-    }) =>
-      password === undefined
-        ? webauthnService.register(name, kind)
-        : webauthnService.register(name, kind, password),
+      password: string;
+    }) => webauthnService.register(name, kind, password),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["mfaMethods"] });
       setWebauthnError(null);
@@ -311,7 +298,7 @@ export function MfaManagementPage() {
     enrolMutation.mutate({
       name: existing > 0 ? `${label} ${existing + 1}` : label,
       kind,
-      ...(password !== undefined ? { password } : {}),
+      password,
     });
   };
 
@@ -319,10 +306,10 @@ export function MfaManagementPage() {
     setTotpConfirmError(null);
     const password = stepUp();
     if (password === null) {
-      setTotpConfirmError("Enter your current password on the page to replace your authenticator.");
+      setTotpConfirmError("Enter your current password on the page to set up your authenticator.");
       return;
     }
-    confirmMutation.mutate({ code, ...(password !== undefined ? { password } : {}) });
+    confirmMutation.mutate({ code, password });
   };
 
   const columns: Column<MfaMethod>[] = [
@@ -411,7 +398,7 @@ export function MfaManagementPage() {
             Adding, replacing or removing a method needs your current password, so
             that a signed-in session alone cannot change how this account is
             protected. If your organization's directory manages your password,
-            leave this empty when you add your first method.
+            enter your directory password to add a method.
           </p>
           <Input
             id="mfa-current-password"
@@ -569,10 +556,7 @@ export function MfaManagementPage() {
           if (!deleteTarget) return;
           const password = stepUp();
           if (password === null) return;
-          deleteMutation.mutate({
-            id: deleteTarget.method_id,
-            ...(password !== undefined ? { password } : {}),
-          });
+          deleteMutation.mutate({ id: deleteTarget.method_id, password });
         }}
         title="Remove MFA Method"
         description={`Remove "${deleteTarget?.name ?? "this method"}"? You can re-add it later.`}

@@ -36,7 +36,7 @@ use axiam_core::models::user::User;
 use axiam_core::repository::{
     CreateFederationLinkStepUp, FederationLinkRepository, FederationLinkStepUpRepository,
     FederationLoginState, LOGIN_STATE_LINK_STEP_UP, ReturnedFederationLinkStepUp,
-    SessionRepository, SettingsRepository, TenantRepository, UserRepository,
+    SessionRepository, UserRepository,
 };
 use axiam_federation::reauth::SignInProof;
 use chrono::{DateTime, Utc};
@@ -336,31 +336,7 @@ pub(crate) async fn require_link_step_up<C: Connection + Clone>(
     if step_up_token.is_some() {
         return Err(use_your_password());
     }
-    if !account.is_directory_account() {
-        return super::auth::require_step_up(state, user, current_password, action).await;
-    }
-    let Some(password) = current_password else {
-        return Err(AxiamError::Validation {
-            message: format!("current_password is required to {action}"),
-        }
-        .into());
-    };
-    if password.len() > 1024 {
-        return Err(AxiamError::Validation {
-            message: "current_password exceeds maximum length of 1024 bytes".into(),
-        }
-        .into());
-    }
-    let tenant = state.tenant_repo.get_by_id(tenant_id).await?;
-    let settings = state
-        .settings_repo
-        .get_effective_settings(tenant.organization_id, tenant_id)
-        .await?;
-    state
-        .auth_service
-        .verify_directory_password(tenant_id, user.user_id, password, Some(&settings.lockout))
-        .await?;
-    Ok(())
+    super::auth::require_password_step_up(state, user, current_password, action).await
 }
 
 fn use_your_password() -> AxiamApiError {

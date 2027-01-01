@@ -2002,6 +2002,16 @@ connection and answers `UNAUTHENTICATED` on an open one. A client that renews
 its certificate has to open a new connection with the new one, which also means
 building a new gRPC channel.
 
+- **Directory accounts and the first factor — act** if you use the LDAP /
+  Active Directory source. Registering a passkey or confirming a TOTP
+  authenticator now needs `current_password`, the directory password, also for
+  the account's first factor: missing is `400`, wrong is `401` and counts
+  toward the lockout. While the directory is unreachable the enrolment answers
+  `401`. A client or SDK integration that enrolled directory users without it
+  must ask for the password. Forced enrolment through the setup token is
+  unchanged. Factors enrolled before the upgrade stay: **check** the passkeys of
+  directory accounts if you suspect a session was stolen.
+
 ## Upgrading from 1.8.0 to 1.9.0
 
 1.9.0 migrates the schema (v146 to v152) at its first start, adds optional

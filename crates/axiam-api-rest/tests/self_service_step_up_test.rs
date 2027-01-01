@@ -16,8 +16,8 @@
 //!   is unset;
 //! * enrolling (TOTP confirm, passkey finish), deleting or resetting an MFA
 //!   method on one's own account requires the current password. Since the
-//!   wave-3 review (H1) that includes the FIRST factor; only an account with
-//!   no local password (a directory account) enrols its first one without.
+//!   wave-3 review (H1) that includes the FIRST factor; a directory account
+//!   proves the directory's password instead of a local one (F-03, M-3).
 //!
 //! An administrator acting on another user is not affected: that is the way
 //! out for a user who has lost a factor or their password.
@@ -32,6 +32,9 @@ use axiam_api_rest::register_api_v1_routes;
 use axiam_api_rest::state::AppState;
 use axiam_auth::config::AuthConfig;
 use axiam_core::error::AxiamResult;
+use axiam_core::models::directory::{
+    DirectoryAuthError, DirectoryAuthenticator, DirectoryFuture, DirectoryIdentity,
+};
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::settings::system_defaults;
@@ -166,9 +169,49 @@ async fn setup(verified: bool) -> Fixture {
     }
 }
 
+const DIRECTORY_PASSWORD: &str = "Directory-Held-Passw0rd-11"; // gitleaks:allow
+const DIRECTORY_ENTRY: &str = "entry-uuid-1";
+
+/// A directory that accepts [`DIRECTORY_PASSWORD`], or answers nothing at all.
+struct StubDirectory {
+    down: bool,
+}
+
+impl DirectoryAuthenticator for StubDirectory {
+    fn authenticate<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        login_name: &'a str,
+        password: &'a str,
+    ) -> DirectoryFuture<'a, Result<DirectoryIdentity, DirectoryAuthError>> {
+        Box::pin(async move {
+            if self.down {
+                return Err(DirectoryAuthError::Unavailable);
+            }
+            if password != DIRECTORY_PASSWORD {
+                return Err(DirectoryAuthError::InvalidCredentials);
+            }
+            Ok(DirectoryIdentity {
+                external_id: DIRECTORY_ENTRY.into(),
+                dn: "uid=victim,ou=people,dc=example,dc=test".into(),
+                username: Some(login_name.to_owned()),
+                email: Some(VICTIM_EMAIL.into()),
+                display_name: None,
+            })
+        })
+    }
+}
+
 macro_rules! test_app {
-    ($db:expr, $auth:expr, $recorder:expr) => {{
+    ($db:expr, $auth:expr, $recorder:expr) => {
+        test_app!($db, $auth, $recorder, StubDirectory { down: false })
+    };
+    ($db:expr, $auth:expr, $recorder:expr, $directory:expr) => {{
         let mut state = AppState::for_test($db.clone(), $auth.clone());
+        state.auth_service = state
+            .auth_service
+            .clone()
+            .with_directory_authenticator(Arc::new($directory));
         state.mail.mail_outbound_publisher = Arc::new($recorder.clone());
         test::init_service(
             App::new()
@@ -841,33 +884,166 @@ async fn first_totp_requires_the_current_password() {
     assert_eq!(status, 200);
 }
 
-/// The residual H1 keeps: a directory account has no local password to step
-/// up with (the directory holds it), so its FIRST factor is still enrolled on
-/// the session alone. Once it holds a factor, further changes are refused and
-/// go through an administrator, as SB-08 decided.
+/// Sign the victim in, then bind the account to the directory: the session a
+/// thief holds.
+async fn directory_session<S>(app: &S, f: &Fixture) -> Session
+where
+    S: actix_web::dev::Service<
+            actix_http::Request,
+            Response = actix_web::dev::ServiceResponse,
+            Error = actix_web::Error,
+        >,
+{
+    let resp = login(app, f, VICTIM_PASSWORD).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let session = Session::from_response(&resp);
+    SurrealUserRepository::new(f.db.clone())
+        .mark_directory_account(f.tenant_id, f.user_id, DIRECTORY_ENTRY)
+        .await
+        .unwrap();
+    session
+}
+
+async fn failed_attempts(f: &Fixture) -> u32 {
+    SurrealUserRepository::new(f.db.clone())
+        .get_by_id(f.tenant_id, f.user_id)
+        .await
+        .unwrap()
+        .failed_login_attempts
+}
+
+async fn passkeys(f: &Fixture) -> usize {
+    SurrealWebauthnCredentialRepository::new(f.db.clone())
+        .list_by_user(f.tenant_id, f.user_id)
+        .await
+        .unwrap()
+        .len()
+}
+
+/// F-03 / M-3: a directory account's factors, the first included, need the
+/// directory's password. (Rewritten from
+/// `directory_account_first_factor_needs_no_step_up`, which pinned the
+/// exemption.)
 #[actix_rt::test]
-async fn directory_account_first_factor_needs_no_step_up() {
+async fn directory_account_passkeys_need_the_directory_password() {
     let f = setup(true).await;
     let auth = test_auth_config();
     let recorder = RecordingPublisher::default();
     let app = test_app!(f.db, auth, recorder);
-    let resp = login(&app, &f, VICTIM_PASSWORD).await;
-    let session = Session::from_response(&resp);
-    SurrealUserRepository::new(f.db.clone())
-        .mark_directory_account(f.tenant_id, f.user_id, "entry-uuid-1")
-        .await
-        .unwrap();
+    let session = directory_session(&app, &f).await;
 
     assert_eq!(
         register_passkey(&app, &session, None).await,
-        201,
-        "a directory account cannot step up; its first factor is exempt"
+        400,
+        "no current_password: a session alone cannot plant a passkey"
     );
-    assert_ne!(
-        register_passkey(&app, &session, None).await,
-        201,
-        "a second factor on a directory account is not added on the session alone"
+    assert_eq!(failed_attempts(&f).await, 0);
+    assert_eq!(
+        register_passkey(&app, &session, Some("wrong-password")).await,
+        401
     );
+    assert_eq!(failed_attempts(&f).await, 1, "the refused bind is counted");
+    assert_eq!(
+        register_passkey(&app, &session, Some(VICTIM_PASSWORD)).await,
+        401,
+        "the local hash is not a credential of a directory account"
+    );
+    assert_eq!(passkeys(&f).await, 0);
+
+    assert_eq!(
+        register_passkey(&app, &session, Some(DIRECTORY_PASSWORD)).await,
+        201
+    );
+    // A later factor is held to the same proof.
+    assert_eq!(register_passkey(&app, &session, None).await, 400);
+    assert_eq!(passkeys(&f).await, 1);
+    assert_eq!(
+        register_passkey(&app, &session, Some(DIRECTORY_PASSWORD)).await,
+        201
+    );
+    assert_eq!(passkeys(&f).await, 2);
+}
+
+#[actix_rt::test]
+async fn directory_account_totp_needs_the_directory_password() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    let session = directory_session(&app, &f).await;
+
+    let (status, _) = enroll_totp(&app, &session, None, -1).await;
+    assert_eq!(status, 400, "no current_password: no first TOTP factor");
+    let (status, _) = enroll_totp(&app, &session, Some("wrong-password"), -1).await;
+    assert_eq!(status, 401);
+    assert_eq!(failed_attempts(&f).await, 1, "the refused bind is counted");
+    assert!(
+        !SurrealUserRepository::new(f.db.clone())
+            .get_by_id(f.tenant_id, f.user_id)
+            .await
+            .unwrap()
+            .mfa_enabled
+    );
+
+    let (status, _) = enroll_totp(&app, &session, Some(DIRECTORY_PASSWORD), 0).await;
+    assert_eq!(status, 200);
+    // Replacing it is held to the same proof.
+    let (status, _) = enroll_totp(&app, &session, None, 1).await;
+    assert_eq!(status, 400);
+    let (status, _) = enroll_totp(&app, &session, Some(DIRECTORY_PASSWORD), 1).await;
+    assert_eq!(status, 200);
+}
+
+/// A directory that cannot answer refuses, and counts nothing against the
+/// account.
+#[actix_rt::test]
+async fn a_directory_that_is_down_refuses_the_enrolment() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder, StubDirectory { down: true });
+    let session = directory_session(&app, &f).await;
+
+    assert_eq!(
+        register_passkey(&app, &session, Some(DIRECTORY_PASSWORD)).await,
+        401
+    );
+    let (status, _) = enroll_totp(&app, &session, Some(DIRECTORY_PASSWORD), -1).await;
+    assert_eq!(status, 401);
+    assert_eq!(passkeys(&f).await, 0);
+    assert_eq!(failed_attempts(&f).await, 0);
+}
+
+/// A directory account's email is the directory's: its owner cannot change it,
+/// with any password.
+#[actix_rt::test]
+async fn a_directory_account_cannot_change_its_own_email() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    let session = directory_session(&app, &f).await;
+
+    for password in [None, Some(DIRECTORY_PASSWORD), Some(VICTIM_PASSWORD)] {
+        let mut body = json!({ "email": ATTACKER_EMAIL });
+        if let Some(p) = password {
+            body["current_password"] = json!(p);
+        }
+        let resp = test::call_service(
+            &app,
+            session
+                .request(test::TestRequest::put().uri(&format!("/api/v1/users/{}", f.user_id)))
+                .set_json(body)
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 400);
+    }
+    let stored = SurrealUserRepository::new(f.db.clone())
+        .get_by_id(f.tenant_id, f.user_id)
+        .await
+        .unwrap();
+    assert_eq!(stored.email, VICTIM_EMAIL);
 }
 
 #[actix_rt::test]

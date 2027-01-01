@@ -43,8 +43,7 @@ pub struct FinishRegistrationRequest {
     pub response: RegisterPublicKeyCredential,
     /// The caller's current password. Required to register any passkey or
     /// security key, the first included, so a signed-in session alone cannot
-    /// plant one (SB-08). Not needed only by an account with no local password
-    /// (a directory account) registering its first factor.
+    /// plant one (SB-08). A directory account sends its directory password.
     #[serde(default)]
     pub current_password: Option<String>,
 }
@@ -442,7 +441,7 @@ async fn enforce_mds_freshness<C: Connection + Clone>(
     responses(
         (status = 201, description = "Credential registered",
          body = CredentialResponse),
-        (status = 400, description = "`validation_error`: `current_password` is missing (required for every factor, the first included, unless the account's password is held by a directory)"),
+        (status = 400, description = "`validation_error`: `current_password` is missing (required for every factor, the first included; a directory account sends its directory password)"),
         (status = 401, description = "Unauthorized, or a wrong `current_password`"),
         (status = 403, description = "Denied by the tenant's attestation policy \
             (this security key model is not permitted by your organization), or \
@@ -464,7 +463,7 @@ pub async fn finish_registration<C: Connection + Clone>(
     // password and survives a reset — so registering one needs the current
     // password, the FIRST one included. Checked before the ceremony, so a
     // refused request writes nothing.
-    crate::handlers::auth::require_enrolment_step_up(
+    crate::handlers::auth::require_password_step_up(
         &state,
         &user,
         b.current_password.as_deref(),

@@ -52,5 +52,12 @@ export default function (data) {
       cookies: { axiam_csrf: data.csrf_token },
     },
     expect: 200,
+    // A deny is a 200 too: every check of the batch is one the seed allows.
+    require: {
+      'every decision is allow': (r) => {
+        const results = r.status === 200 && r.json('results');
+        return Array.isArray(results) && results.length === BATCH_SIZE && results.every((x) => x.allowed === true);
+      },
+    },
   });
 }

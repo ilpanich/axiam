@@ -115,7 +115,11 @@ export default function (data) {
     },
     { metadata: { authorization: `Bearer ${data.access_token}` } },
   );
-  const ok = check(res, { 'grpc status OK': (r) => r && r.status === grpc.StatusOK });
+  const ok = check(res, {
+    'grpc status OK': (r) => r && r.status === grpc.StatusOK,
+    // A deny is OK too, and walks a shorter path.
+    'decision is allow': (r) => !!(r && r.message && r.message.allowed === true),
+  });
   // G9: one shared classifier for every gRPC scenario — records the raw status
   // code (D11) and splits RESOURCE_EXHAUSTED out into bench_throttled so a
   // rate-limited cell stays legible. See lib/metrics.js.

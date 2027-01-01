@@ -291,24 +291,74 @@ stage_checkout() {
     local fpr; fpr="$(tr -d ' ' <<<"$TAG_SIGNING_KEY_FPR" | tr a-f A-F)"
     as_op git -C "$AXIAM_DIR" verify-tag --raw "$AXIAM_TAG" 2>&1 | grep -q "VALIDSIG $fpr" \
         || die "Tag $AXIAM_TAG is not signed by $fpr. Nothing was deployed."
+    # The signature covers the tag object and the name in it, not the ref that
+    # points at it: an older signed tag under a newer name passes verify-tag.
+    [[ "$(as_op git -C "$AXIAM_DIR" cat-file tag "$AXIAM_TAG" | sed -n 's/^tag //p;/^$/q')" == "$AXIAM_TAG" ]] \
+        || die "The signed tag object under $AXIAM_TAG names another tag. Nothing was deployed."
     as_op git -C "$AXIAM_DIR" -c advice.detachedHead=false checkout -q --detach "$AXIAM_TAG"
     ok "Checked out $AXIAM_TAG ($(as_op git -C "$AXIAM_DIR" rev-parse --short HEAD)), signature verified"
 }
 
-# ── images: pulled before anything is stopped (UPGRADE.md) ──────────────────
+# ── images: verified, then pulled before anything is stopped (UPGRADE.md) ───
+# The signer of the release's images: cosign-installer of release.yml installs
+# the same version. SHA-256 from the release's cosign_checksums.txt.
+COSIGN_VERSION=v3.1.5
+# shellcheck disable=SC2034  # read through ${!want}
+COSIGN_SHA256_amd64=912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6
+# shellcheck disable=SC2034
+COSIGN_SHA256_arm64=516893301e9ec0f2594edfcf8f943ec3b3ba96f3aad2b507eff2b71e644e5fca
+
+ensure_cosign() { # sets COSIGN to a cosign binary whose bytes match the pin
+    local arch want got
+    arch="$(dpkg --print-architecture)"
+    want="COSIGN_SHA256_$arch"; want="${!want:-}"
+    [[ -n "$want" ]] || die "No cosign checksum for $arch in install.sh."
+    COSIGN="${COSIGN_DIR:-/usr/local/lib/axiam}/cosign-$COSIGN_VERSION"
+    if [[ "$(sha256sum "$COSIGN" 2>/dev/null | cut -d' ' -f1)" != "$want" ]]; then
+        install -d -m 0755 "$(dirname "$COSIGN")"
+        curl -fsSL --proto '=https' --tlsv1.2 -o "$COSIGN.new" \
+            "https://github.com/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-$arch" \
+            || die "Cannot download cosign $COSIGN_VERSION."
+        got="$(sha256sum "$COSIGN.new" | cut -d' ' -f1)"
+        [[ "$got" == "$want" ]] || { rm -f "$COSIGN.new"; die "cosign $COSIGN_VERSION has SHA-256 $got, not the pinned $want."; }
+        chmod 0755 "$COSIGN.new" && mv "$COSIGN.new" "$COSIGN"
+    fi
+}
+
+# Each image: look up the digest the tag points at, verify that digest against
+# the release workflow run of this very tag, and deploy the digest only. The pin
+# is one file per release, which axiam-tech-up adds to the compose files.
 stage_images() {
     say "Images $AXIAM_IMAGE_TAG"
-    local img
-    for img in server frontend; do
-        img="ghcr.io/ilpanich/axiam/$img:$AXIAM_IMAGE_TAG"
-        docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null || die "Cannot pull $img."
-        ok "$img"
+    [[ "$AXIAM_TAG" == "v$AXIAM_IMAGE_TAG" ]] \
+        || die "install.env: AXIAM_IMAGE_TAG ($AXIAM_IMAGE_TAG) is not the release of AXIAM_TAG ($AXIAM_TAG). Nothing was deployed."
+    ensure_cosign
+    local name repo digest pin="$CONF_DIR/images/$AXIAM_IMAGE_TAG.yml"
+    local identity="https://github.com/ilpanich/axiam/.github/workflows/release.yml@refs/tags/$AXIAM_TAG"
+    install -d -o "$OPERATOR" -g "$OPERATOR" -m 0700 "$CONF_DIR" "$CONF_DIR/images"
+    printf '# Written by install.sh: the verified images of %s.\nservices:\n' "$AXIAM_TAG" > "$pin.new"
+    for name in server frontend; do
+        repo="ghcr.io/ilpanich/axiam/$name"
+        digest="$(docker buildx imagetools inspect "$repo:$AXIAM_IMAGE_TAG" --format '{{json .Manifest}}' | jq -r .digest)" \
+            || die "Cannot read the digest of $repo:$AXIAM_IMAGE_TAG."
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "$repo:$AXIAM_IMAGE_TAG has no digest."
+        "$COSIGN" verify "$repo@$digest" --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null \
+            || die "$repo@$digest is not signed by release.yml at $AXIAM_TAG. Nothing was deployed."
+        docker image inspect "$repo@$digest" >/dev/null 2>&1 || docker pull -q "$repo@$digest" >/dev/null \
+            || die "Cannot pull $repo@$digest."
+        printf '  axiam-%s:\n    image: "%s:%s@%s"\n' "$name" "$repo" "$AXIAM_IMAGE_TAG" "$digest" >> "$pin.new"
+        ok "$repo:$AXIAM_IMAGE_TAG is $digest, signature verified"
     done
+    mv "$pin.new" "$pin"
+    chown "$OPERATOR:" "$pin"
 }
 
 # ── stack configuration (runbook §9.2, §9.3) ────────────────────────────────
 stage_config() {
     say "Stack configuration"
+    # axiam-tech-up refuses to start a release without its verified digests.
+    [[ -s "$CONF_DIR/images/$AXIAM_IMAGE_TAG.yml" ]] || stage_images
     at_rest_guard "$CONF_DIR" "$AXIAM_IMAGE_TAG" || die "Nothing was changed."
     check_envelope_only
     install -d -o "$OPERATOR" -g "$OPERATOR" -m 0700 "$CONF_DIR"
@@ -444,7 +494,7 @@ stage_verify() {
     local c img want
     for c in axiam-server axiam-frontend; do
         img="$(docker inspect --format '{{.Config.Image}}' "$c" 2>/dev/null || true)"
-        if [[ "$img" == *":$AXIAM_IMAGE_TAG" ]]; then pass "$c runs $AXIAM_IMAGE_TAG"; else flop "$c runs ${img:-nothing}, not $AXIAM_IMAGE_TAG"; fi
+        if [[ "$img" == *":$AXIAM_IMAGE_TAG@sha256:"* ]]; then pass "$c runs $AXIAM_IMAGE_TAG"; else flop "$c runs ${img:-nothing}, not $AXIAM_IMAGE_TAG"; fi
     done
     # And the components upgrade-stack chose (UPGRADE-STACK.md), if any.
     if [[ -f "$CONF_DIR/stack.env" ]]; then

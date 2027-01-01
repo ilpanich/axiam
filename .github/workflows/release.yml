@@ -102,6 +102,13 @@ jobs:
           print(f"OK: every declared version is {want}.")
           PY
 
+      # The overlay is a second way to deploy the tag: rendered, not read.
+      - name: Assert the Raspberry Pi overlay deploys this version
+        run: |
+          set -euo pipefail
+          kubectl kustomize infra/rpi5-k3s/overlay \
+            | python3 scripts/check-overlay-pins.py "${GITHUB_REF_NAME#v}"
+
   # ---------------------------------------------------------------------------
   # Build each image, once per architecture, on a NATIVE runner.
   # ---------------------------------------------------------------------------
@@ -324,6 +331,12 @@ jobs:
           - image: frontend
             description: "AXIAM IAM admin dashboard"
     steps:
+      # For scripts/release-moving-tags.sh, and the tag list it reads.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+
       - name: Download digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -352,10 +365,8 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           if [[ "${version}" == *-* ]]; then
             echo "stable=false" >> "$GITHUB_OUTPUT"
-            echo "moving_tags=" >> "$GITHUB_OUTPUT"
             echo "Pre-release ${version}: image gets the exact version tag only (no moving tags)."
           else
-            echo "moving_tags=${version%.*} latest" >> "$GITHUB_OUTPUT"
             echo "Stable ${version}: image gets version, then major.minor and latest once verified."
           fi
 
@@ -484,16 +495,20 @@ jobs:
           echo "cosign signature verified on ${IMAGE}@${DIGEST}"
 
       # One source that is already an index is copied as it is (same digest), so
-      # no `--annotation` here. A pre-release has no moving tags.
+      # no `--annotation` here. Which moving tags this version may take is asked
+      # now, against the tags that exist now (scripts/release-moving-tags.sh):
+      # none for a pre-release, and none that a newer release holds.
       - name: Move the GHCR moving tags
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}
-          MOVING_TAGS: ${{ steps.rel.outputs.moving_tags }}
+          VERSION: ${{ steps.rel.outputs.version }}
           DIGEST: ${{ steps.index.outputs.digest }}
         run: |
           set -euo pipefail
+          released="$(git ls-remote --tags --refs origin 'v*')"
+          MOVING_TAGS="$(scripts/release-moving-tags.sh "${VERSION}" <<<"${released}")"
           if [[ -z "${MOVING_TAGS}" ]]; then
-            echo "Pre-release: the exact version tag only."
+            echo "Pre-release, or a newer release exists: the exact version tag only."
             exit 0
           fi
           args=()
@@ -574,6 +589,12 @@ jobs:
       matrix:
         image: [server, frontend]
     steps:
+      # For scripts/release-moving-tags.sh, and the tag list it reads.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+
       - name: Check Docker Hub configuration
         id: cfg
         env:
@@ -594,20 +615,12 @@ jobs:
           echo "enabled=true" >> "$GITHUB_OUTPUT"
           echo "target=docker.io/${namespace}/axiam-${{ matrix.image }}" >> "$GITHUB_OUTPUT"
 
-      # The same classification as merge-images: moving tags (major.minor and
-      # latest) for a stable release only, the exact version for every release.
       - name: Classify release (stable vs pre-release)
         if: steps.cfg.outputs.enabled == 'true'
         id: rel
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          moving_tags=""
-          if [[ "${version}" != *-* ]]; then
-            moving_tags="${version%.*} latest"
-          fi
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "moving_tags=${moving_tags}" >> "$GITHUB_OUTPUT"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GitHub Container Registry
         if: steps.cfg.outputs.enabled == 'true'
@@ -715,12 +728,14 @@ jobs:
         if: steps.cfg.outputs.enabled == 'true'
         env:
           TARGET: ${{ steps.cfg.outputs.target }}
-          MOVING_TAGS: ${{ steps.rel.outputs.moving_tags }}
+          VERSION: ${{ steps.rel.outputs.version }}
           SOURCE_DIGEST: ${{ steps.digest.outputs.digest }}
         run: |
           set -euo pipefail
+          released="$(git ls-remote --tags --refs origin 'v*')"
+          MOVING_TAGS="$(scripts/release-moving-tags.sh "${VERSION}" <<<"${released}")"
           if [[ -z "${MOVING_TAGS}" ]]; then
-            echo "Pre-release: the exact version tag only."
+            echo "Pre-release, or a newer release exists: the exact version tag only."
             exit 0
           fi
           # shellcheck disable=SC2086  # one argument per tag
@@ -902,6 +917,18 @@ jobs:
         working-directory: frontend
         run: npx --yes --ignore-scripts @cyclonedx/cyclonedx-npm@1.20.0 --output-format json --spec-version 1.5 --output-file ../sbom/frontend.cdx.json
 
+      # Two of the minimum elements the generators leave out: when in the life of
+      # the software the document was made (from lock files, before the build),
+      # and who made it (cargo-cyclonedx names the crate authors, npm's does not).
+      - name: Add the generation context and the author to the SBOMs
+        run: |
+          set -euo pipefail
+          for f in sbom/*.cdx.json; do
+            jq '.metadata.lifecycles = [{"phase": "pre-build"}]
+                | .metadata.authors //= [{"name": "AXIAM Contributors"}]' "$f" > "$f.new"
+            mv "$f.new" "$f"
+          done
+
       - name: Download the algorithm registry
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -910,6 +937,15 @@ jobs:
 
       - name: Generate the CBOM
         run: python3 scripts/gen-cbom.py --policy crypto-policy/crypto-policy.json -o sbom/axiam.cbom.cdx.json
+
+      # The release's document is checked as ci.yml checks the one of a pull
+      # request, against the vendored CycloneDX 1.6 schema.
+      - name: Install the JSON schema validator
+        run: >
+          pip install --quiet --only-binary :all: jsonschema==4.26.0 jsonschema-specifications==2025.9.1
+          referencing==0.37.0 attrs==26.1.0 rpds-py==2026.9.1 typing_extensions==4.16.0
+      - name: Check the CBOM against its schema
+        run: python3 scripts/gen-cbom.py --validate sbom/axiam.cbom.cdx.json
 
       - name: Upload SBOM artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -1034,6 +1070,16 @@ jobs:
         env:
           OUTPUT: CHANGELOG.md
 
+      # "Latest" only moves forward, like the image tags.
+      - name: Is this the newest stable release
+        id: newest
+        run: |
+          set -euo pipefail
+          released="$(git ls-remote --tags --refs origin 'v*')"
+          moving="$(scripts/release-moving-tags.sh "${GITHUB_REF_NAME#v}" <<<"${released}")"
+          if [[ " ${moving} " == *" latest "* ]]; then latest=true; else latest=false; fi
+          echo "latest=${latest}" >> "$GITHUB_OUTPUT"
+
       # Every release up to v1.0.0-beta18 was published with prerelease=false
       # and claimed "Latest", because neither flag was set. A tag is a
       # prerelease iff it has a SemVer pre-release segment; on `v*` tags the
@@ -1046,7 +1092,7 @@ jobs:
         with:
           body_path: CHANGELOG.md
           prerelease: ${{ contains(github.ref_name, '-') }}
-          make_latest: ${{ !contains(github.ref_name, '-') }}
+          make_latest: ${{ steps.newest.outputs.latest }}
           files: |
             axiam-server-x86_64-linux.tar.gz
             axiam-server-aarch64-linux.tar.gz

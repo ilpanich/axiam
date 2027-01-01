@@ -35,44 +35,22 @@ namespace: axiam
 resources:
   - ../../../k8s
 
-# K8S-F7 / K8S-F9: real image names, and a tag pin per image.
+# K8S-F7: real image names.
 #
 # The base carries `ghcr.io/OWNER/...` on purpose so a fork can publish its own
 # builds; this is the upstream project, so the real paths go here. Both images
 # publish linux/amd64 and linux/arm64 under one manifest list, which is what
 # makes an arm64 Pi a supported target rather than a hopeful one.
 #
-# AXIAM tags are immutable — the release workflow publishes `1.0.0-beta15` and
-# no moving `latest` or `1.0` — so a tag pin is a digest pin in everything but
-# spelling. Bump this and the base together when you upgrade, and read
-# CHANGELOG.md between the two tags first.
+# NO TAG HERE, for AXIAM or for SurrealDB. The base carries both (K8S-F9: exact
+# tags) and is bumped by every release; a second pin in this file stayed on
+# 1.0.0-beta15 while the base moved on. So the checkout decides the version:
+# deploy a release tag. scripts/check-overlay-pins.py holds this in CI.
 images:
   - name: ghcr.io/OWNER/server
     newName: ghcr.io/ilpanich/axiam/server
-    newTag: 1.0.0-beta15
   - name: ghcr.io/OWNER/frontend
     newName: ghcr.io/ilpanich/axiam/frontend
-    newTag: 1.0.0-beta15
-  # K8S-F9: `v3` is a MOVING major tag, and it has already moved — on
-  # 2026-09-16 `surrealdb/surrealdb:v3` and `:v3.2` resolved to different
-  # digests. That matters more here than it would elsewhere:
-  # docs/deployment/README.md pins a behavioural claim to measurements taken on
-  # 3.2.3 — that `surrealkv` admits no double winner to a guarded single-use
-  # UPDATE, which AXIAM's permission tickets, device codes and PAR request_uris
-  # depend on. A major tag that rolls to 3.3 under a running Pi rolls that
-  # measurement out from under it too.
-  #
-  # 1.1.0 moves this from `v3.2` to `v3.3.4`, the tag the base StatefulSet,
-  # the Compose files and CI pin. 1.1.0's race fixes (#701 and the atomicity
-  # audit's items 5 – 11) rely on SurrealDB 3.3.4's write-write conflict
-  # detection — two overlapping writes to one claimed row cannot both commit —
-  # and that guarantee was read from 3.3.4 (claude_dev/release-1.1.0-plan.md
-  # §13.9). An exact tag rather than `v3.3`: stay on 3.3.x, but take a patch
-  # release deliberately and re-check the guarantee when you do. Pin the digest
-  # instead if you would rather approve every change by hand —
-  # `scripts/surreal-engine-versions.sh` is the tool for checking what moved.
-  - name: surrealdb/surrealdb
-    newTag: v3.3.4
 
 patches:
   # D7 / K8S-F6 — one replica each, and no HPA.

@@ -1377,6 +1377,15 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-36 — Build, release and deployment
 
+> **EXECUTED** 2027-01-01. H-031, H-033, N-008, N-061 to N-069, H6, the Pi overlay pins, OpenTofu state
+> encryption; `SECURITY.md` and fixes in the eleven SDK repositories. Failed before: `release_verify_test.sh`
+> (no signature checked), `check-workflow-tokens.py` (cargo publish compiles beside the token),
+> `check-compose-hardening.py` (directory mounts, `/24` trusted), `check-overlay-pins.py` (beta15),
+> broker boot (`bad_environment_value "listeners.tcp"`), OpenTofu crash on `env()`, replaced copies unpruned.
+> Open: workflows seen green only after a push; SBOM still lacks a supplier per component, its own signature,
+> the images' OS packages and `axiam-opaque-wasm`; from residuals 2.5 the coverage broker tests, e2e paging
+> and arguments, stale counts, the Caddy fallback policy and the `actix-governor` licence.
+
 **Origin:** H-031, H-033, residuals 2.5, CISA Bad Practices, SBOM 2.1. **Where:** all 12. **Size:** M. **Model:** Sonnet (workflow edits in twelve repositories).
 
 **Do:** Run SonarQube builds of pull requests without `id-token: write`. Verify the cosign identity in `install.sh` and pin the digest. Move `latest` only forward. Mount single CA files instead of whole TLS directories. Pin docfx, the Gradle wrapper and `grpcio-tools`. Take the CocoaPods token out of the CI job. Add `SECURITY.md` to all eleven SDK repositories. Compare the SBOM with the minimum elements of 2026 and check the CBOM against its schema. Renew or remove the exceptions in `deny.toml`. Correct the RabbitMQ arguments and the egress policy in `k8s/`.

@@ -11,8 +11,8 @@
 #
 # NO SECRETS HERE, EVER. Every value in a tfvars file ends up in the state:
 # the Vault root token goes in the ENVIRONMENT for one command
-# (`read -rs VAULT_TOKEN && export VAULT_TOKEN`), the state encryption
-# passphrase goes in TOFU_ENCRYPTION_PASSPHRASE, and neither is a variable.
+# (`read -rs VAULT_TOKEN && export VAULT_TOKEN`), and the state encryption
+# passphrase in TF_VAR_state_passphrase (see encryption.tofu), never here.
 #
 # The hostname below is the one used throughout
 # claude_dev/rpi5-prod-google-federation-guide.md, so the diff from this file to

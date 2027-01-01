@@ -11,70 +11,70 @@
 # Stage 20's state holds the SurrealDB root password and the RabbitMQ password
 # (inside the AMQP URL). Stage 30's holds the server's Vault token — which is a
 # bearer credential for a Vault containing the OPAQUE setup key, the auth pepper
-# and the JWT signing key. OpenTofu writes all of that in cleartext unless this
-# block is configured.
+# and the JWT signing key. OpenTofu writes all of that in cleartext unless a
+# stage links one of the two files here.
 #
 # The passphrase is held like an unseal share: OFF THE PI. If it is in a file
 # next to the state, you have encrypted the state against someone who steals the
 # backup and nobody else — which is a real threat model, but say out loud that
-# it is the one you chose.
+# it is the one you chose. A state whose passphrase is lost is a state you no
+# longer have, and stage 20 will not re-mint credentials that a live datastore
+# has already recorded.
 #
 # ###########################################################################
 # TO TURN IT ON
 # ###########################################################################
 #
-# 1. SYMLINK THIS FILE INTO EACH STAGE — OpenTofu reads configuration per root
-#    module, so a file one directory up is not in scope:
+# OpenTofu reads configuration per root module, so each stage gets a link NAMED
+# `encryption.tofu`. From infra/rpi5-k3s:
 #
-#      for s in 10-platform 20-axiam 30-vault-config; do
-#        ln -sf ../encryption.tofu "infra/rpi5-k3s/tofu/$s/encryption.tofu"
-#      done
+# 1. Set the passphrase (16 characters or more) for every run. run.sh refuses to
+#    run a linked stage without it:
 #
-# 2. Uncomment the block below.
+#      read -rs TF_VAR_state_passphrase && export TF_VAR_state_passphrase
 #
-# 3. Export the passphrase for every run. run.sh refuses to continue if an
-#    encrypted state exists and this is unset, rather than silently writing a
-#    second, unencrypted state file:
+# 2. A stage that already has a plaintext state: BACK THE STATE UP, link the
+#    migration file, and apply once (`./run.sh apply <stage>`):
 #
-#      read -rs TF_VAR_state_passphrase   # not used as a variable; see below
-#      export TOFU_ENCRYPTION_PASSPHRASE="$TF_VAR_state_passphrase"
+#      ln -sfn ../encryption-migrate.tofu tofu/<stage>/encryption.tofu
 #
-# 4. MIGRATE AN EXISTING PLAINTEXT STATE rather than assuming it converts:
-#    set `enforced = false` on the first apply so OpenTofu can read the old
-#    state and write an encrypted one, then set it back to `true`. Turning it on
-#    with `enforced = true` against a plaintext state fails to decrypt something
-#    that was never encrypted, and the error does not say that.
+# 3. Then, and at once for a new stage, link this file and keep it:
 #
-# 5. BACK IT UP BEFORE STEP 4. An encrypted state whose passphrase is lost is
-#    a state you no longer have, and stage 20 will not re-mint credentials that
-#    a live datastore has already recorded.
+#      ln -sfn ../encryption.tofu tofu/<stage>/encryption.tofu
 #
-# terraform {
-#   encryption {
-#     key_provider "pbkdf2" "passphrase" {
-#       # Read from TOFU_ENCRYPTION_PASSPHRASE in the environment. NOT a
-#       # variable: a variable is settable from a .tfvars file, and a tfvars
-#       # file holding the key to the state defeats encrypting the state.
-#       passphrase = env("TOFU_ENCRYPTION_PASSPHRASE")
-#     }
-#
-#     method "aes_gcm" "default" {
-#       keys = key_provider.pbkdf2.passphrase
-#     }
-#
-#     state {
-#       method = method.aes_gcm.default
-#       # `true` refuses to write an unencrypted state at all. Set it to false
-#       # for ONE apply when migrating an existing plaintext state (step 4).
-#       enforced = true
-#     }
-#
-#     # The plan file too: a saved plan contains the same values as the state it
-#     # would produce. run.sh writes one for every apply, so this is not
-#     # hypothetical.
-#     plan {
-#       method   = method.aes_gcm.default
-#       enforced = true
-#     }
-#   }
-# }
+# 4. Delete the plaintext copies the migration leaves behind
+#    (`*.tfstate.backup` beside the state, and your step 2 backup).
+
+# From TF_VAR_state_passphrase. Ephemeral, so that it is written to no plan and
+# no state. Never put it in a .tfvars file: a file holding the key to the state
+# defeats encrypting the state.
+variable "state_passphrase" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+}
+
+terraform {
+  encryption {
+    key_provider "pbkdf2" "passphrase" {
+      passphrase = var.state_passphrase
+    }
+
+    method "aes_gcm" "default" {
+      keys = key_provider.pbkdf2.passphrase
+    }
+
+    state {
+      method = method.aes_gcm.default
+      # Refuses to read or write an unencrypted state.
+      enforced = true
+    }
+
+    # The plan file too: a saved plan contains the same values as the state it
+    # would produce, and run.sh writes one for every apply.
+    plan {
+      method   = method.aes_gcm.default
+      enforced = true
+    }
+  }
+}

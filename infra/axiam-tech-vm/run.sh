@@ -149,7 +149,7 @@ format_mark() {
 }
 running_version() { # what really runs, not what install.env says
     local v
-    v="$(vm_ssh "docker inspect --format '{{.Config.Image}}' axiam-server" </dev/null | tr -d '\r')"; v="${v##*:}"
+    v="$(vm_ssh "docker inspect --format '{{.Config.Image}}' axiam-server" </dev/null | tr -d '\r')"; v="${v%@*}"; v="${v##*:}"
     [[ "$v" =~ $VERSION_RE ]] || die "Cannot tell which release runs on the VM (./run.sh up --status)."
     printf '%s' "$v"
 }
@@ -481,7 +481,7 @@ PLAN
             shift
         done
         need_install_env
-        cur="$(vm_ssh "docker inspect --format '{{.Config.Image}}' axiam-server" | tr -d '\r')"; cur="${cur##*:}"
+        cur="$(vm_ssh "docker inspect --format '{{.Config.Image}}' axiam-server" | tr -d '\r')"; cur="${cur%@*}"; cur="${cur##*:}"
         [[ "$cur" == "$(install_env AXIAM_IMAGE_TAG)" ]] \
             || die "The VM runs AXIAM ${cur:-?}, and host/install.env names $(install_env AXIAM_IMAGE_TAG). Settle that first (UPGRADE.md)."
         # shellcheck source=/dev/null

@@ -172,7 +172,7 @@ jobs:
       # `--allow-dirty` is deliberately NOT passed: a package that differs from
       # the committed tree is not the thing that was tested.
       - name: Package
-        run: cargo package -p axiam-opaque
+        run: cargo package --locked -p axiam-opaque
 
   publish-crate:
     name: Publish to crates.io (Trusted Publishing)
@@ -190,7 +190,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31  # stable (2026-03-27)
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
 
       # Exchange this workflow's OIDC identity for a short-lived crates.io
       # token. It is scoped to the crates this repository is a trusted publisher
@@ -205,12 +204,17 @@ jobs:
         id: crates-auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9  # v1.0.6
 
-      # `--allow-dirty` is deliberately NOT passed: a package that differs from
-      # the committed tree is not the thing the `crate` job tested.
+      # `--no-verify`: the verification build would run the build scripts and
+      # procedural macros of the dependencies beside the registry token and the
+      # job's identity. The `crate` job, which holds neither, has verified the
+      # package of this same commit with `cargo package`, and this job `needs:`
+      # it (scripts/check-workflow-tokens.py). `--allow-dirty` is deliberately
+      # NOT passed: a package that differs from the committed tree is not the
+      # thing that job tested.
       - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
-        run: cargo publish -p axiam-opaque
+        run: cargo publish --locked --no-verify -p axiam-opaque
 
   wasm:
     name: npm (@axiam/opaque-wasm)
@@ -256,15 +260,18 @@ jobs:
           "
           cat package.json
 
-      # A complete OPAQUE exchange run *through the built artifact*. "wasm-pack
-      # succeeded" is not evidence the elliptic-curve arithmetic survived
-      # wasm-opt; an envelope that opens is.
+      # A complete OPAQUE exchange run *through the published artifact*: pkg/,
+      # the web build that is uploaded below, loaded as a browser loads it (the
+      # module's own init), not a second build for Node. "wasm-pack succeeded"
+      # is not evidence the elliptic-curve arithmetic survived wasm-opt; an
+      # envelope that opens is.
       - name: Smoke-test the built artifact
         working-directory: crates/axiam-opaque-wasm
         run: |
-          wasm-pack build --target nodejs --release --out-dir pkg-node --out-name axiam_opaque
-          node -e "
-            const wasm = require('./pkg-node/axiam_opaque.js');
+          node --input-type=module -e "
+            import { readFile } from 'node:fs/promises';
+            const wasm = await import('./pkg/axiam_opaque.js');
+            await wasm.default({ module_or_path: await readFile('./pkg/axiam_opaque_bg.wasm') });
             if (wasm.__conformanceRoundTrip() !== true) {
               throw new Error('OPAQUE round trip failed inside the built artifact');
             }

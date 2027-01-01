@@ -78,6 +78,23 @@ jobs:
       - name: CBOM generator self-test (fixtures and algorithm names)
         run: python3 scripts/gen-cbom.py --self-test
 
+      # The release workflows only run on a tag: what can be checked about them
+      # on a pull request is checked here.
+      - name: Moving image tags only move forward (self-test)
+        run: scripts/release-moving-tags.sh --self-test
+      - name: Token-holding job gate (self-test)
+        run: python3 scripts/check-workflow-tokens.py --self-test
+      - name: No job that holds id-token compiles
+        run: python3 scripts/check-workflow-tokens.py
+      - name: Compose files mount single TLS files and name their proxies
+        run: |
+          python3 scripts/check-compose-hardening.py --self-test
+          python3 scripts/check-compose-hardening.py
+      - name: The Raspberry Pi overlay deploys this release and the base's datastore
+        run: |
+          set -euo pipefail
+          kubectl kustomize infra/rpi5-k3s/overlay | python3 scripts/check-overlay-pins.py
+
       # #1129 -- dropping `wiremock::MockServer` inside a test's runtime can
       # block it for ever. The shared wrapper drops it on a thread of its own,
       # and this refuses wiremock's type anywhere else: the next new test file
@@ -257,6 +274,18 @@ jobs:
           for f in infra/axiam-tech-vm/run.sh infra/axiam-tech-vm/host/{*.sh,axiam-*}; do bash -n "$f"; done
       - name: VM encryption-format switch (fakes)
         run: bash infra/axiam-tech-vm/tests/encrypt_format_test.sh
+      - name: The VM verifies a release before it deploys it
+        run: bash infra/axiam-tech-vm/tests/release_verify_test.sh
+      # The Pi guide's state encryption is turned on by linking a file; this
+      # turns it on. The version is infra/rpi5-k3s/scripts/versions.env's.
+      - name: OpenTofu state encryption (Raspberry Pi tree)
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' -o "${RUNNER_TEMP}/tofu.zip" \
+            https://github.com/opentofu/opentofu/releases/download/v1.12.6/tofu_1.12.6_linux_amd64.zip
+          echo "5dc43da4f750f33873dc25e94587128709e819e544b7be9016b255316153c3a8  ${RUNNER_TEMP}/tofu.zip" | sha256sum -c -
+          unzip -q "${RUNNER_TEMP}/tofu.zip" tofu -d "${RUNNER_TEMP}/tofu"
+          TOFU="${RUNNER_TEMP}/tofu/tofu" bash infra/rpi5-k3s/tests/state_encryption_test.sh
 
   build:
     name: Build

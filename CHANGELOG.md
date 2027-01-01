@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in text that a comment or an inline tag joins to something else; stored templates are still sent.
   `5f00::/16` is no longer treated as a global address, and a webhook URL is checked at the save by the
   delivery guard's own address rule, which also lets a host in `AXIAM__PKI__SSRF_ALLOWED_HOSTS` be saved.
+- **Breaking.** Build, release and deployment (H-031, H-033). The release moves `latest` and `major.minor`
+  only forward, checks the CBOM against its schema, adds the generation context and author to the SBOMs, and
+  smoke-tests the published OPAQUE WebAssembly build; `cargo publish` runs with `--no-verify`, so no build
+  script runs beside the registry token; SonarQube runs no code of a pull request beside an identity token.
+  The axiam.tech VM installer deploys only cosign-verified images, by digest, and refuses a renamed tag.
+  Compose mounts single TLS files instead of the directories that held the CA keys, and trusts two pinned
+  proxy addresses instead of the whole network. The Kubernetes broker starts with its TLS listener, the egress
+  policy excludes loopback and link-local, the Raspberry Pi overlay deploys the current versions instead of
+  `1.0.0-beta15`, and the OpenTofu state encryption can be enabled. See
+  [the upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100) for what to change.
+
 - An Art. 17 erasure left the erased account's id in the `action` of request rows, where the path names it, so the
   rows stayed linked to each other and to the pseudonym. Such a path segment is now made the nil UUID, and the
   upgrade does so once for accounts erased before (schema v167). Signatures over the audit log stay valid.

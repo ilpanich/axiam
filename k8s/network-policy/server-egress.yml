@@ -65,6 +65,10 @@ spec:
               - 172.16.0.0/12       # RFC1918 class B
               - 192.168.0.0/16      # RFC1918 class C
               - 100.64.0.0/10       # Carrier-grade NAT (CGN)
+              # Loopback and link-local (cloud metadata): a second control behind
+              # the server's own SSRF guard.
+              - 127.0.0.0/8
+              - 169.254.0.0/16
               # Cluster pod/service CIDRs (D-07c) — these example values match
               # the flannel/calico + kubeadm defaults referenced above. The
               # operator MUST replace them with the real pod/service CIDRs for

@@ -802,5 +802,19 @@ run "$confirm" rollback "$T/backups/unreadable.tar"
 check "is refused" says "its settings cannot be read"
 check "before anything is replaced" steps_are "restore;"
 
+CASE="replaced data does not pile up"
+vm 1.9.0
+run "" backup
+mkdir -p "$T/vm/axiam-tech-backups"
+for stamp in 20200101T000000Z 20200102T000000Z 20200103T000000Z; do
+    : > "$T/vm/axiam-tech-backups/replaced-$stamp-database.tar.gz"
+    : > "$T/vm/axiam-tech-backups/replaced-$stamp-audit-dlq.tar.gz"
+done
+run "$confirm" rollback "$(archive 1.9.0)"
+kept="$(cd "$T/vm/axiam-tech-backups" && printf '%s\n' replaced-*.tar.gz | sed 's/Z-.*/Z/' | sort -u)"
+check "succeeds" test "$RC" = 0
+check "two sets are kept" test "$(wc -l <<<"$kept")" = 2
+check "the newest earlier one among them" grep -qx replaced-20200103T000000Z <<<"$kept"
+
 (( FAILED == 0 )) || { printf '✗ %d checks failed\n' "$FAILED"; exit 1; }
 echo "✓ encryption-format switch: all checks passed"

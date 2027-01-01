@@ -1,0 +1,25 @@
+# The AMQPS listener (A6), as a conf.d fragment: the same settings as
+# docker/rabbitmq-tls.conf, which says why erl-args cannot carry them. The file
+# names are the keys of the `rabbitmq-broker-tls` Secret.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rabbitmq-tls
+  namespace: axiam
+  labels:
+    app: axiam
+    component: rabbitmq
+data:
+  20-tls.conf: |
+    listeners.tcp = none
+    listeners.ssl.default = 5671
+
+    ssl_options.cacertfile = /etc/rabbitmq/tls/ca.crt
+    ssl_options.certfile   = /etc/rabbitmq/tls/tls.crt
+    ssl_options.keyfile    = /etc/rabbitmq/tls/tls.key
+
+    # About the CLIENT certificate only; AXIAM verifies the broker's.
+    ssl_options.verify = verify_none
+    ssl_options.fail_if_no_peer_cert = false
+
+    ssl_options.versions.1 = tlsv1.3

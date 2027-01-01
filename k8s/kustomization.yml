@@ -23,6 +23,7 @@ resources:
   - surrealdb/service.yml
   - surrealdb/secret.yml
   - rabbitmq/statefulset.yml
+  - rabbitmq/configmap.yml
   - rabbitmq/service.yml
   - rabbitmq/secret.yml
   - network-policy/default-deny.yml

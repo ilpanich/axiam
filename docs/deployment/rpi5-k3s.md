@@ -124,14 +124,18 @@ handled by `00-host-prepare.sh` and both requiring a reboot:
 ```bash
 git clone https://github.com/ilpanich/axiam.git ~/axiam
 cd ~/axiam
-git checkout v1.0.0-beta15
+git checkout v<version>   # the current release, 1.10.0 or later
 ```
 
-**Deploy a tag, not `main`.** The overlay pins `1.0.0-beta15` and the images
-carry the released version with the leading `v` stripped. Pre-releases get **no**
-moving tags — no `latest`, no `1.0` — so nothing drifts under you. On 2026-09-16
-`ghcr.io/ilpanich/axiam/server:1.0.0-beta15` and `.../frontend:1.0.0-beta15` both
-resolved to a manifest list carrying `linux/amd64` and `linux/arm64`.
+**Deploy a tag, not `main`.** The overlay sets no image tag of its own: it
+deploys the AXIAM and SurrealDB versions of the checkout's `k8s/` manifests.
+Releases before 1.10.0 are not deployable from this guide: their overlay still
+pinned `1.0.0-beta15`.
+
+**Upgrading a Pi that ran the old pins.** It holds a SurrealDB 3 datastore, and
+the checkout above brings SurrealDB 4. Do the steps of
+["Upgrading a SurrealDB 3 datastore"](README.md#upgrading-from-190-to-1100)
+before you apply the overlay: the upgrade of the data is one-way.
 
 **Everything this deployment pins** is in `infra/rpi5-k3s/scripts/versions.env`:
 k3s `v1.36.1+k3s1`, kubectl `v1.36.1`, OpenTofu `1.12.6`, cert-manager
@@ -458,20 +462,36 @@ encryption.
 
 `run.sh` keeps the state outside the repository, in `~/axiam-infra/state/` at
 mode 0700, and `.gitignore` covers the patterns anyway.
-`infra/rpi5-k3s/tofu/encryption.tofu` is the encryption block, commented out with
-instructions — including the one that bites: migrating an existing plaintext
-state needs `enforced = false` for one apply, and **back it up first**, because an
-encrypted state whose passphrase is lost is a state you no longer have and stage
-20 will not re-mint credentials a live datastore has already recorded.
+A stage encrypts its state and plans when it holds a link named
+`encryption.tofu`. From `infra/rpi5-k3s`, with a passphrase of 16 characters or
+more (`run.sh` refuses a linked stage without it):
+
+```bash
+read -rs TF_VAR_state_passphrase && export TF_VAR_state_passphrase
+
+# Only for a stage that already has a plaintext state. Back the state up first.
+ln -sfn ../encryption-migrate.tofu tofu/<stage>/encryption.tofu
+./run.sh apply <stage>
+
+# Every stage, and for good.
+ln -sfn ../encryption.tofu tofu/<stage>/encryption.tofu
+```
+
+After the migration, delete the plaintext copies: `*.tfstate.backup` beside the
+state, and your own backup. **Back up the passphrase**: an encrypted state whose
+passphrase is lost is a state you no longer have, and stage 20 will not re-mint
+credentials a live datastore has already recorded. This needs OpenTofu;
+Terraform ignores `.tofu` files.
 
 The passphrase is held like an unseal share: **off the Pi**. If it sits in a file
 next to the state, you have encrypted the state against someone who steals the
 backup and nobody else — a real threat model, but say out loud that it is the one
 you chose.
 
-**No secret is ever a tofu variable.** Every value in a `.tfvars` file ends up in
-the state; the Vault root token goes in the environment of one command, and the
-passphrase in `TOFU_ENCRYPTION_PASSPHRASE`.
+**No secret goes in a `.tfvars` file.** Its values end up in the state. The Vault
+root token goes in the environment of one command; the passphrase in
+`TF_VAR_state_passphrase`, which feeds an ephemeral variable that is written to
+no plan and no state.
 
 ---
 

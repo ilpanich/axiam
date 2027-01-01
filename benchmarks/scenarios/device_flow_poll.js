@@ -145,11 +145,20 @@ export default function () {
 
   if (res.proto) m.httpProto.add(protoCode(res.proto));
 
-  // 400 is the admitted, steady-state answer (authorization_pending /
-  // slow_down); 200 would mean an out-of-band approval happened (harmless,
-  // still counted as admitted); anything else is a real failure.
+  let error = null;
+  try {
+    error = res.json().error;
+  } catch (_e) {
+    /* non-JSON body — leave error null, sleep at the current interval */
+  }
+
+  // 400 with authorization_pending or slow_down is the admitted, steady-state
+  // answer; 200 would mean an out-of-band approval happened (harmless, still
+  // counted as admitted). Any other 400 (invalid_client, invalid_grant,
+  // expired_token) is a refusal, and a real failure.
   const admitted = check(res, {
-    'admitted by the limiter (pending, slow_down, or approved)': (r) => r.status === 400 || r.status === 200,
+    'admitted by the limiter (pending, slow_down, or approved)': (r) =>
+      r.status === 200 || (r.status === 400 && (error === 'authorization_pending' || error === 'slow_down')),
   });
   m.latency.add(Date.now() - start);
   m.errorRate.add(!admitted);
@@ -163,12 +172,6 @@ export default function () {
   // RFC 8628 §3.5: honor `slow_down` by widening this device's own interval;
   // a device that ignored it would be measuring a self-inflicted violation,
   // not the endpoint's steady-state cost.
-  let error = null;
-  try {
-    error = res.json().error;
-  } catch (_e) {
-    /* non-JSON body — leave error null, sleep at the current interval */
-  }
   if (error === 'slow_down') device.interval += 5;
 
   sleep(device.interval);

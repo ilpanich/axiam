@@ -96,8 +96,10 @@ and `--certificate-oidc-issuer https://token.actions.githubusercontent.com` (do 
 notice and the release proceeds on GHCR alone.
 
 A stable release is published under three tags — `1.0.0`, `1.0` and `latest` —
-and a pre-release only under its exact version (`release.yml` applies the moving
-`1.0` and `latest` tags to stable releases alone). **Pin the exact version in
+and a pre-release only under its exact version. The moving `1.0` and `latest`
+tags go to stable releases alone, and only forward
+(`scripts/release-moving-tags.sh`): a patch release of an older line moves its
+`major.minor` and leaves `latest` where it is. **Pin the exact version in
 production**: `latest` and `1.0` move with every release, and an upgrade should
 be a change you made on purpose and read the CHANGELOG for. `AXIAM_IMAGE_TAG` is
 **required** all the same — the compose file refuses to start without it — and
@@ -174,12 +176,15 @@ the native listener).
 With native TLS on, the server reads `X-Forwarded-For` only from the proxies
 listed in `AXIAM__RATE_LIMIT__TRUSTED_PROXIES` and logs a `WARN` at boot when that
 list is empty. The compose network has a pinned subnet (`AXIAM_NETWORK_SUBNET`,
-default `172.28.80.0/24`), and `just prod-up-security` sets the list to it: the
-frontend and the edge on this host, which reaches the published loopback port
-through the network's gateway, are trusted; any other peer is keyed on its own
-address. Override with `AXIAM_TRUSTED_PROXIES` (for example `none` with no proxy
-in front), and change `AXIAM_NETWORK_SUBNET` if the range collides with one on
-your host. See [Deriving `TRUSTED_HOPS`](#deriving-trusted_hops).
+default `172.28.80.0/24`), and `just prod-up-security` trusts two addresses in it:
+the frontend container's (`AXIAM_FRONTEND_IP`, `172.28.80.10`) and the network
+gateway's (`AXIAM_NETWORK_GATEWAY`, `172.28.80.1`), which is where the edge on
+this host arrives from through the published loopback port. Every other peer,
+the datastore, the broker and Vault included, is keyed on its own address.
+Override with `AXIAM_TRUSTED_PROXIES` (for example `none` with no proxy in
+front). If the range collides with one on your host, change
+`AXIAM_NETWORK_SUBNET`, `AXIAM_NETWORK_IP_RANGE`, `AXIAM_NETWORK_GATEWAY` and
+`AXIAM_FRONTEND_IP` together. See [Deriving `TRUSTED_HOPS`](#deriving-trusted_hops).
 
 #### The edge: TLS 1.3 and post-quantum key exchange
 
@@ -1664,7 +1669,9 @@ its row, so within minutes of a 1.9 replica writing the new form, a 1.8 replica
 silently stops showing those users' passkeys. That is why the switch is not part
 of the upgrade itself.
 
-1. **Upgrade every replica to 1.9** and let it run until you are satisfied.
+1. **Upgrade every replica to 1.9** and let it run until you are satisfied. (On
+   the axiam.tech VM, `./run.sh upgrade --encrypt-new-format <version>` switches
+   right after its health checks: upgrade without the option to wait.)
 2. **Take a backup** of the database, and check that the keys are backed up.
 3. **Set `AXIAM__AUTH__AT_REST_FORMAT=envelope` and roll.** While the roll lasts,
    some replicas still write the old form; all of them read both.
@@ -2343,6 +2350,32 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   credential is now answered before a replayed DPoP proof. Adds schema v169. **Act** if something of yours removes
   second factors in parallel: the last one is always refused, and MFA is switched off only by `reset-mfa`.
 - **Mail templates, webhook URLs and `5f00::/16`.** A save of a mail template that carries a link refuses event handler attributes, links other than `https`, `http` and `mailto`, and `{{action_url}}` in text with only a comment or an inline tag between it and other text. Templates stored before the upgrade are still sent and are refused only at their next save. A webhook URL that is an address literal is now checked by the delivery guard's rule, so more special-purpose addresses are refused, and `5f00::/16` counts as not global for every outbound connection. **Act** if you keep templates in automation (re-save them to see that they pass), or if a receiver is reached at a `5f00::/16` address (list its host in `AXIAM__PKI__SSRF_ALLOWED_HOSTS`).
+- **Container files in Compose.** The Compose files mount the single TLS files a container reads, no longer
+  `docker/.secrets/broker-tls` and `vault-tls` as directories, which also held the CA keys. **Act** if you keep
+  other files there that a container reads (a client certificate for the broker, say): mount them in your own
+  override. Every mounted file must exist before `up`, or Docker creates a directory in its place.
+- **Compose network and trusted proxies.** The frontend and the network gateway have fixed addresses
+  (`172.28.80.10`, `172.28.80.1`), and `just prod-up-security` trusts `X-Forwarded-For` from those two, not
+  from the whole `/24`. **Act** if you set `AXIAM_NETWORK_SUBNET`: set `AXIAM_NETWORK_IP_RANGE`,
+  `AXIAM_NETWORK_GATEWAY` and `AXIAM_FRONTEND_IP` with it. **Act** if another container of yours is a proxy in
+  front of the server: name it in `AXIAM_TRUSTED_PROXIES`. Compose recreates the network for the new settings;
+  if yours does not, run `just prod-down` first (volumes stay).
+- **Kubernetes broker.** The RabbitMQ StatefulSet takes its TLS listener from the new `rabbitmq-tls` ConfigMap.
+  The former `RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS` stopped the broker at boot. The server's egress policy now
+  also excludes `127.0.0.0/8` and `169.254.0.0/16` from its HTTPS rule. **Act** if you patched either in an
+  overlay of your own.
+- **Raspberry Pi overlay.** It no longer pins `1.0.0-beta15` and SurrealDB 3.3.4: it deploys the versions of the
+  checkout. **Act** if your Pi runs from this overlay: its datastore is SurrealDB 3, so first follow "Upgrading a
+  SurrealDB 3 datastore" under the production deployment's SurrealDB notes, above. That upgrade of the data is
+  one-way.
+- **axiam.tech VM.** `install.sh` deploys only images whose cosign signature names `release.yml` at the
+  release's tag, by digest, and checks that the signed tag object carries the tag's name. It fetches cosign from
+  GitHub and Sigstore's trust root. `restore` and `rollback-stack` now keep only the two newest `replaced-*`
+  copies. **Act** if `install.env` names an `AXIAM_IMAGE_TAG` other than `AXIAM_TAG` without its `v`, which is
+  now refused, or if the VM's outbound traffic is filtered.
+- **OpenTofu state encryption (Raspberry Pi).** The block that was documented could not be enabled. **Act** if
+  you want the state encrypted: follow `docs/deployment/rpi5-k3s.md` §6.3 (`TF_VAR_state_passphrase`;
+  `TOFU_ENCRYPTION_PASSPHRASE` is not read).
 
 ### Who vouches for an email address
 

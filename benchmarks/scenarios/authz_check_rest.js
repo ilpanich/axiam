@@ -312,5 +312,10 @@ export default function (data) {
       cookies: { axiam_csrf: data.csrf_token },
     },
     expect: 200,
+    // A deny is a 200 too. The action key space denies by design past key 0.
+    require: {
+      'decision is the expected one': (r) =>
+        r.status === 200 && r.json('allowed') === (data.keyspace_mode !== 'action' || i === 0),
+    },
   });
 }

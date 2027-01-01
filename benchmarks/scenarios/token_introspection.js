@@ -22,5 +22,8 @@ export function setup() {
 }
 
 export default function (data) {
-  doOp(adapter().introspect(data.access_token));
+  // A refusal is a 200 too (`active: false`), and is not the path measured here.
+  doOp(Object.assign(adapter().introspect(data.access_token), {
+    require: { 'token is active': (r) => r.status === 200 && r.json('active') === true },
+  }));
 }

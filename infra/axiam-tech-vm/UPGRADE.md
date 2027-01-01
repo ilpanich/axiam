@@ -116,8 +116,9 @@ Before you go on:
 
 It asks you to type `upgrade`, and then does three things.
 
-**1. Prepare. AXIAM keeps running.** It verifies the signature of the release tag, downloads the
-images and tests the renewal of the TLS certificate.
+**1. Prepare. AXIAM keeps running.** It verifies the signature of the release tag, checks the
+cosign signature of each image against `release.yml` at that tag, downloads the images by the
+verified digest and tests the renewal of the TLS certificate.
 
 - *What can go wrong:* a network problem, or a tag that your key did not sign.
 - *Way back:* none needed. The old release keeps running, and `install.env` names it again.
@@ -239,7 +240,8 @@ while the restored database shows it as active. Revoke it again.
 
 Before anything is replaced, the script tests the archive once more, asks you to type the name of
 the issuer, and keeps the present database as `~/axiam-tech-backups/replaced-….tar.gz` on the VM.
-Delete that file when you are done with it. If the restore stops half way, run the same command
+The VM keeps the two newest of these copies and removes older ones; delete them when you are done,
+they hold your data. If the restore stops half way, run the same command
 again.
 
 After going back, set your PC's checkout back too, once you have no more need of `rollback`: 1.7.1

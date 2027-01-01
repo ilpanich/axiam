@@ -22,7 +22,8 @@ infra/rpi5-k3s/
     ├── 20-axiam/          credentials, the internal certificates, the manifests
     ├── 30-vault-config/   mount, policy, seeding, the server's token
     ├── example.tfvars     copy per stage; NO SECRETS EVER GO IN A TFVARS FILE
-    └── encryption.tofu    OpenTofu state encryption, off until you turn it on
+    ├── encryption.tofu    OpenTofu state encryption, off until a stage links it
+    └── encryption-migrate.tofu  one apply, for a state that is still plaintext
 ```
 
 ## The order, and why the ceremony is in the middle
@@ -77,13 +78,14 @@ Stage 20's state holds the SurrealDB root password and the RabbitMQ password;
 stage 30's holds the server's Vault token, which is a bearer credential for a
 Vault containing the OPAQUE setup key. `run.sh` keeps both outside the
 repository, in `~/axiam-infra/state/` at mode 0700, and `.gitignore` covers the
-patterns anyway. `tofu/encryption.tofu` turns on OpenTofu's state encryption;
-read its header before enabling it, particularly the part about migrating an
-existing plaintext state.
+patterns anyway. `tofu/encryption.tofu` turns on OpenTofu's state encryption,
+one link per stage; its header has the steps, including the one apply through
+`encryption-migrate.tofu` for an existing plaintext state.
 
 No secret is ever a tofu **variable**: every value in a `.tfvars` file ends up in
 the state. The Vault root token goes in the environment of one command, and the
-state passphrase in `TOFU_ENCRYPTION_PASSPHRASE`.
+state passphrase in `TF_VAR_state_passphrase`, an ephemeral variable that
+OpenTofu writes to no plan and no state.
 
 ## OpenTofu or Terraform
 

@@ -60,21 +60,6 @@ spec:
             # vhost with rabbitmqctl and granting permissions, not editing this.
             - name: RABBITMQ_DEFAULT_VHOST
               value: "axiam"
-            # A6: AMQPS listener on 5671, TLS 1.3 only (the project standard is
-            # "TLS 1.3 minimum for all external communication"). The plaintext
-            # 5672 listener is switched OFF -- leaving it up would make the
-            # amqps:// URL a preference rather than a guarantee, since anything
-            # failing TLS could quietly reconnect in the clear.
-            - name: RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS
-              value: >-
-                -rabbit listeners.tcp []
-                -rabbit listeners.ssl.default 5671
-                -rabbit ssl_options.cacertfile "/etc/rabbitmq/tls/ca.crt"
-                -rabbit ssl_options.certfile   "/etc/rabbitmq/tls/tls.crt"
-                -rabbit ssl_options.keyfile    "/etc/rabbitmq/tls/tls.key"
-                -rabbit ssl_options.verify verify_none
-                -rabbit ssl_options.fail_if_no_peer_cert false
-                -rabbit ssl_options.versions ['tlsv1.3']
           securityContext:
             runAsNonRoot: true
             # D-13 best-effort: RabbitMQ default UID is 999 (rabbitmq user in official image)
@@ -105,6 +90,13 @@ spec:
             # and the broker writes logs/scratch to /var/log/rabbitmq and /tmp.
             - name: rabbitmq-etc
               mountPath: /etc/rabbitmq
+            # A6: AMQPS on 5671, TLS 1.3 only, no plaintext listener. Without
+            # this file the broker would listen in plaintext on 5672, which no
+            # network policy admits.
+            - name: tls-config
+              mountPath: /etc/rabbitmq/conf.d/20-tls.conf
+              subPath: 20-tls.conf
+              readOnly: true
             - name: rabbitmq-logs
               mountPath: /var/log/rabbitmq
             - name: tmp
@@ -142,6 +134,9 @@ spec:
         # PVC mounted at /var/lib/rabbitmq.
         - name: rabbitmq-etc
           emptyDir: {}
+        - name: tls-config
+          configMap:
+            name: rabbitmq-tls
         - name: rabbitmq-logs
           emptyDir: {}
         - name: tmp

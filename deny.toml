@@ -177,13 +177,15 @@ exceptions = [
     # rate-limiter (e.g., actix-web-lab or a custom tower middleware).
     # Review date: 2026-06-04.
     { allow = ["GPL-3.0-or-later"], name = "actix-governor" },
+    # Checked 2027-01-01: every entry below still names a crate of the graph whose
+    # licence is not in `allow` (`cargo metadata --all-features`).
     # surrealdb family: BUSL-1.1 (Business Source License 1.1).
     # SurrealDB is AXIAM's core database. BUSL-1.1 converts to Apache-2.0 after 4 years.
     # Production use is permitted for non-production-use cases and for companies meeting the
     # "Additional Use Grant" in the SurrealDB BUSL. Since AXIAM embeds SurrealDB as a
     # server-side dependency (not redistributing SurrealDB itself as a product),
     # this is reviewed as acceptable for AXIAM's open-source development.
-    # Review date: 2026-06-04.
+    # Review date: 2027-04-01.
     { allow = ["BUSL-1.1"], name = "surrealdb" },
     { allow = ["BUSL-1.1"], name = "surrealdb-core" },
     { allow = ["BUSL-1.1"], name = "surrealdb-collections" },
@@ -193,10 +195,10 @@ exceptions = [
     # surrealdb 3.3.0 split surrealdb-core into the sub-crates below. Same vendor, same
     # BUSL-1.1 LICENSE file, same review as the entries above — listed by name so a
     # future crate joining the family still has to be looked at rather than matched by
-    # a wildcard. Review date: 2026-09-25.
+    # a wildcard. Review date: 2027-04-01.
     { allow = ["BUSL-1.1"], name = "surrealdb-catalog" },
     # surrealdb 4.1.0 added surrealdb-cbor: same vendor, same BUSL-1.1 LICENSE file
-    # (no license field in its manifest; cargo-deny reads the file). Review date: 2026-12-10.
+    # (no license field in its manifest; cargo-deny reads the file). Review date: 2027-04-01.
     { allow = ["BUSL-1.1"], name = "surrealdb-cbor" },
     { allow = ["BUSL-1.1"], name = "surrealdb-cnf" },
     { allow = ["BUSL-1.1"], name = "surrealdb-common" },
@@ -219,12 +221,8 @@ exceptions = [
     { allow = ["BUSL-1.1"], name = "surrealdb-runtime" },
     # libbz2-rs-sys: bzip2-1.0.6 custom permissive license (embedded in the crate).
     # bzip2's license is a BSD-like permissive license. Reviewed as acceptable.
-    # Review date: 2026-06-04.
+    # Review date: 2027-04-01.
     { allow = ["bzip2-1.0.6"], name = "libbz2-rs-sys" },
-    # quoted_printable: 0BSD (Zero-Clause BSD — public domain equivalent).
-    # Already in the allow list above; this exception is redundant but explicit for clarity.
-    # Review date: 2026-06-04.
-    { allow = ["0BSD"], name = "quoted_printable" },
     # xxhash-rust: BSL-1.0 — the BOOST Software License 1.0.
     #
     # Read that twice. This is NOT BUSL-1.1, the Business Source License granted
@@ -244,7 +242,7 @@ exceptions = [
     # entered the lockfile when axiam-db added the `kv-surrealkv` dev-dependency
     # feature so the serialisation tests could run on the engine production
     # deploys (see tools/surreal-race-probe/README.md).
-    # Review date: 2026-08-12.
+    # Review date: 2027-04-01.
     { allow = ["BSL-1.0"], name = "xxhash-rust" },
 ]
 

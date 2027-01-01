@@ -73,6 +73,8 @@ compose_env() {
     export AXIAM_CERT_TENANT_ID="${AXIAM_CERT_TENANT_ID:-}"
 
     COMPOSE=(docker compose -f docker/docker-compose.prod.yml -f "$CONF_DIR/compose.override.yml")
+    # The digests install.sh verified for this release (stage images).
+    [[ ! -f "$CONF_DIR/images/$AXIAM_IMAGE_TAG.yml" ]] || COMPOSE+=(-f "$CONF_DIR/images/$AXIAM_IMAGE_TAG.yml")
     stack_override
     [[ -f "$CONF_DIR/window.on" ]] && COMPOSE+=(-f "$CONF_DIR/window.override.yml")
     return 0
@@ -265,6 +267,8 @@ renew_token() {
 }
 
 bring_up() {
+    [[ -s "$CONF_DIR/images/$AXIAM_IMAGE_TAG.yml" ]] \
+        || die "No verified images for $AXIAM_IMAGE_TAG: from your PC, ./run.sh install --from images"
     [[ -s /etc/axiam/tls/fullchain.pem ]] \
         || die "Cannot see /etc/axiam/tls/fullchain.pem as $(id -un): run install.sh (stage cert) first."
     first_run_material

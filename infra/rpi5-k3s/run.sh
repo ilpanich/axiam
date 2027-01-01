@@ -62,6 +62,15 @@ elif command -v terraform >/dev/null 2>&1; then TF=terraform
 else die "Neither \`tofu\` nor \`terraform\` is on PATH. scripts/01-install-k3s.sh installs OpenTofu."
 fi
 
+# A stage with state encryption (tofu/encryption.tofu) runs with its passphrase
+# and with OpenTofu, or not at all: Terraform ignores .tofu files and would write
+# the state in the clear.
+if [[ -L "$STAGE_DIR/encryption.tofu" || -e "$STAGE_DIR/encryption.tofu" ]]; then
+    [[ "$TF" == tofu ]] || die "$STAGE has encryption.tofu, which only OpenTofu reads. Install tofu."
+    [[ -n "${TF_VAR_state_passphrase:-}" ]] \
+        || die "$STAGE encrypts its state. Set the passphrase: read -rs TF_VAR_state_passphrase && export TF_VAR_state_passphrase"
+fi
+
 STATE_DIR="$STATE_ROOT/$STAGE"
 mkdir -p "$STATE_DIR"
 chmod 700 "$STATE_ROOT" "$STATE_DIR"

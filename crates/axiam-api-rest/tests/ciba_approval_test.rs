@@ -594,6 +594,11 @@ async fn the_signed_in_user_approves_and_the_clients_poll_gets_tokens() {
         "the tokens are bound to the approving session (D-67)"
     );
     assert_eq!(evidence.amr, vec![Amr::Pwd]);
+    assert_eq!(
+        evidence.lineage_id,
+        Some(evidence.session_id),
+        "the lineage of a sign-in is its first session (TA-07)"
+    );
 
     // A request already decided is gone from the page.
     assert_eq!(get_page(&app, id, &jwt).await.0, 404);

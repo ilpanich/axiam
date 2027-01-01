@@ -88,13 +88,7 @@ where
         return Ok(());
     }
     // Never leave the token behind, whatever the cause.
-    if let Err(cleanup_err) = refresh_tokens.revoke(tenant_id, minted_hash).await {
-        tracing::warn!(
-            error = %cleanup_err,
-            "grant: failed to revoke a refresh token refused by the credential re-check; \
-             token may linger"
-        );
-    }
+    crate::grant_session::revoke_minted(refresh_tokens, tenant_id, minted_hash).await;
     match moved {
         Err(e) => Err(OAuth2Error::ServerError(e.to_string())),
         _ => Err(OAuth2Error::InvalidGrant(refusal.into())),

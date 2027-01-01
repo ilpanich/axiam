@@ -803,6 +803,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "user_email_unique_without_case",
         sql: SCHEMA_V154,
     },
+    Migration {
+        version: 155,
+        name: "grant_session_lineage",
+        sql: SCHEMA_V155,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -6922,9 +6927,30 @@ DEFINE INDEX IF NOT EXISTS idx_user_tenant_email_key ON TABLE user
     COLUMNS tenant_id, email_key UNIQUE;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v155 — TA-07: a grant names the lineage of its session
+// -----------------------------------------------------------------------
+//
+// Optional and not backfilled: a code or an approval without one is resolved
+// through its session id when it is redeemed, and lives for minutes. The index
+// is for the device grants that a revocation of a user deletes.
+const SCHEMA_V155: &str = "\
+DEFINE FIELD IF NOT EXISTS lineage_id ON TABLE oauth2_auth_code TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS approval_lineage_id ON TABLE ciba_request TYPE option<string>;
+DEFINE INDEX IF NOT EXISTS idx_device_grant_user ON TABLE device_grant FIELDS tenant_id, user_id;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TA-07 — v155 adds two optional fields and an index.
+    #[test]
+    fn v155_is_additive() {
+        assert!(is_additive(SCHEMA_V155));
+        assert_eq!(SCHEMA_V155.matches("TYPE option<string>;").count(), 2);
+        assert_eq!(SCHEMA_V155.matches(';').count(), 3);
+    }
 
     /// #1110 — v152 restates the template-kind assertion with every kind, and
     /// does nothing else.
@@ -9616,9 +9642,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&154),
-            "v154 is the newest migration (TA-01: the unique index on the \
-             address without letter case, additive, after the data step of \
+            Some(&155),
+            "v155 is the newest migration (TA-07: the lineage of a grant's \
+             session, additive, no backfill); v154 was (TA-01: the unique index \
+             on the address without letter case, additive, after the data step of \
              `email_backfill`); v153 was (TA-01: who an address comes from, \
              additive); v152 was (#1110: the `email_template.kind` \
              ASSERT admits every template kind); v151 was (#1106: the optional \

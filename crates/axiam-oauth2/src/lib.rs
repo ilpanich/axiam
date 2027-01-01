@@ -19,6 +19,7 @@ pub mod dpop;
 pub mod error;
 pub mod external_consent;
 pub mod fapi;
+mod grant_session;
 pub mod honour;
 pub mod jose;
 pub mod jwks_cache;

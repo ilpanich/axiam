@@ -81,6 +81,7 @@ fn input(tenant_id: Uuid, user_id: Option<Uuid>, hash: &str, ttl_secs: i64) -> C
 fn evidence() -> CibaApprovalEvidence {
     CibaApprovalEvidence {
         session_id: Uuid::new_v4(),
+        lineage_id: Some(Uuid::new_v4()),
         auth_time: Utc::now(),
         acr: "urn:axiam:acr:mfa".into(),
         amr: vec![Amr::Pwd, Amr::Otp, Amr::Mfa],
@@ -180,6 +181,7 @@ async fn approval_is_conditional_on_version_user_status_and_expiry() {
     assert_eq!(stored.status, CibaRequestStatus::Approved);
     assert_eq!(stored.version, 1);
     let approval = stored.approval.expect("evidence recorded");
+    assert_eq!(approval.lineage_id, ev.lineage_id);
     assert_eq!(approval.session_id, ev.session_id);
     assert_eq!(approval.acr, ev.acr);
     assert_eq!(approval.amr, ev.amr);

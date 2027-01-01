@@ -4979,6 +4979,17 @@
                   "mitigation": "Mitigated 2026-12-27 (hardening round after the audit of 2026-12-16, `claude_dev/security-next-round-plan.md`; model 2.50.0, ilpanich/axiam#981, ilpanich/axiam#982, ilpanich/axiam#983, ilpanich/axiam#997, ilpanich/axiam#998, H-013, H-016, H-019). **Records outlive what they record** by 60 seconds, spent codes by five minutes; the age arithmetic cannot overflow. A replayed code of a public client revokes only when the caller proves the PKCE verifier and the DPoP key the code carries. Tests: `token_service` in `axiam-oauth2`, `authorization_code_evidence_test`.",
                   "modelType": "STRIDE",
                   "number": 573
+                },
+                {
+                  "id": "b0c5a3de-5b0e-4f0d-9f53-2f7d3c1a0584",
+                  "title": "A grant approved before a logout still gives a refresh token after it",
+                  "status": "Mitigated",
+                  "severity": "Low",
+                  "type": "Elevation of privilege",
+                  "description": "A logout, an MFA reset and a revocation by an administrator end sessions and revoke refresh tokens. An authorization code, a CIBA approval or a device approval that was not redeemed yet is neither, and its redemption did not ask for the session. A client, or whoever held the code with the client's credentials, got a refresh token after the logout, and no later logout of that person reached it. The grants of a suspended tenant were good again when the suspension was lifted.",
+                  "mitigation": "Mitigated 2026-12-31 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; model 2.52.0, TA-07, F-15). **A grant lives as long as its session.** A code and a CIBA approval record the lineage of their session, which a console refresh keeps, and are redeemed only while it has a live session of the same user. The check runs again after the refresh token is written and revokes it when it fails; a logout revokes once more after the session is gone, so one of the two finds a token written in between. A datastore error refuses. A device approval names no session: a revocation of all of a user's tokens and a suspension delete it before they revoke, and the redemption looks for it again after the write. A suspension deletes sign-in handoff codes too. Tests: `grant_session::tests` in `axiam-oauth2`, the `ta07_` tests in `oauth2_flow_test`, `ciba_test`, `device_flow_test`, `tenant_suspension_test` and `auth_service_test`. Residual: a plain logout leaves a device approval, which belongs to no session.",
+                  "modelType": "STRIDE",
+                  "number": 584
                 }
               ]
             }

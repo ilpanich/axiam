@@ -33,6 +33,10 @@ use uuid::Uuid;
 
 type TestDb = surrealdb::engine::local::Db;
 
+#[path = "support/live_session.rs"]
+mod live_session;
+use live_session::live_session;
+
 /// Arbitrary CSRF token for the double-submit check (SEC-046). These
 /// Bearer-token tests have no login/`axiam_csrf` cookie, so we send a matching
 /// `axiam_csrf` cookie + `X-CSRF-Token` header; the middleware only checks they
@@ -114,14 +118,20 @@ async fn create_admin_user(db: &Surreal<TestDb>, tenant_id: Uuid) -> Uuid {
     user.id
 }
 
-fn mint_token(auth: &AuthConfig, user_id: Uuid, tenant_id: Uuid, org_id: Uuid) -> String {
+async fn mint_token(
+    db: &Surreal<TestDb>,
+    auth: &AuthConfig,
+    user_id: Uuid,
+    tenant_id: Uuid,
+    org_id: Uuid,
+) -> String {
     issue_access_token(
         user_id,
         tenant_id,
         org_id,
         &[],
         auth,
-        uuid::Uuid::new_v4().to_string(),
+        live_session(db, tenant_id, user_id).await.to_string(),
         axiam_auth::token::AUD_USER,
     )
     .unwrap()
@@ -326,7 +336,7 @@ async fn full_authorization_code_flow() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -366,7 +376,7 @@ async fn full_authorization_code_flow_with_pkce() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -408,7 +418,7 @@ async fn auth_code_is_single_use() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -453,7 +463,7 @@ async fn pkce_verification_failure() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -495,7 +505,7 @@ async fn invalid_redirect_uri_rejected_at_authorize() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, _client_secret, _redirect_uri) = create_client(&app, &user_jwt).await;
@@ -535,7 +545,7 @@ async fn h008_a_client_lookup_failure_is_never_redirected() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
     let (client_id, _secret, _redirect_uri) = create_client(&app, &user_jwt).await;
 
@@ -577,7 +587,7 @@ async fn h008_a_redirected_server_error_carries_no_internal_text() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
     let (client_id, _secret, redirect_uri) = create_client(&app, &user_jwt).await;
 
@@ -618,7 +628,7 @@ async fn invalid_client_secret_rejected() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, _correct_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -646,7 +656,7 @@ async fn unsupported_response_type_rejected() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, _secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -675,7 +685,7 @@ async fn missing_code_returns_error() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -704,7 +714,7 @@ async fn unsupported_grant_type_returns_error() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -733,7 +743,7 @@ async fn redirect_uri_mismatch_at_token_rejected() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -762,7 +772,7 @@ async fn state_parameter_echoed_in_redirect() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, _secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -801,7 +811,7 @@ async fn pkce_required_when_challenge_registered() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -876,7 +886,7 @@ async fn client_credentials_grant() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret) = create_cc_client(&app, &user_jwt).await;
@@ -911,7 +921,7 @@ async fn client_credentials_wrong_secret() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, _) = create_cc_client(&app, &user_jwt).await;
@@ -940,7 +950,7 @@ async fn client_credentials_unauthorized_grant() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     // create_client registers with grant_types: ["authorization_code"]
@@ -973,7 +983,7 @@ async fn refresh_token_grant() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -1032,7 +1042,7 @@ async fn p23w1_01_a_suspended_accounts_refresh_token_mints_nothing_until_reactiv
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -1217,7 +1227,7 @@ async fn p23w1_13_narrowing_a_clients_scopes_narrows_its_refresh_tokens() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -1345,7 +1355,7 @@ async fn refresh_token_rotation_retires_old_on_a_standard_client() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -1455,7 +1465,7 @@ async fn a_refused_refresh_replay_is_audited() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -1985,7 +1995,7 @@ async fn revoke_refresh_token() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -2042,7 +2052,7 @@ async fn revoke_unknown_token_returns_200() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, _) = create_client(&app, &user_jwt).await;
@@ -2119,7 +2129,7 @@ async fn introspect_unknown_token_returns_inactive() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, _) = create_client(&app, &user_jwt).await;
@@ -2146,7 +2156,7 @@ async fn introspect_requires_client_auth() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, _, _) = create_client(&app, &user_jwt).await;
@@ -2172,7 +2182,7 @@ async fn introspect_revoked_refresh_token() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -2314,7 +2324,7 @@ async fn oidc_userinfo_returns_sub() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let req = test::TestRequest::get()
@@ -2415,7 +2425,7 @@ async fn oidc_id_token_in_auth_code_flow() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -2492,7 +2502,7 @@ async fn oidc_no_id_token_without_openid_scope() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     // Create a client registered with only "read:data" scope (no openid)
@@ -2940,7 +2950,7 @@ async fn p1_a_standard_client_is_unchanged_by_every_new_parameter() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
@@ -3030,7 +3040,7 @@ async fn p2_a_fapi_client_sending_none_of_them_is_unaffected() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     // Register a complete FAPI 2.0 client through the real admin API, so the
@@ -3652,4 +3662,288 @@ async fn d_n41_a_code_replay_revokes_every_refresh_token_of_its_session() {
         replays.items.is_empty(),
         "a token revoked by a code replay is a stale credential, not a refresh replay"
     );
+}
+
+// ---------------------------------------------------------------------------
+// TA-07 (F-15) — a code whose session has ended mints nothing
+// ---------------------------------------------------------------------------
+
+/// A signed-in user, a client with the refresh grant, and an unredeemed code
+/// issued from the session.
+struct PendingCode {
+    db: Surreal<TestDb>,
+    auth: AuthConfig,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    session_id: Uuid,
+    jwt: String,
+    client_id: String,
+    client_secret: String,
+    redirect_uri: String,
+    code: String,
+}
+
+impl PendingCode {
+    async fn issue() -> Self {
+        let (db, org_id, tenant_id) = setup_db().await;
+        let auth = test_auth_config();
+        let user_id = create_admin_user(&db, tenant_id).await;
+        let (session_id, jwt) = signed_in_session(&db, &auth, user_id, tenant_id, org_id).await;
+        let app = test_app!(db, auth);
+        let (client_id, client_secret, redirect_uri) = create_client(&app, &jwt).await;
+        let code = do_authorize(&app, &jwt, &client_id, &redirect_uri, None, None).await;
+        Self {
+            db,
+            auth,
+            tenant_id,
+            user_id,
+            session_id,
+            jwt,
+            client_id,
+            client_secret,
+            redirect_uri,
+            code,
+        }
+    }
+
+    async fn redeem(&self) -> (u16, serde_json::Value) {
+        let app = test_app!(self.db, self.auth);
+        let resp = do_token_exchange(
+            &app,
+            self.tenant_id,
+            &self.client_id,
+            &self.client_secret,
+            &self.code,
+            &self.redirect_uri,
+            None,
+        )
+        .await;
+        let status = resp.status().as_u16();
+        (status, test::read_body_json(resp).await)
+    }
+
+    /// `invalid_grant`, no token in the answer and none live in the store.
+    async fn assert_refused(&self) {
+        let (status, body) = self.redeem().await;
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (400, Some("invalid_grant")),
+            "{body}"
+        );
+        assert!(body.get("access_token").is_none(), "{body}");
+        assert!(body.get("refresh_token").is_none(), "{body}");
+        assert_eq!(self.live_refresh_tokens().await, 0);
+    }
+
+    async fn live_refresh_tokens(&self) -> usize {
+        let mut res = self
+            .db
+            .query("SELECT VALUE token_hash FROM oauth2_refresh_token WHERE revoked = false")
+            .await
+            .unwrap();
+        res.take::<Vec<String>>(0).unwrap().len()
+    }
+
+    /// What a console refresh does to the row: the old one is consumed, a new
+    /// one takes over its lineage.
+    async fn rotate(&self, session_id: Uuid) -> Uuid {
+        use axiam_core::models::session::CreateSession;
+        use axiam_core::repository::SessionRepository;
+        use axiam_db::repository::SurrealSessionRepository;
+
+        let sessions = SurrealSessionRepository::new(self.db.clone());
+        let old = sessions
+            .get_by_id(self.tenant_id, session_id)
+            .await
+            .unwrap();
+        assert!(sessions.consume(self.tenant_id, session_id).await.unwrap());
+        sessions
+            .create(CreateSession {
+                tenant_id: old.tenant_id,
+                user_id: old.user_id,
+                token_hash: Uuid::new_v4().to_string(),
+                ip_address: None,
+                user_agent: None,
+                expires_at: old.expires_at,
+                authenticated_at: old.authenticated_at,
+                amr: old.amr,
+                browser_token_hash: None,
+                lineage_id: Some(old.lineage_id),
+            })
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn run(&self, statements: &str) {
+        self.db
+            .query(statements)
+            .await
+            .unwrap()
+            .check()
+            .expect("test statement");
+    }
+}
+
+#[actix_rt::test]
+async fn ta07_a_code_is_refused_after_a_logout() {
+    let p = PendingCode::issue().await;
+    let app = test_app!(p.db, p.auth);
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/logout")
+        .insert_header(("Authorization", format!("Bearer {}", p.jwt)))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .to_request();
+    let status = test::call_service(&app, req).await.status();
+    assert!(status.is_success(), "logout answered {status}");
+    p.assert_refused().await;
+}
+
+#[actix_rt::test]
+async fn ta07_a_code_is_refused_after_an_mfa_reset() {
+    let p = PendingCode::issue().await;
+    let app = test_app!(p.db, p.auth);
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!("/api/v1/users/{}/reset-mfa", p.user_id))
+        .insert_header(("Authorization", format!("Bearer {}", p.jwt)))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({ "current_password": "password12345" }))
+        .to_request();
+    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 204);
+    p.assert_refused().await;
+}
+
+/// The session ends after the check and its revocation ran before the refresh
+/// token existed: the event deletes the session in the transaction that writes
+/// the token.
+#[actix_rt::test]
+async fn ta07_a_session_ending_with_the_refresh_token_write_revokes_it() {
+    let p = PendingCode::issue().await;
+    p.run(
+        "DEFINE EVENT ta07_race ON TABLE oauth2_refresh_token WHEN $event = 'CREATE' THEN { \
+             DELETE session WHERE user_id = $after.user_id; }",
+    )
+    .await;
+    p.assert_refused().await;
+    let mut res =
+        p.db.query("SELECT VALUE token_hash FROM oauth2_refresh_token")
+            .await
+            .unwrap();
+    assert_eq!(
+        res.take::<Vec<String>>(0).unwrap().len(),
+        1,
+        "the token was written, then revoked"
+    );
+}
+
+/// The control: a console refresh replaces the row, twice here, and the user is
+/// still signed in. The stored lineage alone must carry it, so the participant
+/// record (best effort) is removed.
+#[actix_rt::test]
+async fn ta07_a_code_survives_two_console_refreshes() {
+    let mut p = PendingCode::issue().await;
+    let second = p.rotate(p.session_id).await;
+    let app = test_app!(p.db, p.auth);
+    let jwt = issue_access_token(
+        p.user_id,
+        p.tenant_id,
+        Uuid::new_v4(),
+        &[],
+        &p.auth,
+        second.to_string(),
+        axiam_auth::token::AUD_USER,
+    )
+    .unwrap();
+    p.code = do_authorize(&app, &jwt, &p.client_id, &p.redirect_uri, None, None).await;
+    p.run("DELETE session_client").await;
+    let third = p.rotate(second).await;
+    p.rotate(third).await;
+
+    let (status, body) = p.redeem().await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["refresh_token"].is_string());
+    let mut res =
+        p.db.query("SELECT VALUE lineage_id FROM oauth2_refresh_token WHERE revoked = false")
+            .await
+            .unwrap();
+    assert_eq!(
+        res.take::<Vec<String>>(0).unwrap(),
+        [p.session_id.to_string()],
+        "the refresh token is in the lineage a logout ends"
+    );
+}
+
+/// A code from 1.9.0 carries no lineage: it is resolved through the live row or
+/// the participant record, and an ended session is refused all the same.
+#[actix_rt::test]
+async fn ta07_a_code_without_a_lineage_is_resolved_or_refused() {
+    let without_lineage = "UPDATE oauth2_auth_code SET lineage_id = NONE";
+
+    let p = PendingCode::issue().await;
+    p.run(without_lineage).await;
+    assert_eq!(p.redeem().await.0, 200, "live session");
+
+    let p = PendingCode::issue().await;
+    p.run(without_lineage).await;
+    p.rotate(p.session_id).await;
+    assert_eq!(p.redeem().await.0, 200, "rotated session");
+
+    let p = PendingCode::issue().await;
+    p.run(without_lineage).await;
+    p.run("DELETE session").await;
+    p.assert_refused().await;
+}
+
+/// Neither an expired session nor another user's counts as live.
+#[actix_rt::test]
+async fn ta07_an_expired_or_foreign_session_is_not_live() {
+    for change in [
+        "UPDATE session SET expires_at = time::now() - 1s",
+        "UPDATE session SET user_id = 'someone-else'",
+    ] {
+        let p = PendingCode::issue().await;
+        p.run(change).await;
+        p.assert_refused().await;
+    }
+}
+
+/// A refresh consumes the old session row and then writes the new one. A code
+/// redeemed in between waits for it.
+#[actix_rt::test]
+async fn ta07_a_code_redeemed_during_a_console_refresh_is_not_refused() {
+    let p = PendingCode::issue().await;
+    let mut res = p.db.query("SELECT * OMIT id FROM session").await.unwrap();
+    let row: Vec<surrealdb::types::Value> = res.take(0).unwrap();
+    p.run("DELETE session").await;
+    let finish_refresh = async {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        p.db.query("CREATE session CONTENT $row")
+            .bind(("row", row.into_iter().next().unwrap()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+    };
+    let ((status, body), ()) = futures::future::join(p.redeem(), finish_refresh).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// A session store that cannot be read refuses; it never passes the grant.
+#[actix_rt::test]
+async fn ta07_a_failed_session_read_refuses_the_code() {
+    // Before the write: nothing is minted.
+    let p = PendingCode::issue().await;
+    p.run("DEFINE FIELD boom ON session COMPUTED (THROW 'session read failed')")
+        .await;
+    let (status, body) = p.redeem().await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (500, Some("server_error")),
+        "{body}"
+    );
+    assert_eq!(p.live_refresh_tokens().await, 0);
 }

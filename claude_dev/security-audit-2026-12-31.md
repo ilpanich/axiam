@@ -420,6 +420,20 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-07 — Refuse grants whose session has ended
 
+> **EXECUTED (2027-01-01).** A code and a CIBA approval store their session's lineage (migration `grant_session_lineage`) and hand it to the
+> refresh token. `axiam_oauth2::grant_session` asks for a live session of that lineage before the mint and again after
+> the write. A revocation of a user or a tenant deletes device grants first, a tenant's handoff codes too; the device
+> poll looks for its grant again after the write. New threat T-584.
+> Failed before, all with `200` and a live refresh token where not noted: in `oauth2_flow_test`
+> `ta07_a_code_is_refused_after_a_logout`, `…_after_an_mfa_reset`, `ta07_a_session_ending_with_the_refresh_token_write_revokes_it`,
+> `ta07_an_expired_or_foreign_session_is_not_live`, `ta07_a_code_without_a_lineage_is_resolved_or_refused`, `ta07_a_failed_session_read_refuses_the_code` (`500`, token live); in `ciba_test`
+> `ta07_an_approval_is_refused_once_its_session_has_ended` and, as in `oauth2_flow_test`,
+> `…_survives_two_console_refreshes` (the token named another lineage); both `ta07_` tests of `device_flow_test`; in `tenant_suspension_test`
+> `ta07_a_suspension_voids_grants_that_are_not_redeemed_yet`; in `auth_service_test` `ta07_logout_revokes_a_refresh_token_minted_while_it_runs`.
+> **Not foreseen.** A logout revokes before it deletes the session, so a token minted in between passed the second check;
+> it now revokes once more afterwards. A console refresh deletes the old row before it writes the new one, so a check that
+> finds no session looks again for half a second.
+
 **Origin:** F-15, residuals 2.1 (suspended tenant). **Where:** axiam. **Size:** M. **Model:** Opus (race between consume and create, plus a stored field).
 
 **Do:** Store the session's lineage on the grant when a code is issued or a CIBA request is approved, with a fallback for older rows, and hand it on to the refresh token. At redemption answer `invalid_grant` unless that lineage has a live session. Check the lineage, not the row, because a console refresh replaces the row. Repeat the check after the refresh token is written and revoke it if the check fails. Refuse codes, device and CIBA grants and handoff codes of a suspended tenant in the same place. An approved device grant names no session: void it on an MFA reset, or compare it with a revocation time of the user.

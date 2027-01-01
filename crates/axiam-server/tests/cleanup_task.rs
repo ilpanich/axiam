@@ -1287,6 +1287,7 @@ async fn a_swept_cimd_clients_grants_do_not_come_back_when_it_rematerialises() {
             code_challenge_method: None,
             nonce: None,
             session_id: None,
+            lineage_id: None,
             auth_time: None,
             acr: None,
             amr: Vec::new(),

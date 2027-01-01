@@ -1625,3 +1625,128 @@ async fn the_admission_refuses_a_deleted_tenant_on_a_replica_that_cached_it() {
         outcome => panic!("the other replica must refuse the deleted tenant, got {outcome:?}"),
     }
 }
+
+/// TA-07 (residuals 2.1): what was approved before a suspension stays void when
+/// the tenant is active again — an authorization code, a device grant and a
+/// sign-in handoff code.
+#[actix_rt::test]
+async fn ta07_a_suspension_voids_grants_that_are_not_redeemed_yet() {
+    use axiam_core::models::oauth2_client::CreateDeviceGrant;
+    use axiam_core::repository::{DeviceGrantRepository, SsoHandoffCode, SsoHandoffCodeRepository};
+    use axiam_db::repository::{SurrealDeviceGrantRepository, SurrealSsoHandoffCodeRepository};
+    use axiam_oauth2::device::hash_device_code;
+
+    const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+    let fx = fixture().await;
+    let auth = test_auth_config();
+    let admin_token = session_backed_token(&fx.db, &auth, fx.admin, fx.org_tenant, fx.org_id).await;
+    let app = app!(fx.db, auth);
+
+    let (access, _) = sign_in!(app, fx.org_id, fx.tenant).expect("sign-in while active");
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse().unwrap())
+        .uri(&format!(
+            "/oauth2/authorize?response_type=code&client_id={}\
+             &redirect_uri=https://portal.example.com/cb",
+            fx.client_id
+        ))
+        .insert_header(("Authorization", format!("Bearer {access}")))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    let location = resp
+        .headers()
+        .get("Location")
+        .expect("a redirect with the code")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let code = url::Url::parse(&location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+        .expect("code");
+
+    let device_client: CreateOAuth2Client = serde_json::from_value(serde_json::json!({
+        "tenant_id": fx.tenant,
+        "name": "tv",
+        "redirect_uris": [],
+        "grant_types": [DEVICE_GRANT],
+        "scopes": ["openid"],
+    }))
+    .unwrap();
+    let (tv, tv_secret) = SurrealOAuth2ClientRepository::new(fx.db.clone())
+        .create(device_client)
+        .await
+        .unwrap();
+    let devices = SurrealDeviceGrantRepository::new(fx.db.clone());
+    devices
+        .create(CreateDeviceGrant {
+            tenant_id: fx.tenant,
+            client_id: tv.client_id.clone(),
+            device_code_hash: hash_device_code("ta07-device"),
+            user_code: "BCDFGHJK".into(),
+            scopes: vec!["openid".into()],
+            expires_at: Utc::now() + Duration::minutes(10),
+            interval_secs: 0,
+            resource: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        devices
+            .decide(fx.tenant, "BCDFGHJK", true, fx.alice)
+            .await
+            .unwrap()
+    );
+    let handoffs = SurrealSsoHandoffCodeRepository::new(fx.db.clone());
+    handoffs
+        .insert(&SsoHandoffCode {
+            code_hash: "ta07-handoff".into(),
+            tenant_id: fx.tenant,
+            user_id: fx.alice,
+            redirect_uri: "/".into(),
+            expires_at: Utc::now() + Duration::minutes(1),
+            authenticated_at: None,
+            browser_binding_hash: None,
+        })
+        .await
+        .unwrap();
+
+    set_status!(app, fx, admin_token, "Suspended");
+    set_status!(app, fx, admin_token, "Active");
+
+    let mut minted = Vec::new();
+    for (grant, form) in [
+        (
+            "code",
+            format!(
+                "grant_type=authorization_code&code={code}\
+                 &redirect_uri=https://portal.example.com/cb&client_id={}&client_secret={}",
+                fx.client_id, fx.client_secret
+            ),
+        ),
+        (
+            "device",
+            format!(
+                "grant_type={DEVICE_GRANT}&device_code=ta07-device&client_id={}&client_secret={tv_secret}",
+                tv.client_id
+            ),
+        ),
+    ] {
+        let (status, body) = post_oauth2_form(&app, "/oauth2/token", fx.tenant, form).await;
+        if (status, body["error"].as_str()) != (400, Some("invalid_grant")) {
+            minted.push(format!("{grant}: {status}"));
+        }
+    }
+    if handoffs
+        .consume_by_hash("ta07-handoff")
+        .await
+        .unwrap()
+        .is_some()
+    {
+        minted.push("handoff".into());
+    }
+    assert!(minted.is_empty(), "still redeemable: {minted:?}");
+}

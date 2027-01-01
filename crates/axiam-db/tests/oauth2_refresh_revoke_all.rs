@@ -2,16 +2,17 @@
 //!
 //! Verifies user-wide revocation, cross-user isolation, and idempotency.
 
-use axiam_core::models::oauth2_client::CreateRefreshToken;
+use axiam_core::models::oauth2_client::{CreateDeviceGrant, CreateRefreshToken};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::CreateUser;
 use axiam_core::repository::{
-    OrganizationRepository, RefreshTokenRepository, TenantRepository, UserRepository,
+    DeviceGrantRepository, OrganizationRepository, RefreshTokenRepository, TenantRepository,
+    UserRepository,
 };
 use axiam_db::repository::{
-    SurrealOrganizationRepository, SurrealRefreshTokenRepository, SurrealTenantRepository,
-    SurrealUserRepository,
+    SurrealDeviceGrantRepository, SurrealOrganizationRepository, SurrealRefreshTokenRepository,
+    SurrealTenantRepository, SurrealUserRepository,
 };
 use chrono::{Duration, Utc};
 use surrealdb::Surreal;
@@ -146,5 +147,66 @@ async fn oauth2_revoke_all_idempotent() {
     assert_eq!(
         second, 0,
         "second call should be idempotent (no newly-revoked tokens)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// TA-07: the device grants of the user, or of the tenant, go first
+// ---------------------------------------------------------------------------
+
+/// A device grant that `user_id` approved; returns the hash of its code.
+async fn approved_device_grant(
+    repo: &SurrealDeviceGrantRepository<surrealdb::engine::local::Db>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> String {
+    let hash = Uuid::new_v4().to_string();
+    let user_code = hash[..8].to_uppercase();
+    repo.create(CreateDeviceGrant {
+        tenant_id,
+        client_id: "tv".into(),
+        device_code_hash: hash.clone(),
+        user_code: user_code.clone(),
+        scopes: vec![],
+        expires_at: Utc::now() + Duration::minutes(10),
+        interval_secs: 5,
+        resource: None,
+    })
+    .await
+    .unwrap();
+    assert!(
+        repo.decide(tenant_id, &user_code, true, user_id)
+            .await
+            .unwrap()
+    );
+    hash
+}
+
+#[tokio::test]
+async fn ta07_a_revocation_deletes_the_device_grants_in_its_scope() {
+    let (db, tenant_id, user_u, user_v) = setup().await;
+    let tokens = SurrealRefreshTokenRepository::new(db.clone());
+    let devices = SurrealDeviceGrantRepository::new(db);
+    let of_u = approved_device_grant(&devices, tenant_id, user_u).await;
+    let of_v = approved_device_grant(&devices, tenant_id, user_v).await;
+    let elsewhere = Uuid::new_v4();
+    let of_other_tenant = approved_device_grant(&devices, elsewhere, user_u).await;
+    let exists = async |tenant, hash: &str| {
+        devices
+            .get_by_device_code_hash(tenant, hash)
+            .await
+            .unwrap()
+            .is_some()
+    };
+
+    tokens.revoke_all_for_user(tenant_id, user_u).await.unwrap();
+    assert!(!exists(tenant_id, &of_u).await);
+    assert!(exists(tenant_id, &of_v).await, "another user's stays");
+
+    tokens.revoke_all_for_tenant(tenant_id).await.unwrap();
+    assert!(!exists(tenant_id, &of_v).await);
+    assert!(
+        exists(elsewhere, &of_other_tenant).await,
+        "another tenant's stays"
     );
 }

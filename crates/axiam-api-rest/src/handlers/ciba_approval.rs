@@ -76,7 +76,7 @@ use std::collections::HashMap;
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::ciba::CibaRequest;
-use axiam_core::models::session::Amr;
+use axiam_core::models::session::{Amr, Session};
 use axiam_core::repository::{AuditLogRepository, OAuth2ClientRepository, SessionRepository};
 use axiam_oauth2::ciba::{CibaApproval, CibaApprovalView, CibaDecisionOutcome, step_up_required};
 use chrono::{DateTime, Utc};
@@ -170,7 +170,7 @@ fn server_error() -> HttpResponse {
     }))
 }
 
-/// The authentication behind the caller's session, or `None` for a caller with
+/// The caller's session, whose authentication an approval reports, or `None` for a caller with
 /// no session row (a machine token, a session ended since the token was
 /// validated) **or whose token AXIAM minted for an OAuth2 client**.
 ///
@@ -184,7 +184,7 @@ fn server_error() -> HttpResponse {
 async fn session_evidence<C: Connection + Clone>(
     state: &AppState<C>,
     user: &AuthenticatedUser,
-) -> Result<Option<(DateTime<Utc>, Vec<Amr>)>, ()> {
+) -> Result<Option<Session>, ()> {
     if user.minted_for_client() {
         return Ok(None);
     }
@@ -193,9 +193,7 @@ async fn session_evidence<C: Connection + Clone>(
         .get_by_id(user.principal_tenant_id, user.session_id)
         .await
     {
-        Ok(session) if session.user_id == user.user_id => {
-            Ok(Some((session.authenticated_at, session.amr)))
-        }
+        Ok(session) if session.user_id == user.user_id => Ok(Some(session)),
         Ok(_) => Ok(None),
         Err(axiam_core::error::AxiamError::NotFound { .. }) => Ok(None),
         Err(e) => {
@@ -231,7 +229,7 @@ pub async fn get_request<C: Connection + Clone>(
     let Ok(evidence) = session_evidence(&state, &user).await else {
         return server_error();
     };
-    let Some((_, amr)) = evidence else {
+    let Some(Session { amr, .. }) = evidence else {
         return session_required();
     };
     let view = match state
@@ -333,7 +331,7 @@ pub async fn list_requests<C: Connection + Clone>(
     let Ok(evidence) = session_evidence(&state, &user).await else {
         return server_error();
     };
-    let Some((_, amr)) = evidence else {
+    let Some(Session { amr, .. }) = evidence else {
         return session_required();
     };
     if query.status.as_deref().is_some_and(|s| s != "pending") {
@@ -482,7 +480,7 @@ pub async fn approve<C: Connection + Clone>(
     let Ok(evidence) = session_evidence(&state, &user).await else {
         return server_error();
     };
-    let Some((auth_time, amr)) = evidence else {
+    let Some(session) = evidence else {
         return session_required();
     };
     let body = match body.read().await {
@@ -499,8 +497,9 @@ pub async fn approve<C: Connection + Clone>(
             CibaApproval {
                 user_id: user.user_id,
                 session_id: user.session_id,
-                auth_time,
-                amr,
+                lineage_id: Some(session.lineage_id),
+                auth_time: session.authenticated_at,
+                amr: session.amr,
             },
         )
         .await;

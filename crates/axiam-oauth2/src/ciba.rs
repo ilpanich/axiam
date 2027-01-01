@@ -772,6 +772,8 @@ pub struct CibaApproval {
     pub user_id: Uuid,
     /// Their session.
     pub session_id: Uuid,
+    /// The lineage of that session (TA-07).
+    pub lineage_id: Option<Uuid>,
     /// When they authenticated.
     pub auth_time: DateTime<Utc>,
     /// How they authenticated. The `acr` is derived from this, never taken
@@ -1647,6 +1649,7 @@ where
                 approval.user_id,
                 CibaApprovalEvidence {
                     session_id: approval.session_id,
+                    lineage_id: approval.lineage_id,
                     auth_time: approval.auth_time,
                     acr: achieved.as_str().to_owned(),
                     amr: approval.amr,

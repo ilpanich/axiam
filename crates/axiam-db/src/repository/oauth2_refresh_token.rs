@@ -226,13 +226,51 @@ impl<C: Connection> SurrealRefreshTokenRepository<C> {
 }
 
 impl<C: Connection> SurrealRefreshTokenRepository<C> {
+    /// TA-07 — delete grants that a redemption would still turn into a refresh
+    /// token. Committed on its own, before the tokens are revoked: a redemption
+    /// writes its token first and then looks for the grant, so it is found by
+    /// one or the other. In one transaction with the revocation both could miss.
+    async fn void_grants(
+        &self,
+        statements: &'static str,
+        tenant_id: Uuid,
+        user_id: Option<Uuid>,
+    ) -> AxiamResult<()> {
+        retry_on_write_conflict(|| async {
+            self.db
+                .current()
+                .query(statements)
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("user_id", user_id.map(|id| id.to_string())))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| DbError::Migration(e.to_string()))?;
+            Ok::<(), DbError>(())
+        })
+        .await?;
+        Ok(())
+    }
+
     /// Revoke every refresh token of a tenant — with its sessions, the first
-    /// step of a tenant deletion (#523, D-4). Returns how many were live.
+    /// step of a tenant deletion (#523, D-4) and of a suspension (SA-13).
+    /// Returns how many were live.
+    ///
+    /// TA-07 — the tenant's device grants and sign-in handoff codes are deleted
+    /// first: they name no session whose end would void them, and would be good
+    /// again once the tenant is active again.
     ///
     /// # Errors
     ///
     /// A datastore failure, including a statement-level one.
     pub async fn revoke_all_for_tenant(&self, tenant_id: Uuid) -> AxiamResult<u64> {
+        self.void_grants(
+            "DELETE device_grant WHERE tenant_id = $tenant_id; \
+             DELETE sso_handoff_code WHERE tenant_id = $tenant_id",
+            tenant_id,
+            None,
+        )
+        .await?;
         let mut result = self
             .db
             .current()
@@ -564,6 +602,12 @@ impl<C: Connection> RefreshTokenRepository for SurrealRefreshTokenRepository<C> 
     }
 
     async fn revoke_all_for_user(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<u64> {
+        self.void_grants(
+            "DELETE device_grant WHERE tenant_id = $tenant_id AND user_id = $user_id",
+            tenant_id,
+            Some(user_id),
+        )
+        .await?;
         // Revoke all non-revoked tokens for the user atomically. Skip already-revoked
         // tokens so the returned count reflects only newly-revoked tokens.
         // RETURN AFTER gives us the updated rows for counting.

@@ -43,18 +43,28 @@ went and its refresh tokens stayed live, still minting access tokens that named
 the dead `sid`. Nothing wider is touched: the user's other sessions and devices
 keep theirs.
 
+**A grant that is not redeemed yet ends with the session (since 1.10.0).** An
+authorization code or a CIBA approval given in the session is refused with
+`invalid_grant` afterwards, also when the logout runs while it is being redeemed.
+The same holds for every other way a session ends: an MFA reset, a revocation by
+an administrator, a suspension of the tenant. A console refresh does not end the
+session (see the lineage below). A device grant is approved without a session of
+its own, so a logout leaves it; an MFA reset and every other revocation of all of
+the user's sessions voids it.
+
 A refresh token revoked at logout is an ordinary stale credential when it is
 presented again — `invalid_grant`, with no further revocation and no
 `oauth2.refresh_token_replayed` row. It is not a refresh-token replay.
 
 **A failed write fails the logout.** The refresh tokens are revoked first and
-the session is deleted only once that has succeeded. If either write fails the
+the session is deleted only once that has succeeded; then the refresh tokens are
+revoked a second time, for a grant that was redeemed in between. If either write fails the
 answer is not "signed out": `POST /auth/logout` answers `500`;
 `/oauth2/end_session` and its cookie hop answer a `500` page ("We could not
 finish signing you out") and **do not redirect** to the relying party; SAML
 single logout shows its `revocation_failed` page. The server logs which write
 failed (`failed_writes`: `refresh_tokens_revoke` or `session_invalidate`).
-Because the session is deleted last, every failure leaves it live, and
+A failure of either of the first two leaves the session live, and
 repeating the logout with the credential that started it completes it — the
 same bearer token, the same `id_token_hint`, or (on the cookie hop) the
 OP-session cookie, which that `500` page does not clear for this reason.

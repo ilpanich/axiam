@@ -58,7 +58,8 @@ use crate::helpers::{CountRow, is_transaction_conflict, take_first_or_not_found}
 /// relying on how the deserializer treats an unexpected key.
 const CONSUME_FIELDS: &str = "meta::id(id) AS record_id, tenant_id, client_id, user_id, \
      code_hash, redirect_uri, scopes, code_challenge, code_challenge_method, nonce, \
-     session_id, auth_time, acr, amr, dpop_jkt, requested_userinfo_claims, resource, \
+     session_id, lineage_id, auth_time, acr, amr, dpop_jkt, requested_userinfo_claims, \
+     resource, \
      expires_at, used, \
      created_at";
 
@@ -97,6 +98,9 @@ struct AuthCodeRow {
     nonce: Option<String>,
     #[surreal(default)]
     session_id: Option<String>,
+    /// TA-07 — absent on a code written before 1.10.0.
+    #[surreal(default)]
+    lineage_id: Option<String>,
     /// X7.2 — the session evidence snapshotted at code issuance (plan §4.3).
     /// `#[surreal(default)]` because a code written before schema v55 carries
     /// none of them, and v55 does not backfill.
@@ -140,6 +144,9 @@ struct AuthCodeRowWithId {
     nonce: Option<String>,
     #[surreal(default)]
     session_id: Option<String>,
+    /// TA-07 — absent on a code written before 1.10.0.
+    #[surreal(default)]
+    lineage_id: Option<String>,
     /// X7.2 — the session evidence snapshotted at code issuance (plan §4.3).
     /// `#[surreal(default)]` because a code written before schema v55 carries
     /// none of them, and v55 does not backfill.
@@ -189,6 +196,7 @@ impl AuthCodeRowWithId {
             code_challenge_method: self.code_challenge_method,
             nonce: self.nonce,
             session_id: parse_opt_uuid(self.session_id.as_deref())?,
+            lineage_id: parse_opt_uuid(self.lineage_id.as_deref())?,
             auth_time: self.auth_time,
             acr: self.acr,
             amr: self
@@ -238,6 +246,7 @@ impl<C: Connection> AuthorizationCodeRepository for SurrealAuthorizationCodeRepo
                  code_challenge_method = $code_challenge_method, \
                  nonce = $nonce, \
                  session_id = $session_id, \
+                 lineage_id = $lineage_id, \
                  auth_time = $auth_time, \
                  acr = $acr, \
                  amr = $amr, \
@@ -258,6 +267,7 @@ impl<C: Connection> AuthorizationCodeRepository for SurrealAuthorizationCodeRepo
             .bind(("code_challenge_method", input.code_challenge_method))
             .bind(("nonce", input.nonce))
             .bind(("session_id", input.session_id.map(|id| id.to_string())))
+            .bind(("lineage_id", input.lineage_id.map(|id| id.to_string())))
             .bind(("auth_time", input.auth_time))
             .bind(("acr", input.acr))
             .bind(("amr", Amr::encode_list(&input.amr)))
@@ -292,6 +302,7 @@ impl<C: Connection> AuthorizationCodeRepository for SurrealAuthorizationCodeRepo
             code_challenge_method: row.code_challenge_method,
             nonce: row.nonce,
             session_id: parse_opt_uuid(row.session_id.as_deref())?,
+            lineage_id: parse_opt_uuid(row.lineage_id.as_deref())?,
             auth_time: row.auth_time,
             acr: row.acr,
             amr: row

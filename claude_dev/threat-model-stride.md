@@ -1148,6 +1148,7 @@ The 1.0.0 release wave (model 2.38.0) closes **T-447** for the device grant (#54
 | T-551 | /oauth2/token (code, refresh, client credentials) <br/>*Process* | E | Token exchange, the device grant and the UMA ticket grant mint tokens past the reactor veto | Medium | Mitigated |
 | T-572 | /oauth2/authorize (+ consent) <br/>*Process* | S | A client that registered itself gets a user's data without the user being asked | Medium | Mitigated |
 | T-573 | /oauth2/token (code, refresh, client credentials) <br/>*Process* | S | A spent proof is forgotten before it expires, or a replayed code revokes somebody else's tokens | Low | Mitigated |
+| T-584 | /oauth2/token (code, refresh, client credentials) <br/>*Process* | E | A grant approved before a logout still gives a refresh token after it | Low | Mitigated |
 
 <details>
 <summary>Threat detail and mitigations</summary>
@@ -1943,6 +1944,13 @@ A stranger can register a client where the tenant allows it. Its authorization r
 The record of a spent DPoP proof, client assertion or CIBA request could be swept while the value was still acceptable, and extreme dates overflowed the age check. The replay of a public client's code revoked its tokens without any proof of who replayed it, so whoever saw a code in a log could sign its user out.
 
 > Mitigated 2026-12-27 (hardening round after the audit of 2026-12-16, `claude_dev/security-next-round-plan.md`; model 2.50.0, ilpanich/axiam#981, ilpanich/axiam#982, ilpanich/axiam#983, ilpanich/axiam#997, ilpanich/axiam#998, H-013, H-016, H-019). **Records outlive what they record** by 60 seconds, spent codes by five minutes; the age arithmetic cannot overflow. A replayed code of a public client revokes only when the caller proves the PKCE verifier and the DPoP key the code carries. Tests: `token_service` in `axiam-oauth2`, `authorization_code_evidence_test`.
+
+**T-584 — A grant approved before a logout still gives a refresh token after it**  
+`/oauth2/token (code, refresh, client credentials)` (Process) · Elevation of privilege · Low · Mitigated
+
+A logout, an MFA reset and a revocation by an administrator end sessions and revoke refresh tokens. An authorization code, a CIBA approval or a device approval that was not redeemed yet is neither, and its redemption did not ask for the session. A client, or whoever held the code with the client's credentials, got a refresh token after the logout, and no later logout of that person reached it. The grants of a suspended tenant were good again when the suspension was lifted.
+
+> Mitigated 2026-12-31 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; model 2.52.0, TA-07, F-15). **A grant lives as long as its session.** A code and a CIBA approval record the lineage of their session, which a console refresh keeps, and are redeemed only while it has a live session of the same user. The check runs again after the refresh token is written and revokes it when it fails; a logout revokes once more after the session is gone, so one of the two finds a token written in between. A datastore error refuses. A device approval names no session: a revocation of all of a user's tokens and a suspension delete it before they revoke, and the redemption looks for it again after the write. A suspension deletes sign-in handoff codes too. Tests: `grant_session::tests` in `axiam-oauth2`, the `ta07_` tests in `oauth2_flow_test`, `ciba_test`, `device_flow_test`, `tenant_suspension_test` and `auth_service_test`. Residual: a plain logout leaves a device approval, which belongs to no session.
 
 </details>
 

@@ -2380,7 +2380,21 @@ impl<
             // Not attempted: the session stays, so the caller can retry.
             Err(_) => None,
         };
-        logout_outcome(tenant_id, session_id, revoked, invalidated)
+        logout_outcome(tenant_id, session_id, revoked, invalidated)?;
+        // TA-07: a grant redeemed between the two writes found the session live
+        // and wrote a refresh token that the first pass did not see. From here
+        // on a redemption finds no session (`axiam_oauth2::grant_session`).
+        self.refresh_token_repo
+            .revoke_all_for_lineage(tenant_id, lineage_id, session_id)
+            .await
+            .inspect_err(|e| {
+                tracing::error!(
+                    %tenant_id, %session_id, error = %e,
+                    "logout: the session is ended, but a refresh token written while the \
+                     logout ran could not be looked for; the logout is reported as failed"
+                );
+            })?;
+        Ok(())
     }
 
     /// Revoke all sessions for a user AND all OAuth2 refresh tokens.

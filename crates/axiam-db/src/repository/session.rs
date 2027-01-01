@@ -1325,6 +1325,43 @@ impl<C: Connection> SessionRepository for SurrealSessionRepository<C> {
         Ok(None)
     }
 
+    async fn lineage_is_live(
+        &self,
+        tenant_id: Uuid,
+        lineage_id: Uuid,
+        user_id: Uuid,
+    ) -> AxiamResult<bool> {
+        // TA-07 — the rows that recorded the lineage, and its first row by id,
+        // which carries none if it was written before v115; both as in
+        // `invalidate_lineage`.
+        #[derive(Debug, SurrealValue)]
+        struct IdRow {
+            #[allow(dead_code)]
+            record_id: String,
+        }
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT meta::id(id) AS record_id FROM session \
+                     WHERE tenant_id = $tenant_id AND lineage_id = $lineage_id \
+                       AND user_id = $user_id AND expires_at > time::now() LIMIT 1; \
+                 SELECT meta::id(id) AS record_id FROM type::record('session', $lineage_id) \
+                     WHERE tenant_id = $tenant_id AND user_id = $user_id \
+                       AND expires_at > time::now()",
+            )
+            .bind(("tenant_id", tenant_id.to_string()))
+            .bind(("lineage_id", lineage_id.to_string()))
+            .bind(("user_id", user_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let recorded: Vec<IdRow> = result.take(0).map_err(DbError::from)?;
+        let first: Vec<IdRow> = result.take(1).map_err(DbError::from)?;
+        Ok(!recorded.is_empty() || !first.is_empty())
+    }
+
     async fn invalidate_lineage(
         &self,
         tenant_id: Uuid,

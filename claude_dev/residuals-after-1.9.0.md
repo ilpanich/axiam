@@ -65,7 +65,7 @@ that changes an answer, a default or a public type and therefore needs the maint
 
 - A token obtained by token exchange through another client lives until its `exp` after the first
   client is deleted.
-- Suspending a tenant leaves authorization codes, device and CIBA grants and handoff codes to expire.
+- ~~Suspending a tenant leaves authorization codes, device and CIBA grants and handoff codes to expire.~~ Closed in 1.10.0 (TA-07, T-584).
 - There is no deployment-wide "revoke all sessions and tokens".
 - `POST /api/v1/users/{id}/unlock` sends no `account_enabled` for Inactive to Active, and in one
   sequence `account_enabled` can appear without an earlier `account_disabled`.

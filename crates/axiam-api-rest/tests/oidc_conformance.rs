@@ -40,6 +40,10 @@ use uuid::Uuid;
 
 type TestDb = surrealdb::engine::local::Db;
 
+#[path = "support/live_session.rs"]
+mod live_session;
+use live_session::live_session;
+
 /// Arbitrary CSRF token for the double-submit check (SEC-046). These
 /// Bearer-token tests have no login/`axiam_csrf` cookie, so we send a matching
 /// `axiam_csrf` cookie + `X-CSRF-Token` header; the middleware only checks they
@@ -136,14 +140,20 @@ async fn create_admin_user(db: &Surreal<TestDb>, tenant_id: Uuid) -> Uuid {
     user.id
 }
 
-fn mint_token(auth: &AuthConfig, user_id: Uuid, tenant_id: Uuid, org_id: Uuid) -> String {
+async fn mint_token(
+    db: &Surreal<TestDb>,
+    auth: &AuthConfig,
+    user_id: Uuid,
+    tenant_id: Uuid,
+    org_id: Uuid,
+) -> String {
     issue_access_token(
         user_id,
         tenant_id,
         org_id,
         &[],
         auth,
-        uuid::Uuid::new_v4().to_string(),
+        live_session(db, tenant_id, user_id).await.to_string(),
         axiam_auth::token::AUD_USER,
     )
     .unwrap()
@@ -464,7 +474,7 @@ async fn id_token_iss_matches_discovery_issuer() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
-    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
     let app = test_app!(db, auth);
 
     // Create an OIDC client and run the full auth-code flow with openid scope

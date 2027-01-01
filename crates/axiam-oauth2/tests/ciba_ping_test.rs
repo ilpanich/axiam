@@ -375,6 +375,7 @@ impl World {
                 CibaApproval {
                     user_id: self.user_id,
                     session_id: Uuid::new_v4(),
+                    lineage_id: None,
                     auth_time: Utc::now(),
                     amr: vec![Amr::Pwd],
                 },

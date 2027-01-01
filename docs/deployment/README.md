@@ -2032,6 +2032,21 @@ organization tenant's rules no longer do. Create the rule in each tenant where
 you need it. Rows written before the upgrade stay where they are. While both
 versions run side by side, each replica writes by its own rule.
 
+### Grants whose session has ended
+
+An authorization code or a CIBA approval is redeemed only while the session it
+was given in is live. 1.10.0 records that session's lineage with the grant;
+grants that 1.9.0 wrote are looked up instead, so none has to be repeated. An
+MFA reset, or any other revocation of all of a user's sessions, also voids the
+user's approved device grants, and suspending a tenant voids its device grants
+and sign-in handoff codes.
+
+**Check** that an application which signs the user out during its own sign-in
+handles `invalid_grant`: it has to start a new authorization.
+
+While both versions run side by side, a 1.9.0 replica still redeems without this
+check.
+
 ## Upgrading from 1.8.0 to 1.9.0
 
 1.9.0 migrates the schema (v146 to v152) at its first start, adds optional

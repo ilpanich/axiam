@@ -229,6 +229,9 @@ pub struct SessionEvidence {
     pub auth_time: Option<chrono::DateTime<Utc>>,
     /// The methods that authentication used.
     pub amr: Vec<Amr>,
+    /// TA-07 — the lineage of the session. `None` when it could not be read;
+    /// the redemption then looks it up.
+    pub lineage_id: Option<Uuid>,
 }
 
 /// Which form of request object arrived (X7 G12, plan §4.10).
@@ -666,6 +669,7 @@ where
                 code_challenge_method: req.code_challenge_method,
                 nonce: req.nonce,
                 session_id: req.session_id,
+                lineage_id: req.session_evidence.lineage_id,
                 // X7.2: snapshotted here, at issuance, because this is the
                 // last moment the session behind the code is known to exist.
                 auth_time: req.session_evidence.auth_time,
@@ -1056,6 +1060,7 @@ mod tests {
                 code_challenge_method: input.code_challenge_method,
                 nonce: input.nonce,
                 session_id: None,
+                lineage_id: None,
                 auth_time: input.auth_time,
                 acr: input.acr,
                 amr: input.amr,

@@ -65,7 +65,7 @@ use crate::helpers::{is_transaction_conflict, retry_on_write_conflict};
 const SELECT_FIELDS: &str = "meta::id(id) AS record_id, tenant_id, client_id, \
      auth_req_id_hash, user_id, scopes, binding_message, acr_values, resource, \
      delivery_mode, status, version, interval_secs, last_polled_at, expires_at, \
-     approval_session_id, auth_time, acr, amr, decided_at, created_at";
+     approval_session_id, approval_lineage_id, auth_time, acr, amr, decided_at, created_at";
 
 #[derive(Debug, SurrealValue)]
 struct CountRow {
@@ -90,6 +90,9 @@ struct CibaRequestRow {
     last_polled_at: Option<DateTime<Utc>>,
     expires_at: DateTime<Utc>,
     approval_session_id: Option<String>,
+    /// TA-07 — absent on an approval given before 1.10.0.
+    #[surreal(default)]
+    approval_lineage_id: Option<String>,
     auth_time: Option<DateTime<Utc>>,
     acr: Option<String>,
     amr: Vec<String>,
@@ -128,6 +131,11 @@ impl CibaRequestRow {
         ) {
             (Some(session), Some(auth_time), Some(acr)) => Some(CibaApprovalEvidence {
                 session_id: parse_uuid(session, "session")?,
+                lineage_id: self
+                    .approval_lineage_id
+                    .as_deref()
+                    .map(|raw| parse_uuid(raw, "session lineage"))
+                    .transpose()?,
                 auth_time,
                 acr,
                 amr: Amr::decode_list(&self.amr),
@@ -429,7 +437,8 @@ impl<C: Connection> CibaRequestRepository for SurrealCibaRequestRepository<C> {
                 .query(
                     "UPDATE type::record('ciba_request', $id) SET \
                          status = 'approved', version = version + 1, \
-                         approval_session_id = $session_id, auth_time = $auth_time, \
+                         approval_session_id = $session_id, \
+                         approval_lineage_id = $lineage_id, auth_time = $auth_time, \
                          acr = $acr, amr = $amr, decided_at = time::now() \
                      WHERE tenant_id = $tenant_id AND status = 'pending' \
                          AND version = $version AND user_id = $user_id \
@@ -441,6 +450,7 @@ impl<C: Connection> CibaRequestRepository for SurrealCibaRequestRepository<C> {
                 .bind(("version", expected_version as i64))
                 .bind(("user_id", user_id.to_string()))
                 .bind(("session_id", evidence.session_id.to_string()))
+                .bind(("lineage_id", evidence.lineage_id.map(|id| id.to_string())))
                 .bind(("auth_time", evidence.auth_time))
                 .bind(("acr", evidence.acr))
                 .bind(("amr", Amr::encode_list(&evidence.amr)))

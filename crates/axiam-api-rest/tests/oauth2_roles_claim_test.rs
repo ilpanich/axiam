@@ -46,6 +46,10 @@ use uuid::Uuid;
 
 type TestDb = surrealdb::engine::local::Db;
 
+#[path = "support/live_session.rs"]
+mod live_session;
+use live_session::live_session;
+
 const TEST_PEER: &str = "127.0.0.1:12346";
 const CSRF_TOKEN: &str = "test-csrf-token";
 const REDIRECT_URI: &str = "https://app.example.com/callback";
@@ -244,14 +248,16 @@ async fn seed_user_roles(f: &Fixture) {
 
 const EXPECTED_USER_ROLES: [&str; 3] = ["alpha", "beta", "zeta-admin"];
 
-fn admin_jwt(f: &Fixture) -> String {
+async fn admin_jwt(f: &Fixture) -> String {
     issue_access_token(
         f.user_id,
         f.tenant_id,
         f.org_id,
         &[],
         &f.auth,
-        Uuid::new_v4().to_string(),
+        live_session(&f.db, f.tenant_id, f.user_id)
+            .await
+            .to_string(),
         AUD_USER,
     )
     .unwrap()
@@ -261,7 +267,7 @@ async fn create_client(app: &impl TestApp, f: &Fixture, body: Value) -> (String,
     let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/oauth2-clients")
-        .insert_header(("Authorization", format!("Bearer {}", admin_jwt(f))))
+        .insert_header(("Authorization", format!("Bearer {}", admin_jwt(f).await)))
         .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(body)
@@ -297,7 +303,7 @@ async fn authorize(app: &impl TestApp, f: &Fixture, client_id: &str, scope: &str
             "/oauth2/authorize?response_type=code&client_id={client_id}\
              &redirect_uri={REDIRECT_URI}&scope={scope}&state=sa18&nonce=sa18-nonce"
         ))
-        .insert_header(("Authorization", format!("Bearer {}", admin_jwt(f))))
+        .insert_header(("Authorization", format!("Bearer {}", admin_jwt(f).await)))
         .to_request();
     let resp = test::call_service(app, req).await;
     assert_eq!(resp.status().as_u16(), 302, "authorize redirects");

@@ -955,7 +955,8 @@ fn make_auth_code(scopes: &[&str], challenge: Option<&str>) -> AuthorizationCode
         code_hash: "hash".into(),
         redirect_uri: "https://app.example.com/cb".into(),
         scopes: scopes.iter().map(|s| s.to_string()).collect(),
-        session_id: None,
+        session_id: Some(Uuid::new_v4()),
+        lineage_id: None,
         code_challenge: challenge.map(String::from),
         code_challenge_method: challenge.map(|_| "S256".into()),
         nonce: None,
@@ -1049,6 +1050,10 @@ impl axiam_core::repository::SessionRepository for MockSessionRepo {
                 entity: "session".into(),
                 id: id.to_string(),
             })
+    }
+    /// TA-07 — the session behind every code here is live, stored or not.
+    async fn lineage_is_live(&self, _t: Uuid, _lineage: Uuid, _user: Uuid) -> AxiamResult<bool> {
+        Ok(true)
     }
     async fn get_by_token_hash(
         &self,
@@ -4548,7 +4553,10 @@ async fn a_replayed_code_with_no_session_is_denied_without_revoking() {
     let (svc, invalidations) = build_with_session_log(
         ClientOutcome::Found(make_client(&["authorization_code"], &[])),
         MockCodeRepo {
-            get: Some(make_auth_code(&["openid"], None)), // session_id: None
+            get: Some(AuthorizationCode {
+                session_id: None,
+                ..make_auth_code(&["openid"], None)
+            }),
             consume_ok: false,
         },
         TenantOutcome::Found,
@@ -4645,7 +4653,10 @@ async fn a_code_with_no_replayed_session_revokes_no_refresh_token() {
     for code in [
         MockCodeRepo::none(),
         MockCodeRepo {
-            get: Some(make_auth_code(&["openid"], None)), // session_id: None
+            get: Some(AuthorizationCode {
+                session_id: None,
+                ..make_auth_code(&["openid"], None)
+            }),
             consume_ok: false,
         },
     ] {

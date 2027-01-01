@@ -580,6 +580,25 @@ where
             crate::credential_epoch::REFUSED,
         )
         .await?;
+        // TA-07: whoever revokes this user's or tenant's refresh tokens deletes
+        // the grant first (an MFA reset, a suspension). A grant that is gone was
+        // revoked while this ran, so the token just minted goes too.
+        let voided = match self
+            .device_repo
+            .get_by_device_code_hash(tenant_id, &hash)
+            .await
+        {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(OAuth2Error::InvalidGrant(
+                "the approval of this device was revoked".into(),
+            )),
+            Err(e) => Some(OAuth2Error::ServerError(e.to_string())),
+        };
+        if let Some(refusal) = voided {
+            crate::grant_session::revoke_minted(&self.refresh_token_repo, tenant_id, &minted_hash)
+                .await;
+            return Err(refusal);
+        }
 
         // RFC 8707 §2 — the audience is the resource the device named when it
         // started the flow, or `axiam:user` when it named none. `AUD_USER` is

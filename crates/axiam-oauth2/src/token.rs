@@ -2740,6 +2740,16 @@ where
         // revocation and pass the refresh grant's own check.
         self.ensure_account_may_act_since(tenant_id, auth_code.user_id, Some(auth_code.created_at))
             .await?;
+        // TA-07: and a code whose session has ended, by a logout, an MFA reset,
+        // an administrator or a suspension, none of which can reach a code.
+        let lineage_id = crate::grant_session::require_live(
+            &self.session_repo,
+            tenant_id,
+            auth_code.user_id,
+            auth_code.lineage_id,
+            auth_code.session_id,
+        )
+        .await?;
 
         // `org_id` comes from the tenant `authenticate_client_credential` already
         // read (and found live); a second read would be a second round trip.
@@ -2878,7 +2888,7 @@ where
                     // public DPoP-bound client; `None` for every other client.
                     dpop_jkt: refresh_jkt,
                     expires_at: refresh_expires,
-                    lineage_id: None,
+                    lineage_id: Some(lineage_id),
                 })
                 .await
                 .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
@@ -2893,6 +2903,16 @@ where
                 auth_code.created_at,
                 &minted_hash,
                 crate::credential_epoch::REFUSED,
+            )
+            .await?;
+            // TA-07: the same for the session, which can end in that window too.
+            crate::grant_session::recheck_after_mint(
+                &self.session_repo,
+                &self.refresh_token_repo,
+                tenant_id,
+                auth_code.user_id,
+                lineage_id,
+                &minted_hash,
             )
             .await?;
             Some(raw_refresh)
@@ -4362,6 +4382,7 @@ mod tests {
             code_challenge_method: None,
             nonce: None,
             session_id: None,
+            lineage_id: None,
             auth_time,
             acr: acr.map(str::to_owned),
             amr,

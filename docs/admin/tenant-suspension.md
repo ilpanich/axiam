@@ -54,6 +54,10 @@ verified, so the code tells an anonymous caller nothing about the tenant.
 **Sessions and refresh tokens are revoked** in the same transaction as the
 status write. Nothing is revoked if the write itself fails.
 
+**Grants that are not redeemed yet are void** (since 1.10.0): authorization codes
+and CIBA approvals, because their session is gone, and device grants and sign-in
+handoff codes, which are deleted. They stay void when the suspension is lifted.
+
 **What keeps working.** The tenant's data is kept as it is, and scheduled
 directory (LDAP/AD) sync keeps writing the tenant's users while it is
 suspended. AMQP **audit ingestion** is still recorded, so the tenant's trail loses nothing while it is
@@ -68,8 +72,8 @@ Setting the status back to `Active` restores sign-in, but through **new**
 sessions: the revoked sessions and refresh tokens are not brought back, so users
 sign in again, and applications refresh from a fresh login.
 
-**Suspension is not a credential reset.** It revokes sessions and OAuth2 refresh
-tokens, nothing else. These survive it:
+**Suspension is not a credential reset.** It revokes sessions, OAuth2 refresh
+tokens and grants not redeemed yet, nothing else. These survive it:
 
 - SCIM provisioning tokens: refused while the tenant is suspended, valid again
   the moment it is lifted;

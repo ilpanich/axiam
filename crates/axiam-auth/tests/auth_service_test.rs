@@ -1003,6 +1003,40 @@ async fn logout_by_a_rotated_away_id_ends_the_live_session_of_its_lineage() {
     assert!(!refresh_is_live(&refresh_tokens, tenant_id, &grant_hash).await);
 }
 
+/// TA-07 (F-15): a grant redeemed while the logout runs — after its first
+/// revocation, before the session is gone — finds the session live and keeps
+/// its new refresh token. The logout therefore revokes once more afterwards.
+/// The event writes such a token in the transaction that deletes the session.
+#[tokio::test]
+async fn ta07_logout_revokes_a_refresh_token_minted_while_it_runs() {
+    let (svc, _, refresh_tokens, _, _, org_id, tenant_id, user_id, db) = flaky_setup().await;
+    let (bearer, _) = sign_in_with_a_grant(&svc, &refresh_tokens, tenant_id, org_id, user_id).await;
+    db.query(
+        "DEFINE EVENT ta07_race ON TABLE session WHEN $event = 'DELETE' THEN { \
+             LET $seen = (SELECT * OMIT id FROM ONLY oauth2_refresh_token LIMIT 1); \
+             CREATE oauth2_refresh_token CONTENT object::extend($seen, \
+                 { token_hash: 'minted-meanwhile', revoked: false }); }",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    svc.logout(tenant_id, session_of(&bearer)).await.unwrap();
+
+    let mut res = db
+        .query(
+            "SELECT VALUE revoked FROM oauth2_refresh_token WHERE token_hash = 'minted-meanwhile'",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res.take::<Vec<bool>>(0).unwrap(),
+        [true],
+        "the token written during the logout is revoked too"
+    );
+}
+
 /// #844 — the lineage never reaches another sign-in: a second login of the
 /// same user is a second lineage, and logging the first out leaves it and its
 /// grant alone.

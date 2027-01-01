@@ -62,6 +62,10 @@ use uuid::Uuid;
 
 type TestDb = surrealdb::engine::local::Db;
 
+#[path = "support/live_session.rs"]
+mod live_session;
+use live_session::live_session;
+
 mod org_scope_support;
 use org_scope_support::org_operator_token;
 
@@ -150,7 +154,7 @@ async fn setup() -> Fixture {
         org.id,
         &[],
         &auth,
-        Uuid::new_v4().to_string(),
+        live_session(&db, tenant.id, user.id).await.to_string(),
         axiam_auth::token::AUD_USER,
     )
     .unwrap();

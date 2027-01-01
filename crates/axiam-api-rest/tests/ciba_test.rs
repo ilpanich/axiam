@@ -36,7 +36,7 @@ use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     AuditLogFilter, AuditLogRepository, CibaRequestRepository, OAuth2ClientRepository,
-    OrganizationRepository, Pagination, TenantRepository, UserRepository,
+    OrganizationRepository, Pagination, SessionRepository, TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
     SurrealOAuth2ClientRepository, SurrealOrganizationRepository, SurrealTenantRepository,
@@ -381,6 +381,7 @@ fn approval(user_id: Uuid, session_id: Uuid, amr: Vec<Amr>) -> CibaApproval {
     CibaApproval {
         user_id,
         session_id,
+        lineage_id: None,
         auth_time: Utc::now() - Duration::seconds(30),
         amr,
     }
@@ -388,16 +389,15 @@ fn approval(user_id: Uuid, session_id: Uuid, amr: Vec<Amr>) -> CibaApproval {
 
 async fn approve(f: &Fixture, auth_req_id: &str, session_id: Uuid) {
     let row = stored(f, auth_req_id).await;
+    let mut approval = approval(f.user_id, session_id, vec![Amr::Pwd, Amr::Otp, Amr::Mfa]);
+    // As the approval page does.
+    let session = f.state.session_repo.get_by_id(f.tenant_id, session_id);
+    approval.lineage_id = Some(session.await.unwrap().lineage_id);
     let outcome = f
         .state
         .oauth2
         .ciba_service
-        .approve(
-            f.tenant_id,
-            row.id,
-            row.version,
-            approval(f.user_id, session_id, vec![Amr::Pwd, Amr::Otp, Amr::Mfa]),
-        )
+        .approve(f.tenant_id, row.id, row.version, approval)
         .await
         .unwrap();
     assert!(matches!(outcome, CibaDecisionOutcome::Recorded(_)));
@@ -743,7 +743,7 @@ async fn pending_then_slow_down_then_tokens_with_the_approvals_evidence() {
         CibaDecisionOutcome::StepUpRequired { .. }
     ));
 
-    let session = Uuid::new_v4();
+    let session = sign_in(&f).await;
     approve(&f, &id, session).await;
     age_poll(&f, &id).await;
     let (status, json) = token!(app, f, &f.ciba, &id);
@@ -816,7 +816,7 @@ async fn denied_is_access_denied_and_expired_is_expired_token() {
 
     let (_, body) = bc_authorize!(app, f, &f.ciba, "&login_hint=alice&requested_expiry=30");
     let expired = body["auth_req_id"].as_str().unwrap().to_owned();
-    approve(&f, &expired, Uuid::new_v4()).await;
+    approve(&f, &expired, sign_in(&f).await).await;
     f.db.query(
         "UPDATE ciba_request SET expires_at = time::now() - 1s WHERE auth_req_id_hash = $hash",
     )
@@ -865,7 +865,7 @@ async fn another_clients_or_tenants_auth_req_id_is_invalid_grant() {
     let app = app!(f, permissive());
     let (_, body) = bc_authorize!(app, f, &f.ciba, "&login_hint=alice");
     let id = body["auth_req_id"].as_str().unwrap().to_owned();
-    approve(&f, &id, Uuid::new_v4()).await;
+    approve(&f, &id, sign_in(&f).await).await;
 
     let (status, json) = token!(app, f, &f.other, &id);
     assert_eq!(
@@ -910,7 +910,7 @@ async fn a_lockout_after_approval_refuses_the_redemption() {
     let app = app!(f, permissive());
     let (_, body) = bc_authorize!(app, f, &f.ciba, "&login_hint=alice");
     let id = body["auth_req_id"].as_str().unwrap().to_owned();
-    approve(&f, &id, Uuid::new_v4()).await;
+    approve(&f, &id, sign_in(&f).await).await;
     SurrealUserRepository::new(f.db.clone())
         .update(
             f.tenant_id,
@@ -1000,7 +1000,7 @@ async fn qr18_1_a_credential_change_landing_with_the_refresh_token_write_revokes
     let app = app!(f, permissive());
     let (_, body) = bc_authorize!(app, f, &f.ciba, "&login_hint=alice");
     let id = body["auth_req_id"].as_str().unwrap().to_owned();
-    approve(&f, &id, Uuid::new_v4()).await;
+    approve(&f, &id, sign_in(&f).await).await;
     change_credential_when_a_refresh_token_is_written(&f).await;
     let (status, json) = token!(app, f, &f.ciba, &id);
     assert_eq!(
@@ -1022,7 +1022,7 @@ async fn sr17_1_an_approval_given_before_a_credential_change_refuses_the_redempt
     let app = app!(f, permissive());
     let (_, body) = bc_authorize!(app, f, &f.ciba, "&login_hint=alice");
     let id = body["auth_req_id"].as_str().unwrap().to_owned();
-    approve(&f, &id, Uuid::new_v4()).await;
+    approve(&f, &id, sign_in(&f).await).await;
     change_credential(&f).await;
     let (status, json) = token!(app, f, &f.ciba, &id);
     assert_eq!(
@@ -1043,11 +1043,132 @@ async fn sr17_1_an_approval_given_after_a_credential_change_still_mints() {
     change_credential(&f).await;
     let (_, body) = bc_authorize!(app, f, &f.ciba, "&login_hint=alice");
     let id = body["auth_req_id"].as_str().unwrap().to_owned();
-    approve(&f, &id, Uuid::new_v4()).await;
+    approve(&f, &id, sign_in(&f).await).await;
     let (status, json) = token!(app, f, &f.ciba, &id);
     assert_eq!(status, 200, "{json:?}");
     assert!(json["refresh_token"].is_string());
     assert_eq!(refresh_token_rows(&f).await, 1);
+}
+
+/// A session row for the fixture's user.
+async fn sign_in(f: &Fixture) -> Uuid {
+    f.state
+        .session_repo
+        .create(axiam_core::models::session::CreateSession {
+            tenant_id: f.tenant_id,
+            user_id: f.user_id,
+            token_hash: Uuid::new_v4().to_string(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: Utc::now() + Duration::hours(1),
+            authenticated_at: Utc::now(),
+            amr: vec![Amr::Pwd],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
+        .await
+        .unwrap()
+        .id
+}
+
+/// TA-07 (F-15): an approval whose session has ended mints nothing, whichever
+/// door ended it, and also when it ends while the refresh token is written.
+#[actix_web::test]
+async fn ta07_an_approval_is_refused_once_its_session_has_ended() {
+    enum End {
+        Logout,
+        MfaReset,
+        WithTheWrite,
+    }
+    for end in [End::Logout, End::MfaReset, End::WithTheWrite] {
+        let f = setup().await;
+        let app = app!(f, permissive());
+        let (_, body) = bc_authorize!(app, f, &f.ciba, "&login_hint=alice");
+        let id = body["auth_req_id"].as_str().unwrap().to_owned();
+        let session_id = sign_in(&f).await;
+        approve(&f, &id, session_id).await;
+        match end {
+            End::Logout => f
+                .state
+                .auth_service
+                .logout(f.tenant_id, session_id)
+                .await
+                .unwrap(),
+            End::MfaReset => {
+                f.state
+                    .auth_service
+                    .revoke_all_sessions(f.tenant_id, f.user_id)
+                    .await
+                    .unwrap();
+            }
+            End::WithTheWrite => {
+                f.db.query(
+                    "DEFINE EVENT ta07_race ON TABLE oauth2_refresh_token \
+                         WHEN $event = 'CREATE' THEN { \
+                             DELETE session WHERE user_id = $after.user_id; }",
+                )
+                .await
+                .unwrap()
+                .check()
+                .unwrap();
+            }
+        }
+        let (status, json) = token!(app, f, &f.ciba, &id);
+        assert_eq!(
+            (status, json["error"].as_str()),
+            (400, Some("invalid_grant")),
+            "{json:?}"
+        );
+        assert!(json.get("access_token").is_none(), "minted: {json:?}");
+        assert_eq!(live_refresh_token_rows(&f).await, 0);
+    }
+}
+
+/// The control: the approving session had rotated before the approval and
+/// rotates again after it; its user is still signed in.
+#[actix_web::test]
+async fn ta07_an_approval_survives_two_console_refreshes() {
+    let f = setup().await;
+    let app = app!(f, permissive());
+    let sessions = &f.state.session_repo;
+    let rotate = |session_id: Uuid| async move {
+        let old = sessions.get_by_id(f.tenant_id, session_id).await.unwrap();
+        assert!(sessions.consume(f.tenant_id, session_id).await.unwrap());
+        sessions
+            .create(axiam_core::models::session::CreateSession {
+                tenant_id: old.tenant_id,
+                user_id: old.user_id,
+                token_hash: Uuid::new_v4().to_string(),
+                ip_address: None,
+                user_agent: None,
+                expires_at: old.expires_at,
+                authenticated_at: old.authenticated_at,
+                amr: old.amr,
+                browser_token_hash: None,
+                lineage_id: Some(old.lineage_id),
+            })
+            .await
+            .unwrap()
+            .id
+    };
+    let first = sign_in(&f).await;
+    let second = rotate(first).await;
+    let (_, body) = bc_authorize!(app, f, &f.ciba, "&login_hint=alice");
+    let id = body["auth_req_id"].as_str().unwrap().to_owned();
+    approve(&f, &id, second).await;
+    rotate(second).await;
+
+    let (status, json) = token!(app, f, &f.ciba, &id);
+    assert_eq!(status, 200, "{json:?}");
+    let mut res =
+        f.db.query("SELECT VALUE lineage_id FROM oauth2_refresh_token")
+            .await
+            .unwrap();
+    assert_eq!(
+        res.take::<Vec<String>>(0).unwrap(),
+        [first.to_string()],
+        "the refresh token is in the lineage a logout ends"
+    );
 }
 
 /// Two concurrent token requests for one approved request: exactly one gets
@@ -1072,7 +1193,7 @@ async fn concurrent_redemptions_yield_exactly_one_token_set() {
         };
         let (_, body) = bc_authorize!(app, f, &f.ciba, hint);
         let id = body["auth_req_id"].as_str().unwrap().to_owned();
-        approve(&f, &id, Uuid::new_v4()).await;
+        approve(&f, &id, sign_in(&f).await).await;
         let path = format!("/oauth2/token?tenant_id={}", f.tenant_id);
         let (a, b) = tokio::join!(
             post_form(&app, &path, token_body(&f.ciba, &id)),
@@ -1522,7 +1643,7 @@ async fn discovery_lists_exactly_what_is_implemented_in_both_issuer_forms() {
     .await;
     assert_eq!(status, 200, "{body}");
     let id = body["auth_req_id"].as_str().unwrap().to_owned();
-    approve(&f, &id, Uuid::new_v4()).await;
+    approve(&f, &id, sign_in(&f).await).await;
     let (status, json) = post_form(
         &app,
         &format!("/t/{}/oauth2/token", f.tenant_id),
@@ -1791,7 +1912,7 @@ async fn no_id_token_when_the_scope_ceiling_removed_openid() {
     let (status, body) = bc_authorize!(app, f, &dcr, "&login_hint=alice");
     assert_eq!(status, 200, "{body}");
     let id = body["auth_req_id"].as_str().unwrap().to_owned();
-    approve(&f, &id, Uuid::new_v4()).await;
+    approve(&f, &id, sign_in(&f).await).await;
     age_poll(&f, &id).await;
     let (status, json) = token!(app, f, &dcr, &id);
     assert_eq!(status, 200, "{json}");
@@ -1803,7 +1924,7 @@ async fn no_id_token_when_the_scope_ceiling_removed_openid() {
     let (status, body) = bc_authorize!(app, f, &dcr, "&login_hint=alice");
     assert_eq!(status, 200, "{body}");
     let id = body["auth_req_id"].as_str().unwrap().to_owned();
-    approve(&f, &id, Uuid::new_v4()).await;
+    approve(&f, &id, sign_in(&f).await).await;
     settings
         .set_org_settings(f.org_id, allow(&["profile"]))
         .await
@@ -1980,7 +2101,7 @@ async fn a_signed_request_is_verified_and_its_claims_are_the_request() {
     assert!(notified);
 
     // And it completes like any other request.
-    approve(&f, &ids[0], Uuid::new_v4()).await;
+    approve(&f, &ids[0], sign_in(&f).await).await;
     let (status, json) = post_form(
         &app,
         &format!("/oauth2/token?tenant_id={}", f.tenant_id),
@@ -2269,7 +2390,7 @@ async fn a_fapi2_ciba_client_signs_authenticates_strongly_and_is_sender_constrai
 
     // Sender-constrained: the approved request is not redeemed without the
     // DPoP proof the client's registration requires.
-    approve(&f, &id, Uuid::new_v4()).await;
+    approve(&f, &id, sign_in(&f).await).await;
     let (status, json) = post_form(
         &app,
         &format!("/oauth2/token?tenant_id={}", f.tenant_id),

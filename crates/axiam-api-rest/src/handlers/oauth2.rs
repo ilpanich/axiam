@@ -235,6 +235,7 @@ async fn resolve_session_evidence<C: Connection + Clone>(
         Ok(session) => SessionEvidence {
             auth_time: Some(session.authenticated_at),
             amr: session.amr,
+            lineage_id: Some(session.lineage_id),
         },
         Err(e) => {
             tracing::debug!(

@@ -1036,6 +1036,11 @@ pub struct AuthorizationCode {
     /// value is genuinely absent on paths with no browser session behind them.
     #[serde(default)]
     pub session_id: Option<Uuid>,
+    /// TA-07 — the lineage of that session, which a console refresh keeps while
+    /// it replaces the row. The code is redeemed only while the lineage has a
+    /// live session. `None` on a code issued before 1.10.0.
+    #[serde(default)]
+    pub lineage_id: Option<Uuid>,
     /// X7.2 — when the end user authenticated, snapshotted from the session at
     /// the moment this code was issued (plan §4.3).
     ///
@@ -1115,6 +1120,8 @@ pub struct CreateAuthorizationCode {
     pub nonce: Option<String>,
     /// B5 — the AXIAM session this code was issued from.
     pub session_id: Option<Uuid>,
+    /// TA-07 — the lineage of that session; see [`AuthorizationCode::lineage_id`].
+    pub lineage_id: Option<Uuid>,
     /// X7.2 — see [`AuthorizationCode::auth_time`].
     pub auth_time: Option<DateTime<Utc>>,
     /// X7.2 — see [`AuthorizationCode::acr`]. Always `None` in this wave.

@@ -49,6 +49,10 @@ use uuid::Uuid;
 
 type TestDb = surrealdb::engine::local::Db;
 
+#[path = "support/live_session.rs"]
+mod live_session;
+use live_session::live_session;
+
 const TEST_PEER: &str = "127.0.0.1:12345";
 const CSRF_TOKEN: &str = "test-csrf-token";
 /// The two desktop clients this work exists for, as they actually register.
@@ -131,7 +135,7 @@ async fn setup() -> Fixture {
         org.id,
         &[],
         &auth,
-        Uuid::new_v4().to_string(),
+        live_session(&db, tenant.id, user.id).await.to_string(),
         axiam_auth::token::AUD_USER,
     )
     .unwrap();

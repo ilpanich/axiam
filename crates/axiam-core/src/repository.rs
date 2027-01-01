@@ -1937,6 +1937,25 @@ pub trait SessionRepository: Send + Sync {
             }
         }
     }
+    /// TA-07 — whether `user_id` has an unexpired session of `lineage_id`.
+    ///
+    /// What a grant approved in a session asks before it mints. An error is
+    /// not an answer: the caller must refuse. The default knows the lineage's
+    /// first session only; the datastore implementation overrides it.
+    fn lineage_is_live(
+        &self,
+        tenant_id: Uuid,
+        lineage_id: Uuid,
+        user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send {
+        async move {
+            match self.get_by_id(tenant_id, lineage_id).await {
+                Ok(s) => Ok(s.user_id == user_id && s.expires_at > Utc::now()),
+                Err(AxiamError::NotFound { .. }) => Ok(false),
+                Err(e) => Err(e),
+            }
+        }
+    }
     /// #844 — invalidate every live session of `lineage_id` that belongs to
     /// `user_id`, except `except`. Returns the number invalidated.
     ///
@@ -3459,6 +3478,10 @@ pub trait RefreshTokenRepository: Send + Sync {
     /// Revoke all refresh tokens for a user within a tenant (e.g., on
     /// password change or reset). Idempotent — already-revoked tokens are
     /// skipped and do not count toward the returned total.
+    ///
+    /// TA-07 — the user's device grants (RFC 8628) are deleted first. They name
+    /// no session whose end would void them, and a device that polls while this
+    /// runs looks for its grant again after it wrote a refresh token.
     ///
     /// Returns the number of tokens newly revoked.
     fn revoke_all_for_user(

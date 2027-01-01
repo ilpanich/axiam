@@ -27,7 +27,8 @@
 //!    client; a lost race is `invalid_grant`.
 //! 7. The subject is re-read **after** redemption (so a refused account burns
 //!    the approval): an account that may no longer act, or is under
-//!    brute-force lockout, is `invalid_grant`.
+//!    brute-force lockout, is `invalid_grant`. So is an approval whose session
+//!    has ended (`crate::grant_session`).
 //! 8. Tokens are minted with the approval's evidence: the access token names
 //!    the approving session in `sid` (ending that session ends them), the ID
 //!    token carries `auth_time`, `acr` (the reported class, `report_acr`) and
@@ -237,6 +238,15 @@ where
             );
             return Err(refused());
         }
+        // TA-07: and one given in a session that has ended.
+        let lineage_id = crate::grant_session::require_live(
+            &self.session_repo,
+            tenant_id,
+            user_id,
+            approval.lineage_id,
+            Some(approval.session_id),
+        )
+        .await?;
 
         // --- 8. issuance ---------------------------------------------------
         // `tenant` is the one client authentication read (R1W1-03).
@@ -305,7 +315,7 @@ where
                     dpop_jkt: refresh_jkt.clone(),
                     expires_at: Utc::now()
                         + chrono::Duration::seconds(self.refresh_token_lifetime_secs),
-                    lineage_id: None,
+                    lineage_id: Some(lineage_id),
                 })
                 .await
                 .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
@@ -319,6 +329,15 @@ where
                 approved_at,
                 &minted_hash,
                 crate::credential_epoch::REFUSED,
+            )
+            .await?;
+            crate::grant_session::recheck_after_mint(
+                &self.session_repo,
+                &self.refresh_token_repo,
+                tenant_id,
+                user_id,
+                lineage_id,
+                &minted_hash,
             )
             .await?;
             Some(raw_refresh)

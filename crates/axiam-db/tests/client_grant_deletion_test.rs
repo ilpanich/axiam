@@ -40,6 +40,7 @@ fn code(tenant_id: Uuid, client_id: &str, code_hash: &str) -> CreateAuthorizatio
         code_challenge_method: None,
         nonce: None,
         session_id: Some(Uuid::new_v4()),
+        lineage_id: None,
         auth_time: None,
         acr: None,
         amr: Vec::new(),

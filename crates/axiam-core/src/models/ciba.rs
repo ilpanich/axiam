@@ -218,6 +218,11 @@ pub struct CibaApprovalEvidence {
     /// The session the user approved from. The minted access token names it in
     /// `sid`, so ending that session ends the tokens (as for a code grant).
     pub session_id: Uuid,
+    /// TA-07 — the lineage of that session, which a console refresh keeps while
+    /// it replaces the row. The request is redeemed only while the lineage has
+    /// a live session. `None` on an approval given before 1.10.0.
+    #[serde(default)]
+    pub lineage_id: Option<Uuid>,
     /// When the user authenticated (OIDC Core §2 `auth_time`).
     pub auth_time: DateTime<Utc>,
     /// The class the authentication achieved, derived from `amr` by the

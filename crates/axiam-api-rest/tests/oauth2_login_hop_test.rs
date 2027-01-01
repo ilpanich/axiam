@@ -47,6 +47,10 @@ use uuid::Uuid;
 
 type TestDb = surrealdb::engine::local::Db;
 
+#[path = "support/live_session.rs"]
+mod live_session;
+use live_session::live_session;
+
 const TEST_PEER: &str = "127.0.0.1:12345";
 const CSRF_TOKEN: &str = "test-csrf-token";
 /// Test-only placeholder — not a real credential. gitleaks:allow
@@ -186,14 +190,20 @@ impl<S> TestApp for S where
 {
 }
 
-fn admin_jwt(auth: &AuthConfig, user_id: Uuid, tenant_id: Uuid, org_id: Uuid) -> String {
+async fn admin_jwt(
+    db: &Surreal<TestDb>,
+    auth: &AuthConfig,
+    user_id: Uuid,
+    tenant_id: Uuid,
+    org_id: Uuid,
+) -> String {
     issue_access_token(
         user_id,
         tenant_id,
         org_id,
         &[],
         auth,
-        Uuid::new_v4().to_string(),
+        live_session(db, tenant_id, user_id).await.to_string(),
         AUD_USER,
     )
     .unwrap()
@@ -287,7 +297,7 @@ async fn t0_1_an_unauthenticated_request_for_a_non_browser_sso_client_is_todays_
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(false)).await;
 
     for query in [
@@ -335,7 +345,7 @@ async fn t0_5_the_op_session_cookie_is_not_honoured_for_a_client_that_did_not_op
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(false)).await;
 
     let op_cookie = sign_in(&app, org_id, tenant_id).await;
@@ -369,7 +379,7 @@ async fn without_a_tenant_an_anonymous_request_gets_todays_401_even_for_a_browse
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
 
     let resp = anonymous_authorize(
@@ -418,7 +428,7 @@ async fn t0_2_an_anonymous_browser_sso_request_is_sent_to_the_login_page() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
 
     let resp = anonymous_authorize(&app, &inline_query(&client_id, tenant_id), None).await;
@@ -494,7 +504,7 @@ async fn a_browser_sso_client_completes_the_hop_and_receives_a_code() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
 
     // Leg 1: anonymous.
@@ -548,7 +558,7 @@ async fn t0_4_the_return_leg_still_refuses_a_require_par_client_sending_inline_p
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
 
     let mut body = plain_client(true);
     body["require_par"] = serde_json::Value::Bool(true);
@@ -583,7 +593,7 @@ async fn the_loop_guard_answers_the_return_leg_instead_of_redirecting_again() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
 
     let resp = anonymous_authorize(
@@ -616,7 +626,7 @@ async fn a_stale_op_cookie_produces_a_reauth_hop_and_is_cleared() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
 
     let resp = anonymous_authorize(
@@ -657,7 +667,7 @@ async fn a_pushed_request_that_expired_during_the_hop_fails_with_invalid_request
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
     let op_cookie = sign_in(&app, org_id, tenant_id).await;
 
@@ -779,7 +789,7 @@ async fn a_spent_request_uri_is_refused_before_the_login_hop() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
 
     let handle = push_handle(&db, tenant_id, &client_id, 60).await;
@@ -836,7 +846,7 @@ async fn a_spent_request_uri_with_nowhere_to_report_is_answered_directly() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
 
     let dead = "urn:ietf:params:oauth:request_uri:0000000000000000000000000000dead";
@@ -879,7 +889,7 @@ async fn another_clients_request_uri_is_refused_before_the_login_hop() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let first = create_client(&app, &jwt, plain_client(true)).await;
     let second = create_client(&app, &jwt, plain_client(true)).await;
 
@@ -924,7 +934,7 @@ async fn an_unconsumed_request_uri_still_reaches_the_login_page_twice() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
 
     let handle = push_handle(&db, tenant_id, &client_id, 60).await;
@@ -972,7 +982,7 @@ async fn a_request_object_by_reference_keeps_its_own_refusal() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
     let op_cookie = sign_in(&app, org_id, tenant_id).await;
 
@@ -1075,7 +1085,7 @@ async fn logging_out_clears_the_op_session_cookie_and_the_session_it_names() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
 
     let req = test::TestRequest::post()
@@ -1155,7 +1165,7 @@ async fn a_token_bearing_request_is_unaffected_and_ignores_the_tenant_parameter(
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(false)).await;
 
     let req = test::TestRequest::get()
@@ -1214,7 +1224,7 @@ async fn an_op_session_stops_authorizing_once_its_account_is_suspended_or_remove
         let (db, org_id, tenant_id, user_id) = setup_db().await;
         let auth = test_auth_config();
         let app = test_app!(db, auth);
-        let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+        let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
         let client_id = create_client(&app, &jwt, plain_client(true)).await;
         let op_cookie = sign_in(&app, org_id, tenant_id).await;
         let cookie = format!("axiam_op_session={op_cookie}");
@@ -1299,7 +1309,7 @@ async fn p23w1_03_an_op_session_survives_a_pending_verification_status() {
         ..test_auth_config()
     };
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
     let op_cookie = sign_in(&app, org_id, tenant_id).await;
 
@@ -1357,13 +1367,13 @@ async fn an_op_cookie_minted_in_one_tenant_never_authorizes_in_another() {
         .id;
     let client_a = create_client(
         &app,
-        &admin_jwt(&auth, user_id, tenant_a, org_id),
+        &admin_jwt(&db, &auth, user_id, tenant_a, org_id).await,
         plain_client(true),
     )
     .await;
     let client_b = create_client(
         &app,
-        &admin_jwt(&auth, user_id, tenant_b, org_id),
+        &admin_jwt(&db, &auth, user_id, tenant_b, org_id).await,
         plain_client(true),
     )
     .await;
@@ -1407,7 +1417,7 @@ async fn a_sign_in_never_adopts_an_op_cookie_the_browser_already_holds() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
 
     let planted = "planted-by-an-attacker-0123456789abcdefghijk";
@@ -1521,7 +1531,7 @@ async fn an_access_token_wins_over_the_op_cookie_and_the_two_never_cross_users()
     let (db, org_id, tenant_id, alice) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, alice, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, alice, tenant_id, org_id).await;
     let (client_id, secret) = create_client_with_secret(&app, &jwt, plain_client(true)).await;
 
     let users = SurrealUserRepository::new(db.clone());
@@ -1549,7 +1559,7 @@ async fn an_access_token_wins_over_the_op_cookie_and_the_two_never_cross_users()
         .unwrap();
 
     let alice_cookie = sign_in(&app, org_id, tenant_id).await;
-    let bob_token = admin_jwt(&auth, bob, tenant_id, org_id);
+    let bob_token = admin_jwt(&db, &auth, bob, tenant_id, org_id).await;
 
     let req = test::TestRequest::get()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
@@ -1579,7 +1589,7 @@ async fn the_op_session_reaches_no_endpoint_but_get_authorize() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
     let cookie = format!(
         "axiam_op_session={}",
@@ -1620,7 +1630,7 @@ async fn the_login_hop_reflects_no_request_parameter_into_a_body() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
     // `inline_query` without its `state`, which is replaced by a hostile one:
     // a repeated parameter is a query error, not a reflection test.
@@ -1667,7 +1677,7 @@ async fn a_declined_sign_in_is_reported_only_to_a_registered_redirect_uri() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
     let cookie = format!(
         "axiam_op_session={}",
@@ -1726,7 +1736,7 @@ async fn an_anonymous_refusal_never_redirects_to_a_return_to_the_request_carried
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, plain_client(true)).await;
 
     // `response_type` missing: decided before the hop (T-270), redirected to
@@ -1792,7 +1802,7 @@ async fn m7_a_fapi2_return_leg_with_inline_parameters_is_par_required() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, fapi_browser_client()).await;
     let cookie = format!(
         "axiam_op_session={}",
@@ -1821,7 +1831,7 @@ async fn m7_a_fapi2_return_leg_without_pkce_gets_the_fapi_pkce_refusal() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, fapi_browser_client()).await;
     let cookie = format!(
         "axiam_op_session={}",
@@ -1899,7 +1909,7 @@ async fn p23w2_03_an_anonymous_unpushed_request_of_a_require_par_client_is_refus
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let client_id = create_client(&app, &jwt, fapi_browser_client()).await;
     let inline = format!(
         "{}&code_challenge={PKCE_CHALLENGE}&code_challenge_method=S256",
@@ -2158,7 +2168,7 @@ async fn n6_a_client_minted_token_does_not_authorize_another_client() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let (x_id, x_secret) = create_client_with_secret(&app, &jwt, plain_client(false)).await;
     let y_id = create_client(&app, &jwt, public_browser_client()).await;
 
@@ -2186,7 +2196,7 @@ async fn n6_a_client_minted_token_in_the_access_cookie_does_not_authorize() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let (x_id, x_secret) = create_client_with_secret(&app, &jwt, plain_client(false)).await;
     let y_id = create_client(&app, &jwt, public_browser_client()).await;
     let x_token = access_token_minted_for(&app, &jwt, tenant_id, &x_id, &x_secret).await;
@@ -2210,7 +2220,7 @@ async fn n6_control_a_first_party_session_cookie_still_authorizes() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let y_id = create_client(&app, &jwt, public_browser_client()).await;
 
     let resp = anonymous_authorize(
@@ -2236,7 +2246,7 @@ async fn n6_a_client_minted_token_for_a_non_browser_sso_client_gets_the_anonymou
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let (x_id, x_secret) = create_client_with_secret(&app, &jwt, plain_client(false)).await;
     let w_id = create_client(&app, &jwt, plain_client(false)).await;
     let x_token = access_token_minted_for(&app, &jwt, tenant_id, &x_id, &x_secret).await;
@@ -2349,7 +2359,7 @@ async fn s3_a_client_minted_token_can_neither_grant_nor_withdraw_scope_consent()
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let (x_id, x_secret) = create_client_with_secret(&app, &jwt, plain_client(false)).await;
     let z_id = consent_target(&db, &app, &jwt, org_id).await;
     let x_token = access_token_minted_for(&app, &jwt, tenant_id, &x_id, &x_secret).await;
@@ -2379,7 +2389,7 @@ async fn s3_control_a_first_party_token_still_grants_and_withdraws_scope_consent
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let z_id = consent_target(&db, &app, &jwt, org_id).await;
 
     assert_eq!(grant_scope_consent(&app, &jwt, &z_id).await, 200);
@@ -2531,7 +2541,7 @@ async fn s3b_a_client_minted_token_can_neither_export_nor_download_nor_delete_th
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app_with_export_key!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let (x_id, x_secret) = create_client_with_secret(&app, &jwt, plain_client(false)).await;
     let x_token = access_token_minted_for(&app, &jwt, tenant_id, &x_id, &x_secret).await;
     seed_ready_export(&db, tenant_id, user_id).await;
@@ -2569,7 +2579,7 @@ async fn s3b_control_a_first_party_token_still_exports_downloads_and_deletes() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app_with_export_key!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     seed_ready_export(&db, tenant_id, user_id).await;
 
     let (downloaded, body) = download_export(&app, &jwt).await;
@@ -2646,7 +2656,7 @@ async fn sr4_1_a_client_minted_token_cannot_enrol_remove_or_change_a_sign_in_cre
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let (x_id, x_secret) = create_client_with_secret(&app, &jwt, plain_client(false)).await;
     let x_token = access_token_minted_for(&app, &jwt, tenant_id, &x_id, &x_secret).await;
 
@@ -2688,7 +2698,7 @@ async fn sr4_1_b_a_client_minted_token_is_refused_on_mfa_routes_only_for_the_own
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let (x_id, x_secret) = create_client_with_secret(&app, &jwt, plain_client(false)).await;
     let x_token = access_token_minted_for(&app, &jwt, tenant_id, &x_id, &x_secret).await;
     let someone_else = Uuid::new_v4();
@@ -2728,7 +2738,7 @@ async fn sr4_1_control_a_first_party_token_still_enrols_totp() {
     let mut auth = test_auth_config();
     auth.mfa_encryption_key = Some([9u8; 32]);
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let route = ("POST", "/api/v1/auth/mfa/enroll", serde_json::json!({}));
     assert_eq!(sr4_1_call(&app, &jwt, user_id, &route).await, 200);
 }
@@ -2781,7 +2791,7 @@ async fn sr5_1_a_client_minted_token_cannot_update_its_own_account() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let (x_id, x_secret) = create_client_with_secret(&app, &jwt, plain_client(false)).await;
     let x_token = access_token_minted_for(&app, &jwt, tenant_id, &x_id, &x_secret).await;
 
@@ -2874,7 +2884,7 @@ async fn sr6_1_a_client_minted_token_cannot_delete_its_own_account() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let jwt = admin_jwt(&db, &auth, user_id, tenant_id, org_id).await;
     let (x_id, x_secret) = create_client_with_secret(&app, &jwt, plain_client(false)).await;
     let x_token = access_token_minted_for(&app, &jwt, tenant_id, &x_id, &x_secret).await;
 

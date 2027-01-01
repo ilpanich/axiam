@@ -48,6 +48,7 @@ fn code(
         code_challenge_method: None,
         nonce: None,
         session_id: Some(Uuid::new_v4()),
+        lineage_id: Some(Uuid::new_v4()),
         auth_time,
         acr: acr.map(str::to_owned),
         amr,
@@ -82,6 +83,7 @@ async fn a_codes_evidence_snapshot_round_trips_through_create_lookup_and_consume
     );
     assert_eq!(created.acr.as_deref(), Some("urn:axiam:acr:mfa"));
     assert_eq!(created.amr, amr);
+    assert!(created.lineage_id.is_some());
 
     let looked_up = repo
         .get_by_hash(tenant_id, "hash-round-trip", CLIENT, REDIRECT)
@@ -94,6 +96,7 @@ async fn a_codes_evidence_snapshot_round_trips_through_create_lookup_and_consume
     );
     assert_eq!(looked_up.acr.as_deref(), Some("urn:axiam:acr:mfa"));
     assert_eq!(looked_up.amr, amr, "order and content survive storage");
+    assert_eq!(looked_up.lineage_id, created.lineage_id);
 
     let consumed = repo
         .consume(tenant_id, "hash-round-trip", CLIENT, REDIRECT)
@@ -105,6 +108,7 @@ async fn a_codes_evidence_snapshot_round_trips_through_create_lookup_and_consume
     );
     assert_eq!(consumed.acr.as_deref(), Some("urn:axiam:acr:mfa"));
     assert_eq!(consumed.amr, amr);
+    assert_eq!(consumed.lineage_id, created.lineage_id);
 }
 
 /// A code with no evidence — a grant with no browser session behind it, or

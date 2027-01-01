@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes and resets of all tenants answered `503`. A password change or reset, gRPC `ValidateCredentials` and CA
   and OpenPGP key generation likewise release the permit before they wait for the database, the key store or the
   breached-password service.
+- An authorization code or a CIBA approval is refused with `invalid_grant` once the session it was given in has
+  ended: by a logout, an MFA reset, an administrator or a suspension of the tenant. Until now it could still be
+  redeemed and gave the application a refresh token that outlived the logout. An approved device grant is void
+  after an MFA reset or any other revocation of its user, and device grants and sign-in handoff codes are void
+  after a suspension. A session that the console refreshed in the meantime counts as the same one. Adds
+  a schema migration; see the [upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100).
 - The gRPC listener no longer collects the body of a refused call in memory. It read that body to its end, for
   callers without a token and over their rate limit too, so whoever reached the port could fill the server's
   memory. It now discards at most 64 KiB of it, for at most one second, answers and resets the stream. A client

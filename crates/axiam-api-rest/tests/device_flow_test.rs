@@ -43,6 +43,10 @@ use uuid::Uuid;
 
 type TestDb = surrealdb::engine::local::Db;
 
+#[path = "support/live_session.rs"]
+mod live_session;
+use live_session::live_session;
+
 const TEST_PASSWORD: &str = "test-only-placeholder-not-a-real-password"; // gitleaks:allow
 const CSRF_TOKEN: &str = "test-csrf-token";
 /// Every device endpoint sits behind a per-IP governor, and the governor's key
@@ -193,13 +197,17 @@ async fn create_device_client(
 }
 
 fn mint_token(f: &Fixture) -> String {
+    token_in_session(f, Uuid::new_v4())
+}
+
+fn token_in_session(f: &Fixture, session_id: Uuid) -> String {
     issue_access_token(
         f.user_id,
         f.tenant_id,
         f.org_id,
         &[],
         &f.auth,
-        Uuid::new_v4().to_string(),
+        session_id.to_string(),
         AUD_USER,
     )
     .unwrap()
@@ -757,6 +765,52 @@ async fn qr18_1_a_credential_change_landing_with_the_refresh_token_write_revokes
     assert!(body.get("access_token").is_none(), "minted: {body:?}");
     assert!(body.get("refresh_token").is_none(), "minted: {body:?}");
     // The token WAS written (so the pre-check passed) and then revoked.
+    assert_eq!(refresh_token_rows(&f).await, 1, "the write happened");
+    assert_eq!(live_refresh_token_rows(&f).await, 0, "and was revoked");
+}
+
+/// TA-07 (F-15): an approved device grant names no session, so an MFA reset
+/// voids it together with the user's sessions and refresh tokens.
+#[actix_web::test]
+async fn ta07_a_device_approval_given_before_an_mfa_reset_gets_no_tokens() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let (device_code, _) = seed_grant_with_interval(&f, DeviceGrantStatus::Approved, 600, 0).await;
+    AppState::for_test(f.db.clone(), f.auth.clone())
+        .mfa_method_service
+        .reset_mfa(f.tenant_id, f.user_id)
+        .await
+        .unwrap();
+    let (status, body) = post_token!(app, f.tenant_id, poll_body(&f.client_id, &device_code));
+    assert_eq!(status, 400, "poll returned {body:?}");
+    assert_eq!(body["error"], "invalid_grant", "{body:?}");
+    assert!(body.get("access_token").is_none(), "minted: {body:?}");
+    assert_eq!(refresh_token_rows(&f).await, 0);
+
+    // An approval given after the reset is a new decision.
+    let (device_code, _) = seed_grant_with_interval(&f, DeviceGrantStatus::Approved, 600, 0).await;
+    let (status, body) = post_token!(app, f.tenant_id, poll_body(&f.client_id, &device_code));
+    assert_eq!(status, 200, "poll returned {body:?}");
+}
+
+/// The same when the grant is voided between its redemption and the write of
+/// the refresh token: the event does it in the transaction of that write.
+#[actix_web::test]
+async fn ta07_a_device_grant_voided_with_the_refresh_token_write_revokes_it() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let (device_code, _) = seed_grant_with_interval(&f, DeviceGrantStatus::Approved, 600, 0).await;
+    f.db.query(
+        "DEFINE EVENT ta07_race ON TABLE oauth2_refresh_token WHEN $event = 'CREATE' THEN { \
+             DELETE device_grant WHERE user_id = $after.user_id; }",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let (status, body) = post_token!(app, f.tenant_id, poll_body(&f.client_id, &device_code));
+    assert_eq!(status, 400, "poll returned {body:?}");
+    assert_eq!(body["error"], "invalid_grant", "{body:?}");
     assert_eq!(refresh_token_rows(&f).await, 1, "the write happened");
     assert_eq!(live_refresh_token_rows(&f).await, 0, "and was revoked");
 }
@@ -1949,7 +2003,7 @@ async fn deciding_twice_reports_failure_rather_than_overwriting() {
 async fn a_token_minted_for_a_client_cannot_verify_or_approve_a_device() {
     let f = setup().await;
     let app = test_app!(f);
-    let console = mint_token(&f);
+    let console = token_in_session(&f, live_session(&f.db, f.tenant_id, f.user_id).await);
     let client_held = redeem_code_grant_token(&f, &app, &console).await;
 
     let (_, user_code) = seed_grant(&f, DeviceGrantStatus::Pending, 600).await;

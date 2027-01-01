@@ -34,7 +34,7 @@ The first pattern suggests a remedy beyond the single fixes: tests that walk the
 - The records of the first two audits were not re-verified one by one. The hunters knew them, and none reported a regression.
 - Verifiers handled several records each. The first verification of a wave ran beside its coverage critic.
 - Alerts of Dependabot and code scanning could not be read (HTTP 403).
-- `nist.gov` is blocked by the network policy here. Statements marked † rest on search summaries of the pages, not on the pages themselves. **Read the originals before you rely on a date.**
+- `nist.gov` was blocked by the network policy during the audit. Statements marked † rest on search summaries of the pages, not on the pages themselves. The dates of §4.1 were read in the originals on 2027-01-01 and are confirmed.
 
 The run's working files (ledger, records, reproductions) are in a temporary container and are not kept. §10 contains what is needed to repeat each check.
 
@@ -128,7 +128,7 @@ The run's working files (ledger, records, reproductions) are in a temporary cont
 
 ### 4.1 Signature algorithms: the deadline that sets the pace
 
-NIST published new transition timelines on 2026-12-30.†
+NIST published new transition timelines on 2026-12-30.
 
 | Algorithms | New signatures | AXIAM uses them for |
 |---|---|---|
@@ -136,7 +136,7 @@ NIST published new transition timelines on 2026-12-30.†
 | RSA, P-384, P-521 | deprecated after 2028-12-31, planned to be disallowed after **2032-12-31** | X.509 and OpenPGP alternatives |
 | ML-DSA | approved | not used |
 
-Verifying old signatures stays allowed. The hybrid key exchange X25519MLKEM768, which AXIAM prefers, is not affected according to the same summaries. A joint statement of ODNI, ONCD, NSA, CISA and NIST of the same day names Ed25519 and P-256.†
+Verifying old signatures stays allowed. The hybrid key exchange X25519MLKEM768, which AXIAM prefers, is not affected: a disallowed curve may still be one input to a hybrid with ML-KEM. A joint statement of ODNI, ONCD, NSA, CISA and NIST names Ed25519 and P-256 among the algorithms to migrate first.
 
 **Consequences.**
 
@@ -162,7 +162,7 @@ Verifying old signatures stays allowed. The hybrid key exchange X25519MLKEM768, 
 | RFC 7523bis (draft) | the issuer is the only audience of a client assertion | token endpoint also accepted outside FAPI | TA-28 |
 | EU Cyber Resilience Act | reporting of exploited vulnerabilities since 2026-09-11 (24 h, 72 h, 14 days); full duties from 2027-12-11 | whether AXIAM counts as manufacturer or steward is a legal question for the maintainer | TA-37 |
 
-**Sources.** NIST: [announcement](https://csrc.nist.gov/News/2026/accelerating-cryptographic-algorithm-transition)†, [timelines](https://csrc.nist.gov/projects/crypto-transitions/timelines)†, [joint statement](https://www.nist.gov/news-events/news/2026/12/usg-follow-joint-statement-post-quantum-cryptography)†, [SP 800-63-4](https://github.com/usnistgov/800-63-4), [IR 8587](https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8587.pdf)†. OWASP: [ASVS 5.0](https://github.com/OWASP/ASVS/tree/v5.0.0/5.0/en), [Top 10:2025](https://owasp.org/Top10/2025/0x00_2025-Introduction/). CISA: [Bad Practices](https://www.cisa.gov/resources-tools/resources/product-security-bad-practices), [SBOM minimum elements](https://media.defense.gov/2026/Jul/29/2003971159/-1/-1/1/CSI_2026_cisa_sbom_minimum_elements_508c.PDF). EU: [CRA reporting](https://digital-strategy.ec.europa.eu/en/policies/cra-reporting). actix: [RUSTSEC-2026-0447](https://osv.dev/vulnerability/RUSTSEC-2026-0447), [RUSTSEC-2026-0448](https://osv.dev/vulnerability/RUSTSEC-2026-0448).
+**Sources.** NIST: [announcement](https://csrc.nist.gov/News/2026/accelerating-cryptographic-algorithm-transition), [timelines](https://csrc.nist.gov/projects/crypto-transitions/timelines), [joint statement](https://www.nist.gov/news-events/news/2026/12/usg-follow-joint-statement-post-quantum-cryptography), [SP 800-63-4](https://github.com/usnistgov/800-63-4), [IR 8587](https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8587.pdf)†. OWASP: [ASVS 5.0](https://github.com/OWASP/ASVS/tree/v5.0.0/5.0/en), [Top 10:2025](https://owasp.org/Top10/2025/0x00_2025-Introduction/). CISA: [Bad Practices](https://www.cisa.gov/resources-tools/resources/product-security-bad-practices), [SBOM minimum elements](https://media.defense.gov/2026/Jul/29/2003971159/-1/-1/1/CSI_2026_cisa_sbom_minimum_elements_508c.PDF). EU: [CRA reporting](https://digital-strategy.ec.europa.eu/en/policies/cra-reporting). actix: [RUSTSEC-2026-0447](https://osv.dev/vulnerability/RUSTSEC-2026-0447), [RUSTSEC-2026-0448](https://osv.dev/vulnerability/RUSTSEC-2026-0448).
 
 ## 5. Maintainer decisions
 

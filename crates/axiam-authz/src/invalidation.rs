@@ -54,9 +54,7 @@ pub enum InvalidationEvent {
     /// targeted invalidation used when exactly one subject's effective
     /// permissions change.
     Subject {
-        /// The tenant the subject belongs to. Also selects the per-tenant HKDF
-        /// subkey the wire message is signed with, so this event cannot be
-        /// replayed against another tenant.
+        /// The tenant the subject belongs to.
         tenant_id: Uuid,
         /// The one subject whose cached decisions are dropped.
         subject_id: Uuid,
@@ -64,9 +62,9 @@ pub enum InvalidationEvent {
 }
 
 impl InvalidationEvent {
-    /// The tenant this event applies to. Also selects the per-tenant HKDF
-    /// subkey the wire message is signed with (`axiam-amqp` §8 scheme), so an
-    /// invalidation signed for tenant A can never be replayed as tenant B's.
+    /// The tenant this event applies to. Part of what the wire message's
+    /// signature covers, so an invalidation signed for tenant A can never be
+    /// replayed as tenant B's.
     pub fn tenant_id(&self) -> Uuid {
         match self {
             Self::Tenant { tenant_id } | Self::Subject { tenant_id, .. } => *tenant_id,

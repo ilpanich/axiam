@@ -36,8 +36,16 @@
 //! not beside it, precisely so invalidation cannot be forgotten: every write
 //! path that can remove a session (`invalidate`, `consume`,
 //! `invalidate_user_sessions`, `invalidate_user_sessions_except`,
-//! `cleanup_expired`) drops the affected entries in the same call. There is no
-//! second place a session row can be deleted from.
+//! `cleanup_expired`) drops the affected entries in the same call. A statement
+//! elsewhere that deletes session rows along with their user or tenant runs
+//! after these, or its caller drops the entries itself.
+//!
+//! Dropping is not enough on its own: a check that read its row just before the
+//! delete would store its answer just after the drop. So every drop also moves
+//! the generation of the stripes it touches, a check reads the generation
+//! before it asks the database ([`SessionValidationCache::generation`]), and an
+//! answer whose generation has moved is not stored (N-104). The decision cache
+//! works the same way.
 //!
 //! Consequently, on a **single replica** revocation is immediate and the TTL is
 //! only a backstop for an out-of-band DB write. On **two or more replicas** a
@@ -78,6 +86,9 @@ const STRIPE_COUNT: usize = 16;
 /// FIFO eviction kicks in. 4 096 × 16 ≈ 65 k cached sessions ≈ a few MiB.
 const MAX_ENTRIES_PER_STRIPE: usize = 4_096;
 
+/// Queue length below which compaction is not worth its O(n) pass.
+const COMPACT_FLOOR: usize = 64;
+
 /// Cache key — a session is only ever looked up together with its tenant, and
 /// including the tenant makes cross-tenant confusion impossible by construction.
 type Key = (Uuid, Uuid);
@@ -91,18 +102,43 @@ struct Entry {
     expires_at: DateTime<Utc>,
     /// When this entry was written, for the TTL backstop.
     inserted_at: Instant,
+    /// The entry's place in `Stripe::order`, set by `Stripe::insert`.
+    slot: u64,
+}
+
+/// The state of the cache before a session was read, for
+/// [`SessionValidationCache::insert_if_unchanged`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a generation only protects the insert it is handed to"]
+pub struct SessionGeneration {
+    session_id: Uuid,
+    value: u64,
 }
 
 #[derive(Default)]
 struct Stripe {
     entries: HashMap<Key, Entry>,
     by_user: HashMap<(Uuid, Uuid), HashSet<Key>>,
-    order: VecDeque<Key>,
+    /// Insertion order. A slot whose number is not its entry's any more belongs
+    /// to an entry that was removed; compaction reclaims it.
+    order: VecDeque<(u64, Key)>,
+    next_slot: u64,
+    /// Moved by every invalidation.
+    generation: u64,
 }
 
 impl Stripe {
-    fn insert(&mut self, key: Key, entry: Entry) {
+    fn insert(&mut self, key: Key, mut entry: Entry) {
         let user_key = (key.0, entry.user_id);
+        // A refreshed entry keeps its place.
+        entry.slot = match self.entries.get(&key) {
+            Some(live) => live.slot,
+            None => {
+                self.next_slot += 1;
+                self.order.push_back((self.next_slot, key));
+                self.next_slot
+            }
+        };
         if let Some(previous) = self.entries.insert(key, entry) {
             // Re-insert of a live key: drop the stale by_user link if the row
             // somehow changed owner (it cannot today, but the map must not leak).
@@ -115,17 +151,28 @@ impl Stripe {
                     self.by_user.remove(&previous_user_key);
                 }
             }
-        } else {
-            self.order.push_back(key);
         }
         self.by_user.entry(user_key).or_default().insert(key);
 
         while self.entries.len() > MAX_ENTRIES_PER_STRIPE {
-            let Some(oldest) = self.order.pop_front() else {
+            let Some((slot, oldest)) = self.order.pop_front() else {
                 break;
             };
-            self.remove(oldest);
+            if self.is_live(slot, &oldest) {
+                self.remove(oldest);
+            }
         }
+
+        // Amortised O(1): a pass leaves one slot for each entry.
+        if self.order.len() > COMPACT_FLOOR.max(self.entries.len() * 2) {
+            let mut order = std::mem::take(&mut self.order);
+            order.retain(|(slot, key)| self.is_live(*slot, key));
+            self.order = order;
+        }
+    }
+
+    fn is_live(&self, slot: u64, key: &Key) -> bool {
+        self.entries.get(key).is_some_and(|e| e.slot == slot)
     }
 
     fn remove(&mut self, key: Key) {
@@ -206,28 +253,39 @@ impl SessionValidationCache {
         (entry.user_id == user_id).then_some(true)
     }
 
-    /// Record that `session_id` was observed alive, owned by `user_id` and
-    /// expiring at `expires_at`.
+    /// The state to hand to [`Self::insert_if_unchanged`], read **before** the
+    /// database is asked about `session_id`.
+    pub fn generation(&self, session_id: Uuid) -> Option<SessionGeneration> {
+        let value = self.stripe(session_id).lock().ok()?.generation;
+        Some(SessionGeneration { session_id, value })
+    }
+
+    /// Record that the session `generation` was read for was observed alive,
+    /// owned by `user_id` and expiring at `expires_at`, unless an invalidation
+    /// came in between: the session may be one of those it ended.
     ///
     /// Callers must only call this for a session they just read as valid.
-    pub fn insert_valid(
+    pub fn insert_if_unchanged(
         &self,
         tenant_id: Uuid,
-        session_id: Uuid,
         user_id: Uuid,
         expires_at: DateTime<Utc>,
+        generation: SessionGeneration,
     ) {
         if self.ttl.is_zero() || expires_at <= Utc::now() {
             return;
         }
-        let key = (tenant_id, session_id);
-        if let Ok(mut stripe) = self.stripe(session_id).lock() {
+        let session_id = generation.session_id;
+        if let Ok(mut stripe) = self.stripe(session_id).lock()
+            && stripe.generation == generation.value
+        {
             stripe.insert(
-                key,
+                (tenant_id, session_id),
                 Entry {
                     user_id,
                     expires_at,
                     inserted_at: Instant::now(),
+                    slot: 0,
                 },
             );
         }
@@ -236,6 +294,7 @@ impl SessionValidationCache {
     /// Drop one session's entry — called from every single-session delete path.
     pub fn invalidate(&self, tenant_id: Uuid, session_id: Uuid) {
         if let Ok(mut stripe) = self.stripe(session_id).lock() {
+            stripe.generation += 1;
             stripe.remove((tenant_id, session_id));
         }
     }
@@ -251,6 +310,7 @@ impl SessionValidationCache {
             let Ok(mut stripe) = stripe.lock() else {
                 continue;
             };
+            stripe.generation += 1;
             let Some(keys) = stripe.by_user.get(&user_key).cloned() else {
                 continue;
             };
@@ -270,6 +330,7 @@ impl SessionValidationCache {
             let Ok(mut stripe) = stripe.lock() else {
                 continue;
             };
+            stripe.generation += 1;
             let doomed: Vec<Key> = stripe
                 .entries
                 .keys()
@@ -300,6 +361,13 @@ impl SessionValidationCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl SessionValidationCache {
+        fn insert_valid(&self, tenant: Uuid, session: Uuid, user: Uuid, until: DateTime<Utc>) {
+            let generation = self.generation(session).unwrap();
+            self.insert_if_unchanged(tenant, user, until, generation);
+        }
+    }
 
     fn future() -> DateTime<Utc> {
         Utc::now() + chrono::Duration::hours(1)
@@ -464,5 +532,39 @@ mod tests {
             live <= MAX_ENTRIES_PER_STRIPE,
             "stripe must stay bounded, held {live}"
         );
+    }
+
+    /// N-105: a session that ends leaves its queue slot behind, and live
+    /// entries far below the cap never popped one.
+    #[test]
+    fn session_churn_does_not_grow_the_queue() {
+        let cache = SessionValidationCache::new(Duration::from_secs(60));
+        let (t, u, s) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::from_u128(0));
+        for _ in 0..10_000 {
+            cache.insert_valid(t, s, u, future());
+            cache.invalidate(t, s);
+        }
+        cache.insert_valid(t, s, u, future());
+        let slots = cache.stripe(s).lock().unwrap().order.len();
+        assert!(slots <= COMPACT_FLOOR + 1, "{slots} slots for one entry");
+        assert_eq!(cache.get(t, s, u), Some(true));
+    }
+
+    /// The slot of an entry that was removed does not evict the entry that
+    /// was stored under the same key later.
+    #[test]
+    fn a_superseded_slot_evicts_nothing() {
+        let cache = SessionValidationCache::new(Duration::from_secs(60));
+        let (t, u) = (Uuid::new_v4(), Uuid::new_v4());
+        let session = |n: usize| Uuid::from_u128((n * STRIPE_COUNT) as u128);
+        cache.insert_valid(t, session(0), u, future());
+        cache.invalidate(t, session(0));
+        for n in 1..MAX_ENTRIES_PER_STRIPE {
+            cache.insert_valid(t, session(n), u, future());
+        }
+        cache.insert_valid(t, session(0), u, future());
+        cache.insert_valid(t, session(MAX_ENTRIES_PER_STRIPE), u, future());
+        assert_eq!(cache.get(t, session(0), u), Some(true));
+        assert_eq!(cache.get(t, session(1), u), None, "the oldest one went");
     }
 }

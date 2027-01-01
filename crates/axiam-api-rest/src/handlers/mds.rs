@@ -202,7 +202,8 @@ pub async fn refresh<C: Connection + Clone>(
 
     // W2-D3: only a genuine change to the set of known attestation roots
     // needs the cache rebuilt — a no-op refresh or rejected rollback left it
-    // untouched. `mds_ingest`'s own `ingest_blob`/`log_fetch_failure` already
+    // untouched. This frees the old lists here; that no replica serves them any
+    // more is the BLOB number's doing (see `axiam_auth::attestation`). `mds_ingest`'s own `ingest_blob`/`log_fetch_failure` already
     // emitted the `mds.refreshed`/`mds.refresh_failed` structured events
     // (D11) before this returns.
     if matches!(

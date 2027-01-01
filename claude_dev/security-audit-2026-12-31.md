@@ -792,6 +792,18 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-20 — Make cached authority trustworthy
 
+> **EXECUTED** 2027-01-01 (T-600 new, T-88 amended). A stale signed invalidation is applied, once per window for each
+> message. An unverifiable one empties the cache, at most once a second, with one ERROR line a minute. Invalidations carry
+> a signature of a server-only HKDF purpose beside the 1.9.0 one, which is kept for the rolling upgrade. The session cache
+> and both reactor maps refuse an insert overtaken by an invalidation. The attestation roots follow the BLOB number.
+> - **Failed before:** `clocks_two_minutes_apart_still_empty_the_cache`, `a_broadcast_signed_with_another_key_leaves_nothing_stale`,
+>   `a_tenants_own_subkey_does_not_sign_an_invalidation`, `a_read_overtaken_by_a_revocation_does_not_refill_the_cache`,
+>   `session_churn_does_not_grow_the_queue`, `a_superseded_slot_evicts_nothing`, `a_load_overtaken_…`, `a_presence_answer_overtaken_…`,
+>   `a_blob_ingested_on_one_replica_takes_effect_on_the_others`, `a_build_overtaken_by_an_ingestion_does_not_refill_the_cache`.
+> - **Not foreseen:** "distrust" is an emptying and not the cache's off switch, which one unsigned message per heartbeat
+>   would hold down for good. The attestation roots need no broadcast: the BLOB number is read at each use, which also works
+>   without a broker. A dropped entry's old queue slot also evicted its successor early.
+
 **Origin:** #1176, H-035. **Where:** axiam. **Size:** M. **Model:** Opus (cache coherence between replicas).
 
 **Do:** Apply a stale but correctly signed invalidation, because it only empties; raise an alert and distrust the cache on a wrong signature. Sign invalidations with a key domain of their own. Add the decision cache's generation check to the session cache and the reactor routing table. Invalidate the attestation CA cache on all replicas.

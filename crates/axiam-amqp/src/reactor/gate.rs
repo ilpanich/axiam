@@ -215,6 +215,45 @@ struct RoutingEntry {
     reactors: Arc<Vec<Reactor>>,
 }
 
+/// A cached map, and how often something was dropped from it.
+///
+/// A load reads the count before it asks the registry and stores its answer
+/// only if the count has not moved: a load that began before a reactor was
+/// deleted must not bring the reactor back after the drop (N-107). One count for
+/// all tenants: administrative changes are rare, and a refused insert costs one
+/// more read.
+struct Counted<K, V> {
+    map: HashMap<K, V>,
+    drops: u64,
+}
+
+impl<K, V> Default for Counted<K, V> {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            drops: 0,
+        }
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V> Counted<K, V> {
+    fn retain(&mut self, keep: impl Fn(&K) -> bool) {
+        self.map.retain(|k, _| keep(k));
+        self.drops += 1;
+    }
+
+    fn insert_if_unchanged(&mut self, key: K, value: V, drops: Option<u64>) {
+        if drops == Some(self.drops) {
+            self.map.insert(key, value);
+        }
+    }
+}
+
+/// The count of `cache`, to read before a load.
+fn drops<K, V>(cache: &Mutex<Counted<K, V>>) -> Option<u64> {
+    cache.lock().ok().map(|c| c.drops)
+}
+
 /// Which reactors to call for `(tenant, event)`, cached with a TTL.
 ///
 /// Without this the token path would pay a database round trip per issuance to
@@ -223,7 +262,7 @@ struct RoutingEntry {
 pub struct ReactorRoutingTable<S> {
     source: S,
     ttl: Duration,
-    entries: Mutex<HashMap<(Uuid, &'static str), RoutingEntry>>,
+    entries: Mutex<Counted<(Uuid, &'static str), RoutingEntry>>,
     /// SEC-100: "does this tenant have any registration at all", cached
     /// separately and for much longer than the routing entries.
     ///
@@ -240,7 +279,7 @@ pub struct ReactorRoutingTable<S> {
     /// tenant that registers its first reactor stops being exempt at once on
     /// the replica that served the registration, and within
     /// [`REGISTRATION_PRESENCE_TTL`] everywhere else.
-    presence: Mutex<HashMap<Uuid, (bool, Instant)>>,
+    presence: Mutex<Counted<Uuid, (bool, Instant)>>,
 }
 
 impl<S: ReactorSource> ReactorRoutingTable<S> {
@@ -248,8 +287,8 @@ impl<S: ReactorSource> ReactorRoutingTable<S> {
         Self {
             source,
             ttl,
-            entries: Mutex::new(HashMap::new()),
-            presence: Mutex::new(HashMap::new()),
+            entries: Mutex::default(),
+            presence: Mutex::default(),
         }
     }
 
@@ -258,23 +297,24 @@ impl<S: ReactorSource> ReactorRoutingTable<S> {
     /// Called by the reactor CRUD handlers so a registration change is visible
     /// on the mutating replica at once rather than at the end of the TTL. The
     /// TTL remains the guarantee — this is the optimisation on top of it, and
-    /// the acceptance test asserts the guarantee, not the optimisation.
+    /// the acceptance test asserts the guarantee, not the optimisation. A load
+    /// already under way is not stored behind this.
     pub fn invalidate_tenant(&self, tenant_id: Uuid) {
         if let Ok(mut entries) = self.entries.lock() {
-            entries.retain(|(t, _), _| *t != tenant_id);
+            entries.retain(|(t, _)| *t != tenant_id);
         }
         if let Ok(mut presence) = self.presence.lock() {
-            presence.remove(&tenant_id);
+            presence.retain(|t| *t != tenant_id);
         }
     }
 
     /// Drop everything. Used when a change's tenant is not known.
     pub fn invalidate_all(&self) {
         if let Ok(mut entries) = self.entries.lock() {
-            entries.clear();
+            entries.retain(|_| false);
         }
         if let Ok(mut presence) = self.presence.lock() {
-            presence.clear();
+            presence.retain(|_| false);
         }
     }
 
@@ -287,21 +327,22 @@ impl<S: ReactorSource> ReactorRoutingTable<S> {
     /// prevent, one layer down.
     async fn tenant_has_registrations(&self, tenant_id: Uuid) -> Result<bool, String> {
         if let Ok(presence) = self.presence.lock()
-            && let Some((known, at)) = presence.get(&tenant_id)
+            && let Some((known, at)) = presence.map.get(&tenant_id)
             && at.elapsed() < REGISTRATION_PRESENCE_TTL
         {
             return Ok(*known);
         }
+        let before = drops(&self.presence);
         let answer = self.source.tenant_has_registrations(tenant_id).await?;
         if let Ok(mut presence) = self.presence.lock() {
-            presence.insert(tenant_id, (answer, Instant::now()));
+            presence.insert_if_unchanged(tenant_id, (answer, Instant::now()), before);
         }
         Ok(answer)
     }
 
     /// Number of live cache entries — for tests and a health panel.
     pub fn len(&self) -> usize {
-        self.entries.lock().map(|e| e.len()).unwrap_or(0)
+        self.entries.lock().map(|e| e.map.len()).unwrap_or(0)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -310,13 +351,14 @@ impl<S: ReactorSource> ReactorRoutingTable<S> {
 
     fn cached(&self, tenant_id: Uuid, event: &'static str) -> Option<Arc<Vec<Reactor>>> {
         let entries = self.entries.lock().ok()?;
-        let entry = entries.get(&(tenant_id, event))?;
+        let entry = entries.map.get(&(tenant_id, event))?;
         (entry.loaded_at.elapsed() < self.ttl).then(|| Arc::clone(&entry.reactors))
     }
 
     fn stale(&self, tenant_id: Uuid, event: &'static str) -> Option<Arc<Vec<Reactor>>> {
         let entries = self.entries.lock().ok()?;
         entries
+            .map
             .get(&(tenant_id, event))
             .map(|e| Arc::clone(&e.reactors))
     }
@@ -338,16 +380,18 @@ impl<S: ReactorSource> ReactorRoutingTable<S> {
             return Ok(hit);
         }
 
+        let before = drops(&self.entries);
         match self.source.enabled_for_event(tenant_id, event).await {
             Ok(list) => {
                 let reactors = Arc::new(list);
                 if let Ok(mut entries) = self.entries.lock() {
-                    entries.insert(
+                    entries.insert_if_unchanged(
                         (tenant_id, event),
                         RoutingEntry {
                             loaded_at: Instant::now(),
                             reactors: Arc::clone(&reactors),
                         },
+                        before,
                     );
                 }
                 Ok(reactors)
@@ -2368,5 +2412,90 @@ mod tests {
             "the no-op gate runs no reactors at all, so a registration under it is \
              inert rather than dangerous"
         );
+    }
+
+    /// A source whose every read waits for `release` before it answers with what
+    /// it read.
+    #[derive(Default)]
+    struct HeldSource {
+        reactors: Mutex<Vec<Reactor>>,
+        release: tokio::sync::Notify,
+    }
+
+    impl ReactorSource for Arc<HeldSource> {
+        fn enabled_for_event<'a>(
+            &'a self,
+            _tenant_id: Uuid,
+            _event: &'a str,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Vec<Reactor>, String>> + Send + 'a>,
+        > {
+            Box::pin(async move {
+                let read = self.reactors.lock().unwrap().clone();
+                self.release.notified().await;
+                Ok(read)
+            })
+        }
+
+        fn tenant_has_registrations<'a>(
+            &'a self,
+            _tenant_id: Uuid,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                let read = !self.reactors.lock().unwrap().is_empty();
+                self.release.notified().await;
+                Ok(read)
+            })
+        }
+    }
+
+    /// N-107: a load that began before a reactor was deleted answers its own
+    /// dispatch, but does not put the deleted reactor back into the table.
+    #[tokio::test]
+    async fn a_load_overtaken_by_an_invalidation_does_not_refill_the_table() {
+        let (tenant, event) = (Uuid::new_v4(), "login.post_auth");
+        for everything in [false, true] {
+            let source = Arc::new(HeldSource::default());
+            *source.reactors.lock().unwrap() =
+                vec![reactor(tenant, event, FailurePolicy::FailClosed)];
+            let table = ReactorRoutingTable::new(source.clone(), Duration::from_secs(3600));
+
+            let mut load = Box::pin(table.resolve(tenant, event));
+            assert!(futures_lite::future::poll_once(&mut load).await.is_none());
+            source.reactors.lock().unwrap().clear();
+            if everything {
+                table.invalidate_all();
+            } else {
+                table.invalidate_tenant(tenant);
+            }
+            source.release.notify_one();
+            assert_eq!(load.await.unwrap().len(), 1, "what this load read");
+
+            source.release.notify_one();
+            let next = table.resolve(tenant, event).await.unwrap();
+            assert!(next.is_empty(), "the deleted reactor is dispatched to");
+            // Nothing overtook the second load.
+            assert_eq!(table.len(), 1);
+        }
+    }
+
+    /// The same for "this tenant has no reactor", which exempts it from the
+    /// deny of an unreadable registry.
+    #[tokio::test]
+    async fn a_presence_answer_overtaken_by_an_invalidation_is_not_kept() {
+        let (tenant, event) = (Uuid::new_v4(), "login.post_auth");
+        let source = Arc::new(HeldSource::default());
+        let table = ReactorRoutingTable::new(source.clone(), Duration::from_secs(3600));
+
+        let mut load = Box::pin(table.tenant_has_registrations(tenant));
+        assert!(futures_lite::future::poll_once(&mut load).await.is_none());
+        *source.reactors.lock().unwrap() = vec![reactor(tenant, event, FailurePolicy::FailClosed)];
+        table.invalidate_tenant(tenant);
+        source.release.notify_one();
+        assert_eq!(load.await, Ok(false), "what this load read");
+
+        source.release.notify_one();
+        assert_eq!(table.tenant_has_registrations(tenant).await, Ok(true));
     }
 }

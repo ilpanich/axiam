@@ -2032,6 +2032,14 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   must ask for the password. Forced enrolment through the setup token is
   unchanged. Factors enrolled before the upgrade stay: **check** the passkeys of
   directory accounts if you suspect a session was stolen.
+- **Cache invalidations between replicas.** Only with `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED=true`. They are
+  signed with a server-only key, and one from a replica whose clock differs is applied instead of dropped. During a
+  rolling upgrade a 1.9.0 replica understands those of 1.10.0. A 1.10.0 replica cannot tell those of 1.9.0 from a
+  tenant's own producer, so each empties its cache, the heartbeats every 10 seconds included: nothing stale is served,
+  its authorization checks read the database more often, and it logs `AuthZ cache invalidation NOT VERIFIED` with
+  `reason=TenantKey` until the last 1.9.0 replica is gone. **Act** if that line goes on afterwards: a producer with
+  publish rights on `axiam.authz.cache.invalidate` sends them, or the replicas have different
+  `AXIAM__AMQP__SIGNING_KEY` values.
 
 ### Who vouches for an email address
 
@@ -3445,7 +3453,7 @@ for the bounded revocation window described below.
 | `AXIAM__AUTHZ__DECISION_CACHE_TTL_SECS` | Cached-decision TTL in seconds (default `5`). Also the upper bound on revocation latency if an invalidation event is ever missed — keep it short. |
 | `AXIAM__AUTHZ__DECISION_CACHE_MAX_ENTRIES` | Max cached decisions **per tenant** before FIFO eviction (default `10000`). Memory bound. |
 | `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED` | Cross-replica invalidation over RabbitMQ. Default `false`. See [below](#cross-replica-invalidation-42). Requires the cache to be enabled. |
-| `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_SKEW_SECS` | Freshness window for an inbound invalidation broadcast (default `30`). Only used when the broadcast channel is on. |
+| `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_SKEW_SECS` | How far the clocks of the replicas may differ (default `30`). An invalidation outside it is applied too, with a warning; a heartbeat outside it does not count. Only used when the broadcast channel is on. |
 
 **Security posture (safe under AXIAM's default-deny / deny-override model):**
 every access-*narrowing* mutation (role/grant/group/resource change) invalidates
@@ -3485,8 +3493,9 @@ backstop it always was.
 
 **Requirements.** RabbitMQ must be reachable (it already is: AXIAM will not
 start without it) and `AXIAM__AMQP__SIGNING_KEY` must be set — the same
-mandatory §8 master key the authz/audit consumers use, from which a per-tenant
-HKDF-SHA256 subkey is derived per message. Every replica must share that key.
+mandatory §8 master key the authz/audit consumers use, from which a server-only
+key for these messages is derived (HKDF-SHA256). Every replica must share the
+master key.
 No new broker credentials, exchange configuration or ports are needed beyond
 permission to declare and bind on that exchange. (A second fanout exchange,
 `axiam.mtls.trust_anchors.reload`, is always used, whatever this setting says:
@@ -3526,20 +3535,21 @@ fanned out to N replicas. Administrative mutation rates are orders of magnitude
 below authorization check rates, so this is negligible next to the existing
 authz/audit/webhook traffic on the same broker.
 
-**Clock sync.** Inbound broadcasts are rejected if their `issued_at` is outside
-±`AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_SKEW_SECS` (default 30 s) of the
-receiving replica's clock. Replicas should be NTP-synchronised (they already
-must be for JWT `exp` handling). Raise the skew only if the true clock spread
-is larger; a skew wider than necessary only lengthens the window in which a
-captured message stays replay-eligible.
+**Clock sync.** Replicas should be NTP-synchronised (they already must be for JWT
+`exp` handling). An invalidation whose `issued_at` is further than
+`AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_SKEW_SECS` (default 30 s) from the
+receiving replica's clock is applied all the same, because all it can do is empty
+the cache, and a warning says that the clocks differ.
 
-**What an attacker with publish rights to the exchange can do:** nothing but
-evict cache entries, and only if they can forge a valid HMAC under the tenant's
-derived subkey — messages are signed, version-floored (`key_version >= 2`),
-freshness-gated and nonce-deduplicated per replica, so a captured broadcast
-cannot be replayed for a thundering herd. A rejected message is logged and
-counted but can **never** disable a replica's cache: trust follows the
-consumer's connection state and nothing that arrives on the wire.
+**What an attacker with publish rights to the exchange can do:** empty
+caches, and not at will. A message that cannot be verified may have been a
+genuine revocation from a replica with another key, so it empties the receiving
+replica's cache: at once for the first, then at most once a second. A flood of
+them shortens the life of a cached decision to one second and logs one ERROR line
+a minute, `AuthZ cache invalidation NOT VERIFIED`. A captured broadcast acts at
+most once per freshness window. Nothing that arrives on the wire **ever**
+switches a replica's cache off: trust follows the consumer's connection state.
+Give publish rights on the exchange to the AXIAM server alone.
 
 ## Session-validation cache (optional, I6)
 
@@ -3565,9 +3575,10 @@ What the cache stores and does not store:
   time — **session expiry is never extended by this cache**, whatever the TTL.
 * Every session-deleting method on the repository (`invalidate`, `consume`,
   `invalidate_user_sessions`, `invalidate_user_sessions_except`,
-  `cleanup_expired`) drops the affected entries in the same call. There is no
-  second code path that can delete a session row, so the invalidation cannot be
-  forgotten by a future change.
+  `cleanup_expired`) drops the affected entries in the same call. Code that
+  deletes session rows of its own accord, with a user or a tenant, ends the
+  sessions through the repository as well.
+* A session read that began before a revocation is not cached after it.
 
 > **⚠ Multi-replica caveat — identical to the decision cache.** The cache and
 > its invalidation are **process-local**. On a single replica a logout or

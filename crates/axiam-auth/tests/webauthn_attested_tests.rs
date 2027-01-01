@@ -150,6 +150,9 @@ impl WebauthnCredentialRepository for MockCredRepo {
 struct EmptyMetadata;
 
 impl AttestationMetadataSource for EmptyMetadata {
+    async fn blob_no(&self) -> AxiamResult<Option<i64>> {
+        Ok(None)
+    }
     async fn get_entry(&self, _aaguid: Uuid) -> AxiamResult<Option<MdsEntry>> {
         Ok(None)
     }
@@ -431,6 +434,10 @@ async fn finish_attested_registration_rejects_unattested_state_token_purpose() {
 struct OneRootMetadata;
 
 impl AttestationMetadataSource for OneRootMetadata {
+    async fn blob_no(&self) -> AxiamResult<Option<i64>> {
+        Ok(Some(1))
+    }
+
     async fn get_entry(&self, _aaguid: Uuid) -> AxiamResult<Option<MdsEntry>> {
         Ok(None)
     }

@@ -1628,6 +1628,34 @@ async fn a_short_cut_empties_the_decision_cache() {
     replica.hears_the_others(&others).await;
 }
 
+/// The broadcasts of a replica with another signing key: the first empties the
+/// cache at once, the next one a second later, without another message. The
+/// cache stays in use (#1176).
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn unverifiable_invalidations_empty_the_decision_cache_and_do_not_turn_it_off() {
+    let others = connect().await;
+    let replica = Replica::start(&connect().await);
+    replica.trusted(PATIENCE).await;
+    let stranger = CacheInvalidationPublisher::new(
+        others.clone(),
+        b"the signing key of another deployment".to_vec(),
+        Uuid::new_v4(),
+    );
+    for _ in 0..3 {
+        let revoked = replica.cache_an_allow();
+        stranger
+            .publish_event(InvalidationEvent::Tenant {
+                tenant_id: revoked.tenant_id,
+            })
+            .await
+            .expect("confirmed");
+        eventually("the cache is emptied", async || !replica.has(&revoked)).await;
+        assert!(replica.cache.is_trusted());
+    }
+    replica.hears_the_others(&others).await;
+}
+
 /// Nothing is routed to the queue any more, and the connection stays up.
 #[tokio::test]
 #[ignore = "needs a live RabbitMQ broker"]

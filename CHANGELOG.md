@@ -167,6 +167,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose subject a link means (`metadata_url`, endpoints, client id, subject mapping) are audited
   (`federation.identity_source_changed`). `POST /api/v1/federation/oidc/callback` finishes a link that the
   console started only in the browser that started it.
+- A revocation can no longer be undone by a cache. A cross-replica invalidation from a replica whose clock differs
+  by more than 30 seconds was dropped, and the revoked access lasted until the cached decision expired; it is now
+  applied. One that cannot be verified empties the receiving replica's cache, at most once a second, and is logged
+  as an error. Invalidations have a signing key that a tenant's producers do not hold. A session or reactor read
+  that began before a revocation is no longer cached after it. A new FIDO metadata BLOB takes effect on every
+  replica; until now the others kept the old attestation roots until they restarted. The queue of the session
+  cache no longer grows with every sign-in
+  ([upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100)).
 
 ## [1.9.0] - 2026-12-31
 

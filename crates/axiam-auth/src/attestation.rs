@@ -27,16 +27,15 @@
 //! process-wide caches in this codebase (`axiam_authz::decision_cache`,
 //! `axiam_api_rest::tenant_org_cache`): a plain `Mutex`-guarded map, built
 //! lazily, invalidated wholesale rather than per-key. Unlike those, it has no
-//! TTL — nothing here goes stale on its own; it is stale only when its two
-//! trigger events happen (an MDS refresh changes which roots exist, or a
-//! tenant's `allowed_aaguids` changes which subset applies), and both are
-//! discrete mutations the caller can hook directly rather than needing a
-//! time-based fallback. `axiam-server` wiring those two triggers to
-//! [`AttestationCaCache::invalidate`] is later-wave work; this module ships
-//! the cache with an `invalidate` a caller can already reach.
+//! TTL: every lookup reads the serial number of the stored BLOB, one record
+//! read, and serves only lists built from that BLOB. So a BLOB ingested by any
+//! replica takes effect on all of them, without a message that could be lost
+//! (N-019). A changed `allowed_aaguids` is another key. Calling
+//! [`AttestationCaCache::invalidate`] after either event only frees the lists
+//! nobody will ask for again.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axiam_core::error::AxiamResult;
 use axiam_core::models::webauthn_policy::{
@@ -73,10 +72,17 @@ fn cache_key(allowed_aaguids: Option<&[Uuid]>) -> CacheKey {
 
 /// Process-wide cache of built `AttestationCaList`s, keyed by the
 /// `allowed_aaguids` restriction that produced them. See the module docs for
-/// the invalidation contract.
+/// what keeps it current.
 #[derive(Default)]
 pub struct AttestationCaCache {
-    entries: Mutex<HashMap<CacheKey, Arc<AttestationCaList>>>,
+    built: Mutex<Built>,
+}
+
+#[derive(Default)]
+struct Built {
+    /// The BLOB all of `lists` were built from.
+    blob_no: Option<i64>,
+    lists: HashMap<CacheKey, Arc<AttestationCaList>>,
 }
 
 impl AttestationCaCache {
@@ -84,21 +90,21 @@ impl AttestationCaCache {
         Self::default()
     }
 
-    /// Drop every cached list. Call after an MDS refresh (the set of known
-    /// roots changed) or an attestation-policy update (the
-    /// `allowed_aaguids` restriction changed) — both invalidate the trust
-    /// picture a previously-built list encoded (W2-D3).
+    /// Drop every cached list of this process. Call after an MDS refresh or an
+    /// attestation-policy update (W2-D3): the lists are not served any more,
+    /// and this frees them.
     pub fn invalidate(&self) {
-        self.entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.built().lists.clear();
+    }
+
+    fn built(&self) -> MutexGuard<'_, Built> {
+        self.built.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Number of distinct filters currently cached (test/observability
     /// helper).
     pub fn len(&self) -> usize {
-        self.entries.lock().unwrap_or_else(|p| p.into_inner()).len()
+        self.built().lists.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -118,21 +124,26 @@ impl AttestationCaCache {
         allowed_aaguids: Option<&[Uuid]>,
     ) -> AxiamResult<Arc<AttestationCaList>> {
         let key = cache_key(allowed_aaguids);
-        if let Some(hit) = self
-            .entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&key)
+        // Before the roots: a BLOB that comes in between then leaves a list
+        // under the old number, which no later lookup serves.
+        let blob_no = metadata.blob_no().await?;
         {
-            return Ok(Arc::clone(hit));
+            let mut built = self.built();
+            if built.blob_no != blob_no {
+                built.lists.clear();
+                built.blob_no = blob_no;
+            }
+            if let Some(hit) = built.lists.get(&key) {
+                return Ok(Arc::clone(hit));
+            }
         }
 
-        let built = Arc::new(build_ca_list(metadata, key.as_deref()).await?);
-        self.entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(key, Arc::clone(&built));
-        Ok(built)
+        let list = Arc::new(build_ca_list(metadata, key.as_deref()).await?);
+        let mut built = self.built();
+        if built.blob_no == blob_no {
+            built.lists.insert(key, Arc::clone(&list));
+        }
+        Ok(list)
     }
 }
 
@@ -272,6 +283,10 @@ mod tests {
     }
 
     impl AttestationMetadataSource for MockMetadata {
+        async fn blob_no(&self) -> AxiamResult<Option<i64>> {
+            Ok(None)
+        }
+
         async fn get_entry(&self, aaguid: Uuid) -> AxiamResult<Option<MdsEntry>> {
             Ok(self.entries.get(&aaguid).cloned())
         }
@@ -398,6 +413,105 @@ mod tests {
         assert!(!cache.is_empty());
         cache.invalidate();
         assert!(cache.is_empty());
+    }
+
+    /// The one `mds_entry` table that every replica reads.
+    #[derive(Default)]
+    struct SharedMds {
+        no: AtomicUsize,
+        roots: Mutex<Vec<AttestationRootMaterial>>,
+        reads: AtomicUsize,
+        /// A read of the roots waits for this before it answers.
+        held: Option<tokio::sync::Notify>,
+    }
+
+    impl SharedMds {
+        /// What ingesting BLOB `no` writes, in one transaction.
+        fn ingest(&self, no: usize, aaguids: &[Uuid]) {
+            *self.roots.lock().unwrap() = aaguids
+                .iter()
+                .map(|&aaguid| AttestationRootMaterial {
+                    aaguid,
+                    der: self_signed_der("root"),
+                    description: "root".into(),
+                })
+                .collect();
+            self.no.store(no, Ordering::SeqCst);
+        }
+    }
+
+    impl AttestationMetadataSource for SharedMds {
+        async fn get_entry(&self, _aaguid: Uuid) -> AxiamResult<Option<MdsEntry>> {
+            Ok(None)
+        }
+
+        async fn attestation_roots(
+            &self,
+            _allowed_aaguids: Option<&[Uuid]>,
+        ) -> AxiamResult<Vec<AttestationRootMaterial>> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let roots = self.roots.lock().unwrap().clone();
+            if let Some(held) = &self.held {
+                held.notified().await;
+            }
+            Ok(roots)
+        }
+
+        async fn blob_no(&self) -> AxiamResult<Option<i64>> {
+            Ok(Some(self.no.load(Ordering::SeqCst) as i64))
+        }
+    }
+
+    /// N-019: only the replica that ingested a BLOB emptied its cache; the
+    /// others went on accepting a root FIDO had withdrawn.
+    #[tokio::test]
+    async fn a_blob_ingested_on_one_replica_takes_effect_on_the_others() {
+        let mds = SharedMds::default();
+        mds.ingest(1, &[uuid(1), uuid(2)]);
+        let (here, there) = (AttestationCaCache::new(), AttestationCaCache::new());
+        for cache in [&here, &there] {
+            assert_eq!(cache.get_or_build(&mds, None).await.unwrap().len(), 1);
+            cache.get_or_build(&mds, Some(&[uuid(1)])).await.unwrap();
+            assert_eq!(cache.len(), 2);
+        }
+
+        // Ingested `here`. Nobody tells `there`.
+        mds.ingest(2, &[]);
+        here.invalidate();
+
+        assert!(here.get_or_build(&mds, None).await.unwrap().is_empty());
+        assert!(
+            there.get_or_build(&mds, None).await.unwrap().is_empty(),
+            "the other replica still accepts the withdrawn root"
+        );
+        assert_eq!(there.len(), 1, "no list of the old BLOB is left");
+
+        let reads = mds.reads.load(Ordering::SeqCst);
+        there.get_or_build(&mds, None).await.unwrap();
+        assert_eq!(mds.reads.load(Ordering::SeqCst), reads, "cached again");
+    }
+
+    /// A list whose roots were read before the new BLOB came is not served
+    /// after it.
+    #[tokio::test]
+    async fn a_build_overtaken_by_an_ingestion_does_not_refill_the_cache() {
+        let mds = SharedMds {
+            held: Some(tokio::sync::Notify::new()),
+            ..SharedMds::default()
+        };
+        mds.ingest(1, &[uuid(1)]);
+        let cache = AttestationCaCache::new();
+        let release = || mds.held.as_ref().unwrap().notify_one();
+
+        let mut build = tokio_test::task::spawn(cache.get_or_build(&mds, None));
+        assert!(build.poll().is_pending());
+        mds.ingest(2, &[]);
+        cache.invalidate();
+        release();
+        assert!(!build.await.unwrap().is_empty(), "what this build read");
+
+        release();
+        assert!(cache.get_or_build(&mds, None).await.unwrap().is_empty());
     }
 
     // --- evaluate_credential_compliance ---

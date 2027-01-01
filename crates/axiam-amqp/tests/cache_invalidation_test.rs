@@ -12,6 +12,9 @@
 //! | a lost broker degrades to uncached, never to stale allows | [`a_replica_that_cannot_hear_invalidations_stops_serving_its_cache`] |
 //! | the publisher's own echo is a no-op and cannot loop | [`self_echo_is_a_no_op`], [`self_echo_does_not_consume_replay_capacity`] |
 //! | a message failing signature verification is rejected | [`unsigned_message_is_rejected`], [`tampered_message_is_rejected`], [`wrong_key_is_rejected`], [`cross_tenant_signature_is_rejected`] |
+//! | differing clocks and differing keys leave nothing stale (#1176) | [`clocks_two_minutes_apart_still_empty_the_cache`], [`a_broadcast_signed_with_another_key_leaves_nothing_stale`] |
+//! | no message turns the cache off | [`a_flood_of_unverifiable_messages_does_not_turn_the_cache_off`], [`a_stale_message_sent_again_is_applied_once_per_window`] |
+//! | 1.9.0 and this release side by side | [`a_replica_of_1_9_0_hears_this_release`], [`a_broadcast_of_1_9_0_empties_this_release`] |
 //! | the whole thing is inert when disabled | [`disabled_channel_leaves_the_cache_exactly_as_before`] |
 //!
 //! **Scope limit, stated honestly:** these tests drive the message path and the
@@ -23,23 +26,27 @@
 //! `DecisionCache` and its own `NonceGuard`, from **one** published payload —
 //! which is exactly what each of those queues would deliver.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axiam_amqp::cache_invalidation::{
-    CacheInvalidationPublisher, HEARTBEAT_MISS_THRESHOLD, InvalidationLiveness,
-    InvalidationOutcome, InvalidationReject, NonceGuard, build_signed_heartbeat,
-    build_signed_invalidation, handle_invalidation, invalidation_exchange_kind,
-    invalidation_queue_name, invalidation_queue_options, process_invalidation,
+    CACHE_INVALIDATION_PURPOSE, CacheInvalidationPublisher, CacheReplica, EMPTY_AT_MOST_EVERY,
+    HEARTBEAT_MISS_THRESHOLD, Inbox, InvalidationLiveness, InvalidationOutcome, InvalidationReject,
+    NonceGuard, build_signed_heartbeat, build_signed_invalidation, handle_invalidation,
+    invalidation_exchange_kind, invalidation_queue_name, invalidation_queue_options,
+    process_invalidation,
 };
 use axiam_amqp::exchanges;
+use axiam_amqp::internal_envelope::derive_internal_key;
 use axiam_amqp::messages::{
     CURRENT_KEY_VERSION, CacheInvalidationMessage, derive_tenant_key, sign_payload,
+    verify_tenant_signature,
 };
 use axiam_authz::invalidation::InvalidationEvent;
 use axiam_authz::types::{AccessDecision, AccessRequest};
 use axiam_authz::{AuthzConfig, DecisionCache, DecisionCacheConfig, types::SubjectScope};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use lapin::ExchangeKind;
 use uuid::Uuid;
 
@@ -74,29 +81,42 @@ fn request(tenant: Uuid, subject: Uuid) -> AccessRequest {
 struct Replica {
     id: Uuid,
     cache: Arc<DecisionCache>,
-    guard: NonceGuard,
+    consumer: CacheReplica,
+    inbox: RefCell<Inbox>,
 }
 
 impl Replica {
     fn new() -> Self {
+        let (id, cache) = (Uuid::new_v4(), cache());
         Self {
-            id: Uuid::new_v4(),
-            cache: cache(),
-            guard: NonceGuard::new(),
+            id,
+            cache: Arc::clone(&cache),
+            consumer: CacheReplica {
+                cache,
+                master_key: MASTER_KEY.to_vec(),
+                replica_id: id,
+                skew: skew(),
+                liveness: None,
+            },
+            inbox: RefCell::default(),
         }
     }
 
     /// Deliver one fanout message to this replica.
     fn deliver(&self, raw: &[u8]) -> InvalidationOutcome {
-        handle_invalidation(
-            raw,
-            &self.cache,
-            MASTER_KEY,
-            self.id,
-            &self.guard,
-            skew(),
-            Utc::now(),
-        )
+        self.deliver_at(raw, Utc::now())
+    }
+
+    fn deliver_at(&self, raw: &[u8], now: DateTime<Utc>) -> InvalidationOutcome {
+        handle_invalidation(raw, &self.consumer, &mut self.inbox.borrow_mut(), now)
+    }
+
+    /// Cache an allow for a subject of its own.
+    fn cache_an_allow(&self) -> AccessRequest {
+        let req = request(Uuid::new_v4(), Uuid::new_v4());
+        self.cache.insert(&req, AccessDecision::Allow);
+        assert!(self.cache.get(&req).is_some());
+        req
     }
 }
 
@@ -277,37 +297,234 @@ fn reconnecting_restores_service_from_a_provably_fresh_cache() {
     );
 }
 
-/// A stale (but validly signed) message is rejected and logged — but it must
-/// **not** be able to revoke trust. Otherwise one captured broadcast becomes a
-/// lever for disabling every replica's cache on demand.
+/// #1176: with clocks two minutes apart every broadcast of the other replica is
+/// "stale". It is genuine, and all it can do is empty: it is applied. It must
+/// also not cost the cache its trust, or one captured broadcast would.
 #[test]
-fn a_stale_message_is_rejected_without_disabling_the_cache() {
-    let replica = Replica::new();
-    let tenant = Uuid::new_v4();
-    let req = request(tenant, Uuid::new_v4());
-    replica.cache.insert(&req, AccessDecision::Allow);
+fn clocks_two_minutes_apart_still_empty_the_cache() {
+    for ahead in [-120, 120] {
+        let replica = Replica::new();
+        let tenant = Uuid::new_v4();
+        let (revoked, bystander) = (
+            request(tenant, Uuid::new_v4()),
+            request(Uuid::new_v4(), Uuid::new_v4()),
+        );
+        replica.cache.insert(&revoked, AccessDecision::Allow);
+        replica.cache.insert(&bystander, AccessDecision::Allow);
 
-    let long_ago = Utc::now() - chrono::Duration::seconds(3_600);
+        let payload = build_signed_invalidation(
+            MASTER_KEY,
+            Uuid::new_v4(),
+            InvalidationEvent::Tenant { tenant_id: tenant },
+            Utc::now() + chrono::Duration::seconds(ahead),
+        )
+        .expect("sign");
+        assert_eq!(
+            replica.deliver(&payload),
+            InvalidationOutcome::AppliedStale(InvalidationEvent::Tenant { tenant_id: tenant })
+        );
+
+        assert!(
+            replica.cache.get(&revoked).is_none(),
+            "the revoked allow is served until it expires ({ahead} s)"
+        );
+        assert!(replica.cache.get(&bystander).is_some(), "only that tenant");
+        assert!(replica.cache.is_trusted());
+    }
+}
+
+/// #1176: a replica that cannot verify a broadcast cannot know what was
+/// revoked, so it keeps nothing it has cached. That is what happens between
+/// replicas whose signing keys differ.
+#[test]
+fn a_broadcast_signed_with_another_key_leaves_nothing_stale() {
+    let replica = Replica::new();
+    let req = request(Uuid::new_v4(), Uuid::new_v4());
+    replica.cache.insert(&req, AccessDecision::Allow);
     let payload = build_signed_invalidation(
-        MASTER_KEY,
+        b"the other replica has another master key",
         Uuid::new_v4(),
-        InvalidationEvent::Tenant { tenant_id: tenant },
-        long_ago,
+        InvalidationEvent::Tenant {
+            tenant_id: req.tenant_id,
+        },
+        Utc::now(),
     )
     .expect("sign");
-
     assert_eq!(
         replica.deliver(&payload),
+        InvalidationOutcome::Rejected(InvalidationReject::BadSignature)
+    );
+    assert!(
+        replica.cache.get(&req).is_none(),
+        "the revoked allow is served until it expires"
+    );
+}
+
+/// H-035: whoever holds a tenant's subkey (every producer of its authorization
+/// requests and audit events) cannot sign an invalidation with it.
+#[test]
+fn a_tenants_own_subkey_does_not_sign_an_invalidation() {
+    let tenant = Uuid::new_v4();
+    let mut message = unsigned_message(Uuid::new_v4(), tenant);
+    let canonical = serde_json::to_vec(&message).expect("canonical");
+    let subkey = derive_tenant_key(MASTER_KEY, tenant, CURRENT_KEY_VERSION);
+    message.hmac_signature = Some(sign_payload(&subkey, &canonical));
+    assert_eq!(
+        Replica::new().deliver(&raw_with_signature(&message)),
+        InvalidationOutcome::Rejected(InvalidationReject::TenantKey)
+    );
+}
+
+/// A message that cannot be verified is no switch for the cache: a stream of
+/// them empties it once in [`EMPTY_AT_MOST_EVERY`], and it serves in between.
+/// What the last of them may have revoked goes too, without another message.
+#[test]
+fn a_flood_of_unverifiable_messages_does_not_turn_the_cache_off() {
+    let replica = Replica::new();
+    let start = Utc::now();
+    let before = replica.cache_an_allow();
+    replica.deliver_at(b"garbage", start);
+    assert!(replica.cache.get(&before).is_none(), "the first: at once");
+
+    let during = replica.cache_an_allow();
+    for ms in 1..1_000 {
+        replica.deliver_at(b"garbage", start + chrono::Duration::milliseconds(ms));
+        assert!(replica.cache.is_trusted());
+    }
+    assert!(replica.cache.get(&during).is_some(), "still of use");
+
+    // The consumer looks a few times a second, message or not.
+    let look = |now| replica.inbox.borrow_mut().empty_if_due(&replica.cache, now);
+    look(start + EMPTY_AT_MOST_EVERY);
+    assert!(
+        replica.cache.get(&during).is_none(),
+        "nothing it may have revoked is served for longer"
+    );
+    let after = replica.cache_an_allow();
+    look(start + EMPTY_AT_MOST_EVERY * 10);
+    assert!(replica.cache.get(&after).is_some(), "once, not for ever");
+}
+
+/// A captured broadcast, replayed for as long as one likes, empties its tenant
+/// once in each freshness window.
+#[test]
+fn a_stale_message_sent_again_is_applied_once_per_window() {
+    let replica = Replica::new();
+    let now = Utc::now();
+    let event = InvalidationEvent::Tenant {
+        tenant_id: Uuid::new_v4(),
+    };
+    let long_ago = now - chrono::Duration::hours(1);
+    let captured =
+        build_signed_invalidation(MASTER_KEY, Uuid::new_v4(), event, long_ago).expect("sign");
+    for window in 0..3 {
+        let now = now + (skew() + chrono::Duration::seconds(1)) * window;
+        assert_eq!(
+            replica.deliver_at(&captured, now),
+            InvalidationOutcome::AppliedStale(event)
+        );
+        assert_eq!(
+            replica.deliver_at(&captured, now + skew() - chrono::Duration::seconds(1)),
+            InvalidationOutcome::Rejected(InvalidationReject::Replay)
+        );
+    }
+}
+
+/// A heartbeat proves that the queue is bound now, so a stale one proves
+/// nothing. It revokes nothing either.
+#[test]
+fn a_stale_heartbeat_is_rejected_and_empties_nothing() {
+    let replica = Replica::new();
+    let cached = replica.cache_an_allow();
+    let long_ago = Utc::now() - chrono::Duration::hours(1);
+    let (raw, _) = build_signed_heartbeat(MASTER_KEY, replica.id, long_ago).expect("sign");
+    assert_eq!(
+        replica.deliver(&raw),
         InvalidationOutcome::Rejected(InvalidationReject::Stale)
     );
-    assert!(
-        replica.cache.is_trusted(),
-        "trust must follow connection liveness only — never message content"
+    assert!(replica.cache.get(&cached).is_some());
+}
+
+/// The message as 1.9.0 knows it. It ignores members it does not know.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MessageOf190 {
+    origin_id: Uuid,
+    tenant_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subject_id: Option<Uuid>,
+    key_version: u8,
+    nonce: Uuid,
+    issued_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    heartbeat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hmac_signature: Option<String>,
+}
+
+/// Rolling upgrade, new to old: a 1.9.0 replica verifies what this release
+/// sends, the way it always did, and applies it.
+#[test]
+fn a_replica_of_1_9_0_hears_this_release() {
+    let tenant = Uuid::new_v4();
+    let event = InvalidationEvent::Subject {
+        tenant_id: tenant,
+        subject_id: Uuid::new_v4(),
+    };
+    let sent = [
+        build_signed_invalidation(MASTER_KEY, Uuid::new_v4(), event, Utc::now()).unwrap(),
+        build_signed_heartbeat(MASTER_KEY, Uuid::new_v4(), Utc::now())
+            .unwrap()
+            .0,
+    ];
+    for raw in sent {
+        let mut message: MessageOf190 = serde_json::from_slice(&raw).expect("decodes");
+        let signature = message.hmac_signature.take();
+        let canonical = serde_json::to_vec(&message).expect("canonical");
+        assert!(verify_tenant_signature(
+            MASTER_KEY,
+            message.tenant_id,
+            message.key_version,
+            &canonical,
+            signature.as_deref(),
+        ));
+    }
+}
+
+/// Rolling upgrade, old to new: what a 1.9.0 replica sends does not verify here,
+/// and leaves nothing stale.
+#[test]
+fn a_broadcast_of_1_9_0_empties_this_release() {
+    let replica = Replica::new();
+    let cached = replica.cache_an_allow();
+    let mut message = unsigned_message(Uuid::new_v4(), cached.tenant_id);
+    let canonical = serde_json::to_vec(&message).expect("canonical");
+    let subkey = derive_tenant_key(MASTER_KEY, cached.tenant_id, CURRENT_KEY_VERSION);
+    message.hmac_signature = Some(sign_payload(&subkey, &canonical));
+    assert_eq!(
+        replica.deliver(&raw_with_signature(&message)),
+        InvalidationOutcome::Rejected(InvalidationReject::TenantKey)
     );
-    assert!(
-        replica.cache.get(&req).is_some(),
-        "a rejected message applies nothing"
-    );
+    assert!(replica.cache.get(&cached).is_none());
+}
+
+/// The key of another internal message does not sign an invalidation.
+#[test]
+fn the_key_has_a_purpose_of_its_own() {
+    let mut message = unsigned_message(Uuid::new_v4(), Uuid::new_v4());
+    let canonical = serde_json::to_vec(&message).expect("canonical");
+    for (purpose, accepted) in [
+        (axiam_amqp::internal_envelope::MAIL_PURPOSE, false),
+        (CACHE_INVALIDATION_PURPOSE, true),
+    ] {
+        let key = derive_internal_key(MASTER_KEY, CURRENT_KEY_VERSION, purpose);
+        message.server_signature = Some(sign_payload(&key, &canonical));
+        let outcome = Replica::new().deliver(&raw_with_signature(&message));
+        assert_eq!(
+            matches!(outcome, InvalidationOutcome::Applied(_)),
+            accepted,
+            "{purpose}: {outcome:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -373,7 +590,7 @@ fn self_echo_does_not_consume_replay_capacity() {
         assert_eq!(replica.deliver(&echo), InvalidationOutcome::SelfEcho);
     }
     assert!(
-        replica.guard.is_empty(),
+        replica.inbox.borrow().guard.is_empty(),
         "self-echoes must not fill the replay guard"
     );
 }
@@ -396,6 +613,7 @@ fn unsigned_message(origin: Uuid, tenant: Uuid) -> CacheInvalidationMessage {
         nonce: Uuid::new_v4(),
         issued_at: Utc::now(),
         heartbeat: false,
+        server_signature: None,
         hmac_signature: None,
     }
 }
@@ -413,7 +631,10 @@ fn unsigned_message_is_rejected() {
         InvalidationOutcome::Rejected(InvalidationReject::BadSignature),
         "there is no accept-when-absent path"
     );
-    assert!(replica.cache.get(&req).is_some());
+    assert!(
+        replica.cache.get(&req).is_none(),
+        "it may have been a revocation"
+    );
 }
 
 #[test]
@@ -467,19 +688,25 @@ fn tampered_message_is_rejected() {
     );
 }
 
-/// Per-tenant HKDF subkeys: a signature produced for tenant A must not verify
-/// when the message claims tenant B, even from the same master key.
+/// The signature covers the tenant: one produced for tenant A must not verify
+/// when the message claims tenant B.
 #[test]
 fn cross_tenant_signature_is_rejected() {
     let replica = Replica::new();
     let tenant_a = Uuid::new_v4();
     let tenant_b = Uuid::new_v4();
 
-    let mut message = unsigned_message(Uuid::new_v4(), tenant_b);
-    // Sign the tenant-B body with tenant A's subkey.
-    let canonical = serde_json::to_vec(&message).expect("canonical");
-    let subkey_a = derive_tenant_key(MASTER_KEY, tenant_a, CURRENT_KEY_VERSION);
-    message.hmac_signature = Some(sign_payload(&subkey_a, &canonical));
+    let raw = build_signed_invalidation(
+        MASTER_KEY,
+        Uuid::new_v4(),
+        InvalidationEvent::Tenant {
+            tenant_id: tenant_a,
+        },
+        Utc::now(),
+    )
+    .expect("sign");
+    let mut message: CacheInvalidationMessage = serde_json::from_slice(&raw).expect("decode");
+    message.tenant_id = tenant_b;
 
     assert_eq!(
         replica.deliver(&raw_with_signature(&message)),
@@ -496,8 +723,8 @@ fn pre_v2_key_version_is_rejected() {
     message.key_version = 1;
     // Sign it correctly under v1 so the ONLY reason it fails is the floor.
     let canonical = serde_json::to_vec(&message).expect("canonical");
-    let subkey = derive_tenant_key(MASTER_KEY, tenant, 1);
-    message.hmac_signature = Some(sign_payload(&subkey, &canonical));
+    let key = derive_internal_key(MASTER_KEY, 1, CACHE_INVALIDATION_PURPOSE);
+    message.server_signature = Some(sign_payload(&key, &canonical));
 
     assert_eq!(
         replica.deliver(&raw_with_signature(&message)),
@@ -648,6 +875,7 @@ fn wire_field_order_is_canonical() {
         "key_version",
         "nonce",
         "issued_at",
+        "server_signature",
         "hmac_signature",
     ];
     let positions: Vec<usize> = expected
@@ -769,34 +997,19 @@ fn foreign_heartbeat_is_not_evidence_of_our_own_binding() {
 /// exists, so there is no `apply` to reach.
 #[test]
 fn heartbeats_never_touch_the_cache() {
-    let cache = cache();
-    let tenant = Uuid::new_v4();
-    let subject = Uuid::new_v4();
-    cache.insert(&request(tenant, subject), AccessDecision::Allow);
-    assert!(cache.get(&request(tenant, subject)).is_some());
-
-    let origin = Uuid::new_v4();
+    let replica = Replica::new();
+    let cached = replica.cache_an_allow();
     let (raw, nonce) =
-        build_signed_heartbeat(MASTER_KEY, origin, Utc::now()).expect("sign heartbeat");
-    let guard = NonceGuard::new();
+        build_signed_heartbeat(MASTER_KEY, Uuid::new_v4(), Utc::now()).expect("sign heartbeat");
 
     // Processed as a FOREIGN heartbeat — the case that would be applied if
     // heartbeats were treated as invalidations at all.
-    let outcome = handle_invalidation(
-        &raw,
-        &cache,
-        MASTER_KEY,
-        Uuid::new_v4(),
-        &guard,
-        skew(),
-        Utc::now(),
-    );
     assert_eq!(
-        outcome,
+        replica.deliver(&raw),
         InvalidationOutcome::Heartbeat { own: false, nonce }
     );
     assert!(
-        cache.get(&request(tenant, subject)).is_some(),
+        replica.cache.get(&cached).is_some(),
         "a heartbeat must never flush a cached decision"
     );
 }
@@ -839,6 +1052,7 @@ fn an_unsigned_heartbeat_is_rejected_like_any_other_message() {
          registers that value, so a mismatch would make every echo look replayed"
     );
 
+    message.server_signature = None;
     message.hmac_signature = None;
     let unsigned = serde_json::to_vec(&message).expect("serialize");
     let guard = NonceGuard::new();

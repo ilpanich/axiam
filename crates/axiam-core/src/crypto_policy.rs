@@ -744,7 +744,7 @@ pub const REGISTRY: &[CryptoUse] = &[
     },
     CryptoUse {
         id: "amqp-key-derivation",
-        purpose: "The signing key of each tenant and of each internal queue",
+        purpose: "The signing key of each tenant, of each internal queue and of the cache invalidations",
         allowed: &[Alg::HkdfSha256],
         current: Alg::HkdfSha256,
         deprecated: &[],

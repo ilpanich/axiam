@@ -34,6 +34,10 @@ impl<M: MdsRepository> MdsAttestationMetadataSource<M> {
 }
 
 impl<M: MdsRepository + Send + Sync> AttestationMetadataSource for MdsAttestationMetadataSource<M> {
+    async fn blob_no(&self) -> AxiamResult<Option<i64>> {
+        Ok(self.mds.get_meta().await?.map(|meta| meta.no))
+    }
+
     async fn get_entry(&self, aaguid: Uuid) -> AxiamResult<Option<MdsEntry>> {
         self.mds.get_by_aaguid(aaguid).await
     }

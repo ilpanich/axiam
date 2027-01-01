@@ -100,6 +100,18 @@ async fn attestation_roots_with_no_filter_covers_every_entry() {
 }
 
 #[tokio::test]
+async fn blob_no_follows_the_ingested_blob() {
+    let mds_repo = SurrealMdsRepository::new(setup().await);
+    let source = MdsAttestationMetadataSource::new(mds_repo.clone());
+    assert_eq!(source.blob_no().await.unwrap(), None);
+    for no in [1, 2] {
+        let meta = MdsBlobMeta { no, ..meta(0) };
+        mds_repo.replace_entries(vec![], meta).await.unwrap();
+        assert_eq!(source.blob_no().await.unwrap(), Some(no));
+    }
+}
+
+#[tokio::test]
 async fn attestation_roots_with_allowlist_is_restricted_to_it() {
     let db = setup().await;
     let mds_repo = SurrealMdsRepository::new(db);

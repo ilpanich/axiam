@@ -631,15 +631,35 @@ impl<C: Connection> SurrealSessionRepository<C> {
             return true;
         }
 
-        match self.get_by_id(tenant_id, session_id).await {
-            Ok(session) if usable_by(&session, user_id) => {
-                if let Some(cache) = &self.validation_cache {
-                    cache.insert_valid(tenant_id, session_id, session.user_id, session.expires_at);
-                }
-                true
-            }
-            _ => false,
+        self.read_usable(tenant_id, session_id, user_id, async {
+            Some((self.get_by_id(tenant_id, session_id).await.ok()?, ()))
+        })
+        .await
+        .is_some()
+    }
+
+    /// Await `read`, the store's answer about `session_id`, and remember a
+    /// session that `user_id` may use, unless a revocation overtook the read
+    /// (N-104). `Some` is a usable session, with whatever else `read` brought.
+    async fn read_usable<T>(
+        &self,
+        tenant_id: Uuid,
+        session_id: Uuid,
+        user_id: Uuid,
+        read: impl Future<Output = Option<(Session, T)>>,
+    ) -> Option<T> {
+        let remember = self
+            .validation_cache
+            .as_ref()
+            .and_then(|cache| Some((cache, cache.generation(session_id)?)));
+        let (session, rest) = read.await?;
+        if !usable_by(&session, user_id) {
+            return None;
         }
+        if let Some((cache, generation)) = remember {
+            cache.insert_if_unchanged(tenant_id, session.user_id, session.expires_at, generation);
+        }
+        Some(rest)
     }
 
     /// [`Self::is_session_active_checked`] — the same verdict, the same cache
@@ -663,38 +683,32 @@ impl<C: Connection> SurrealSessionRepository<C> {
             return (true, None);
         }
 
-        let read = self
-            .db
-            .current()
-            .query(format!(
-                "{SESSION_BY_ID_SQL}; {};",
-                user_by_id_sql("$user_id")
-            ))
-            .bind(("id", session_id.to_string()))
-            .bind(("user_id", user_id.to_string()))
-            .await;
-        let mut result = match read {
-            Ok(result) => result,
-            Err(_) => return (false, None),
+        let read = async {
+            let mut result = self
+                .db
+                .current()
+                .query(format!(
+                    "{SESSION_BY_ID_SQL}; {};",
+                    user_by_id_sql("$user_id")
+                ))
+                .bind(("id", session_id.to_string()))
+                .bind(("user_id", user_id.to_string()))
+                .await
+                .ok()?;
+            let rows = result.take::<Vec<SessionRow>>(0).ok()?;
+            let session =
+                session_in_tenant_from_rows(rows, &tenant_id.to_string(), session_id).ok()?;
+            Some((session, result))
         };
-        let session = result
-            .take::<Vec<SessionRow>>(0)
+        let Some(mut result) = self.read_usable(tenant_id, session_id, user_id, read).await else {
+            return (false, None);
+        };
+        let account = result
+            .take::<Vec<UserRow>>(1)
             .map_err(DbError::from)
-            .and_then(|rows| session_in_tenant_from_rows(rows, &tenant_id.to_string(), session_id));
-        match session {
-            Ok(session) if usable_by(&session, user_id) => {
-                if let Some(cache) = &self.validation_cache {
-                    cache.insert_valid(tenant_id, session_id, session.user_id, session.expires_at);
-                }
-                let account = result
-                    .take::<Vec<UserRow>>(1)
-                    .map_err(DbError::from)
-                    .and_then(|rows| user_in_tenant_from_rows(rows, tenant_id, user_id))
-                    .map_err(Into::into);
-                (true, Some(account))
-            }
-            _ => (false, None),
-        }
+            .and_then(|rows| user_in_tenant_from_rows(rows, tenant_id, user_id))
+            .map_err(Into::into);
+        (true, Some(account))
     }
 }
 
@@ -2589,6 +2603,54 @@ mod tests {
             0,
             "the cached 'still valid' answer must not outlive the row"
         );
+    }
+
+    /// N-104: a read that began before a revocation answers its own request,
+    /// but does not put the ended session back into the cache behind the drop.
+    #[tokio::test]
+    async fn a_read_overtaken_by_a_revocation_does_not_refill_the_cache() {
+        let (tenant_id, user_id) = (Uuid::new_v4(), Uuid::new_v4());
+        let cache = Arc::new(SessionValidationCache::new(std::time::Duration::from_secs(
+            300,
+        )));
+        let repo =
+            SurrealSessionRepository::new(setup_db().await).with_validation_cache(cache.clone());
+
+        for revocation in 0..5 {
+            let token = revocation.to_string();
+            let s = seed_session(&repo, tenant_id, user_id, &token).await;
+            let read = async {
+                let row = repo.get_by_id(tenant_id, s.id).await.ok()?;
+                // The revocation commits and drops its entry while the row read
+                // above is still on its way to the cache.
+                match revocation {
+                    0 => repo.invalidate(tenant_id, s.id).await.unwrap(),
+                    1 => assert!(repo.consume(tenant_id, s.id).await.unwrap()),
+                    2 => repo
+                        .invalidate_user_sessions(tenant_id, user_id)
+                        .await
+                        .unwrap(),
+                    3 => {
+                        repo.consume_by_token_hash(tenant_id, &s.token_hash)
+                            .await
+                            .unwrap()
+                            .expect("consumed");
+                    }
+                    _ => {
+                        repo.delete_tenant_sessions(tenant_id).await.unwrap();
+                    }
+                }
+                Some((row, ()))
+            };
+            let answered = repo.read_usable(tenant_id, s.id, user_id, read).await;
+            assert!(answered.is_some(), "the read came first");
+            assert_eq!(cache.get(tenant_id, s.id, user_id), None, "{revocation}");
+            assert!(
+                !repo
+                    .is_session_active_checked(tenant_id, s.id, user_id)
+                    .await
+            );
+        }
     }
 
     /// Expiry is NOT filtered by the statement: an expired token must still be

@@ -10,10 +10,9 @@
 //! - `PUT  /api/v1/tenants/{tenant_id}/webauthn/attestation-policy` —
 //!   replace the policy. Validates the D5 invariants
 //!   (`require_fido_certified`/`min_certification` with `mode: none` is
-//!   rejected as a config error), persists, and invalidates the
-//!   process-wide [`AttestationCaCache`](axiam_auth::AttestationCaCache) —
-//!   a cached CA list built under the OLD `allowed_aaguids` restriction
-//!   must not survive a policy change (W2-D3).
+//!   rejected as a config error), persists, and empties the process-wide
+//!   [`AttestationCaCache`](axiam_auth::AttestationCaCache), which frees the
+//!   lists built for the OLD `allowed_aaguids` restriction (W2-D3).
 //! - `GET  /api/v1/tenants/{tenant_id}/webauthn/compliance-report` — D9.
 //!   Evaluates the *current* policy against every credential's recorded
 //!   `aaguid`/`attestation_format`. Read-only: never mutates or revokes
@@ -216,9 +215,9 @@ pub async fn set_policy<C: Connection + Clone>(
         .set(tenant_id, input)
         .await?;
 
-    // W2-D3: a stale cached AttestationCaList built under the OLD
-    // allowed_aaguids restriction must not survive a policy change. The
-    // repository's own `.set()` already emits the `webauthn.policy_updated`
+    // W2-D3: frees the AttestationCaList built for the OLD allowed_aaguids
+    // restriction. The new one is another key, here and on every other
+    // replica. The repository's own `.set()` already emits the `webauthn.policy_updated`
     // structured audit event (D11); this HTTP mutation is additionally
     // captured by the generic per-request `AuditMiddleware` wired in
     // `axiam-server/src/main.rs` (method + path + actor + outcome).

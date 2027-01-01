@@ -70,10 +70,21 @@
 //! short; the consumer then ends, its channel is closed, and a new subscription
 //! starts from an empty cache.
 //!
-//! **No inbound message can revoke trust** — not a stale one, not a replayed
-//! one. Otherwise an attacker holding a single captured, validly-signed
-//! broadcast could disable every replica's cache at will. A rejected message is
-//! logged and counted; it never moves the flag.
+//! **No inbound message can revoke trust.** Otherwise one message now and then,
+//! from whoever may publish to the exchange, would keep every replica's cache
+//! off. What a message says is never worth more than the entries it empties:
+//!
+//! * **Signed but stale** → applied. It can only empty, and refusing it would
+//!   leave a revoked allow in the cache of every replica whose clock differs
+//!   from the sender's (#1176). Its nonce is kept for one freshness window more,
+//!   so that a captured message empties its tenant at most once in each.
+//! * **Not verifiable** → the cache empties itself (`Doubt`). It may be a
+//!   genuine revocation from a replica with another signing key, and nothing
+//!   tells which entries it meant. At once for the first message, then at most
+//!   once in [`EMPTY_AT_MOST_EVERY`]: no revocation is hidden for longer than
+//!   that, and a flood shortens the life of cached decisions to it, no further.
+//!
+//! Both are logged as alerts, at most once a minute each.
 //!
 //! ## 2a. Binding liveness — the heartbeat (§13.4 observation 1)
 //!
@@ -127,11 +138,12 @@
 //!
 //! # 3. Authenticity
 //!
-//! An invalidation is a control-plane instruction, so it carries the full §8
-//! envelope ([`CacheInvalidationMessage`]): per-tenant HKDF-SHA256 subkey,
-//! `key_version >= 2` hard floor, per-message `nonce`, and an `issued_at`
-//! freshness window. Broker ACLs are not the only thing standing between an
-//! attacker with publish rights and everyone's cache.
+//! An invalidation is a control-plane instruction, so it is signed
+//! ([`CacheInvalidationMessage`]) with a key only the server can derive
+//! ([`CACHE_INVALIDATION_PURPOSE`]), and carries `key_version >= 2`, a
+//! per-message `nonce` and an `issued_at`. The subkey a tenant's own producers
+//! hold does not sign one (H-035). Broker ACLs are not the only thing standing
+//! between an attacker with publish rights and everyone's cache.
 //!
 //! The nonce is deduplicated **per replica, in memory** ([`NonceGuard`]) — see
 //! [`CacheInvalidationMessage::nonce`] for why the shared durable nonce store
@@ -182,9 +194,11 @@ use uuid::Uuid;
 use crate::confirm::within_limit;
 use crate::connection::{AmqpManager, TemporaryChannel, exchanges, to_the_end};
 use crate::error::AmqpError;
+use crate::internal_envelope::derive_internal_key;
 use crate::messages::{
-    CURRENT_KEY_VERSION, CacheInvalidationMessage, MIN_ACCEPTED_KEY_VERSION, derive_tenant_key,
-    is_fresh, sign_payload, verify_tenant_signature,
+    CURRENT_KEY_VERSION, CacheInvalidationMessage, MAX_INBOUND_BODY_BYTES,
+    MIN_ACCEPTED_KEY_VERSION, derive_tenant_key, is_fresh, sign_payload, verify_payload,
+    verify_tenant_signature,
 };
 use crate::reconnect::ReconnectBackoff;
 
@@ -197,6 +211,18 @@ use crate::reconnect::ReconnectBackoff;
 /// set is still bounded by the freshness gate, and the worst outcome remains a
 /// redundant cache flush.
 const NONCE_GUARD_CAPACITY: usize = 20_000;
+
+/// The purpose mixed into the server-only key of the invalidations and
+/// heartbeats, so that no other internal message can pass for one.
+pub const CACHE_INVALIDATION_PURPOSE: &str = "authz.cache.invalidate";
+
+/// How often messages that cannot be verified may empty the cache (see
+/// the module docs). Below the 5 s a decision is cached by default, so that a flood
+/// leaves the cache useful.
+pub const EMPTY_AT_MOST_EVERY: chrono::Duration = chrono::Duration::seconds(1);
+
+/// How often one kind of alert about inbound messages is logged.
+const ALERT_AT_MOST_EVERY: chrono::Duration = chrono::Duration::seconds(60);
 
 // ---------------------------------------------------------------------------
 // Topology
@@ -290,7 +316,7 @@ pub async fn declare_cache_invalidation_topology(
 
 /// Build the signed wire bytes for one invalidation broadcast.
 ///
-/// Broker-free seam so the whole envelope — canonical form, per-tenant subkey,
+/// Broker-free seam so the whole envelope — canonical form, both signatures,
 /// nonce, `issued_at` — is unit-testable without RabbitMQ, mirroring
 /// `process_authz_request`'s separation of decode/verify from channel I/O.
 pub fn build_signed_invalidation(
@@ -309,6 +335,7 @@ pub fn build_signed_invalidation(
             nonce: Uuid::new_v4(),
             issued_at: now,
             heartbeat: false,
+            server_signature: None,
             hmac_signature: None,
         },
     )
@@ -317,8 +344,8 @@ pub fn build_signed_invalidation(
 /// Tenant id stamped on a liveness heartbeat.
 ///
 /// Heartbeats are not tenant-scoped — they carry no cache effect at all — but
-/// the envelope derives its HMAC subkey from `tenant_id`, so the field must
-/// hold *something*. The nil UUID is used deliberately: it is not a real
+/// the field is part of the message, and the signature for 1.9.0 replicas takes
+/// its subkey from it, so it must hold *something*. The nil UUID is used deliberately: it is not a real
 /// tenant, so even if a heartbeat were somehow mistaken for an invalidation it
 /// could only ever flush a tenant that does not exist. The consumer's heartbeat
 /// branch runs before any event is constructed, so that path is unreachable —
@@ -348,6 +375,7 @@ pub fn build_signed_heartbeat(
             nonce,
             issued_at: now,
             heartbeat: true,
+            server_signature: None,
             hmac_signature: None,
         },
     )?;
@@ -360,9 +388,11 @@ fn sign_message(
     master_key: &[u8],
     mut message: CacheInvalidationMessage,
 ) -> Result<Vec<u8>, AmqpError> {
-    // Canonical body = the message with `hmac_signature` absent.
+    // Canonical body = the message with both signatures absent.
     let canonical = serde_json::to_vec(&message)
         .map_err(|e| AmqpError::Publish(format!("canonicalize invalidation: {e}")))?;
+    let key = derive_internal_key(master_key, message.key_version, CACHE_INVALIDATION_PURPOSE);
+    message.server_signature = Some(sign_payload(&key, &canonical));
     let subkey = derive_tenant_key(master_key, message.tenant_id, message.key_version);
     message.hmac_signature = Some(sign_payload(&subkey, &canonical));
 
@@ -410,8 +440,7 @@ impl NonceGuard {
     /// Record `nonce`, returning `true` when it is **new** (accept the message)
     /// and `false` when it has already been seen within the window (replay).
     ///
-    /// Entries are dropped once `expires_at` has passed — the freshness gate
-    /// already rejects anything that old — and the set is hard-capped at
+    /// Entries are dropped once `expires_at` has passed and the set is hard-capped at
     /// [`NONCE_GUARD_CAPACITY`].
     pub fn check_and_record(
         &self,
@@ -459,14 +488,29 @@ impl NonceGuard {
 pub enum InvalidationReject {
     /// Payload did not deserialize.
     Malformed,
-    /// Unsigned, or the HMAC did not verify under the tenant's subkey.
+    /// Unsigned, or the HMAC did not verify under the server-only key.
     BadSignature,
+    /// Signed only with the tenant's subkey: by a replica of 1.9.0, or by any
+    /// producer of that tenant.
+    TenantKey,
     /// `key_version` below [`MIN_ACCEPTED_KEY_VERSION`] (pre-replay-protection).
     KeyVersion,
-    /// `issued_at` outside the freshness window.
+    /// A heartbeat with `issued_at` outside the freshness window. It proves
+    /// nothing about the binding as it is now.
     Stale,
     /// This exact nonce was already applied on this replica.
     Replay,
+}
+
+impl InvalidationReject {
+    /// Whether the message may have been a genuine invalidation, whose content
+    /// this replica cannot know.
+    fn hides_an_invalidation(self) -> bool {
+        match self {
+            Self::Malformed | Self::BadSignature | Self::TenantKey | Self::KeyVersion => true,
+            Self::Stale | Self::Replay => false,
+        }
+    }
 }
 
 /// Outcome of processing one invalidation delivery.
@@ -474,6 +518,9 @@ pub enum InvalidationReject {
 pub enum InvalidationOutcome {
     /// Verified and fresh — the caller must apply this event to the cache.
     Applied(InvalidationEvent),
+    /// Verified, but issued outside the freshness window. To be applied all the
+    /// same: an invalidation only empties (#1176).
+    AppliedStale(InvalidationEvent),
     /// The replica's own broadcast, echoed back by the fanout. **No-op**: the
     /// publisher already invalidated locally before publishing, so re-applying
     /// would be redundant work on the exact code path the cache exists to make
@@ -494,9 +541,8 @@ pub enum InvalidationOutcome {
 /// every branch is unit-testable, mirroring `process_authz_request`.
 ///
 /// Order is deliberate: signature first (nothing unauthenticated influences
-/// any later step), then the version floor, then freshness, then self-echo
-/// (skipping before the nonce guard so our own broadcasts do not consume its
-/// capacity), then replay.
+/// any later step), then the version floor, then self-echo (skipping before the
+/// nonce guard so our own broadcasts do not consume its capacity), then replay.
 pub fn process_invalidation(
     raw: &[u8],
     master_key: &[u8],
@@ -505,62 +551,53 @@ pub fn process_invalidation(
     skew: chrono::Duration,
     now: DateTime<Utc>,
 ) -> InvalidationOutcome {
+    if raw.len() > MAX_INBOUND_BODY_BYTES {
+        return InvalidationOutcome::Rejected(InvalidationReject::Malformed);
+    }
     let mut message: CacheInvalidationMessage = match serde_json::from_slice(raw) {
         Ok(m) => m,
         Err(e) => {
-            warn!(error = %e, "Invalid cache-invalidation payload — dropping");
+            debug!(error = %e, "Invalid cache-invalidation payload — dropping");
             return InvalidationOutcome::Rejected(InvalidationReject::Malformed);
         }
     };
 
-    // §8: verify the per-tenant derived HMAC over the canonical body
-    // (signature field absent). No fail-open path — an unsigned message is
-    // rejected exactly like a badly-signed one.
-    let received_sig = message.hmac_signature.take();
+    // Verify the server-only HMAC over the canonical body (both signature
+    // fields absent). No fail-open path — an unsigned message is rejected
+    // exactly like a badly-signed one.
+    let server_sig = message.server_signature.take();
+    let tenant_sig = message.hmac_signature.take();
     let tenant_id = message.tenant_id;
     let key_version = message.key_version;
     let canonical = match serde_json::to_vec(&message) {
         Ok(c) => c,
         Err(e) => {
-            warn!(error = %e, "Cache-invalidation canonicalization failed — dropping");
+            debug!(error = %e, "Cache-invalidation canonicalization failed — dropping");
             return InvalidationOutcome::Rejected(InvalidationReject::Malformed);
         }
     };
-    if !verify_tenant_signature(
-        master_key,
-        tenant_id,
-        key_version,
-        &canonical,
-        received_sig.as_deref(),
-    ) {
-        warn!(
-            tenant_id = %tenant_id,
-            "Cache-invalidation message unsigned or HMAC verification failed — rejecting"
+    let key = derive_internal_key(master_key, key_version, CACHE_INVALIDATION_PURPOSE);
+    if !server_sig.is_some_and(|sig| verify_payload(&key, &canonical, &sig)) {
+        // Told apart for the alert only: the tenant's key proves nothing here.
+        let tenant_key = verify_tenant_signature(
+            master_key,
+            tenant_id,
+            key_version,
+            &canonical,
+            tenant_sig.as_deref(),
         );
-        return InvalidationOutcome::Rejected(InvalidationReject::BadSignature);
+        return InvalidationOutcome::Rejected(if tenant_key {
+            InvalidationReject::TenantKey
+        } else {
+            InvalidationReject::BadSignature
+        });
     }
 
     if key_version < MIN_ACCEPTED_KEY_VERSION {
-        warn!(
-            tenant_id = %tenant_id,
-            key_version,
-            "Cache-invalidation key_version below minimum — rejecting"
-        );
         return InvalidationOutcome::Rejected(InvalidationReject::KeyVersion);
     }
 
-    if !is_fresh(message.issued_at, now, skew) {
-        // Logged, counted — but deliberately NOT a reason to distrust the
-        // cache: see the module docs (trust follows connection liveness only,
-        // so a captured message cannot be used to disable every replica's
-        // cache).
-        warn!(
-            tenant_id = %tenant_id,
-            issued_at = %message.issued_at,
-            "Cache-invalidation issued_at outside freshness window — rejecting"
-        );
-        return InvalidationOutcome::Rejected(InvalidationReject::Stale);
-    }
+    let fresh = is_fresh(message.issued_at, now, skew);
 
     // Heartbeats are separated out BEFORE the nonce guard and before any event
     // is constructed. Two reasons, both deliberate: a heartbeat must never be
@@ -569,6 +606,9 @@ pub fn process_invalidation(
     // them consume the bounded nonce-guard capacity would evict real
     // invalidation nonces and weaken replay protection on a busy cluster.
     if message.heartbeat {
+        if !fresh {
+            return InvalidationOutcome::Rejected(InvalidationReject::Stale);
+        }
         let own = message.origin_id == local_origin;
         debug!(own, "Cache-invalidation liveness heartbeat");
         return InvalidationOutcome::Heartbeat {
@@ -582,12 +622,8 @@ pub fn process_invalidation(
         return InvalidationOutcome::SelfEcho;
     }
 
-    if !guard.check_and_record(message.nonce, message.issued_at + skew, now) {
-        warn!(
-            tenant_id = %tenant_id,
-            nonce = %message.nonce,
-            "Cache-invalidation nonce replay detected — rejecting"
-        );
+    // From now, not from `issued_at`: that may be long past.
+    if !guard.check_and_record(message.nonce, now + skew, now) {
         return InvalidationOutcome::Rejected(InvalidationReject::Replay);
     }
 
@@ -598,27 +634,150 @@ pub fn process_invalidation(
         },
         None => InvalidationEvent::Tenant { tenant_id },
     };
-    InvalidationOutcome::Applied(event)
+    if fresh {
+        InvalidationOutcome::Applied(event)
+    } else {
+        InvalidationOutcome::AppliedStale(event)
+    }
 }
 
-/// [`process_invalidation`] plus application to `cache`.
+/// Whether at least `interval` has passed since `last`. Also when the clock was
+/// set back since: nothing may wait for it to catch up.
+fn passed(last: Option<DateTime<Utc>>, interval: chrono::Duration, now: DateTime<Utc>) -> bool {
+    last.is_none_or(|last| now < last || now - last >= interval)
+}
+
+/// Empties the cache on account of messages that could not be verified: at once
+/// for the first, then at most once in [`EMPTY_AT_MOST_EVERY`]. An emptying that
+/// is not due yet is not forgotten, so that no later message is needed for it.
+#[derive(Debug, Default)]
+struct Doubt {
+    pending: bool,
+    emptied_at: Option<DateTime<Utc>>,
+}
+
+impl Doubt {
+    fn empty_if_due(&mut self, cache: &DecisionCache, now: DateTime<Utc>) {
+        if self.pending && passed(self.emptied_at, EMPTY_AT_MOST_EVERY, now) {
+            cache.invalidate_all();
+            self.pending = false;
+            self.emptied_at = Some(now);
+        }
+    }
+}
+
+/// Keeps one kind of alert from filling the log: whoever may publish to the
+/// exchange can send as many messages as they like.
+#[derive(Debug, Default)]
+struct Alert {
+    logged_at: Option<DateTime<Utc>>,
+    count: u64,
+}
+
+impl Alert {
+    /// Count one message. `Some` when a line is due, with the messages it
+    /// stands for.
+    fn due(&mut self, now: DateTime<Utc>) -> Option<u64> {
+        self.count += 1;
+        passed(self.logged_at, ALERT_AT_MOST_EVERY, now).then(|| {
+            self.logged_at = Some(now);
+            std::mem::take(&mut self.count)
+        })
+    }
+}
+
+/// What one subscription remembers about the messages it received.
+#[derive(Default)]
+pub struct Inbox {
+    pub guard: NonceGuard,
+    doubt: Doubt,
+    unverified: Alert,
+    stale: Alert,
+    replayed: Alert,
+}
+
+impl Inbox {
+    /// Empty the cache if a message that could not be verified still asks for
+    /// it. To be called regularly, not only when a message arrives.
+    pub fn empty_if_due(&mut self, cache: &DecisionCache, now: DateTime<Utc>) {
+        self.doubt.empty_if_due(cache, now);
+    }
+
+    /// Nothing from the message itself is logged: it may be anybody's.
+    fn alert(&mut self, outcome: InvalidationOutcome, now: DateTime<Utc>) {
+        match outcome {
+            InvalidationOutcome::Rejected(reason) if reason.hides_an_invalidation() => {
+                if let Some(count) = self.unverified.due(now) {
+                    error!(
+                        ?reason,
+                        count,
+                        "AuthZ cache invalidation NOT VERIFIED — it may have been a revocation, \
+                         so this replica empties its decision cache, at most once a second while \
+                         such messages arrive. TenantKey: a replica of 1.9.0 is still running, or \
+                         a tenant's producer sends these. Otherwise the signing keys of the \
+                         replicas differ, or somebody else publishes to the exchange"
+                    );
+                }
+            }
+            InvalidationOutcome::AppliedStale(_)
+            | InvalidationOutcome::Rejected(InvalidationReject::Stale) => {
+                if let Some(count) = self.stale.due(now) {
+                    warn!(
+                        count,
+                        "AuthZ cache-invalidation messages are outside the freshness window; \
+                         invalidations among them were applied. Check that the clocks of the \
+                         replicas agree"
+                    );
+                }
+            }
+            InvalidationOutcome::Rejected(_) => self.alert_replay(now),
+            InvalidationOutcome::Applied(_)
+            | InvalidationOutcome::SelfEcho
+            | InvalidationOutcome::Heartbeat { .. } => {}
+        }
+    }
+
+    fn alert_replay(&mut self, now: DateTime<Utc>) {
+        if let Some(count) = self.replayed.due(now) {
+            warn!(
+                count,
+                "AuthZ cache-invalidation messages or heartbeats arrived a second time — ignored"
+            );
+        }
+    }
+}
+
+/// [`process_invalidation`] plus what follows from it for the cache of
+/// `replica`, and the alert.
 ///
 /// The only place a received message touches state. It calls
 /// [`InvalidationEvent::apply`], which talks to the `DecisionCache` directly —
 /// there is no path from here back to a publish, so an echo cannot loop.
 pub fn handle_invalidation(
     raw: &[u8],
-    cache: &DecisionCache,
-    master_key: &[u8],
-    local_origin: Uuid,
-    guard: &NonceGuard,
-    skew: chrono::Duration,
+    replica: &CacheReplica,
+    inbox: &mut Inbox,
     now: DateTime<Utc>,
 ) -> InvalidationOutcome {
-    let outcome = process_invalidation(raw, master_key, local_origin, guard, skew, now);
-    if let InvalidationOutcome::Applied(event) = outcome {
-        event.apply(cache);
+    let outcome = process_invalidation(
+        raw,
+        &replica.master_key,
+        replica.replica_id,
+        &inbox.guard,
+        replica.skew,
+        now,
+    );
+    match outcome {
+        InvalidationOutcome::Applied(event) | InvalidationOutcome::AppliedStale(event) => {
+            event.apply(&replica.cache);
+        }
+        InvalidationOutcome::Rejected(reason) if reason.hides_an_invalidation() => {
+            inbox.doubt.pending = true;
+            inbox.empty_if_due(&replica.cache, now);
+        }
+        _ => {}
     }
+    inbox.alert(outcome, now);
     outcome
 }
 
@@ -1327,10 +1486,9 @@ pub async fn run_cache_invalidation_consumer(
 ) -> Result<Ended, AmqpError> {
     let CacheReplica {
         cache,
-        master_key,
         replica_id,
-        skew,
         liveness,
+        ..
     } = replica;
     let replica_id = *replica_id;
 
@@ -1380,7 +1538,7 @@ pub async fn run_cache_invalidation_consumer(
         "AuthZ decision-cache invalidation consumer subscribed (cross-replica fan-out live)"
     );
 
-    let guard = NonceGuard::new();
+    let mut inbox = Inbox::default();
 
     let mut look = tokio::time::interval(LOOK_EVERY);
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1395,6 +1553,7 @@ pub async fn run_cache_invalidation_consumer(
                 if liveness.as_ref().is_some_and(|l| l.is_silent()) {
                     return Ok(Ended::Silent);
                 }
+                inbox.empty_if_due(cache, Utc::now());
                 continue;
             }
             delivery = consumer.next() => match delivery {
@@ -1411,18 +1570,10 @@ pub async fn run_cache_invalidation_consumer(
             },
         };
 
-        let outcome = handle_invalidation(
-            &delivery.data,
-            cache,
-            master_key,
-            replica_id,
-            &guard,
-            *skew,
-            Utc::now(),
-        );
+        let outcome = handle_invalidation(&delivery.data, replica, &mut inbox, Utc::now());
 
         match outcome {
-            InvalidationOutcome::Applied(event) => {
+            InvalidationOutcome::Applied(event) | InvalidationOutcome::AppliedStale(event) => {
                 debug!(
                     tenant_id = %event.tenant_id(),
                     subject_id = ?event.subject_id(),
@@ -1454,11 +1605,7 @@ pub async fn run_cache_invalidation_consumer(
                         // It must not refresh the liveness clock — that is the
                         // suppression path §15.2 gap 3 names — and it is worth a log
                         // line, because in normal operation it cannot happen.
-                        warn!(
-                            %nonce,
-                            "Replayed or unrecognised own-heartbeat nonce — ignoring; \
-                             this does not refresh cache-invalidation liveness"
-                        );
+                        inbox.alert_replay(Utc::now());
                     }
                 }
                 let _ = delivery.acker.ack(BasicAckOptions::default()).await;
@@ -1466,7 +1613,7 @@ pub async fn run_cache_invalidation_consumer(
             InvalidationOutcome::Rejected(reason) => {
                 // Drop, never requeue: a broadcast has no other consumer to
                 // hand it to, so requeueing would hot-loop against ourselves.
-                warn!(?reason, "Rejected cache-invalidation delivery");
+                debug!(?reason, "Rejected cache-invalidation delivery");
                 let _ = delivery
                     .acker
                     .nack(BasicNackOptions {
@@ -1640,5 +1787,20 @@ mod tests {
         assert!(liveness.is_silent());
         liveness.mark_subscribed(now);
         assert!(!liveness.is_silent(), "a new subscription starts afresh");
+    }
+
+    fn at(seconds: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).unwrap() + chrono::Duration::seconds(seconds)
+    }
+
+    #[test]
+    fn a_flood_of_unverifiable_messages_is_one_alert_a_minute() {
+        let mut alert = Alert::default();
+        assert_eq!(alert.due(at(0)), Some(1), "the first at once");
+        for _ in 0..1_000 {
+            assert_eq!(alert.due(at(59)), None);
+        }
+        assert_eq!(alert.due(at(60)), Some(1_001), "none is uncounted");
+        assert_eq!(alert.due(at(-10)), Some(1), "the clock was set back");
     }
 }

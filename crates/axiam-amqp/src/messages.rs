@@ -369,18 +369,26 @@ pub struct NotificationEvent {
 /// This is a control-plane instruction, not data: it tells every replica to
 /// drop cached authorization decisions for a tenant (or for one subject within
 /// a tenant) so a revocation takes effect everywhere instead of only on the
-/// replica that handled the mutation. It therefore carries the **same §8
-/// signed envelope as [`AuthzRequest`] / [`AuditEventMessage`]** — per-tenant
-/// HKDF subkey, `key_version >= 2`, per-message `nonce`, `issued_at` freshness
-/// — rather than trusting the broker's ACLs alone. The threat is not
+/// replica that handled the mutation. It therefore carries the members of the
+/// §8 envelope (`key_version >= 2`, `nonce`, `issued_at`) and a signature,
+/// rather than trusting the broker's ACLs alone. The threat is not
 /// escalation (the worst a verified message can do is evict entries) but a
 /// cheap cache-eviction / thundering-herd lever, and, if the payload is ever
 /// extended, worse.
 ///
+/// **Two signatures.** `server_signature` is the one that counts: its key is
+/// server-only, so the subkey a tenant's producers hold cannot sign an
+/// invalidation (H-035). `hmac_signature` is made with that subkey, as until
+/// 1.9.0, and only replicas of 1.9.0 read it. Both cover the same bytes, this
+/// struct without either, which are also the bytes a 1.9.0 replica verifies: it
+/// ignores the member it does not know. So during a rolling upgrade it still
+/// hears the others. The old signature can go once 1.9.0 no longer runs beside
+/// the release that drops it.
+///
 /// **Wire order is load-bearing** (the HMAC is over these bytes in declaration
 /// order, exactly as for `AuthzRequest`):
 /// `origin_id, tenant_id, subject_id?, key_version, nonce, issued_at,
-/// hmac_signature?`.
+/// heartbeat?, server_signature?, hmac_signature?`.
 ///
 /// `origin_id` identifies the **publishing replica** and exists solely for
 /// self-echo suppression: a fanout exchange delivers the message back to the
@@ -391,9 +399,7 @@ pub struct NotificationEvent {
 pub struct CacheInvalidationMessage {
     /// Publishing replica's process-unique id (self-echo suppression).
     pub origin_id: Uuid,
-    /// Tenant whose cached decisions are invalidated. Also selects the
-    /// per-tenant HKDF subkey, so a message signed for tenant A can never be
-    /// replayed as tenant B's.
+    /// Tenant whose cached decisions are invalidated.
     pub tenant_id: Uuid,
     /// Subject to narrow the invalidation to. Absent = flush the whole tenant.
     /// These are the only two granularities the decision cache supports; no
@@ -430,9 +436,14 @@ pub struct CacheInvalidationMessage {
     /// safe in both directions.
     #[serde(default, skip_serializing_if = "is_false")]
     pub heartbeat: bool,
-    /// HMAC-SHA256 over the JSON body with this field set to null, using the
-    /// per-tenant subkey from [`derive_tenant_key`]. Mandatory — consumers
-    /// reject unsigned and invalid-signature messages alike; no fail-open path.
+    /// HMAC-SHA256 over the JSON body without the two signatures, under the
+    /// server-only key
+    /// [`derive_internal_key`](crate::internal_envelope::derive_internal_key)
+    /// derives for the cache invalidations. Mandatory; no fail-open path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_signature: Option<String>,
+    /// The same bytes under the per-tenant subkey from [`derive_tenant_key`],
+    /// for replicas of 1.9.0. Proves nothing to this release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hmac_signature: Option<String>,
 }
@@ -865,6 +876,7 @@ mod tests {
             nonce: Uuid::nil(),
             issued_at: DateTime::<Utc>::from_timestamp(0, 0).unwrap(),
             heartbeat,
+            server_signature: None,
             hmac_signature: None,
         };
         let plain = serde_json::to_value(message(false)).unwrap();

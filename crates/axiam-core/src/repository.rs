@@ -7018,6 +7018,11 @@ pub struct AttestationRootMaterial {
 }
 
 pub trait AttestationMetadataSource: Send + Sync {
+    /// The serial number (`no`) of the BLOB the entries come from, `None`
+    /// before the first ingestion. It changes whenever the entries do, so what
+    /// was built from them is current for as long as it does not.
+    fn blob_no(&self) -> impl Future<Output = AxiamResult<Option<i64>>> + Send;
+
     /// Look up a single MDS entry by AAGUID (the registration-time policy
     /// lookup, D7/D8). `None` means FIDO Alliance has no metadata for this
     /// AAGUID.

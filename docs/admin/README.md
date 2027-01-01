@@ -877,7 +877,7 @@ returns, within the bounded revocation window described below.
 | `AXIAM__AUTHZ__DECISION_CACHE_TTL_SECS` | `5` | Time-to-live for a cached decision, in seconds. Also the **bound on worst-case revocation latency** if an invalidation event is ever missed (see below). Keep it short. |
 | `AXIAM__AUTHZ__DECISION_CACHE_MAX_ENTRIES` | `10000` | Maximum cached decisions retained **per tenant** before FIFO eviction (memory bound: an action or scope is at most 256 bytes, so a full tenant stays in the low megabytes). Expired entries are released once a minute. |
 | `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED` | `false` | Fan invalidations out to **every replica** over RabbitMQ (§4.2). Requires the master switch above. See [below](#cross-replica-invalidation-optional-42). |
-| `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_SKEW_SECS` | `30` | Freshness window for an inbound invalidation broadcast. Only used when the broadcast channel is on. |
+| `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_SKEW_SECS` | `30` | How far the clocks of the replicas may differ. An invalidation outside it is applied too, with a warning in the log; a heartbeat outside it does not count. Only used when the broadcast channel is on. |
 
 The cache key is `(tenant, subject, resource, action, scope)` and it stores the
 **full** decision — an allow, or a deny *with its exact reason* — so a cache
@@ -953,10 +953,10 @@ broadcast carries exactly "flush this tenant" or "flush this subject in this
 tenant", nothing finer.
 
 It needs no new infrastructure: RabbitMQ is already required, and the messages
-are signed with the same mandatory `AXIAM__AMQP__SIGNING_KEY` (per-tenant
-HKDF-SHA256 subkey, `key_version >= 2`, per-message nonce, `issued_at`
-freshness) that the authz and audit consumers use. All replicas must share that
-key.
+are signed with a server-only key derived from the same mandatory
+`AXIAM__AMQP__SIGNING_KEY` that the authz and audit consumers use (HKDF-SHA256,
+`key_version >= 2`, per-message nonce, `issued_at`). The subkey a tenant's
+producers hold does not sign them. All replicas must share `AXIAM__AMQP__SIGNING_KEY`.
 
 **Two operational behaviours to know before enabling it:**
 
@@ -980,10 +980,11 @@ key.
 Neither mode is silent — see *Observing what the cache is doing* below.
 
 **What this does not change:** the TTL is still the backstop; the audit log
-still records the decision, not its provenance; and a *rejected* broadcast
-(bad signature, stale, replayed) is logged and counted but can never disable a
-replica's cache — trust follows the consumer's connection state only, so a
-captured message cannot be used as a cache-disabling lever.
+still records the decision, not its provenance; and no message can switch a
+replica's cache off — trust follows the consumer's connection state only. A
+broadcast that cannot be verified may have been a revocation, so it empties the
+cache: at once for the first, then at most once a second. A signed broadcast that
+is stale is applied; a replayed one is ignored.
 
 ### Observing what the cache is doing
 
@@ -1005,6 +1006,8 @@ alert conditions:**
 | `trusted=false`, or `bypassed` rising | This replica cannot hear invalidations and is evaluating every check against the database. Correct, but at uncached latency. | Check broker connectivity from that pod. It recovers on its own, up to about a minute after the broker is back. |
 | `AuthZ decision cache UNTRUSTED …` at **ERROR** | The moment it lost the invalidation stream. | As above. |
 | `AuthZ decision cache TRUSTED again …` at INFO | Recovered; the cache restarts from empty. | None. |
+| `AuthZ cache invalidation NOT VERIFIED …` at **ERROR**, at most once a minute | Broadcasts arrive that this replica cannot verify. It empties its cache at most once a second meanwhile; nothing revoked is served for longer. | `reason=TenantKey`: finish the upgrade from 1.9.0; if none runs any more, find the producer that sends them. Otherwise compare `AXIAM__AMQP__SIGNING_KEY` between the replicas, then check who may publish to the exchange. |
+| `AuthZ cache-invalidation messages are outside the freshness window …` at WARN, at most once a minute | The clocks of the replicas differ. Invalidations are applied all the same. | Fix the time synchronisation. |
 | 503 with *"could not be broadcast to other replicas"* on a mutation | The broker, not the database, refused. The write landed; the fan-out did not. | Retry the mutation until it no longer answers 503. A retried removal broadcasts again before it answers, so a 404 (or, for an addition, a 409 that the row exists) means the fan-out is confirmed. A repeated SCIM group `PUT` finds nothing left to change and answers 200 without a broadcast of its own; the server is repeating the first one. |
 | `a cache invalidation was not confirmed by the broker; it is kept …` at WARN | The first broadcast that failed after a time without failures. The server repeats it. | Check the broker. |
 | `the pending cache invalidations are confirmed` at INFO | Every kept broadcast went out. | None. |

@@ -269,6 +269,8 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-68 | Ignore an algorithm AXIAM does not sign at registration | review of TA-26 | axiam | S | yes | **Sonnet** |
 | TA-69 | Count CIBA requests per person, not per spelling | R-12 (low) | axiam | S | – | **Sonnet** |
 | TA-70 | Bound the namespace declarations in scope | R-14 (low to medium) | axiam | S | – | **Opus** |
+| TA-71 | Ask four eyes before a denied scope is deleted | R-16 (low) | axiam | S | TA-63 | **Opus** |
+| TA-72 | Events for two account acts still missing | R-15 (low) | axiam | S | TA-66 | **Opus** |
 | | **Wave 3: server hardening** | | | | | |
 | TA-30 | Protect changes of sign-in factors | NIST SP 800-63B-4 §4, ASVS 6.3.7, 7.4.3, 7.5.1 | axiam | M | yes | **Opus** |
 | TA-31 | Password rules | M-14, NIST SP 800-63B-4 §3.1.1.2, §3.2.2 | axiam | M | yes | **Sonnet** |
@@ -293,7 +295,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-37 | Threat model, compliance and operator guides | all tasks | axiam | M | – | **Sonnet** |
 | TA-50 | Integration review and release 1.10.0 | M-9 | all 12 | M | yes | **Opus** |
 
-67 tasks: **39 for Sonnet, 28 for Opus**.
+69 tasks: **39 for Sonnet, 30 for Opus**.
 
 ### 6.2 Order and dependencies
 
@@ -1217,6 +1219,26 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 **Do:** In the same scan, bound the namespace declarations of all open elements together.
 
 **Done when:** Such a document is refused before it is parsed, and the metadata and responses of common identity providers still pass.
+
+##### TA-71 — Ask four eyes before a denied scope is deleted
+
+**Origin:** R-16 (low), found in the review of TA-63. **Where:** axiam. **Size:** S. **Model:** Opus (authorization semantics).
+
+**Finding:** A deny grant names a scope, and a resource further up has a scope of the same name. Once the denied scope is deleted, a request for that name resolves to the scope further up, which the deny does not name, and an allow without a scope grants it. Deleting a scope asks no approver, in the management API or through a UMA client's update of its resource.
+
+**Do:** Ask the approver as for the removal of a deny (TA-03), at every door that deletes a scope.
+
+**Done when:** No door deletes a scope that a deny grant names without the approver's consent, and deleting any other scope works as before.
+
+##### TA-72 — Events for two account acts still missing
+
+**Origin:** R-15 (low), found in the review of TA-66. **Where:** axiam. **Size:** S. **Model:** Opus (done together with TA-71).
+
+**Finding:** Five acts on accounts raise no notification event.
+
+**Do:** Raise `mfa_enrollment_changed` when the "this address change wasn't me" link removes a person's factors, and when linking an account to the directory deletes its passkeys. Accepted and documented as known gaps: accounts created at the first federated or directory sign-in, accounts created or disabled by directory synchronization, and the final deletion at the end of an erasure.
+
+**Done when:** Both acts reach a subscribed rule, and the administrator guide names the three gaps.
 
 #### Wave 3: server hardening
 

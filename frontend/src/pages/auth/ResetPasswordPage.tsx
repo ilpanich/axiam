@@ -8,7 +8,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordPolicyChecker, checkPasswordPolicy } from "@/components/PasswordPolicyChecker";
 import { getApiErrorMessage } from "@/lib/apiError";
-import { buildEnrollmentForReset } from "@/services/opaque";
+import {
+  OpaqueUnsupportedError,
+  buildEnrollmentForReset,
+} from "@/services/opaque";
 
 // ---------------------------------------------------------------------------
 // API error response type
@@ -74,10 +77,13 @@ export function ResetPasswordPage() {
         return { error: null, success: true };
       } catch (err) {
         window.history.replaceState({}, document.title, window.location.pathname);
-        const msg = getApiErrorMessage(
-          err,
-          "This reset link is invalid or has expired. Please request a new one."
-        );
+        const msg =
+          err instanceof OpaqueUnsupportedError
+            ? err.message
+            : getApiErrorMessage(
+                err,
+                "This reset link is invalid or has expired. Please request a new one."
+              );
         return { error: msg, success: false };
       }
     },

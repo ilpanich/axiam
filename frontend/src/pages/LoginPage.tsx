@@ -40,6 +40,7 @@ import {
 import {
   OpaqueExchangeFailedError,
   OpaqueNotOfferedError,
+  OpaqueUnsupportedError,
   loginOpaque,
 } from "@/services/opaque";
 import {
@@ -875,6 +876,10 @@ export function LoginPage() {
         navigate("/login");
       }
     } catch (err) {
+      if (err instanceof OpaqueUnsupportedError) {
+        setError(`${m.opaqueUnsupported} (${err.what})`);
+        return;
+      }
       if (getApiErrorStatus(err) === 403) {
         // `opaque_required` is not a credential failure — the password may be
         // perfectly good, the tenant just refuses this route. Saying "invalid

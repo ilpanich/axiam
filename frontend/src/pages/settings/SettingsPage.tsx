@@ -214,11 +214,8 @@ interface SaveRequest {
 interface SurfaceContext {
   /** The merged value `GET /settings` returned when the form was seeded. */
   effective: Pick<SettingsForm, SurfaceKey>;
-  /**
-   * The tenant's own stored override: `null` when it has none (404), and
-   * `undefined` while it has not loaded or failed to load.
-   */
-  override: TenantSettingsOverride | null | undefined;
+  /** The tenant's own stored override, or `null` when it has none (404). */
+  override: TenantSettingsOverride | null;
 }
 
 /**
@@ -238,10 +235,6 @@ interface SurfaceContext {
  *   then follows the organization, rather than being pinned `true` and refused
  *   or clamped should the organization turn it off. An unchanged `true` is sent
  *   only if the override already carries it.
- * - **Override unknown** (still loading, or the read failed): the one thing that
- *   must not happen is dropping a tenant's own `false`, so an effective `false`
- *   is sent as before and an effective `true` (which no `false` override can
- *   sit under) is omitted.
  */
 function surfaceOverride(
   key: SurfaceKey,
@@ -249,8 +242,7 @@ function surfaceOverride(
   { effective, override }: SurfaceContext
 ): boolean | undefined {
   const changed = value !== effective[key];
-  const carried =
-    override === undefined ? !effective[key] : override?.[key] !== undefined;
+  const carried = override?.[key] !== undefined;
   if (!value) return changed || carried ? false : undefined;
   if (changed) return undefined;
   return override?.[key] === true ? true : undefined;
@@ -265,7 +257,11 @@ function toSecs(value: number, unit: number, stored: number): number {
   return value === Math.round(stored / unit) ? stored : value * unit;
 }
 
-/** Convert the full form into a flat TenantSettingsOverride (seconds). */
+/**
+ * The override to PUT: the stored one with the form's fields (in seconds)
+ * applied. The request replaces the override, so whatever the form does not
+ * show has to be sent back as stored.
+ */
 function toOverride(
   f: SettingsForm,
   stored: SecuritySettings,
@@ -277,7 +273,12 @@ function toOverride(
     surfaces
   );
   const ssf = surfaceOverride("ssf_enabled", f.ssf_enabled, surfaces);
+  const kept = { ...surfaces.override };
+  // Omitting a switch means "inherit", which `surfaceOverride` decides.
+  delete kept.saml_idp_enabled;
+  delete kept.ssf_enabled;
   return {
+    ...kept,
     min_length: f.min_length,
     require_uppercase: f.require_uppercase,
     require_lowercase: f.require_lowercase,
@@ -399,6 +400,12 @@ export function SettingsPage() {
     queryFn: () => settingsService.getTenantOverride(tenantId ?? ""),
     enabled: !!tenantId,
   });
+  // `undefined` while loading, reloading or failed: a save would then drop what
+  // it cannot see, so there is none.
+  const storedOverride =
+    overrideQuery.isSuccess && !overrideQuery.isFetching
+      ? overrideQuery.data
+      : undefined;
 
   // Derive form state from query data + local overrides (no useEffect needed).
   const form = useMemo<SettingsForm | null>(() => {
@@ -482,7 +489,7 @@ export function SettingsPage() {
   }
 
   function handleSave() {
-    if (!form) return;
+    if (!form || storedOverride === undefined) return;
     setFeedback(null);
     // T21.4 — both D3 and the sensitive-scope interlock are hard refusals on
     // the backend (400), not tighten-only advisories like OPAQUE/WebAuthn
@@ -508,7 +515,7 @@ export function SettingsPage() {
     updateMutation.mutate({
       payload: toOverride(form, settings!, {
         effective,
-        override: overrideQuery.isSuccess ? overrideQuery.data : undefined,
+        override: storedOverride,
       }),
       // Switched on by this save: off when the form was seeded, on now.
       turnedOn: SURFACE_KEYS.filter((key) => form[key] && !effective[key]),
@@ -1288,11 +1295,21 @@ export function SettingsPage() {
       </Card>
 
       {/* ── Action bar (edit mode) ─────────────────────────────────────── */}
+      {editing && overrideQuery.isError && (
+        <p role="alert" className="text-sm text-destructive">
+          The tenant&rsquo;s stored overrides could not be loaded, so nothing can
+          be saved. Reload the page to try again.
+        </p>
+      )}
       {editing && (
         <div className="flex gap-3 pt-2">
           <Button
             onClick={handleSave}
-            disabled={updateMutation.isPending || cimdRefused}
+            disabled={
+              updateMutation.isPending ||
+              cimdRefused ||
+              storedOverride === undefined
+            }
             size="sm"
           >
             {updateMutation.isPending ? (

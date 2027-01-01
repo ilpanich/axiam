@@ -9,6 +9,7 @@ import { TenantSecurityOverridePanel } from "./SecurityOverridePanel";
 import { SETTING_EFFECT } from "@/pages/settings/policyText";
 import { renderWithProviders } from "@/test/renderWithProviders";
 import { useAuthStore, type AuthUser } from "@/stores/auth";
+import { fullStoredOverride } from "@/test/tenantOverride";
 
 const admin: AuthUser = {
   id: "u1",
@@ -1022,5 +1023,85 @@ describe("TenantSecurityOverridePanel — what the token, sign-in and notificati
       expect(field).toHaveAccessibleDescription(text);
       expect(field).toBeEnabled();
     }
+  });
+});
+
+// B-01: this PUT replaces the stored override, so a save must start from it and
+// change only what the form shows.
+describe("TenantSecurityOverridePanel — a save keeps the stored override", () => {
+  async function save() {
+    await userEvent.click(screen.getByRole("button", { name: "Save Overrides" }));
+    await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
+    return apiMock.put.mock.calls[0][1] as Record<string, unknown>;
+  }
+
+  beforeEach(() => {
+    apiMock.put.mockResolvedValue(res({}));
+  });
+
+  it("keeps every member of the override through an unrelated save", async () => {
+    const stored = fullStoredOverride();
+    mockGets(stored);
+    renderWithProviders(<TenantSecurityOverridePanel tenantId="t1" />);
+    await screen.findByRole("checkbox", { name: /Override password policy/ });
+
+    const body = await save();
+    expect(Object.keys(stored).filter((k) => !(k in body))).toEqual([]);
+    expect(body.a_member_newer_than_this_console).toBe("kept");
+  });
+
+  it("keeps the members without a control when a group is added or removed", async () => {
+    mockGets({ sensitive_scopes_enabled: false, default_locale: "it", mfa_enforced: true });
+    renderWithProviders(<TenantSecurityOverridePanel tenantId="t1" />);
+    await userEvent.click(
+      await screen.findByRole("checkbox", { name: /Override multi-factor/ })
+    );
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: /Override password policy/ })
+    );
+
+    const body = await save();
+    expect(body).toMatchObject({ sensitive_scopes_enabled: false, default_locale: "it" });
+    expect(body.min_length).toBe(12);
+    // The unticked group's fields are gone: that is how it is cleared.
+    expect(body).not.toHaveProperty("mfa_enforced");
+    expect(body).not.toHaveProperty("mfa_challenge_lifetime_secs");
+  });
+
+  // The server serialises a member it does not override as `null`.
+  it("does not take a null member for an override", async () => {
+    mockGets({ min_length: null, mfa_enforced: true, cimd: null });
+    renderWithProviders(<TenantSecurityOverridePanel tenantId="t1" />);
+    expect(
+      await screen.findByRole("checkbox", { name: /Override multi-factor/ })
+    ).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: /Override password policy/ })
+    ).not.toBeChecked();
+
+    const body = await save();
+    expect(body).not.toHaveProperty("min_length");
+    expect(body).not.toHaveProperty("cimd");
+  });
+
+  it("seeds from the override when it loads only on a second attempt", async () => {
+    let fail = true;
+    apiMock.get.mockImplementation((url: string) => {
+      if (url === "/api/v1/settings") return res(effective);
+      return fail
+        ? Promise.reject({ response: { status: 500 } })
+        : res({ mfa_enforced: true });
+    });
+    const { client } = renderWithProviders(
+      <TenantSecurityOverridePanel tenantId="t1" />
+    );
+    await screen.findByText(/Could not load this tenant.s security overrides/);
+
+    fail = false;
+    await client.refetchQueries();
+
+    expect(
+      await screen.findByRole("checkbox", { name: /Override multi-factor/ })
+    ).toBeChecked();
   });
 });

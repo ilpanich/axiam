@@ -87,7 +87,7 @@ export async function opaqueAvailable(): Promise<boolean> {
 }
 
 /**
- * The key-stretching fields a `register/start` or `login/start` response
+ * The suite and key-stretching fields a `register/start` or `login/start` response
  * carries.
  *
  * Flat and optional, matching the wire format: the fields that do not apply to
@@ -96,6 +96,7 @@ export async function opaqueAvailable(): Promise<boolean> {
  * good — see CONTRACT §23.4 rule 5.
  */
 export interface OpaqueKsfFields {
+  suite: string;
   ksf: string;
   memory_kib?: number;
   iterations?: number;
@@ -105,14 +106,33 @@ export interface OpaqueKsfFields {
   p?: number;
 }
 
-/** Raised when the server names a KSF or suite this build cannot perform. */
+/**
+ * Raised when the server names a suite, KSF or cost this build cannot perform.
+ * `what` names the offending value (CONTRACT §23.4 rule 3).
+ */
 export class OpaqueUnsupportedError extends Error {
+  readonly what: string;
+
   constructor(what: string) {
     super(
-      `This browser cannot perform the key-stretching function this tenant requires (${what}).`
+      `This browser cannot use the OPAQUE settings the server asked for (${what}), so your password was not sent.`
     );
     this.name = "OpaqueUnsupportedError";
+    this.what = what;
   }
+}
+
+/** The one ciphersuite `axiam-opaque` implements. */
+const SUITE = "ristretto255_sha512";
+
+/**
+ * Whether every cost fits the unsigned integer the WASM boundary takes. It
+ * truncates anything else, into a cost the server never named.
+ */
+function fits(max: number, ...costs: (number | undefined)[]): boolean {
+  return costs.every(
+    (c) => c !== undefined && Number.isInteger(c) && c >= 0 && c <= max
+  );
 }
 
 /**
@@ -121,32 +141,43 @@ export class OpaqueUnsupportedError extends Error {
  * Never from local defaults, and never cached across exchanges: a credential
  * enrolled under one cost keeps working after a tenant raises its policy, so a
  * client that guessed would derive a different randomized password (CONTRACT
- * §23.4 rule 2).
+ * §23.4 rule 2). The ranges are the core's (rule 4): what it refuses is refused
+ * here, before anything is stretched.
  */
 function buildKsf(
   mod: NonNullable<Awaited<ReturnType<typeof loadModule>>>,
   fields: OpaqueKsfFields
 ) {
-  if (fields.ksf === "argon2id") {
-    if (
-      fields.memory_kib === undefined ||
-      fields.iterations === undefined ||
-      fields.parallelism === undefined
-    ) {
-      throw new OpaqueUnsupportedError("argon2id with missing cost parameters");
-    }
-    return mod.OpaqueKsf.argon2id(fields.memory_kib, fields.iterations, fields.parallelism);
+  if (fields.suite !== SUITE) {
+    throw new OpaqueUnsupportedError(`suite ${fields.suite}`);
   }
-  if (fields.ksf === "scrypt") {
-    if (fields.log_n === undefined || fields.r === undefined || fields.p === undefined) {
-      throw new OpaqueUnsupportedError("scrypt with missing cost parameters");
+  const { ksf, memory_kib, iterations, parallelism, log_n, r, p } = fields;
+  const costs = (build: () => ReturnType<typeof mod.OpaqueKsf.argon2id>) => {
+    try {
+      return build();
+    } catch {
+      throw new OpaqueUnsupportedError(`${ksf} with out-of-range cost parameters`);
     }
-    return mod.OpaqueKsf.scrypt(fields.log_n, fields.r, fields.p);
+  };
+  const U32 = 0xffff_ffff;
+  if (ksf === "argon2id") {
+    if (!fits(U32, memory_kib, iterations, parallelism)) {
+      throw new OpaqueUnsupportedError("argon2id with unusable cost parameters");
+    }
+    return costs(() =>
+      mod.OpaqueKsf.argon2id(memory_kib!, iterations!, parallelism!)
+    );
+  }
+  if (ksf === "scrypt") {
+    if (!fits(0xff, log_n) || !fits(U32, r, p)) {
+      throw new OpaqueUnsupportedError("scrypt with unusable cost parameters");
+    }
+    return costs(() => mod.OpaqueKsf.scrypt(log_n!, r!, p!));
   }
   // Refused, never substituted: substituting produces a well-formed randomized
   // password that no AXIAM server agrees with, reported to the user as a wrong
   // password (CONTRACT §23.4 rule 3).
-  throw new OpaqueUnsupportedError(fields.ksf);
+  throw new OpaqueUnsupportedError(`ksf ${ksf}`);
 }
 
 /** Raised when the WASM module could not be loaded. */

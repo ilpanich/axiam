@@ -2409,6 +2409,10 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   this layer counts a caller could reach the configured limit once per thread. All threads now share one count.
   **Act** if you run with `AXIAM__RATE_LIMIT__SHARED=off` and callers came near the old, higher ceiling: raise the limits of
   the routes concerned.
+- **Tenant settings saved in the console.** Saving the **Settings** page or a tenant's security overrides no
+  longer drops stored overrides the form does not show. **Act** if you set overrides over the API and have since
+  saved them in the console: compare `GET /api/v1/tenants/{tenant_id}/settings` with what you meant to set, above
+  all `webauthn_user_verification`, `sensitive_scopes_enabled`, `refresh_reuse_response` and the lockout backoff.
 
 ### Who vouches for an email address
 

@@ -1256,6 +1256,46 @@ describe("LoginPage — OPAQUE", () => {
     });
   });
 
+  // CONTRACT §23.4 rules 3 and 4: what this build cannot perform is refused in
+  // every mode. It is not a failed exchange, so nothing falls back.
+  it.each([
+    ["an unknown ksf", { ksf: "argon2id_v2" }, "required"],
+    ["an unknown ksf and no mode", { ksf: "argon2id_v2" }, undefined],
+    ["an unknown ksf under optional", { ksf: "argon2id_v2" }, "optional"],
+    ["a missing cost", { memory_kib: undefined }, "required"],
+    ["a cost the core refuses", { memory_kib: 5_000_000 }, "optional"],
+    ["a cost that is no 32-bit integer", { memory_kib: 2 ** 32 + 19456 }, "optional"],
+    ["an unknown suite", { suite: "p256_sha256" }, "required"],
+    ["an unknown suite under optional", { suite: "p256_sha256" }, "optional"],
+  ] as const)(
+    "refuses %s without sending the password on",
+    async (_name, patch, mode) => {
+      const { __setOpaqueModuleForTests } = await import("@/lib/opaque");
+      __setOpaqueModuleForTests({
+        ...opaqueModuleMock,
+        OpaqueKsf: {
+          ...opaqueModuleMock.OpaqueKsf,
+          argon2id: (memoryKib: number, iterations: number, parallelism: number) => {
+            if (memoryKib > 1_048_576) throw new Error("argon2id memory out of range");
+            return opaqueModuleMock.OpaqueKsf.argon2id(memoryKib, iterations, parallelism);
+          },
+        },
+      });
+      apiMock.post.mockImplementation((url: string) => {
+        if (url !== OPAQUE_LOGIN_START) return res({ user: { id: "u1" } });
+        return { data: { ...(loginStarted(mode).data as object), ...patch } };
+      });
+
+      await goToCredentials();
+      await submitCredentials();
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        /cannot use the OPAQUE settings the server asked for/
+      );
+      expect(apiMock.post.mock.calls.map((c) => c[0])).toEqual([OPAQUE_LOGIN_START]);
+    }
+  );
+
   it("reports opaque_required as a protocol refusal, not a wrong password", async () => {
     apiMock.post.mockImplementation((url: string) => {
       if (url === OPAQUE_LOGIN_START) return opaqueDisabled();

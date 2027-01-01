@@ -679,6 +679,10 @@ export const settingsService = {
    * detail page needs to tell an overridden field from an inherited one, and a
    * merged view cannot express that. `404` (this tenant overrides nothing) maps
    * to `null` so "inherits everything" is a value the caller can render.
+   *
+   * The server serialises a member it does not override as `null`; those are
+   * dropped, so that "present" means "overridden". Members this console does
+   * not know are kept: a save has to send them back.
    */
   async getTenantOverride(
     tenantId: string,
@@ -689,7 +693,9 @@ export const settingsService = {
         `/api/v1/tenants/${tenantId}/settings`,
         actingTenantConfig(actingTenantId)
       );
-      return res.data;
+      return Object.fromEntries(
+        Object.entries(res.data).filter(([, value]) => value !== null)
+      ) as TenantSettingsOverride;
     } catch (err) {
       const status = (err as { response?: { status?: number } })?.response
         ?.status;

@@ -69,6 +69,8 @@ const en = {
   ssoStartFailed: "Could not start sign-in with {provider}. Please try again.",
   orgSlugRequired: "Please enter your organization slug.",
   credentialsRequired: "Please enter your username and password.",
+  opaqueUnsupported:
+    "This browser cannot use the OPAQUE settings the server asked for, so your password was not sent. Please reload the page, or contact your administrator.",
   opaqueRequired:
     "This organization requires OPAQUE sign-in, which this browser could not complete. Please update your browser or contact your administrator.",
   securityRejected:
@@ -238,6 +240,8 @@ const it: Bundle = {
   ssoStartFailed: "Impossibile avviare l'accesso con {provider}. Riprova.",
   orgSlugRequired: "Inserisci lo slug della tua organizzazione.",
   credentialsRequired: "Inserisci nome utente e password.",
+  opaqueUnsupported:
+    "Questo browser non può usare le impostazioni OPAQUE richieste dal server, quindi la password non è stata inviata. Ricarica la pagina o contatta l'amministratore.",
   opaqueRequired:
     "Questa organizzazione richiede l'accesso OPAQUE, che questo browser non è riuscito a completare. Aggiorna il browser oppure contatta l'amministratore.",
   securityRejected:
@@ -393,6 +397,8 @@ const fr: Bundle = {
   orgSlugRequired: "Veuillez saisir le slug de votre organisation.",
   credentialsRequired:
     "Veuillez saisir votre nom d'utilisateur et votre mot de passe.",
+  opaqueUnsupported:
+    "Ce navigateur ne peut pas utiliser les paramètres OPAQUE demandés par le serveur ; votre mot de passe n'a donc pas été envoyé. Rechargez la page ou contactez votre administrateur.",
   opaqueRequired:
     "Cette organisation exige la connexion OPAQUE, que ce navigateur n'a pas pu effectuer. Veuillez mettre à jour votre navigateur ou contacter votre administrateur.",
   securityRejected:
@@ -555,6 +561,8 @@ const de: Bundle = {
     "Die Anmeldung mit {provider} konnte nicht gestartet werden. Bitte versuchen Sie es erneut.",
   orgSlugRequired: "Bitte geben Sie den Slug Ihrer Organisation ein.",
   credentialsRequired: "Bitte geben Sie Benutzernamen und Passwort ein.",
+  opaqueUnsupported:
+    "Dieser Browser kann die vom Server verlangten OPAQUE-Einstellungen nicht verwenden, daher wurde Ihr Passwort nicht gesendet. Laden Sie die Seite neu oder wenden Sie sich an Ihre Administration.",
   opaqueRequired:
     "Diese Organisation erfordert die OPAQUE-Anmeldung, die dieser Browser nicht durchführen konnte. Bitte aktualisieren Sie Ihren Browser oder wenden Sie sich an Ihre Administration.",
   securityRejected:
@@ -719,6 +727,8 @@ const es: Bundle = {
     "No se pudo iniciar la sesión con {provider}. Inténtalo de nuevo.",
   orgSlugRequired: "Introduce el slug de tu organización.",
   credentialsRequired: "Introduce tu nombre de usuario y tu contraseña.",
+  opaqueUnsupported:
+    "Este navegador no puede usar los ajustes OPAQUE que pide el servidor, por lo que no se ha enviado tu contraseña. Recarga la página o ponte en contacto con tu administrador.",
   opaqueRequired:
     "Esta organización requiere el inicio de sesión OPAQUE, que este navegador no ha podido completar. Actualiza el navegador o ponte en contacto con tu administrador.",
   securityRejected:

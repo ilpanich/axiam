@@ -126,3 +126,37 @@ describe("ResetPasswordPage", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("ResetPasswordPage — OPAQUE parameters this build cannot perform", () => {
+  it("says so, and never sends the new password", async () => {
+    const { __setOpaqueModuleForTests, __resetOpaqueModuleForTests } = await import(
+      "@/lib/opaque"
+    );
+    __setOpaqueModuleForTests({
+      OpaqueRegistration: class {
+        request = "ee".repeat(32);
+      },
+    });
+    apiMock.post.mockResolvedValue(
+      res({
+        opaque_session: "sealed",
+        registration_response: "aa".repeat(32),
+        suite: "p256_sha256",
+        ksf: "argon2id",
+      })
+    );
+
+    renderWithProviders(<ResetPasswordPage />);
+    await userEvent.type(screen.getByLabelText("New Password"), STRONG_PASSWORD);
+    await userEvent.type(screen.getByLabelText("Confirm Password"), STRONG_PASSWORD);
+    await userEvent.click(screen.getByRole("button", { name: "Reset Password" }));
+
+    expect(
+      await screen.findByText(/cannot use the OPAQUE settings the server asked for/)
+    ).toBeInTheDocument();
+    expect(apiMock.post.mock.calls.map((c) => c[0])).toEqual([
+      "/api/v1/auth/opaque/register/start",
+    ]);
+    __resetOpaqueModuleForTests();
+  });
+});

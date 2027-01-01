@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Console: settings saves and OPAQUE refusals (TA-55).** A save on the **Settings** page or of a tenant's
+  security overrides starts from the stored override, so a value the form does not show is no longer dropped, and
+  it is refused while that override is loading or could not be read. An OPAQUE `suite`, `ksf` or cost the console
+  cannot perform is refused in every mode and the password is not sent to `/auth/login` (CONTRACT §23.4 rules 3
+  and 4).
 - **The audit pipeline under load (TA-32).** Anonymous `401` and `404` rows that record no decision have a
   queue of their own, which the writer reads only when no other row waits, so a flood of them no longer costs
   other rows their place. Those it drops are counted (`request_audit.anonymous_dropped` on `GET /health/jobs`)

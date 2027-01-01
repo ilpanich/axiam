@@ -9,7 +9,10 @@ import { Label } from "@/components/ui/label";
 import { PasswordPolicyChecker, checkPasswordPolicy } from "@/components/PasswordPolicyChecker";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { useAuthStore } from "@/stores/auth";
-import { buildEnrollmentForUser } from "@/services/opaque";
+import {
+  OpaqueUnsupportedError,
+  buildEnrollmentForUser,
+} from "@/services/opaque";
 
 // ---------------------------------------------------------------------------
 // API error response type
@@ -62,10 +65,10 @@ export function ChangePasswordPage() {
         await authService.changePassword(currentPassword, newPw, opaque);
         return { error: null, success: true };
       } catch (err) {
-        const msg = getApiErrorMessage(
-          err,
-          "Failed to change password. Please try again."
-        );
+        const msg =
+          err instanceof OpaqueUnsupportedError
+            ? err.message
+            : getApiErrorMessage(err, "Failed to change password. Please try again.");
         return { error: msg, success: false };
       }
     },

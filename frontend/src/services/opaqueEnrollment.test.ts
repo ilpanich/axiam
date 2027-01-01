@@ -226,3 +226,21 @@ describe("buildEnrollmentForReset — the unauthenticated reset page", () => {
     expect(enrollment).toEqual(ENROLLED);
   });
 });
+
+// The reset, change-password and user-creation forms all enrol through here, and
+// a refusal has to stop them before the password goes to the server.
+describe("buildEnrollment — what this build cannot perform", () => {
+  it.each([
+    ["an unknown suite", { suite: "p256_sha256" }],
+    ["an unknown ksf", { ksf: "argon2id_v2" }],
+    ["a missing cost", { iterations: undefined }],
+  ])("refuses %s", async (_name, patch) => {
+    apiMock.post.mockResolvedValue({
+      data: { ...(registerStarted().data as object), ...patch },
+    });
+
+    await expect(
+      buildEnrollmentForUser({ tenant_id: ORG_TENANT }, "Str0ng!Passw0rd")
+    ).rejects.toMatchObject({ name: "OpaqueUnsupportedError" });
+  });
+});

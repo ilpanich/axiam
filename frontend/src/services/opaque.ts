@@ -15,11 +15,12 @@ import {
   startRegistration,
 } from "@/lib/opaque";
 
+export { OpaqueUnsupportedError };
+
 /** Server response to `POST /api/v1/auth/opaque/login/start`. */
 interface LoginStartResponse extends OpaqueKsfFields {
   opaque_session: string;
   ke2: string;
-  suite: string;
   /**
    * The tenant's mode — `"optional"` or `"required"`. Absent on a server older
    * than the field, which is read as `"required"`: the conservative direction,
@@ -32,7 +33,6 @@ interface LoginStartResponse extends OpaqueKsfFields {
 interface RegisterStartResponse extends OpaqueKsfFields {
   opaque_session: string;
   registration_response: string;
-  suite: string;
 }
 
 /**
@@ -109,7 +109,10 @@ export interface OpaqueLoginOutcome {
  *
  * Throws {@link OpaqueNotOfferedError} when the tenant has OPAQUE disabled
  * (`404`) or this browser could not load the module — both cases where the
- * caller should try the password endpoint.
+ * caller should try the password endpoint. Throws
+ * {@link OpaqueUnsupportedError}, which the caller must not fall back on, when
+ * the server names a suite, KSF or cost this build cannot perform (CONTRACT
+ * §23.4 rules 3 and 4): that is a refusal, not an exchange that failed.
  *
  * Note what this function does **not** do at the end: verify a server proof.
  * Under SRP it had to, and CONTRACT §23.3 rule 6 had to say so in capitals,
@@ -164,7 +167,7 @@ export async function loginOpaque(args: {
   try {
     ke3 = exchange.finish(started.ke2, started);
   } catch (err) {
-    if (err instanceof OpaqueUnsupportedError) throw new OpaqueNotOfferedError(err.message);
+    if (err instanceof OpaqueUnsupportedError) throw err;
     // The envelope did not open: wrong password, no account, or an account
     // with no registration record. Indistinguishable by design.
     //

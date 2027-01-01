@@ -23,7 +23,10 @@ import { cn, formatDate } from "@/lib/utils";
 import { useToast } from "@/hooks/useToast";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { ToggleField } from "@/components/shared";
-import { buildEnrollmentForTenant } from "@/services/opaque";
+import {
+  OpaqueUnsupportedError,
+  buildEnrollmentForTenant,
+} from "@/services/opaque";
 import { useAuthStore } from "@/stores/auth";
 import { invalidateEntity } from "@/lib/queryInvalidation";
 
@@ -296,10 +299,13 @@ export function UsersPage() {
         password: createPassword,
       });
     } catch (err) {
-      const msg = getApiErrorMessage(
-        err,
-        "Could not prepare secure login for this account. Please try again."
-      );
+      const msg =
+        err instanceof OpaqueUnsupportedError
+          ? err.message
+          : getApiErrorMessage(
+              err,
+              "Could not prepare secure login for this account. Please try again."
+            );
       setCreateError(msg);
       toast({ description: msg, variant: "destructive" });
       return;

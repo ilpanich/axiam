@@ -108,6 +108,7 @@ describe("KSF selection", () => {
 
     const exchange = await startLogin("pw");
     exchange.finish("12".repeat(320), {
+      suite: "ristretto255_sha512",
       ksf: "argon2id",
       memory_kib: 65536,
       iterations: 3,
@@ -124,7 +125,8 @@ describe("KSF selection", () => {
     __setOpaqueModuleForTests(mod);
 
     const exchange = await startRegistration("pw");
-    exchange.finish("34".repeat(64), { ksf: "scrypt", log_n: 15, r: 4, p: 2 });
+    exchange.finish("34".repeat(64), { suite: "ristretto255_sha512",
+      ksf: "scrypt", log_n: 15, r: 4, p: 2 });
 
     expect(seen).toEqual([{ kind: "scrypt", logN: 15, r: 4, p: 2 }]);
   });
@@ -137,7 +139,8 @@ describe("KSF selection", () => {
 
     const exchange = await startLogin("pw");
     expect(() =>
-      exchange.finish("12".repeat(320), { ksf: "pbkdf2_sha256", iterations: 600000 })
+      exchange.finish("12".repeat(320), { suite: "ristretto255_sha512",
+      ksf: "pbkdf2_sha256", iterations: 600000 })
     ).toThrow(OpaqueUnsupportedError);
   });
 
@@ -148,11 +151,13 @@ describe("KSF selection", () => {
     __setOpaqueModuleForTests(mod);
 
     const exchange = await startLogin("pw");
-    expect(() => exchange.finish("12".repeat(320), { ksf: "argon2id" })).toThrow(
+    expect(() => exchange.finish("12".repeat(320), { suite: "ristretto255_sha512",
+      ksf: "argon2id" })).toThrow(
       OpaqueUnsupportedError
     );
     const other = await startLogin("pw");
-    expect(() => other.finish("12".repeat(320), { ksf: "scrypt", log_n: 15 })).toThrow(
+    expect(() => other.finish("12".repeat(320), { suite: "ristretto255_sha512",
+      ksf: "scrypt", log_n: 15 })).toThrow(
       OpaqueUnsupportedError
     );
   });
@@ -175,6 +180,7 @@ describe("exchange shape", () => {
     __setOpaqueModuleForTests(mod);
 
     const ke3 = (await startLogin("pw")).finish("12".repeat(320), {
+      suite: "ristretto255_sha512",
       ksf: "argon2id",
       memory_kib: 19456,
       iterations: 2,

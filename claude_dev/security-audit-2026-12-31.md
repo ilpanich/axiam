@@ -271,6 +271,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-70 | Bound the namespace declarations in scope | R-14 (low to medium) | axiam | S | – | **Opus** |
 | TA-71 | Ask four eyes before a denied scope is deleted | R-16 (low) | axiam | S | TA-63 | **Opus** |
 | TA-72 | Events for two account acts still missing | R-15 (low) | axiam | S | TA-66 | **Opus** |
+| TA-55 | Console: keep stored overrides, refuse unknown OPAQUE parameters | B-01, H3 (low) | axiam | S | – | **Sonnet** |
 | TA-74 | Switch MFA on only for a factor that exists | R-18 (low) | axiam | S | – | **Opus** |
 | TA-79 | Switch MFA off when linking removes the only factor | R-21 (low) | axiam | S | – | **Opus** |
 | | **Wave 3: server hardening** | | | | | |
@@ -1281,6 +1282,29 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 **Do:** Raise `mfa_enrollment_changed` when the "this address change wasn't me" link removes a person's factors, and when linking an account to the directory deletes its passkeys. Accepted and documented as known gaps: accounts created at the first federated or directory sign-in, accounts created or disabled by directory synchronization, and the final deletion at the end of an erasure.
 
 **Done when:** Both acts reach a subscribed rule, and the administrator guide names the three gaps.
+##### TA-55 — Console: keep stored overrides, refuse unknown OPAQUE parameters
+
+> **EXECUTED 2027-01-01.** Both forms build the `PUT` from the stored override and refuse to save while it is loading
+> or failed to load. An unknown OPAQUE `suite` or `ksf` and unusable costs are refused in every mode, with their own
+> message, before anything is stretched; `404` and a module that did not load still fall back. Console only.
+> Failed before: `keeps every member of the override through an unrelated save` (both forms),
+> `keeps the members without a control when a group is added or removed`, `does not take a null member for an override`,
+> `seeds from the override when it loads only on a second attempt`, `refuses to save while the tenant's override …` (2),
+> `refuses … without sending the password on` (8), `refuses an unknown suite` (enrolment),
+> `says so, and never sends the new password`.
+> Not foreseen: the server answers a member it does not override with `null`, which the panel took for an override;
+> an override that failed to load and then loaded left every group unticked.
+
+**Origin:** B-01 and H3 (low), found in the TA-38 audit (unit B). **Where:** axiam. **Size:** S. **Model:** Sonnet.
+
+**Finding:** `PUT` replaces a tenant's settings override, and both console forms built it from their own fields only, so
+a save dropped overrides set by other means. The sign-in form treated OPAQUE parameters it cannot perform as "not
+offered" and sent the password to `/auth/login`, whatever the mode; an unknown suite was ignored.
+
+**Do:** Start each save from the stored override. Refuse unknown parameters in every mode (CONTRACT §23.4 rules 3, 4).
+
+**Done when:** An unrelated save keeps every member of the override, and no refused exchange is followed by the password.
+
 ##### TA-74 — Switch MFA on only for a factor that exists
 
 > **EXECUTED (2027-01-01).** `UserRepository::enable_mfa` checks for the factor and switches MFA on in one transaction that writes the

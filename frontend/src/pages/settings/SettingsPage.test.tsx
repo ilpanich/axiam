@@ -10,6 +10,7 @@ import { SETTING_EFFECT } from "@/pages/settings/policyText";
 import { renderWithProviders } from "@/test/renderWithProviders";
 import type { SecuritySettings, TenantSettingsOverride } from "@/services/settings";
 import { useAuthStore } from "@/stores/auth";
+import { fullStoredOverride } from "@/test/tenantOverride";
 
 const settings: SecuritySettings = {
   id: "s1",
@@ -58,8 +59,30 @@ const settings: SecuritySettings = {
   updated_at: "2026-01-01T00:00:00Z",
 };
 
+/** Serve the effective settings, and `override` as the tenant's stored one. */
+function serveSettings(
+  effective: object,
+  override: Record<string, unknown> | null = null
+) {
+  apiMock.get.mockImplementation((url: string) => {
+    if (url !== "/api/v1/tenants/t1/settings") return Promise.resolve(res(effective));
+    return override === null
+      ? Promise.reject({ response: { status: 404 } })
+      : Promise.resolve(res(override));
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  useAuthStore.setState({
+    user: {
+      id: "u1",
+      username: "admin",
+      email: "a@x.io",
+      permissions: ["*"],
+      tenant_id: "t1",
+    },
+  });
 });
 
 describe("SettingsPage", () => {
@@ -78,7 +101,7 @@ describe("SettingsPage", () => {
   });
 
   it("renders converted view-mode values for all four sections", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     renderWithProviders(<SettingsPage />);
 
     expect(await screen.findByText("12 characters")).toBeInTheDocument();
@@ -97,7 +120,7 @@ describe("SettingsPage", () => {
   });
 
   it("enters edit mode with inputs pre-filled from the loaded settings", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
 
@@ -129,7 +152,7 @@ describe("SettingsPage", () => {
   });
 
   it("toggles checkboxes and edits numeric fields, then saves the full converted override", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -187,7 +210,7 @@ describe("SettingsPage", () => {
         refresh_token_lifetime_secs: 129_600, // 36 hours
       },
     };
-    apiMock.get.mockResolvedValue(res(uneven));
+    serveSettings(uneven);
     apiMock.put.mockResolvedValue(res(uneven));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -203,7 +226,7 @@ describe("SettingsPage", () => {
   });
 
   it("renders the effective OPAQUE policy in view mode", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     renderWithProviders(<SettingsPage />);
     expect(await screen.findByText("Optional")).toBeInTheDocument();
     expect(
@@ -213,7 +236,7 @@ describe("SettingsPage", () => {
   });
 
   it("sends the OPAQUE policy as part of the tenant override", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -233,7 +256,7 @@ describe("SettingsPage", () => {
   // advisory is a warning rather than a block — relaxing a tenant override back
   // towards a lower org baseline is legal, and the server has the last word.
   it("warns when a selection relaxes the effective policy, without blocking it", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -246,7 +269,7 @@ describe("SettingsPage", () => {
   });
 
   it("surfaces the server's tighten-only rejection verbatim", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockRejectedValue({
       message: "Request failed with status code 400",
       response: {
@@ -269,7 +292,7 @@ describe("SettingsPage", () => {
   });
 
   it("words a 409 that lost to a directory enable as changed elsewhere — reload", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockRejectedValue({
       message: "Request failed with status code 409",
       response: {
@@ -292,7 +315,7 @@ describe("SettingsPage", () => {
   });
 
   it("shows a success message and returns to view mode after a successful save", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -305,7 +328,7 @@ describe("SettingsPage", () => {
   });
 
   it("shows the Error instance message when saving fails", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockRejectedValue(new Error("Value too permissive."));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -317,7 +340,7 @@ describe("SettingsPage", () => {
   });
 
   it("falls back to a generic error message when the rejection is not an Error", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockRejectedValue("network fell over");
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -329,7 +352,7 @@ describe("SettingsPage", () => {
   });
 
   it("discards edits and returns to view mode on Cancel", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
 
@@ -345,7 +368,7 @@ describe("SettingsPage", () => {
   });
 
   it("edits every field in every section and saves the full converted override", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -407,7 +430,7 @@ describe("SettingsPage", () => {
   });
 
   it("tightens the WebAuthn user-verification level and sends it, and shows it in view mode", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -420,7 +443,7 @@ describe("SettingsPage", () => {
   });
 
   it("clears a prior success feedback message when re-entering edit mode", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -441,7 +464,7 @@ describe("SettingsPage — T21.4 dynamic client registration", () => {
   // only that fact — no scope/host/audience detail, which would exist but be
   // meaningless while nothing can reach the endpoint.
   it("I1 — shows only 'Disabled' in view mode when dynamic_registration is at its default", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     renderWithProviders(<SettingsPage />);
     await screen.findByText("Dynamic Client Registration");
 
@@ -455,8 +478,7 @@ describe("SettingsPage — T21.4 dynamic client registration", () => {
   });
 
   it("renders the effective policy in view mode once a mode is set", async () => {
-    apiMock.get.mockResolvedValue(
-      res({
+    serveSettings({
         ...settings,
         oidc: {
           dynamic_registration: "anonymous",
@@ -466,8 +488,7 @@ describe("SettingsPage — T21.4 dynamic client registration", () => {
           dcr_max_clients: 5,
           dcr_unused_client_ttl_days: 7,
         },
-      })
-    );
+      });
     renderWithProviders(<SettingsPage />);
     await screen.findByText("Dynamic Client Registration");
 
@@ -479,8 +500,7 @@ describe("SettingsPage — T21.4 dynamic client registration", () => {
   });
 
   it("pre-fills the DCR edit fields from the loaded policy", async () => {
-    apiMock.get.mockResolvedValue(
-      res({
+    serveSettings({
         ...settings,
         oidc: {
           dynamic_registration: "initial_access_token",
@@ -490,8 +510,7 @@ describe("SettingsPage — T21.4 dynamic client registration", () => {
           dcr_max_clients: 10,
           dcr_unused_client_ttl_days: 14,
         },
-      })
-    );
+      });
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
 
@@ -506,7 +525,7 @@ describe("SettingsPage — T21.4 dynamic client registration", () => {
   });
 
   it("D3 — refuses saving anonymous mode with an empty allowed-audiences list", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
 
@@ -523,7 +542,7 @@ describe("SettingsPage — T21.4 dynamic client registration", () => {
   });
 
   it("D3 — allows saving anonymous mode once an audience is named", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -546,7 +565,7 @@ describe("SettingsPage — T21.4 dynamic client registration", () => {
   });
 
   it("amendment 1 — refuses saving dcr_allowed_scopes containing address or phone", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
 
@@ -562,7 +581,7 @@ describe("SettingsPage — T21.4 dynamic client registration", () => {
   });
 
   it("sends the full DCR policy as part of the tenant override", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -630,7 +649,7 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   // the shipped bounds are true but invite significance into a policy that does
   // nothing.
   it("I1 — shows only 'Disabled' in view mode on the default posture", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     renderWithProviders(<SettingsPage />);
     await screen.findByText("Client ID Metadata Documents");
 
@@ -644,7 +663,7 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   });
 
   it("renders the effective posture in view mode once it is enabled", async () => {
-    apiMock.get.mockResolvedValue(res(cimdSettings));
+    serveSettings(cimdSettings);
     renderWithProviders(<SettingsPage />);
     await screen.findByText("Client ID Metadata Documents");
 
@@ -655,7 +674,7 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   });
 
   it("pre-fills the CIMD edit fields from the loaded posture", async () => {
-    apiMock.get.mockResolvedValue(res(cimdSettings));
+    serveSettings(cimdSettings);
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
 
@@ -673,7 +692,7 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   });
 
   it("D3 — refuses enabling while the allowed-audiences list is empty", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
     await userEvent.click(screen.getByLabelText(ENABLE_CIMD));
@@ -688,15 +707,13 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   });
 
   it("refuses enabling with no trusted publisher domain", async () => {
-    apiMock.get.mockResolvedValue(
-      res({
+    serveSettings({
         ...cimdSettings,
         oidc: {
           ...cimdSettings.oidc,
           cimd: { ...cimdSettings.oidc.cimd, enabled: false },
         },
-      })
-    );
+      });
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
     fireEvent.change(
@@ -716,7 +733,7 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   // MCP-03 (#469). `*` is refused for the publishers and admitted for the
   // redirects, which is a distinction worth showing at the point of typing.
   it("refuses `*` as a trusted publisher domain, in the server's words", async () => {
-    apiMock.get.mockResolvedValue(res(cimdSettings));
+    serveSettings(cimdSettings);
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
     fireEvent.change(
@@ -733,7 +750,7 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   });
 
   it("refuses a wildcard over a whole top-level domain", async () => {
-    apiMock.get.mockResolvedValue(res(cimdSettings));
+    serveSettings(cimdSettings);
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
     fireEvent.change(
@@ -749,7 +766,7 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   });
 
   it("admits `*` as a trusted redirect domain", async () => {
-    apiMock.get.mockResolvedValue(res(cimdSettings));
+    serveSettings(cimdSettings);
     apiMock.put.mockResolvedValue(res(cimdSettings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -764,7 +781,7 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   });
 
   it("refuses a publisher entry that is a URL rather than a host pattern", async () => {
-    apiMock.get.mockResolvedValue(res(cimdSettings));
+    serveSettings(cimdSettings);
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
     fireEvent.change(
@@ -780,7 +797,7 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   });
 
   it("refuses a cache floor below the deployment floor", async () => {
-    apiMock.get.mockResolvedValue(res(cimdSettings));
+    serveSettings(cimdSettings);
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
     fireEvent.change(screen.getByLabelText("Cache floor (seconds)"), {
@@ -794,7 +811,7 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   });
 
   it("refuses a zero read cap", async () => {
-    apiMock.get.mockResolvedValue(res(cimdSettings));
+    serveSettings(cimdSettings);
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
     fireEvent.change(screen.getByLabelText("Document read cap (bytes)"), {
@@ -809,7 +826,7 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   });
 
   it("sends the whole nine-field posture as part of the tenant override", async () => {
-    apiMock.get.mockResolvedValue(res(cimdSettings));
+    serveSettings(cimdSettings);
     apiMock.put.mockResolvedValue(res(cimdSettings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -844,7 +861,7 @@ describe("SettingsPage — T21.5 client ID metadata documents", () => {
   // posture before turning it on. A mirror that refused here would refuse a
   // save the server accepts — the one direction it must never fail in.
   it("saves a staged posture that is invalid but not enabled", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -878,7 +895,7 @@ describe("SettingsPage — S-7b server certificate names", () => {
   }
 
   it("I1/I4 — with no allow-list, says every Server request is refused and explains the three forms", async () => {
-    apiMock.get.mockResolvedValue(res(settings)); // no field at all: an older-shaped response
+    serveSettings(settings); // no field at all: an older-shaped response
     renderWithProviders(<SettingsPage />);
     await screen.findByText("Server Certificate Names");
     const c = card();
@@ -892,7 +909,7 @@ describe("SettingsPage — S-7b server certificate names", () => {
   });
 
   it("shows the effective list the server read back", async () => {
-    apiMock.get.mockResolvedValue(res(withNames([".plant.lakeside.internal", "10.1.0.0/16"])));
+    serveSettings(withNames([".plant.lakeside.internal", "10.1.0.0/16"]));
     renderWithProviders(<SettingsPage />);
     await screen.findByText("Server Certificate Names");
     const list = within(card()).getByRole("list", { name: "Allowed server names" });
@@ -906,7 +923,7 @@ describe("SettingsPage — S-7b server certificate names", () => {
     // The regression: this PUT stores only what differs from the organization
     // baseline, so a body without the list dropped a tenant's narrowing and put
     // it back on the organization's wider list.
-    apiMock.get.mockResolvedValue(res(withNames([".plant.lakeside.internal"])));
+    serveSettings(withNames([".plant.lakeside.internal"]));
     apiMock.put.mockResolvedValue(res(withNames([".plant.lakeside.internal"])));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -919,7 +936,7 @@ describe("SettingsPage — S-7b server certificate names", () => {
   });
 
   it("I4 twin: with no allow-list, the body carries the empty list the server already stores", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     apiMock.put.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -929,7 +946,7 @@ describe("SettingsPage — S-7b server certificate names", () => {
   });
 
   it("edits the list row by row, sending it trimmed with blank rows dropped", async () => {
-    apiMock.get.mockResolvedValue(res(withNames([".lakeside.internal", "10.0.0.0/8"])));
+    serveSettings(withNames([".lakeside.internal", "10.0.0.0/8"]));
     apiMock.put.mockResolvedValue(res(withNames([".plant.lakeside.internal"])));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -951,7 +968,7 @@ describe("SettingsPage — S-7b server certificate names", () => {
   });
 
   it("removing every entry says so before saving, and sends an empty list", async () => {
-    apiMock.get.mockResolvedValue(res(withNames([".lakeside.internal"])));
+    serveSettings(withNames([".lakeside.internal"]));
     apiMock.put.mockResolvedValue(res(withNames([])));
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
@@ -966,7 +983,7 @@ describe("SettingsPage — S-7b server certificate names", () => {
   });
 
   it("shows the server's refusal of a widening verbatim", async () => {
-    apiMock.get.mockResolvedValue(res(withNames([".lakeside.internal"])));
+    serveSettings(withNames([".lakeside.internal"]));
     // `validate_tenant_override`'s own wording (axiam-core, settings.rs).
     const message =
       'Tenant override violates org baseline: server_cert_allowed_names: ".example.com" is not within the org baseline; a tenant may remove an entry or narrow one, never add or widen one';
@@ -1174,28 +1191,21 @@ describe("SettingsPage — SAML IdP and SSF switches", () => {
     expect(body).not.toHaveProperty("ssf_enabled");
   });
 
-  it("while the tenant's override is unreadable, an effective 'off' is still sent rather than dropped", async () => {
-    withSurfaces(false, true, null);
-    apiMock.get.mockImplementation((url: string) => {
-      if (url === "/api/v1/settings")
-        return Promise.resolve(
-          res({
-            ...settings,
-            oidc: { ...settings.oidc, saml_idp_enabled: false, ssf_enabled: true },
-          } as SecuritySettings)
-        );
-      return Promise.reject({ response: { status: 500 } });
-    });
+  it.each([
+    ["failed to load", () => Promise.reject({ response: { status: 500 } })],
+    ["is still loading", () => new Promise<never>(() => {})],
+  ])("refuses to save while the tenant's override %s", async (_name, override) => {
+    apiMock.get.mockImplementation((url: string) =>
+      url === "/api/v1/settings" ? Promise.resolve(res(settings)) : override()
+    );
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
     await userEvent.click(screen.getByRole("button", { name: "Save Settings" }));
 
-    await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
-    const body = apiMock.put.mock.calls[0][1];
-    // Could be the tenant's own `false`; dropping it would switch the surface back on.
-    expect(body.saml_idp_enabled).toBe(false);
-    expect(body).not.toHaveProperty("ssf_enabled");
+    expect(screen.getByRole("button", { name: "Save Settings" })).toBeDisabled();
+    expect(apiMock.put).not.toHaveBeenCalled();
   });
+
   // #627 — a switch turned on under an organization `false` saves, and then
   // reads back `false`; the page has to say so.
   describe("a switch turned on under an organization 'off'", () => {
@@ -1323,7 +1333,7 @@ describe("SettingsPage — what the token, sign-in and notification settings do"
   ];
 
   it("says what each does next to its value in the read view", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     renderWithProviders(<SettingsPage />);
     await screen.findByText("12 characters");
     for (const text of texts) {
@@ -1332,7 +1342,7 @@ describe("SettingsPage — what the token, sign-in and notification settings do"
   });
 
   it("describes each field with the text and keeps it editable", async () => {
-    apiMock.get.mockResolvedValue(res(settings));
+    serveSettings(settings);
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
     const fields: [RegExp, string][] = [
@@ -1347,5 +1357,25 @@ describe("SettingsPage — what the token, sign-in and notification settings do"
       expect(field).toHaveAccessibleDescription(text);
       expect(field).toBeEnabled();
     }
+  });
+});
+
+// B-01: `PUT /settings` replaces the tenant's override, so a save must carry
+// every stored member the form has no control for.
+describe("SettingsPage — a save keeps the stored override", () => {
+  it("keeps every member of the override through an unrelated save", async () => {
+    const stored = fullStoredOverride();
+    serveSettings(settings, stored);
+    apiMock.put.mockResolvedValue(res(settings));
+    renderWithProviders(<SettingsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
+    await userEvent.click(screen.getByLabelText("Require symbol"));
+    await userEvent.click(screen.getByRole("button", { name: "Save Settings" }));
+
+    await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
+    const body = apiMock.put.mock.calls[0][1] as Record<string, unknown>;
+    expect(Object.keys(stored).filter((k) => !(k in body))).toEqual([]);
+    expect(body.a_member_newer_than_this_console).toBe("kept");
+    expect(body.require_symbols).toBe(true);
   });
 });

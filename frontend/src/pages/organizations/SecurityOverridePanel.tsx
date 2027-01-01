@@ -160,61 +160,71 @@ function formFromEffective(s: SecuritySettings): FormState {
   };
 }
 
+/** The override members each group takes over. */
+const GROUP_KEYS: Record<
+  keyof OverrideGroups,
+  (keyof TenantSettingsOverride)[]
+> = {
+  password: [
+    "min_length",
+    "require_uppercase",
+    "require_lowercase",
+    "require_digits",
+    "require_symbols",
+    "password_history_count",
+    "hibp_check_enabled",
+  ],
+  mfa: ["mfa_enforced", "mfa_challenge_lifetime_secs"],
+  lockout: [
+    "max_failed_login_attempts",
+    "lockout_duration_secs",
+    "lockout_backoff_multiplier",
+    "max_lockout_duration_secs",
+  ],
+  token: ["access_token_lifetime_secs", "refresh_token_lifetime_secs"],
+  emailVerification: [
+    "email_verification_required",
+    "email_verification_grace_period_hours",
+  ],
+  certificate: ["default_cert_validity_days", "max_cert_validity_days"],
+  notification: ["admin_notifications_enabled"],
+  opaque: ["opaque_mode", "opaque_suite", "opaque_ksf"],
+  privacy: ["deletion_grace_period_days"],
+  dcr: [
+    "dynamic_registration",
+    "dcr_allowed_scopes",
+    "dcr_allowed_redirect_hosts",
+    "external_client_allowed_resources",
+    "dcr_max_clients",
+    "dcr_unused_client_ttl_days",
+  ],
+  // One key, because the posture is one object: `Option<CimdPolicy>`.
+  cimd: ["cimd"],
+  serverNames: ["server_cert_allowed_names"],
+  surfaces: ["saml_idp_enabled", "ssf_enabled"],
+};
+
 /** Which groups the stored override actually touches. */
 function groupsFromOverride(o: TenantSettingsOverride): OverrideGroups {
-  return {
-    password:
-      o.min_length !== undefined ||
-      o.require_uppercase !== undefined ||
-      o.require_lowercase !== undefined ||
-      o.require_digits !== undefined ||
-      o.require_symbols !== undefined ||
-      o.password_history_count !== undefined ||
-      o.hibp_check_enabled !== undefined,
-    mfa:
-      o.mfa_enforced !== undefined ||
-      o.mfa_challenge_lifetime_secs !== undefined,
-    lockout:
-      o.max_failed_login_attempts !== undefined ||
-      o.lockout_duration_secs !== undefined ||
-      o.lockout_backoff_multiplier !== undefined ||
-      o.max_lockout_duration_secs !== undefined,
-    token:
-      o.access_token_lifetime_secs !== undefined ||
-      o.refresh_token_lifetime_secs !== undefined,
-    emailVerification:
-      o.email_verification_required !== undefined ||
-      o.email_verification_grace_period_hours !== undefined,
-    certificate:
-      o.default_cert_validity_days !== undefined ||
-      o.max_cert_validity_days !== undefined,
-    notification: o.admin_notifications_enabled !== undefined,
-    opaque:
-      o.opaque_mode !== undefined ||
-      o.opaque_suite !== undefined ||
-      o.opaque_ksf !== undefined,
-    privacy: o.deletion_grace_period_days !== undefined,
-    dcr:
-      o.dynamic_registration !== undefined ||
-      o.dcr_allowed_scopes !== undefined ||
-      o.dcr_allowed_redirect_hosts !== undefined ||
-      o.external_client_allowed_resources !== undefined ||
-      o.dcr_max_clients !== undefined ||
-      o.dcr_unused_client_ttl_days !== undefined,
-    // One key, because the posture is one object: `Option<CimdPolicy>`.
-    cimd: o.cimd !== undefined,
-    serverNames: o.server_cert_allowed_names !== undefined,
-    surfaces:
-      o.saml_idp_enabled !== undefined || o.ssf_enabled !== undefined,
-  };
+  const groups = { ...NO_GROUPS };
+  for (const group of Object.keys(GROUP_KEYS) as (keyof OverrideGroups)[]) {
+    groups[group] = GROUP_KEYS[group].some((key) => o[key] !== undefined);
+  }
+  return groups;
 }
 
-/** Build the sparse payload: only the checked groups' fields are sent. */
+/**
+ * The override to PUT: the stored one, without the members of any group, plus
+ * the fields of the checked groups. The request replaces the override, so a
+ * member no group shows has to be sent back as stored.
+ */
 function overrideFromForm(
+  stored: TenantSettingsOverride | null,
   form: FormState,
   groups: OverrideGroups
 ): TenantSettingsOverride {
-  const out: TenantSettingsOverride = {};
+  const out: TenantSettingsOverride = { ...stored };
+  for (const key of Object.values(GROUP_KEYS).flat()) delete out[key];
   if (groups.password) {
     out.min_length = form.min_length;
     out.require_uppercase = form.require_uppercase;
@@ -412,6 +422,7 @@ export function TenantSecurityOverridePanel({
   const {
     data: override,
     isLoading: overrideLoading,
+    isFetching: overrideFetching,
     isError,
     error: loadError,
   } = useQuery({
@@ -435,7 +446,9 @@ export function TenantSecurityOverridePanel({
   const seeded = useRef(false);
 
   useEffect(() => {
-    if (seeded.current || overrideLoading || effectiveLoading) return;
+    // `override` is undefined while loading and after a failed load: seeding
+    // then would leave every group unticked, and the next save would drop them.
+    if (seeded.current || override === undefined || effectiveLoading) return;
     if (!effective) return;
     seeded.current = true;
     // Seeding an editable form from server data is a one-shot copy, not a derived
@@ -447,7 +460,7 @@ export function TenantSecurityOverridePanel({
     // oxlint-disable-next-line react/set-state-in-effect
     setForm(formFromEffective(effective));
     setGroups(override ? groupsFromOverride(override) : NO_GROUPS);
-  }, [override, effective, overrideLoading, effectiveLoading]);
+  }, [override, effective, effectiveLoading]);
 
   function setField<K extends keyof FormState>(k: K, v: FormState[K]) {
     setForm((prev) => (prev ? { ...prev, [k]: v } : prev));
@@ -492,18 +505,18 @@ export function TenantSecurityOverridePanel({
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError("");
-    if (!form) return;
-    saveMutation.mutate(overrideFromForm(form, groups));
+    // Refused while the stored override is reloading or failed to load.
+    if (!form || override === undefined || overrideFetching) return;
+    saveMutation.mutate(overrideFromForm(override, form, groups));
   }
 
-  if (overrideLoading || effectiveLoading || !form) {
-    return (
-      <div className="glass-card animate-pulse space-y-3" aria-busy="true">
-        <div className="h-4 bg-white/10 rounded w-1/3" />
-        <div className="h-4 bg-white/10 rounded w-1/2" />
-      </div>
-    );
-  }
+  const skeleton = (
+    <div className="glass-card animate-pulse space-y-3" aria-busy="true">
+      <div className="h-4 bg-white/10 rounded w-1/3" />
+      <div className="h-4 bg-white/10 rounded w-1/2" />
+    </div>
+  );
+  if (overrideLoading || effectiveLoading) return skeleton;
 
   // As in the email panel: a failed load must not render as "nothing is
   // overridden". This is also what a cross-tenant view looks like — the
@@ -519,6 +532,7 @@ export function TenantSecurityOverridePanel({
       />
     );
   }
+  if (!form) return skeleton;
 
 
   // T21.5 — the card renders each refusal under the field it names; this is
@@ -990,7 +1004,9 @@ export function TenantSecurityOverridePanel({
           <div className="flex items-center gap-2">
             <Button
               type="submit"
-              disabled={saveMutation.isPending || cimdRefused}
+              disabled={
+                saveMutation.isPending || cimdRefused || overrideFetching
+              }
             >
               {saveMutation.isPending && (
                 <Loader2 size={14} className="animate-spin" />

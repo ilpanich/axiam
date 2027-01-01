@@ -637,6 +637,7 @@ impl RouteFixture {
                 registered_with_initial_access_token: false,
                 ciba: Default::default(),
                 default_idp: None,
+                id_token_signed_response_alg: None,
             })
             .await
             .unwrap();

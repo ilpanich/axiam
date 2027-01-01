@@ -70,9 +70,9 @@ must do it, and often new SDK versions too.
 
 | Family | Registry ids | What an attacker gains | By configuration today | Needs a release | Still exposed afterwards |
 |---|---|---|---|---|---|
-| Ed25519 | `jwt-signing`, `client-jws`, `federation-id-token`, `tls-peer-signature`, `x509-issuance`, `x509-chain-signature`, `pgp-signature` | Tokens for any principal; client assertions; certificates | Cut off access ([3.1](#31-jwt-signing)); clients and CAs move to another algorithm | AXIAM's own tokens (there is no second JWT algorithm, [#1109](https://github.com/ilpanich/axiam/issues/1109) is postponed) | Anything a resource server accepted on the strength of a forged token |
+| Ed25519 | `jwt-signing`, `client-jws`, `federation-id-token`, `tls-peer-signature`, `x509-issuance`, `x509-chain-signature`, `pgp-signature` | Tokens for any principal; client assertions; certificates | Cut off access ([3.1](#31-jwt-signing)); tokens, clients and CAs move to another algorithm | SDKs and services that accept `EdDSA` only; AXIAM's own tokens can move to ES384 | Anything a resource server accepted on the strength of a forged token |
 | RSA (PKCS#1 v1.5, PSS) | `client-jws`, `federation-id-token`, `fido-metadata`, `webauthn`, `saml-signature-in`, `saml-signature-out`, `x509-issuance`, `x509-chain-signature`, `tls-peer-signature`, `tls-cipher-suites`, `pgp-signature`, `pgp-session-key` | Forged SAML assertions, ID tokens, certificates; reading OpenPGP exports | Move clients, CAs and OpenPGP signing keys off RSA; stop encrypted exports; narrow or disable providers; turn the SAML identity provider off | SAML signing (RSA only), incoming SAML algorithms, the metadata signature | Signatures already relied on; exported files |
-| ECDSA | `client-jws`, `federation-id-token`, `apple-client-secret`, `webauthn`, `saml-signature-in`, `x509-issuance`, `x509-ec-signature`, `x509-chain-signature`, `tls-peer-signature` | As above, for ECDSA keys; passkey sign-in as the user | Move clients and CAs; remove passkeys | Which passkey algorithms are offered; Sign in with Apple | Passkeys registered again with the same algorithm |
+| ECDSA | `jwt-signing` (with a P-384 key), `client-jws`, `federation-id-token`, `apple-client-secret`, `webauthn`, `saml-signature-in`, `x509-issuance`, `x509-ec-signature`, `x509-chain-signature`, `tls-peer-signature` | As above, for ECDSA keys; passkey sign-in as the user | Move clients and CAs; remove passkeys | Which passkey algorithms are offered; Sign in with Apple | Passkeys registered again with the same algorithm |
 | SHA-256 as a plain digest | `jwt-key-id`, `native-login-nonce`, `pkce`, `jwk-thumbprint`, `dpop-access-token-hash`, `stored-token-digest`, `revocation-feed`, `content-digest`, `erased-email-placeholder`, `certificate-fingerprint`, `x509-key-identifier`, `client-secret-hash` (old rows) | With preimages: certificate or key substitution, use of copied token digests | Protect the database; end sessions | All of it | Copies of the database |
 | SHA-1 | `breached-password-lookup`, `totp`, `saml-signature-in` (opt-in), `x509-chain-signature`, `x509-key-identifier`, `pgp-encryption` (integrity), `saml-test-support` | Collisions: forged SAML or certificate signatures made with SHA-1 | Keep `allow_sha1_signatures` off; turn off the breached-password check | SHA-1 certificate chains, TOTP, OpenPGP exports | Old exports |
 | HMAC, HKDF | `totp`, `client-secret-hash`, `webhook-signature-v1`, `webhook-signature-v2`, `amqp-signature`, `amqp-key-derivation`, `saml-pairwise-id`, `audit-pseudonym`, `ciba-hint-cap`, `opaque-decoy`, `at-rest-key-id` | Forged webhooks or broker messages; recovered MAC keys | Change the keys; receivers require `v2`; restrict the broker | The MAC itself | Messages already accepted |
@@ -105,7 +105,8 @@ in each tenant that has overrides.
 ### 3.1 JWT signing
 
 `jwt-signing`, `jwt-key-id`. AXIAM signs access, ID, logout and internal tokens
-with one Ed25519 key pair.
+with one key pair: Ed25519 (`EdDSA`, the default) or P-384 (`ES384`, since 1.10).
+A second pair of the other algorithm can sign for the clients that registered it.
 
 **If one key is exposed or recovered**, follow
 [If the private key leaked](../deployment/README.md#if-the-private-key-leaked).
@@ -113,8 +114,15 @@ It has the preconditions, the steps and the checks. Do not use the gentle
 rollover for this case. Everybody signs in again, and services that verify
 tokens locally must drop their cached key set.
 
-**If Ed25519 itself is broken**, there is no second algorithm. It needs a new
-AXIAM release, and new SDKs, which accept `EdDSA` only. Until then:
+**If Ed25519 itself is broken**, move to a P-384 key
+([Signing with ES384](../deployment/README.md#signing-with-es384)), or to an
+Ed25519 key if ECDSA is broken. Not with the gentle order described there, which
+keeps the old key accepted: write the new pair as in the leaked-key case, with
+no `second`, `next` or `previous` key of the broken algorithm, and clear
+`id_token_signed_response_alg` on the clients that name it. Every service and
+SDK that verifies AXIAM's tokens itself must accept the other algorithm; one
+that does not refuses every token until it is updated. While you prepare, or if
+your verifiers cannot move yet:
 
 1. **Restrict who can reach AXIAM and the services that accept its tokens.**
    Firewall, reverse proxy, VPN, the NetworkPolicies of the
@@ -238,7 +246,7 @@ derived from the pepper. Rows from before that form are plain SHA-256.
 - **Affected:** applications need the new secret or `client_id`; users may be
   asked to consent again.
 
-**Client signatures** (`client-jws`: PS256, ES256, EdDSA for `private_key_jwt`,
+**Client signatures** (`client-jws`: PS256, ES256, EdDSA, ES384 for `private_key_jwt`,
 DPoP and signed CIBA requests). The accepted list is compiled in. But AXIAM
 verifies an assertion against the keys **you registered**: replace the `jwks` of
 each client (or what its `jwks_uri` serves) with keys of a sound type, and

@@ -22,6 +22,7 @@
 
 use axiam_auth::config::AuthConfig;
 use axiam_auth::error::AuthError;
+use axiam_core::models::oauth2_client::TokenSigningAlg;
 use chrono::Utc;
 use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
@@ -75,12 +76,16 @@ fn logout_events() -> Map<String, Value> {
 /// forbids the claim, and its presence is the documented way an attacker
 /// replays an ID token as a logout token. Making it un-passable is stronger
 /// than remembering not to pass it.
+///
+/// `signing_alg` is the client's `id_token_signed_response_alg`, which decides
+/// for logout tokens too (§2.6).
 pub fn issue_logout_token(
     issuer: &str,
     client_id: &str,
     session_id: Uuid,
     user_id: Uuid,
     config: &AuthConfig,
+    signing_alg: Option<TokenSigningAlg>,
 ) -> Result<String, AuthError> {
     let now = Utc::now().timestamp();
     let claims = LogoutTokenClaims {
@@ -98,7 +103,7 @@ pub fn issue_logout_token(
     // recommends, so no verifier of another AXIAM token kind can mistake it
     // for its own. #880 (contract 1.69) — and naming its JWKS `kid`, because a
     // relying party selects the verification key by it.
-    axiam_auth::token::sign_logout_token(&claims, config)
+    axiam_auth::token::sign_logout_token(&claims, signing_alg, config)
 }
 
 /// The parts of an `id_token_hint` the end-session endpoint acts on.
@@ -199,6 +204,8 @@ mod tests {
     use axiam_auth::token::validate_access_token;
     use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 
+    use crate::jwt_forgeries;
+
     // Test-only Ed25519 keypair with no real-world value; the same fixed pair
     // the crate's other suites use, so no dev-dependency on a key generator.
     // nosemgrep
@@ -250,7 +257,8 @@ mod tests {
         let cfg = test_config();
         let sid = Uuid::new_v4();
         let sub = Uuid::new_v4();
-        let t = issue_logout_token("https://id.test.example", "rp-1", sid, sub, &cfg).unwrap();
+        let t =
+            issue_logout_token("https://id.test.example", "rp-1", sid, sub, &cfg, None).unwrap();
         let c = decode(&t, &cfg, "rp-1");
 
         // The RP is required to check this; an empty or differently-keyed
@@ -271,6 +279,7 @@ mod tests {
             Uuid::new_v4(),
             Uuid::new_v4(),
             &cfg,
+            None,
         )
         .unwrap();
         let header = jsonwebtoken::decode_header(&t).unwrap();
@@ -290,6 +299,7 @@ mod tests {
             Uuid::new_v4(),
             Uuid::new_v4(),
             &cfg,
+            None,
         )
         .unwrap();
         let header = jsonwebtoken::decode_header(&t).unwrap();
@@ -323,8 +333,15 @@ mod tests {
             ..test_config()
         };
         let sid = Uuid::new_v4();
-        let t = issue_logout_token("https://id.test.example", "rp-1", sid, Uuid::new_v4(), &cfg)
-            .unwrap();
+        let t = issue_logout_token(
+            "https://id.test.example",
+            "rp-1",
+            sid,
+            Uuid::new_v4(),
+            &cfg,
+            None,
+        )
+        .unwrap();
 
         // What the endpoint serves.
         let served = serde_json::to_value(published(&cfg)).unwrap();
@@ -372,6 +389,7 @@ mod tests {
             Uuid::new_v4(),
             Uuid::new_v4(),
             &cfg,
+            None,
         )
         .unwrap();
         for typ in [Some("at+jwt"), Some("JWT"), None] {
@@ -407,6 +425,7 @@ mod tests {
             Uuid::new_v4(),
             Uuid::new_v4(),
             &cfg,
+            None,
         )
         .unwrap();
         let payload = t.split('.').nth(1).unwrap();
@@ -425,8 +444,15 @@ mod tests {
     fn logout_token_always_names_the_session() {
         let cfg = test_config();
         let sid = Uuid::new_v4();
-        let t = issue_logout_token("https://id.test.example", "rp-1", sid, Uuid::new_v4(), &cfg)
-            .unwrap();
+        let t = issue_logout_token(
+            "https://id.test.example",
+            "rp-1",
+            sid,
+            Uuid::new_v4(),
+            &cfg,
+            None,
+        )
+        .unwrap();
         // `sub` alone would tell the RP to end every session it holds for the
         // user, which is not what happened.
         assert_eq!(decode(&t, &cfg, "rp-1").sid, sid.to_string());
@@ -441,6 +467,7 @@ mod tests {
             Uuid::new_v4(),
             Uuid::new_v4(),
             &cfg,
+            None,
         )
         .unwrap();
         let c = decode(&t, &cfg, "rp-1");
@@ -455,8 +482,10 @@ mod tests {
         let cfg = test_config();
         let sid = Uuid::new_v4();
         let sub = Uuid::new_v4();
-        let a = issue_logout_token("https://id.test.example", "rp-1", sid, sub, &cfg).unwrap();
-        let b = issue_logout_token("https://id.test.example", "rp-1", sid, sub, &cfg).unwrap();
+        let a =
+            issue_logout_token("https://id.test.example", "rp-1", sid, sub, &cfg, None).unwrap();
+        let b =
+            issue_logout_token("https://id.test.example", "rp-1", sid, sub, &cfg, None).unwrap();
         assert_ne!(decode(&a, &cfg, "rp-1").jti, decode(&b, &cfg, "rp-1").jti);
     }
 
@@ -472,6 +501,7 @@ mod tests {
             Uuid::new_v4(),
             Uuid::new_v4(),
             &cfg,
+            None,
         )
         .unwrap();
         assert!(validate_access_token(&t, &cfg).is_err());
@@ -594,6 +624,7 @@ mod tests {
             &cfg,
             Some(sid),
             &axiam_auth::token::IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
         assert!(decode_id_token_hint(&id, &cfg).is_some());
@@ -685,6 +716,7 @@ mod tests {
                 acr: Some("urn:axiam:acr:mfa".into()),
                 amr: vec!["pwd".into(), "otp".into()],
             },
+            None,
         )
         .unwrap();
         let hint = decode_id_token_hint(&id, &cfg).expect("a real ID token");
@@ -711,6 +743,7 @@ mod tests {
             &expired_cfg,
             Some(sid),
             &axiam_auth::token::IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(1100));
@@ -734,6 +767,7 @@ mod tests {
             &cfg,
             Some(Uuid::new_v4()),
             &axiam_auth::token::IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
         let other = AuthConfig {
@@ -752,15 +786,14 @@ mod tests {
 
     /// Two replicas around a change of the signing key (#1104): `.0` before the
     /// switch (the new key announced), `.1` after it (the old key kept).
-    fn around_a_key_change() -> (AuthConfig, AuthConfig) {
-        let new = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    fn around_a_key_change(new: jwt_forgeries::Pair) -> (AuthConfig, AuthConfig) {
         let before = AuthConfig {
-            jwt_next_public_keys_pem: new.public_key_pem(),
+            jwt_next_public_keys_pem: new.1.clone(),
             ..test_config()
         };
         let after = AuthConfig {
-            jwt_private_key_pem: new.serialize_pem(),
-            jwt_public_key_pem: new.public_key_pem(),
+            jwt_private_key_pem: new.0,
+            jwt_public_key_pem: new.1.clone(),
             jwt_previous_public_keys_pem: TEST_PUBLIC_KEY_PEM.into(),
             ..test_config()
         };
@@ -777,6 +810,7 @@ mod tests {
             cfg,
             Some(Uuid::new_v4()),
             &axiam_auth::token::IdTokenEvidence::NONE,
+            None,
         )
         .unwrap()
     }
@@ -787,13 +821,21 @@ mod tests {
     /// announcement before the switch.
     #[test]
     fn id_and_logout_tokens_verify_under_the_key_set_of_either_replica() {
-        let (before, after) = around_a_key_change();
+        // #1109 — also when the change is one of the algorithm.
+        either_replica_verifies(jwt_forgeries::ed25519());
+        either_replica_verifies(jwt_forgeries::p384());
+    }
+
+    fn either_replica_verifies(new: jwt_forgeries::Pair) {
+        let (before, after) = around_a_key_change(new);
         let verifies = |token: &str, cfg: &AuthConfig| {
             let jwks: jsonwebtoken::jwk::JwkSet =
                 serde_json::from_value(serde_json::to_value(published(cfg)).unwrap()).unwrap();
             let kid = jsonwebtoken::decode_header(token).unwrap().kid.unwrap();
             jwks.find(&kid).is_some_and(|jwk| {
-                let mut v = Validation::new(Algorithm::EdDSA);
+                // The JWK's own algorithm, as a relying party must.
+                let alg = crate::jose::algorithm_for_key(jwk).unwrap();
+                let mut v = Validation::new(alg);
                 v.set_audience(&["rp-1"]);
                 jsonwebtoken::decode::<Value>(token, &DecodingKey::from_jwk(jwk).unwrap(), &v)
                     .is_ok()
@@ -806,6 +848,7 @@ mod tests {
                 Uuid::new_v4(),
                 Uuid::new_v4(),
                 issuer,
+                None,
             )
             .unwrap();
             for token in [id_token(issuer), logout] {
@@ -818,11 +861,38 @@ mod tests {
         assert!(!verifies(&id_token(&before), &finished));
     }
 
+    /// #1109 — neither reader of an `id_token_hint` lets the token choose its
+    /// algorithm, with either key as the active one.
+    #[test]
+    fn no_forged_hint_is_read() {
+        let (ed, ec) = (jwt_forgeries::ed25519(), jwt_forgeries::p384());
+        for (active, second) in [(&ed, &ec), (&ec, &ed)] {
+            let cfg = AuthConfig {
+                jwt_private_key_pem: active.0.clone(),
+                jwt_public_key_pem: active.1.clone(),
+                jwt_second_private_key_pem: second.0.clone(),
+                jwt_second_public_key_pem: second.1.clone(),
+                ..test_config()
+            };
+            let ciba = |hint: &str| {
+                let issuers = ["https://id.test.example".to_owned()];
+                crate::ciba::verify_id_token_hint(hint, &cfg, "rp-1", &issuers).is_ok()
+            };
+            let genuine = id_token(&cfg);
+            assert!(decode_id_token_hint(&genuine, &cfg).is_some() && ciba(&genuine));
+            let second_kid = &published(&cfg).keys[1].kid;
+            for (what, forged) in jwt_forgeries::forgeries(&genuine, active, second, second_kid) {
+                assert!(decode_id_token_hint(&forged, &cfg).is_none(), "{what}");
+                assert!(!ciba(&forged), "{what}");
+            }
+        }
+    }
+
     /// A hint of the previous key is read while the key is configured, past its
     /// end date too; without the key it is no hint. CIBA reads it alike.
     #[test]
     fn a_hint_of_the_previous_key_is_read_while_the_key_is_configured() {
-        let (before, after) = around_a_key_change();
+        let (before, after) = around_a_key_change(jwt_forgeries::ed25519());
         let hint = id_token(&before);
         let ciba = |cfg: &AuthConfig| {
             crate::ciba::verify_id_token_hint(

@@ -266,6 +266,25 @@ sign-in: a first provider sign-in whose address already has an account carries a
 codes and the changed legacy `/api/v1/federation/oidc/authorize` pair:
 [`federation-account-linking.md`](federation-account-linking.md).
 
+## Signature algorithms of AXIAM's tokens
+
+AXIAM signs with `EdDSA` (an Ed25519 key) unless the operator configured a P-384
+key, which signs `ES384`. Discovery lists what the deployment signs in
+`id_token_signing_alg_values_supported`, its default first, and the key set has
+one entry per key: `kty: "OKP"` with `x`, or `kty: "EC"`, `crv: "P-384"` with `x`
+and `y`.
+
+A client can register `id_token_signed_response_alg` (`EdDSA` or `ES384`) for its
+ID and logout tokens: `POST` and `PUT /api/v1/oauth2-clients`, dynamic
+registration and client metadata documents take it. A value that no key of the
+deployment signs is refused. An empty string in the `PUT` clears it. If the
+operator later removes that key, the token endpoint answers the client with
+`unauthorized_client` instead of using another algorithm. Access tokens and
+security event tokens always have the deployment's default.
+
+Verify with the algorithm of the published key the `kid` names, never with the
+one the token's header asks for, and skip keys of a type you do not know.
+
 ## Choosing the sign-in provider on the authorization endpoint
 
 `GET /oauth2/authorize` and the body of `POST /oauth2/par` accept AXIAM's

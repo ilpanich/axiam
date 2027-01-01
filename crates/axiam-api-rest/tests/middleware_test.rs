@@ -93,6 +93,8 @@ fn test_auth_config(lifetime: u64) -> AuthConfig {
         webauthn_rp_origin: "http://localhost:8090".into(),
         webauthn_rp_name: "AXIAM-Test".into(),
         jwt_keyring: None,
+        jwt_second_private_key_pem: String::new(),
+        jwt_second_public_key_pem: String::new(),
         jwt_next_public_keys_pem: String::new(),
         jwt_previous_public_keys_pem: String::new(),
         jwt_previous_keys_until: String::new(),
@@ -610,6 +612,7 @@ async fn a_logout_token_is_not_a_bearer_access_token() {
                     Uuid::new_v4(),
                     Uuid::new_v4(),
                     &config,
+                    None,
                 )
                 .unwrap()
             })

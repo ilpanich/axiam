@@ -7,7 +7,7 @@ use axiam_core::models::ciba::{
 };
 use axiam_core::models::oauth2_client::{
     AuthnRequestParamsMode, ClientAuthMethod, ClientProfile, CreateOAuth2Client, ManagedBy,
-    OAuth2Client, UpdateOAuth2Client,
+    OAuth2Client, TokenSigningAlg, UpdateOAuth2Client,
 };
 use axiam_core::repository::{
     AuditLogRepository, DeviceGrantRepository, OAuth2ClientRepository, PaginatedResult, Pagination,
@@ -178,7 +178,7 @@ pub struct CreateOAuth2ClientRequest {
     /// loopback or internal host).
     #[serde(default)]
     pub backchannel_client_notification_endpoint: Option<String>,
-    /// G-7 — CIBA Core §4: `PS256`, `ES256` or `EdDSA`. When set, every
+    /// G-7 — CIBA Core §4: `PS256`, `ES256`, `EdDSA` or `ES384`. When set, every
     /// backchannel authentication request must be a signed `request` JWT under
     /// this algorithm, verified against `jwks` or `jwks_uri` (exactly one is
     /// required; an inline `jwks` must hold a key of the algorithm). Required
@@ -200,6 +200,13 @@ pub struct CreateOAuth2ClientRequest {
     /// provider chooser is shown), never an error. Omit for none.
     #[serde(default)]
     pub default_idp: Option<Uuid>,
+    /// #1109 — OIDC Dynamic Client Registration §2: the algorithm of this
+    /// client's ID and logout tokens, `EdDSA` or `ES384`. `400` unless a key of
+    /// this deployment signs it (`id_token_signing_alg_values_supported`). Omit
+    /// for the deployment's own choice. When the deployment later stops signing
+    /// it, the client's grants are refused with `unauthorized_client`.
+    #[serde(default)]
+    pub id_token_signed_response_alg: Option<String>,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -255,6 +262,8 @@ pub struct UpdateOAuth2ClientRequest {
     #[serde(default, deserialize_with = "super::directory::double_option")]
     #[schema(value_type = Option<Uuid>, nullable)]
     pub default_idp: Option<Option<Uuid>>,
+    /// #1109 — see the create DTO. `""` clears.
+    pub id_token_signed_response_alg: Option<String>,
 }
 
 /// OAuth2 client response -- omits client_secret_hash.
@@ -339,6 +348,10 @@ pub struct OAuth2ClientResponse {
     /// authorization endpoint.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_idp: Option<Uuid>,
+    /// #1109 — the algorithm of this client's ID and logout tokens; absent when
+    /// it has none registered and gets the deployment's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id_token_signed_response_alg: Option<TokenSigningAlg>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -379,6 +392,7 @@ impl From<OAuth2Client> for OAuth2ClientResponse {
                 .backchannel_authentication_request_signing_alg,
             require_par: c.require_par,
             default_idp: c.default_idp,
+            id_token_signed_response_alg: c.id_token_signed_response_alg,
             created_at: c.created_at,
             updated_at: c.updated_at,
         }
@@ -487,6 +501,18 @@ fn validate_ciba(
 ) -> Result<CibaClientMetadata, AxiamApiError> {
     axiam_oauth2::ciba::validate_client_registration(view)
         .map_err(|e| validation_err(e.to_string()))
+}
+
+/// #1109 — read `id_token_signed_response_alg`, which may name only an algorithm
+/// a key of this deployment signs. `""` is none.
+fn id_token_alg<C: Connection + Clone>(
+    raw: Option<&str>,
+    state: &AppState<C>,
+) -> Result<Option<TokenSigningAlg>, AxiamApiError> {
+    use axiam_oauth2::id_token_alg::{ensure_available, parse};
+    let alg = parse(raw).map_err(validation_err)?;
+    ensure_available(alg, &state.auth_config).map_err(validation_err)?;
+    Ok(alg)
 }
 
 /// G-B (#817), T-494 — refuse a `default_idp` that names no provider the
@@ -1035,6 +1061,10 @@ pub async fn create<C: Connection + Clone>(
         registered_with_initial_access_token: false,
         ciba,
         default_idp: req.default_idp,
+        id_token_signed_response_alg: id_token_alg(
+            req.id_token_signed_response_alg.as_deref(),
+            &state,
+        )?,
     };
 
     // G-B (#817), T-494 — the registration decides which provider is the
@@ -1079,6 +1109,7 @@ pub async fn create<C: Connection + Clone>(
             "token_endpoint_auth_method": client.token_endpoint_auth_method.as_str(),
             "profile": client.profile,
             "default_idp": client.default_idp,
+            "id_token_signed_response_alg": client.id_token_signed_response_alg,
         }),
     )
     .await;
@@ -1481,6 +1512,11 @@ pub async fn update<C: Connection + Clone>(
         allowed_resources,
         ciba,
         default_idp: req.default_idp,
+        id_token_signed_response_alg: req
+            .id_token_signed_response_alg
+            .as_deref()
+            .map(|raw| id_token_alg(Some(raw), &state))
+            .transpose()?,
     };
 
     // G-B (#817), T-494 — the same rule as on create, on the update path
@@ -1791,6 +1827,10 @@ fn changed_client_fields(old: &OAuth2Client, new: &OAuth2Client) -> Vec<&'static
     );
     note(old.ciba != new.ciba, "ciba");
     note(old.default_idp != new.default_idp, "default_idp");
+    note(
+        old.id_token_signed_response_alg != new.id_token_signed_response_alg,
+        "id_token_signed_response_alg",
+    );
     out
 }
 

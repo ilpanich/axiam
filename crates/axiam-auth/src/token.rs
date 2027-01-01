@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use axiam_core::models::oauth2_client::TokenSigningAlg;
 use axiam_core::models::uma::RptPermission;
 
 use crate::config::AuthConfig;
@@ -728,7 +729,8 @@ pub const MAX_ACT_CHAIN_DEPTH: usize = 3;
 // Signing — one tail, one place (F4)
 // ---------------------------------------------------------------------------
 
-/// Sign `claims` with the deployment's active key, naming it in the header.
+/// Sign `claims` with the deployment's active key, naming it in the header, or
+/// with the key that signs `alg` where a client asked for one (#1109).
 ///
 /// Generic over the claim type so the ID token, whose claims are a different
 /// struct entirely, signs through the same path as the access tokens rather
@@ -740,21 +742,24 @@ pub const MAX_ACT_CHAIN_DEPTH: usize = 3;
 fn sign_claims<T: Serialize>(
     claims: &T,
     typ: &str,
+    alg: Option<TokenSigningAlg>,
     config: &AuthConfig,
 ) -> Result<String, AuthError> {
-    sign_with_header(claims, typ, true, config)
+    sign_with_header(claims, typ, true, alg, config)
 }
 
-/// The one encoder behind every token AXIAM signs: the active key, its
-/// algorithm, the given `typ` and, when `named`, the key's `kid`.
+/// The one encoder behind every token AXIAM signs: the key for `alg` (`None`:
+/// the active one), its algorithm, the given `typ` and, when `named`, the key's
+/// `kid`.
 fn sign_with_header<T: Serialize>(
     claims: &T,
     typ: &str,
     named: bool,
+    alg: Option<TokenSigningAlg>,
     config: &AuthConfig,
 ) -> Result<String, AuthError> {
     let ring = config.keyring()?;
-    let (key, private) = ring.signer()?;
+    let (key, private) = ring.signer(alg)?;
     let mut header = Header::new(key.public().algorithm());
     // SA-03 — every token names its kind; see `TYP_ACCESS_TOKEN`.
     header.typ = Some(typ.to_owned());
@@ -783,7 +788,7 @@ pub fn sign_purpose_token<T: Serialize>(
             "a purpose token cannot be typed {typ}"
         )));
     }
-    sign_with_header(claims, typ, false, config)
+    sign_with_header(claims, typ, false, None, config)
 }
 
 /// Sign an OIDC back-channel logout token (`typ: logout+jwt`) with the
@@ -800,11 +805,16 @@ pub fn sign_purpose_token<T: Serialize>(
 /// `typ` (refused by every access-token decoder here, and by CONTRACT §10.1
 /// rule 10) and its claim set, which carries no `tenant_id` or `org_id`
 /// (refused by [`AccessTokenClaims`] and by §10.1 rule 4).
+///
+/// `alg` is the client's `id_token_signed_response_alg`: a relying party
+/// verifies a logout token as it verifies an ID token (Back-Channel Logout 1.0
+/// §2.6).
 pub fn sign_logout_token<T: Serialize>(
     claims: &T,
+    alg: Option<TokenSigningAlg>,
     config: &AuthConfig,
 ) -> Result<String, AuthError> {
-    sign_claims(claims, TYP_LOGOUT_TOKEN, config)
+    sign_claims(claims, TYP_LOGOUT_TOKEN, alg, config)
 }
 
 /// Sign a security event token (`typ: secevent+jwt`) with the deployment key,
@@ -814,7 +824,7 @@ pub fn sign_security_event_token<T: Serialize>(
     claims: &T,
     config: &AuthConfig,
 ) -> Result<String, AuthError> {
-    sign_claims(claims, TYP_SECURITY_EVENT, config)
+    sign_claims(claims, TYP_SECURITY_EVENT, None, config)
 }
 
 /// The JWKS `kid` of the Ed25519 public key in `public_key_pem`, or `None` when
@@ -1218,11 +1228,11 @@ impl AccessTokenSpec {
     /// Mint and sign the token.
     pub fn issue(&self, config: &AuthConfig) -> Result<String, AuthError> {
         let claims = self.claims_at(config, Utc::now().timestamp())?;
-        sign_claims(&claims, TYP_ACCESS_TOKEN, config)
+        sign_claims(&claims, TYP_ACCESS_TOKEN, None, config)
     }
 }
 
-/// Issue a signed EdDSA (Ed25519) JWT access token.
+/// Issue a signed JWT access token.
 ///
 /// `jti` should be the `session.id` of the issuing session (pass
 /// `session.id.to_string()`). This enables stateless session revocation
@@ -1974,7 +1984,11 @@ pub struct IdTokenClaims {
     pub amr: Vec<String>,
 }
 
-/// Issue a signed OIDC ID token (EdDSA / Ed25519).
+/// Issue a signed OIDC ID token.
+///
+/// `signing_alg` is the client's registered `id_token_signed_response_alg`;
+/// `None` signs with the deployment's active key. An algorithm no key signs is
+/// an error, never a token of another algorithm (#1109).
 ///
 /// The token carries standard OIDC claims only. `tenant_id`, `org_id` and
 /// `email` are deliberately NOT among them — see [`IdTokenClaims::tenant_id`]
@@ -1997,6 +2011,7 @@ pub fn issue_id_token(
     config: &AuthConfig,
     session_id: Option<Uuid>,
     evidence: &IdTokenEvidence,
+    signing_alg: Option<TokenSigningAlg>,
 ) -> Result<String, AuthError> {
     let now = Utc::now().timestamp();
     let has_scope = |s: &str| scopes.iter().any(|sc| sc == s);
@@ -2026,10 +2041,10 @@ pub fn issue_id_token(
         amr: evidence.amr.clone(),
     };
 
-    sign_claims(&claims, TYP_ID_TOKEN, config)
+    sign_claims(&claims, TYP_ID_TOKEN, signing_alg, config)
 }
 
-/// Decode and verify an EdDSA JWT access token.
+/// Decode and verify a JWT access token.
 ///
 /// Audience validation: when `aud` is present it must be either
 /// [`AUD_USER`] or [`AUD_M2M`]. When `aud` is absent (pre-Phase-4 token)
@@ -2097,7 +2112,8 @@ fn decode_with_keyring<T: DeserializeOwned>(
 }
 
 /// The common tail of the two access-token decoders, which differ only in the
-/// `validation` they pass.
+/// `validation` they pass. The algorithm a `Validation` is made with decides
+/// nothing: the keyring puts the key's own in its place.
 fn verified_access_claims(
     token: &str,
     validation: &Validation,
@@ -2174,8 +2190,8 @@ pub fn decode_access_token(
 /// the whole of I3. That one is what AXIAM's own resource endpoints run, and it
 /// pins `aud` to [`AUD_USER`] or [`AUD_M2M`] so that a token minted for
 /// somebody else's MCP server is **refused** by AXIAM's own APIs. This one
-/// verifies everything else a token must satisfy — the EdDSA signature over
-/// AXIAM's own public key, the issuer, the expiry and the `nbf`/`iat`
+/// verifies everything else a token must satisfy — the signature under
+/// AXIAM's own public keys, the issuer, the expiry and the `nbf`/`iat`
 /// windows — and then treats `aud` as *data* to be reported rather than as a
 /// gate to be passed.
 ///
@@ -2557,6 +2573,8 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             webauthn_rp_origin: "http://localhost:8090".into(),
             webauthn_rp_name: "AXIAM-Test".into(),
             jwt_keyring: None,
+            jwt_second_private_key_pem: String::new(),
+            jwt_second_public_key_pem: String::new(),
             jwt_next_public_keys_pem: String::new(),
             jwt_previous_public_keys_pem: String::new(),
             jwt_previous_keys_until: String::new(),
@@ -2786,6 +2804,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             &config,
             None,
             &IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
 
@@ -2828,6 +2847,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             &config,
             None,
             &IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
 
@@ -2886,6 +2906,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             &config,
             Some(Uuid::new_v4()),
             &IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
 
@@ -2936,6 +2957,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
                 acr: Some("urn:axiam:acr:mfa".into()),
                 amr: vec!["pwd".into(), "otp".into(), "mfa".into()],
             },
+            None,
         )
         .unwrap();
 
@@ -2958,6 +2980,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
                 acr: None,
                 amr: vec![],
             },
+            None,
         )
         .unwrap();
         let partial = payload_of(&partial);
@@ -2992,6 +3015,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
                 &config,
                 None,
                 &evidence,
+                None,
             )
             .unwrap()
         };
@@ -3020,6 +3044,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             &config,
             None,
             &IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
 
@@ -3032,6 +3057,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             &config,
             None,
             &IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
 
@@ -3064,6 +3090,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             &config,
             None,
             &IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
         assert!(payload_of(&token_with).get("email").is_none());
@@ -3078,6 +3105,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             &config,
             None,
             &IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
         assert!(payload_of(&token_without).get("email").is_none());
@@ -3098,6 +3126,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             &config,
             None,
             &IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
         let c = decode_id_token(&token_with, &config);
@@ -3113,6 +3142,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             &config,
             None,
             &IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
         let c = decode_id_token(&token_without, &config);
@@ -4506,6 +4536,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             &config,
             None,
             &IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
         let header = jsonwebtoken::decode_header(&id).unwrap();

@@ -145,6 +145,7 @@ fn public_client(tenant_id: Uuid, name: &str, backchannel: Option<String>) -> Cr
         registered_with_initial_access_token: false,
         ciba: Default::default(),
         default_idp: None,
+        id_token_signed_response_alg: None,
     }
 }
 
@@ -1008,6 +1009,7 @@ async fn the_logout_token_iss_is_the_tenant_issuer() {
         &f.auth.for_tenant_path(f.a.id).expect("tenant paths are on"),
         Some(session_id),
         &axiam_auth::token::IdTokenEvidence::NONE,
+        None,
     )
     .unwrap();
 

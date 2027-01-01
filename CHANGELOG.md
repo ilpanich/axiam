@@ -187,6 +187,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   responses, `AuthnRequest`s and logout messages. Identity-provider metadata without a signing certificate is
   now also refused when it has an unquoted attribute value, a `<` inside a tag or a control character, which
   was never well-formed XML.
+- AXIAM can sign its tokens with ES384. A P-384 key pair in place of the Ed25519 one is enough, and a second pair
+  (`AXIAM__AUTH__JWT_SECOND_PRIVATE_KEY_PEM`, `AXIAM__AUTH__JWT_SECOND_PUBLIC_KEY_PEM`) signs beside it for the
+  clients that register `id_token_signed_response_alg` (admin API, DCR, CIMD). **EdDSA stays the default** and
+  nothing changes for a deployment that configures nothing. The key decides the algorithm, never the token's header. The
+  key set, discovery and the change from one algorithm to the other without a refused token are in the deployment
+  guide. ES384 is also accepted for client assertions, DPoP proofs and signed CIBA requests. A registered key whose
+  `use` is not `sig`, or whose `key_ops` lack `verify`, no longer verifies anything; a key registered for
+  encryption used to. `key_algorithm` of a new certificate and `algorithm` of a new OpenPGP key may be left out and default
+  to P-384 and RSA-4096, and Ed25519 shows a warning: NIST ends new signatures with it after 2027-12-31. Adds schema
+  migration v163 (#1109).
 
 ## [1.9.0] - 2026-12-31
 

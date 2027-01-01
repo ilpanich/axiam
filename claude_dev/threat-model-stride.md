@@ -742,6 +742,8 @@ A stolen refresh token grants indefinite re-authentication if it can be redeemed
 A verifier that honours the token's own alg header can be tricked into accepting alg=none or an HMAC token signed with the public key.
 
 > The verifier pins EdDSA (Ed25519) and rejects any other algorithm; the expected algorithm is never read from the token header.
+>
+> **Amended 2027-01-01 (TA-26, ilpanich/axiam#1109).** The key ring now holds keys of two algorithms, Ed25519 (`EdDSA`) and P-384 (`ES384`), so the verifier no longer pins one. The type of the key decides, and the header is never asked: the `kid` names a key, the key names its one algorithm, and a header that says anything else is refused. `kid` is a hash of the public key, and two keys with the same `kid` stop the start. `HS*` and `none` have no key they could use. Every verifier goes through the same ring (REST, gRPC, purpose tokens, introspection, `id_token_hint`, token exchange, logout and security event tokens). Tests give each kind forged tokens: the other key's `kid`, a header of the other algorithm, `HS256` over the public key, `none` (`no_verifier_lets_the_token_choose_its_algorithm`, `no_grpc_verifier_lets_a_token_choose_its_algorithm`, `the_bearer_check_lets_no_token_choose_its_algorithm`).
 
 **T-39 — Access token still valid after entitlement revocation**  
 `Token service EdDSA JWT + refresh rotation` (Process) · Elevation of privilege · Medium · Mitigated
@@ -821,6 +823,8 @@ If the shared counter cannot be read, the cross-replica limit cannot be evaluate
 The Ed25519 private key mints tokens for any subject in any tenant and cannot be detected by any downstream verifier.
 
 > Keys are loaded from Kubernetes Secrets, never from the image; JWKS publishes multiple key ids so rotation is non-breaking; rotate on a schedule and immediately on suspicion.
+>
+> **Amended 2027-01-01 (TA-26, ilpanich/axiam#1109).** A deployment may hold a second signing key, P-384 beside Ed25519 or the reverse. It has the same custody and the same weight: every verifier accepts what it signs.
 
 **T-48 — Tokens leaked through URLs, logs or Referer headers**  
 `access + refresh cookies` (Flow) · Information disclosure · Medium · Mitigated
@@ -1347,6 +1351,8 @@ A client that authenticates to several authorization servers signs an assertion 
 Both mechanisms verify a JWS the server did not mint. The classic forgeries are `alg: none` and RSA-public-key-as-HMAC-secret, and both are the same bug: the token told the verifier how to check the token. A verifier that reads `alg` from the JWS header lets an attacker choose the verification path.
 
 > `axiam_oauth2::jose` derives the algorithm from the **key material** — the registered JWK for an assertion, the embedded JWK for a proof — and then requires the header to agree with what the key already decided. A key declaring an `alg` inconsistent with its material is refused rather than reinterpreted. Only `PS256`, `ES256` and `EdDSA` are permitted; `RS256` and symmetric keys are refused explicitly. `none` is unreachable twice over: `jsonwebtoken::Algorithm` has no such variant, and the permitted list would not contain it if it did.
+>
+> **Amended 2027-01-01 (TA-26, ilpanich/axiam#1109, N-126).** `ES384` is permitted too, for a P-384 key and no other. A registered key was used whatever purpose it declared, so a key registered for encryption verified assertions; a key whose `use` is not `sig` or whose `key_ops` lack `verify` now verifies nothing, and a key with neither member stays accepted (`a_key_for_another_purpose_verifies_nothing`).
 
 **T-172 — DPoP proof replay**  
 `/oauth2/token (code, refresh, client credentials)` (Process) · Spoofing · High · Mitigated

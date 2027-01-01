@@ -458,6 +458,7 @@ recorded in any form.
 | `jwks` / `jwks_uri` | At most one, and required for `private_key_jwt`. A `jwks_uri` must be absolute `https`. |
 | `scope` | Space-delimited, within `dcr_allowed_scopes`. Omitted means no scopes. |
 | `client_name` | Optional. Shown on the consent screen, marked as unchecked, so give it one. |
+| `id_token_signed_response_alg` | Optional: `EdDSA` or `ES384`, and only one that discovery lists in `id_token_signing_alg_values_supported`. Anything else is `invalid_client_metadata`, without spending the initial access token. Left out, the client gets the deployment's default. Until 1.10.0 the member was ignored. |
 | `software_statement` | **Refused** with `invalid_software_statement`. |
 | everything else | Ignored, per RFC 7591 §2. `client_uri`, `logo_uri`, `contacts`, `tos_uri`, `policy_uri` and the localised `client_name#xx` forms all arrive from real clients and are dropped. |
 

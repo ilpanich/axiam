@@ -39,9 +39,10 @@ else here.
 | `<key>_previous` | 32-byte hex | **Optional**, for the `*_encryption_key` fields, `opaque_setup_key` and `opaque_session_key`, only while [that key is being changed](README.md#changing-an-encryption-key). Removed too early, what was still sealed with it can no longer be opened. Never minted; `just vault-seed` keeps it. |
 | `gdpr_pseudonym_pepper` | 32-byte hex | Existing audit pseudonyms stop linking to new ones; the audit trail breaks. |
 | `amqp_signing_key` | 32-byte hex | AMQP message signing is mandatory and has no unsigned path, so a release build **refuses to start** without it. Rotating it needs producers and consumers moved together. |
-| `jwt_public_key_pem` | Ed25519 PEM | Not secret, but a mismatched pair is a confusing outage. The server refuses to start with one. |
-| `jwt_next_public_keys_pem` | Ed25519 public PEM, one or more | **Optional**, only during a [rollover](README.md#rotating-the-jwt-signing-key). Replicas reject the tokens of the next key. Never minted; `just vault-seed` keeps it. |
-| `jwt_previous_public_keys_pem` | Ed25519 public PEM, one or more | **Optional**, only during a rollover. Tokens signed by the old key stop verifying. Never minted; `just vault-seed` keeps it. |
+| `jwt_public_key_pem` | Ed25519 or P-384 PEM | Not secret, but a mismatched pair is a confusing outage. The server refuses to start with one. |
+| `jwt_second_private_key_pem`, `jwt_second_public_key_pem` | PEM pair of the other algorithm | **Optional**, to [sign with ES384](README.md#signing-with-es384) beside EdDSA. Clients that registered its algorithm get no tokens. Never minted; `just vault-seed` keeps it. |
+| `jwt_next_public_keys_pem` | Public PEM, one or more | **Optional**, only during a [rollover](README.md#rotating-the-jwt-signing-key). Replicas reject the tokens of the next key. Never minted; `just vault-seed` keeps it. |
+| `jwt_previous_public_keys_pem` | Public PEM, one or more | **Optional**, only during a rollover. Tokens signed by the old key stop verifying. Never minted; `just vault-seed` keeps it. |
 
 `just vault-status` prints which of these your Vault holds — presence only,
 never values.

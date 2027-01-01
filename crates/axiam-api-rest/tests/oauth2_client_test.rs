@@ -722,6 +722,7 @@ async fn deleting_a_client_voids_its_device_grants_and_ciba_requests() {
                 registered_with_initial_access_token: false,
                 ciba: Default::default(),
                 default_idp: None,
+                id_token_signed_response_alg: None,
             },
             20,
         )
@@ -1916,6 +1917,7 @@ async fn an_update_that_does_not_touch_the_backchannel_logout_uri_leaves_a_legac
             registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         })
         .await
         .unwrap();
@@ -1992,6 +1994,7 @@ async fn seed_managed_client_holding(
             registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         })
         .await
         .unwrap();
@@ -2807,4 +2810,122 @@ async fn admin_put_of_a_logout_uri_outside_the_registration_policy_is_422_on_dcr
         })
     );
     assert_eq!(status, 200, "an admin row is not bounded");
+}
+
+// ---------------------------------------------------------------------------
+// #1109 — ES384 beside EdDSA
+// ---------------------------------------------------------------------------
+
+#[path = "../../axiam-auth/tests/support/jwt_forgeries.rs"]
+mod jwt_forgeries;
+
+fn with_second(mut auth: AuthConfig, second: &jwt_forgeries::Pair) -> AuthConfig {
+    auth.jwt_second_private_key_pem = second.0.clone();
+    auth.jwt_second_public_key_pem = second.1.clone();
+    auth
+}
+
+/// The REST bearer check takes a genuine token of either algorithm and none
+/// that chooses its own.
+#[actix_rt::test]
+async fn the_bearer_check_lets_no_token_choose_its_algorithm() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let (ed, ec) = (jwt_forgeries::ed25519(), jwt_forgeries::p384());
+    for (active, second) in [(&ed, &ec), (&ec, &ed)] {
+        let auth = with_second(
+            AuthConfig {
+                jwt_private_key_pem: active.0.clone(),
+                jwt_public_key_pem: active.1.clone(),
+                ..test_auth_config()
+            },
+            second,
+        );
+        let app = test_app!(db, auth);
+        let list = async |token: &str| {
+            let req = test::TestRequest::get()
+                .uri("/api/v1/oauth2-clients")
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .to_request();
+            match test::try_call_service(&app, req).await {
+                Ok(resp) => resp.status().as_u16(),
+                Err(e) => e.as_response_error().status_code().as_u16(),
+            }
+        };
+        let genuine = mint_token(&auth, user_id, tenant_id, org_id);
+        assert_eq!(list(&genuine).await, 200);
+        let ring = auth.keyring().unwrap();
+        let second_kid = ring.published(chrono::Utc::now()).nth(1).unwrap().kid();
+        for (what, forged) in jwt_forgeries::forgeries(&genuine, active, second, second_kid) {
+            assert_eq!(list(&forged).await, 401, "{what}");
+        }
+    }
+}
+
+/// An administrator registers `id_token_signed_response_alg`: only what a key
+/// of the deployment signs, and `""` clears it.
+#[actix_rt::test]
+async fn a_client_registers_only_an_algorithm_the_deployment_signs() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let plain = test_auth_config();
+    let both = with_second(plain.clone(), &jwt_forgeries::p384());
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&plain, user_id, tenant_id, org_id);
+    const ALG: &str = "id_token_signed_response_alg";
+    let (without, with) = (test_app!(db, plain), test_app!(db, both));
+    macro_rules! send {
+        ($app:expr, $verb:ident, $uri:expr, $body:expr) => {{
+            let req = test::TestRequest::$verb()
+                .uri($uri)
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+                .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+                .set_json($body)
+                .to_request();
+            let resp = test::call_service(&$app, req).await;
+            let status = resp.status().as_u16();
+            let body: serde_json::Value = test::read_body_json(resp).await;
+            (status, body)
+        }};
+    }
+    let registration = |alg: Option<&str>| {
+        let mut body = serde_json::json!({
+            "name": "Relying Party",
+            "redirect_uris": ["https://app.example.com/callback"],
+            "grant_types": ["authorization_code"],
+            "scopes": ["openid"]
+        });
+        if let Some(alg) = alg {
+            body[ALG] = alg.into();
+        }
+        body
+    };
+    let clients = "/api/v1/oauth2-clients";
+
+    for refused in ["none", "HS256", "RS256", "ES256", "es384"] {
+        let (status, body) = send!(with, post, clients, registration(Some(refused)));
+        assert_eq!(status, 400, "{refused}: {body}");
+        assert!(body.to_string().contains(ALG), "{body}");
+    }
+    let (status, body) = send!(without, post, clients, registration(Some("ES384")));
+    assert_eq!(status, 400, "no key signs it: {body}");
+    assert!(body.to_string().contains("available: EdDSA"), "{body}");
+    let (status, body) = send!(without, post, clients, registration(Some("EdDSA")));
+    assert_eq!(status, 201, "{body}");
+
+    // None registered: the member is absent, as for every client of 1.9.
+    let (_, created) = send!(with, post, clients, registration(None));
+    let uri = format!("{clients}/{}", created["id"].as_str().unwrap());
+    let (_, read) = send!(with, get, &uri, ());
+    assert!(read.get(ALG).is_none(), "{read}");
+
+    let (status, body) = send!(without, put, &uri, serde_json::json!({ALG: "ES384"}));
+    assert_eq!(status, 400, "{body}");
+    let (status, body) = send!(with, put, &uri, serde_json::json!({ALG: "ES384"}));
+    assert_eq!((status, &body[ALG]), (200, &"ES384".into()), "{body}");
+    let (_, body) = send!(with, put, &uri, serde_json::json!({"name": "Renamed"}));
+    assert_eq!(body[ALG], "ES384", "left alone when not named");
+    let (status, body) = send!(with, put, &uri, serde_json::json!({ALG: ""}));
+    assert_eq!(status, 200);
+    assert!(body.get(ALG).is_none(), "cleared: {body}");
 }

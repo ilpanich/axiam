@@ -187,14 +187,17 @@ pub const REGISTRY: &[CryptoUse] = &[
     // ----- Tokens AXIAM signs -----------------------------------------------
     CryptoUse {
         id: "jwt-signing",
-        purpose: "Access, ID, logout and internal purpose tokens, and their verification",
-        allowed: &[Alg::Ed25519],
+        purpose: "Access, ID, logout and internal purpose tokens, and their verification; the \
+                  configured key decides the algorithm",
+        allowed: &[Alg::Ed25519, Alg::EcdsaP384Sha384],
         current: Alg::Ed25519,
         deprecated: &[],
         parameters: &[],
         keys: &[
             secrets::JWT_PRIVATE_KEY_PEM,
             secrets::JWT_PUBLIC_KEY_PEM,
+            secrets::JWT_SECOND_PRIVATE_KEY_PEM,
+            secrets::JWT_SECOND_PUBLIC_KEY_PEM,
             secrets::JWT_NEXT_PUBLIC_KEYS_PEM,
             secrets::JWT_PREVIOUS_PUBLIC_KEYS_PEM,
         ],
@@ -221,7 +224,12 @@ pub const REGISTRY: &[CryptoUse] = &[
     CryptoUse {
         id: "client-jws",
         purpose: "Client assertions (private_key_jwt), DPoP proofs and signed CIBA requests",
-        allowed: &[Alg::RsaPssSha256, Alg::EcdsaP256Sha256, Alg::Ed25519],
+        allowed: &[
+            Alg::RsaPssSha256,
+            Alg::EcdsaP256Sha256,
+            Alg::Ed25519,
+            Alg::EcdsaP384Sha384,
+        ],
         current: Alg::RsaPssSha256,
         deprecated: &[],
         parameters: &[],
@@ -984,7 +992,7 @@ pub const REGISTRY: &[CryptoUse] = &[
         purpose: "Signed batches of the audit log, under a key of the tenant; the caller chooses \
                   the key type",
         allowed: &[Alg::RsaPkcs1Sha256, Alg::Ed25519],
-        current: Alg::Ed25519,
+        current: Alg::RsaPkcs1Sha256,
         deprecated: &[],
         parameters: &[("rsa_modulus_bits", 4096)],
         keys: &[],

@@ -251,7 +251,7 @@ export const REFERENCE_PAGES: DocPage[] = [
         rows: [
           ["Password hashing", "Argon2id, OWASP-recommended parameters, with a server-side pepper"],
           ["Password-authenticated key exchange", "OPAQUE (RFC 9807), ristretto255-SHA512, Argon2id or scrypt as the client KSF"],
-          ["Token signing", "EdDSA (Ed25519)"],
+          ["Token signing", "EdDSA (Ed25519) by default, or ES384 (P-384)"],
           ["Secrets at rest", "AES-256-GCM — MFA secrets, CA keys, federation secrets, OPRF seeds, email"],
           ["Webhook signatures", "HMAC-SHA256 (`v1`) and, since 1.8.0, HMAC-SHA-512 over the delivery id and event type too (`v2`)"],
           ["Audit signing & payload encryption, on request", "OpenPGP"],

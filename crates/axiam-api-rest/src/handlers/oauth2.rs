@@ -3971,6 +3971,12 @@ async fn discovery_document<C: Connection + Clone>(
             .mtls_base_url()
             .map(|base| format!("{base}{suffix}")),
     };
+    let ring = match auth_config.keyring() {
+        Ok(ring) => ring,
+        Err(e) => {
+            return build_oauth2_error_response(&OAuth2Error::ServerError(e.to_string()));
+        }
+    };
     let doc = match build_discovery_document_for(
         issuer,
         mtls_base.as_deref(),
@@ -3985,6 +3991,7 @@ async fn discovery_document<C: Connection + Clone>(
         } else {
             described_tenant
         },
+        &ring.signing_algs(),
     ) {
         Ok(doc) => doc,
         Err(e) => {

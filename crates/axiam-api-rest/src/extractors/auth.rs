@@ -2254,6 +2254,8 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
             webauthn_rp_origin: "http://localhost:8090".into(),
             webauthn_rp_name: "AXIAM-Test".into(),
             jwt_keyring: None,
+            jwt_second_private_key_pem: String::new(),
+            jwt_second_public_key_pem: String::new(),
             jwt_next_public_keys_pem: String::new(),
             jwt_previous_public_keys_pem: String::new(),
             jwt_previous_keys_until: String::new(),

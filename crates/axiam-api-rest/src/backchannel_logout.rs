@@ -439,6 +439,7 @@ fn mint(logout: &Waiting, client_id: &str, auth_config: &AuthConfig) -> Option<S
         logout.session_id,
         logout.user_id,
         auth_config,
+        logout.client.id_token_signed_response_alg,
     )
     .inspect_err(|error| {
         warn!(%client_id, %error,
@@ -489,6 +490,7 @@ mod tests {
             last_authorized_at: None,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         }
     }
 

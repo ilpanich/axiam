@@ -589,8 +589,10 @@ never in git):
 |---|---|
 | `AXIAM__DB__USERNAME` | SurrealDB username |
 | `AXIAM__DB__PASSWORD` | SurrealDB password |
-| `AXIAM__AUTH__JWT_PRIVATE_KEY_PEM` | Ed25519 JWT signing private key (PEM). Generate with `openssl genpkey -algorithm ed25519` (see `just prod-up` for the exact commands). |
-| `AXIAM__AUTH__JWT_PUBLIC_KEY_PEM` | Ed25519 JWT verification public key (PEM), paired with the private key above. |
+| `AXIAM__AUTH__JWT_PRIVATE_KEY_PEM` | JWT signing private key (PEM): Ed25519, or P-384 to [sign with ES384](#signing-with-es384). Generate with `openssl genpkey -algorithm ed25519` (see `just prod-up` for the exact commands). |
+| `AXIAM__AUTH__JWT_PUBLIC_KEY_PEM` | JWT verification public key (PEM), paired with the private key above. |
+| `AXIAM__AUTH__JWT_SECOND_PRIVATE_KEY_PEM` | **Optional.** A second signing key (PEM) of the other algorithm, for the clients that registered it. See [Signing with ES384](#signing-with-es384). |
+| `AXIAM__AUTH__JWT_SECOND_PUBLIC_KEY_PEM` | **Optional**, its public key (PEM). Both or neither. |
 | `AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM` | **Optional**, only during a rollover of the pair above: public keys (PEM) that are published and accepted and do not sign yet. See [Rotating the JWT signing key](#rotating-the-jwt-signing-key). |
 | `AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM` | **Optional**, only during a rollover: public keys (PEM) that no longer sign and still verify. |
 | `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` | **Optional.** RFC 3339 time after which the previous keys are neither accepted nor published. Not a secret. |
@@ -1132,8 +1134,8 @@ have the new form, so those passwords can be used again there.
 
 ### Rotating the JWT signing key
 
-AXIAM signs every token with one Ed25519 key pair. Writing a new pair over the
-old one still works, but every access and ID token signed by the old key stops
+AXIAM signs its tokens with one key pair, Ed25519 unless you chose P-384
+([below](#signing-with-es384)). Writing a new pair over the old one still works, but every access and ID token signed by the old key stops
 verifying, and while the replicas restart one after the other they reject each
 other's tokens. The **rollover** below avoids both. It uses three optional
 settings. Empty means unset.
@@ -1165,7 +1167,8 @@ Generate the new pair on a machine you trust:
 umask 077
 openssl genpkey -algorithm ed25519 -out jwt_new.pem
 openssl pkey -in jwt_new.pem -pubout -out jwt_new.pub.pem
-# The key ID (kid) under which AXIAM publishes this key
+# The key ID (kid) under which AXIAM publishes this key (for a P-384 key, write
+# tail -c 97)
 openssl pkey -pubin -in jwt_new.pub.pem -outform DER | tail -c 32 \
     | openssl dgst -sha256 -r | cut -c1-16
 ```
@@ -1350,6 +1353,75 @@ The Compose files pass the three settings through from the shell that runs
 them: export them again for every later run while the rollover lasts. In step 2
 on those stacks, also replace the pair in `docker/.secrets/`.
 
+#### Signing with ES384
+
+An Ed25519 key signs with EdDSA, which is the default. From 1.10 on, a key pair
+on the curve P-384 signs with ES384 instead. The key decides the algorithm, and
+nothing in a token changes that. Nothing has to be changed now. NIST's calendar
+ends new signatures with Ed25519 after 2027-12-31 and keeps verifying old ones
+allowed; a deployment bound by it has to sign with ES384 by then.
+
+```bash
+umask 077
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:secp384r1 -out jwt_new.pem
+openssl pkey -in jwt_new.pem -pubout -out jwt_new.pub.pem
+```
+
+Two pairs of different algorithms can sign at the same time:
+
+| Pair | Signs |
+|---|---|
+| active (`jwt_private_key_pem`, `jwt_public_key_pem`) | every token, except the ones of the next row |
+| second (`jwt_second_private_key_pem`, `jwt_second_public_key_pem`), optional | the ID tokens and logout tokens of the clients that registered its algorithm as `id_token_signed_response_alg` |
+
+Both are published in the key set and both are accepted. Discovery lists both
+algorithms in `id_token_signing_alg_values_supported`, the active one first. A
+client that registered no algorithm gets the one of the active pair. Access
+tokens, security event tokens and AXIAM's internal tokens always use the active
+pair. The server refuses to start when the second pair has the algorithm of the
+active one or lacks a half.
+
+**To change from EdDSA to ES384 without a refused token.** Each step is one
+write and one roll; the replicas may restart one after the other. Write the
+values as [above](#where-to-write-the-values).
+
+1. **Every replica runs 1.10.** 1.9 does not start with a P-384 key. Every
+   service and SDK that verifies AXIAM's tokens itself must accept ES384; one
+   that reads only Ed25519 keys refuses every token from step 4 on.
+2. **Publish**: `jwt_next_public_keys_pem` = the new public key. Roll, then wait
+   as in [step 1](#step-1-publish-the-new-key) of the rollover.
+3. **Make it the second pair** (optional, for an application that is to get
+   ES384 before the others, or EdDSA after them): `jwt_second_private_key_pem`
+   and `jwt_second_public_key_pem` = the new pair, `jwt_next_public_keys_pem`
+   empty. Roll. Only when the last old replica is gone, register
+   `id_token_signed_response_alg` on the clients that need a fixed algorithm. A
+   replica that does not have the key refuses such a client.
+4. **Switch**: the new pair becomes the active one. If a client registered
+   `EdDSA`, the old pair becomes the second one. Otherwise empty both `second`
+   fields and put the old public key into `jwt_previous_public_keys_pem`; check
+   `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` as in
+   [step 2](#step-2-switch-the-signing-key). `jwt_next_public_keys_pem` is
+   empty either way. Roll.
+5. **Retire the old pair.** First change or clear `id_token_signed_response_alg`
+   on every client that names `EdDSA`. Then move the old public key from the
+   second pair to `jwt_previous_public_keys_pem`, roll, and finish with
+   [step 3](#step-3-retire-the-old-key) of the rollover.
+
+Do not skip step 2: a replica still running the old configuration refuses the
+tokens of a key it does not know. The way back from ES384 to EdDSA is the same
+list with the two pairs exchanged.
+
+**A client whose algorithm no configured key signs is refused.** If the pair is
+removed while a client still names its algorithm, the token endpoint answers
+that client with `unauthorized_client` and says which algorithm is missing,
+before a code or refresh token is spent, and the server logs a warning. It is
+never given a token of another algorithm. Register another algorithm for the
+client, or configure the key again. To find such clients, list
+`GET /api/v1/oauth2-clients` and look at `id_token_signed_response_alg`.
+
+If the private key of the second pair leaks, everything in the next section
+applies to it too: every replica accepts what it signs.
+
 #### If the private key leaked
 
 **The key alone is enough to take over accounts**, not only to make tokens that
@@ -1414,7 +1486,8 @@ Expect an outage of a few minutes, and everybody signs in again.
    Invitations and reset or verification mails still unused are void afterwards.
 
 4. **Write the new key** ([where](#where-to-write-the-values)): the new pair,
-   `jwt_previous_public_keys_pem` **and** `jwt_next_public_keys_pem` empty, and
+   `jwt_previous_public_keys_pem` **and** `jwt_next_public_keys_pem` empty (a
+   second pair that did not leak may stay), and
    no `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL`. In Vault that is step 2's command
    with `jwt_previous_public_keys_pem=`. **On the Compose stack of
    `just prod-up`, replace the files in `docker/.secrets/` before you run it
@@ -1454,6 +1527,13 @@ while you wait after step 1.
 If more than the key leaked (the rest of the Vault secret, the datastore), this
 section is not enough: see [Encryption at rest](#encryption-at-rest-the-new-format-and-its-keys)
 and [Rotating `AXIAM__AUTH__PEPPER`](#-rotating-axiam__auth__pepper).
+
+#### Going back to 1.9
+
+1.9 reads Ed25519 keys only and does not start with a P-384 key in
+`jwt_private_key_pem`, `jwt_next_public_keys_pem` or
+`jwt_previous_public_keys_pem`. Make the Ed25519 pair active again and empty the
+other two first. 1.9 ignores the second pair and `id_token_signed_response_alg`.
 
 #### Going back to 1.8
 
@@ -2052,6 +2132,14 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   and so is identity-provider metadata that is not well-formed (an unquoted attribute value, a `<` inside a tag,
   a control character), which was read until now when no metadata signing certificate was set. **Act** if a
   SAML sign-in fails because "metadata is not well-formed UTF-8 XML": have the provider correct its document.
+- **Token signatures: ES384 beside EdDSA.** AXIAM keeps signing with your Ed25519 key, with the same key id, and
+  discovery keeps saying `["EdDSA"]` for ID tokens. `ES384` is added to the algorithms accepted for client
+  assertions, DPoP proofs and signed CIBA requests. Adds schema v163. **Act** if you register a client's `jwks`
+  with a `use` other than `sig`, or `key_ops` without `verify`: such a key no longer verifies an assertion or a
+  CIBA request, and the client cannot authenticate until you register a signing key. **Act** if applications
+  register themselves with `id_token_signed_response_alg` (DCR, CIMD): it was ignored, and a value other than
+  `EdDSA`, such as `RS256`, is now refused. Before you use a P-384 key, read
+  [Signing with ES384](#signing-with-es384): all replicas must run 1.10.0, and your verifiers must accept ES384.
 
 ### Who vouches for an email address
 

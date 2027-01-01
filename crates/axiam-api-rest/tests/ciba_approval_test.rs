@@ -196,6 +196,7 @@ async fn ciba_client(db: &Surreal<TestDb>, tenant_id: Uuid) -> CibaClient {
                 ..Default::default()
             },
             default_idp: None,
+            id_token_signed_response_alg: None,
         })
         .await
         .unwrap();

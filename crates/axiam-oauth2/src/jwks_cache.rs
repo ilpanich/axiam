@@ -6,7 +6,7 @@
 //! [`crate::oidc::build_jwks`] fresh on every single request: PEM strip →
 //! base64 decode → SHA-256(kid) → JSON-serialize, with zero HTTP caching
 //! headers. The benchmark's low 0.062 cpu·ms/req for that endpoint is
-//! simply because that computation is cheap (a 44-byte Ed25519 SPKI, no
+//! simply because that computation is cheap (a public key in DER, no
 //! I/O) — it was never evidence of caching. This module adds a real
 //! in-process cache plus `ETag`/`If-None-Match`/304 support so repeat
 //! requests (the overwhelming majority in practice — relying parties are

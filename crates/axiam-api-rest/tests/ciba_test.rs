@@ -135,6 +135,7 @@ fn create_input(
         registered_with_initial_access_token: false,
         ciba,
         default_idp: None,
+        id_token_signed_response_alg: None,
     }
 }
 
@@ -803,6 +804,7 @@ async fn an_id_token_hint_must_be_one_this_server_issued_to_this_client() {
             &f.auth,
             None,
             &IdTokenEvidence::NONE,
+            None,
         )
         .unwrap()
     };
@@ -839,6 +841,7 @@ async fn an_id_token_hint_must_be_one_this_server_issued_to_this_client() {
         &foreign,
         None,
         &IdTokenEvidence::NONE,
+        None,
     )
     .unwrap();
     let (status, body) = bc_authorize!(app, f, &f.ciba, &format!("&id_token_hint={forged}"));
@@ -1775,7 +1778,7 @@ async fn discovery_lists_exactly_what_is_implemented_in_both_issuer_forms() {
         // AXIAM verifies on any client-signed JWT.
         assert_eq!(
             doc["backchannel_authentication_request_signing_alg_values_supported"],
-            serde_json::json!(["PS256", "ES256", "EdDSA"])
+            serde_json::json!(["PS256", "ES256", "EdDSA", "ES384"])
         );
         assert!(
             doc["grant_types_supported"]

@@ -1697,6 +1697,7 @@ fn id_token_hint(auth: &AuthConfig, user_id: Uuid, client_id: &str, session_id: 
         auth,
         Some(session_id),
         &axiam_auth::token::IdTokenEvidence::NONE,
+        None,
     )
     .unwrap()
 }

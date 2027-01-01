@@ -285,6 +285,7 @@ fn ping_client(tenant_id: Uuid, endpoint: &str) -> CreateOAuth2Client {
             ..Default::default()
         },
         default_idp: None,
+        id_token_signed_response_alg: None,
     }
 }
 

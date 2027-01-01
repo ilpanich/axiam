@@ -187,6 +187,7 @@ async fn create_device_client(
         registered_with_initial_access_token: false,
         ciba: Default::default(),
         default_idp: None,
+        id_token_signed_response_alg: None,
     };
     edit(&mut input);
     let (client, secret) = SurrealOAuth2ClientRepository::new(db.clone())
@@ -2318,6 +2319,7 @@ async fn redeem_code_grant_token(
             registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         })
         .await
         .unwrap();

@@ -70,8 +70,11 @@ const RSA_MODULUS_BITS: usize = 4096;
 /// ```
 pub(crate) fn generate_keypair(algorithm: &KeyAlgorithm) -> AxiamResult<KeyPair> {
     match algorithm {
-        KeyAlgorithm::Ed25519 => KeyPair::generate_for(&rcgen::PKCS_ED25519)
-            .map_err(|e| AxiamError::Certificate(format!("Ed25519 keygen failed: {e}"))),
+        KeyAlgorithm::Ed25519 => {
+            warn_ed25519("X.509");
+            KeyPair::generate_for(&rcgen::PKCS_ED25519)
+                .map_err(|e| AxiamError::Certificate(format!("Ed25519 keygen failed: {e}")))
+        }
         KeyAlgorithm::Rsa4096 => generate_rsa_keypair(),
         // SHA-384 with P-384 and SHA-512 with P-521: the hash matched to the
         // curve's strength, as RFC 5480 §4 recommends and as the Chrome and
@@ -82,6 +85,15 @@ pub(crate) fn generate_keypair(algorithm: &KeyAlgorithm) -> AxiamResult<KeyPair>
         KeyAlgorithm::EcdsaP521 => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P521_SHA512)
             .map_err(|e| AxiamError::Certificate(format!("ECDSA P-521 keygen failed: {e}"))),
     }
+}
+
+/// Tell the operator that a new key is of an algorithm with an end (P-11): NIST
+/// disallows curves below 384 bits for new signatures after 2027-12-31.
+pub(crate) fn warn_ed25519(kind: &str) {
+    tracing::warn!(
+        "a new {kind} key uses Ed25519, which NIST disallows for new signatures after \
+         2027-12-31; choose P-384 or RSA-4096 for a key that lives longer"
+    );
 }
 
 /// The operating system's generator, for long-lived keys, certificate serials

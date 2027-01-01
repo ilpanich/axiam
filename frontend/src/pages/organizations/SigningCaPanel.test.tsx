@@ -117,7 +117,7 @@ describe("SigningCaPanel", () => {
     expect(payload).toMatchObject({
       parent_ca_id: "ca1",
       subject: "CN=New Signing CA",
-      key_algorithm: "Ed25519",
+      key_algorithm: "EcdsaP384",
     });
 
     expect(await screen.findByText("Signing CA Created")).toBeInTheDocument();

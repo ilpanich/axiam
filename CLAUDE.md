@@ -228,7 +228,7 @@ This applies to every orchestrator run and every spawned executor, on **every wa
 ## Security Standards
 
 - Passwords: Argon2id (OWASP-recommended parameters)
-- JWT: EdDSA (Ed25519), short-lived access tokens (15 min)
+- JWT: EdDSA (Ed25519) by default, or ES384 with a P-384 key (the key decides, never the header); short-lived access tokens (15 min)
 - Refresh tokens: Opaque, server-stored, single-use with rotation
 - MFA secrets: AES-256-GCM encrypted at rest
 - CA private keys: AES-256-GCM encrypted at rest (only for signing CAs)

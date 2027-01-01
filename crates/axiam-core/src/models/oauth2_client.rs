@@ -6,6 +6,47 @@ use uuid::Uuid;
 
 use crate::models::session::Amr;
 
+/// A JWS algorithm AXIAM can sign its own tokens with (#1109).
+///
+/// What a client may register as `id_token_signed_response_alg`, and what a key
+/// of the deployment signs: Ed25519 keys sign [`Self::EdDsa`], P-384 keys
+/// [`Self::Es384`], and neither the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
+pub enum TokenSigningAlg {
+    /// Ed25519 (RFC 8037).
+    #[serde(rename = "EdDSA")]
+    EdDsa,
+    /// ECDSA on P-384 with SHA-384 (RFC 7518 §3.4).
+    #[serde(rename = "ES384")]
+    Es384,
+}
+
+impl TokenSigningAlg {
+    /// Every algorithm.
+    pub const ALL: [Self; 2] = [Self::EdDsa, Self::Es384];
+
+    /// The JOSE spelling, on the wire and in storage.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EdDsa => "EdDSA",
+            Self::Es384 => "ES384",
+        }
+    }
+
+    /// Parse the JOSE spelling, exactly (JOSE names are case-sensitive).
+    #[must_use]
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|alg| alg.as_str() == raw)
+    }
+}
+
+impl std::fmt::Display for TokenSigningAlg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Which security posture a client is registered under (X5.1).
 ///
 /// This is the FAPI "one switch". FAPI 2.0 is not a single feature but a
@@ -593,6 +634,12 @@ pub struct OAuth2Client {
     /// v113, which is the behaviour those clients already had.
     #[serde(default)]
     pub default_idp: Option<Uuid>,
+    /// `id_token_signed_response_alg` (#1109): the algorithm of this client's ID
+    /// and logout tokens. `None`, as on every row before schema v163: the
+    /// deployment's signing key decides. A client whose algorithm no key of the
+    /// deployment signs any more gets no token, never one of another algorithm.
+    #[serde(default)]
+    pub id_token_signed_response_alg: Option<TokenSigningAlg>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -871,6 +918,9 @@ pub struct CreateOAuth2Client {
     /// handler sets it; the DCR and CIMD paths leave it `None`.
     #[serde(default)]
     pub default_idp: Option<Uuid>,
+    /// See [`OAuth2Client::id_token_signed_response_alg`].
+    #[serde(default)]
+    pub id_token_signed_response_alg: Option<TokenSigningAlg>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -940,6 +990,10 @@ pub struct UpdateOAuth2Client {
     /// patch never claims to clear what it did not touch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_idp: Option<Option<Uuid>>,
+    /// See [`OAuth2Client::id_token_signed_response_alg`]. `None` leaves it and
+    /// `Some(None)` clears it, as for [`Self::default_idp`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token_signed_response_alg: Option<Option<TokenSigningAlg>>,
 }
 
 /// The fields an RFC 7592 `PUT /oauth2/register/{client_id}` may replace on a
@@ -980,6 +1034,8 @@ pub struct DcrRegistrationReplacement {
     pub allowed_resources: Vec<String>,
     /// G-7 — the CIBA metadata, as `validate` resolved it. Replaced whole.
     pub ciba: crate::models::ciba::CibaClientMetadata,
+    /// See [`OAuth2Client::id_token_signed_response_alg`]. `None` clears.
+    pub id_token_signed_response_alg: Option<TokenSigningAlg>,
 }
 
 impl DcrRegistrationReplacement {
@@ -1000,6 +1056,7 @@ impl DcrRegistrationReplacement {
             jwks_uri: create.jwks_uri.clone(),
             allowed_resources: create.allowed_resources.clone(),
             ciba: create.ciba.clone(),
+            id_token_signed_response_alg: create.id_token_signed_response_alg,
         }
     }
 }
@@ -1883,6 +1940,7 @@ mod tests {
             last_authorized_at: None,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         }
     }
 
@@ -1914,6 +1972,7 @@ mod tests {
             registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         }
     }
 

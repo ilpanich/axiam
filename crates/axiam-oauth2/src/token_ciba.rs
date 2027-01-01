@@ -126,6 +126,7 @@ where
                 "client not authorized for the CIBA grant".into(),
             ));
         }
+        crate::id_token_alg::ensure_client_served(&client, &self.auth_config)?;
 
         // --- 3. the request, for this client -------------------------------
         let hash = hash_auth_req_id(auth_req_id);
@@ -393,6 +394,7 @@ where
                     &minting,
                     Some(approval.session_id),
                     &evidence,
+                    client.id_token_signed_response_alg,
                 )
                 .map_err(|e| OAuth2Error::ServerError(e.to_string()))?,
             )

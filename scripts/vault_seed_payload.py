@@ -153,9 +153,11 @@ def public_keys(pem_text):
 
 
 def key_id(der):
-    """AXIAM's `kid` of an Ed25519 public key: the first 64 bits of SHA-256 over
-    the raw key, which is the last 32 bytes of its DER."""
-    return hashlib.sha256(der[-32:]).hexdigest()[:16]
+    """AXIAM's `kid` of a public key: the first 64 bits of SHA-256 over the raw
+    key at the end of its DER. That is 32 bytes for Ed25519, and the 97 bytes of
+    the uncompressed point for P-384, whose DER has 120."""
+    raw = der[-97:] if len(der) == 120 else der[-32:]
+    return hashlib.sha256(raw).hexdigest()[:16]
 
 
 def check_supplied_pair(existing_fields, supplied):

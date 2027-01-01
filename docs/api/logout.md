@@ -218,7 +218,10 @@ logout_token=<jwt>
 
 ### The logout token
 
-EdDSA-signed, like every other AXIAM token:
+Signed like an ID token for the same client: with the algorithm the client
+registered as `id_token_signed_response_alg`, or else the deployment's default
+(`EdDSA` unless the operator chose `ES384`). Take the algorithm from the key in
+the key set, not from the token's header:
 
 ```json
 {

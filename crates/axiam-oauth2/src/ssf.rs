@@ -1479,8 +1479,12 @@ mod tests {
             .iter()
             .find(|k| Some(&k.kid) == header.kid.as_ref())
             .ok_or("no key with the header's kid")?;
-        let key = DecodingKey::from_ed_components(&jwk.x).map_err(|e| e.to_string())?;
-        let mut v = Validation::new(Algorithm::EdDSA);
+        // The key's own algorithm, never the header's.
+        let (key, alg) = match &jwk.y {
+            None => (DecodingKey::from_ed_components(&jwk.x), Algorithm::EdDSA),
+            Some(y) => (DecodingKey::from_ec_components(&jwk.x, y), Algorithm::ES384),
+        };
+        let (key, mut v) = (key.map_err(|e| e.to_string())?, Validation::new(alg));
         v.required_spec_claims.clear();
         v.validate_exp = false;
         v.set_audience(&[aud]);
@@ -1495,8 +1499,14 @@ mod tests {
     /// either.
     #[test]
     fn sets_verify_under_the_key_set_of_either_replica_around_a_key_change() {
+        // #1109 — also when the change is one of the algorithm.
+        for kind in [&rcgen::PKCS_ED25519, &rcgen::PKCS_ECDSA_P384_SHA384] {
+            either_replica_verifies(rcgen::KeyPair::generate_for(kind).unwrap());
+        }
+    }
+
+    fn either_replica_verifies(new: rcgen::KeyPair) {
         let old = config(false);
-        let new = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
         let before = AuthConfig {
             jwt_next_public_keys_pem: new.public_key_pem(),
             ..old.clone()

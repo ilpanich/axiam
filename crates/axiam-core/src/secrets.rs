@@ -208,6 +208,14 @@ pub const JWT_NEXT_PUBLIC_KEYS_PEM: &str = "jwt_next_public_keys_pem";
 /// which can be destroyed as soon as nothing signs with it.
 pub const JWT_PREVIOUS_PUBLIC_KEYS_PEM: &str = "jwt_previous_public_keys_pem";
 
+/// The private half of a **second** JWT signing key, PEM-encoded (#1109).
+/// Optional. It is of the other algorithm than [`JWT_PRIVATE_KEY_PEM`] and signs
+/// the ID and logout tokens of clients that registered for that algorithm.
+pub const JWT_SECOND_PRIVATE_KEY_PEM: &str = "jwt_second_private_key_pem";
+
+/// The public half of [`JWT_SECOND_PRIVATE_KEY_PEM`]. Set both or neither.
+pub const JWT_SECOND_PUBLIC_KEY_PEM: &str = "jwt_second_public_key_pem";
+
 /// The SurrealDB username AXIAM signs in with.
 ///
 /// Not a key and not a password, but it travels with one and belongs in the
@@ -237,6 +245,8 @@ pub const ALL_SECRETS: &[&str] = &[
     AUTH_PEPPER_PREVIOUS,
     JWT_PRIVATE_KEY_PEM,
     JWT_PUBLIC_KEY_PEM,
+    JWT_SECOND_PRIVATE_KEY_PEM,
+    JWT_SECOND_PUBLIC_KEY_PEM,
     JWT_NEXT_PUBLIC_KEYS_PEM,
     JWT_PREVIOUS_PUBLIC_KEYS_PEM,
     DB_USERNAME,
@@ -385,6 +395,8 @@ mod credential_tests {
             AUTH_PEPPER_PREVIOUS,
             JWT_PRIVATE_KEY_PEM,
             JWT_PUBLIC_KEY_PEM,
+            JWT_SECOND_PRIVATE_KEY_PEM,
+            JWT_SECOND_PUBLIC_KEY_PEM,
             JWT_NEXT_PUBLIC_KEYS_PEM,
             JWT_PREVIOUS_PUBLIC_KEYS_PEM,
         ] {

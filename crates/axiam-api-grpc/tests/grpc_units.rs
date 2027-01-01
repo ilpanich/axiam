@@ -2059,7 +2059,7 @@ fn logout_token(aud: &str, config: &AuthConfig) -> String {
         "sub": Uuid::new_v4().to_string(),
         "events": { "http://schemas.openid.net/event/backchannel-logout": {} },
     });
-    axiam_auth::token::sign_logout_token(&claims, config).unwrap()
+    axiam_auth::token::sign_logout_token(&claims, None, config).unwrap()
 }
 
 /// Pin: the interceptor refuses a logout token as a bearer (`UNAUTHENTICATED`),
@@ -2120,4 +2120,79 @@ fn header_kid(token: &str) -> Option<String> {
         .ok()?;
     let v: serde_json::Value = serde_json::from_slice(&raw).ok()?;
     v.get("kid")?.as_str().map(str::to_owned)
+}
+
+// ---------------------------------------------------------------------------
+// #1109 — ES384 beside EdDSA
+// ---------------------------------------------------------------------------
+
+#[path = "../../axiam-auth/tests/support/jwt_forgeries.rs"]
+mod jwt_forgeries;
+
+/// The interceptor, ValidateToken and IntrospectToken take a genuine token of
+/// either algorithm and none that chooses its own.
+#[tokio::test]
+async fn no_grpc_verifier_lets_a_token_choose_its_algorithm() {
+    let tenant = Uuid::new_v4();
+    let (ed, ec) = (jwt_forgeries::ed25519(), jwt_forgeries::p384());
+    for (active, second) in [(&ed, &ec), (&ec, &ed)] {
+        let config = AuthConfig {
+            jwt_private_key_pem: active.0.clone(),
+            jwt_public_key_pem: active.1.clone(),
+            jwt_second_private_key_pem: second.0.clone(),
+            jwt_second_public_key_pem: second.1.clone(),
+            ..auth_config()
+        };
+        let genuine = issue_access_token(
+            Uuid::new_v4(),
+            tenant,
+            Uuid::new_v4(),
+            &["profile".to_string()],
+            &config,
+            Uuid::new_v4().to_string(),
+            axiam_auth::token::AUD_USER,
+        )
+        .unwrap();
+        let ring = config.keyring().unwrap();
+        let second_kid = ring.published(Utc::now()).nth(1).unwrap().kid().to_owned();
+        let svc = TokenServiceImpl::new(
+            config.clone(),
+            MockUserRepo {
+                user: Some(active_user(Uuid::new_v4(), String::new())),
+                ..Default::default()
+            },
+            Arc::new(Answering(|| Ok(()))),
+        );
+        let verdicts = async |token: &str| {
+            let mut call = Request::new(());
+            call.metadata_mut()
+                .insert("authorization", format!("Bearer {token}").parse().unwrap());
+            let admitted = AuthInterceptor::new(config.clone()).call(call).is_ok();
+            let mut validate = Request::new(ValidateTokenRequest {
+                access_token: token.to_owned(),
+            });
+            validate.extensions_mut().insert(claims_for(tenant));
+            let mut introspect = Request::new(IntrospectTokenRequest {
+                access_token: token.to_owned(),
+            });
+            introspect.extensions_mut().insert(claims_for(tenant));
+            [
+                admitted,
+                svc.validate_token(validate)
+                    .await
+                    .unwrap()
+                    .into_inner()
+                    .valid,
+                svc.introspect_token(introspect)
+                    .await
+                    .unwrap()
+                    .into_inner()
+                    .active,
+            ]
+        };
+        assert_eq!(verdicts(&genuine).await, [true; 3]);
+        for (what, forged) in jwt_forgeries::forgeries(&genuine, active, second, &second_kid) {
+            assert_eq!(verdicts(&forged).await, [false; 3], "{what}");
+        }
+    }
 }

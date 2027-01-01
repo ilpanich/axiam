@@ -155,6 +155,10 @@ services:
       AXIAM__AUTH__SECRET_PROVIDER: "env"
       AXIAM__AUTH__JWT_PRIVATE_KEY_PEM: "${AXIAM__AUTH__JWT_PRIVATE_KEY_PEM:?JWT private key missing - run 'just minimal-up' instead of raw docker compose}"
       AXIAM__AUTH__JWT_PUBLIC_KEY_PEM: "${AXIAM__AUTH__JWT_PUBLIC_KEY_PEM:?JWT public key missing - run 'just minimal-up' instead of raw docker compose}"
+      # Optional: a second pair of the other algorithm, EdDSA or ES384 ("Signing
+      # with ES384" in docs/deployment/README.md). Empty means unset.
+      AXIAM__AUTH__JWT_SECOND_PRIVATE_KEY_PEM: "${AXIAM__AUTH__JWT_SECOND_PRIVATE_KEY_PEM:-}"
+      AXIAM__AUTH__JWT_SECOND_PUBLIC_KEY_PEM: "${AXIAM__AUTH__JWT_SECOND_PUBLIC_KEY_PEM:-}"
       # Only during a rollover of the JWT signing key ("Rotating the JWT signing
       # key" in docs/deployment/README.md). Public keys, one or more PEM blocks;
       # empty means unset.

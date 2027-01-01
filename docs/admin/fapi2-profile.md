@@ -60,7 +60,7 @@ is a well-formed patch and a completely broken client; it is refused.
 | `response_type=code` only, no token in any URL | already global — no other response type exists in this server |
 | Strict `redirect_uri` equality | already global — exact match, no prefixes, no wildcards |
 | Authorization code single-use | already global, and guaranteed rather than intended: a guarded update inside a transaction plus a post-commit nonce read-back |
-| EdDSA only, never `none` | already global — hard-coded at encode and decode |
+| EdDSA (or ES384, if the deployment has such a key), never `none` | already global — the signing key decides, at encode and decode |
 | A rotated refresh token stays redeemable for 60 seconds | **`fapi2` only** — see [The refresh-rotation grace window](#the-refresh-rotation-grace-window) below |
 
 Seven of those were already true for every AXIAM client. The profile adds the
@@ -170,11 +170,15 @@ hour out, and a **unique `jti`**.
 
 1. **`alg` comes from the registered key, not from the assertion header.** A
    header naming an algorithm the registered key does not use is refused, not
-   reinterpreted. Permitted: `PS256`, `ES256`, `EdDSA`. **`RS256` is refused** —
+   reinterpreted. Permitted: `PS256`, `ES256`, `EdDSA`, `ES384`. **`RS256` is refused** —
    the profile excludes PKCS#1 v1.5 padding, and this is the single most common
    surprise when onboarding a client that worked against another server.
-2. **A P-384 or P-521 key is refused.** Perfectly good keys, not on the
-   profile's list.
+2. **A P-521 key is refused**, and ES384 (a P-384 key, accepted since 1.10.0)
+   is not on FAPI 2.0's list. AXIAM accepts it from every client because NIST
+   ends new ES256 and EdDSA signatures after 2027; for strict FAPI 2.0
+   conformance, register a PS256, ES256 or EdDSA key. A key registered with a
+   `use` other than `sig`, or with `key_ops` that lack `verify`, verifies
+   nothing; a key with neither member is accepted.
 3. **`jti` is single-use, permanently.** Not "within a window" — a `jti` that
    has authenticated once never authenticates again. A client that reuses one
    (some test harnesses do) will authenticate exactly once.
@@ -693,7 +697,7 @@ on the terms the FAPI-CIBA profile sets (D-61). On top of everything this page
 already requires of a `fapi2` client — PAR, `tls_client_auth`,
 `self_signed_tls_client_auth` or `private_key_jwt`, and certificate- or
 DPoP-bound tokens — its registration must name
-`backchannel_authentication_request_signing_alg` (`PS256`, `ES256` or `EdDSA`),
+`backchannel_authentication_request_signing_alg` (`PS256`, `ES256`, `EdDSA` or `ES384`),
 with `jwks` or `jwks_uri` holding a key of that algorithm:
 
 ```json

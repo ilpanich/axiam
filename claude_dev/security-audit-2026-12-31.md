@@ -852,6 +852,16 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-26 — Sign tokens with ES384
 
+> **EXECUTED (2027-01-01).** The key ring holds Ed25519 and P-384 keys; the key decides `EdDSA` or `ES384`. A second pair
+> (`AXIAM__AUTH__JWT_SECOND_*`) signs ID and logout tokens of clients that registered `id_token_signed_response_alg` (schema v163).
+> EdDSA stays the default. ES384 accepted in `client-jws`; `use` and `key_ops` respected (N-126). P-11: leaves default to P-384,
+> OpenPGP keys to RSA-4096, Ed25519 with a warning. T-38, T-47 and T-171 amended; T-603 not used.
+> Failed before: `a_key_for_another_purpose_verifies_nothing` (a `use=enc` key verified), `a_p384_key_is_an_es384_key` (refused),
+> `a_p384_pair_signs_es384` ("not an Ed25519 public key in PEM").
+> **Not foreseen.** Publishing both keys is not enough for a per-client choice: the second one has to sign too, hence a second pair.
+> 1.9 does not start with a P-384 key, so a change begins after the last 1.9 replica. Registration used to ignore
+> `id_token_signed_response_alg`; an application that sends `RS256` is now refused. ES384 is outside FAPI 2.0's algorithm list.
+
 **Origin:** #1109, M-7, P-11, NIST 2026-12-30. **Where:** axiam. **Size:** L. **Model:** Opus (two algorithms in one key ring).
 
 **Do:** Teach the key ring, the JWKS (`y`, `crv` P-384), discovery and `crypto_policy.rs` a second algorithm. Publish both keys, with `id_token_signed_response_alg` per client. Accept ES384 for client assertions, DPoP and signed CIBA requests. Respect `use` and `key_ops` of registered keys. **EdDSA remains the default.** Write the 2027 switch-over and a note on ML-DSA (RFC 9964: signatures too large for the session cookie) into `crypto-agility-assessment.md`.

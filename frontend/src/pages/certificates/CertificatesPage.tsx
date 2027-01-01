@@ -1,3 +1,4 @@
+import { Ed25519Notice } from "@/components/Ed25519Notice";
 import { useState } from "react";
 import { Link } from "react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -495,6 +496,7 @@ function GenerateFields({
           <option value="EcdsaP384">ECDSA P-384</option>
           <option value="EcdsaP521">ECDSA P-521</option>
         </select>
+        <Ed25519Notice algorithm={keyAlgorithm} />
       </div>
 
       <ValidityDaysField

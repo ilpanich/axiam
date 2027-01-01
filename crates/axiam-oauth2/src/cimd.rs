@@ -345,6 +345,10 @@ pub struct ClientMetadataDocument {
     /// RFC 7591 §2 `jwks_uri`.
     #[serde(default)]
     pub jwks_uri: Option<String>,
+    /// OIDC Dynamic Client Registration §2: `EdDSA` or `ES384`, one that this
+    /// deployment signs with.
+    #[serde(default)]
+    pub id_token_signed_response_alg: Option<String>,
 }
 
 /// Resolve the document's `token_endpoint_auth_method`.
@@ -539,6 +543,10 @@ pub fn validate(
         }
     }
 
+    let id_token_signed_response_alg =
+        crate::id_token_alg::parse(doc.id_token_signed_response_alg.as_deref())
+            .map_err(CimdError::Refused)?;
+
     let name = doc
         .client_name
         .as_deref()
@@ -583,6 +591,7 @@ pub fn validate(
             registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg,
         },
     })
 }

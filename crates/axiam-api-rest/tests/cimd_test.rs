@@ -849,6 +849,7 @@ async fn a_document_cannot_rewrite_an_administrators_client() {
             registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         },
         20,
     )
@@ -1176,4 +1177,46 @@ async fn f13_a_plain_http_client_works_only_while_http_is_permitted() {
         .unwrap();
     let (_, location, body) = get_authorize!(flag_off, f, query);
     assert!(location.is_some(), "{body}");
+}
+
+/// #1109 — a document may name `id_token_signed_response_alg`, but only an
+/// algorithm a key of the deployment signs.
+#[actix_rt::test]
+async fn a_document_names_only_an_algorithm_the_deployment_signs() {
+    use axiam_core::models::oauth2_client::TokenSigningAlg;
+    let mut f = setup().await;
+    let server = MockServer::start().await;
+    let client_id = format!("{}/client.json", server.uri());
+    let mut document = vscode_document(&client_id);
+    document["id_token_signed_response_alg"] = json!("ES384");
+    Mock::given(method("GET"))
+        .and(path("/client.json"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(document)
+                .insert_header("content-type", "application/json"),
+        )
+        .mount(&server)
+        .await;
+    set_org_settings(&f, cimd_policy(&host_of(&client_id))).await;
+    let query = format!(
+        "response_type=code&client_id={client_id}&redirect_uri={ACTUAL_CALLBACK}\
+         &scope=openid&code_challenge={}&code_challenge_method=S256",
+        pkce_challenge(VERIFIER)
+    );
+
+    let without = test_app!(f);
+    let _ = get_authorize!(without, f, query.clone());
+    assert!(stored_client(&f, &client_id).await.is_none());
+
+    let second = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    f.auth.jwt_second_private_key_pem = second.serialize_pem();
+    f.auth.jwt_second_public_key_pem = second.public_key_pem();
+    let with = test_app!(f);
+    let _ = get_authorize!(with, f, query);
+    let stored = stored_client(&f, &client_id).await.expect("materialised");
+    assert_eq!(
+        stored.id_token_signed_response_alg,
+        Some(TokenSigningAlg::Es384)
+    );
 }

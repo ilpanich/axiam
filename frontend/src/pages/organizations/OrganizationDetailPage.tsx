@@ -1,3 +1,4 @@
+import { Ed25519Notice } from "@/components/Ed25519Notice";
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useParams, useNavigate, Link, useBlocker, type BlockerFunction } from "react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -890,6 +891,7 @@ function CaCertificatesTab({ orgId }: { orgId: string }) {
             <option value="EcdsaP384">ECDSA P-384</option>
             <option value="EcdsaP521">ECDSA P-521</option>
           </select>
+          <Ed25519Notice algorithm={keyAlgorithm} />
         </div>
         <div className="space-y-2">
           <Label htmlFor="cert-validity">Validity (days)</Label>

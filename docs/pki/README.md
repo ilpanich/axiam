@@ -86,7 +86,7 @@ certificate in that organization chains to.
 POST /api/v1/organizations/{org_id}/ca-certificates
 {
   "subject": "Acme Corp Root CA",
-  "key_algorithm": "Ed25519",
+  "key_algorithm": "EcdsaP384",
   "validity_days": 3650
 }
 ```
@@ -183,9 +183,8 @@ a wide variance between one run and the next — on the small ARM hardware an
 edge deployment runs on. It happens inside `spawn_blocking` behind the crypto
 semaphore, so it does not stall the request path, but the call itself is slow
 and a client timeout set for Ed25519 will fire. Ed25519 generation is
-instantaneous, its signatures are smaller, and it is the right default; choose
-RSA-4096 when something in the fleet cannot verify Ed25519, which is the
-decision this field exists to let you make.
+instantaneous, and so is P-384, which is the default for a leaf. Choose
+RSA-4096 when something in the fleet verifies neither.
 
 ## Choosing a key algorithm
 
@@ -195,7 +194,7 @@ SHA-256 for RSA, SHA-384 for P-384, SHA-512 for P-521, Ed25519 for Ed25519.
 
 | `key_algorithm` | AXIAM and the SDKs (rustls, Go, Java, .NET, OpenSSL) | Browsers | Notes |
 | --- | --- | --- | --- |
-| `Ed25519` | yes | **no** | Fast, small; the default for devices and services. Chrome refuses an Ed25519 TLS leaf (`ERR_SSL_VERSION_OR_CIPHER_MISMATCH`), and NSS cannot even import an Ed25519 root, so a browser cannot validate any chain with Ed25519 in it. |
+| `Ed25519` | yes | **no** | Fast, small. New certificates may use it, with a warning in the console, until 2027-12-31; see below. Chrome refuses an Ed25519 TLS leaf (`ERR_SSL_VERSION_OR_CIPHER_MISMATCH`), and NSS cannot even import an Ed25519 root, so a browser cannot validate any chain with Ed25519 in it. |
 | `Rsa4096` | yes | yes | Slow to generate (seconds; see above). |
 | `EcdsaP384` | yes | yes, as a leaf and as a CA | **The choice for a `Server` certificate a browser will see**, and for a CA whose chains a browser validates. Fast to generate. |
 | `EcdsaP521` | yes (AXIAM's listeners accept P-521 since 1.5.0) | as a **CA** in Chrome today; **not** as a TLS leaf | Chrome negotiates no P-521 signature in the handshake, so a P-521 server leaf fails. A P-521 root is outside the Chrome and Mozilla root-program policies: it works only as a locally installed anchor, for as long as browsers keep allowing that. Use it for CAs and device keys. **Not for the gRPC listener's own certificate:** gRPC clients on BoringSSL (Java's grpc-netty-shaded, Python's grpcio) offer no P-521 signature scheme and cannot verify a P-521 server leaf — give gRPC a P-384 or RSA leaf (under any CA, P-521 included). |
@@ -204,6 +203,16 @@ Measured with Chrome for Testing 158 against chains made by OpenSSL, each root
 installed as a local anchor: P-384 root → P-384 leaf, P-521 root → P-384 leaf,
 P-384 root → P-256 leaf and RSA root → RSA leaf load; any Ed25519 or P-521
 leaf fails the handshake; an Ed25519 root cannot be installed in NSS 3.98.
+
+**`key_algorithm` of a leaf is optional since 1.10.0 and defaults to
+`EcdsaP384`**; an OpenPGP key (`POST /api/v1/pgp-keys`) defaults to `Rsa4096`.
+NIST lists curves below 384 bits, P-256 and Ed25519, as deprecated, and as
+disallowed for new signatures after 2027-12-31; verifying existing ones stays
+allowed
+([timelines](https://csrc.nist.gov/projects/crypto-transitions/timelines), read
+2027-01-01). AXIAM still issues Ed25519 when asked for it. The console shows a
+notice and the server logs a warning. Certificates you already have keep
+working: replace Ed25519 CAs and leaves at their next renewal.
 
 There is no `EcdsaP256`. The Chrome Root Program refuses P-256 **CA** keys from
 Chrome 164 (2027-03-15), so AXIAM does not start issuing under them; a P-256 CA
@@ -722,7 +731,7 @@ POST /api/v1/certificates
   "issuer_ca_id": "<ca-certificate-uuid>",
   "subject": "jdoe@example.com",
   "cert_type": "User",
-  "key_algorithm": "Ed25519",
+  "key_algorithm": "EcdsaP384",
   "validity_days": 365,
   "metadata": {}
 }
@@ -864,7 +873,7 @@ POST /api/v1/certificates
   "issuer_ca_id": "<tenant-signing-ca-uuid>",
   "subject": "api.lakeside.internal",
   "cert_type": "Server",
-  "key_algorithm": "Ed25519",
+  "key_algorithm": "EcdsaP384",
   "validity_days": 90,
   "subject_alt_names": [
     { "dns": "api.lakeside.internal" },

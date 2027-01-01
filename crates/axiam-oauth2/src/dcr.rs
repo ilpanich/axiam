@@ -196,7 +196,7 @@ pub struct RegistrationRequest {
     /// under the webhook URL policy.
     #[serde(default)]
     pub backchannel_client_notification_endpoint: Option<String>,
-    /// CIBA Core §4 — `PS256`, `ES256` or `EdDSA`, with `jwks` or `jwks_uri`
+    /// CIBA Core §4 — `PS256`, `ES256`, `EdDSA` or `ES384`, with `jwks` or `jwks_uri`
     /// holding a key of that algorithm. When registered, every backchannel
     /// authentication request must be a signed `request` JWT (D-61).
     #[serde(default)]
@@ -204,6 +204,11 @@ pub struct RegistrationRequest {
     /// CIBA Core §4 — `true` is refused: there is no user code to check.
     #[serde(default)]
     pub backchannel_user_code_parameter: Option<bool>,
+    /// OIDC Dynamic Client Registration §2 — `EdDSA` or `ES384`, one that this
+    /// deployment signs with (`id_token_signing_alg_values_supported`). Absent:
+    /// the deployment's own choice.
+    #[serde(default)]
+    pub id_token_signed_response_alg: Option<String>,
 }
 
 /// Why a registration was refused, with the RFC 7591 §3.2.2 code it is
@@ -550,6 +555,9 @@ pub fn validate(
         jwks_uri: req.jwks_uri.as_deref(),
     })
     .map_err(|e| DcrError::InvalidClientMetadata(e.to_string()))?;
+    let id_token_signed_response_alg =
+        crate::id_token_alg::parse(req.id_token_signed_response_alg.as_deref())
+            .map_err(DcrError::InvalidClientMetadata)?;
     let browser_driven = grant_types.iter().any(|g| g == "authorization_code");
 
     // --- redirect URIs ------------------------------------------------------
@@ -647,6 +655,7 @@ pub fn validate(
             registered_with_initial_access_token: false,
             ciba,
             default_idp: None,
+            id_token_signed_response_alg,
         },
     })
 }
@@ -743,6 +752,10 @@ pub struct RegistrationResponse {
     /// authentication requests.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backchannel_authentication_request_signing_alg: Option<String>,
+    /// OIDC Dynamic Client Registration §2, as stored. Absent when the client
+    /// registered none and gets the deployment's algorithm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id_token_signed_response_alg: Option<String>,
     /// RFC 7592 §3 `registration_client_uri`: where this client reads,
     /// replaces and deletes its registration.
     ///
@@ -860,6 +873,9 @@ pub fn client_information(
         backchannel_authentication_request_signing_alg: client
             .ciba
             .backchannel_authentication_request_signing_alg
+            .map(|a| a.as_str().to_owned()),
+        id_token_signed_response_alg: client
+            .id_token_signed_response_alg
             .map(|a| a.as_str().to_owned()),
         registration_client_uri,
         registration_access_token,
@@ -1434,6 +1450,7 @@ mod tests {
             updated_at: chrono::Utc::now(),
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         }
     }
 

@@ -209,7 +209,7 @@ export const OAUTH2_PAGES: DocPage[] = [
       { type: "h", id: "tokens", text: "The tokens you get back" },
       {
         type: "p",
-        text: "Access tokens are EdDSA (Ed25519) JWTs, short-lived, and verifiable offline against the JWKS — which is the fast path for a resource server, and the one to prefer over introspecting on every request. ID tokens carry `sid`, the session identifier, which is stable across refresh; since `1.0.0-beta13` the access tokens the code and refresh grants issue carry the **same** `sid`, so a password or MFA reset revokes the tokens in flight rather than only the session behind them. Refresh tokens are opaque and single-use.",
+        text: "Access tokens are JWTs signed with EdDSA (Ed25519), or with ES384 where the operator configured a P-384 key. They are short-lived and verifiable offline against the JWKS — which is the fast path for a resource server, and the one to prefer over introspecting on every request. ID tokens carry `sid`, the session identifier, which is stable across refresh; since `1.0.0-beta13` the access tokens the code and refresh grants issue carry the **same** `sid`, so a password or MFA reset revokes the tokens in flight rather than only the session behind them. Refresh tokens are opaque and single-use.",
       },
       {
         type: "p",
@@ -260,7 +260,7 @@ export const OAUTH2_PAGES: DocPage[] = [
         type: "table",
         headers: ["Token", "Lifetime", "Shape"],
         rows: [
-          ["Access token", "15 minutes", "EdDSA (Ed25519) JWT, verifiable offline against the JWKS."],
+          ["Access token", "15 minutes", "JWT signed with EdDSA (Ed25519) by default or ES384, verifiable offline against the JWKS. A client may register `id_token_signed_response_alg` for its ID tokens."],
           ["Authorization code", "10 minutes — 60 seconds on a `fapi2` client", "Single-use. A second presentation revokes the session the first one minted (RFC 6749 §10.5)."],
           [
             "Refresh token",
@@ -1211,7 +1211,7 @@ export const OAUTH2_PAGES: DocPage[] = [
       { type: "h", id: "ciba", text: "FAPI-CIBA" },
       {
         type: "p",
-        text: "A `fapi2` client may also hold the **CIBA** grant, on the FAPI-CIBA profile's terms: every backchannel authentication request is a signed `request` JWT (`PS256`, `ES256` or `EdDSA`, registered with the client's keys), the request carries a `binding_message`, a ping-mode client's notification token has at least 22 characters, and the endpoint is the seventh member of `mtls_endpoint_aliases` for a `tls_client_auth` client. Registration and the request are on [CIBA (backchannel authentication)](#/docs/ciba).",
+        text: "A `fapi2` client may also hold the **CIBA** grant, on the FAPI-CIBA profile's terms: every backchannel authentication request is a signed `request` JWT (`PS256`, `ES256`, `EdDSA` or `ES384`, registered with the client's keys), the request carries a `binding_message`, a ping-mode client's notification token has at least 22 characters, and the endpoint is the seventh member of `mtls_endpoint_aliases` for a `tls_client_auth` client. Registration and the request are on [CIBA (backchannel authentication)](#/docs/ciba).",
       },
       { type: "h", id: "conformance", text: "Conformance" },
       {

@@ -103,6 +103,8 @@ impl JwtKeyring {
 
 **Derivation and algorithm.** kid derivation is unchanged, so the active key's kid stays the same across the upgrade. The algorithm always comes from the key, never from the token header.
 
+**Since 1.10.0 (TA-26, #1109)** the ring holds keys of two algorithms. A key is Ed25519 (`EdDSA`) or P-384 (`ES384`) by its SPKI, and everything else follows from the key. `kid` = first 8 bytes of SHA-256 over the raw public key: 32 bytes for Ed25519, the 97-byte uncompressed point for P-384. A new state `second` (`AXIAM__AUTH__JWT_SECOND_PRIVATE_KEY_PEM`, `AXIAM__AUTH__JWT_SECOND_PUBLIC_KEY_PEM`) is a second signing key of the other algorithm, used only for the ID and logout tokens of clients that registered `id_token_signed_response_alg`. The table below that says "non-Ed25519" means "neither Ed25519 nor P-384" since then. Order of a change: [Signing with ES384](../docs/deployment/README.md#signing-with-es384).
+
 **Verification rules**
 - kid present: it must match a usable key; unknown is rejected with no fallback.
 - kid absent on a purpose token: try each usable key (1 to 3).

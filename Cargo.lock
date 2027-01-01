@@ -776,6 +776,7 @@ dependencies = [
  "http 1.6.0",
  "http-body",
  "http-body-util",
+ "jsonwebtoken 12.0.0",
  "libc",
  "prost",
  "rcgen",

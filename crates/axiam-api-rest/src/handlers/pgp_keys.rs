@@ -21,10 +21,17 @@ use crate::state::AppState;
 // Request types (CQ-B25)
 // -----------------------------------------------------------------------
 
+fn default_algorithm() -> PgpKeyAlgorithm {
+    PgpKeyAlgorithm::Rsa4096
+}
+
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CreatePgpKeyRequest {
     pub name: String,
     pub purpose: PgpKeyPurpose,
+    /// `Rsa4096` when omitted. `Ed25519` can still be chosen, but NIST
+    /// disallows it for new signatures after 2027-12-31.
+    #[serde(default = "default_algorithm")]
     pub algorithm: PgpKeyAlgorithm,
     /// Email for the OpenPGP User ID.
     pub email: String,
@@ -247,4 +254,19 @@ pub async fn encrypt<C: Connection + Clone>(
         .encrypt_for_export(user.tenant_id, key_id, &plaintext)
         .await?;
     Ok(HttpResponse::Ok().json(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P-11 — a new OpenPGP key is not Ed25519 unless the caller says so.
+    #[test]
+    fn the_default_algorithm_outlives_2027() {
+        let omitted: CreatePgpKeyRequest = serde_json::from_value(serde_json::json!({
+            "name": "k", "purpose": "AuditSigning", "email": "a@example.com",
+        }))
+        .unwrap();
+        assert_eq!(omitted.algorithm, PgpKeyAlgorithm::Rsa4096);
+    }
 }

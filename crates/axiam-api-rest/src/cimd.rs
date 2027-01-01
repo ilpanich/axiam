@@ -51,7 +51,7 @@ use axiam_core::models::oauth2_client::ManagedBy;
 use axiam_core::repository::{
     AuditLogRepository, OAuth2ClientRepository, SettingsRepository, TenantRepository,
 };
-use axiam_oauth2::cimd;
+use axiam_oauth2::{cimd, id_token_alg};
 use surrealdb::Connection;
 use uuid::Uuid;
 
@@ -190,7 +190,15 @@ pub async fn materialise_if_cimd<C: Connection + Clone>(
         &settings.oidc,
     )
     .await
-    {
+    .and_then(|validated| {
+        // #1109 — the document may name only an algorithm this deployment signs.
+        id_token_alg::ensure_available(
+            validated.create.id_token_signed_response_alg,
+            &state.auth_config,
+        )
+        .map_err(cimd::CimdError::Refused)?;
+        Ok(validated)
+    }) {
         Ok(validated) => validated,
         Err(e) => {
             // `debug`, not `warn`: the input is chosen by an unauthenticated

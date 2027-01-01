@@ -6,12 +6,16 @@
 //! so that replicas on both sides of the change accept each other's tokens.
 //! Without those settings the ring holds the active key alone.
 //!
-//! The algorithm always comes from the key, never from a token's header. Today
-//! every key is Ed25519; [`JwtPublicKey`] is where another kind is added.
+//! A key is Ed25519 and signs EdDSA, or is P-384 and signs ES384 (#1109). The
+//! algorithm always comes from the key, never from a token's header;
+//! [`JwtPublicKey`] is where another kind is added. Beside the active key there
+//! may be one **second** key of the other algorithm. It signs the ID and logout
+//! tokens of clients that registered for its algorithm.
 
 use std::sync::Arc;
 
 use axiam_core::error::AxiamResult;
+use axiam_core::models::oauth2_client::TokenSigningAlg;
 use axiam_core::secrets as keys;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -33,6 +37,13 @@ const ED25519_SPKI_PREFIX: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
 
+/// The DER of a P-384 `SubjectPublicKeyInfo` up to the uncompressed point
+/// (RFC 5480 §2): `id-ecPublicKey` with the curve `secp384r1`.
+const P384_SPKI_PREFIX: [u8; 23] = [
+    0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b,
+    0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00,
+];
+
 /// What a key of the ring is used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JwtKeyState {
@@ -40,6 +51,9 @@ pub enum JwtKeyState {
     Pending,
     /// The signing key. Exactly one per ring.
     Active,
+    /// Signs for the clients that registered its algorithm. At most one per
+    /// ring, and never of the active key's algorithm.
+    Second,
     /// A former signing key: published and accepted until the configured end.
     Retired,
 }
@@ -49,19 +63,49 @@ pub enum JwtKeyState {
 pub enum JwtPublicKey {
     /// The raw 32 bytes of an Ed25519 key.
     Ed25519([u8; 32]),
+    /// A P-384 key: the uncompressed point, `0x04 || x || y`.
+    P384([u8; 97]),
 }
 
 impl JwtPublicKey {
+    /// The key in the DER of a `SubjectPublicKeyInfo`, if it is one of the kinds
+    /// AXIAM signs with and a point of its curve.
+    fn from_spki(der: &[u8]) -> Option<Self> {
+        let key = if let Some(raw) = der.strip_prefix(&ED25519_SPKI_PREFIX) {
+            Self::Ed25519(raw.try_into().ok()?)
+        } else {
+            let point: [u8; 97] = der.strip_prefix(&P384_SPKI_PREFIX)?.try_into().ok()?;
+            // 0x04: uncompressed. The point has both coordinates for the JWKS.
+            (point[0] == 4).then_some(Self::P384(point))?
+        };
+        // Not every byte string of the right length is a point of the curve. The
+        // verifier says so (`Err`), where a wrong signature is `Ok(false)`.
+        jsonwebtoken::crypto::verify("", b"", &key.decoding_key(), key.algorithm()).ok()?;
+        Some(key)
+    }
+
+    /// [`Self::algorithm`] under the name a client registers.
+    #[must_use]
+    pub fn signing_alg(&self) -> TokenSigningAlg {
+        match self {
+            Self::Ed25519(_) => TokenSigningAlg::EdDsa,
+            Self::P384(_) => TokenSigningAlg::Es384,
+        }
+    }
+
     /// The one algorithm this key signs and verifies with.
     #[must_use]
     pub fn algorithm(&self) -> Algorithm {
         match self {
             Self::Ed25519(_) => Algorithm::EdDSA,
+            Self::P384(_) => Algorithm::ES384,
         }
     }
 
     /// The key's name in a JWKS and in a token header: the first 16 hex
-    /// characters (64 bits) of SHA-256 over the raw key.
+    /// characters (64 bits) of SHA-256 over the raw key. The two kinds differ in
+    /// length, so keys of different kinds never hash the same input; a ring with
+    /// two equal names is refused.
     ///
     /// **The single definition of AXIAM's `kid`**, for the header a token is
     /// signed with and for the published key set, so the two cannot differ.
@@ -69,6 +113,7 @@ impl JwtPublicKey {
     pub fn kid(&self) -> String {
         match self {
             Self::Ed25519(raw) => hex::encode(&Sha256::digest(raw)[..8]),
+            Self::P384(point) => hex::encode(&Sha256::digest(point)[..8]),
         }
     }
 
@@ -76,6 +121,8 @@ impl JwtPublicKey {
         match self {
             // The library's "DER" of an Ed25519 key is the raw key.
             Self::Ed25519(raw) => DecodingKey::from_ed_der(raw),
+            // And of an EC key, the point.
+            Self::P384(point) => DecodingKey::from_ec_der(point),
         }
     }
 }
@@ -119,11 +166,14 @@ impl JwtKey {
 
 /// The deployment's JWT keys. Built by [`AuthConfig::resolve_keys`].
 pub struct JwtKeyring {
-    /// The active key first, then pending, then retired ones. Distinct `kid`s.
+    /// The active key first, then the second, pending and retired ones. Distinct
+    /// `kid`s.
     keys: Vec<JwtKey>,
     /// The private half of `keys[0]`, once proven to match it. `None` only in a
     /// ring built on demand from a configuration that cannot sign.
     signing: Option<EncodingKey>,
+    /// The private half of the [`JwtKeyState::Second`] key, if there is one.
+    second: Option<EncodingKey>,
     /// When retired keys stop being accepted and published.
     retired_until: Option<DateTime<Utc>>,
 }
@@ -153,7 +203,8 @@ impl JwtKeyring {
         now: DateTime<Utc>,
     ) -> Result<(Self, Vec<String>), String> {
         let (mut ring, warnings) = Self::verification_only(config, now)?;
-        ring.signing = Some(ring.matching_private_key(&config.jwt_private_key_pem)?);
+        ring.signing = Some(ring.active_private_key(config)?);
+        ring.second = ring.second_private_key(config)?;
         Ok((ring, warnings))
     }
 
@@ -162,7 +213,8 @@ impl JwtKeyring {
     /// and then does not sign.
     pub(crate) fn on_demand(config: &AuthConfig) -> Result<Self, String> {
         let (mut ring, _) = Self::verification_only(config, Utc::now())?;
-        ring.signing = ring.matching_private_key(&config.jwt_private_key_pem).ok();
+        ring.signing = ring.active_private_key(config).ok();
+        ring.second = ring.second_private_key(config)?;
         Ok(ring)
     }
 
@@ -174,18 +226,27 @@ impl JwtKeyring {
         let previous_var = keys::env_var_name(keys::JWT_PREVIOUS_PUBLIC_KEYS_PEM);
         let mut warnings = Vec::new();
 
-        let active = active_public_key(&config.jwt_public_key_pem)?;
+        let active = one_public_key(
+            &keys::env_var_name(keys::JWT_PUBLIC_KEY_PEM),
+            &config.jwt_public_key_pem,
+        )?;
+        let second = second_public_key(config, &active)?;
         let mut next = parse_public_keys(&next_var, &config.jwt_next_public_keys_pem)?;
         let mut previous = parse_public_keys(&previous_var, &config.jwt_previous_public_keys_pem)?;
         let retired_until = parse_until(&config.jwt_previous_keys_until)?;
 
         for (variable, listed) in [(&next_var, &mut next), (&previous_var, &mut previous)] {
-            let before = listed.len();
-            listed.retain(|key| *key != active);
-            if listed.len() != before {
-                warnings.push(format!(
-                    "{variable} also lists the active JWT key; the entry is ignored"
-                ));
+            for (signs, what) in [
+                (Some(active), "the active JWT key"),
+                (second, "the second JWT key"),
+            ] {
+                let before = listed.len();
+                listed.retain(|key| Some(*key) != signs);
+                if listed.len() != before {
+                    warnings.push(format!(
+                        "{variable} also lists {what}; the entry is ignored"
+                    ));
+                }
             }
         }
         // A key about to sign has no end date, whatever it was before.
@@ -228,6 +289,7 @@ impl JwtKeyring {
         }
 
         let entries = std::iter::once(JwtKey::new(active, JwtKeyState::Active))
+            .chain(second.map(|k| JwtKey::new(k, JwtKeyState::Second)))
             .chain(next.iter().map(|k| JwtKey::new(*k, JwtKeyState::Pending)))
             .chain(
                 previous
@@ -252,32 +314,35 @@ impl JwtKeyring {
         Ok(Self {
             keys,
             signing: None,
+            second: None,
             retired_until,
         })
     }
 
-    /// `pem` as the private half of the active key: it must sign what the
-    /// active public key verifies.
-    fn matching_private_key(&self, pem: &str) -> Result<EncodingKey, String> {
-        let private_var = keys::env_var_name(keys::JWT_PRIVATE_KEY_PEM);
-        let unusable =
-            || format!("{private_var}: the JWT private key is not an Ed25519 private key in PEM");
-        // The library's own message is dropped: it may quote what it read.
-        let private = EncodingKey::from_ed_pem(pem.as_bytes()).map_err(|_| unusable())?;
+    fn active_private_key(&self, config: &AuthConfig) -> Result<EncodingKey, String> {
+        matching_private_key(
+            self.active(),
+            &config.jwt_private_key_pem,
+            keys::JWT_PRIVATE_KEY_PEM,
+            keys::JWT_PUBLIC_KEY_PEM,
+        )
+    }
 
-        let active = self.active();
-        let algorithm = active.public.algorithm();
-        let probe = b"axiam/jwt-key-pair-check/v1";
-        let signature =
-            jsonwebtoken::crypto::sign(probe, &private, algorithm).map_err(|_| unusable())?;
-        match jsonwebtoken::crypto::verify(&signature, probe, &active.decoding, algorithm) {
-            Ok(true) => Ok(private),
-            _ => Err(format!(
-                "{private_var} and {} are not two halves of one JWT key pair: every token signed \
-                 with this private key would be refused",
-                keys::env_var_name(keys::JWT_PUBLIC_KEY_PEM)
-            )),
-        }
+    fn second_private_key(&self, config: &AuthConfig) -> Result<Option<EncodingKey>, String> {
+        self.second_key()
+            .map(|key| {
+                matching_private_key(
+                    key,
+                    &config.jwt_second_private_key_pem,
+                    keys::JWT_SECOND_PRIVATE_KEY_PEM,
+                    keys::JWT_SECOND_PUBLIC_KEY_PEM,
+                )
+            })
+            .transpose()
+    }
+
+    fn second_key(&self) -> Option<&JwtKey> {
+        self.keys.iter().find(|k| k.state == JwtKeyState::Second)
     }
 
     /// The key that signs.
@@ -286,15 +351,43 @@ impl JwtKeyring {
         &self.keys[0]
     }
 
-    /// The active key and its private half, to sign with.
-    pub(crate) fn signer(&self) -> Result<(&JwtKey, &EncodingKey), AuthError> {
-        self.signing
-            .as_ref()
-            .map(|private| (self.active(), private))
+    /// The algorithms this deployment signs with, the active key's first. What
+    /// discovery publishes and a client may register.
+    #[must_use]
+    pub fn signing_algs(&self) -> Vec<TokenSigningAlg> {
+        std::iter::once(self.active())
+            .chain(self.second_key())
+            .map(|key| key.public.signing_alg())
+            .collect()
+    }
+
+    /// The key that signs `alg`, and its private half: the active key for
+    /// `None`. An algorithm that no key signs is an error and not replaced by
+    /// another one.
+    pub(crate) fn signer(
+        &self,
+        alg: Option<TokenSigningAlg>,
+    ) -> Result<(&JwtKey, &EncodingKey), AuthError> {
+        let signs = |key: &JwtKey| alg.is_none_or(|alg| key.public.signing_alg() == alg);
+        if signs(self.active()) {
+            return self
+                .signing
+                .as_ref()
+                .map(|private| (self.active(), private))
+                .ok_or_else(|| {
+                    AuthError::Crypto(
+                        "the JWT private key is unusable or does not match the public key".into(),
+                    )
+                });
+        }
+        self.second_key()
+            .filter(|key| signs(key))
+            .zip(self.second.as_ref())
             .ok_or_else(|| {
-                AuthError::Crypto(
-                    "the JWT private key is unusable or does not match the public key".into(),
-                )
+                AuthError::Crypto(format!(
+                    "no configured JWT key signs {}",
+                    alg.map_or("", TokenSigningAlg::as_str)
+                ))
             })
     }
 
@@ -380,8 +473,8 @@ impl JwtKeyring {
 }
 
 impl AuthConfig {
-    /// Take the next and previous public keys from `provider`, where it has
-    /// them. They come from the store that holds the active pair, so that a key
+    /// Take the second pair and the next and previous public keys from
+    /// `provider`, where it has them. They come from the store that holds the active pair, so that a key
     /// change is one write. A blank entry means unset, as a blank variable does.
     ///
     /// A setting the provider has no entry for keeps the value of the
@@ -412,6 +505,14 @@ impl AuthConfig {
     ) -> AxiamResult<Vec<&'static str>> {
         let mut from_environment = Vec::new();
         for (field, target) in [
+            (
+                keys::JWT_SECOND_PRIVATE_KEY_PEM,
+                &mut self.jwt_second_private_key_pem,
+            ),
+            (
+                keys::JWT_SECOND_PUBLIC_KEY_PEM,
+                &mut self.jwt_second_public_key_pem,
+            ),
             (
                 keys::JWT_NEXT_PUBLIC_KEYS_PEM,
                 &mut self.jwt_next_public_keys_pem,
@@ -449,18 +550,90 @@ impl AuthConfig {
     }
 }
 
-/// The active public key, read by the same parser as in 1.8.
-fn active_public_key(pem: &str) -> Result<JwtPublicKey, String> {
-    DecodingKey::from_ed_pem(pem.as_bytes())
+/// `pem` as the private half of `key`: it must sign what `key` verifies.
+fn matching_private_key(
+    key: &JwtKey,
+    pem: &str,
+    private_field: &str,
+    public_field: &str,
+) -> Result<EncodingKey, String> {
+    let private_var = keys::env_var_name(private_field);
+    let unusable = || {
+        format!(
+            "{private_var}: the JWT private key is not {} in PEM (PKCS#8), which its public \
+             key asks for",
+            match key.public {
+                JwtPublicKey::Ed25519(_) => "an Ed25519 private key",
+                JwtPublicKey::P384(_) => "a P-384 private key",
+            }
+        )
+    };
+    let read = match key.public {
+        JwtPublicKey::Ed25519(_) => EncodingKey::from_ed_pem,
+        JwtPublicKey::P384(_) => EncodingKey::from_ec_pem,
+    };
+    // The library's own message is dropped: it may quote what it read.
+    let private = read(pem.as_bytes()).map_err(|_| unusable())?;
+
+    let algorithm = key.public.algorithm();
+    let probe = b"axiam/jwt-key-pair-check/v1";
+    let signature =
+        jsonwebtoken::crypto::sign(probe, &private, algorithm).map_err(|_| unusable())?;
+    match jsonwebtoken::crypto::verify(&signature, probe, &key.decoding, algorithm) {
+        Ok(true) => Ok(private),
+        _ => Err(format!(
+            "{private_var} and {} are not two halves of one JWT key pair: every token signed \
+             with this private key would be refused",
+            keys::env_var_name(public_field)
+        )),
+    }
+}
+
+/// The public half of a signing pair. An Ed25519 key is read by the same parser
+/// as in 1.8, which is more lenient about what surrounds the block.
+fn one_public_key(variable: &str, pem: &str) -> Result<JwtPublicKey, String> {
+    if let Some(raw) = DecodingKey::from_ed_pem(pem.as_bytes())
         .ok()
         .and_then(|key| <[u8; 32]>::try_from(key.try_get_as_bytes().ok()?).ok())
-        .map(JwtPublicKey::Ed25519)
-        .ok_or_else(|| {
-            format!(
-                "{}: the JWT public key is not an Ed25519 public key in PEM",
-                keys::env_var_name(keys::JWT_PUBLIC_KEY_PEM)
-            )
-        })
+    {
+        return Ok(JwtPublicKey::Ed25519(raw));
+    }
+    match parse_public_keys(variable, pem)?.as_slice() {
+        [key] => Ok(*key),
+        _ => Err(format!("{variable}: expected one JWT public key in PEM")),
+    }
+}
+
+/// The public half of the second pair; `None` when neither half is set.
+fn second_public_key(
+    config: &AuthConfig,
+    active: &JwtPublicKey,
+) -> Result<Option<JwtPublicKey>, String> {
+    let private_var = keys::env_var_name(keys::JWT_SECOND_PRIVATE_KEY_PEM);
+    let public_var = keys::env_var_name(keys::JWT_SECOND_PUBLIC_KEY_PEM);
+    let is_set = |pem: &str| !pem.trim().is_empty();
+    match (
+        is_set(&config.jwt_second_private_key_pem),
+        is_set(&config.jwt_second_public_key_pem),
+    ) {
+        (false, false) => return Ok(None),
+        (true, true) => {}
+        _ => {
+            return Err(format!(
+                "set both of {private_var} and {public_var}, or neither"
+            ));
+        }
+    }
+    let second = one_public_key(&public_var, &config.jwt_second_public_key_pem)?;
+    if second.algorithm() == active.algorithm() {
+        return Err(format!(
+            "{public_var}: the second JWT key signs {}, as the first one does; it must be of the \
+             other algorithm. To replace a key by one of the same algorithm, see \"Rotating the \
+             JWT signing key\" in docs/deployment/README.md",
+            second.signing_alg()
+        ));
+    }
+    Ok(Some(second))
 }
 
 /// Every key in `pem`, which holds `PUBLIC KEY` blocks and white space only.
@@ -473,7 +646,7 @@ fn parse_public_keys(variable: &str, pem: &str) -> Result<Vec<JwtPublicKey>, Str
         ));
     }
     let malformed =
-        || format!("{variable}: expected one or more Ed25519 public keys in PEM (`PUBLIC KEY`)");
+        || format!("{variable}: expected Ed25519 or P-384 public keys in PEM (`PUBLIC KEY`)");
     let mut found: Vec<JwtPublicKey> = Vec::new();
     let mut rest = pem.trim();
     while !rest.is_empty() {
@@ -482,16 +655,11 @@ fn parse_public_keys(variable: &str, pem: &str) -> Result<Vec<JwtPublicKey>, Str
             .and_then(|r| r.split_once("-----END PUBLIC KEY-----"))
             .ok_or_else(malformed)?;
         let body: String = body.split_ascii_whitespace().collect();
-        let raw = STANDARD
+        let key = STANDARD
             .decode(body)
             .ok()
-            .and_then(|der| <[u8; 32]>::try_from(der.strip_prefix(&ED25519_SPKI_PREFIX)?).ok())
+            .and_then(|der| JwtPublicKey::from_spki(&der))
             .ok_or_else(malformed)?;
-        let key = JwtPublicKey::Ed25519(raw);
-        // About half of all 32-byte strings are no point of the curve. The
-        // verifier says so (`Err`), where a wrong signature is `Ok(false)`.
-        jsonwebtoken::crypto::verify("", b"", &key.decoding_key(), key.algorithm())
-            .map_err(|_| malformed())?;
         if !found.contains(&key) {
             found.push(key);
         }
@@ -554,7 +722,7 @@ mod tests {
     }
 
     fn kid_of(pair: &(String, String)) -> String {
-        active_public_key(&pair.1).unwrap().kid()
+        one_public_key("V", &pair.1).unwrap().kid()
     }
 
     fn accepts(ring: &JwtKeyring, token: &str, now: DateTime<Utc>) -> bool {
@@ -570,12 +738,103 @@ mod tests {
         let pem = "-----BEGIN PUBLIC KEY-----\n\
                    MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
                    -----END PUBLIC KEY-----";
-        assert_eq!(active_public_key(pem).unwrap().kid(), "2f3403f5b7be848d");
+        assert_eq!(one_public_key("V", pem).unwrap().kid(), "2f3403f5b7be848d");
         assert_eq!(
             parse_public_keys("V", pem).unwrap(),
-            [active_public_key(pem).unwrap()],
+            [one_public_key("V", pem).unwrap()],
             "both parsers read the same key"
         );
+    }
+
+    /// A P-384 pair: `(private PEM, public PEM)`.
+    fn p384_pair() -> (String, String) {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).expect("a key");
+        (pair.serialize_pem(), pair.public_key_pem())
+    }
+
+    /// #1109 — a deployment can sign with P-384, and then with ES384 only.
+    #[test]
+    fn a_p384_pair_signs_es384() {
+        let (mut cfg, claims) = (config(&p384_pair(), "", "", ""), json!({"sub": "s"}));
+        cfg.resolve_keys().expect("a P-384 pair is a signing key");
+        let token = crate::token::sign_logout_token(&claims, None, &cfg).unwrap();
+        let header = jsonwebtoken::decode_header(&token).unwrap();
+        assert_eq!(header.alg, Algorithm::ES384);
+        assert!(accepts(&cfg.keyring().unwrap(), &token, Utc::now()));
+    }
+
+    fn with_second(mut config: AuthConfig, second: &(String, String)) -> AuthConfig {
+        config.jwt_second_private_key_pem = second.0.clone();
+        config.jwt_second_public_key_pem = second.1.clone();
+        config
+    }
+
+    /// #1109 — the second key is published behind the active one and signs its
+    /// own algorithm. The other settings may still list it: it is dropped there.
+    #[test]
+    fn a_second_key_signs_the_other_algorithm() {
+        use JwtKeyState::{Active, Retired, Second};
+        let (ed, ec, old) = (pair(), p384_pair(), pair());
+        for (active, second) in [(&ed, &ec), (&ec, &ed)] {
+            let previous = format!("{}\n{}", second.1, old.1);
+            let cfg = with_second(config(active, &second.1, &previous, ""), second);
+            let (ring, warnings) = load(&cfg).unwrap();
+            assert_eq!(states(&ring), [Active, Second, Retired]);
+            let dropped = warnings.iter().filter(|w| w.contains("the second JWT key"));
+            assert_eq!(dropped.count(), 2);
+            let own = ring.active().public().signing_alg();
+            let other = ring.keys[1].public().signing_alg();
+            assert_eq!(ring.signing_algs(), [own, other]);
+            assert_eq!(ring.signer(None).unwrap().0.kid(), kid_of(active));
+            assert_eq!(ring.signer(Some(own)).unwrap().0.kid(), kid_of(active));
+            assert_eq!(ring.signer(Some(other)).unwrap().0.kid(), kid_of(second));
+        }
+    }
+
+    /// A second pair that is half set, unusable, not a pair, or of the first
+    /// one's algorithm refuses the start and names its variable.
+    #[test]
+    fn a_bad_second_pair_is_refused() {
+        let (ed, ec, p256) = (pair(), p384_pair(), {
+            let p = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+            (p.serialize_pem(), p.public_key_pem())
+        });
+        let blank = String::new();
+        for (private, public, says) in [
+            (&ec.0, &blank, "or neither"),
+            (&blank, &ec.1, "or neither"),
+            (&ec.0, &p256.1, "JWT_SECOND_PUBLIC_KEY_PEM"),
+            (&p256.0, &ec.1, "JWT_SECOND_PRIVATE_KEY_PEM"),
+            (&ed.0, &ec.1, "JWT_SECOND_PRIVATE_KEY_PEM"),
+            (&p384_pair().0, &ec.1, "not two halves"),
+            (&pair().0, &pair().1, "other algorithm"),
+            (&ec.0, &ec.0, "private key"),
+        ] {
+            let cfg = with_second(config(&ed, "", "", ""), &(private.clone(), public.clone()));
+            let err = load(&cfg).expect_err(says);
+            assert!(err.contains(says), "{err}");
+            assert!(!err.contains(ec.0.lines().nth(1).unwrap()));
+        }
+    }
+
+    /// P-384 keys are read like Ed25519 ones in the lists, and a point off the
+    /// curve or a compressed one is refused.
+    #[test]
+    fn a_p384_public_key_is_read_strictly() {
+        let pem = p384_pair().1;
+        let key = parse_public_keys("V", &pem).unwrap()[0];
+        let JwtPublicKey::P384(point) = key else {
+            panic!("a P-384 key")
+        };
+        assert_eq!(key.kid(), hex::encode(&Sha256::digest(point)[..8]));
+        for (at, value) in [(0, 3), (96, point[96] ^ 1)] {
+            let mut der = [P384_SPKI_PREFIX.as_slice(), &point].concat();
+            der[P384_SPKI_PREFIX.len() + at] = value;
+            assert_eq!(JwtPublicKey::from_spki(&der), None);
+        }
+        let (ring, _) = load(&config(&pair(), &pem, "", "")).unwrap();
+        assert_eq!(states(&ring), [JwtKeyState::Active, JwtKeyState::Pending]);
+        assert_eq!(ring.signing_algs(), [TokenSigningAlg::EdDsa]);
     }
 
     /// Unset and empty settings are the same: the active key alone, no warning.
@@ -794,7 +1053,7 @@ mod tests {
         // A 64-bit collision cannot be made on purpose here, so forge the name.
         let mut keys: Vec<JwtKey> = [JwtKeyState::Active, JwtKeyState::Pending]
             .into_iter()
-            .map(|state| JwtKey::new(active_public_key(&pair().1).unwrap(), state))
+            .map(|state| JwtKey::new(one_public_key("V", &pair().1).unwrap(), state))
             .collect();
         keys[1].kid = keys[0].kid.clone();
         let err = JwtKeyring::assemble(keys, None).expect_err("one name for two keys");
@@ -912,7 +1171,9 @@ mod tests {
     fn the_token_header_does_not_choose_the_algorithm() {
         let active = pair();
         let (ring, _) = load(&config(&active, "", "", "")).unwrap();
-        let JwtPublicKey::Ed25519(raw) = *ring.active().public();
+        let JwtPublicKey::Ed25519(raw) = *ring.active().public() else {
+            panic!("an Ed25519 key")
+        };
         let claims = json!({"sub": "s"});
         for secret in [raw.as_slice(), active.1.as_bytes()] {
             for kid in [Some(kid_of(&active)), None] {
@@ -943,7 +1204,7 @@ mod tests {
             config(&active, "", "", "")
                 .keyring()
                 .unwrap()
-                .signer()
+                .signer(None)
                 .is_ok()
         );
         for private in [pair().0, "unusable".into()] {
@@ -955,7 +1216,7 @@ mod tests {
                 &token(&active, Some(kid_of(&active))),
                 Utc::now()
             ));
-            assert!(ring.signer().is_err());
+            assert!(ring.signer(None).is_err());
         }
         assert!(
             config(&(active.0, "unusable".into()), "", "", "")
@@ -1062,22 +1323,38 @@ mod crypto_policy_tests {
 
     #[test]
     fn a_token_is_signed_and_named_as_the_registry_says() {
-        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        let signing = find("jwt-signing").unwrap();
+        assert_eq!(signing.allowed, [Alg::Ed25519, Alg::EcdsaP384Sha384]);
+        assert_eq!(signing.current, Alg::Ed25519);
+        let names = TokenSigningAlg::ALL.map(|alg| Some(alg.as_str()));
+        assert_eq!(
+            signing
+                .allowed
+                .iter()
+                .map(|a| a.jose_name())
+                .collect::<Vec<_>>(),
+            names
+        );
+        for (kind, alg) in [
+            (&rcgen::PKCS_ED25519, signing.allowed[0]),
+            (&rcgen::PKCS_ECDSA_P384_SHA384, signing.allowed[1]),
+        ] {
+            signed_and_named(kind, alg);
+        }
+    }
+
+    fn signed_and_named(kind: &'static rcgen::SignatureAlgorithm, alg: Alg) {
+        let pair = rcgen::KeyPair::generate_for(kind).unwrap();
         let config = AuthConfig {
             jwt_private_key_pem: pair.serialize_pem(),
             jwt_public_key_pem: pair.public_key_pem(),
             ..Default::default()
         };
         let claims = serde_json::json!({ "sub": "s" });
-        let token = crate::token::sign_logout_token(&claims, &config).unwrap();
+        let token = crate::token::sign_logout_token(&claims, None, &config).unwrap();
         let header = jsonwebtoken::decode_header(&token).unwrap();
 
-        let signing = find("jwt-signing").unwrap();
-        assert_eq!(signing.allowed, [signing.current]);
-        assert_eq!(
-            Some(format!("{:?}", header.alg).as_str()),
-            signing.current.jose_name()
-        );
+        assert_eq!(Some(format!("{:?}", header.alg).as_str()), alg.jose_name());
 
         let naming = find("jwt-key-id").unwrap();
         let digest = match naming.current {

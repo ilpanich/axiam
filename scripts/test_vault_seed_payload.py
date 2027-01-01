@@ -60,7 +60,12 @@ class PreservesExistingSecrets(unittest.TestCase):
     def test_the_jwt_rollover_keys_survive_and_are_never_minted(self):
         # A re-seed during a signing-key rollover would otherwise drop the
         # public keys that tokens of the other pair still verify under.
-        names = ("jwt_next_public_keys_pem", "jwt_previous_public_keys_pem")
+        names = (
+            "jwt_second_private_key_pem",
+            "jwt_second_public_key_pem",
+            "jwt_next_public_keys_pem",
+            "jwt_previous_public_keys_pem",
+        )
         existing = {name: f"existing-{name}" for name in names}
         # Nothing in the environment may stand in for them.
         env = {name.upper(): "from-env" for name in names}

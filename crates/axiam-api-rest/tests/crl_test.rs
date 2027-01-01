@@ -417,6 +417,7 @@ async fn a_revoked_leaf_is_refused_at_the_token_endpoint_under_tls_client_auth()
             registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         })
         .await
         .unwrap();

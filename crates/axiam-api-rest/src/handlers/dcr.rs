@@ -234,6 +234,13 @@ async fn register_inner<C: Connection + Clone>(
             .map_err(|e| DcrError::InvalidRedirectUri(e.0.to_string()))?;
     }
     let mut validated = dcr::validate(tenant_id, &req, &policy)?;
+    // #1109 — only an algorithm this deployment signs. Here, before the initial
+    // access token is spent.
+    axiam_oauth2::id_token_alg::ensure_available(
+        validated.create.id_token_signed_response_alg,
+        &state.auth_config,
+    )
+    .map_err(DcrError::InvalidClientMetadata)?;
 
     // 4 — the per-tenant ceiling. After validation so that a malformed
     // request is told what is wrong with it rather than being turned away at
@@ -866,6 +873,11 @@ async fn update_inner<C: Connection + Clone>(
 
     let validated = dcr::validate_update(tenant_id, client_id, &json, &stored, &policy)
         .map_err(ConfigRefusal::Metadata)?;
+    axiam_oauth2::id_token_alg::ensure_available(
+        validated.create.id_token_signed_response_alg,
+        &state.auth_config,
+    )
+    .map_err(|e| ConfigRefusal::Metadata(DcrError::InvalidClientMetadata(e)))?;
 
     // RFC 7592 §2.2: a `client_secret` in the body MUST match the issued one,
     // and a client may never choose its own. Compared by the same keyed

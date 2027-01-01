@@ -27,15 +27,20 @@
 //! variant, so a proof carrying it fails to parse before any of this runs, and
 //! [`PERMITTED_ALGORITHMS`] would not contain it if it did.
 //!
-//! # Why only three algorithms
+//! # Why only four algorithms
 //!
 //! FAPI 2.0 §5.3.1.1 permits `PS256`, `ES256` and `EdDSA`. AXIAM implements
-//! exactly those and refuses the rest — including `RS256`, which is the one an
+//! those and, beyond the profile's list, `ES384` (#1109): P-256 and Ed25519
+//! give 128 bits of security, and a client that must have more needs a curve to
+//! move to. All the rest is refused — including `RS256`, which is the one an
 //! operator is most likely to be surprised by, and which the profile excludes
-//! deliberately (PKCS#1 v1.5 padding). A P-384 or P-521 key is likewise
-//! refused: it is a perfectly good key, but it is not on the profile's list,
-//! and quietly accepting `ES384` here would mean AXIAM's answer to "which
-//! algorithms do you accept?" differed from the profile's.
+//! deliberately (PKCS#1 v1.5 padding).
+//!
+//! # What a registered key is for
+//!
+//! A key whose `use` or `key_ops` names another purpose verifies nothing
+//! ([`may_verify`], RFC 7517 §4.2 and §4.3): an encryption key is often held by
+//! other systems than the client's signing key.
 
 use base64::Engine as _;
 use jsonwebtoken::jwk::{AlgorithmParameters, EllipticCurve, Jwk, ThumbprintHash};
@@ -43,9 +48,13 @@ use jsonwebtoken::{Algorithm, DecodingKey};
 use sha2::{Digest, Sha256};
 
 /// The signature algorithms AXIAM accepts on a client assertion or a DPoP
-/// proof (FAPI 2.0 §5.3.1.1).
-pub const PERMITTED_ALGORITHMS: [Algorithm; 3] =
-    [Algorithm::PS256, Algorithm::ES256, Algorithm::EdDSA];
+/// proof: FAPI 2.0 §5.3.1.1's three, and ES384.
+pub const PERMITTED_ALGORITHMS: [Algorithm; 4] = [
+    Algorithm::PS256,
+    Algorithm::ES256,
+    Algorithm::EdDSA,
+    Algorithm::ES384,
+];
 
 /// Why a key or a header could not be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +81,8 @@ impl std::fmt::Display for JoseKeyError {
         match self {
             Self::NoUsableKey => write!(
                 f,
-                "no registered key uses an algorithm this profile permits (PS256, ES256, EdDSA)"
+                "no registered key can verify a signature: its algorithm must be one of PS256, \
+                 ES256, EdDSA and ES384, and its use and key_ops, if set, must allow it"
             ),
             Self::UnknownKid { kid } => {
                 write!(f, "no registered key carries the key id {kid:?}")
@@ -86,12 +96,12 @@ impl std::fmt::Display for JoseKeyError {
             Self::DeclaredAlgorithmMismatch { declared, key } => write!(
                 f,
                 "the registered key declares alg {declared:?} but its key material is a {key:?} \
-                 key; this profile permits PS256, ES256 and EdDSA, and a key that declares \
+                 key; this server permits PS256, ES256, EdDSA and ES384, and a key that declares \
                  anything else is refused rather than reinterpreted"
             ),
             Self::AlgorithmNotPermitted { header } => write!(
                 f,
-                "{header:?} is not permitted by this profile (PS256, ES256, EdDSA)"
+                "{header:?} is not permitted by this server (PS256, ES256, EdDSA, ES384)"
             ),
             Self::Unusable { detail } => write!(f, "key cannot be used for verification: {detail}"),
         }
@@ -100,7 +110,7 @@ impl std::fmt::Display for JoseKeyError {
 
 impl std::error::Error for JoseKeyError {}
 
-/// Whether `alg` is one of the three the profile permits.
+/// Whether `alg` is one of [`PERMITTED_ALGORITHMS`].
 pub fn is_permitted(alg: Algorithm) -> bool {
     PERMITTED_ALGORITHMS.contains(&alg)
 }
@@ -116,7 +126,7 @@ pub fn is_permitted(alg: Algorithm) -> bool {
 /// **exhaustive** match: widening the profile stops compiling here until the
 /// new name is spelled, rather than silently shipping a shorter list.
 ///
-/// Not `format!("{alg:?}")`, which would produce the right three strings today
+/// Not `format!("{alg:?}")`, which would produce the right strings today
 /// by coincidence — `Debug` is not a wire format, and a variant rename
 /// upstream would change the document without changing a line of AXIAM.
 pub fn permitted_algorithm_names() -> Vec<String> {
@@ -127,8 +137,9 @@ pub fn permitted_algorithm_names() -> Vec<String> {
                 Algorithm::PS256 => "PS256",
                 Algorithm::ES256 => "ES256",
                 Algorithm::EdDSA => "EdDSA",
-                // Unreachable while PERMITTED_ALGORITHMS is the three above,
-                // and the point of the arm is that adding a fourth without
+                Algorithm::ES384 => "ES384",
+                // Unreachable while PERMITTED_ALGORITHMS is the four above,
+                // and the point of the arm is that adding a fifth without
                 // naming it here is a panic in a test rather than a wrong
                 // discovery document in production.
                 other => unreachable!("{other:?} is in PERMITTED_ALGORITHMS but has no wire name"),
@@ -151,11 +162,12 @@ pub fn algorithm_for_key(jwk: &Jwk) -> Result<Algorithm, JoseKeyError> {
         AlgorithmParameters::RSA(_) => Algorithm::PS256,
         AlgorithmParameters::EllipticCurve(ec) => match ec.curve {
             EllipticCurve::P256 => Algorithm::ES256,
+            EllipticCurve::P384 => Algorithm::ES384,
             ref other => {
                 return Err(JoseKeyError::UnsupportedKeyType {
                     detail: format!(
                         "EC curve {other:?} is outside this profile, which permits ES256 (P-256) \
-                         only"
+                         and ES384 (P-384) only"
                     ),
                 });
             }
@@ -222,7 +234,23 @@ fn declares(declared: jsonwebtoken::jwk::KeyAlgorithm, expected: Algorithm) -> b
         (KeyAlgorithm::PS256, Algorithm::PS256)
             | (KeyAlgorithm::ES256, Algorithm::ES256)
             | (KeyAlgorithm::EdDSA, Algorithm::EdDSA)
+            | (KeyAlgorithm::ES384, Algorithm::ES384)
     )
+}
+
+/// Whether a registered key may verify signatures (N-126): `use` is `sig` or
+/// absent, and `key_ops` holds `verify` or is absent.
+#[must_use]
+pub fn may_verify(jwk: &Jwk) -> bool {
+    use jsonwebtoken::jwk::{KeyOperations, PublicKeyUse};
+    matches!(
+        jwk.common.public_key_use,
+        None | Some(PublicKeyUse::Signature)
+    ) && jwk
+        .common
+        .key_operations
+        .as_ref()
+        .is_none_or(|ops| ops.contains(&KeyOperations::Verify))
 }
 
 /// Check a JWS header against the algorithm the key already decided.
@@ -290,8 +318,8 @@ pub fn access_token_hash(access_token: &str) -> String {
 /// verifying against all of them proves possession of one of them, which is
 /// exactly the claim being made.
 ///
-/// Keys the profile cannot use are skipped rather than failing the whole set. A
-/// client that publishes one Ed25519 key and one P-521 key has published one
+/// Keys for another purpose ([`may_verify`]) and keys the profile cannot use are
+/// skipped rather than failing the whole set. A client that publishes one Ed25519 key and one P-521 key has published one
 /// key AXIAM can use, and refusing the set would make an unrelated key an
 /// outage.
 pub fn candidate_keys<'a>(
@@ -316,6 +344,7 @@ pub fn candidate_keys<'a>(
 
     let usable: Vec<(&Jwk, Algorithm)> = scoped
         .into_iter()
+        .filter(|k| may_verify(k))
         .filter_map(|k| algorithm_for_key(k).ok().map(|alg| (k, alg)))
         .collect();
 
@@ -337,7 +366,7 @@ mod tests {
     fn every_permitted_algorithm_has_a_wire_name() {
         let names = permitted_algorithm_names();
         assert_eq!(names.len(), PERMITTED_ALGORITHMS.len());
-        assert_eq!(names, ["PS256", "ES256", "EdDSA"]);
+        assert_eq!(names, ["PS256", "ES256", "EdDSA", "ES384"]);
 
         // Each name must parse back to the algorithm it stands for: a name
         // that round-trips is a name a client can actually send.
@@ -405,17 +434,65 @@ mod tests {
         assert_eq!(algorithm_for_key(&okp).unwrap(), Algorithm::EdDSA);
     }
 
-    /// A perfectly good key that the profile does not list. Refused, not
-    /// promoted to ES384.
+    /// N-038 — a P-384 key signs with ES384, and with nothing else.
     #[test]
-    fn a_p384_key_is_outside_the_profile() {
-        let key = jwk(
-            r#"{"kty":"EC","crv":"P-384","x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","y":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
-        );
-        assert!(matches!(
-            algorithm_for_key(&key),
-            Err(JoseKeyError::UnsupportedKeyType { .. })
-        ));
+    fn a_p384_key_is_an_es384_key() {
+        let p384 = r#""kty":"EC","crv":"P-384","x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","y":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA""#;
+        for declared in ["", r#","alg":"ES384""#] {
+            let key = jwk(&format!("{{{p384}{declared}}}"));
+            assert_eq!(algorithm_for_key(&key), Ok(Algorithm::ES384));
+        }
+        for declared in ["ES256", "EdDSA", "PS256", "ECDH-ES"] {
+            let key = format!(r#"{{{p384},"alg":"{declared}"}}"#);
+            // A name the library does not know fails to parse, which refuses it too.
+            if let Ok(key) = serde_json::from_str::<Jwk>(&key) {
+                assert!(algorithm_for_key(&key).is_err(), "{declared}");
+            }
+        }
+    }
+
+    /// N-126, RFC 7517 §4.2 and §4.3 — a key its owner published for something
+    /// else verifies no signature. One that says nothing stays usable.
+    #[test]
+    fn a_key_for_another_purpose_verifies_nothing() {
+        let key = |members: &str| {
+            jwk(&format!(
+                r#"{{"kty":"OKP","crv":"Ed25519","kid":"k","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"{members}}}"#
+            ))
+        };
+        for usable in [
+            "",
+            r#","use":"sig""#,
+            r#","key_ops":["verify"]"#,
+            r#","key_ops":["sign","verify"]"#,
+            r#","use":"sig","key_ops":["verify"]"#,
+        ] {
+            let keys = [key(usable)];
+            for kid in [None, Some("k")] {
+                assert!(candidate_keys(&keys, kid).is_ok(), "{usable}");
+            }
+        }
+        for refused in [
+            r#","use":"enc""#,
+            r#","use":"other""#,
+            r#","key_ops":[]"#,
+            r#","key_ops":["encrypt"]"#,
+            r#","key_ops":["deriveBits","wrapKey"]"#,
+            r#","use":"sig","key_ops":["encrypt"]"#,
+            r#","use":"enc","key_ops":["verify"]"#,
+        ] {
+            let keys = [key(refused), key("")];
+            assert_eq!(
+                candidate_keys(&keys[..1], Some("k")),
+                Err(JoseKeyError::NoUsableKey),
+                "{refused}"
+            );
+            assert_eq!(
+                candidate_keys(&keys, None).unwrap(),
+                [(&keys[1], Algorithm::EdDSA)],
+                "the other key of the set is still found"
+            );
+        }
     }
 
     /// The header does not get to pick. This is the whole point of the module.

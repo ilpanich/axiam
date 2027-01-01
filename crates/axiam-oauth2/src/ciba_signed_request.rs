@@ -91,6 +91,7 @@ pub const fn jose_algorithm(alg: CibaRequestSigningAlg) -> Algorithm {
         CibaRequestSigningAlg::Ps256 => Algorithm::PS256,
         CibaRequestSigningAlg::Es256 => Algorithm::ES256,
         CibaRequestSigningAlg::EdDsa => Algorithm::EdDSA,
+        CibaRequestSigningAlg::Es384 => Algorithm::ES384,
     }
 }
 
@@ -117,7 +118,7 @@ pub fn key_set_supports(keys: &JwkSet, alg: CibaRequestSigningAlg) -> bool {
     let wanted = jose_algorithm(alg);
     keys.keys
         .iter()
-        .any(|k| jose::algorithm_for_key(k).is_ok_and(|a| a == wanted))
+        .any(|k| jose::may_verify(k) && jose::algorithm_for_key(k).is_ok_and(|a| a == wanted))
 }
 
 /// Why a signed authentication request was refused.

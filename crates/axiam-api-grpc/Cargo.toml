@@ -82,6 +82,7 @@ serde_json = { workspace = true }
 # side depends on both directly (see [dependencies] above), and the client
 # halves of those tests use the same two crates.
 rcgen = { workspace = true }
+jsonwebtoken = { workspace = true }
 
 [build-dependencies]
 tonic-build = { workspace = true }

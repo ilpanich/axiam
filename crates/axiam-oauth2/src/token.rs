@@ -2591,6 +2591,7 @@ where
                 "client not authorized for authorization_code grant".into(),
             ));
         }
+        crate::id_token_alg::ensure_client_served(&client, &self.auth_config)?;
 
         // Look up the authorization code without consuming it so we
         // can verify PKCE *before* marking it as used.  This prevents
@@ -3014,6 +3015,7 @@ where
                     &self.minting_config(ctx.issuer.as_deref()),
                     auth_code.session_id,
                     &evidence,
+                    client.id_token_signed_response_alg,
                 )
                 .map_err(|e| OAuth2Error::ServerError(e.to_string()))?,
             )
@@ -3411,6 +3413,7 @@ where
                 "client not authorized for refresh_token grant".into(),
             ));
         }
+        crate::id_token_alg::ensure_client_served(&client, &self.auth_config)?;
 
         // Look up the refresh token by hash (after client auth)
         let token_hash = hash_refresh_token(raw_token);
@@ -3917,6 +3920,7 @@ where
                         // be able to match a logout token to its session.
                         stored.session_id,
                         &evidence,
+                        client.id_token_signed_response_alg,
                     )
                     .map_err(|e| OAuth2Error::ServerError(e.to_string()))?,
                 )

@@ -89,7 +89,7 @@ export const AUTHENTICATION_PAGES: DocPage[] = [
         rows: [
           [
             "Access token",
-            "JWT signed with EdDSA (Ed25519)",
+            "JWT signed with EdDSA (Ed25519) by default, or ES384",
             "Short-lived — 15 minutes by default, set for the whole deployment with `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` (the per-tenant `access_token_lifetime_secs` setting is stored but not read). Verifiable offline against the tenant's JWKS.",
           ],
           [

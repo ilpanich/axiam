@@ -2027,6 +2027,7 @@ mod tests {
             last_authorized_at: None,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         };
         assert!(
             !client_may_impersonate(&client),
@@ -2042,6 +2043,7 @@ mod tests {
 
     mod external {
         use super::*;
+        use crate::jwt_forgeries;
         use axiam_core::error::AxiamResult;
         use axiam_core::models::tenant::{CreateTenant, Tenant, TenantStatus, UpdateTenant};
         use axiam_core::repository::{PaginatedResult, Pagination};
@@ -2254,6 +2256,7 @@ mod tests {
                 last_authorized_at: None,
                 ciba: Default::default(),
                 default_idp: None,
+                id_token_signed_response_alg: None,
             }
         }
 
@@ -2856,6 +2859,71 @@ mod tests {
                 err.error_description(),
                 "actor_token was not issued to the exchanging client"
             );
+        }
+
+        /// #1109 — AXIAM's own tokens, as subject and as actor: the signature is
+        /// checked under the algorithm of the key, whichever key is active.
+        #[tokio::test]
+        async fn no_forged_own_token_is_exchanged() {
+            use jwt_forgeries::{ed25519, forgeries, p384};
+            let (ed, ec) = (ed25519(), p384());
+            for (active, second) in [(&ed, &ec), (&ec, &ed)] {
+                let cfg = AuthConfig {
+                    jwt_private_key_pem: active.0.clone(),
+                    jwt_public_key_pem: active.1.clone(),
+                    jwt_second_private_key_pem: second.0.clone(),
+                    jwt_second_public_key_pem: second.1.clone(),
+                    ..auth_config()
+                };
+                let second_kid = crate::oidc::build_jwks(&cfg.keyring().unwrap(), Utc::now()).keys
+                    [1]
+                .kid
+                .clone();
+                let svc = service(
+                    &cfg,
+                    StubResolver::ok(subject(&["read:orders"])),
+                    Arc::new(StubAuthority(vec!["read:orders".into()])),
+                );
+                let (tenant, mut gateway) = (Uuid::new_v4(), client(&["read:orders"]));
+                gateway.grant_types.push(MAY_IMPERSONATE_GRANT.into());
+                let own = axiam_auth::token::issue_access_token(
+                    Uuid::new_v4(),
+                    tenant,
+                    Uuid::new_v4(),
+                    &["read:orders".to_string()],
+                    &cfg,
+                    Uuid::new_v4().to_string(),
+                    AUD_USER,
+                )
+                .unwrap();
+                let exchange = |subject: String| {
+                    let mut req = request(subject, None);
+                    req.subject_token_type = TOKEN_TYPE_ACCESS_TOKEN.into();
+                    svc.exchange(tenant, &gateway, req, None)
+                };
+                let issued = exchange(own.clone()).await.expect("a genuine token");
+                let actor = issued.response.access_token;
+                let acting = |actor: String| {
+                    let mut req = request(own.clone(), None);
+                    req.subject_token_type = TOKEN_TYPE_ACCESS_TOKEN.into();
+                    req.actor_token = Some(actor);
+                    req.actor_token_type = Some(TOKEN_TYPE_ACCESS_TOKEN.into());
+                    svc.exchange(tenant, &gateway, req, None)
+                };
+                for (what, forged) in forgeries(&own, active, second, &second_kid) {
+                    let err = exchange(forged).await.expect_err(&what);
+                    assert_eq!(err.error_code(), "invalid_grant", "{what}");
+                }
+                // What a genuine actor token is refused for is not its signature.
+                let genuine = acting(actor.clone())
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string());
+                for (what, forged) in forgeries(&actor, active, second, &second_kid) {
+                    let err = acting(forged).await.map(|_| ()).expect_err(&what);
+                    assert_ne!(genuine, Err(err.to_string()), "{what}");
+                }
+            }
         }
 
         #[tokio::test]

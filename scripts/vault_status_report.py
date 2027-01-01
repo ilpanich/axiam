@@ -39,6 +39,8 @@ OPTIONAL = frozenset(
         "directory_encryption_key",
         "saml_pairwise_key",
         "auth_pepper_previous",
+        "jwt_second_private_key_pem",
+        "jwt_second_public_key_pem",
         "jwt_next_public_keys_pem",
         "jwt_previous_public_keys_pem",
         "mfa_encryption_key_previous",

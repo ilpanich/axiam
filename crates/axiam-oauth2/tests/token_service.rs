@@ -959,6 +959,7 @@ fn make_client(grants: &[&str], scopes: &[&str]) -> Box<OAuth2Client> {
         last_authorized_at: None,
         ciba: Default::default(),
         default_idp: None,
+        id_token_signed_response_alg: None,
     })
 }
 
@@ -1288,6 +1289,27 @@ fn build_with_live_session(
     tenant: TenantOutcome,
     refresh: MockRefreshRepo,
 ) -> Svc {
+    build_with_config(
+        test_config(),
+        session_id,
+        user_id,
+        client,
+        code,
+        tenant,
+        refresh,
+    )
+}
+
+/// [`build_with_live_session`] under another configuration.
+fn build_with_config(
+    config: AuthConfig,
+    session_id: Uuid,
+    user_id: Uuid,
+    client: ClientOutcome,
+    code: MockCodeRepo,
+    tenant: TenantOutcome,
+    refresh: MockRefreshRepo,
+) -> Svc {
     let log: UpgradeLog = Arc::new(Mutex::new(Vec::new()));
     TokenService::new(
         MockClientRepo(client, log.clone()),
@@ -1306,7 +1328,7 @@ fn build_with_live_session(
             false,
         ),
         MockAuditRepo::default(),
-        test_config(),
+        config,
         2_592_000,
         not_issued_here(),
     )
@@ -7993,4 +8015,148 @@ async fn f07_a_grant_approved_singly_refreshes_without_a_consent() {
         .await
         .unwrap();
     assert!(created.lock().unwrap()[0].approved_singly);
+}
+
+// ---------------------------------------------------------------------------
+// #1109 — ES384 beside EdDSA
+// ---------------------------------------------------------------------------
+
+#[path = "../../axiam-auth/tests/support/jwt_forgeries.rs"]
+mod jwt_forgeries;
+
+fn signing_with(active: &jwt_forgeries::Pair, second: &jwt_forgeries::Pair) -> AuthConfig {
+    AuthConfig {
+        jwt_private_key_pem: active.0.clone(),
+        jwt_public_key_pem: active.1.clone(),
+        jwt_second_private_key_pem: second.0.clone(),
+        jwt_second_public_key_pem: second.1.clone(),
+        ..test_config()
+    }
+}
+
+fn header_alg(token: &str) -> jsonwebtoken::Algorithm {
+    jsonwebtoken::decode_header(token).unwrap().alg
+}
+
+/// Introspection reports a genuine token of either algorithm active and every
+/// algorithm-confusion forgery of it inactive.
+#[tokio::test]
+async fn introspection_lets_no_token_choose_its_algorithm() {
+    let (ed, ec) = (jwt_forgeries::ed25519(), jwt_forgeries::p384());
+    for (active, second) in [(&ed, &ec), (&ec, &ed)] {
+        let config = signing_with(active, second);
+        let session_id = Uuid::new_v4();
+        let genuine = issue_access_token(
+            sa41_user(),
+            client_tenant(),
+            Uuid::new_v4(),
+            &["profile".to_string()],
+            &config,
+            session_id.to_string(),
+            AUD_USER,
+        )
+        .unwrap();
+        let ring = config.keyring().unwrap();
+        let second_kid = ring.published(Utc::now()).nth(1).unwrap().kid().to_owned();
+        let svc = build_with_config(
+            config,
+            session_id,
+            sa41_user(),
+            ClientOutcome::Found(make_client(&["refresh_token"], &[])),
+            dummy_code_repo(),
+            TenantOutcome::Found,
+            MockRefreshRepo::new(),
+        );
+        let is_active = async |token: &str| {
+            svc.introspect_token(client_tenant(), introspect_req(token), &no_cert())
+                .await
+                .unwrap()
+                .active
+        };
+        assert!(is_active(&genuine).await);
+        for (what, forged) in jwt_forgeries::forgeries(&genuine, active, second, &second_kid) {
+            assert!(!is_active(&forged).await, "{what}");
+        }
+    }
+}
+
+/// The ID token of the code and the refresh grant has the algorithm the client
+/// registered; its access token keeps the deployment's.
+#[tokio::test]
+async fn a_client_gets_id_tokens_of_its_registered_algorithm() {
+    use axiam_core::models::oauth2_client::TokenSigningAlg;
+    use jsonwebtoken::Algorithm::{ES384, EdDSA};
+    let config = signing_with(&jwt_forgeries::ed25519(), &jwt_forgeries::p384());
+    for (registered, expected) in [
+        (None, EdDSA),
+        (Some(TokenSigningAlg::EdDsa), EdDSA),
+        (Some(TokenSigningAlg::Es384), ES384),
+    ] {
+        let mut client = make_client(&["authorization_code", "refresh_token"], &["openid"]);
+        client.id_token_signed_response_alg = registered;
+        let svc = build_with_config(
+            config.clone(),
+            Uuid::new_v4(),
+            sa41_user(),
+            ClientOutcome::Found(client),
+            MockCodeRepo::ok(make_auth_code(&["openid"], Some(PKCE_CHALLENGE))),
+            TenantOutcome::Found,
+            MockRefreshRepo::new().with_get(make_refresh(
+                Some(Uuid::new_v4()),
+                "client-1",
+                &["openid"],
+            )),
+        );
+        for req in [auth_code_req(Some(PKCE_VERIFIER)), refresh_req("tok")] {
+            let tokens = svc.exchange(Uuid::new_v4(), req, &no_cert()).await.unwrap();
+            assert_eq!(header_alg(&tokens.id_token.unwrap()), expected);
+            assert_eq!(header_alg(&tokens.access_token), EdDSA);
+        }
+    }
+}
+
+/// A client whose algorithm the deployment no longer signs is refused and told
+/// why, before its code, refresh token or CIBA request is looked at, so none of
+/// them is lost. It never gets a token of another algorithm.
+#[tokio::test]
+async fn a_client_whose_algorithm_has_no_key_is_refused_before_anything_is_spent() {
+    use axiam_core::models::ciba::CIBA_GRANT_TYPE;
+    let mut client = make_client(
+        &["authorization_code", "refresh_token", CIBA_GRANT_TYPE],
+        &["openid"],
+    );
+    client.id_token_signed_response_alg =
+        Some(axiam_core::models::oauth2_client::TokenSigningAlg::Es384);
+    // `test_config()` has an Ed25519 key alone. Neither store holds a row: a
+    // lookup would answer `invalid_grant`.
+    let svc = build(
+        ClientOutcome::Found(client),
+        MockCodeRepo::none(),
+        TenantOutcome::Found,
+        MockRefreshRepo::new(),
+    );
+    let mut ciba = base_req(CIBA_GRANT_TYPE);
+    ciba.auth_req_id = Some("an-auth-req-id".into());
+    let refusals = [
+        svc.exchange(
+            client_tenant(),
+            auth_code_req(Some(PKCE_VERIFIER)),
+            &no_cert(),
+        )
+        .await,
+        svc.exchange(client_tenant(), refresh_req("tok"), &no_cert())
+            .await,
+        svc.exchange_ciba(client_tenant(), ciba, &no_cert(), &NeverReached)
+            .await,
+    ];
+    for refused in refusals {
+        let err = refused.expect_err("no key signs ES384");
+        assert_eq!(err.error_code(), "unauthorized_client");
+        let said = err.error_description();
+        assert!(
+            said.contains("id_token_signed_response_alg ES384"),
+            "{said}"
+        );
+        assert!(said.contains("available: EdDSA"), "{said}");
+    }
 }

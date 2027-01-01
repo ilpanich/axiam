@@ -127,7 +127,9 @@ describe("PgpKeysPage", () => {
     const dialog = screen.getByRole("dialog");
     await userEvent.type(within(dialog).getByLabelText("Name *"), "Audit 2");
     await userEvent.type(within(dialog).getByLabelText("Email *"), "a@x.io");
+    expect(within(dialog).queryByRole("note")).toBeNull();
     await userEvent.selectOptions(within(dialog).getByLabelText("Algorithm"), "Ed25519");
+    expect(within(dialog).getByRole("note")).toHaveTextContent("2027-12-31");
     await userEvent.click(within(dialog).getByRole("button", { name: "Generate" }));
     await waitFor(() =>
       expect(apiMock.post).toHaveBeenCalledWith("/api/v1/pgp-keys", {

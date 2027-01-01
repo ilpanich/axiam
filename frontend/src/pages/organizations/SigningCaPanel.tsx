@@ -1,3 +1,4 @@
+import { Ed25519Notice } from "@/components/Ed25519Notice";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileSignature, Plus, Upload } from "lucide-react";
@@ -85,7 +86,7 @@ export function SigningCaPanel({
   const [generateOpen, setGenerateOpen] = useState(false);
   const [parentCaId, setParentCaId] = useState("");
   const [subject, setSubject] = useState("");
-  const [keyAlgorithm, setKeyAlgorithm] = useState<KeyAlgorithm>("Ed25519");
+  const [keyAlgorithm, setKeyAlgorithm] = useState<KeyAlgorithm>("EcdsaP384");
   const [validityDays, setValidityDays] = useState(1825);
   const [generateError, setGenerateError] = useState("");
   const [revealedSecrets, setRevealedSecrets] = useState<
@@ -116,7 +117,7 @@ export function SigningCaPanel({
 
   function resetGenerate() {
     setSubject("");
-    setKeyAlgorithm("Ed25519");
+    setKeyAlgorithm("EcdsaP384");
     setValidityDays(1825);
     setGenerateError("");
   }
@@ -444,11 +445,12 @@ export function SigningCaPanel({
             onChange={(e) => setKeyAlgorithm(e.target.value as KeyAlgorithm)}
             className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-hidden focus:ring-2 focus:ring-primary/40"
           >
-            <option value="Ed25519">Ed25519</option>
-            <option value="Rsa4096">RSA-4096</option>
             <option value="EcdsaP384">ECDSA P-384</option>
             <option value="EcdsaP521">ECDSA P-521</option>
+            <option value="Rsa4096">RSA-4096</option>
+            <option value="Ed25519">Ed25519</option>
           </select>
+          <Ed25519Notice algorithm={keyAlgorithm} />
           <p className="text-xs text-muted-foreground">
             RSA needs a server configured with Vault&rsquo;s PKI engine — the
             in-process generator cannot produce RSA keys.

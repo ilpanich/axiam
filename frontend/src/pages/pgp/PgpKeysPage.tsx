@@ -1,3 +1,4 @@
+import { Ed25519Notice } from "@/components/Ed25519Notice";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -312,6 +313,7 @@ function GenerateFields({
             ? "RSA-4096 supports both signing/verification and asymmetric encryption."
             : "Ed25519 supports signing and signature verification only."}
         </p>
+        <Ed25519Notice algorithm={algorithm} />
       </div>
     </>
   );

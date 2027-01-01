@@ -453,6 +453,7 @@ where
                 "client is not registered for the provider-id-token grant".into(),
             ));
         }
+        crate::id_token_alg::ensure_client_served(&client, &self.auth_config)?;
         let cnf = self.certificate_binding_for(&client, ctx)?;
         Ok(ProviderIdTokenClient {
             client,
@@ -701,6 +702,7 @@ where
                     &minting,
                     Some(session.id),
                     &claims_evidence,
+                    client.id_token_signed_response_alg,
                 )
                 .map_err(|e| OAuth2Error::ServerError(e.to_string()))?,
             )

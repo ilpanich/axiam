@@ -30,6 +30,10 @@ use axiam_pki::{CustodianRevocation, IssuingScope, SubjectNames};
 // Request / response types (CQ-B25)
 // -----------------------------------------------------------------------
 
+fn default_key_algorithm() -> KeyAlgorithm {
+    KeyAlgorithm::EcdsaP384
+}
+
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CreateCertificateRequest {
     pub issuer_ca_id: Uuid,
@@ -42,6 +46,9 @@ pub struct CreateCertificateRequest {
     /// `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
     pub subject: String,
     pub cert_type: CertificateType,
+    /// `EcdsaP384` when omitted. `Ed25519` can still be chosen, but NIST
+    /// disallows it for new signatures after 2027-12-31.
+    #[serde(default = "default_key_algorithm")]
     pub key_algorithm: KeyAlgorithm,
     /// Validity duration in days.
     pub validity_days: u32,
@@ -844,4 +851,19 @@ pub async fn bind<C: Connection + Clone>(
         "service_account_id": sa_id,
         "status": "bound"
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P-11 — a new certificate is not Ed25519 unless the caller says so.
+    #[test]
+    fn the_default_algorithm_outlives_2027() {
+        let omitted: CreateCertificateRequest = serde_json::from_value(serde_json::json!({
+            "issuer_ca_id": Uuid::nil(), "subject": "d", "cert_type": "Device", "validity_days": 1,
+        }))
+        .unwrap();
+        assert_eq!(omitted.key_algorithm, KeyAlgorithm::EcdsaP384);
+    }
 }

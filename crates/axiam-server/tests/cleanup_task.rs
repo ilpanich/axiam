@@ -945,6 +945,7 @@ async fn seed_client(
             registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         })
         .await
         .expect("seed client");
@@ -1245,6 +1246,7 @@ async fn a_swept_cimd_clients_grants_do_not_come_back_when_it_rematerialises() {
         registered_with_initial_access_token: false,
         ciba: Default::default(),
         default_idp: None,
+        id_token_signed_response_alg: None,
     };
     let client_repo = axiam_db::SurrealOAuth2ClientRepository::new(db.clone());
     let before = client_repo
@@ -1591,6 +1593,7 @@ fn the_sweep_decision_reads_last_authorized_then_created() {
         updated_at: now,
         ciba: Default::default(),
         default_idp: None,
+        id_token_signed_response_alg: None,
     };
 
     let window = |days| DcrSweepWindow {
@@ -1679,6 +1682,7 @@ fn the_second_clock_reads_never_authorized_in_anonymous_mode_only() {
         updated_at: now,
         ciba: Default::default(),
         default_idp: None,
+        id_token_signed_response_alg: None,
     };
     let hour = i64::from(DCR_UNAUTHORIZED_CLIENT_TTL_SECS);
     let window = |mode| DcrSweepWindow { days: 30, mode };

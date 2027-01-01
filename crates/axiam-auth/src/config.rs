@@ -53,10 +53,18 @@ pub const TENANT_PATH_PREFIX: &str = "/t/";
 #[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct AuthConfig {
-    /// PEM-encoded Ed25519 private key for JWT signing.
+    /// PEM-encoded private key for JWT signing: Ed25519 (EdDSA, the default) or
+    /// P-384 (ES384). The key decides the algorithm.
     pub jwt_private_key_pem: String,
-    /// PEM-encoded Ed25519 public key for JWT verification.
+    /// The public half of [`Self::jwt_private_key_pem`], PEM-encoded.
     pub jwt_public_key_pem: String,
+    /// The private half of a second signing key of the *other* algorithm, PEM
+    /// (#1109). Signs the ID and logout tokens of clients that registered that
+    /// algorithm as `id_token_signed_response_alg`, and nothing else. Optional.
+    pub jwt_second_private_key_pem: String,
+    /// The public half of [`Self::jwt_second_private_key_pem`]: published and
+    /// accepted like the first. Both or neither.
+    pub jwt_second_public_key_pem: String,
     /// The public half of the **next** signing key, one or more PEM blocks
     /// (#1104). Published in the JWKS and accepted, never signed with: it is set
     /// everywhere before a key change, so that a replica still on the old key
@@ -548,6 +556,8 @@ impl std::fmt::Debug for AuthConfig {
             pem {
                 jwt_private_key_pem
                 jwt_public_key_pem
+                jwt_second_private_key_pem
+                jwt_second_public_key_pem
                 jwt_next_public_keys_pem
                 jwt_previous_public_keys_pem
             }
@@ -911,8 +921,8 @@ impl AuthConfig {
     /// # Errors
     ///
     /// The server must not start. An unusable or misplaced key, a private and a
-    /// public key that are not one pair, two keys of one `kid`, or a malformed
-    /// end date. The message names the variable and never its content.
+    /// public key that are not one pair, a second pair of the first one's
+    /// algorithm, two keys of one `kid`, or a malformed end date. The message names the variable and never its content.
     pub fn resolve_keys(&mut self) -> Result<(), String> {
         let (ring, warnings) = JwtKeyring::load(self, chrono::Utc::now())?;
         for warning in warnings {
@@ -951,6 +961,8 @@ impl Default for AuthConfig {
         Self {
             jwt_private_key_pem: String::new(),
             jwt_public_key_pem: String::new(),
+            jwt_second_private_key_pem: String::new(),
+            jwt_second_public_key_pem: String::new(),
             // Empty: no key change in progress.
             jwt_next_public_keys_pem: String::new(),
             jwt_previous_public_keys_pem: String::new(),
@@ -1283,11 +1295,13 @@ mod debug_tests {
             key
         };
         let (pepper, pepper_previous) = (random(), random());
-        let pems: [String; 4] = std::array::from_fn(|_| random());
+        let pems: [String; 6] = std::array::from_fn(|_| random());
         let keys: [[u8; 32]; 8] = std::array::from_fn(|_| key());
         let config = AuthConfig {
             jwt_private_key_pem: pems[0].clone(),
             jwt_public_key_pem: pems[1].clone(),
+            jwt_second_private_key_pem: pems[4].clone(),
+            jwt_second_public_key_pem: pems[5].clone(),
             // Where a private key ends up by mistake; the start refuses it.
             jwt_next_public_keys_pem: pems[2].clone(),
             jwt_previous_public_keys_pem: pems[3].clone(),

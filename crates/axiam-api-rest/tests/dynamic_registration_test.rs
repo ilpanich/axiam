@@ -2479,6 +2479,7 @@ async fn rfc7592_clients_without_a_management_token_are_refused() {
         registered_with_initial_access_token: false,
         ciba: Default::default(),
         default_idp: None,
+        id_token_signed_response_alg: None,
     };
     // A `dcr` row written the way every pre-v69 registration was: no digest.
     let (legacy_dcr, _) = repo.create(row(ManagedBy::Dcr)).await.unwrap();
@@ -3382,4 +3383,57 @@ async fn f07_an_administrators_client_keeps_its_grant() {
     assert_eq!((status, body["withdrawn"].as_u64()), (200, Some(1)));
     refresh!(app, f, client_id, tokens["refresh_token"].as_str().unwrap())
         .expect("its access never rested on the consent");
+}
+
+// ---------------------------------------------------------------------------
+// #1109 — id_token_signed_response_alg
+// ---------------------------------------------------------------------------
+
+/// The endpoint registers only an algorithm a key of the deployment signs, and
+/// a refusal does not spend the initial access token. An update replaces the
+/// value, so leaving it out clears it.
+#[actix_rt::test]
+async fn a_registration_names_only_an_algorithm_the_deployment_signs() {
+    const ALG: &str = "id_token_signed_response_alg";
+    let mut f = setup().await;
+    set_org_settings(&f, initial_access_token_policy())
+        .await
+        .unwrap();
+    let without = test_app!(f);
+    let (_, minted) = admin!(
+        without,
+        f,
+        post,
+        "/api/v1/oauth2-clients/registration-tokens",
+        json!({ "name": "once", "expires_in_hours": 1 })
+    );
+    let handle = minted["initial_access_token"].as_str().unwrap().to_owned();
+    let mut body = inspector_registration();
+    for refused in ["ES384", "RS256", "none"] {
+        body[ALG] = json!(refused);
+        let (status, answer) = register!(without, f, body.clone(), Some(&handle));
+        assert_eq!(status, 400, "{answer}");
+        assert_eq!(answer["error"], "invalid_client_metadata");
+        assert!(answer.to_string().contains(ALG), "{answer}");
+    }
+
+    let second = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    f.auth.jwt_second_private_key_pem = second.serialize_pem();
+    f.auth.jwt_second_public_key_pem = second.public_key_pem();
+    let with = test_app!(f);
+    body[ALG] = json!("ES384");
+    let (status, registered) = register!(with, f, body, Some(&handle));
+    assert_eq!(status, 201, "the handle was not spent: {registered}");
+    assert_eq!(registered[ALG], "ES384");
+
+    let (uri, token) = (config_path(&registered), rat(&registered));
+    let (_, _, read) = manage!(with, get, &uri, bearer(&token));
+    assert_eq!(read[ALG], "ES384");
+    let mut update = update_from(&read);
+    let (status, _, refused) = manage!(without, put, &uri, bearer(&token), Some(update.clone()));
+    assert_eq!(status, 400, "the key is gone: {refused}");
+    update.as_object_mut().unwrap().remove(ALG);
+    let (status, _, updated) = manage!(with, put, &uri, bearer(&token), Some(update));
+    assert_eq!(status, 200, "{updated}");
+    assert!(updated.get(ALG).is_none(), "{updated}");
 }

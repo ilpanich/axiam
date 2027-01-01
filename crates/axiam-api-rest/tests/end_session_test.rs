@@ -152,6 +152,7 @@ async fn setup() -> Fixture {
             registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         })
         .await
         .unwrap();
@@ -184,6 +185,7 @@ async fn setup() -> Fixture {
             registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         })
         .await
         .unwrap();
@@ -229,6 +231,7 @@ fn id_token_for(f: &Fixture, client_id: &str, session_id: Option<Uuid>) -> Strin
         &f.auth,
         session_id,
         &axiam_auth::token::IdTokenEvidence::NONE,
+        None,
     )
     .unwrap()
 }
@@ -417,6 +420,7 @@ async fn an_unverifiable_hint_ends_nothing() {
         &other,
         Some(session),
         &axiam_auth::token::IdTokenEvidence::NONE,
+        None,
     )
     .unwrap();
 

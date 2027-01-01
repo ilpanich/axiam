@@ -245,7 +245,9 @@ describe("CertificatesPage", () => {
     const dialog = screen.getByRole("dialog");
     await userEvent.type(within(dialog).getByLabelText("Subject *"), "CN=device-002");
     await userEvent.selectOptions(within(dialog).getByLabelText("Certificate Type"), "Service");
+    expect(within(dialog).queryByRole("note")).toBeNull();
     await userEvent.selectOptions(within(dialog).getByLabelText("Key Algorithm"), "Ed25519");
+    expect(within(dialog).getByRole("note")).toHaveTextContent("2027-12-31");
     const validityInput = within(dialog).getByLabelText("Validity Days");
     await userEvent.clear(validityInput);
     await userEvent.type(validityInput, "90");

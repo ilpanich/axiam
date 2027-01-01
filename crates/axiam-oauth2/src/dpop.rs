@@ -1179,6 +1179,7 @@ mod refresh_binding_tests {
             last_authorized_at: None,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         }
     }
 

@@ -156,7 +156,61 @@ item 5 is the only one that needs the contract and all eleven SDKs, and items 2 
 | CA-11 | PKI post-quantum: `MlDsa65` and composite variants behind a feature once rcgen / aws-lc and the profiles are stable; new CA per organization; schema migration on the `key_algorithm` assertion; ML-DSA in the accepted TLS signature set | axiam | none | L, gated on the ecosystem |
 | CA-12 | Smaller: TOTP algorithm stored per enrolment; PGP v6 keys with SEIPDv2 / AEAD; LDAP TLS 1.3 option | axiam | none | S each |
 
-## 7. What is not covered
+## 7. Status 2027-01-01: two signature algorithms, the 2027 switch-over, ML-DSA
+
+**What 1.10.0 does (TA-26, #1109, M-7, P-11).** The JWT row of section 3 is at level 2 on the server:
+the key ring holds Ed25519 and P-384 keys, two of them can sign at once, and a client can register which
+one signs its ID tokens. `EdDSA` is still the default. ES384 is also accepted for client assertions, DPoP
+proofs and signed CIBA requests. CA-07 is done on the server side without its ML-DSA part; the contract
+(1.77) and the SDKs follow.
+
+**Dates.** From NIST's announcement of 2026-12-30
+([news](https://csrc.nist.gov/News/2026/accelerating-cryptographic-algorithm-transition)) and its
+[timelines](https://csrc.nist.gov/projects/crypto-transitions/timelines), both read 2027-01-01. They
+supersede the statuses in SP 800-131A and IR 8547.
+
+| Algorithm | New signatures and key establishment | Verifying |
+|---|---|---|
+| Curves below 384 bits: P-256, Ed25519 | deprecated now, disallowed after 2027-12-31 | stays allowed ("legacy use") |
+| RSA, P-384, P-521 | acceptable through 2028, deprecated after 2028-12-31, planned to be generally disallowed after 2032-12-31 | stays allowed |
+
+A disallowed algorithm may remain one part of a dual signature whose other part is approved, and a
+disallowed curve one input of a hybrid key establishment with ML-KEM. `X25519MLKEM768` is therefore not
+affected.
+
+**The 2027 switch-over.** What has to happen before the default can change, in this order:
+
+1. 1.10.0: the server can sign and verify both. New X.509 leaves default to P-384 and OpenPGP keys to
+   RSA-4096. Ed25519 stays selectable, with a warning.
+2. Contract 1.77 and the eleven SDKs verify ES384, take the algorithm from the key, and skip key types
+   they do not know. Until an application has such an SDK, its deployment stays on EdDSA.
+3. A later 2027 release makes P-384 the key that new installations generate (`just` recipes, seeder,
+   quick starts). An upgrade never changes a configured key.
+4. Before 2027-12-31, each operator bound by the calendar follows "Signing with ES384" in
+   `docs/deployment/README.md`. AXIAM keeps verifying EdDSA afterwards, and does not refuse to sign with
+   it: a deployment outside NIST's scope may keep it.
+
+Not solved by this: ES256 where a third party fixes it (Sign in with Apple), passkeys, whose algorithms
+the authenticators choose, and the P-256 and Ed25519 keys that clients registered for their own JWTs.
+
+**ML-DSA (FIPS 204; RFC 9964 for JOSE and COSE).** Not for AXIAM's own tokens yet:
+
+- **Size.** An ML-DSA-44 signature has 2,420 bytes, 3,227 characters in base64url; ML-DSA-65 has 3,309
+  bytes, 4,412 characters. Ed25519 needs 86 characters and ES384 128. Browsers limit a cookie to about
+  4,096 bytes, name and attributes included, and the console's session cookie carries the access token.
+  ML-DSA-65 exceeds the limit by the signature alone, ML-DSA-44 leaves about 800 bytes for header and
+  claims, which a token with roles or scopes exceeds. Header limits of proxies (often 8 KB for all
+  headers) are the next wall for bearer tokens.
+- **What it needs first.** The browser session must not carry the token in the cookie: an opaque session
+  cookie that the server resolves. ID tokens in a query or a form (`id_token_hint`) meet the same limits.
+- **Where it can start.** Tokens that travel in a body: security event tokens, logout tokens, audit
+  batches. The key ring, the per-client algorithm and the rule "the key decides" are ready for a third
+  kind of key, whose JWK type (`AKP`) every verifier that follows contract 1.77 skips if it does not know
+  it.
+- **Time.** P-384 remains usable until the end of 2032 by the table above, so this is not urgent for
+  15-minute tokens: a signature forged after they expired is worth nothing.
+
+## 8. What is not covered
 
 - Each SDK's internal cryptography beyond the `EdDSA` pin and the TLS settings of contract §6.2 / §6.3.
 - The frontend (it holds no long-term keys; it relies on the browser's TLS and WebAuthn).

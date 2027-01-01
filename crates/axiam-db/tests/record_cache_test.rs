@@ -260,6 +260,7 @@ async fn the_client_lookup_is_served_from_the_caches_and_dropped_by_a_client_wri
             registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         })
         .await
         .unwrap();

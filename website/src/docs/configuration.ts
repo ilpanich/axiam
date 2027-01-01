@@ -201,13 +201,23 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__AUTH__JWT_PRIVATE_KEY_PEM",
-            "Ed25519 JWT signing private key (PEM).",
+            "JWT signing private key (PEM): Ed25519 (EdDSA, the default) or P-384 (ES384).",
             "-----BEGIN PRIVATE KEY----- …",
           ],
           [
             "AXIAM__AUTH__JWT_PUBLIC_KEY_PEM",
-            "Ed25519 JWT verification public key (PEM), paired with the private key.",
+            "JWT verification public key (PEM), paired with the private key.",
             "-----BEGIN PUBLIC KEY----- …",
+          ],
+          [
+            "AXIAM__AUTH__JWT_SECOND_PRIVATE_KEY_PEM",
+            "Optional: a second signing key (PEM) of the other algorithm. It signs the ID and logout tokens of the clients that registered its algorithm as `id_token_signed_response_alg` (field `jwt_second_private_key_pem`). See [Signing with ES384](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#signing-with-es384).",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__JWT_SECOND_PUBLIC_KEY_PEM",
+            "Optional: the public key of the second pair (field `jwt_second_public_key_pem`). Both or neither.",
+            "unset",
           ],
           [
             "AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM",

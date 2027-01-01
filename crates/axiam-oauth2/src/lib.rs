@@ -22,8 +22,12 @@ pub mod fapi;
 pub mod grant_consent;
 mod grant_session;
 pub mod honour;
+pub mod id_token_alg;
 pub mod jose;
 pub mod jwks_cache;
+#[cfg(test)]
+#[path = "../../axiam-auth/tests/support/jwt_forgeries.rs"]
+mod jwt_forgeries;
 pub mod locale;
 pub mod login_hop;
 pub mod logout;

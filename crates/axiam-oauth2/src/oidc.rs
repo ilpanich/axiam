@@ -1,6 +1,7 @@
 //! OpenID Connect Discovery, JWKS, and UserInfo types.
 
 use axiam_auth::keyring::{JwtKey, JwtKeyring, JwtPublicKey};
+use axiam_core::models::oauth2_client::TokenSigningAlg;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
@@ -394,7 +395,8 @@ fn build_mtls_aliases(
     }))
 }
 
-/// Build a fully-populated OIDC discovery document for the given issuer URL.
+/// Build a fully-populated OIDC discovery document for the given issuer URL, of
+/// a deployment that signs with its default algorithm.
 ///
 /// `mtls_base_url` is the deployment's separate mutual-TLS host, when it has
 /// one; `None` omits RFC 8705 §5 `mtls_endpoint_aliases` from the document.
@@ -409,7 +411,13 @@ pub fn build_discovery_document(
     issuer: &str,
     mtls_base_url: Option<&str>,
 ) -> Result<OidcDiscoveryDocument, String> {
-    build_discovery_document_for(issuer, mtls_base_url, TenantCapabilities::default(), None)
+    build_discovery_document_for(
+        issuer,
+        mtls_base_url,
+        TenantCapabilities::default(),
+        None,
+        &[TokenSigningAlg::EdDsa],
+    )
 }
 
 /// [`build_discovery_document`], told whether the tenant this document
@@ -456,11 +464,14 @@ pub struct TenantCapabilities {
     pub cimd_enabled: bool,
 }
 
+/// `signing_algs` is what the deployment signs ID tokens with
+/// ([`JwtKeyring::signing_algs`]): a client may register any of them.
 pub fn build_discovery_document_for(
     issuer: &str,
     mtls_base_url: Option<&str>,
     capabilities: TenantCapabilities,
     tenant_id: Option<Uuid>,
+    signing_algs: &[TokenSigningAlg],
 ) -> Result<OidcDiscoveryDocument, String> {
     let TenantCapabilities {
         sensitive_scopes_enabled,
@@ -570,7 +581,10 @@ pub fn build_discovery_document_for(
         backchannel_logout_session_supported: true,
         response_types_supported: vec!["code".into()],
         subject_types_supported: vec!["public".into()],
-        id_token_signing_alg_values_supported: vec!["EdDSA".into()],
+        id_token_signing_alg_values_supported: signing_algs
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         scopes_supported: {
             // SA-18 (N15) — `roles` adds the access token's `roles` claim; a
             // client still obtains it only when registered for it.
@@ -687,7 +701,7 @@ pub fn build_discovery_document_for(
         claims_parameter_supported: true,
         acr_values_supported: vec![ACR_SINGLE_FACTOR.into(), ACR_MULTI_FACTOR.into()],
         tls_client_certificate_bound_access_tokens: true,
-        dpop_signing_alg_values_supported: vec!["PS256".into(), "ES256".into(), "EdDSA".into()],
+        dpop_signing_alg_values_supported: crate::jose::permitted_algorithm_names(),
         code_challenge_methods_supported: vec!["S256".into()],
         token_endpoint_auth_signing_alg_values_supported: assertion_algorithms.clone(),
         // RFC 8414 §2 requires these once `private_key_jwt` is listed for the
@@ -723,6 +737,9 @@ pub struct Jwk {
     pub kty: String,
     pub crv: String,
     pub x: String,
+    /// The second coordinate of an `EC` key. An `OKP` key has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<String>,
     pub kid: String,
     #[serde(rename = "use")]
     pub use_: String,
@@ -742,9 +759,20 @@ impl From<&JwtKey> for Jwk {
                 kty: "OKP".into(),
                 crv: "Ed25519".into(),
                 x: URL_SAFE_NO_PAD.encode(raw),
+                y: None,
                 kid: key.kid().to_owned(),
                 use_: "sig".into(),
                 alg: "EdDSA".into(),
+            },
+            // The point is `0x04 || x || y`, 48 bytes each (RFC 7518 §6.2.1).
+            JwtPublicKey::P384(point) => Self {
+                kty: "EC".into(),
+                crv: "P-384".into(),
+                x: URL_SAFE_NO_PAD.encode(&point[1..49]),
+                y: Some(URL_SAFE_NO_PAD.encode(&point[49..])),
+                kid: key.kid().to_owned(),
+                use_: "sig".into(),
+                alg: "ES384".into(),
             },
         }
     }
@@ -756,8 +784,8 @@ pub fn jwks_uri(issuer: &str) -> String {
     format!("{issuer}/oauth2/jwks")
 }
 
-/// The JWKS document at `now`: the active signing key first, then the next and
-/// the previous ones around a key change (#1104). Exactly the keys whose tokens
+/// The JWKS document at `now`: the active signing key first, then the
+/// second one (#1109), the next and the previous ones around a key change (#1104). Exactly the keys whose tokens
 /// the server accepts, each under the `kid` it stamps into a token's header.
 pub fn build_jwks(ring: &JwtKeyring, now: DateTime<Utc>) -> JwksDocument {
     JwksDocument {
@@ -933,8 +961,14 @@ mod tests {
     const TENANT: Uuid = Uuid::from_u128(0x01a0813a_cd24_7632_9d6f_439f872d861e);
 
     fn doc_for_tenant(mtls: Option<&str>) -> OidcDiscoveryDocument {
-        build_discovery_document_for(ISSUER, mtls, TenantCapabilities::default(), Some(TENANT))
-            .expect("valid inputs build a document")
+        build_discovery_document_for(
+            ISSUER,
+            mtls,
+            TenantCapabilities::default(),
+            Some(TENANT),
+            &[TokenSigningAlg::EdDsa],
+        )
+        .expect("valid inputs build a document")
     }
 
     /// G-7 — discovery lists exactly what CIBA implements: the endpoint (with
@@ -977,7 +1011,7 @@ mod tests {
         let json = serde_json::to_value(doc).unwrap();
         assert_eq!(
             json["backchannel_authentication_request_signing_alg_values_supported"],
-            serde_json::json!(["PS256", "ES256", "EdDSA"])
+            serde_json::json!(["PS256", "ES256", "EdDSA", "ES384"])
         );
         assert_eq!(
             json["mtls_endpoint_aliases"]["backchannel_authentication_endpoint"],
@@ -1126,7 +1160,8 @@ mod tests {
                     ISSUER,
                     Some(bad),
                     TenantCapabilities::default(),
-                    Some(TENANT)
+                    Some(TENANT),
+                    &[TokenSigningAlg::EdDsa],
                 )
                 .is_err(),
                 "{bad:?} must fail the document rather than be published"
@@ -1192,6 +1227,7 @@ mod tests {
             Some(MTLS),
             TenantCapabilities::default(),
             resolve("not-a-uuid"),
+            &[TokenSigningAlg::EdDsa],
         )
         .expect("an ignored default still builds a document");
         let unset = build_discovery_document_for(
@@ -1199,6 +1235,7 @@ mod tests {
             Some(MTLS),
             TenantCapabilities::default(),
             resolve(""),
+            &[TokenSigningAlg::EdDsa],
         )
         .expect("an unset default builds a document");
 
@@ -1560,6 +1597,67 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
         );
     }
 
+    /// #1109 — a P-384 key is published with both coordinates, as RFC 7518
+    /// §6.2.1 has them, and a client reads back the key that signs.
+    #[test]
+    fn a_p384_key_is_published_with_both_coordinates() {
+        // Coordinates `01 02 …` would be no point, so a real key is used.
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let point = pair.public_key_raw();
+        let jwks = jwks_of(&pair.public_key_pem());
+        let (x, y) = (
+            URL_SAFE_NO_PAD.encode(&point[1..49]),
+            URL_SAFE_NO_PAD.encode(&point[49..]),
+        );
+        let kid = &jwks.keys[0].kid;
+        assert_eq!(
+            serde_json::to_string(&jwks).unwrap(),
+            format!(
+                r#"{{"keys":[{{"kty":"EC","crv":"P-384","x":"{x}","y":"{y}","kid":"{kid}","use":"sig","alg":"ES384"}}]}}"#
+            )
+        );
+        let read: jsonwebtoken::jwk::JwkSet =
+            serde_json::from_value(serde_json::to_value(&jwks).unwrap()).unwrap();
+        assert_eq!(
+            crate::jose::algorithm_for_key(&read.keys[0]),
+            Ok(jsonwebtoken::Algorithm::ES384)
+        );
+    }
+
+    /// #1109 — discovery lists what the deployment signs ID tokens with, the
+    /// active key's algorithm first. An announced key adds nothing.
+    #[test]
+    fn discovery_lists_the_algorithms_of_the_signing_keys() {
+        let pem = |alg| {
+            let pair = rcgen::KeyPair::generate_for(alg).unwrap();
+            (pair.serialize_pem(), pair.public_key_pem())
+        };
+        let (ed, ec) = (
+            pem(&rcgen::PKCS_ED25519),
+            pem(&rcgen::PKCS_ECDSA_P384_SHA384),
+        );
+        let listed = |active: &(String, String), second: Option<&(String, String)>, next: &str| {
+            let second = second.cloned().unwrap_or_default();
+            let config = axiam_auth::AuthConfig {
+                jwt_private_key_pem: active.0.clone(),
+                jwt_public_key_pem: active.1.clone(),
+                jwt_second_private_key_pem: second.0,
+                jwt_second_public_key_pem: second.1,
+                jwt_next_public_keys_pem: next.into(),
+                ..Default::default()
+            };
+            let algs = config.keyring().unwrap().signing_algs();
+            let caps = TenantCapabilities::default();
+            build_discovery_document_for(ISSUER, None, caps, None, &algs)
+                .unwrap()
+                .id_token_signing_alg_values_supported
+        };
+        assert_eq!(listed(&ed, None, &ec.1), ["EdDSA"]);
+        assert_eq!(listed(&ed, Some(&ec), ""), ["EdDSA", "ES384"]);
+        assert_eq!(listed(&ec, Some(&ed), ""), ["ES384", "EdDSA"]);
+        assert_eq!(listed(&ec, None, &ed.1), ["ES384"]);
+    }
+
     #[test]
     fn jwks_parses_ed25519_pem() {
         let pem = "\
@@ -1662,7 +1760,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
     /// statics because that is where a well-meaning "while we are here" edit
     /// would land.
     #[test]
-    fn the_id_token_algorithm_list_is_still_eddsa_only() {
+    fn the_default_id_token_algorithm_list_is_still_eddsa_only() {
         assert_eq!(doc(None).id_token_signing_alg_values_supported, ["EdDSA"]);
     }
 

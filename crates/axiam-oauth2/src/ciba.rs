@@ -20,7 +20,7 @@
 //! | a confidential client (any method but `none`) | CIBA Core §7.1: the client authenticates at `bc-authorize` exactly as at the token endpoint |
 //! | `backchannel_token_delivery_mode` = `poll` or `ping` | §4; `push` is not offered (FAPI-CIBA forbids it) |
 //! | ping ⇒ an `https` notification endpoint under the webhook URL policy | §4; the endpoint is an outbound target |
-//! | `backchannel_authentication_request_signing_alg`, if registered, is `PS256`, `ES256` or `EdDSA`, with exactly one key source (`jwks` or `jwks_uri`) and, inline, a key of that algorithm | §7.1.1; the three algorithms AXIAM verifies on any client-signed JWT |
+//! | `backchannel_authentication_request_signing_alg`, if registered, is `PS256`, `ES256`, `EdDSA` or `ES384`, with exactly one key source (`jwks` or `jwks_uri`) and, inline, a key of that algorithm | §7.1.1; the algorithms AXIAM verifies on any client-signed JWT |
 //! | a registered signing algorithm ⇒ **every** request is a signed `request` JWT under it; no algorithm ⇒ a `request` is refused | §4 "when omitted, the Client will not send signed authentication requests"; a registered switch that accepted unsigned requests anyway would be the SEC-097 shape |
 //! | `fapi2` ⇒ the signing algorithm is registered | FAPI-CIBA §5.2.2: signed authentication requests are required |
 //! | `fapi2` ⇒ `tls_client_auth`, `self_signed_tls_client_auth` or `private_key_jwt`, and sender-constrained tokens | the `fapi2` profile's own rules (`fapi::validate_registration`), which already apply to every grant a `fapi2` client holds |
@@ -242,7 +242,7 @@ impl std::fmt::Display for CibaRegistrationError {
             Self::UnsupportedSigningAlg { alg } => write!(
                 f,
                 "backchannel_authentication_request_signing_alg {alg:?} is not supported: this \
-                 server verifies PS256, ES256 and EdDSA"
+                 server verifies PS256, ES256, EdDSA and ES384"
             ),
             Self::FapiRequiresSignedRequests => write!(
                 f,
@@ -2123,6 +2123,7 @@ mod tests {
             &cfg,
             None,
             &axiam_auth::token::IdTokenEvidence::NONE,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -2193,6 +2194,7 @@ mod tests {
                 acr: Some("urn:axiam:acr:mfa".into()),
                 amr: vec!["pwd".into(), "otp".into()],
             },
+            None,
         )
         .unwrap();
         assert_eq!(

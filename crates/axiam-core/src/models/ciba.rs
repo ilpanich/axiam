@@ -83,8 +83,8 @@ impl CibaDeliveryMode {
 /// The JWS algorithm a CIBA client signs its authentication requests with
 /// (CIBA Core §4 `backchannel_authentication_request_signing_alg`, §7.1.1).
 ///
-/// Exactly the three algorithms AXIAM verifies on any client-signed JWT
-/// (`axiam_oauth2::jose::PERMITTED_ALGORITHMS`): FAPI 2.0 §5.3.1.1's list. A
+/// Exactly the algorithms AXIAM verifies on any client-signed JWT
+/// (`axiam_oauth2::jose::PERMITTED_ALGORITHMS`): FAPI 2.0 §5.3.1.1's list and ES384. A
 /// registration naming anything else — `RS256`, `HS256`, `none` — is refused
 /// rather than stored, so no row can hold an algorithm the verifier would not
 /// honour (D-61).
@@ -99,11 +99,14 @@ pub enum CibaRequestSigningAlg {
     /// Ed25519.
     #[serde(rename = "EdDSA")]
     EdDsa,
+    /// ECDSA on P-384 with SHA-384.
+    #[serde(rename = "ES384")]
+    Es384,
 }
 
 impl CibaRequestSigningAlg {
     /// Every algorithm, in discovery order.
-    pub const ALL: [Self; 3] = [Self::Ps256, Self::Es256, Self::EdDsa];
+    pub const ALL: [Self; 4] = [Self::Ps256, Self::Es256, Self::EdDsa, Self::Es384];
 
     /// The JOSE spelling, on the wire and in storage.
     #[must_use]
@@ -112,6 +115,7 @@ impl CibaRequestSigningAlg {
             Self::Ps256 => "PS256",
             Self::Es256 => "ES256",
             Self::EdDsa => "EdDSA",
+            Self::Es384 => "ES384",
         }
     }
 

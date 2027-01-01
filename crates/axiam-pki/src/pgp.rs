@@ -266,7 +266,10 @@ impl<R: PgpKeyRepository> PgpService<R> {
 
 fn generate_keypair(algorithm: &PgpKeyAlgorithm, user_id: &str) -> AxiamResult<SignedSecretKey> {
     let key_type = match algorithm {
-        PgpKeyAlgorithm::Ed25519 => KeyType::Ed25519Legacy,
+        PgpKeyAlgorithm::Ed25519 => {
+            crate::crypto::warn_ed25519("OpenPGP");
+            KeyType::Ed25519Legacy
+        }
         PgpKeyAlgorithm::Rsa4096 => KeyType::Rsa(4096),
     };
 

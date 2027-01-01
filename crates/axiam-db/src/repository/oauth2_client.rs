@@ -6,7 +6,8 @@ use axiam_core::id::new_id;
 use axiam_core::models::ciba::{CibaClientMetadata, CibaDeliveryMode, CibaRequestSigningAlg};
 use axiam_core::models::oauth2_client::{
     AuthnRequestParamsMode, ClientAuthMethod, ClientProfile, ConfidentialGrantCount,
-    CreateOAuth2Client, DcrRegistrationReplacement, ManagedBy, OAuth2Client, UpdateOAuth2Client,
+    CreateOAuth2Client, DcrRegistrationReplacement, ManagedBy, OAuth2Client, TokenSigningAlg,
+    UpdateOAuth2Client,
 };
 use axiam_core::repository::{ClientLookup, OAuth2ClientRepository, PaginatedResult, Pagination};
 use chrono::{DateTime, Utc};
@@ -145,6 +146,9 @@ struct OAuth2ClientRow {
     // provider, which is what every such row is.
     #[surreal(default)]
     default_idp: Option<String>,
+    // #1109 (schema v163). Absent on older rows: the deployment's algorithm.
+    #[surreal(default)]
+    id_token_signed_response_alg: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -227,6 +231,9 @@ struct OAuth2ClientRowWithId {
     // provider, which is what every such row is.
     #[surreal(default)]
     default_idp: Option<String>,
+    // #1109 (schema v163). Absent on older rows: the deployment's algorithm.
+    #[surreal(default)]
+    id_token_signed_response_alg: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -365,6 +372,21 @@ fn decode_default_idp(raw: Option<&str>) -> Result<Option<Uuid>, DbError> {
     .transpose()
 }
 
+/// Decode the stored `id_token_signed_response_alg` (#1109, schema v163).
+///
+/// An unknown name is refused rather than read as "the default": the client
+/// would get tokens of an algorithm it did not register for.
+fn decode_id_token_alg(raw: Option<&str>) -> Result<Option<TokenSigningAlg>, DbError> {
+    raw.map(|name| {
+        TokenSigningAlg::from_wire(name).ok_or_else(|| {
+            DbError::Migration(format!(
+                "oauth2_client.id_token_signed_response_alg holds an unrecognised value {name:?}"
+            ))
+        })
+    })
+    .transpose()
+}
+
 impl OAuth2ClientRow {
     fn try_into_client(self, id: Uuid) -> Result<OAuth2Client, DbError> {
         let tenant_id = Uuid::parse_str(&self.tenant_id)
@@ -412,6 +434,9 @@ impl OAuth2ClientRow {
             created_at: self.created_at,
             updated_at: self.updated_at,
             default_idp: decode_default_idp(self.default_idp.as_deref())?,
+            id_token_signed_response_alg: decode_id_token_alg(
+                self.id_token_signed_response_alg.as_deref(),
+            )?,
         })
     }
 }
@@ -465,6 +490,9 @@ impl OAuth2ClientRowWithId {
             created_at: self.created_at,
             updated_at: self.updated_at,
             default_idp: decode_default_idp(self.default_idp.as_deref())?,
+            id_token_signed_response_alg: decode_id_token_alg(
+                self.id_token_signed_response_alg.as_deref(),
+            )?,
         })
     }
 }
@@ -531,6 +559,7 @@ const CREATE_CLIENT: &str = "CREATE type::record('oauth2_client', $id) SET \
                  backchannel_client_notification_endpoint = $ciba_endpoint, \
                  backchannel_authentication_request_signing_alg = $ciba_signing_alg, \
                  default_idp = $default_idp, \
+                 id_token_signed_response_alg = $id_token_alg, \
                  last_authorized_at = NONE";
 
 /// `THROW`n by a quota-claimed create when the tenant already holds
@@ -798,6 +827,10 @@ impl<C: Connection> SurrealOAuth2ClientRepository<C> {
                 normalise_optional(input.ciba.backchannel_client_notification_endpoint),
             ))
             .bind(("default_idp", input.default_idp.map(|id| id.to_string())))
+            .bind((
+                "id_token_alg",
+                input.id_token_signed_response_alg.map(TokenSigningAlg::as_str),
+            ))
             .await
             .map_err(DbError::from)
     }
@@ -930,6 +963,9 @@ impl<C: Connection> SurrealOAuth2ClientRepository<C> {
         if input.default_idp.is_some() {
             sets.push("default_idp = $default_idp");
         }
+        if input.id_token_signed_response_alg.is_some() {
+            sets.push("id_token_signed_response_alg = $id_token_alg");
+        }
         sets.push("updated_at = time::now()");
 
         // The tenant guard and, when given, the version guard are in the
@@ -1053,6 +1089,9 @@ impl<C: Connection> SurrealOAuth2ClientRepository<C> {
             // `Some(None)` clears: the column is written `NONE`.
             builder = builder.bind(("default_idp", default_idp.map(|id| id.to_string())));
         }
+        if let Some(alg) = input.id_token_signed_response_alg {
+            builder = builder.bind(("id_token_alg", alg.map(TokenSigningAlg::as_str)));
+        }
 
         let result = builder.await.map_err(DbError::from)?;
         let mut result = result
@@ -1132,6 +1171,7 @@ impl<C: Connection> OAuth2ClientRepository for SurrealOAuth2ClientRepository<C> 
                  jwks = $jwks, \
                  jwks_uri = $jwks_uri, \
                  allowed_resources = $allowed_resources, \
+                 id_token_signed_response_alg = $id_token_alg, \
                  updated_at = time::now() \
                  WHERE tenant_id = $tenant_id AND client_id = $client_id \
                  AND managed_by = 'cimd' \
@@ -1150,6 +1190,12 @@ impl<C: Connection> OAuth2ClientRepository for SurrealOAuth2ClientRepository<C> 
             .bind(("jwks", normalise_optional(input.jwks.clone())))
             .bind(("jwks_uri", normalise_optional(input.jwks_uri.clone())))
             .bind(("allowed_resources", input.allowed_resources.clone()))
+            .bind((
+                "id_token_alg",
+                input
+                    .id_token_signed_response_alg
+                    .map(TokenSigningAlg::as_str),
+            ))
             .await
             .map_err(DbError::from)?;
 
@@ -1210,6 +1256,7 @@ impl<C: Connection> OAuth2ClientRepository for SurrealOAuth2ClientRepository<C> 
                  browser_sso = false, \
                  allowed_resources = $allowed_resources, \
                  managed_by = $managed_by, \
+                 id_token_signed_response_alg = $id_token_alg, \
                  last_authorized_at = NONE",
         );
         // Result slots: BEGIN, the claim's, then the CREATE.
@@ -1237,6 +1284,12 @@ impl<C: Connection> OAuth2ClientRepository for SurrealOAuth2ClientRepository<C> 
                 .bind(("authn_request_params", input.authn_request_params.as_str()))
                 .bind(("allowed_resources", input.allowed_resources.clone()))
                 .bind(("managed_by", input.managed_by.as_str().to_owned()))
+                .bind((
+                    "id_token_alg",
+                    input
+                        .id_token_signed_response_alg
+                        .map(TokenSigningAlg::as_str),
+                ))
                 .bind(("max_clients", max_clients))
                 .await
                 .map_err(DbError::from)?;
@@ -1798,6 +1851,7 @@ impl<C: Connection> OAuth2ClientRepository for SurrealOAuth2ClientRepository<C> 
                      backchannel_token_delivery_mode = $ciba_mode, \
                      backchannel_client_notification_endpoint = $ciba_endpoint, \
                      backchannel_authentication_request_signing_alg = $ciba_signing_alg, \
+                     id_token_signed_response_alg = $id_token_alg, \
                      registration_access_token_hash = $new_hash, \
                      updated_at = time::now() \
                      WHERE tenant_id = $tenant_id AND client_id = $client_id \
@@ -1839,6 +1893,12 @@ impl<C: Connection> OAuth2ClientRepository for SurrealOAuth2ClientRepository<C> 
             .bind((
                 "ciba_endpoint",
                 normalise_optional(replacement.ciba.backchannel_client_notification_endpoint),
+            ))
+            .bind((
+                "id_token_alg",
+                replacement
+                    .id_token_signed_response_alg
+                    .map(TokenSigningAlg::as_str),
             ))
             .await;
         let mut result = match result {
@@ -2012,6 +2072,7 @@ mod tests {
             registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
+            id_token_signed_response_alg: None,
         }
     }
 
@@ -2026,6 +2087,7 @@ mod tests {
             jwks_uri: None,
             allowed_resources: vec!["https://mcp.example.com/mcp".into()],
             ciba: Default::default(),
+            id_token_signed_response_alg: Some(TokenSigningAlg::Es384),
         }
     }
 
@@ -2222,6 +2284,11 @@ mod tests {
             .expect("the current token replaces");
         assert_eq!(replaced.redirect_uris, vec!["http://127.0.0.1/other"]);
         assert_eq!(replaced.name, "renamed");
+        assert_eq!(client.id_token_signed_response_alg, None);
+        assert_eq!(
+            replaced.id_token_signed_response_alg,
+            Some(TokenSigningAlg::Es384)
+        );
         assert_eq!(replaced.managed_by, ManagedBy::Dcr);
         assert_eq!(replaced.profile, ClientProfile::Standard);
         assert_eq!(

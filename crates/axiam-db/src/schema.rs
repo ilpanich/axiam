@@ -843,6 +843,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "refresh_token_approved_singly",
         sql: SCHEMA_V162,
     },
+    Migration {
+        version: 163,
+        name: "oauth2_client_es384",
+        sql: SCHEMA_V163,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -7084,9 +7089,37 @@ DEFINE FIELD IF NOT EXISTS approved_singly ON TABLE oauth2_refresh_token TYPE op
 DEFINE INDEX IF NOT EXISTS idx_refresh_token_user_client ON TABLE oauth2_refresh_token FIELDS tenant_id, user_id, client_id;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v163 — #1109, N-038: ES384 per client
+// -----------------------------------------------------------------------
+//
+// `id_token_signed_response_alg` is optional and not backfilled: a client
+// without one gets what the deployment signs with. The list of algorithms for
+// signed CIBA requests is stated again to add ES384; every stored row
+// satisfies the wider one.
+const SCHEMA_V163: &str = "\
+DEFINE FIELD IF NOT EXISTS id_token_signed_response_alg ON TABLE oauth2_client
+    TYPE option<string> ASSERT $value = NONE OR $value IN ['EdDSA', 'ES384'];
+DEFINE FIELD OVERWRITE backchannel_authentication_request_signing_alg ON TABLE oauth2_client
+    TYPE option<string> ASSERT $value = NONE OR $value IN ['PS256', 'ES256', 'EdDSA', 'ES384'];
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1109 — v163 admits exactly the algorithms the models know.
+    #[test]
+    fn v163_admits_the_algorithms_of_the_models() {
+        use axiam_core::models::ciba::CibaRequestSigningAlg;
+        use axiam_core::models::oauth2_client::TokenSigningAlg;
+        let list = |names: Vec<&str>| format!("$value IN ['{}'];", names.join("', '"));
+        let own = list(TokenSigningAlg::ALL.map(TokenSigningAlg::as_str).to_vec());
+        let ciba = CibaRequestSigningAlg::ALL.map(CibaRequestSigningAlg::as_str);
+        assert!(SCHEMA_V163.contains(&own));
+        assert!(SCHEMA_V163.contains(&list(ciba.to_vec())));
+        assert_eq!(SCHEMA_V163.matches(';').count(), 2);
+    }
 
     /// TA-19 — v162 adds one optional field and an index.
     #[test]
@@ -9837,8 +9870,11 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&162),
-            "v162 is the newest migration (TA-19: whether a refresh token's grant has a \
+            Some(&163),
+            "v163 is the newest migration (#1109: the optional \
+             `oauth2_client.id_token_signed_response_alg` and ES384 for signed CIBA \
+             requests, no backfill); \
+             v162 was (TA-19: whether a refresh token's grant has a \
              consent record, and an index by user and client, additive, no backfill); \
              v161 was (F-08: the optional `session_client.issuer`, additive, no backfill); \
              v160 was (V-06 and V-05: the SAML IdP entity ID and extra ACS URLs on \
@@ -10270,11 +10306,12 @@ mod tests {
         // v147 is the fourth (#1105): it fills required columns where they are
         // missing.
         // v152 is the fifth (#1110): it widens an assertion, as v122 did.
+        // v163 is the sixth (#1109): it widens one too.
         let newer: Vec<&Migration> = MIGRATIONS
             .iter()
             .filter(|m| {
                 m.version > NEWEST_RELEASED_BEFORE_1_1_1
-                    && ![122, 131, 132, 147, 152].contains(&m.version)
+                    && ![122, 131, 132, 147, 152, 163].contains(&m.version)
             })
             .collect();
         assert!(
@@ -10296,7 +10333,8 @@ mod tests {
     /// v42's `REMOVE`, and every `OVERWRITE` (15, 16, 23, 46, 48, 52, 67, 81,
     /// 82, 102, 122) — the twice-overwritten fields among them — RS-1's v131,
     /// an `UPDATE` and a `REMOVE`, H-137's v132, an `UPDATE`, #1105's v147,
-    /// `UPDATE`s, and #1110's v152, an `OVERWRITE`. Old migrations do not change, so this set does not either.
+    /// `UPDATE`s, and #1110's v152 and #1109's v163, an `OVERWRITE` each. Old
+    /// migrations do not change, so this set does not either.
     #[test]
     fn the_additive_rule_refuses_exactly_the_reviewed_migrations() {
         let refused: Vec<u32> = MIGRATIONS
@@ -10308,7 +10346,7 @@ mod tests {
             refused,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 35, 41, 42, 43, 44,
-                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132, 147, 152
+                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132, 147, 152, 163
             ]
         );
         // The #704 case stays applicable late.

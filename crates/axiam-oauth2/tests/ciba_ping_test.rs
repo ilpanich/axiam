@@ -243,6 +243,7 @@ fn client_input(tenant_id: Uuid, ciba: CibaClientMetadata) -> CreateOAuth2Client
         registered_with_initial_access_token: false,
         ciba,
         default_idp: None,
+        id_token_signed_response_alg: None,
     }
 }
 

@@ -9,6 +9,8 @@ pub mod crypto;
 pub mod crypto_gate;
 pub mod error;
 pub mod hibp_breaker;
+#[cfg(test)]
+mod jwt_algorithm_tests;
 pub mod keyring;
 pub mod lockout;
 pub mod machine;

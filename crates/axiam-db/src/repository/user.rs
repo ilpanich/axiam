@@ -11,6 +11,7 @@ use axiam_core::id::new_id;
 use axiam_core::models::account_lockout::{AccountLockout, AccountLockoutSink};
 use axiam_core::models::email_address::{EmailProvenance, EmailSource, fold_email};
 use axiam_core::models::email_verification::EmailVerificationRedemption;
+use axiam_core::models::mfa_method::{MfaFactor, MfaFactorRemoval};
 use axiam_core::models::user::{
     Address, CollisionAttribute, CreateDirectoryAccount, CreateUser, IdentityCollision,
     ReplacedAddress, UpdateUser, User, UserStatus,
@@ -314,6 +315,11 @@ const CREDENTIAL_TARGET_MISSING: &str = "axiam:credential_target_missing";
 /// tombstone, the anonymization and the purge write the row through their own
 /// statements, never through `update`. Read back as `409 conflict`.
 const TOMBSTONE_WRITE: &str = "axiam:tombstone_write";
+
+/// The `THROW`s of [`UserRepository::remove_mfa_factor`]'s transaction.
+const LAST_FACTOR: &str = "axiam:last_mfa_factor";
+const NO_SUCH_FACTOR: &str = "axiam:no_such_mfa_factor";
+const NO_SUCH_ACCOUNT: &str = "axiam:no_such_account";
 
 /// The reason of [`TOMBSTONE_WRITE`]'s `409`.
 const TOMBSTONE_WRITE_REASON: &str =
@@ -2911,6 +2917,73 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             .check()
             .map_err(|e| classify_write_error(e.to_string(), "user"))?;
         Ok(())
+    }
+
+    async fn remove_mfa_factor(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        factor: MfaFactor,
+    ) -> AxiamResult<MfaFactorRemoval> {
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
+        let (remove, credential) = match factor {
+            MfaFactor::Totp => (
+                "UPDATE type::record('user', $id) SET mfa_secret = NONE RETURN NONE;".to_owned(),
+                None,
+            ),
+            MfaFactor::Webauthn(credential) => (
+                format!(
+                    "IF array::is_empty(DELETE type::record('webauthn_credential', $credential) \
+                         WHERE tenant_id = $tenant_id AND user_id = $id RETURN BEFORE) \
+                     {{ THROW '{NO_SUCH_FACTOR}'; }};"
+                ),
+                Some(credential.to_string()),
+            ),
+        };
+        // The first statement writes the user's row in every removal. Without
+        // it two transactions would each count the key the other deletes and
+        // both commit: a snapshot does not conflict on rows that are only read.
+        let sql = format!(
+            "BEGIN TRANSACTION; \
+             LET $account = (UPDATE type::record('user', $id) SET updated_at = time::now() \
+                 WHERE tenant_id = $tenant_id AND status NOT IN {TOMBSTONE_STATUSES} \
+                 RETURN AFTER)[0]; \
+             IF $account = NONE {{ THROW '{NO_SUCH_ACCOUNT}'; }}; \
+             LET $keys = array::len(SELECT VALUE id FROM webauthn_credential \
+                 WHERE tenant_id = $tenant_id AND user_id = $id); \
+             LET $totp = IF $account.mfa_secret != NONE {{ 1 }} ELSE {{ 0 }}; \
+             IF $account.mfa_enabled AND $keys + $totp <= 1 {{ THROW '{LAST_FACTOR}'; }}; \
+             {remove} \
+             COMMIT TRANSACTION"
+        );
+        let removal = crate::helpers::retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(&sql)
+                .bind(("id", user_id.to_string()))
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("credential", credential.clone()))
+                .await
+                .map_err(DbError::from)?;
+            let Some(text) = tx_error_text(result.take_errors()) else {
+                return Ok(MfaFactorRemoval::Removed);
+            };
+            if thrown(&text, LAST_FACTOR) {
+                Ok(MfaFactorRemoval::LastFactor)
+            } else if thrown(&text, NO_SUCH_FACTOR) {
+                Ok(MfaFactorRemoval::NotFound)
+            } else if thrown(&text, NO_SUCH_ACCOUNT) {
+                Err(DbError::NotFound {
+                    entity: "user".into(),
+                    id: user_id.to_string(),
+                })
+            } else {
+                Err(classify_write_error(text, "user"))
+            }
+        })
+        .await?;
+        Ok(removal)
     }
 
     async fn consume_mfa_setup_token(

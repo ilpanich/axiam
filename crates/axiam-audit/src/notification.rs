@@ -663,22 +663,13 @@ pub trait NotificationGate: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>;
 }
 
-impl<A, T> axiam_core::repository::AuditLogRepository for NotifyingAuditLog<A, T>
+impl<A, T> NotifyingAuditLog<A, T>
 where
     A: axiam_core::repository::AuditLogRepository,
     T: axiam_core::repository::TenantRepository,
 {
-    fn datastore_now(
-        &self,
-    ) -> impl std::future::Future<Output = AxiamResult<chrono::DateTime<chrono::Utc>>> + Send {
-        self.inner.datastore_now()
-    }
-
-    async fn append(
-        &self,
-        input: axiam_core::models::audit::CreateAuditLogEntry,
-    ) -> AxiamResult<axiam_core::models::audit::AuditLogEntry> {
-        let appended = self.inner.append(input.clone()).await?;
+    /// Hand a written row to the notification sink, if it is notifiable.
+    async fn notify(&self, input: axiam_core::models::audit::CreateAuditLogEntry) {
         let outcome = format!("{:?}", input.outcome);
         let notifiable = !input.tenant_id.is_nil()
             && !NotificationEventType::from_audit_action(&input.action, &outcome).is_empty();
@@ -703,7 +694,45 @@ where
                 })
                 .await;
         }
+    }
+}
+
+impl<A, T> axiam_core::repository::AuditLogRepository for NotifyingAuditLog<A, T>
+where
+    A: axiam_core::repository::AuditLogRepository,
+    T: axiam_core::repository::TenantRepository,
+{
+    fn datastore_now(
+        &self,
+    ) -> impl std::future::Future<Output = AxiamResult<chrono::DateTime<chrono::Utc>>> + Send {
+        self.inner.datastore_now()
+    }
+
+    async fn append(
+        &self,
+        input: axiam_core::models::audit::CreateAuditLogEntry,
+    ) -> AxiamResult<axiam_core::models::audit::AuditLogEntry> {
+        let appended = self.inner.append(input.clone()).await?;
+        self.notify(input).await;
         Ok(appended)
+    }
+
+    /// The call that wrote the row notifies; one that found it does not.
+    async fn append_ingested(
+        &self,
+        input: axiam_core::models::audit::CreateAuditLogEntry,
+        nonce: Uuid,
+        nonce_expires_at: chrono::DateTime<chrono::Utc>,
+        redelivered: bool,
+    ) -> AxiamResult<bool> {
+        let written = self
+            .inner
+            .append_ingested(input.clone(), nonce, nonce_expires_at, redelivered)
+            .await?;
+        if written {
+            self.notify(input).await;
+        }
+        Ok(written)
     }
 
     fn list(

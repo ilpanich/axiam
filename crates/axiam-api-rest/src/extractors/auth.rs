@@ -227,7 +227,7 @@ pub(crate) async fn record_pending_dpop_proof(req: &HttpRequest) -> Result<(), A
 ///
 /// A proof that verified but whose `jti` cannot be recorded is **refused**,
 /// including when no [`DpopReplayGuard`] is registered at all. This is the
-/// token endpoint's rule (`dpop_from_request`: "failing open would turn a
+/// token endpoint's rule (`PresentedDpopProof::spend`: "failing open would turn a
 /// database blip into an unlimited replay window") applied at the other end of
 /// the same mechanism. It costs nothing on any deployment that wires the
 /// guard, and it means a deployment that forgets to cannot quietly serve

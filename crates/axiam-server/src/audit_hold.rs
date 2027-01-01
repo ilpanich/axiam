@@ -16,7 +16,7 @@ use uuid::Uuid;
 /// Appends wait until the value is `true`. The test keeps the sender.
 pub type AuditHoldForTests = watch::Receiver<bool>;
 
-/// `inner`, with [`AuditLogRepository::append`] held until released. Reads and
+/// `inner`, with its appends held until released. Reads and
 /// the two other writes pass straight through.
 pub(crate) struct HeldAuditLog<A> {
     pub(crate) inner: A,
@@ -34,6 +34,20 @@ impl<A: AuditLogRepository> AuditLogRepository for HeldAuditLog<A> {
         // worker waiting.
         let _ = released.wait_for(|open| *open).await;
         self.inner.append(input).await
+    }
+
+    async fn append_ingested(
+        &self,
+        input: CreateAuditLogEntry,
+        nonce: Uuid,
+        nonce_expires_at: DateTime<Utc>,
+        redelivered: bool,
+    ) -> AxiamResult<bool> {
+        let mut released = self.released.clone();
+        let _ = released.wait_for(|open| *open).await;
+        self.inner
+            .append_ingested(input, nonce, nonce_expires_at, redelivered)
+            .await
     }
 
     fn list(

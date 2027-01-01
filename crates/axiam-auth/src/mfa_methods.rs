@@ -4,8 +4,8 @@
 //! and enforces the invariant that the last method cannot be removed
 //! while MFA is enabled.
 
-use axiam_core::error::AxiamResult;
-use axiam_core::models::mfa_method::{MfaMethod, MfaMethodType};
+use axiam_core::error::{AxiamError, AxiamResult};
+use axiam_core::models::mfa_method::{MfaFactor, MfaFactorRemoval, MfaMethod, MfaMethodType};
 use axiam_core::models::user::UpdateUser;
 use axiam_core::models::webauthn_credential::WebauthnCredentialType;
 use axiam_core::repository::{
@@ -141,9 +141,9 @@ impl<
 
     /// Make MFA active because a factor was just enrolled.
     ///
-    /// The counterpart of the disable in [`Self::delete_method`]: that one
-    /// turns `mfa_enabled` off when the last method goes, this one turns it on
-    /// when the first one arrives. Between them the flag means what it says —
+    /// The counterpart of [`Self::delete_method`]: that one keeps the last
+    /// method while `mfa_enabled` is on, this one turns it on when the first
+    /// one arrives. Between them the flag means what it says —
     /// *this account has a second factor* — rather than *this account has a
     /// confirmed TOTP secret*, which is all it meant while `confirm_mfa` was
     /// the only writer.
@@ -208,87 +208,34 @@ impl<
     /// - `"totp"` removes the TOTP secret.
     /// - A UUID string removes the corresponding WebAuthn credential.
     ///
-    /// Refuses to remove the last method when `mfa_enabled` is true.
+    /// Refuses to remove the last method when `mfa_enabled` is true. The
+    /// repository decides that in the transaction that removes the method
+    /// (TA-27, H-021), so MFA is never switched off as a side effect of two
+    /// deletions; only [`Self::reset_mfa`] does that.
     pub async fn delete_method(
         &self,
         tenant_id: Uuid,
         user_id: Uuid,
         method_id: &str,
     ) -> AxiamResult<()> {
-        let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
-
-        // Count total methods.
-        let has_totp = user.mfa_enabled && user.mfa_secret.is_some();
-        let webauthn_count = self
-            .credential_repo
-            .count_by_user(tenant_id, user_id)
-            .await?;
-        let total = (if has_totp { 1u64 } else { 0 }) + webauthn_count;
-
-        // Prevent removing the last method when MFA is active.
-        if total <= 1 && user.mfa_enabled {
-            return Err(AuthError::MfaCannotRemoveLastMethod.into());
-        }
-
-        if method_id == "totp" {
-            // Remove TOTP secret.
-            self.user_repo
-                .update(
-                    tenant_id,
-                    user_id,
-                    UpdateUser {
-                        mfa_secret: Some(None),
-                        ..Default::default()
-                    },
-                )
-                .await?;
+        let factor = if method_id == "totp" {
+            MfaFactor::Totp
         } else {
-            // Parse as WebAuthn credential UUID.
-            let cred_id: Uuid =
-                method_id
-                    .parse()
-                    .map_err(|_| axiam_core::error::AxiamError::NotFound {
-                        entity: "mfa_method".into(),
-                        id: method_id.into(),
-                    })?;
-
-            // Verify it belongs to this user.
-            let cred = self.credential_repo.get_by_id(tenant_id, cred_id).await?;
-            if cred.user_id != user_id {
-                return Err(axiam_core::error::AxiamError::NotFound {
-                    entity: "mfa_method".into(),
-                    id: method_id.into(),
-                });
-            }
-
-            self.credential_repo.delete(tenant_id, cred_id).await?;
+            // No record has the nil id: a malformed one is an unknown one.
+            MfaFactor::Webauthn(method_id.parse().unwrap_or_default())
+        };
+        match self
+            .user_repo
+            .remove_mfa_factor(tenant_id, user_id, factor)
+            .await?
+        {
+            MfaFactorRemoval::Removed => Ok(()),
+            MfaFactorRemoval::LastFactor => Err(AuthError::MfaCannotRemoveLastMethod.into()),
+            MfaFactorRemoval::NotFound => Err(AxiamError::NotFound {
+                entity: "mfa_method".into(),
+                id: method_id.into(),
+            }),
         }
-
-        // Post-delete safety: re-count actual remaining methods to
-        // handle concurrent deletions (TOCTOU).  If nothing remains,
-        // disable MFA so the user is never locked out.
-        let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
-        if user.mfa_enabled {
-            let totp_remaining = if user.mfa_secret.is_some() { 1u64 } else { 0 };
-            let webauthn_remaining = self
-                .credential_repo
-                .count_by_user(tenant_id, user_id)
-                .await?;
-            if totp_remaining + webauthn_remaining == 0 {
-                self.user_repo
-                    .update(
-                        tenant_id,
-                        user_id,
-                        UpdateUser {
-                            mfa_enabled: Some(false),
-                            ..Default::default()
-                        },
-                    )
-                    .await?;
-            }
-        }
-
-        Ok(())
     }
 
     /// Reset every MFA factor a user holds and revoke their sessions and OAuth2

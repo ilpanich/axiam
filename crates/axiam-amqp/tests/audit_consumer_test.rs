@@ -1,9 +1,8 @@
 //! Broker-free tests for `process_audit_event` — the pure
 //! decode/verify/replay/parse/persist logic factored out of the audit AMQP
 //! consumer loop (R1). Each test calls `process_audit_event` directly with a
-//! real kv-mem `SurrealAuditLogRepository` (or a failing mock), a real
-//! `SurrealAmqpNonceRepository`, and the HMAC signing helpers from
-//! `axiam_amqp::messages` — no live RabbitMQ broker.
+//! real kv-mem `SurrealAuditLogRepository` (or a failing mock) and the HMAC
+//! signing helpers from `axiam_amqp::messages` — no live RabbitMQ broker.
 //!
 //! Covered branches: valid Ack (event persisted), malformed JSON,
 //! unsigned/invalid HMAC, key_version below minimum, stale `issued_at`, an
@@ -11,16 +10,19 @@
 //! replay, nonce-store error, a suspended, deleted or unreadable tenant, unknown
 //! actor_type, unknown outcome, and a persistence failure.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use axiam_amqp::audit_consumer::{AuditIngestOutcome, process_audit_delivery, process_audit_event};
 use axiam_amqp::messages::{
     AuditEventMessage, CURRENT_KEY_VERSION, derive_tenant_key, sign_payload,
 };
+use axiam_auth::audit_keys::AuditKeys;
+use axiam_core::audit_evidence::{AuditChain, LOOKBACK, SETTLE};
 use axiam_core::error::{AxiamError, AxiamResult};
-use axiam_core::models::audit::{AuditLogEntry, CreateAuditLogEntry};
+use axiam_core::models::audit::{ActorType, AuditLogEntry, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{
     CreateTenant, TenantAdmission, TenantKind, TenantStatus, UpdateTenant,
@@ -31,7 +33,8 @@ use axiam_core::repository::{
 };
 use axiam_db::SurrealAmqpNonceRepository;
 use axiam_db::repository::{
-    SurrealAuditLogRepository, SurrealOrganizationRepository, SurrealTenantRepository,
+    SurrealAuditEvidenceRepository, SurrealAuditLogRepository, SurrealOrganizationRepository,
+    SurrealTenantRepository,
 };
 use chrono::{DateTime, Duration, Utc};
 use surrealdb::Surreal;
@@ -130,14 +133,8 @@ async fn seed_tenant(db: &Surreal<Db>) -> Uuid {
 
 /// Ingest one validly signed event for `tenant_id` against `tenants`, and
 /// report the outcome and how many rows were appended.
-async fn ingest_for<T: TenantAdmission>(
-    db: &Surreal<Db>,
-    tenants: &T,
-    tenant_id: Uuid,
-) -> (AuditIngestOutcome, u32) {
-    let audit_repo = CountingAuditRepo {
-        count: Mutex::new(0),
-    };
+async fn ingest_for<T: TenantAdmission>(tenants: &T, tenant_id: Uuid) -> (AuditIngestOutcome, u32) {
+    let audit_repo = CountingAuditRepo::default();
     let now = Utc::now();
     let raw = signed_event(
         tenant_id,
@@ -149,27 +146,9 @@ async fn ingest_for<T: TenantAdmission>(
         now,
         Uuid::new_v4(),
     );
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
-    let outcome =
-        process_audit_event(&raw, &audit_repo, MASTER, &nonce_repo, tenants, skew(), now).await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, tenants, skew(), now).await;
     let appended = *audit_repo.count.lock().unwrap();
     (outcome, appended)
-}
-
-// Mock nonce repo that always fails with a non-replay DB error.
-struct FailingNonceRepo;
-impl AmqpNonceRepository for FailingNonceRepo {
-    async fn insert_nonce(
-        &self,
-        _tenant_id: Uuid,
-        _nonce: Uuid,
-        _expires_at: DateTime<Utc>,
-    ) -> AxiamResult<()> {
-        Err(AxiamError::Database("nonce store unavailable".into()))
-    }
-    async fn cleanup_expired(&self) -> AxiamResult<u64> {
-        Ok(0)
-    }
 }
 
 // Mock audit repo whose `append` always fails, to exercise the persistence
@@ -180,6 +159,15 @@ impl AuditLogRepository for FailingAuditRepo {
         Ok(chrono::Utc::now())
     }
     async fn append(&self, _input: CreateAuditLogEntry) -> AxiamResult<AuditLogEntry> {
+        Err(AxiamError::Database("audit store unavailable".into()))
+    }
+    async fn append_ingested(
+        &self,
+        _input: CreateAuditLogEntry,
+        _nonce: Uuid,
+        _nonce_expires_at: DateTime<Utc>,
+        _redelivered: bool,
+    ) -> AxiamResult<bool> {
         Err(AxiamError::Database("audit store unavailable".into()))
     }
     async fn list(
@@ -209,11 +197,26 @@ impl AuditLogRepository for FailingAuditRepo {
     }
 }
 
-// Records how many appends happened without a DB, for the counting-only cases.
+// Records how many rows were written without a DB, for the counting-only cases.
+#[derive(Default)]
 struct CountingAuditRepo {
     count: Mutex<u32>,
+    nonces: Mutex<HashSet<Uuid>>,
 }
 impl AuditLogRepository for CountingAuditRepo {
+    async fn append_ingested(
+        &self,
+        input: CreateAuditLogEntry,
+        nonce: Uuid,
+        _nonce_expires_at: DateTime<Utc>,
+        _redelivered: bool,
+    ) -> AxiamResult<bool> {
+        let new = self.nonces.lock().unwrap().insert(nonce);
+        if new {
+            self.append(input).await?;
+        }
+        Ok(new)
+    }
     async fn datastore_now(&self) -> axiam_core::error::AxiamResult<chrono::DateTime<chrono::Utc>> {
         Ok(chrono::Utc::now())
     }
@@ -268,7 +271,6 @@ impl AuditLogRepository for CountingAuditRepo {
 async fn valid_event_is_acked_and_persisted() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let tenant_id = Uuid::new_v4();
     let actor_id = Uuid::new_v4();
     let now = Utc::now();
@@ -284,16 +286,7 @@ async fn valid_event_is_acked_and_persisted() {
         Uuid::new_v4(),
     );
 
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::Ack));
 
     // The event must be durably persisted.
@@ -318,11 +311,7 @@ async fn valid_event_is_acked_and_persisted() {
 #[tokio::test]
 async fn lowercase_actor_and_outcome_are_accepted() {
     // parse_actor_type / parse_outcome accept snake/lower spellings too.
-    let db = setup_db().await;
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
-    let audit_repo = CountingAuditRepo {
-        count: Mutex::new(0),
-    };
+    let audit_repo = CountingAuditRepo::default();
     let now = Utc::now();
     let raw = signed_event(
         Uuid::new_v4(),
@@ -334,16 +323,7 @@ async fn lowercase_actor_and_outcome_are_accepted() {
         now,
         Uuid::new_v4(),
     );
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::Ack));
     assert_eq!(*audit_repo.count.lock().unwrap(), 1);
 }
@@ -352,12 +332,10 @@ async fn lowercase_actor_and_outcome_are_accepted() {
 async fn malformed_json_is_nackdropped() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let outcome = process_audit_event(
         b"{not-valid",
         &audit_repo,
         MASTER,
-        &nonce_repo,
         &AnyTenant,
         skew(),
         Utc::now(),
@@ -370,7 +348,6 @@ async fn malformed_json_is_nackdropped() {
 async fn unsigned_event_is_nackdropped() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let mut val: serde_json::Value = serde_json::from_slice(&signed_event(
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -384,16 +361,8 @@ async fn unsigned_event_is_nackdropped() {
     .unwrap();
     val.as_object_mut().unwrap().remove("hmac_signature");
     let raw = serde_json::to_vec(&val).unwrap();
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        Utc::now(),
-    )
-    .await;
+    let outcome =
+        process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), Utc::now()).await;
     assert!(matches!(outcome, AuditIngestOutcome::NackDrop));
 }
 
@@ -401,7 +370,6 @@ async fn unsigned_event_is_nackdropped() {
 async fn wrong_signature_is_nackdropped() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let mut val: serde_json::Value = serde_json::from_slice(&signed_event(
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -415,16 +383,8 @@ async fn wrong_signature_is_nackdropped() {
     .unwrap();
     val["hmac_signature"] = serde_json::Value::String("deadbeef".into());
     let raw = serde_json::to_vec(&val).unwrap();
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        Utc::now(),
-    )
-    .await;
+    let outcome =
+        process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), Utc::now()).await;
     assert!(matches!(outcome, AuditIngestOutcome::NackDrop));
 }
 
@@ -432,7 +392,6 @@ async fn wrong_signature_is_nackdropped() {
 async fn key_version_below_minimum_is_nackdropped() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let now = Utc::now();
     // Signed validly under kv1 to isolate the key_version gate.
     let raw = signed_event(
@@ -445,16 +404,7 @@ async fn key_version_below_minimum_is_nackdropped() {
         now,
         Uuid::new_v4(),
     );
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::NackDrop));
 }
 
@@ -462,7 +412,6 @@ async fn key_version_below_minimum_is_nackdropped() {
 async fn stale_issued_at_is_nackdropped() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let issued = Utc::now();
     let raw = signed_event(
         Uuid::new_v4(),
@@ -475,16 +424,7 @@ async fn stale_issued_at_is_nackdropped() {
         Uuid::new_v4(),
     );
     let now = issued + Duration::hours(1);
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::NackDrop));
 }
 
@@ -492,7 +432,6 @@ async fn stale_issued_at_is_nackdropped() {
 async fn duplicate_nonce_replay_is_nackdropped() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let now = Utc::now();
     let raw = signed_event(
         Uuid::new_v4(),
@@ -504,27 +443,9 @@ async fn duplicate_nonce_replay_is_nackdropped() {
         now,
         Uuid::new_v4(),
     );
-    let first = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let first = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(first, AuditIngestOutcome::Ack));
-    let second = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let second = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(second, AuditIngestOutcome::NackDrop));
 
     // The broker's own redelivery of it is no replay, but must be fresh.
@@ -533,7 +454,6 @@ async fn duplicate_nonce_replay_is_nackdropped() {
             &raw,
             &audit_repo,
             MASTER,
-            &nonce_repo,
             &AnyTenant,
             skew(),
             now + later,
@@ -548,9 +468,14 @@ async fn duplicate_nonce_replay_is_nackdropped() {
 async fn nonce_store_error_is_nackdropped() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let now = Utc::now();
+    db.query("DEFINE EVENT outage ON TABLE amqp_nonce_replay THEN { THROW 'outage' }")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let (tenant_id, now) = (Uuid::new_v4(), Utc::now());
     let raw = signed_event(
-        Uuid::new_v4(),
+        tenant_id,
         Uuid::new_v4(),
         "User",
         "Success",
@@ -559,24 +484,16 @@ async fn nonce_store_error_is_nackdropped() {
         now,
         Uuid::new_v4(),
     );
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &FailingNonceRepo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::NackDrop));
+    // No nonce, no row.
+    assert_eq!(rows_of(&audit_repo, tenant_id).await, 0);
 }
 
 #[tokio::test]
 async fn unknown_actor_type_is_nackdropped() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let now = Utc::now();
     let raw = signed_event(
         Uuid::new_v4(),
@@ -588,16 +505,7 @@ async fn unknown_actor_type_is_nackdropped() {
         now,
         Uuid::new_v4(),
     );
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::NackDrop));
 }
 
@@ -605,7 +513,6 @@ async fn unknown_actor_type_is_nackdropped() {
 async fn unknown_outcome_is_nackdropped() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let now = Utc::now();
     let raw = signed_event(
         Uuid::new_v4(),
@@ -617,16 +524,7 @@ async fn unknown_outcome_is_nackdropped() {
         now,
         Uuid::new_v4(),
     );
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::NackDrop));
 }
 
@@ -634,8 +532,6 @@ async fn unknown_outcome_is_nackdropped() {
 async fn persistence_failure_is_nackdropped() {
     // A well-formed, verified, fresh, non-replayed event whose append fails
     // must be nacked (dead-letter), never acked.
-    let db = setup_db().await;
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let now = Utc::now();
     let raw = signed_event(
         Uuid::new_v4(),
@@ -647,16 +543,8 @@ async fn persistence_failure_is_nackdropped() {
         now,
         Uuid::new_v4(),
     );
-    let outcome = process_audit_event(
-        &raw,
-        &FailingAuditRepo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome =
+        process_audit_event(&raw, &FailingAuditRepo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::NackDrop));
 }
 
@@ -675,7 +563,6 @@ async fn a_reserved_control_action_is_refused_and_not_persisted() {
 
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let tenant_id = Uuid::new_v4();
     let now = Utc::now();
 
@@ -709,16 +596,7 @@ async fn a_reserved_control_action_is_refused_and_not_persisted() {
         msg.hmac_signature = Some(sign_payload(&subkey, &canonical));
         let raw = serde_json::to_vec(&msg).unwrap();
 
-        let outcome = process_audit_event(
-            &raw,
-            &audit_repo,
-            MASTER,
-            &nonce_repo,
-            &AnyTenant,
-            skew(),
-            now,
-        )
-        .await;
+        let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
         assert!(
             matches!(outcome, AuditIngestOutcome::NackDrop),
             "{action} must be refused"
@@ -745,16 +623,7 @@ async fn a_reserved_control_action_is_refused_and_not_persisted() {
         now,
         Uuid::new_v4(),
     );
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::Ack));
     let listed = audit_repo
         .list(tenant_id, AuditLogFilter::default(), page)
@@ -775,7 +644,6 @@ async fn a_reserved_control_action_is_refused_and_not_persisted() {
 async fn an_action_outside_printable_ascii_is_refused_and_not_persisted() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let tenant_id = Uuid::new_v4();
     let now = Utc::now();
     let page = Pagination {
@@ -804,16 +672,7 @@ async fn an_action_outside_printable_ascii_is_refused_and_not_persisted() {
             now,
             Uuid::new_v4(),
         );
-        let outcome = process_audit_event(
-            &raw,
-            &audit_repo,
-            MASTER,
-            &nonce_repo,
-            &AnyTenant,
-            skew(),
-            now,
-        )
-        .await;
+        let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
         assert!(
             matches!(outcome, AuditIngestOutcome::NackDrop),
             "{action:?} must be refused"
@@ -836,16 +695,7 @@ async fn an_action_outside_printable_ascii_is_refused_and_not_persisted() {
             now,
             Uuid::new_v4(),
         );
-        let outcome = process_audit_event(
-            &raw,
-            &audit_repo,
-            MASTER,
-            &nonce_repo,
-            &AnyTenant,
-            skew(),
-            now,
-        )
-        .await;
+        let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
         assert!(matches!(outcome, AuditIngestOutcome::Ack), "{action}");
     }
     let listed = audit_repo
@@ -893,7 +743,6 @@ async fn the_refusal_of_a_lookalike_action_logs_its_length_and_never_the_action(
 
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let now = Utc::now();
     let action = "t\u{435}nants.audit_exported";
     let raw = signed_event(
@@ -906,16 +755,7 @@ async fn the_refusal_of_a_lookalike_action_logs_its_length_and_never_the_action(
         now,
         Uuid::new_v4(),
     );
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::NackDrop));
 
     let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
@@ -982,22 +822,12 @@ async fn rows_for(
 async fn ingested_network_events_carry_ingested_via_amqp() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let tenant_id = Uuid::new_v4();
     let now = Utc::now();
 
     for action in ["network_segment.created", "network_role.assigned"] {
         let raw = signed_with_metadata(tenant_id, action, Some(serde_json::json!({"k": "v"})), now);
-        let outcome = process_audit_event(
-            &raw,
-            &audit_repo,
-            MASTER,
-            &nonce_repo,
-            &AnyTenant,
-            skew(),
-            now,
-        )
-        .await;
+        let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
         assert!(matches!(outcome, AuditIngestOutcome::Ack), "{action}");
     }
     let rows = rows_for(&audit_repo, tenant_id).await;
@@ -1012,7 +842,6 @@ async fn ingested_network_events_carry_ingested_via_amqp() {
 async fn a_producer_supplied_ingested_via_is_overwritten() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let tenant_id = Uuid::new_v4();
     let now = Utc::now();
 
@@ -1022,16 +851,7 @@ async fn a_producer_supplied_ingested_via_is_overwritten() {
         Some(serde_json::json!({"ingested_via": "server", "source": "directory"})),
         now,
     );
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::Ack));
     let rows = rows_for(&audit_repo, tenant_id).await;
     assert_eq!(rows[0].metadata["ingested_via"], "amqp");
@@ -1041,7 +861,6 @@ async fn a_producer_supplied_ingested_via_is_overwritten() {
 async fn non_object_producer_metadata_is_kept_beside_the_stamp() {
     let db = setup_db().await;
     let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
     let tenant_id = Uuid::new_v4();
     let now = Utc::now();
 
@@ -1051,16 +870,7 @@ async fn non_object_producer_metadata_is_kept_beside_the_stamp() {
         Some(serde_json::json!(["a", 1])),
         now,
     );
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::Ack));
     let rows = rows_for(&audit_repo, tenant_id).await;
     assert_eq!(rows[0].metadata["ingested_via"], "amqp");
@@ -1100,7 +910,7 @@ async fn event_for_a_tenant_that_does_not_exist_is_nackdropped() {
     let db = setup_db().await;
     let tenants = SurrealTenantRepository::new(db.clone());
 
-    let (outcome, appended) = ingest_for(&db, &tenants, Uuid::new_v4()).await;
+    let (outcome, appended) = ingest_for(&tenants, Uuid::new_v4()).await;
     assert!(
         matches!(outcome, AuditIngestOutcome::NackDrop),
         "{outcome:?}"
@@ -1115,7 +925,7 @@ async fn a_suspended_or_deleted_tenant_appends_nothing() {
     let tenants = SurrealTenantRepository::new(db.clone());
     let tenant_id = seed_tenant(&db).await;
 
-    let (outcome, appended) = ingest_for(&db, &tenants, tenant_id).await;
+    let (outcome, appended) = ingest_for(&tenants, tenant_id).await;
     assert!(matches!(outcome, AuditIngestOutcome::Ack), "{outcome:?}");
     assert_eq!(appended, 1);
 
@@ -1129,7 +939,7 @@ async fn a_suspended_or_deleted_tenant_appends_nothing() {
         )
         .await
         .unwrap();
-    let (outcome, appended) = ingest_for(&db, &tenants, tenant_id).await;
+    let (outcome, appended) = ingest_for(&tenants, tenant_id).await;
     assert!(
         matches!(outcome, AuditIngestOutcome::NackDrop),
         "{outcome:?}"
@@ -1137,7 +947,7 @@ async fn a_suspended_or_deleted_tenant_appends_nothing() {
     assert_eq!(appended, 0);
 
     tenants.delete(tenant_id).await.unwrap();
-    let (outcome, appended) = ingest_for(&db, &tenants, tenant_id).await;
+    let (outcome, appended) = ingest_for(&tenants, tenant_id).await;
     assert!(
         matches!(outcome, AuditIngestOutcome::NackDrop),
         "{outcome:?}"
@@ -1148,9 +958,7 @@ async fn a_suspended_or_deleted_tenant_appends_nothing() {
 /// H-036: "I could not tell" never admits.
 #[tokio::test]
 async fn an_unreadable_tenant_appends_nothing() {
-    let db = setup_db().await;
-
-    let (outcome, appended) = ingest_for(&db, &UnreadableTenants, Uuid::new_v4()).await;
+    let (outcome, appended) = ingest_for(&UnreadableTenants, Uuid::new_v4()).await;
     assert!(
         matches!(outcome, AuditIngestOutcome::NackDrop),
         "{outcome:?}"
@@ -1164,10 +972,7 @@ async fn an_unreadable_tenant_appends_nothing() {
 async fn an_event_refused_on_an_unreadable_tenant_can_be_replayed() {
     let db = setup_db().await;
     let tenant_id = seed_tenant(&db).await;
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
-    let audit_repo = CountingAuditRepo {
-        count: Mutex::new(0),
-    };
+    let audit_repo = CountingAuditRepo::default();
     let now = Utc::now();
     let raw = signed_event(
         tenant_id,
@@ -1181,29 +986,12 @@ async fn an_event_refused_on_an_unreadable_tenant_can_be_replayed() {
     );
     let tenants = SurrealTenantRepository::new(db.clone());
 
-    let refused = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &UnreadableTenants,
-        skew(),
-        now,
-    )
-    .await;
+    let refused =
+        process_audit_event(&raw, &audit_repo, MASTER, &UnreadableTenants, skew(), now).await;
     assert!(matches!(refused, AuditIngestOutcome::NackDrop));
     // The same message again, from the dead-letter queue; then a replay of it.
     for ingested in [true, false] {
-        let outcome = process_audit_event(
-            &raw,
-            &audit_repo,
-            MASTER,
-            &nonce_repo,
-            &tenants,
-            skew(),
-            now,
-        )
-        .await;
+        let outcome = process_audit_event(&raw, &audit_repo, MASTER, &tenants, skew(), now).await;
         assert_eq!(matches!(outcome, AuditIngestOutcome::Ack), ingested);
     }
     assert_eq!(*audit_repo.count.lock().unwrap(), 1);
@@ -1212,10 +1000,7 @@ async fn an_event_refused_on_an_unreadable_tenant_can_be_replayed() {
 /// H-113: a validly signed event above the byte cap is dead-lettered unread.
 #[tokio::test]
 async fn an_over_long_event_is_nackdropped() {
-    let db = setup_db().await;
-    let audit_repo = CountingAuditRepo {
-        count: Mutex::new(0),
-    };
+    let audit_repo = CountingAuditRepo::default();
     let now = Utc::now();
     let mut raw = signed_event(
         Uuid::new_v4(),
@@ -1229,17 +1014,176 @@ async fn an_over_long_event_is_nackdropped() {
     );
     // Trailing blanks keep it valid JSON under the same signature.
     raw.resize(64 * 1024 + 1, b' ');
-    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
-    let outcome = process_audit_event(
-        &raw,
-        &audit_repo,
-        MASTER,
-        &nonce_repo,
-        &AnyTenant,
-        skew(),
-        now,
-    )
-    .await;
+    let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
     assert!(matches!(outcome, AuditIngestOutcome::NackDrop));
     assert_eq!(*audit_repo.count.lock().unwrap(), 0);
+}
+
+async fn rows_of(repo: &SurrealAuditLogRepository<Db>, tenant_id: Uuid) -> usize {
+    let page = Pagination {
+        offset: 0,
+        limit: 100,
+        search: None,
+    };
+    let filter = AuditLogFilter::default();
+    repo.list(tenant_id, filter, page)
+        .await
+        .unwrap()
+        .items
+        .len()
+}
+
+/// TA-27 (N-109): an event dead-lettered because its row could not be written
+/// has not spent its nonce, so the operator's replay of it is recorded, once.
+#[tokio::test]
+async fn ta27_an_event_whose_append_failed_can_be_replayed() {
+    let db = setup_db().await;
+    let audit_repo = SurrealAuditLogRepository::new(db.clone());
+    let (tenant_id, now) = (Uuid::new_v4(), Utc::now());
+    let raw = signed_event(
+        tenant_id,
+        Uuid::new_v4(),
+        "User",
+        "Success",
+        "user.login",
+        CURRENT_KEY_VERSION,
+        now,
+        Uuid::new_v4(),
+    );
+    let deliver =
+        async || process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
+
+    db.query("DEFINE EVENT outage ON TABLE audit_log THEN { THROW 'outage' }")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    assert!(matches!(deliver().await, AuditIngestOutcome::NackDrop));
+    assert_eq!(rows_of(&audit_repo, tenant_id).await, 0);
+
+    db.query("REMOVE EVENT outage ON TABLE audit_log")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    assert!(matches!(deliver().await, AuditIngestOutcome::Ack));
+    assert!(matches!(deliver().await, AuditIngestOutcome::NackDrop));
+    assert_eq!(rows_of(&audit_repo, tenant_id).await, 1);
+}
+
+/// TA-27 (N-109): the broker's redelivery of an event that is in the log adds
+/// no second row. One whose nonce a release before 1.10.0 recorded without a
+/// row is written, once; a copy of it is still refused.
+#[tokio::test]
+async fn ta27_a_redelivery_after_the_append_adds_no_second_row() {
+    let db = setup_db().await;
+    let audit_repo = SurrealAuditLogRepository::new(db.clone());
+    for recorded_by_1_9 in [false, true] {
+        let (tenant_id, nonce, now) = (Uuid::new_v4(), Uuid::new_v4(), Utc::now());
+        let raw = signed_event(
+            tenant_id,
+            Uuid::new_v4(),
+            "User",
+            "Success",
+            "user.login",
+            CURRENT_KEY_VERSION,
+            now,
+            nonce,
+        );
+        if recorded_by_1_9 {
+            SurrealAmqpNonceRepository::new(db.clone())
+                .insert_nonce(tenant_id, nonce, now + skew())
+                .await
+                .unwrap();
+        }
+        let first = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
+        assert_eq!(matches!(first, AuditIngestOutcome::Ack), !recorded_by_1_9);
+        assert_eq!(
+            rows_of(&audit_repo, tenant_id).await,
+            usize::from(!recorded_by_1_9)
+        );
+
+        for _ in 0..2 {
+            let again =
+                process_audit_delivery(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now, true);
+            assert!(matches!(again.await, AuditIngestOutcome::Ack));
+            assert_eq!(rows_of(&audit_repo, tenant_id).await, 1);
+        }
+    }
+}
+
+/// TA-27: a nonce is unique per tenant; another tenant's event under the same
+/// nonce is an event of its own.
+#[tokio::test]
+async fn ta27_two_tenants_may_use_the_same_nonce() {
+    let db = setup_db().await;
+    let audit_repo = SurrealAuditLogRepository::new(db.clone());
+    let (nonce, now) = (Uuid::new_v4(), Utc::now());
+    for tenant_id in [Uuid::new_v4(), Uuid::new_v4()] {
+        let raw = signed_event(
+            tenant_id,
+            Uuid::new_v4(),
+            "User",
+            "Success",
+            "user.login",
+            CURRENT_KEY_VERSION,
+            now,
+            nonce,
+        );
+        let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew(), now).await;
+        assert!(matches!(outcome, AuditIngestOutcome::Ack));
+        assert_eq!(rows_of(&audit_repo, tenant_id).await, 1);
+    }
+}
+
+/// TA-27: an ingested row is signed like any other (TA-25). Its id carries the
+/// time it was written at, not the producer's, which a permitted skew can put
+/// further back than signing looks.
+#[tokio::test]
+async fn ta27_an_ingested_event_is_signed_and_verifies_clean() {
+    let db = setup_db().await;
+    let audit_repo = SurrealAuditLogRepository::new(db.clone());
+    let skew = LOOKBACK * 6;
+    let (tenant_id, now) = (Uuid::new_v4(), Utc::now());
+    for age in [Duration::zero(), LOOKBACK * 5] {
+        let raw = signed_event(
+            tenant_id,
+            Uuid::new_v4(),
+            "User",
+            "Success",
+            "user.login",
+            CURRENT_KEY_VERSION,
+            now - age,
+            Uuid::new_v4(),
+        );
+        let outcome = process_audit_event(&raw, &audit_repo, MASTER, &AnyTenant, skew, now).await;
+        assert!(matches!(outcome, AuditIngestOutcome::Ack));
+    }
+    // A row of the server's own, which the chain begins with in any case.
+    audit_repo
+        .append(CreateAuditLogEntry {
+            tenant_id,
+            actor_id: Uuid::new_v4(),
+            actor_type: ActorType::User,
+            action: "GET /api/v1/users".into(),
+            resource_id: None,
+            outcome: AuditOutcome::Success,
+            ip_address: None,
+            metadata: None,
+            organization_id: None,
+        })
+        .await
+        .unwrap();
+
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    let keys = Arc::new(AuditKeys::from_pem(&key.serialize_pem(), "").unwrap());
+    let evidence = SurrealAuditEvidenceRepository::new(db, keys, None);
+    evidence
+        .sign_pending("me", Utc::now() + SETTLE * 2)
+        .await
+        .unwrap();
+    let chain = AuditChain::tenant(tenant_id);
+    let out = evidence.verify(chain, &Default::default()).await.unwrap();
+    assert!(out.findings.is_empty(), "{:?}", out.findings);
+    assert_eq!(out.rows_verified, 3);
 }

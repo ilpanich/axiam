@@ -920,6 +920,20 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-27 — Single use and check-then-write
 
+> **EXECUTED (2027-01-01).** Removing a factor is one transaction that writes the user's row first (`remove_mfa_factor`); MFA is never
+> switched off by it. Initial access tokens: transaction plus nonce read-back (schema v169). A DPoP `jti` is recorded after client
+> authentication, before the grant is looked at. A reactor update applies to the row it was checked on. The audit consumer writes the
+> row and the nonce in one transaction; `audited` on the nonce tells it from one that 1.9.0 recorded without a row. T-610 new, T-172 amended. `single_use_live_test` races all five on SurrealDB 4.1.5 in CI.
+> Failed before: `ta27_two_deletions_that_overlap_leave_one_factor` ("MFA was switched off"),
+> `ta27_a_redemption_overwritten_by_another_is_refused` ("two callers would hold one token"),
+> `ta27_a_dpop_proof_is_spent_by_its_authenticated_client_only` (400, not 401, for a stranger),
+> `ta27_concurrent_updates_never_leave_an_enabled_listener` (enabled `listen` row), `ta27_an_event_whose_append_failed_can_be_replayed`
+> (refused as a replay), `ta27_a_redelivery_after_the_append_adds_no_second_row` (2 rows). In review, on a version that took the row's
+> id from the nonce: `ta27_an_ingested_event_is_signed_and_verifies_clean` (`RowInserted`; TA-25 finds rows by the time in their id).
+> **Not foreseen.** Snapshot isolation makes "one transaction" not enough: the racers need a common row to write. N-109's order alone
+> would have doubled rows, hence one transaction. The user documentation said that removing the last factor switches MFA
+> off; it is refused. A public client's proof is recorded once its `client_id` is known: it has no credential.
+
 **Origin:** H-018, H-021, H-062, residual on #1123. **Where:** axiam. **Size:** M. **Model:** Opus (transactions).
 
 **Do:** Delete a factor and check for the last one in one transaction. Claim initial access tokens like the other single-use rows. Record a DPoP `jti` only after client authentication. Make the `listen` reactor rule part of the write. Record the audit consumer's nonce after the append.

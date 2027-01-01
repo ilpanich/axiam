@@ -36,6 +36,7 @@ use crate::models::{
     },
     group::{CreateGroup, DirectoryMembershipWrite, Group, UpdateGroup},
     mds::{MdsBlobMeta, MdsEntry},
+    mfa_method::{MfaFactor, MfaFactorRemoval},
     notification_rule::{
         CreateNotificationRule, NotificationRule, NotificationWindowClaim, UpdateNotificationRule,
     },
@@ -715,6 +716,27 @@ pub trait UserRepository: Send + Sync {
         _user_id: Uuid,
     ) -> impl Future<Output = AxiamResult<()>> + Send {
         async { Ok(()) }
+    }
+
+    /// Remove one second factor, unless MFA is on and it is the last (TA-27).
+    ///
+    /// The count and the deletion are one write, and every removal writes the
+    /// user's own row, so of two that start together the second one counts
+    /// what the first has left.
+    ///
+    /// `NotFound` for no such user. The default implementation refuses, so a
+    /// test double that removes no factor needs nothing new.
+    fn remove_mfa_factor(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+        _factor: MfaFactor,
+    ) -> impl Future<Output = AxiamResult<MfaFactorRemoval>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not remove MFA factors".into(),
+            ))
+        }
     }
 
     /// Spend an MFA setup token (SA-43, h08-authn-recovery): record its `jti`
@@ -2411,6 +2433,33 @@ pub trait AuditLogRepository: Send + Sync {
         &self,
         input: CreateAuditLogEntry,
     ) -> impl Future<Output = AxiamResult<AuditLogEntry>> + Send;
+    /// Append an event that came over the queue and spend its message nonce, as
+    /// one write (TA-27, N-109): a nonce is never spent without its row, and
+    /// one nonce never has two rows. `Ok(true)` when this call wrote the row,
+    /// `Ok(false)` when the nonce was spent before.
+    ///
+    /// Releases before 1.10.0 spent the nonce first and could stop there. With
+    /// `redelivered`, the broker's mark, such a nonce gets its row now.
+    ///
+    /// The row gets its id as in [`Self::append`]: the signing of the log finds
+    /// rows by the time in it.
+    ///
+    /// A wrapper must forward to the repository it wraps. The default
+    /// implementation refuses.
+    fn append_ingested(
+        &self,
+        _input: CreateAuditLogEntry,
+        _nonce: Uuid,
+        _nonce_expires_at: DateTime<Utc>,
+        _redelivered: bool,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this audit repository does not take events from the queue".into(),
+            ))
+        }
+    }
+
     /// Append several entries, in order, and report each one's outcome.
     ///
     /// The result has one element per input, in input order, so a caller can
@@ -4994,12 +5043,22 @@ pub trait ReactorRepository: Send + Sync {
         tenant_id: Uuid,
         id: Uuid,
     ) -> impl Future<Output = AxiamResult<Reactor>> + Send;
+    /// Apply `input` to the registration the caller read as `seen`, if nobody
+    /// has changed it since.
+    ///
+    /// The rules for a registration ([`require_dispatched_mode`],
+    /// [`validate_registration`]) hold for the merged result, so the caller
+    /// checks them on `seen` and `input` together. `None` means that `seen` is
+    /// out of date, or the registration is gone: read it and check again
+    /// (TA-27, #1123).
+    ///
+    /// [`require_dispatched_mode`]: crate::models::reactor::require_dispatched_mode
+    /// [`validate_registration`]: crate::models::reactor::validate_registration
     fn update(
         &self,
-        tenant_id: Uuid,
-        id: Uuid,
+        seen: &Reactor,
         input: UpdateReactor,
-    ) -> impl Future<Output = AxiamResult<Reactor>> + Send;
+    ) -> impl Future<Output = AxiamResult<Option<Reactor>>> + Send;
     fn delete(&self, tenant_id: Uuid, id: Uuid) -> impl Future<Output = AxiamResult<()>> + Send;
     fn list(
         &self,

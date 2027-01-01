@@ -2332,6 +2332,12 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   after an address change, or linking an account to the directory, takes a factor from an account. The audit row of
   a link that was accepted moves from the system log to the tenant's log. **Act** if you look for
   `POST /api/v1/auth/email-change/report` in the system log.
+- **Single use and simultaneous requests.** The server writes the row of an audit event from `axiam.audit.events`
+  and the event's nonce together. So a dead-lettered event whose row could not be written can be moved back to
+  the queue within `AXIAM__AMQP__REPLAY_SKEW_SECS`, and a redelivered event is recorded once. An update of a reactor
+  that loses five times in a row to other updates of it answers `503`; send it again. At `/oauth2/token` a wrong client
+  credential is now answered before a replayed DPoP proof. Adds schema v169. **Act** if something of yours removes
+  second factors in parallel: the last one is always refused, and MFA is switched off only by `reset-mfa`.
 
 ### Who vouches for an email address
 
@@ -5111,8 +5117,8 @@ up to 1.8.
 
 The server reconnects by itself. A message a consumer had taken and not yet
 settled is delivered again, marked as redelivered by the broker, and is processed
-again rather than refused as a replay. So a delivery, a mail, an authorization
-decision or an audit row can exist twice. A copy that somebody publishes does not
+again rather than refused as a replay. So a delivery, a mail or an authorization
+decision can exist twice; an audit row cannot (since 1.10.0). A copy that somebody publishes does not
 carry the mark and is still refused.
 
 A publish on behalf of a request waits at most 10 seconds for the broker, also

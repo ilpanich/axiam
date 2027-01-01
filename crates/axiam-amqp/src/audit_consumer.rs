@@ -5,7 +5,7 @@ use axiam_core::models::audit::{
     ActorType, AuditOutcome, CreateAuditLogEntry, is_valid_audit_action, reserved_action_namespace,
 };
 use axiam_core::models::tenant::TenantAdmission;
-use axiam_core::repository::{AmqpNonceRepository, AuditLogRepository};
+use axiam_core::repository::AuditLogRepository;
 use chrono::Utc;
 use futures_lite::StreamExt;
 use lapin::Channel;
@@ -85,7 +85,8 @@ fn stamp_ingested(metadata: Option<serde_json::Value>) -> serde_json::Value {
 #[derive(Debug)]
 pub enum AuditIngestOutcome {
     /// The event was verified, fresh, non-replayed, well-formed, and was
-    /// successfully appended to the audit log — the caller must `ack`.
+    /// successfully appended to the audit log, or it is a redelivery of an
+    /// event that is there already — the caller must `ack`.
     Ack,
     /// The delivery must be rejected with `nack(requeue: false)` — malformed
     /// payload, unsigned/invalid signature, key_version below the minimum,
@@ -113,25 +114,22 @@ pub enum AuditIngestOutcome {
 /// `tenants` answers whether the event's tenant still admits its principals,
 /// as for an authorization request: a suspended or deleted tenant appends
 /// nothing. There is no caller to answer, so the refusal is a dead-letter.
-pub async fn process_audit_event<A, N, T>(
+pub async fn process_audit_event<A, T>(
     raw: &[u8],
     audit_repo: &A,
     master_signing_key: &[u8],
-    nonce_repo: &N,
     tenants: &T,
     replay_skew: chrono::Duration,
     now: chrono::DateTime<Utc>,
 ) -> AuditIngestOutcome
 where
     A: AuditLogRepository,
-    N: AmqpNonceRepository,
     T: TenantAdmission + ?Sized,
 {
     process_audit_delivery(
         raw,
         audit_repo,
         master_signing_key,
-        nonce_repo,
         tenants,
         replay_skew,
         now,
@@ -143,17 +141,21 @@ where
 /// [`process_audit_event`] for a delivery the broker may mark `redelivered`.
 ///
 /// Such an event was handed out before and never settled: its consumer lost the
-/// connection, perhaps after it had recorded the nonce and before it had
-/// written the row. It is recorded now rather than refused as a replay of
-/// itself, so an event whose row was written is in the log twice: better than
-/// not at all. Every other check stays. Only the broker sets the mark: a copy
+/// connection somewhere before the `ack`. It is taken up again rather than
+/// refused as a replay of itself, and its row is written only if it is not
+/// there. Every other check stays. Only the broker sets the mark: a copy
 /// somebody publishes arrives without it.
-#[allow(clippy::too_many_arguments)]
-pub async fn process_audit_delivery<A, N, T>(
+///
+/// # The row and the nonce are one write (TA-27, N-109)
+///
+/// An event whose row could not be written has not spent its nonce, so it can
+/// be replayed from the dead-letter queue while it is fresh. However often an
+/// event is handed over, there is one row
+/// ([`AuditLogRepository::append_ingested`]).
+pub async fn process_audit_delivery<A, T>(
     raw: &[u8],
     audit_repo: &A,
     master_signing_key: &[u8],
-    nonce_repo: &N,
     tenants: &T,
     replay_skew: chrono::Duration,
     now: chrono::DateTime<Utc>,
@@ -161,7 +163,6 @@ pub async fn process_audit_delivery<A, N, T>(
 ) -> AuditIngestOutcome
 where
     A: AuditLogRepository,
-    N: AmqpNonceRepository,
     T: TenantAdmission + ?Sized,
 {
     if raw.len() > MAX_INBOUND_BODY_BYTES {
@@ -223,7 +224,7 @@ where
     // R110W3-09 (#682): an action is printable ASCII with at most one inner
     // space. A lookalike of a reserved action (leading space, Cyrillic or
     // full-width letters, a zero-width joiner) escapes the namespace test below
-    // yet reads as a control record in the console. Refused before the nonce is
+    // yet reads as a control record in the console. Refused before the event is
     // recorded; the log names the length, never the action.
     if !is_valid_audit_action(&msg.action) {
         warn!(
@@ -239,7 +240,7 @@ where
     // bounds what its purge deletes; `tenants.deleted` / `tenants.purged` and
     // the `gdpr.*` records are evidence the server reads back. A tenant's
     // producers hold its signing subkey, so a valid signature does not make
-    // one of these theirs to write. Refused before the nonce is recorded; the
+    // one of these theirs to write. Refused before it is recorded; the
     // log names the namespace, never the action or the payload.
     if let Some(namespace) = reserved_action_namespace(&msg.action) {
         warn!(
@@ -251,7 +252,7 @@ where
     }
 
     // SA-13 / SB-03 at this door too: after the signature and freshness
-    // checks, before anything is written — the nonce included (S1 gate J). A
+    // checks, before anything is written (S1 gate J). A
     // tenant that could not be read admits nothing either; the dead-letter
     // queue keeps the message, and its nonce is unspent, so it can be replayed
     // while it is fresh. A producer gets no reply, so a replayed message
@@ -271,36 +272,6 @@ where
                 error = %e,
                 tenant_id = %tenant_id,
                 "Could not read the tenant of an audit event — rejecting (dead-letter)"
-            );
-            return AuditIngestOutcome::NackDrop;
-        }
-    }
-
-    // NEW-4: durable nonce dedup. Insert-or-conflict; a ReplayDetected
-    // conflict means this exact signed message was already consumed. The
-    // nonce only needs to outlive the freshness window (issued_at + skew).
-    let nonce_expires_at = msg.issued_at + replay_skew;
-    match nonce_repo
-        .insert_nonce(tenant_id, msg.nonce, nonce_expires_at)
-        .await
-    {
-        Ok(()) => {}
-        Err(AxiamError::ReplayDetected) if redelivered => {
-            info!(%tenant_id, "Recording a redelivered audit event");
-        }
-        Err(AxiamError::ReplayDetected) => {
-            warn!(
-                tenant_id = %tenant_id,
-                nonce = %msg.nonce,
-                "AuditEventMessage nonce replay detected — rejecting (NEW-4)"
-            );
-            return AuditIngestOutcome::NackDrop;
-        }
-        Err(e) => {
-            error!(
-                error = %e,
-                tenant_id = %tenant_id,
-                "Failed to record AuditEventMessage nonce — rejecting (dead-letter, NEW-4)"
             );
             return AuditIngestOutcome::NackDrop;
         }
@@ -341,17 +312,35 @@ where
         organization_id: None,
     };
 
-    if let Err(e) = audit_repo.append(entry).await {
-        error!(
-            error = %e,
-            "Failed to persist audit event, nacking (dead-letter)"
-        );
-        // requeue: false — dead-letter the message instead of silently
-        // dropping it or requeuing (CQ-B05 / REQ-14 AC-5).
-        return AuditIngestOutcome::NackDrop;
+    // NEW-4: the nonce only needs to outlive the freshness window.
+    let nonce_expires_at = msg.issued_at + replay_skew;
+    match audit_repo
+        .append_ingested(entry, msg.nonce, nonce_expires_at, redelivered)
+        .await
+    {
+        Ok(true) => AuditIngestOutcome::Ack,
+        Ok(false) if redelivered => {
+            info!(%tenant_id, "A redelivered audit event is in the log already");
+            AuditIngestOutcome::Ack
+        }
+        Ok(false) => {
+            warn!(
+                tenant_id = %tenant_id,
+                nonce = %msg.nonce,
+                "AuditEventMessage nonce replay detected — rejecting (NEW-4)"
+            );
+            AuditIngestOutcome::NackDrop
+        }
+        Err(e) => {
+            error!(
+                error = %e,
+                "Failed to persist audit event, nacking (dead-letter)"
+            );
+            // requeue: false — dead-letter the message instead of silently
+            // dropping it or requeuing (CQ-B05 / REQ-14 AC-5).
+            AuditIngestOutcome::NackDrop
+        }
     }
-
-    AuditIngestOutcome::Ack
 }
 
 /// Start consuming audit events from `axiam.audit.events` and persisting them.
@@ -366,22 +355,20 @@ where
 /// rejected (nack, requeue:false) when its `key_version` is below
 /// [`MIN_ACCEPTED_KEY_VERSION`], its `issued_at` is outside the ±`replay_skew`
 /// freshness window, or its `nonce` has already been consumed (a duplicate in
-/// the durable `nonce_repo` store is a replay, unless the broker marks the
+/// the durable nonce store is a replay, unless the broker marks the
 /// delivery as redelivered: [`process_audit_delivery`]). There is no v1 grace
 /// path.
 ///
 /// `tenants` is the tenant lifecycle check [`process_audit_event`] applies to
 /// every verified event.
-pub async fn start_audit_consumer<A, N, T>(
+pub async fn start_audit_consumer<A, T>(
     channel: Channel,
     audit_repo: A,
     master_signing_key: Vec<u8>,
-    nonce_repo: N,
     tenants: T,
     replay_skew: chrono::Duration,
 ) where
     A: AuditLogRepository + 'static,
-    N: AmqpNonceRepository + 'static,
     T: TenantAdmission + 'static,
 {
     info!("Starting audit event AMQP consumer");
@@ -421,7 +408,6 @@ pub async fn start_audit_consumer<A, N, T>(
             &delivery.data,
             &audit_repo,
             &master_signing_key,
-            &nonce_repo,
             &tenants,
             replay_skew,
             Utc::now(),

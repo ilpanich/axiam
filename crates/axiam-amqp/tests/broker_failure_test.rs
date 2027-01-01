@@ -158,7 +158,6 @@ fn audit_consumer(channel: Channel, db: &Surreal<Db>) -> JoinHandle<()> {
         channel,
         SurrealAuditLogRepository::new(db.clone()),
         master_key(),
-        SurrealAmqpNonceRepository::new(db.clone()),
         AnyTenant,
         skew(),
     ))

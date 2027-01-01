@@ -25,7 +25,7 @@ use axiam_db::{SurrealOrganizationRepository, SurrealTenantRepository, SurrealUs
 use serde_json::{Value, json};
 use std::sync::Arc;
 use surrealdb::Surreal;
-use surrealdb::engine::local::Mem;
+use surrealdb::engine::local::{Mem, SurrealKv};
 use uuid::Uuid;
 
 type TestDb = surrealdb::engine::local::Db;
@@ -55,7 +55,10 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
 }
 
 async fn setup() -> (Surreal<TestDb>, Uuid, Uuid, Uuid) {
-    let db = Surreal::new::<Mem>(()).await.unwrap();
+    setup_on(Surreal::new::<Mem>(()).await.unwrap()).await
+}
+
+async fn setup_on(db: Surreal<TestDb>) -> (Surreal<TestDb>, Uuid, Uuid, Uuid) {
     db.use_ns("test").use_db("test").await.unwrap();
     axiam_db::run_migrations(&db).await.unwrap();
 
@@ -806,5 +809,48 @@ async fn an_update_never_leaves_an_enabled_listener() {
             .set_json(change)
             .to_request();
         assert_eq!(test::call_service(&app, req).await.status().as_u16(), 503);
+    }
+}
+
+/// TA-27 (residual on #1123): two updates, each harmless on the row it read,
+/// that together would make an enabled listener.
+#[actix_web::test]
+async fn ta27_concurrent_updates_never_leave_an_enabled_listener() {
+    // `surrealkv`, the engine production runs: `kv-mem` lets two contended
+    // writes through now and then.
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("ta27.db").to_string_lossy().into_owned();
+    let db = Surreal::new::<SurrealKv>(path).await.unwrap();
+    let (db, org_id, tenant_id, user_id) = setup_on(db).await;
+    let auth = test_auth_config();
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+
+    for round in 0..10 {
+        let req = authed!(post, "/api/v1/reactors", token)
+            .set_json(json!({
+                "name": format!("race-{round}"),
+                "events": ["login.post_auth"],
+                "mode": "intercept",
+                "enabled": false,
+            }))
+            .to_request();
+        let created: serde_json::Value = test::call_and_read_body_json(&app, req).await;
+        let uri = format!("/api/v1/reactors/{}", created["id"].as_str().unwrap());
+
+        let change = |body: Value| authed!(put, &uri, token).set_json(body).to_request();
+        let (enable, listen) = futures::join!(
+            test::call_service(&app, change(json!({ "enabled": true }))),
+            test::call_service(&app, change(json!({ "mode": "listen" }))),
+        );
+        let req = authed!(get, &uri, token).to_request();
+        let stored: serde_json::Value = test::call_and_read_body_json(&app, req).await;
+        assert!(
+            !(stored["enabled"] == true && stored["mode"] == "listen"),
+            "round {round}: {stored}"
+        );
+        let mut statuses = [enable.status().as_u16(), listen.status().as_u16()];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [200, 503], "round {round}");
     }
 }

@@ -315,15 +315,15 @@ async fn update_changes_only_the_fields_it_names() {
 
     let updated = repo
         .update(
-            tenant,
-            made.id,
+            &made,
             UpdateReactor {
                 enabled: Some(false),
                 ..Default::default()
             },
         )
         .await
-        .unwrap();
+        .unwrap()
+        .expect("nobody else changed it");
 
     assert!(!updated.enabled);
     assert_eq!(
@@ -476,14 +476,45 @@ async fn count_enabled_counts_enabled_registrations_across_all_tenants() {
     );
 
     repo.update(
-        tenant_a,
-        a.id,
+        &a,
         UpdateReactor {
             enabled: Some(false),
             ..UpdateReactor::default()
         },
     )
     .await
+    .unwrap()
     .unwrap();
     assert_eq!(repo.count_enabled().await.unwrap(), 1);
+}
+
+/// TA-27 (residual on #1123): an update checked on a row that has changed since
+/// writes nothing. Here the two would have made an enabled listener.
+#[tokio::test]
+async fn ta27_an_update_applies_only_to_the_row_it_was_checked_on() {
+    let (repo, tenant) = setup().await;
+    let mut input = create(tenant, "race", &["token.pre_issue"], ReactorMode::Intercept);
+    input.enabled = false;
+    let seen = repo.create(input).await.unwrap();
+
+    let enable = UpdateReactor {
+        enabled: Some(true),
+        ..Default::default()
+    };
+    let listen = UpdateReactor {
+        mode: Some(ReactorMode::Listen),
+        ..Default::default()
+    };
+    // The consumer's heartbeat is no change of the registration.
+    repo.touch_last_seen(tenant, seen.id).await.unwrap();
+    assert!(repo.update(&seen, enable).await.unwrap().is_some());
+    assert!(repo.update(&seen, listen.clone()).await.unwrap().is_none());
+    let stored = repo.get_by_id(tenant, seen.id).await.unwrap();
+    assert_eq!(
+        (stored.mode, stored.enabled),
+        (ReactorMode::Intercept, true)
+    );
+
+    repo.delete(tenant, seen.id).await.unwrap();
+    assert!(repo.update(&stored, listen).await.unwrap().is_none());
 }

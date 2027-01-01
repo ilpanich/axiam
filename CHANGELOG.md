@@ -301,6 +301,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `GET /api/v1/audit-logs/verify`, `GET /api/v1/audit-logs/system/verify` and `axiam-server verify-audit` name the
   rows that differ; an erasure and a retention run are not reported. The notification event `audit_signing_failed`
   tells when signing has stopped. Without a key nothing is signed.
+- Single use and check-then-write (H-018, H-021, H-062, #1123): two deletions sent together can no longer remove
+  both of a user's last two second factors and switch MFA off; one of them is refused. A DPoP proof at the token
+  endpoint is recorded as used only after the client has authenticated, so a stranger can neither use it up nor fill
+  the replay store. An initial access token is claimed like every other single-use value. Two updates of a reactor
+  can no longer leave an enabled `listen` registration together. An audit event from `axiam.audit.events` whose row
+  could not be written can be replayed while it is fresh, and one that the broker delivers twice is recorded once.
 
 ## [1.9.0] - 2026-12-31
 

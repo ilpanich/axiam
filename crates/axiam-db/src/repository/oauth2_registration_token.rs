@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{classify_write_error, retry_on_write_conflict, take_first_or_not_found};
+use crate::repository::user::tx_error_text;
 
 #[derive(Debug, SurrealValue)]
 struct TokenRowWithId {
@@ -119,59 +120,76 @@ impl<C: Connection> OAuth2RegistrationTokenRepository
         Ok(row.try_into_token()?)
     }
 
-    /// The single-use guarantee, as one statement.
+    /// The single-use claim, in the two layers of the other single-use rows
+    /// (`permission_ticket` explains them; TA-27, H-062).
     ///
-    /// `used_at IS NONE` in the `WHERE` clause is the compare-and-swap: two
-    /// registrations presenting the same handle at the same moment both run
-    /// this `UPDATE`, exactly one matches a row, and the other receives an
-    /// empty result and is refused. Doing it as a read followed by a write —
-    /// which is what "check the token, then mark it" means — would let both
-    /// pass the check before either performed the write, on an endpoint that
-    /// is by design reachable without a credential.
+    /// The guarded `UPDATE` in a transaction is the compare-and-swap: two
+    /// registrations presenting one handle write the same row, so the engine
+    /// aborts one, which runs again and finds the token used. After the commit
+    /// the per-attempt nonce is read back in a query of its own, and only the
+    /// caller whose nonce is there has spent the token.
     ///
-    /// `tenant_id` and `expires_at` are conditions rather than post-checks for
-    /// the same reason: a handle minted for one tenant must not register a
-    /// client in another even for the instant between two statements, and a
-    /// token that expires mid-request must not be spendable by whichever half
-    /// of the race read it first.
-    ///
-    /// The `UPDATE` returns the rows it wrote, so a non-empty result *is* the
-    /// proof that this call is the one that spent the token. One that conflicts
-    /// with another write of the row (a second registration, a revocation) has
-    /// written nothing and runs again on what the other left.
+    /// `tenant_id` and `expires_at` are conditions rather than post-checks: a
+    /// handle minted for one tenant must not register a client in another even
+    /// for the instant between two statements, and a token that expires
+    /// mid-request must not be spendable by whichever half of a race read it
+    /// first.
     async fn consume_by_token_hash(
         &self,
         tenant_id: Uuid,
         token_hash: &str,
         now: DateTime<Utc>,
     ) -> AxiamResult<Option<OAuth2RegistrationToken>> {
+        let nonce = new_id().to_string();
         let rows = retry_on_write_conflict(|| async {
             let mut result = self
                 .db
                 .current()
                 .query(
-                    "UPDATE oauth2_registration_token SET used_at = $now \
-                     WHERE token_hash = $token_hash \
-                       AND tenant_id = $tenant_id \
-                       AND used_at IS NONE \
-                       AND revoked_at IS NONE \
-                       AND expires_at > $now \
-                     RETURN meta::id(id) AS record_id, *",
+                    "BEGIN TRANSACTION; \
+                     LET $spent = (UPDATE oauth2_registration_token \
+                         SET used_at = $now, redemption_id = $nonce \
+                         WHERE token_hash = $token_hash \
+                           AND tenant_id = $tenant_id \
+                           AND used_at IS NONE \
+                           AND revoked_at IS NONE \
+                           AND expires_at > $now); \
+                     SELECT meta::id(id) AS record_id, * FROM $spent; \
+                     COMMIT TRANSACTION",
                 )
                 .bind(("token_hash", token_hash.to_string()))
                 .bind(("tenant_id", tenant_id.to_string()))
                 .bind(("now", now))
+                .bind(("nonce", nonce.clone()))
                 .await
-                .map_err(DbError::from)?
-                .check()
-                .map_err(|e| classify_write_error(e, "oauth2_registration_token"))?;
-            result.take::<Vec<TokenRowWithId>>(0).map_err(DbError::from)
+                .map_err(DbError::from)?;
+            if let Some(text) = tx_error_text(result.take_errors()) {
+                return Err(classify_write_error(text, "oauth2_registration_token"));
+            }
+            // BEGIN=0, LET=1, SELECT=2, COMMIT=3.
+            result.take::<Vec<TokenRowWithId>>(2).map_err(DbError::from)
         })
         .await?;
-        match rows.into_iter().next() {
-            Some(row) => Ok(Some(row.try_into_token()?)),
-            None => Ok(None),
+        let Some(row) = rows.into_iter().next() else {
+            return Ok(None);
+        };
+
+        // Outside the transaction: inside it every racer sees its own nonce.
+        let mut stored = self
+            .db
+            .current()
+            .query(
+                "SELECT VALUE redemption_id FROM \
+                 type::record('oauth2_registration_token', $id)",
+            )
+            .bind(("id", row.record_id.clone()))
+            .await
+            .map_err(DbError::from)?;
+        let stored: Vec<Option<String>> = stored.take(0).map_err(DbError::from)?;
+        if stored.into_iter().flatten().next() != Some(nonce) {
+            return Ok(None);
         }
+        Ok(Some(row.try_into_token()?))
     }
 
     /// The conditions of [`Self::consume_by_token_hash`], on the row's id. The

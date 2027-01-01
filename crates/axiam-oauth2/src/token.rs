@@ -422,17 +422,19 @@ pub struct TokenRequestContext {
     /// `crate::mtls`'s module docs for why the `X-Client-Certificate` proxy
     /// header is deliberately not a source here.
     pub client_certificate: Option<PresentedCertificate>,
-    /// A DPoP proof that has **already been verified** for this request, and
-    /// whose `jti` has already been recorded (X5.1, RFC 9449).
+    /// A DPoP proof that has **already been verified** for this request (X5.1,
+    /// RFC 9449). Its `jti` is recorded where the client has authenticated,
+    /// before any grant is looked at (`authenticate_client_credential_with`,
+    /// TA-27).
     ///
     /// The same discipline as [`Self::client_certificate`] and for the same
     /// reason: this field carries a *conclusion*, never an input. The REST
     /// layer verifies the `DPoP` header against the actual method and URI —
     /// which only it knows — and hands the result here. A caller that
     /// populated this from an unverified header would have turned DPoP into a
-    /// self-signed permission slip, which is why the type is
-    /// `VerifiedDpopProof` and not `String`.
-    pub dpop_proof: Option<crate::dpop::VerifiedDpopProof>,
+    /// self-signed permission slip, which is why the type holds a
+    /// `VerifiedDpopProof` and not a `String`.
+    pub dpop_proof: Option<crate::dpop::PresentedDpopProof>,
     /// The `client_assertion` form parameter, verbatim (RFC 7521 §4.2).
     ///
     /// Unlike the two fields above this is a request *body* parameter, not a
@@ -547,7 +549,16 @@ impl TokenRequestContext {
 
     /// The `jkt` of the verified DPoP proof, if any.
     pub fn dpop_thumbprint(&self) -> Option<&str> {
-        self.dpop_proof.as_ref().map(|p| p.jkt.as_str())
+        self.dpop_proof.as_ref().map(|p| p.jkt())
+    }
+
+    /// Spend the DPoP proof of this request, if it carries one. Called once,
+    /// right after the client or service account has authenticated.
+    async fn spend_dpop_proof(&self, tenant_id: Uuid) -> Result<(), OAuth2Error> {
+        match &self.dpop_proof {
+            Some(proof) => proof.spend(tenant_id).await,
+            None => Ok(()),
+        }
     }
 
     /// The `client_id` an `Authorization: Basic` header named, if any.
@@ -1733,6 +1744,14 @@ where
     /// datastore fault the same `server_error`. It is used only when it is the
     /// client's own tenant (the lookup is tenant-scoped, so it always is);
     /// otherwise, and when there is none, the tenant is read as before.
+    ///
+    /// TA-27 (H-018): the request's DPoP proof is spent here, last. Every grant
+    /// gets its tenant, and with it the `org_id` of its tokens, from this
+    /// method, so none can issue before the `jti` is recorded; and a caller who
+    /// did not authenticate neither burns a proof nor writes a row. The client
+    /// credentials of a service account are checked elsewhere, and spend the
+    /// proof there. A public client has nothing to authenticate with: for it
+    /// the proof is spent once the registration is known.
     async fn authenticate_client_credential_with(
         &self,
         tenant_id: Uuid,
@@ -1744,13 +1763,15 @@ where
         let read_by_tls = self
             .verify_client_credential(tenant_id, client, presented_secret, ctx)
             .await?;
-        match (read_by_tls, prefetched_tenant) {
-            (Some(tenant), _) => Ok(tenant),
+        let tenant = match (read_by_tls, prefetched_tenant) {
+            (Some(tenant), _) => tenant,
             (None, Some(tenant)) if client.tenant_id == tenant_id => {
-                admitted_tenant_outcome(tenant)
+                admitted_tenant_outcome(tenant)?
             }
-            (None, _) => self.live_tenant(client.tenant_id).await,
-        }
+            (None, _) => self.live_tenant(client.tenant_id).await?,
+        };
+        ctx.spend_dpop_proof(tenant_id).await?;
+        Ok(tenant)
     }
 
     /// The tenant, if it is still there; `invalid_client` if it is not.
@@ -2086,11 +2107,9 @@ where
         client_secret: &str,
         requested_scope: Option<&str>,
         started: std::time::Instant,
-        // T21.6 — the tenant issuer, when this request arrived on a tenant
-        // path. Passed rather than read from a context because this branch
-        // takes no `TokenRequestContext`: RFC 6749 §4.4 client credentials for
-        // an `sa_…` id authenticate from the body alone.
-        issuer: Option<&str>,
+        // For the tenant issuer (T21.6) and the DPoP proof; an `sa_…` id
+        // authenticates from the body alone (RFC 6749 §4.4).
+        ctx: &TokenRequestContext,
     ) -> Result<TokenResponse, OAuth2Error> {
         let t_client_lookup = std::time::Instant::now();
         let sa = self
@@ -2172,6 +2191,9 @@ where
         let t_tenant_lookup = std::time::Instant::now();
         let tenant = self.live_tenant(tenant_id).await?;
         let tenant_lookup_us = t_tenant_lookup.elapsed().as_micros() as u64;
+        // TA-27: as for a client, after authentication and before anything is
+        // issued.
+        ctx.spend_dpop_proof(tenant_id).await?;
 
         // SA-18 (N15) — a service account registers no scopes, so the one it
         // may ask for is `roles`: a statement about its own assignments, which
@@ -2196,7 +2218,7 @@ where
         };
 
         let t_token_mint = std::time::Instant::now();
-        let minting = self.minting_config(tenant_id, issuer).await;
+        let minting = self.minting_config(tenant_id, ctx.issuer.as_deref()).await;
         // X1 — the fourth issuance path, hooked like the other three.
         let ext = self
             .pre_issue_ext_claims(
@@ -3180,7 +3202,7 @@ where
                     client_secret,
                     req.scope.as_deref(),
                     started,
-                    ctx.issuer.as_deref(),
+                    ctx,
                 )
                 .await;
         }

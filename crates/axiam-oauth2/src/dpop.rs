@@ -51,16 +51,22 @@
 //!
 //! # What this module deliberately does not do
 //!
-//! It does not touch the database and it does not know what a client is. Replay
-//! recording is the caller's, because the caller is the one that knows the
-//! tenant and holds the repository — and because keeping the signature check
-//! synchronous and pure is what makes it benchmarkable and unit-testable
-//! against RFC 9449's own vectors.
+//! [`verify_dpop_proof`] does not touch the database and does not know what a
+//! client is, which keeps the signature check synchronous, benchmarkable and
+//! unit-testable against RFC 9449's own vectors. Recording the `jti` is a step
+//! of its own, because it must come later: after the client has authenticated
+//! ([`PresentedDpopProof::spend`]).
 
+use std::pin::Pin;
+
+use axiam_core::error::{AxiamError, AxiamResult};
+use axiam_core::repository::{ProofKind, ProofReplayRepository};
 use jsonwebtoken::jwk::{AlgorithmParameters, Jwk};
 use jsonwebtoken::{DecodingKey, Validation, decode, decode_header};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+use crate::error::OAuth2Error;
 use crate::jose;
 
 /// RFC 9449 §4.2: the `typ` every DPoP proof must carry.
@@ -377,6 +383,97 @@ impl VerifiedDpopProof {
             .saturating_add(max_age_secs)
             .saturating_add(REPLAY_ROW_GRACE_SECS);
         chrono::DateTime::from_timestamp(expiry, 0).unwrap_or_else(chrono::Utc::now)
+    }
+}
+
+/// A verified proof that came with a token request and is not spent yet
+/// (TA-27, H-018), together with the store that spends it.
+///
+/// One value, so that nobody can hand the token service a proof it has no way
+/// to record: a proof reaches `TokenRequestContext` in this type only.
+#[derive(Clone)]
+pub struct PresentedDpopProof {
+    proof: VerifiedDpopProof,
+    recorder: std::sync::Arc<dyn ProofRecorder>,
+}
+
+impl std::fmt::Debug for PresentedDpopProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PresentedDpopProof")
+            .field("proof", &self.proof)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PresentedDpopProof {
+    /// `store` is the replay store every endpoint shares.
+    pub fn new<P: ProofReplayRepository + 'static>(proof: VerifiedDpopProof, store: P) -> Self {
+        Self {
+            proof,
+            recorder: std::sync::Arc::new(store),
+        }
+    }
+
+    /// The thumbprint of the proof's key.
+    pub fn jkt(&self) -> &str {
+        &self.proof.jkt
+    }
+
+    /// Spend the proof: record its `jti` under its key (RFC 9449 §11.1).
+    ///
+    /// The store's UNIQUE index decides, so of two requests with one proof one
+    /// passes. A proof that cannot be recorded is refused, never accepted:
+    /// failing open would turn a database blip into an unlimited replay window.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_dpop_proof`, for a replay and for a store that did not answer.
+    pub async fn spend(&self, tenant_id: Uuid) -> Result<(), OAuth2Error> {
+        match self.recorder.record(tenant_id, &self.proof).await {
+            Ok(()) => Ok(()),
+            Err(AxiamError::ReplayDetected) => {
+                tracing::warn!(jkt = %self.proof.jkt, "a DPoP proof was replayed; refusing");
+                Err(OAuth2Error::InvalidDpopProof(
+                    "this DPoP proof has already been used".into(),
+                ))
+            }
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    "could not record a DPoP proof's jti; refusing rather than accepting a proof \
+                     that cannot be made single-use"
+                );
+                Err(OAuth2Error::InvalidDpopProof(
+                    "the DPoP proof could not be verified".into(),
+                ))
+            }
+        }
+    }
+}
+
+/// [`ProofReplayRepository::insert_proof_jti`] for a DPoP proof, behind a trait
+/// object: that method returns an `impl Future` and is not dyn-safe.
+trait ProofRecorder: Send + Sync {
+    fn record<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        proof: &'a VerifiedDpopProof,
+    ) -> Pin<Box<dyn Future<Output = AxiamResult<()>> + Send + 'a>>;
+}
+
+impl<P: ProofReplayRepository> ProofRecorder for P {
+    fn record<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        proof: &'a VerifiedDpopProof,
+    ) -> Pin<Box<dyn Future<Output = AxiamResult<()>> + Send + 'a>> {
+        Box::pin(self.insert_proof_jti(
+            tenant_id,
+            ProofKind::DpopProof,
+            &proof.jkt,
+            &proof.jti,
+            proof.replay_expiry(DEFAULT_PROOF_MAX_AGE_SECS),
+        ))
     }
 }
 

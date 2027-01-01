@@ -38,12 +38,17 @@ use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use surrealdb::Connection;
+use surrealdb::method::Query;
 use surrealdb_types::{RecordId, SurrealValue};
 use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{CountRow, paginate, retry_on_write_conflict, take_first_or_not_found};
+use crate::helpers::{
+    CountRow, classify_write_error, paginate, retry_on_write_conflict, take_first_or_not_found,
+    thrown,
+};
+use crate::repository::user::tx_error_text;
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -644,6 +649,43 @@ impl<C: Connection> SurrealAuditLogRepository<C> {
     }
 }
 
+/// Writes one row, with what [`bind_row`] binds.
+const CREATE_ROW: &str = "CREATE type::record('audit_log', $id) SET \
+     tenant_id = $tenant_id, \
+     actor_id = $actor_id, \
+     actor_type = $actor_type, \
+     action = $action, \
+     resource_id = $resource_id, \
+     outcome = $outcome, \
+     ip_address = $ip_address, \
+     metadata = $metadata, \
+     organization_id = $organization_id";
+
+/// The `THROW` of `append_ingested`: there is nothing left to write.
+const NONCE_SPENT: &str = "axiam:audit_nonce_spent";
+
+fn bind_row<C: Connection>(
+    query: Query<'_, C>,
+    id: Uuid,
+    input: CreateAuditLogEntry,
+) -> Query<'_, C> {
+    let organization_id = system_partition_organization(&input);
+    let metadata = input
+        .metadata
+        .unwrap_or(serde_json::Value::Object(Default::default()));
+    query
+        .bind(("id", id.to_string()))
+        .bind(("tenant_id", input.tenant_id.to_string()))
+        .bind(("actor_id", input.actor_id.to_string()))
+        .bind(("actor_type", actor_type_str(&input.actor_type).to_string()))
+        .bind(("action", input.action))
+        .bind(("resource_id", input.resource_id.map(|r| r.to_string())))
+        .bind(("outcome", outcome_str(&input.outcome).to_string()))
+        .bind(("ip_address", input.ip_address))
+        .bind(("metadata", metadata))
+        .bind(("organization_id", organization_id))
+}
+
 /// Where the erasure scrub reaches (SB-15, N15; wave-4 review M3): the rows of
 /// every tenant in `$tenant_ids` and, when the subject's organization is
 /// known, the organization's own rows in the system partition (`tenant_id`
@@ -876,40 +918,9 @@ impl<C: Connection> SurrealAuditLogRepository<C> {
 
     /// Write one already-minimised entry under `id`.
     async fn create_one(&self, id: Uuid, input: CreateAuditLogEntry) -> AxiamResult<AuditLogEntry> {
-        let organization_id_str = system_partition_organization(&input);
         let id_str = id.to_string();
-
-        let metadata = input
-            .metadata
-            .unwrap_or(serde_json::Value::Object(Default::default()));
-
-        let resource_id_str = input.resource_id.map(|r| r.to_string());
-
-        let result = self
-            .db
-            .current()
-            .query(
-                "CREATE type::record('audit_log', $id) SET \
-                 tenant_id = $tenant_id, \
-                 actor_id = $actor_id, \
-                 actor_type = $actor_type, \
-                 action = $action, \
-                 resource_id = $resource_id, \
-                 outcome = $outcome, \
-                 ip_address = $ip_address, \
-                 metadata = $metadata, \
-                 organization_id = $organization_id",
-            )
-            .bind(("id", id_str.clone()))
-            .bind(("tenant_id", input.tenant_id.to_string()))
-            .bind(("actor_id", input.actor_id.to_string()))
-            .bind(("actor_type", actor_type_str(&input.actor_type).to_string()))
-            .bind(("action", input.action))
-            .bind(("resource_id", resource_id_str))
-            .bind(("outcome", outcome_str(&input.outcome).to_string()))
-            .bind(("ip_address", input.ip_address))
-            .bind(("metadata", metadata))
-            .bind(("organization_id", organization_id_str))
+        let db = self.db.current();
+        let result = bind_row(db.query(CREATE_ROW), id, input)
             .await
             .map_err(DbError::from)?;
 
@@ -1012,6 +1023,49 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         let mut input = input;
         self.minimisation.apply(&mut input);
         self.create_one(new_id(), input).await
+    }
+
+    async fn append_ingested(
+        &self,
+        input: CreateAuditLogEntry,
+        nonce: Uuid,
+        nonce_expires_at: DateTime<Utc>,
+        redelivered: bool,
+    ) -> AxiamResult<bool> {
+        let mut input = input;
+        self.minimisation.apply(&mut input);
+        // Two deliveries of one event write the same key of the UNIQUE index on
+        // (tenant_id, nonce), or the same nonce row: one is aborted, runs again
+        // and finds the nonce spent.
+        let sql = format!(
+            "BEGIN TRANSACTION; \
+             LET $spent = (SELECT id, audited FROM amqp_nonce_replay \
+                 WHERE tenant_id = $tenant_id AND nonce = $nonce)[0]; \
+             IF $spent != NONE AND ($spent.audited = true OR !$redelivered) \
+                 {{ THROW '{NONCE_SPENT}'; }}; \
+             IF $spent = NONE {{ \
+                 CREATE type::record('amqp_nonce_replay', $id) SET tenant_id = $tenant_id, \
+                     nonce = $nonce, expires_at = $nonce_expires_at, audited = true; \
+             }} ELSE {{ UPDATE $spent.id SET audited = true; }}; \
+             {CREATE_ROW}; \
+             COMMIT TRANSACTION"
+        );
+        let written = retry_on_write_conflict(|| async {
+            let db = self.db.current();
+            let mut result = bind_row(db.query(&sql), new_id(), input.clone())
+                .bind(("nonce", nonce.to_string()))
+                .bind(("nonce_expires_at", nonce_expires_at))
+                .bind(("redelivered", redelivered))
+                .await
+                .map_err(DbError::from)?;
+            match tx_error_text(result.take_errors()) {
+                None => Ok(true),
+                Some(text) if thrown(&text, NONCE_SPENT) => Ok(false),
+                Some(text) => Err(classify_write_error(text, "audit_log")),
+            }
+        })
+        .await?;
+        Ok(written)
     }
 
     async fn append_many(&self, inputs: Vec<CreateAuditLogEntry>) -> Vec<AxiamResult<()>> {

@@ -29,13 +29,13 @@ round (by reading, nothing was run). Paths are relative to `crates/` unless they
 | H-011 | OPEN | axiam-api-rest/src/handlers/oauth2.rs:771-848: cookie session and account are read, tenant status is not | Only a race can matter: suspension deletes the tenant's sessions in the status write's transaction (axiam-db/src/repository/tenant.rs:1256-1260) and the token endpoint refuses the code. | Check tenant_accepts_principals before issuing on the cookie path. | S | no |
 | H-012 | PARTLY | New: the cookie hop asks before ending a live session of the requested tenant (axiam-api-rest/src/handlers/oauth2.rs:7290-7305, bad0bbd). Unchanged: axiam-oauth2/src/logout.rs:138-156 IdTokenHint carries no tenant or issuer; oauth2.rs:7110-7137 uses the query's tenant | A hint from tenant A sent with tenant B ends nothing and, if the browser has no live cookie for B, shows "signed out" (cookies cleared) while A's session stays. | Carry tenant/issuer out of the hint and refuse, or render "not signed out", on mismatch. | S | yes (a response changes) |
 | H-017 | OPEN | axiam-api-rest/src/handlers/oauth2.rs:3343-3351: replay row keyed by the request's tenant_id | One proof can be recorded once per tenant; grants are tenant-scoped, so no gain. | Key the row without the tenant (or bind the tenant after client authentication). | S | no |
-| H-018 | OPEN | axiam-api-rest/src/handlers/oauth2.rs:2820 dpop_from_request runs before client authentication (PAR does it after) | Unauthenticated callers can add short-lived replay rows, bounded by the token route limiter. | Verify first, record the jti after client authentication. | M | no |
-| H-021 | OPEN | axiam-auth/src/mfa_methods.rs:212-300: count, delete, re-count | Two concurrent deletes can remove the last factor and switch MFA off (both need step-up). | Do the check and delete in one transaction, or claim the user row. | M | no |
+| H-018 | DONE (TA-27) | axiam-oauth2/src/dpop.rs `PresentedDpopProof::spend`, called from `authenticate_client_credential_with` | The jti is recorded after the client has authenticated. A public client has nothing to authenticate with. | None. | - | no |
+| H-021 | DONE (TA-27) | axiam-db/src/repository/user.rs `remove_mfa_factor` | The check and the deletion are one transaction that writes the user's row. | None. | - | no |
 | H-031 | OPEN | justfile:742 defaults trusted proxies to the whole 172.28.80.0/24 | Datastore, broker and Vault containers may state a client address. | Pin frontend and gateway addresses in compose and list only those. | S | yes (deployment default) |
 | H-033 | OPEN | .github/workflows/release-opaque.yml:240 builds the web target that is published; :258-276 smoke-tests a separate nodejs build | The published artifact is never executed before release. | Run the round trip against pkg/ (web build) in node or a headless browser. | M | no |
 | H-035 | DONE (TA-20) | axiam-amqp/src/cache_invalidation.rs `CACHE_INVALIDATION_PURPOSE` | Invalidations need a server-only key; any publisher can still cause at most one emptying a second. | None. | - | no |
 | H-037 | DECIDED (TA-29) | Management reads return the address whatever the scopes; documented in `docs/api/grpc.md`. | - | None. | - | no |
-| H-062 | OPEN | axiam-db/src/repository/oauth2_registration_token.rs:142-175: single conditional UPDATE with write-conflict retry, no nonce read-back; test api-rest/tests/mcp_authorization_test.rs:1396 v3_an_initial_access_token_survives_concurrent_redemption (in-memory engine) | Single use rests on the engine's conflict detection alone; no race shown. | Add the two-layer claim (transaction plus nonce read-back) used for other single-use rows. | M | no (may need a schema field) |
+| H-062 | DONE (TA-27) | axiam-db/src/repository/oauth2_registration_token.rs `consume_by_token_hash` | Transaction and nonce read-back, as on the other single-use rows (schema v169). | None. | - | no |
 | H-064 | DONE (TA-29) | At most 256 bytes of the URL in the row. | - | None. | - | no |
 | H-067 | OPEN | axiam-federation/src/oidc.rs:955 set_audience only; azp is checked only in native_login.rs | A multi-audience ID token without matching azp is accepted on the browser callback (nonce-bound, back channel). | Require azp == client_id when aud has more than one member. | S | no (stricter only) |
 | H-068 | DONE (TA-10) | axiam-federation/src/saml.rs `a_nameid_split_by_cdata_is_read_whole` | Parser behaviour for split text is pinned. | None. | - | no |
@@ -74,8 +74,8 @@ that changes an answer, a default or a public type and therefore needs the maint
 - RFC 7592 `update_registration` judges the body's size before its token.
 - Federation `allowed_algorithms` accepts unknown names; every sign-in through that provider would then
   be refused. Fix: answer 400. **Decision.**
-- Reactors: the rule on registering a `listen` reactor (ilpanich/axiam#1123) is checked and then written,
-  without a condition on the write; two simultaneous requests can pass it.
+- ~~Reactors: the rule on registering a `listen` reactor (ilpanich/axiam#1123) is checked and then written,
+  without a condition on the write; two simultaneous requests can pass it.~~ Closed in 1.10.0 (TA-27, T-610).
 
 ### 2.2 Server: keys, certificates and stored secrets
 

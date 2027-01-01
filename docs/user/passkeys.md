@@ -46,9 +46,9 @@ sign-in, and yet a password on its own still let you straight in, because the
 confirming an authenticator app. It is now flipped by whichever factor you
 register first.
 
-Removing your last remaining factor turns it back off, so you cannot lock
-yourself out by deleting one — but see "register at least two" above, because a
-*lost* device is not a deleted one.
+Your last remaining factor cannot be removed while the switch is on: add another
+one first. See "register at least two" above too, because a *lost* device is not
+a deleted one.
 
 ### If the buttons are not there
 

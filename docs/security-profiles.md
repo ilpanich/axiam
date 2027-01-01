@@ -340,8 +340,9 @@ the check a future nonce implementation deletes.
 **What actually makes a DPoP proof unreplayable here**, and it is the stronger
 of the two controls, is the single-use `jti`: every proof presented at
 `/oauth2/token` is recorded through the same `UNIQUE`-index guard the
-`private_key_jwt` client assertion uses, and a proof whose `jti` cannot be
-recorded is refused rather than accepted. That is not optional and not
+`private_key_jwt` client assertion uses, once the client has authenticated and
+before a token is issued, and a proof whose `jti` cannot be recorded is refused
+rather than accepted. That is not optional and not
 per-client. FAPI 2.0 does not mandate DPoP nonces.
 
 **Known residual**, unchanged by this: the resource-server path in

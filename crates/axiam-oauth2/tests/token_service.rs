@@ -1805,12 +1805,34 @@ const KEY_B: &str = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
 /// thumbprint is right.
 fn proof_for(jkt: &str) -> TokenRequestContext {
     TokenRequestContext {
-        dpop_proof: Some(axiam_oauth2::dpop::VerifiedDpopProof {
-            jkt: jkt.into(),
-            jti: "jti-for-this-request".into(),
-            iat: Utc::now().timestamp(),
-        }),
+        dpop_proof: Some(axiam_oauth2::dpop::PresentedDpopProof::new(
+            axiam_oauth2::dpop::VerifiedDpopProof {
+                jkt: jkt.into(),
+                jti: "jti-for-this-request".into(),
+                iat: Utc::now().timestamp(),
+            },
+            FreshProofs,
+        )),
         ..TokenRequestContext::default()
+    }
+}
+
+/// A replay store in which every proof is new.
+struct FreshProofs;
+
+impl axiam_core::repository::ProofReplayRepository for FreshProofs {
+    async fn insert_proof_jti(
+        &self,
+        _tenant_id: Uuid,
+        _kind: axiam_core::repository::ProofKind,
+        _scope: &str,
+        _jti: &str,
+        _expires_at: chrono::DateTime<Utc>,
+    ) -> AxiamResult<()> {
+        Ok(())
+    }
+    async fn cleanup_expired_proofs(&self) -> AxiamResult<u64> {
+        Ok(0)
     }
 }
 

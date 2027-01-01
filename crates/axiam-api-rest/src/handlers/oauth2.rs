@@ -2851,7 +2851,7 @@ async fn token_inner<C: Connection + Clone>(
             axiam_oauth2::token::CLIENT_AUTH_FAILED.into(),
         ));
     }
-    let ctx = match dpop_from_request(&req, &state, tenant_id, ctx).await {
+    let ctx = match dpop_from_request(&req, &state, ctx) {
         Ok(ctx) => ctx,
         Err(response) => return *response,
     };
@@ -3256,20 +3256,14 @@ const DPOP_NONCE_HEADER: &str = "DPoP-Nonce";
 
 /// Fold a verified `DPoP` proof into the token-endpoint context (X5.1).
 ///
-/// All of the verification is [`verify_dpop_header`]; this is the one line of
-/// token-endpoint-specific work, kept separate so that the PAR endpoint —
-/// which needs the proof's thumbprint but has no `TokenRequestContext` to put
-/// it in — reaches the same verification rather than a second copy of it.
-async fn dpop_from_request<C: Connection + Clone>(
+/// Verified here, spent later: the token service records the `jti` once the
+/// client has authenticated, and before it looks at the grant (TA-27, H-018).
+fn dpop_from_request<C: Connection + Clone>(
     req: &HttpRequest,
     state: &AppState<C>,
-    tenant_id: Uuid,
     mut ctx: TokenRequestContext,
 ) -> Result<TokenRequestContext, Box<HttpResponse>> {
-    let Some(verified) = verify_dpop_header(req, state, tenant_id).await? else {
-        return Ok(ctx);
-    };
-    ctx.dpop_proof = Some(verified);
+    ctx.dpop_proof = verify_dpop_header(req, state)?;
     Ok(ctx)
 }
 
@@ -3291,22 +3285,19 @@ async fn dpop_from_request<C: Connection + Clone>(
 ///    the decision here would require loading the client twice, and would put
 ///    the "does this client need a proof" rule in two places.
 ///
-/// The `jti` is recorded on success, through the same `UNIQUE`-index guard the
-/// client-assertion path uses. A proof whose `jti` cannot be recorded is
-/// refused rather than accepted: failing open would turn a database blip into
-/// an unlimited replay window.
+/// Nothing is written: the caller spends the returned proof
+/// ([`PresentedDpopProof::spend`](axiam_oauth2::dpop::PresentedDpopProof::spend))
+/// once it knows who sent it.
 ///
 /// Shared with `/oauth2/par` since RFC 9449 §10.1, which requires the PAR
 /// endpoint to check a proof "as defined in Section 4.3" — the same check,
 /// with `htu` naming the PAR path because [`dpop_htu`] reads it from the
 /// request.
-async fn verify_dpop_header<C: Connection + Clone>(
+fn verify_dpop_header<C: Connection + Clone>(
     req: &HttpRequest,
     state: &AppState<C>,
-    tenant_id: Uuid,
-) -> Result<Option<axiam_oauth2::dpop::VerifiedDpopProof>, Box<HttpResponse>> {
-    use axiam_core::repository::{ProofKind, ProofReplayRepository};
-    use axiam_oauth2::dpop::{self, DpopExpectation};
+) -> Result<Option<axiam_oauth2::dpop::PresentedDpopProof>, Box<HttpResponse>> {
+    use axiam_oauth2::dpop::{self, DpopExpectation, PresentedDpopProof};
 
     let Some(raw) = req
         .headers()
@@ -3373,42 +3364,10 @@ async fn verify_dpop_header<C: Connection + Clone>(
         }
     };
 
-    match state
-        .oauth2
-        .proof_replay_repo
-        .insert_proof_jti(
-            tenant_id,
-            ProofKind::DpopProof,
-            &verified.jkt,
-            &verified.jti,
-            verified.replay_expiry(dpop::DEFAULT_PROOF_MAX_AGE_SECS),
-        )
-        .await
-    {
-        Ok(()) => {}
-        Err(axiam_core::error::AxiamError::ReplayDetected) => {
-            tracing::warn!(jkt = %verified.jkt, "a DPoP proof was replayed; refusing");
-            return Err(dpop_error_response(
-                "invalid_dpop_proof",
-                "this DPoP proof has already been used",
-                None,
-            ));
-        }
-        Err(e) => {
-            tracing::error!(
-                error = %e,
-                "could not record a DPoP proof's jti; refusing rather than accepting a proof \
-                 that cannot be made single-use"
-            );
-            return Err(dpop_error_response(
-                "invalid_dpop_proof",
-                "the DPoP proof could not be verified",
-                None,
-            ));
-        }
-    }
-
-    Ok(Some(verified))
+    Ok(Some(PresentedDpopProof::new(
+        verified,
+        state.oauth2.proof_replay_repo.clone(),
+    )))
 }
 
 /// RFC 9449 §7.1 error response, optionally carrying a nonce challenge.
@@ -7009,7 +6968,7 @@ async fn pushed_authorization_request_inner<C: Connection + Clone>(
     //   in dpop_jkt does not match the public key in the DPoP header.
     //
     // Deliberately after client authentication and after the rate limit.
-    // Verifying a proof *records its `jti`*, so doing it earlier would let an
+    // Spending a proof writes its `jti`, so doing it earlier would let an
     // unauthenticated caller write to the replay table at will — and the
     // refusals below describe a key, which is a fact about the caller and not
     // about the client registration, so nothing is leaked by the wait.
@@ -7020,8 +6979,14 @@ async fn pushed_authorization_request_inner<C: Connection + Clone>(
     // resolves to a single value rather than carrying both onward — by the
     // time the token endpoint asks, there is only one right answer and no
     // benefit in it having to reconstruct which carrier produced it.
-    let proof_jkt = match verify_dpop_header(&http_req, &state, tenant_id).await {
-        Ok(verified) => verified.map(|v| v.jkt),
+    let proof_jkt = match verify_dpop_header(&http_req, &state) {
+        Ok(Some(proof)) => {
+            if let Err(e) = proof.spend(tenant_id).await {
+                return build_oauth2_error_response(&e);
+            }
+            Some(proof.jkt().to_owned())
+        }
+        Ok(None) => None,
         Err(response) => return *response,
     };
     let dpop_jkt = match (req.dpop_jkt.as_deref(), proof_jkt.as_deref()) {

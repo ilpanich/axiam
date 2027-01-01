@@ -874,6 +874,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "first_run_lifetimes_marked",
         sql: SCHEMA_V168,
     },
+    Migration {
+        version: 169,
+        name: "single_use_claims",
+        sql: SCHEMA_V169,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -7214,6 +7219,21 @@ UPDATE security_settings SET adopt_deployment_lifetimes = true \
     AND mfa_challenge_lifetime = 300 AND email_grace_period_hours = 24;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v169 — TA-27 (H-062, N-109): what a single-use row was spent on
+// -----------------------------------------------------------------------
+//
+// The per-attempt nonce of the redemption, as on the other single-use rows
+// (`SCHEMA_V31`). Optional, no backfill: a token used before has `used_at`.
+//
+// `audited`: the nonce of an ingested audit event was written together with the
+// event's row. A release before 1.10.0 leaves it unset, as does any other
+// message's nonce.
+const SCHEMA_V169: &str = "\
+DEFINE FIELD IF NOT EXISTS redemption_id ON TABLE oauth2_registration_token TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS audited ON TABLE amqp_nonce_replay TYPE option<bool>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7231,6 +7251,13 @@ mod tests {
         assert!(is_additive(SCHEMA_V166));
         assert_eq!(SCHEMA_V166.matches("TYPE option<").count(), 11);
         assert_eq!(SCHEMA_V166.matches(';').count(), 14);
+    }
+
+    /// TA-27 — v169 adds two optional fields.
+    #[test]
+    fn v169_is_additive() {
+        assert!(is_additive(SCHEMA_V169));
+        assert_eq!(SCHEMA_V169.matches(';').count(), 2);
     }
 
     /// #1109 — v163 admits exactly the algorithms the models know.
@@ -10002,8 +10029,11 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&168),
-            "v168 is the newest migration (TA-67: organization settings rows never changed \
+            Some(&169),
+            "v169 is the newest migration (TA-27: the optional \
+              `oauth2_registration_token.redemption_id` and \
+              `amqp_nonce_replay.audited`, additive, no backfill); \
+             v168 was (TA-67: organization settings rows never changed \
              since their first save are marked to take the deployment's lifetimes, a data \
              step); \
              v167 was (TA-65: the data step that takes erased account ids \

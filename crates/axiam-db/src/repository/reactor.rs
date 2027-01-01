@@ -14,7 +14,9 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{CountRow, classify_write_error, paginate, take_first_or_not_found};
+use crate::helpers::{
+    CountRow, classify_write_error, paginate, retry_on_write_conflict, take_first_or_not_found,
+};
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -248,12 +250,7 @@ impl<C: Connection> ReactorRepository for SurrealReactorRepository<C> {
         row.try_into_entry().map_err(Into::into)
     }
 
-    async fn update(
-        &self,
-        tenant_id: Uuid,
-        id: Uuid,
-        input: UpdateReactor,
-    ) -> AxiamResult<Reactor> {
+    async fn update(&self, seen: &Reactor, input: UpdateReactor) -> AxiamResult<Option<Reactor>> {
         let mut set_clauses = vec!["updated_at = time::now()".to_string()];
         let mut binds: Vec<(String, serde_json::Value)> = Vec::new();
 
@@ -298,29 +295,38 @@ impl<C: Connection> ReactorRepository for SurrealReactorRepository<C> {
         // without bumping `updated_at` — an operator reading "last modified"
         // wants the last configuration change, not the last heartbeat.
 
+        // `updated_at` moves with every update and with nothing else, so it
+        // stands for the row the caller checked. Two updates of one row
+        // conflict on it, and the one that runs again no longer matches.
         let sql = format!(
-            "UPDATE type::record('reactor', $id) SET {} WHERE tenant_id = $tenant_id",
+            "UPDATE type::record('reactor', $id) SET {} \
+             WHERE tenant_id = $tenant_id AND updated_at = $seen",
             set_clauses.join(", ")
         );
 
-        let db = self.db.current();
-        let mut query = db.query(&sql);
-        query = query
-            .bind(("id", id.to_string()))
-            .bind(("tenant_id", tenant_id.to_string()));
-        for (key, val) in binds {
-            query = query.bind((key, val));
-        }
-
-        let result = query
-            .await
-            .map_err(|e| classify_write_error(e, "reactor"))?;
-        let mut result = result
-            .check()
-            .map_err(|e| classify_write_error(e, "reactor"))?;
-        let rows: Vec<ReactorRow> = result.take(0).map_err(DbError::from)?;
-        let row = take_first_or_not_found(rows, "reactor", &id.to_string())?;
-        row.try_into_entry(id).map_err(Into::into)
+        let rows = retry_on_write_conflict(|| async {
+            let db = self.db.current();
+            let mut query = db
+                .query(&sql)
+                .bind(("id", seen.id.to_string()))
+                .bind(("tenant_id", seen.tenant_id.to_string()))
+                .bind(("seen", seen.updated_at));
+            for (key, val) in binds.clone() {
+                query = query.bind((key, val));
+            }
+            let mut result = query
+                .await
+                .map_err(|e| classify_write_error(e, "reactor"))?
+                .check()
+                .map_err(|e| classify_write_error(e, "reactor"))?;
+            result.take::<Vec<ReactorRow>>(0).map_err(DbError::from)
+        })
+        .await?;
+        rows.into_iter()
+            .next()
+            .map(|row| row.try_into_entry(seen.id))
+            .transpose()
+            .map_err(Into::into)
     }
 
     async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {

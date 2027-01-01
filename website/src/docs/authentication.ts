@@ -526,7 +526,7 @@ await client.confirmPasswordReset({
       { type: "h", id: "what-counts", text: "What counts as a second factor" },
       {
         type: "p",
-        text: "The account's second-factor requirement is about *factors*, not about TOTP specifically. It turns on when the first method is enrolled — a confirmed TOTP secret, or a passkey, or a security key — and off when the last one is removed. So enrolling a passkey makes the next sign-in ask for a second factor just as confirming a TOTP code does, and an account holding only passkeys is a properly two-factor account.",
+        text: "The account's second-factor requirement is about *factors*, not about TOTP specifically. It turns on when the first method is enrolled — a confirmed TOTP secret, or a passkey, or a security key — and the last one cannot be removed while it is on; only a reset of all factors turns it off. So enrolling a passkey makes the next sign-in ask for a second factor just as confirming a TOTP code does, and an account holding only passkeys is a properly two-factor account.",
       },
       {
         type: "note",
@@ -756,7 +756,7 @@ elif result.mfa_setup_required:
       },
       {
         type: "note",
-        text: "**Enrolling a passkey is enrolling a factor.** From the moment a WebAuthn credential exists on the account, the next sign-in demands a second factor — exactly as confirming a TOTP secret does. Removing the last credential turns the requirement back off. This used to be true only of TOTP: a passkey was listed on the profile and accepted at `/auth/webauthn/authenticate`, while a password on its own still let the account straight in. An abandoned, unconfirmed TOTP enrolment sitting on the same account is **dropped** rather than silently promoted alongside the passkey — the two are not the same factor, and turning the requirement on must not arm a secret the user never confirmed.",
+        text: "**Enrolling a passkey is enrolling a factor.** From the moment a WebAuthn credential exists on the account, the next sign-in demands a second factor — exactly as confirming a TOTP secret does. The last factor cannot be removed while the requirement is on. This used to be true only of TOTP: a passkey was listed on the profile and accepted at `/auth/webauthn/authenticate`, while a password on its own still let the account straight in. An abandoned, unconfirmed TOTP enrolment sitting on the same account is **dropped** rather than silently promoted alongside the passkey — the two are not the same factor, and turning the requirement on must not arm a secret the user never confirmed.",
       },
       {
         type: "warn",

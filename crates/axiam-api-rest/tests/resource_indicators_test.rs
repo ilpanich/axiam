@@ -50,7 +50,7 @@ use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use surrealdb::Surreal;
-use surrealdb::engine::local::Mem;
+use surrealdb::engine::local::{Mem, SurrealKv};
 use uuid::Uuid;
 
 type TestDb = surrealdb::engine::local::Db;
@@ -95,7 +95,10 @@ struct Fixture {
 }
 
 async fn setup() -> Fixture {
-    let db = Surreal::new::<Mem>(()).await.unwrap();
+    setup_on(Surreal::new::<Mem>(()).await.unwrap()).await
+}
+
+async fn setup_on(db: Surreal<TestDb>) -> Fixture {
     db.use_ns("test").use_db("test").await.unwrap();
     axiam_db::run_migrations(&db).await.unwrap();
 
@@ -1369,6 +1372,105 @@ async fn a_dpop_bound_token_carries_both_the_confirmation_and_the_resource() {
         Some(key.jkt.as_str()),
         "and the key still decides who may present it: {claims}"
     );
+}
+
+/// TA-27 (H-018): a proof is spent when its client has authenticated, not when
+/// somebody presents it. A caller without the client's credential neither burns
+/// it nor leaves a row; the client's own requests that start together get one
+/// token, and the proof is refused ever after.
+#[actix_rt::test]
+async fn ta27_a_dpop_proof_is_spent_by_its_authenticated_client_only() {
+    use axiam_core::repository::ServiceAccountRepository;
+
+    // `surrealkv`, the engine production runs: `kv-mem` lets two contended
+    // writes through now and then.
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("ta27.db").to_string_lossy().into_owned();
+    let db = Surreal::new::<SurrealKv>(path).await.unwrap();
+    let f = setup_on(db).await;
+    let app = test_app!(f);
+    let (status, client) = register!(
+        app,
+        f,
+        json!({
+            "name": "machine",
+            "redirect_uris": [REDIRECT],
+            "grant_types": ["client_credentials"],
+            "scopes": ["openid"],
+            "dpop_bound_access_tokens": true,
+        })
+    );
+    assert_eq!(status, 201, "{client}");
+    let service_account = axiam_db::SurrealServiceAccountRepository::new(f.db.clone())
+        .create(axiam_core::models::service_account::CreateServiceAccount {
+            tenant_id: f.tenant_id,
+            name: "robot".into(),
+            description: None,
+        })
+        .await
+        .unwrap();
+    let principals = [
+        (
+            client["client_id"].as_str().unwrap().to_owned(),
+            client["client_secret"].as_str().unwrap().to_owned(),
+        ),
+        (service_account.0.client_id, service_account.1),
+    ];
+
+    for (client_id, secret) in principals {
+        let proof = dpop_proof(&proof_key(), "POST", &format!("{ISSUER}/oauth2/token"));
+        let request = |secret: &str| {
+            test::TestRequest::post()
+                .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+                .uri(&format!("/oauth2/token?tenant_id={}", f.tenant_id))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .insert_header(("DPoP", proof.clone()))
+                .set_payload(format!(
+                    "grant_type=client_credentials&client_id={client_id}&client_secret={secret}"
+                ))
+                .to_request()
+        };
+        let rows = async || {
+            let mut counted =
+                f.db.query("SELECT VALUE jti FROM oauth2_proof_replay")
+                    .await
+                    .unwrap();
+            counted.take::<Vec<String>>(0).unwrap().len()
+        };
+
+        let before = rows().await;
+        for stranger in ["wrong", ""] {
+            let resp = test::call_service(&app, request(stranger)).await;
+            assert_eq!(resp.status(), 401, "{client_id}");
+        }
+        assert_eq!(rows().await, before, "a stranger's request left a row");
+
+        let together =
+            futures::future::join_all((0..4).map(|_| test::call_service(&app, request(&secret))))
+                .await;
+        let mut issued = 0;
+        for resp in together {
+            if resp.status() == 200 {
+                issued += 1;
+                continue;
+            }
+            assert_eq!(resp.status(), 400);
+            assert_eq!(resp.headers().get("Cache-Control").unwrap(), "no-store");
+            let body: Value = test::read_body_json(resp).await;
+            assert_eq!(
+                body,
+                json!({
+                    "error": "invalid_dpop_proof",
+                    "error_description": "this DPoP proof has already been used",
+                })
+            );
+        }
+        assert_eq!(issued, 1, "{client_id}: one proof, one token");
+        assert_eq!(rows().await, before + 1);
+
+        let again = test::call_service(&app, request(&secret)).await;
+        assert_eq!(again.status(), 400);
+    }
 }
 
 /// An Ed25519 keypair, its public JWK, and that JWK's RFC 7638 thumbprint.

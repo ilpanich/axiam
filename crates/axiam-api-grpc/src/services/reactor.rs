@@ -24,6 +24,7 @@ use axiam_amqp::reactor::gate::{
 use axiam_auth::token::ValidatedClaims;
 use axiam_authz::AuthorizationEngine;
 use axiam_authz::types::{AccessRequest, SubjectScope};
+use axiam_core::error::AxiamError;
 use axiam_core::models::deployment::DeploymentProfile;
 use axiam_core::models::reactor::{
     CreateReactor, DEFAULT_TIMEOUT_MS, EVENT_REGISTRY, FailurePolicy, Reactor, ReactorMode,
@@ -43,6 +44,9 @@ use crate::proto::{
     ListReactorsRequest, ListReactorsResponse, ReactorEventDescriptor, ReactorResponse,
     UpdateReactorRequest, UpdateReactorResponse,
 };
+
+/// How often an update is checked again because another one came first.
+const UPDATE_ROUNDS: usize = 5;
 
 pub struct ReactorAdminServiceImpl<Rr, Rl, P, Res, S, G, A>
 where
@@ -149,6 +153,77 @@ where
              user.pre_update and grant.pre_assign all default to fail_closed, so the \
              registration would deny those operations for this tenant.",
         ))
+    }
+
+    /// Check `req` against the stored registration and write it, if that is
+    /// still the stored one. `None` if it is not.
+    async fn update_once(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        req: &UpdateReactorRequest,
+    ) -> Result<Option<Reactor>, Status> {
+        // Validate the MERGED registration, exactly as REST's `PUT` does —
+        // see that handler's docs for why a partial update cannot be
+        // validated against itself alone.
+        let current = self
+            .reactor_repo
+            .get_by_id(tenant_id, id)
+            .await
+            .map_err(axiam_err_to_status)?;
+
+        let mode = req
+            .mode
+            .as_deref()
+            .map(parse_mode)
+            .transpose()?
+            .unwrap_or(current.mode);
+        let merged_name = req.name.as_ref().unwrap_or(&current.name);
+        let merged_events = if req.events_set {
+            &req.events
+        } else {
+            &current.events
+        };
+        let merged_timeout = req.timeout_ms.unwrap_or(current.timeout_ms);
+        let merged_enabled = req.enabled.unwrap_or(current.enabled);
+
+        // SEC-101, on the merged result — disabling is always allowed.
+        self.require_dispatchable_transport(merged_enabled, mode)?;
+
+        validate_registration(merged_name, merged_events, mode, merged_timeout)
+            .map_err(validation_status)?;
+
+        let requested_failure_policy = req
+            .failure_policy
+            .as_deref()
+            .map(parse_failure_policy)
+            .transpose()?;
+
+        // Changing the event set can change what the STORED failure_policy
+        // means — re-derive it when the caller replaced `events` without
+        // naming an explicit policy, exactly as REST does.
+        let failure_policy = match (requested_failure_policy, req.events_set) {
+            (Some(explicit), _) => Some(explicit),
+            (None, true) => Some(default_failure_policy_for(merged_events)),
+            (None, false) => None,
+        };
+
+        self.reactor_repo
+            .update(
+                &current,
+                UpdateReactor {
+                    name: req.name.clone(),
+                    description: req.description.clone(),
+                    events: req.events_set.then(|| req.events.clone()),
+                    mode: req.mode.as_deref().map(parse_mode).transpose()?,
+                    priority: req.priority,
+                    timeout_ms: req.timeout_ms,
+                    failure_policy,
+                    enabled: req.enabled,
+                },
+            )
+            .await
+            .map_err(axiam_err_to_status)
     }
 
     async fn require_permission(
@@ -419,69 +494,16 @@ where
         let req = request.into_inner();
         let id = parse_uuid(&req.id, "id")?;
 
-        // Validate the MERGED registration, exactly as REST's `PUT` does —
-        // see that handler's docs for why a partial update cannot be
-        // validated against itself alone.
-        let current = self
-            .reactor_repo
-            .get_by_id(tenant_id, id)
-            .await
-            .map_err(axiam_err_to_status)?;
-
-        let mode = req
-            .mode
-            .as_deref()
-            .map(parse_mode)
-            .transpose()?
-            .unwrap_or(current.mode);
-        let merged_name = req.name.clone().unwrap_or_else(|| current.name.clone());
-        let merged_events = if req.events_set {
-            req.events.clone()
-        } else {
-            current.events.clone()
-        };
-        let merged_timeout = req.timeout_ms.unwrap_or(current.timeout_ms);
-        let merged_enabled = req.enabled.unwrap_or(current.enabled);
-
-        // SEC-101, on the merged result — disabling is always allowed.
-        self.require_dispatchable_transport(merged_enabled, mode)?;
-
-        validate_registration(&merged_name, &merged_events, mode, merged_timeout)
-            .map_err(validation_status)?;
-
-        let requested_failure_policy = req
-            .failure_policy
-            .as_deref()
-            .map(parse_failure_policy)
-            .transpose()?;
-
-        // Changing the event set can change what the STORED failure_policy
-        // means — re-derive it when the caller replaced `events` without
-        // naming an explicit policy, exactly as REST does.
-        let failure_policy = match (requested_failure_policy, req.events_set) {
-            (Some(explicit), _) => Some(explicit),
-            (None, true) => Some(default_failure_policy_for(&merged_events)),
-            (None, false) => None,
-        };
-
-        let reactor = self
-            .reactor_repo
-            .update(
-                tenant_id,
-                id,
-                UpdateReactor {
-                    name: req.name,
-                    description: req.description,
-                    events: req.events_set.then_some(req.events),
-                    mode: req.mode.as_deref().map(parse_mode).transpose()?,
-                    priority: req.priority,
-                    timeout_ms: req.timeout_ms,
-                    failure_policy,
-                    enabled: req.enabled,
-                },
-            )
-            .await
-            .map_err(axiam_err_to_status)?;
+        // As REST's `PUT`: a round that lost to another update is checked
+        // again on what that one left (TA-27).
+        let mut updated = None;
+        for _ in 0..UPDATE_ROUNDS {
+            updated = self.update_once(tenant_id, id, &req).await?;
+            if updated.is_some() {
+                break;
+            }
+        }
+        let reactor = updated.ok_or_else(|| axiam_err_to_status(AxiamError::WriteContention))?;
 
         (self.routing_invalidator)(tenant_id);
 

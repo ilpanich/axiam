@@ -6,6 +6,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 /// Type of MFA method.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -30,4 +31,23 @@ pub struct MfaMethod {
     /// The signature algorithm of a passkey or security key; `None` for TOTP
     /// and while unrecorded.
     pub algorithm: Option<String>,
+}
+
+/// A second factor to remove ([`crate::repository::UserRepository::remove_mfa_factor`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MfaFactor {
+    /// The TOTP secret.
+    Totp,
+    /// The passkey or security key with this record id.
+    Webauthn(Uuid),
+}
+
+/// What became of a request to remove a second factor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MfaFactorRemoval {
+    Removed,
+    /// Refused: MFA is on and this is the account's last factor.
+    LastFactor,
+    /// The user has no such passkey or security key.
+    NotFound,
 }

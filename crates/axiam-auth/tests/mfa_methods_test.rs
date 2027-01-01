@@ -17,17 +17,16 @@ use axiam_db::repository::{
     SurrealTenantRepository, SurrealUserRepository, SurrealWebauthnCredentialRepository,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use surrealdb::Surreal;
-use surrealdb::engine::local::Mem;
+use surrealdb::engine::local::{Mem, SurrealKv};
 use uuid::Uuid;
 
 type Db = surrealdb::engine::local::Db;
 
 use axiam_test_support::test_password;
 
-/// Shared setup: in-memory SurrealDB, migrations, org, tenant, active user.
-async fn setup() -> (
+/// What [`setup`] hands to a test.
+type Fixture = (
     SurrealUserRepository<Db>,
     SurrealWebauthnCredentialRepository<Db>,
     Uuid, // tenant_id
@@ -37,8 +36,23 @@ async fn setup() -> (
     SurrealSessionRepository<Db>,
     // D-N40 (#841): and the user's OAuth2 refresh tokens.
     SurrealRefreshTokenRepository<Db>,
-) {
-    let db = Surreal::new::<Mem>(()).await.unwrap();
+);
+
+/// Shared setup: in-memory SurrealDB, migrations, org, tenant, active user.
+async fn setup() -> Fixture {
+    setup_on(Surreal::new::<Mem>(()).await.unwrap()).await
+}
+
+/// [`setup`] on `surrealkv`, the engine production runs: `kv-mem` lets two
+/// contended writes through now and then (`axiam-db/tests/common`). The directory lives as long as the database.
+async fn setup_serialising() -> (Fixture, tempfile::TempDir) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("ta27.db").to_string_lossy().into_owned();
+    let db = Surreal::new::<SurrealKv>(path).await.unwrap();
+    (setup_on(db).await, dir)
+}
+
+async fn setup_on(db: Surreal<Db>) -> Fixture {
     db.use_ns("test").use_db("test").await.unwrap();
     axiam_db::run_migrations(&db).await.unwrap();
 
@@ -445,70 +459,81 @@ async fn delete_method_wrong_user_credential_returns_not_found() {
     );
 }
 
-/// A `WebauthnCredentialRepository` whose `count_by_user` returns a
-/// different answer on each successive call, simulating the TOCTOU race
-/// `delete_method`'s post-delete safety check is meant to handle: a
-/// concurrent removal between the initial guard check and the recount.
+/// The real repository, except that two callers of `count_by_user` wait for each
+/// other, so that both hold their answer before either goes on.
 #[derive(Clone)]
-struct SequencedCountRepo {
-    calls: Arc<AtomicU32>,
+struct PairedCountRepo {
+    inner: SurrealWebauthnCredentialRepository<Db>,
+    pair: Arc<tokio::sync::Barrier>,
 }
 
-impl WebauthnCredentialRepository for SequencedCountRepo {
-    async fn create(&self, _input: CreateWebauthnCredential) -> AxiamResult<WebauthnCredential> {
-        unimplemented!()
+impl WebauthnCredentialRepository for PairedCountRepo {
+    async fn create(&self, input: CreateWebauthnCredential) -> AxiamResult<WebauthnCredential> {
+        self.inner.create(input).await
     }
-    async fn get_by_id(&self, _tenant_id: Uuid, _id: Uuid) -> AxiamResult<WebauthnCredential> {
-        unimplemented!()
+    async fn get_by_id(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<WebauthnCredential> {
+        self.inner.get_by_id(tenant_id, id).await
     }
     async fn list_by_user(
         &self,
-        _tenant_id: Uuid,
-        _user_id: Uuid,
+        tenant_id: Uuid,
+        user_id: Uuid,
     ) -> AxiamResult<Vec<WebauthnCredential>> {
-        unimplemented!()
+        self.inner.list_by_user(tenant_id, user_id).await
     }
-    async fn update_last_used(&self, _tenant_id: Uuid, _id: Uuid) -> AxiamResult<()> {
-        unimplemented!()
+    async fn update_last_used(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {
+        self.inner.update_last_used(tenant_id, id).await
     }
-    async fn delete(&self, _tenant_id: Uuid, _id: Uuid) -> AxiamResult<()> {
-        unimplemented!()
+    async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {
+        self.inner.delete(tenant_id, id).await
     }
-    async fn count_by_user(&self, _tenant_id: Uuid, _user_id: Uuid) -> AxiamResult<u64> {
-        // First call (pre-delete guard check): report 1 remaining webauthn
-        // credential, so combined with `has_totp` the total is 2 and the
-        // guard allows the deletion to proceed. Second call (post-delete
-        // recount): report 0, simulating a concurrent removal of that
-        // credential by another request in between.
-        let n = self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(if n == 0 { 1 } else { 0 })
+    async fn count_by_user(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<u64> {
+        let count = self.inner.count_by_user(tenant_id, user_id).await;
+        let patience = std::time::Duration::from_secs(2);
+        let _ = tokio::time::timeout(patience, self.pair.wait()).await;
+        count
     }
-    async fn delete_by_user(&self, _tenant_id: Uuid, _user_id: Uuid) -> AxiamResult<u64> {
-        unimplemented!()
+    async fn delete_by_user(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<u64> {
+        self.inner.delete_by_user(tenant_id, user_id).await
     }
 }
 
+/// TA-27 (H-021): two deletions that each saw the other's factor still there.
+/// One goes through, the other is refused, and MFA stays on. (Until 1.10.0
+/// both went through and MFA was switched off.)
 #[tokio::test]
-async fn delete_method_totp_disables_mfa_when_concurrent_recount_finds_zero() {
-    let (user_repo, _cred_repo, tenant_id, user_id, session_repo, refresh_repo) = setup().await;
+async fn ta27_two_deletions_that_overlap_leave_one_factor() {
+    let ((user_repo, cred_repo, tenant_id, user_id, session_repo, refresh_repo), _dir) =
+        setup_serialising().await;
     enable_totp(&user_repo, tenant_id, user_id).await;
-
+    let key = create_webauthn(
+        &cred_repo,
+        tenant_id,
+        user_id,
+        "Key",
+        WebauthnCredentialType::Passkey,
+    )
+    .await
+    .to_string();
     let svc = MfaMethodService::new(
         user_repo.clone(),
-        SequencedCountRepo {
-            calls: Arc::new(AtomicU32::new(0)),
+        PairedCountRepo {
+            inner: cred_repo.clone(),
+            pair: Arc::new(tokio::sync::Barrier::new(2)),
         },
-        session_repo.clone(),
+        session_repo,
         refresh_repo,
     );
 
-    svc.delete_method(tenant_id, user_id, "totp").await.unwrap();
+    let (totp, passkey) = tokio::join!(
+        svc.delete_method(tenant_id, user_id, "totp"),
+        svc.delete_method(tenant_id, user_id, &key),
+    );
 
     let user = user_repo.get_by_id(tenant_id, user_id).await.unwrap();
-    assert!(
-        !user.mfa_enabled,
-        "mfa_enabled should be cleared once the post-delete recount finds no methods left"
-    );
+    assert!(user.mfa_enabled, "MFA was switched off");
+    assert_eq!(svc.list_methods(tenant_id, user_id).await.unwrap().len(), 1);
+    assert_ne!(totp.is_ok(), passkey.is_ok(), "{totp:?} {passkey:?}");
 }
 
 // ── Enabling MFA because a factor was enrolled ───────────────────────
@@ -971,4 +996,48 @@ async fn reset_mfa_revokes_the_users_oauth2_refresh_tokens() {
             .is_ok(),
         "another user's grant is left alone"
     );
+}
+
+/// TA-27 (H-021): two deletions that start together, each seeing the other's
+/// factor still there. One goes through, the other is refused, and MFA stays on.
+#[tokio::test]
+async fn ta27_concurrent_deletions_leave_one_factor() {
+    let ((user_repo, cred_repo, tenant_id, user_id, session_repo, refresh_repo), _dir) =
+        setup_serialising().await;
+    let svc = build_service(
+        user_repo.clone(),
+        cred_repo.clone(),
+        session_repo,
+        refresh_repo,
+    );
+    for round in 0..10 {
+        enable_totp(&user_repo, tenant_id, user_id).await;
+        cred_repo.delete_by_user(tenant_id, user_id).await.unwrap();
+        let key = create_webauthn(
+            &cred_repo,
+            tenant_id,
+            user_id,
+            &format!("key-{round}"),
+            WebauthnCredentialType::Passkey,
+        )
+        .await
+        .to_string();
+
+        let (totp, passkey) = tokio::join!(
+            svc.delete_method(tenant_id, user_id, "totp"),
+            svc.delete_method(tenant_id, user_id, &key),
+        );
+
+        let user = user_repo.get_by_id(tenant_id, user_id).await.unwrap();
+        assert!(user.mfa_enabled, "round {round}: MFA was switched off");
+        assert_eq!(svc.list_methods(tenant_id, user_id).await.unwrap().len(), 1);
+        let refused = match (totp, passkey) {
+            (Ok(()), Err(e)) | (Err(e), Ok(())) => e,
+            other => panic!("round {round}: {other:?}"),
+        };
+        assert!(
+            matches!(&refused, AxiamError::Validation { message } if message.contains("last")),
+            "{refused:?}"
+        );
+    }
 }

@@ -36,6 +36,9 @@ uuid = { workspace = true }
 actix-web = { workspace = true }
 axiam-test-support = { workspace = true, features = ["wiremock"] }
 axiam-db = { workspace = true }
+# TA-27: a key to sign the ingested rows with.
+axiam-auth = { workspace = true }
+rcgen = { workspace = true }
 # The broker's management API: accounts with fewer rights, channel counts.
 reqwest = { workspace = true }
 surrealdb = { workspace = true, features = ["kv-mem"] }

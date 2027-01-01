@@ -459,6 +459,9 @@ pub async fn get<C: Connection + Clone>(
     Ok(HttpResponse::Ok().json(ReactorResponse::from(reactor).with_health(health)))
 }
 
+/// How often an update is checked again because another one came first.
+const UPDATE_ROUNDS: usize = 5;
+
 /// `PUT /api/v1/reactors/{id}`
 #[utoipa::path(
     put,
@@ -487,19 +490,40 @@ pub async fn update<C: Connection + Clone>(
     let id = path.into_inner();
     let req = read_or_return!(body).into_inner();
 
+    // An update that came between the read and the write makes `update_once`
+    // write nothing; the next round checks the request against what it left
+    // (TA-27). Each round that fails means that another update succeeded.
+    let mut updated = None;
+    for _ in 0..UPDATE_ROUNDS {
+        updated = update_once(state.get_ref(), user.tenant_id, id, &req).await?;
+        if updated.is_some() {
+            break;
+        }
+    }
+    let reactor = updated.ok_or(axiam_core::error::AxiamError::WriteContention)?;
+
+    state.invalidate_reactor_routing(user.tenant_id);
+
+    Ok(HttpResponse::Ok().json(ReactorResponse::from(reactor)))
+}
+
+/// Check `req` against the stored registration and write it, if that is still
+/// the stored one. `None` if it is not.
+async fn update_once<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    id: Uuid,
+    req: &UpdateReactorRequest,
+) -> Result<Option<Reactor>, AxiamApiError> {
     // Validate the MERGED registration, not the request.
     //
     // A PUT that only sets `mode: intercept` is valid in isolation and
     // invalid against a stored `events` list containing a listen-only event.
     // Validating the request alone would let exactly that combination through
     // — the request names one field and the violation is in the pair.
-    let current = state
-        .events
-        .reactor_repo
-        .get_by_id(user.tenant_id, id)
-        .await?;
-    let merged_name = req.name.clone().unwrap_or_else(|| current.name.clone());
-    let merged_events = req.events.clone().unwrap_or_else(|| current.events.clone());
+    let current = state.events.reactor_repo.get_by_id(tenant_id, id).await?;
+    let merged_name = req.name.as_ref().unwrap_or(&current.name);
+    let merged_events = req.events.as_ref().unwrap_or(&current.events);
     let merged_mode = req.mode.unwrap_or(current.mode);
     let merged_timeout = req.timeout_ms.unwrap_or(current.timeout_ms);
     let merged_enabled = req.enabled.unwrap_or(current.enabled);
@@ -507,9 +531,9 @@ pub async fn update<C: Connection + Clone>(
     // SEC-101, on the merged result: an update that leaves the registration
     // enabled is refused while the transport cannot deliver, and one that
     // disables it is always allowed — that is the operator's way out.
-    require_dispatchable_transport(state.get_ref(), merged_enabled, merged_mode)?;
+    require_dispatchable_transport(state, merged_enabled, merged_mode)?;
 
-    validate_registration(&merged_name, &merged_events, merged_mode, merged_timeout)
+    validate_registration(merged_name, merged_events, merged_mode, merged_timeout)
         .map_err(|e| validation_err(e.to_string()))?;
 
     // Changing the event set can change what the STORED failure_policy means.
@@ -518,20 +542,19 @@ pub async fn update<C: Connection + Clone>(
     // registered for `login.post_auth` must not keep passing when unreachable.
     let failure_policy = match (req.failure_policy, req.events.is_some()) {
         (Some(explicit), _) => Some(explicit),
-        (None, true) => Some(default_failure_policy_for(&merged_events)),
+        (None, true) => Some(default_failure_policy_for(merged_events)),
         (None, false) => None,
     };
 
-    let reactor = state
+    Ok(state
         .events
         .reactor_repo
         .update(
-            user.tenant_id,
-            id,
+            &current,
             UpdateReactor {
-                name: req.name,
-                description: req.description,
-                events: req.events,
+                name: req.name.clone(),
+                description: req.description.clone(),
+                events: req.events.clone(),
                 mode: req.mode,
                 priority: req.priority,
                 timeout_ms: req.timeout_ms,
@@ -539,11 +562,7 @@ pub async fn update<C: Connection + Clone>(
                 enabled: req.enabled,
             },
         )
-        .await?;
-
-    state.invalidate_reactor_routing(user.tenant_id);
-
-    Ok(HttpResponse::Ok().json(ReactorResponse::from(reactor)))
+        .await?)
 }
 
 /// `DELETE /api/v1/reactors/{id}`

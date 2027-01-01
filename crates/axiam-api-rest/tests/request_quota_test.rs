@@ -1,8 +1,8 @@
 //! TA-80: what the in-process per-route limiter does, seen from outside.
 //!
-//! Everything here goes through [`build_governor`] and actix-web's own traits,
-//! so it names no type of the implementation: the same file ran against the
-//! middleware that `middleware::request_quota` replaced.
+//! Everything above the section of TA-81 goes through [`build_governor`] and
+//! actix-web's own traits, so it names no type of the implementation: the same
+//! tests ran against the middleware that `middleware::request_quota` replaced.
 
 use std::future::ready;
 use std::net::SocketAddr;
@@ -17,7 +17,8 @@ use actix_web::dev::{
 use actix_web::http::{Method, StatusCode};
 use actix_web::test::{self, TestRequest};
 use actix_web::{App, HttpMessage, HttpResponse, web};
-use axiam_api_rest::build_governor;
+use axiam_api_rest::middleware::request_quota::SharedQuotas;
+use axiam_api_rest::{RateLimitConfig, build_governor, register_api_v1_routes};
 
 const PEER: &str = "203.0.113.40:5000";
 const OTHER: &str = "203.0.113.41:5000";
@@ -319,4 +320,57 @@ async fn an_inner_error_passes_through_and_is_charged() {
 #[should_panic]
 fn a_limit_of_zero_does_not_build() {
     let _ = build_governor(0);
+}
+
+// --- TA-81: one set of limiters for the app builds of all worker threads -----
+
+/// The same place in two builds over one set is one allowance, on any thread;
+/// another place, and another set, is another.
+#[actix_web::test]
+async fn app_builds_over_one_set_share_each_limiter() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let build = || (build_governor(1), build_governor(1));
+    let set = SharedQuotas::default();
+    let (here, beside) = set.build(build);
+    let (there, _) = std::thread::scope(|s| s.spawn(|| set.build(build)).join().unwrap());
+    let (elsewhere, _) = SharedQuotas::default().build(build);
+    assert_eq!(set.len(), 2);
+    for (limiter, expected) in [
+        (here, StatusCode::OK),
+        (there, StatusCode::TOO_MANY_REQUESTS),
+        (beside, StatusCode::OK),
+        (elsewhere, StatusCode::OK),
+    ] {
+        let service = limiter.new_transform(counted(&calls).await).await.unwrap();
+        let res = service.call(from(PEER).to_srv_request()).await.unwrap();
+        assert_eq!(res.status(), expected);
+    }
+}
+
+/// Every route of the API finds its own limiter again in the next build, under
+/// each option that adds or leaves out routes.
+#[actix_web::test]
+async fn the_whole_api_registers_its_limits_in_the_same_order() {
+    type Db = surrealdb::engine::local::Db;
+    let set = SharedQuotas::default();
+    let build = || {
+        set.build(|| {
+            App::new()
+                .configure(|cfg| register_api_v1_routes::<Db>(cfg, &RateLimitConfig::default()))
+        })
+    };
+    let _first = build();
+    let limits = set.len();
+    assert!(limits > 100, "{limits}");
+    let _second = build();
+    assert_eq!(set.len(), limits);
+}
+
+/// Builds that differ do not count in each other's buckets.
+#[test]
+#[should_panic(expected = "the same limits in the same order")]
+fn a_build_with_another_limit_is_refused() {
+    let set = SharedQuotas::default();
+    let _ = set.build(|| build_governor(5));
+    let _ = set.build(|| build_governor(6));
 }

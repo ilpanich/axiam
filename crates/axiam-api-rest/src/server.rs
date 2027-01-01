@@ -14,7 +14,7 @@ use crate::handlers;
 use crate::middleware::authz::AuthzMiddleware;
 use crate::middleware::csrf::CsrfMiddleware;
 use crate::middleware::rate_limit_shared::RateLimitShared;
-use crate::middleware::request_quota::{BucketKey, RequestQuota};
+use crate::middleware::request_quota::{BucketKey, RequestQuota, SharedQuotas};
 use crate::middleware::tenant_path::TenantPathScope;
 use crate::openapi::api_doc;
 
@@ -60,7 +60,8 @@ pub const NETWORK_DECIDE_BACKSTOP_FACTOR: u32 = 10;
 /// seen — an address an IPv6 sender rotates at will, or a principal. Every
 /// in-process governor of this crate is finished here, so every one is swept by
 /// the one interval task the composition root spawns. The registry holds the
-/// limiter weakly: it never outlives the app that built it.
+/// limiter weakly: it never outlives the app that built it. A limiter that the
+/// worker threads share ([`SharedQuotas`]) is registered once.
 ///
 /// # Panics
 ///
@@ -71,7 +72,10 @@ where
     E::Key: Send + Sync + 'static,
 {
     let per_min = NonZeroU32::new(requests_per_min).expect("a rate limit is at least 1");
-    let quota = RequestQuota::per_minute(per_min, keys);
+    let (quota, new) = SharedQuotas::per_minute(per_min, keys);
+    if !new {
+        return quota;
+    }
     let weak = Arc::downgrade(quota.limiter());
     limiter_sweep::register(move || match weak.upgrade() {
         Some(limiter) => {
@@ -90,7 +94,9 @@ where
 /// limit.
 ///
 /// Each call creates an independent in-memory store — never share configs
-/// between endpoints with different limits (that would merge their counters).
+/// between endpoints with different limits (that would merge their counters) —
+/// which the same call in the app builds of the other worker threads shares
+/// ([`SharedQuotas`]).
 ///
 /// **Public for cross-crate route modules only** (R5.2): `axiam-scim` mounts
 /// `/scim/v2` from its own crate but must be limited by the SAME two layers

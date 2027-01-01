@@ -282,6 +282,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-35 | Mail templates and address classes | ASVS 1.2 | axiam | S | – | **Sonnet** |
 | TA-36 | Build, release and deployment | H-031, H-033, residuals 2.5, CISA Bad Practices, SBOM 2.1 | all 12 | M | yes | **Sonnet** |
 | TA-80 | Replace actix-governor; ship licence notices | residuals 2.5 | axiam | M | – | **Opus** |
+| TA-81 | One in-memory rate limit for all worker threads | R-26 (low) | axiam | S | – | **Opus** |
 | | **Wave 4: contract** | | | | | |
 | TA-40 | Contract 1.77 | all C tasks, P-1, P-8, M-3, M-15 | axiam | M | yes | **Opus** |
 | | **Wave 5: SDKs** | | | | | |
@@ -298,7 +299,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-37 | Threat model, compliance and operator guides | all tasks | axiam | M | – | **Sonnet** |
 | TA-50 | Integration review and release 1.10.0 | M-9 | all 12 | M | yes | **Opus** |
 
-72 tasks: **39 for Sonnet, 33 for Opus**.
+73 tasks: **39 for Sonnet, 34 for Opus**.
 
 ### 6.2 Order and dependencies
 
@@ -1331,8 +1332,9 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 > `removing_a_provider_link_…` (two sessions left), `each_factor_change_is_mailed_…` (no mail),
 > `wrong_factor_codes_lock_…`, `a_directory_account_…`, `a_federated_account_…` (400), `the_proof_of_a_passkey_…` (404).
 > **Not foreseen.** The offer to link at a sign-in took a session of one factor. Federated
-> accounts could not change their factors and directory accounts not remove one; now they can. N-048 is open: a proof for `/account/delete` breaks clients
-> and could keep a person who cannot give it from an erasure, so it needs a decision.
+> accounts could not change their factors and directory accounts not remove one; now they can. N-048: the maintainer decided that
+> `/account/delete` asks for no fresh proof, which would break clients and could keep a person from an erasure (documented in
+> `docs/compliance/gdpr-compliance.md`).
 
 **Origin:** NIST SP 800-63B-4 §4, ASVS 6.3.7, 7.4.3, 7.5.1. **Where:** axiam. **Size:** M. **Model:** Opus (recovery and lock-out must be thought through).
 
@@ -1452,6 +1454,26 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 **Do:** Replace the layer with a small one of our own on `governor`, pinned by tests on the old one first and not slower. Write the notices and generate the full list when an artifact is built.
 
 **Done when:** `actix-governor` is out of the graph with the same limits and answers, and each image and tarball carries its notices.
+
+##### TA-81 — One in-memory rate limit for all worker threads
+
+> **EXECUTED (2027-01-01).** `SharedQuotas` gives the app builds of all worker threads one set of limiters; the n-th limiter of a build
+> is the same route in each, and builds that differ stop the start. T-601 amended; no migration, no contract change.
+> Failed before: `one_address_gets_one_allowance_from_all_worker_threads` (40 of 80 requests admitted under a limit of 10).
+> Cost: the limiter alone is unchanged on one thread (56 ns) and over 100,000 addresses; four threads that do
+> nothing but hit one address pay up to 0.2 µs more per call (56 to 95 ns in one run, 257 ns in another). A whole HTTP
+> request takes about 20 µs of processor time; two runs on a busy machine gave ratios of 0.88 and 1.14, so no difference
+> beyond the noise was measured.
+> With it, R-25 (low; four or more organizations together can use up a handshake's signature checks, N-056) is recorded as
+> accepted in the threat model and in `docs/pki/README.md`.
+
+**Origin:** R-26 (low), found in the review of TA-80. **Where:** axiam. **Size:** S. **Model:** Opus (done by the orchestrator).
+
+**Finding:** `HttpServer` builds the app once per worker thread, and each build made limiters of its own. Where only the in-memory layer counts, the real limit was the configured one times the number of threads.
+
+**Do:** Build the limiters once per server and share them, without touching the routes. Measure against the old state.
+
+**Done when:** One address gets one allowance from all threads, and a request costs no more than before.
 
 #### Wave 4: contract
 

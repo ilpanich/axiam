@@ -375,6 +375,13 @@ S-3b). An administrator erasing somebody else still needs `users:erase`, and
 signs in to the console to do it. The cancel link is unaffected: it is
 authenticated by its own single-use token.
 
+**No fresh password or second factor is asked for.** Somebody who takes over an open
+console session can therefore request the erasure. This is deliberate. A person who cannot give
+such a proof any more, for example because the second factor is lost, still has the right to
+erasure, and existing clients send none. What limits the harm is the
+30-day grace period: nothing is purged before it ends, and the person is mailed a link that cancels the
+request without a sign-in (security audit 2026-12-31, N-048).
+
 **Both erasure statements write explicit column lists (W7).** `anonymize_user`
 and the administrator's tombstone each name every column they clear, so a column
 this list does not name **survives erasure**. That is not a theoretical hazard:

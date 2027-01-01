@@ -2405,6 +2405,10 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   sessions and refresh tokens; removing a provider link ends them too. **Act** if you have your own client for
   these requests ([what to send](../api/federation-account-linking.md#a-second-factor-as-well)), and tell your help
   desk who may reset MFA. A mail consumer of an earlier release does not know the new kind: upgrade every replica.
+- **Rate limits in memory hold for the whole server.** Each HTTP worker thread counted for itself, so that where only
+  this layer counts a caller could reach the configured limit once per thread. All threads now share one count.
+  **Act** if you run with `AXIAM__RATE_LIMIT__SHARED=off` and callers came near the old, higher ceiling: raise the limits of
+  the routes concerned.
 
 ### Who vouches for an email address
 
@@ -4084,7 +4088,8 @@ A/B-measured. There is no security implication either way.
 
 Every authentication/OAuth2 endpoint is rate-limited (see
 `crates/axiam-api-rest/src/config/rate_limit.rs`) by two cooperating layers:
-a per-replica in-memory limiter, and a process-wide, write-behind shared
+a per-replica in-memory limiter, which all worker threads of the server share,
+and a process-wide, write-behind shared
 counter (`axiam_db::rate_limit_counter::SharedRateLimitCounter`,
 `middleware::rate_limit_shared`) that closes the multi-replica gap. Both
 layers derive their bucket key the same way. `GET /api/v1/users` is **not**

@@ -9,10 +9,16 @@
 //!
 //! The decision is synchronous and touches one shard of the map. A request that
 //! is passed on costs no allocation beyond its key.
+//!
+//! actix-web builds the app once per worker thread, and each build would count
+//! for itself: [`SharedQuotas`] gives all of them the same maps, so that a limit
+//! holds for the process and not for each of its threads (TA-81).
 
+use std::any::Any;
+use std::cell::RefCell;
 use std::hash::Hash;
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -59,11 +65,15 @@ impl<E: BucketKey> RequestQuota<E> {
     /// Admit `requests` a minute per key: a burst of that many, of which one
     /// comes back every 60/`requests` seconds.
     pub fn per_minute(requests: NonZeroU32, keys: E) -> Self {
+        Self::with_limiter(
+            keys,
+            Arc::new(RateLimiter::keyed(Quota::per_minute(requests))),
+        )
+    }
+
+    fn with_limiter(keys: E, limiter: Arc<DefaultKeyedRateLimiter<E::Key>>) -> Self {
         Self {
-            shared: Arc::new(Shared {
-                keys,
-                limiter: Arc::new(RateLimiter::keyed(Quota::per_minute(requests))),
-            }),
+            shared: Arc::new(Shared { keys, limiter }),
         }
     }
 
@@ -71,6 +81,90 @@ impl<E: BucketKey> RequestQuota<E> {
     /// evicts nothing on its own.
     pub fn limiter(&self) -> &Arc<DefaultKeyedRateLimiter<E::Key>> {
         &self.shared.limiter
+    }
+}
+
+/// The limiters of one server, for the builds of its app on every worker thread.
+///
+/// Within [`SharedQuotas::build`] the n-th [`SharedQuotas::per_minute`] of a build
+/// gets the limiter the first build made there. The builds run the same code over
+/// the same configuration, so the n-th call is the same route in each.
+#[derive(Clone, Default)]
+pub struct SharedQuotas(Arc<Mutex<Vec<SharedQuota>>>);
+
+struct SharedQuota {
+    requests: NonZeroU32,
+    limiter: Arc<dyn Any + Send + Sync>,
+}
+
+thread_local! {
+    /// The set this thread is building an app over, and how many it has taken.
+    static BUILDING: RefCell<Option<(SharedQuotas, usize)>> = const { RefCell::new(None) };
+}
+
+impl SharedQuotas {
+    /// Run `build`, one build of the app, over this set's limiters.
+    pub fn build<T>(&self, build: impl FnOnce() -> T) -> T {
+        struct Restore(Option<(SharedQuotas, usize)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                BUILDING.set(self.0.take());
+            }
+        }
+        let _restore = Restore(BUILDING.replace(Some((self.clone(), 0))));
+        build()
+    }
+
+    /// How many limiters the set holds.
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// Whether nothing was built over the set yet.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<SharedQuota>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// [`RequestQuota::per_minute`] over the limiter that this place of the
+    /// current build shares; outside a build, over one of its own. `true` beside
+    /// it says that the limiter is new.
+    ///
+    /// # Panics
+    ///
+    /// When an earlier build made a limiter of another kind here: two builds of
+    /// one server that differ must not count in each other's buckets.
+    pub(crate) fn per_minute<E>(requests: NonZeroU32, keys: E) -> (RequestQuota<E>, bool)
+    where
+        E: BucketKey,
+        E::Key: Send + Sync + 'static,
+    {
+        let Some((set, place)) = BUILDING.with_borrow_mut(|building| {
+            building.as_mut().map(|(set, taken)| {
+                *taken += 1;
+                (set.clone(), *taken - 1)
+            })
+        }) else {
+            return (RequestQuota::per_minute(requests, keys), true);
+        };
+        let mut made = set.lock();
+        if let Some(earlier) = made.get(place) {
+            let limiter = Arc::clone(&earlier.limiter)
+                .downcast::<DefaultKeyedRateLimiter<E::Key>>()
+                .ok()
+                .filter(|_| earlier.requests == requests)
+                .expect("every build of one server registers the same limits in the same order");
+            return (RequestQuota::with_limiter(keys, limiter), false);
+        }
+        let quota = RequestQuota::per_minute(requests, keys);
+        made.push(SharedQuota {
+            requests,
+            limiter: quota.limiter().clone(),
+        });
+        (quota, true)
     }
 }
 

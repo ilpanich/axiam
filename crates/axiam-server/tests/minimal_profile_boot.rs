@@ -1681,3 +1681,62 @@ async fn a_dead_grpc_server_stops_the_instance_in_order_and_exits_non_zero() {
         "the REST listener is closed"
     );
 }
+
+// ---------------------------------------------------------------------------
+// TA-81 — one in-process limit for all worker threads
+// ---------------------------------------------------------------------------
+
+/// A limit holds for the process: a caller that opens a new connection for each
+/// request, which reaches every worker thread in turn, gets one allowance and
+/// not one per thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_address_gets_one_allowance_from_all_worker_threads() {
+    // The CIBA list: its backstop, ten times the allowance of a person, counts
+    // addresses in the process and nowhere else.
+    const LIMIT: u32 = 10;
+    let db = fresh_db().await;
+    let mut config = minimal_config();
+    config.rate_limit.ciba_approval_per_min = LIMIT / 10;
+    axiam_core::tls::install_process_default();
+    axiam_auth::client_secret::install_from_config(&config.auth).unwrap();
+    config.auth.resolve_keys().unwrap();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    config.server.port = port;
+    let (pool, health) = pool_over(&db);
+    let opts = ServeOptions {
+        rest_listener: Some(listener),
+        ..ServeOptions::default()
+    };
+    let _stopped = serve_on_big_stack(config, pool, health, opts);
+
+    let base = format!("http://127.0.0.1:{port}");
+    let http = reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .build()
+        .unwrap();
+    eventually("the REST listener", async || {
+        http.get(format!("{base}/health")).send().await.ok()
+    })
+    .await;
+
+    let started = std::time::Instant::now();
+    let mut admitted = 0;
+    for _ in 0..LIMIT * 8 {
+        let resp = http
+            .get(format!("{base}/api/v1/ciba/requests"))
+            .bearer_auth("not-a-token")
+            .send()
+            .await
+            .unwrap();
+        admitted += u32::from(resp.status().as_u16() != 429);
+    }
+    // One comes back every 60/LIMIT seconds while the loop runs.
+    let replenished = started.elapsed().as_secs() as u32 * LIMIT / 60 + 1;
+    assert!(
+        (LIMIT..=LIMIT + replenished).contains(&admitted),
+        "{admitted} of {} requests were admitted under a limit of {LIMIT}",
+        LIMIT * 8
+    );
+}

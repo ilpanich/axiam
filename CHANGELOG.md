@@ -346,6 +346,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Linking an account to the directory switches MFA off when a deleted passkey or security key was its only second
   factor. MFA stayed on, and the person could not sign in until an administrator reset it. Linking such an account
   again repairs it. A tenant that requires MFA asks for a new factor at the next sign-in.
+- **Rate limits (TA-81).** The in-memory limiter of each REST route is shared by all HTTP worker threads. Each thread
+  counted for itself, which multiplied a limit by their number wherever only this layer counts: the per-address
+  backstops, `AXIAM__RATE_LIMIT__SHARED=off`, and while the shared counter cannot read its store.
 - **Breaking.** A session and the password no longer add, replace or remove a second factor, or link or unlink a
   provider, on an account that has one: the request also proves that factor (`factor_proof`: a code of the
   authenticator app, or a passkey through the new `POST /api/v1/auth/webauthn/step-up/start`). Without it the answer

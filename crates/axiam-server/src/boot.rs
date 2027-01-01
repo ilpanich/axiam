@@ -4240,7 +4240,10 @@ where
         route_options,
         request_deadline: rest_request_deadline(&config.db),
     };
-    let http_server = HttpServer::new(move || compose_app(deps.clone()))
+    // TA-81: the closure runs on every worker thread. Without a common set each
+    // would count requests for itself, and admit the whole of every limit.
+    let quotas = axiam_api_rest::middleware::request_quota::SharedQuotas::default();
+    let http_server = HttpServer::new(move || quotas.build(|| compose_app(deps.clone())))
         // D3 native mTLS: lift the rustls-VERIFIED client certificate off the TLS
         // connection into the per-connection extensions so cert-auth handlers read
         // the verified peer cert (via `HttpRequest::conn_data`) instead of a

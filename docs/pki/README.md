@@ -1292,6 +1292,13 @@ refused with `409`. The listener is shared, and a handshake has a bounded
 number of signature checks, so no organization may use them up. CAs that were flagged before
 1.10.0 stay flagged and trusted, however many they are.
 
+**Known limit.** The bound is per organization. Four or more organizations that act
+together, each flagging CAs under the name of another organization's CA, can still use up
+the signature checks of a handshake, and that organization's devices then cannot connect with
+a certificate. Nobody gains access by it. `ca_certificates:manage` is needed in each of them, and each flag is in the
+audit log: revoke the CAs, or remove their flag, to end it. Where organizations do not trust one another, give
+`CLIENT_CA_PATH` a bundle of your own, which then decides alone.
+
 AXIAM then, **immediately and without a restart**:
 
 1. collects every flagged CA that is `Active` and unexpired, across all

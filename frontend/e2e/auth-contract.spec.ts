@@ -522,6 +522,8 @@ test.describe("Auth endpoint contract", () => {
 
       const setupBtn = page.getByRole("button", { name: /Set up TOTP Authenticator/i });
       await expect(setupBtn).toBeVisible({ timeout: 5_000 });
+      // A change of the sign-in methods needs the current password first.
+      await page.getByLabel("Current password").fill("OldPassword@123!");
       await setupBtn.click();
 
       await page.waitForTimeout(500);
@@ -538,6 +540,7 @@ test.describe("Auth endpoint contract", () => {
 
     test("confirm POST /api/v1/auth/mfa/confirm (self-service) — not the login-flow /mfa/setup/confirm", async ({ page }) => {
       let capturedConfirmUrl: string | undefined;
+      let capturedConfirmBody: unknown;
 
       await mockAuthMe(page);
       await mockMfaMethods(page);
@@ -564,6 +567,7 @@ test.describe("Auth endpoint contract", () => {
           } else {
             // Second POST = confirm
             capturedConfirmUrl = route.request().url();
+            capturedConfirmBody = route.request().postDataJSON();
             route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
           }
         } else {
@@ -576,6 +580,8 @@ test.describe("Auth endpoint contract", () => {
       // Click "Set up TOTP" to trigger enroll
       const setupBtn = page.getByRole("button", { name: /Set up TOTP Authenticator/i });
       await expect(setupBtn).toBeVisible({ timeout: 5_000 });
+      // A change of the sign-in methods needs the current password first.
+      await page.getByLabel("Current password").fill("OldPassword@123!");
       await setupBtn.click();
 
       // Wait for the TOTP dialog to appear
@@ -598,6 +604,10 @@ test.describe("Auth endpoint contract", () => {
       // endpoint (setup_token; issues login cookies; backs MfaSetupPage) — see
       // crates/axiam-api-rest/src/handlers/auth.rs.
       expect(new URL(capturedConfirmUrl!).pathname).toBe("/api/v1/auth/mfa/confirm");
+      expect(capturedConfirmBody).toEqual({
+        totp_code: "123456",
+        current_password: "OldPassword@123!",
+      });
       expect(capturedConfirmUrl).not.toContain("/mfa/setup/confirm");
     });
   });

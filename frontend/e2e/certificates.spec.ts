@@ -36,29 +36,19 @@ test.describe("Certificates page", () => {
   }) => {
     await page.goto("/certificates");
     await expect(page).not.toHaveURL(/\/login/);
-    const generateBtn = page.getByRole("button", { name: /Generate Certificate/i });
-    if (await generateBtn.isVisible()) {
-      await generateBtn.click();
-      await expect(page.getByRole("dialog")).toBeVisible();
-      await expect(page.getByLabel("Common Name *")).toBeVisible();
-    } else {
-      await expect(page.getByRole("navigation").first()).toBeVisible();
-    }
+    await page.getByRole("button", { name: /Generate Certificate/i }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(page.getByLabel("Subject *")).toBeVisible();
   });
 
-  test("generate modal has Key Type select and Validity Days field", async ({
+  test("generate modal has Key Algorithm select and Validity Days field", async ({
     page,
   }) => {
     await page.goto("/certificates");
     await expect(page).not.toHaveURL(/\/login/);
-    const generateBtn = page.getByRole("button", { name: /Generate Certificate/i });
-    if (await generateBtn.isVisible()) {
-      await generateBtn.click();
-      await expect(page.getByLabel("Key Type")).toBeVisible();
-      await expect(page.getByLabel("Validity Days")).toBeVisible();
-    } else {
-      await expect(page.getByRole("navigation").first()).toBeVisible();
-    }
+    await page.getByRole("button", { name: /Generate Certificate/i }).click();
+    await expect(page.getByLabel("Key Algorithm")).toBeVisible();
+    await expect(page.getByLabel("Validity Days")).toBeVisible();
   });
 });
 

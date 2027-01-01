@@ -4808,6 +4808,17 @@
                   "mitigation": "Mitigated 2027-01-01 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; TA-06, F-08, F-19, A-04, decision M-5). **The session store tells the relying parties, not the door.** Every repository path that ends sessions reports them through `axiam_core::session_end::BackchannelLogoutSink` once they are gone. Participation records are found by the session's lineage and removed as they are read, so two passes or two concurrent revocations send one logout per relying party and `sid`. Two ends are silent by decision and named by `SessionEnd`: a sign-out on the cookie hop (T-290, logout CSRF) and a refresh-token replay, which whoever holds a rotated token can cause. A refresh that is refused after it consumed the session reports it too. `LogoutDispatcher` sends through the SSRF-guarded fetch, from a bounded queue per client, with the token minted at send time under the issuer the client signed in under; a failed or slow delivery neither fails nor delays the revocation. SSF events and the revocation feed name the live id and every `sid` of the lineage, and a suspension reports to the SSF streams. Tests: `crates/axiam-api-rest/tests/backchannel_logout_doors_test.rs` (one per door, both exceptions, a relying party that hangs), `backchannel_logout::tests`, `crates/axiam-db/tests/ssf_session_sink_test.rs` `a_revocation_names_the_session_ids_its_relying_parties_hold`. Residual: delivery is best effort (three attempts, in memory, at most 10,000 waiting for ten minutes per client); a client that got its tokens through CIBA or the device grant is not a participant; a suspension or deletion reports sessions as read just before the write.",
                   "modelType": "STRIDE",
                   "number": 597
+                },
+                {
+                  "id": "a8c485f2-c576-54e6-8e55-9ed5ddb98766",
+                  "title": "A user approves a device or CIBA request without being told which service the token is for",
+                  "status": "Mitigated",
+                  "severity": "Low",
+                  "type": "Spoofing",
+                  "description": "A device grant and a CIBA request may name an RFC 8707 `resource`, and the tokens are bound to it, but the page the person approves on showed the client and the scopes only.",
+                  "mitigation": "**Closed 2027-01-01 (TA-76).** `GET /api/v1/device/verify` and the CIBA request and pending-list answers carry the stored `resource` (absent when none was asked), and both pages show it as plain text in its own direction, never a link, in the consent page's words. The value is the normalised URI the client's `allowed_resources` holds.",
+                  "modelType": "STRIDE",
+                  "number": 624
                 }
               ]
             }

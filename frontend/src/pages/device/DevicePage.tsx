@@ -8,6 +8,7 @@ import {
   type DeviceVerifyResponse,
 } from "@/services/device";
 import { Button } from "@/components/ui/button";
+import { RequestedResource } from "@/components/RequestedResource";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { getApiErrorMessage } from "@/lib/apiError";
@@ -185,6 +186,8 @@ export function DevicePage() {
                 </p>
               )}
             </div>
+
+            <RequestedResource resource={grant.resource} />
 
             {error && (
               <p role="alert" className="text-sm text-destructive">

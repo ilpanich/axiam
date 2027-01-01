@@ -117,4 +117,19 @@ describe("DevicePage", () => {
     );
     expect(await screen.findByText("qr-app")).toBeInTheDocument();
   });
+
+  it("names the resource the device asked for, as text and never a link", async () => {
+    const resource = "https://mcp.example.com/tools";
+    apiMock.get.mockResolvedValue(
+      res({ found: true, client_id: "tv-app", scopes: [], resource })
+    );
+    renderWithProviders(<DevicePage />);
+    await userEvent.type(screen.getByLabelText("Device code"), "WXYZ1234");
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    expect(await screen.findByText(resource)).toBeInTheDocument();
+    expect(screen.getByText("It asks for access to this service")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
+  });
 });

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The device and CIBA approval pages name the requested service (TA-76).** When a request carries an RFC 8707
+  `resource`, `GET /api/v1/device/verify` and the CIBA request and pending-list answers return it (a new optional
+  field) and the approval page shows it, so a person sees what the token will be for before approving.
 - **Breaking.** **Tokens out of mailed links' query strings and out of the console's access log (TA-56).** Password
   reset and email verification links carry the token in the URL fragment (`?tenant_id=…#token=…`); links already
   sent still work. The pages remove it from the address bar on load, as the email-change report and forced MFA setup

@@ -772,7 +772,7 @@ where
         &self,
         tenant_id: Uuid,
         typed_code: &str,
-    ) -> Result<Option<(String, Vec<String>)>, OAuth2Error> {
+    ) -> Result<Option<(String, Vec<String>, Option<String>)>, OAuth2Error> {
         let normalized = normalize_user_code(typed_code);
         if normalized.is_empty() {
             return Ok(None);
@@ -785,7 +785,7 @@ where
 
         Ok(grant
             .filter(|g| g.status == DeviceGrantStatus::Pending && g.expires_at > Utc::now())
-            .map(|g| (g.client_id, g.scopes)))
+            .map(|g| (g.client_id, g.scopes, g.resource)))
     }
 
     /// Record the approval of `session`'s user from the verification page.

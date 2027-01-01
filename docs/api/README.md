@@ -347,8 +347,8 @@ on another device (CIBA Core 1.0, poll and ping modes; no push mode).
 - `POST /oauth2/token` with `grant_type=urn:openid:params:grant-type:ciba` and
   the `auth_req_id` — the client polls, or polls once after AXIAM pings it
 - `GET /api/v1/ciba/requests?status=pending` (tag `ciba`) — the signed-in
-  user's own pending requests: client name, binding message, scopes, requested
-  `acr`, expiry, and the `request_id` and `version` the approval page uses; never
+  user's own pending requests: client name, binding message, scopes, the
+  requested `resource` (absent when none was asked), requested `acr`, expiry, and the `request_id` and `version` the approval page uses; never
   the `auth_req_id`. Another user's, a decided and an expired request are absent.
   Only `status=pending` exists (any other value is `400`). It is how an account
   with no vouched address (sent no approval mail, D-74) finds a request: the

@@ -20,6 +20,8 @@ export interface CibaApprovalRequest {
   client_id: string;
   client_name: string;
   scopes: string[];
+  /** RFC 8707 resource the tokens will be for. Absent when none was asked. */
+  resource?: string;
   /** Shown as text. Never interpreted as markup. */
   binding_message: string | null;
   requested_acr: string[];

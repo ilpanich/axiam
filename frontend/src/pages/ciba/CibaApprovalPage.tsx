@@ -12,6 +12,7 @@ import {
 } from "@/services/ciba";
 import { ACR_MULTI_FACTOR } from "@/lib/reauth";
 import { Button } from "@/components/ui/button";
+import { RequestedResource } from "@/components/RequestedResource";
 import { getApiErrorMessage } from "@/lib/apiError";
 
 // ─── CIBA approval page (G-7, T23.7.2) ───────────────────────────────────────
@@ -201,6 +202,8 @@ export function CibaApprovalPage() {
                 ))}
               </ul>
             )}
+
+            <RequestedResource resource={request.resource} />
 
             {request.binding_message && (
               <div className="rounded-md border border-primary/20 bg-white/5 p-4 space-y-1">

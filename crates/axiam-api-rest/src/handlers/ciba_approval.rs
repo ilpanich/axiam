@@ -109,6 +109,10 @@ pub struct CibaApprovalPage {
     pub client_name: String,
     /// The scopes requested, `openid` included.
     pub scopes: Vec<String>,
+    /// The RFC 8707 resource the tokens will be for. Absent when the client
+    /// asked for none. Render it as **text**.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
     /// The client's `binding_message`, to compare with what the client's own
     /// device shows. Render it as **text**.
     pub binding_message: Option<String>,
@@ -442,6 +446,7 @@ fn approval_page_named(
         client_id: view.client_id,
         client_name,
         scopes: view.scopes,
+        resource: view.resource,
         binding_message: view.binding_message,
         requested_acr,
         step_up_required: step_up_required(&view.acr_values, amr)

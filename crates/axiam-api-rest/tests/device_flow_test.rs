@@ -3391,3 +3391,41 @@ async fn f07_a_device_grant_of_an_external_client_needs_no_consent_but_can_be_en
         (400, Some("invalid_grant"))
     );
 }
+
+/// TA-76: the device token is bound to the `resource` the device asked for, so
+/// the page is told which service it is. Absent when none was asked.
+#[actix_web::test]
+async fn ta76_verify_names_the_resource_the_grant_is_bound_to() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let token = mint_token(&f);
+    let user_code = generate_user_code();
+    SurrealDeviceGrantRepository::new(f.db.clone())
+        .create(CreateDeviceGrant {
+            tenant_id: f.tenant_id,
+            client_id: f.client_id.clone(),
+            device_code_hash: hash_device_code("dc-ta76"),
+            user_code: normalize_user_code(&user_code),
+            scopes: vec!["openid".into()],
+            expires_at: Utc::now() + Duration::seconds(600),
+            interval_secs: 5,
+            resource: Some("https://mcp.example.com/tools".into()),
+        })
+        .await
+        .unwrap();
+    let (_, unbound) = seed_grant(&f, DeviceGrantStatus::Pending, 600).await;
+
+    for (code, resource) in [
+        (user_code, Some("https://mcp.example.com/tools")),
+        (unbound, None),
+    ] {
+        let req = test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/api/v1/device/verify?user_code={code}"))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request();
+        let body: Value = test::read_body_json(test::call_service(&app, req).await).await;
+        assert_eq!(body["found"], true);
+        assert_eq!(body.get("resource").and_then(Value::as_str), resource);
+    }
+}

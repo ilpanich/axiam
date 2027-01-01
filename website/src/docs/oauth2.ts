@@ -648,7 +648,7 @@ export const OAUTH2_PAGES: DocPage[] = [
       {
         type: "api",
         endpoints: [
-          { method: "GET", path: "/api/v1/device/verify", summary: "What the verification page needs: the client and the scopes being requested." },
+          { method: "GET", path: "/api/v1/device/verify", summary: "What the verification page needs: the client, the scopes being requested and the resource, if one was asked for." },
           { method: "POST", path: "/api/v1/device/decide", summary: "Approve or deny the pending request." },
         ],
       },

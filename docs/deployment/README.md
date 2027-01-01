@@ -2424,6 +2424,8 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   `…?tenant_id=…#token=…`; links mailed before still work, and custom mail templates need no change. The console's
   access log records no query string or `Referer`. **Act** if a page of your own serves `/auth/reset-password` or
   `/auth/verify-email` and reads `?token=`, and give your ingress the log format described under the Kubernetes files.
+- **Approval pages name the service.** The device and CIBA approval pages show the `resource` a request asks for.
+  The API answers behind them gain an optional `resource` field; **Act** if your own approval client should show it.
 
 ### Who vouches for an email address
 

@@ -140,7 +140,7 @@ Two endpoints back the page, both under `/api/v1`:
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/v1/device/verify?user_code=…` | What is this code asking for? Returns `client_id` and `scopes`. |
+| `GET /api/v1/device/verify?user_code=…` | What is this code asking for? Returns `client_id`, `scopes` and, when the device asked for one, `resource`; the page shows it. |
 | `POST /api/v1/device/decide` | `{"user_code": "…", "approved": true\|false}` |
 
 They are **authenticated and CSRF-protected**, which is why they live under

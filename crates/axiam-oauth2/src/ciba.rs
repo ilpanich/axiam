@@ -1115,6 +1115,8 @@ pub struct CibaApprovalView {
     pub client_id: String,
     /// The scopes it asked for.
     pub scopes: Vec<String>,
+    /// The RFC 8707 resource the tokens will be for, if it asked for one.
+    pub resource: Option<String>,
     /// The binding message, to compare with the client's device.
     pub binding_message: Option<String>,
     /// The requested `acr_values`.
@@ -1564,6 +1566,7 @@ where
             version: req.version,
             client_id: req.client_id,
             scopes: req.scopes,
+            resource: req.resource,
             binding_message: req.binding_message,
             acr_values: req.acr_values,
             expires_at: req.expires_at,
@@ -1601,6 +1604,7 @@ where
                 version: req.version,
                 client_id: req.client_id,
                 scopes: req.scopes,
+                resource: req.resource,
                 binding_message: req.binding_message,
                 acr_values: req.acr_values,
                 expires_at: req.expires_at,
@@ -1819,6 +1823,7 @@ mod tests {
             version: 0,
             client_id: "oa_x".into(),
             scopes: vec!["openid".into()],
+            resource: None,
             binding_message: None,
             acr_values: Vec::new(),
             expires_at: Utc::now(),

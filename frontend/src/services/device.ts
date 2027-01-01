@@ -3,7 +3,7 @@ import api from "@/lib/api";
 // ─── Device-flow verification (B2 step 3) ─────────────────────────────────────
 //
 // Mirrors `crates/axiam-api-rest/src/handlers/device.rs` exactly:
-//  - GET  /api/v1/device/verify?user_code=…  -> { found, client_id?, scopes? }
+//  - GET  /api/v1/device/verify?user_code=…  -> { found, client_id?, scopes?, resource? }
 //  - POST /api/v1/device/decide              -> { ok }
 //
 // Both endpoints deliberately collapse "unknown code" / "expired code" /
@@ -14,6 +14,8 @@ export interface DeviceVerifyResponse {
   found: boolean;
   client_id?: string;
   scopes?: string[];
+  /** RFC 8707 resource the token will be for. Absent when none was asked. */
+  resource?: string;
 }
 
 export interface DeviceDecideResponse {

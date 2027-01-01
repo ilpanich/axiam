@@ -206,4 +206,23 @@ describe("CibaApprovalPage", () => {
       expect(url.searchParams.get("acr")).toBe(ACR_MULTI_FACTOR);
     });
   });
+
+  it("names the requested resource, as text and never a link", async () => {
+    const resource = "https://mcp.example.com/tools";
+    apiMock.get.mockResolvedValue(res(request({ resource })));
+    renderWithProviders(<CibaApprovalPage />, { route: ROUTE });
+
+    expect(await screen.findByText(resource)).toBeInTheDocument();
+    expect(screen.getByText("It asks for access to this service")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
+  it("names no resource when none was asked", async () => {
+    apiMock.get.mockResolvedValue(res(request()));
+    renderWithProviders(<CibaApprovalPage />, { route: ROUTE });
+
+    expect(await screen.findByText("Call Centre")).toBeInTheDocument();
+    expect(screen.queryByText("It asks for access to this service")).toBeNull();
+  });
 });

@@ -1591,3 +1591,36 @@ async fn the_list_route_has_a_nat_sized_per_address_backstop() {
         assert_eq!(get_list_from(&app, &alice, "203.0.113.7:40000").await, 200);
     }
 }
+
+/// TA-76: the tokens are bound to the `resource` the client asked for, so the
+/// page and the pending list name it. Absent when none was asked.
+#[actix_web::test]
+async fn ta76_the_page_and_the_list_name_the_requested_resource() {
+    let w = world().await;
+    let app = app!(w, limits());
+    let jwt = session_token(&w, w.alice, vec![Amr::Pwd]).await;
+    let (_, unbound) = start(&app, &w, "alice", "").await;
+    w.db.query("UPDATE oauth2_client SET allowed_resources = ['https://mcp.example.com/tools']")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let extra = format!("&resource={}", enc("https://mcp.example.com/tools"));
+    let (_, bound) = start(&app, &w, "alice", &extra).await;
+
+    let (status, page) = get_page(&app, bound, &jwt).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["resource"], "https://mcp.example.com/tools");
+    let (_, page) = get_page(&app, unbound, &jwt).await;
+    assert!(page.get("resource").is_none(), "{page}");
+
+    let (status, list) = get_list(&app, "", &jwt).await;
+    assert_eq!(status, 200, "{list}");
+    let resources: Vec<_> = list["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.get("resource").and_then(Value::as_str))
+        .collect();
+    assert_eq!(resources, [None, Some("https://mcp.example.com/tools")]);
+}

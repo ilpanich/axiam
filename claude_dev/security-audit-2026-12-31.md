@@ -273,6 +273,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-72 | Events for two account acts still missing | R-15 (low) | axiam | S | TA-66 | **Opus** |
 | TA-55 | Console: keep stored overrides, refuse unknown OPAQUE parameters | B-01, H3 (low) | axiam | S | – | **Sonnet** |
 | TA-56 | Keep link tokens out of query strings and access logs | B-03 (low) | axiam | S | – | **Sonnet** |
+| TA-76 | Name the requested resource on the approval pages | R-19 (low) | axiam | S | – | **Sonnet** |
 | TA-74 | Switch MFA on only for a factor that exists | R-18 (low) | axiam | S | – | **Opus** |
 | TA-79 | Switch MFA off when linking removes the only factor | R-21 (low) | axiam | S | – | **Opus** |
 | | **Wave 3: server hardening** | | | | | |
@@ -1325,6 +1326,24 @@ the request line and the `Referer`.
 **Do:** Put the token in the fragment, accept the query for mails already sent, and redact the access log.
 
 **Done when:** No mailed console link has a secret before `#`, and the access log holds no query string.
+
+##### TA-76 — Name the requested resource on the approval pages
+
+> **EXECUTED 2027-01-01.** `device/verify` and the CIBA request and list answers carry the stored `resource`
+> (optional, absent when none); both pages show it as plain text in the consent page's words. Threat T-624.
+> Failed before: `ta76_verify_names_the_resource_the_grant_is_bound_to`,
+> `ta76_the_page_and_the_list_name_the_requested_resource`, `names the resource the device asked for, …`,
+> `names the requested resource, …`.
+> The CIBA mail lists no scopes, so it was left as it is. Both pages are in English only, as before.
+
+**Origin:** R-19 (low), found in the TA-38 audit. **Where:** axiam. **Size:** S. **Model:** Sonnet.
+
+**Finding:** The token of a device grant or a CIBA request is bound to the `resource` the client asked for, and neither
+approval page showed it.
+
+**Do:** Return the stored resource in the answers both pages load, and show it as text.
+
+**Done when:** A person who approves a request that names a resource has seen it.
 
 ##### TA-74 — Switch MFA on only for a factor that exists
 

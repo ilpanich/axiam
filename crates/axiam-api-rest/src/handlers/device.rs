@@ -67,8 +67,8 @@ pub struct VerifyQuery {
     pub user_code: String,
 }
 
-/// The consent screen's data. Deliberately minimal: a client id and the
-/// scopes being asked for. Nothing here identifies the device or its network.
+/// The consent screen's data. Deliberately minimal: a client id, the scopes
+/// being asked for and the resource. Nothing here identifies the device or its network.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct VerifyResponse {
     /// `false` for unknown, expired, or already-decided codes alike.
@@ -77,6 +77,10 @@ pub struct VerifyResponse {
     pub client_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
+    /// The RFC 8707 resource the token will be for. Absent when the device
+    /// asked for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
 }
 
 /// `POST /api/v1/device/decide` — the user approves or refuses.
@@ -120,15 +124,17 @@ pub async fn verify<C: Connection + Clone>(
         .lookup_for_verification(user.tenant_id, &query.user_code)
         .await
     {
-        Ok(Some((client_id, scopes))) => HttpResponse::Ok().json(VerifyResponse {
+        Ok(Some((client_id, scopes, resource))) => HttpResponse::Ok().json(VerifyResponse {
             found: true,
             client_id: Some(client_id),
             scopes: Some(scopes),
+            resource,
         }),
         Ok(None) => HttpResponse::Ok().json(VerifyResponse {
             found: false,
             client_id: None,
             scopes: None,
+            resource: None,
         }),
         Err(e) => {
             tracing::error!(error = %e, "device verification lookup failed");

@@ -1395,7 +1395,10 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 > broker boot (`bad_environment_value "listeners.tcp"`), OpenTofu crash on `env()`, replaced copies unpruned.
 > Open: workflows seen green only after a push; SBOM still lacks a supplier per component, its own signature,
 > the images' OS packages and `axiam-opaque-wasm`; from residuals 2.5 the coverage broker tests, e2e paging
-> and arguments, stale counts, the Caddy fallback policy and the `actix-governor` licence.
+> and arguments, stale counts and the Caddy fallback policy; the `actix-governor` licence is TA-80.
+> The C# SDK's SonarQube job was first limited to pushes. The maintainer wants pull requests analysed
+> too, so its build now runs in a container without tokens, on a copy of the checkout, and only checked
+> analysis records come back (`scripts/sonar_accept.py` there). Its first real run is on GitHub.
 
 **Origin:** H-031, H-033, residuals 2.5, CISA Bad Practices, SBOM 2.1. **Where:** all 12. **Size:** M. **Model:** Sonnet (workflow edits in twelve repositories).
 

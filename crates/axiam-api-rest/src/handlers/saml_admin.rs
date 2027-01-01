@@ -953,7 +953,11 @@ async fn import_metadata(
         (None, Some(url)) => fetch_sp_metadata(&url, false).await.map_err(refused)?,
         (None, None) => return Err(refused(MetadataError::NotSpMetadata)),
     };
-    let draft = parse_sp_metadata(&document).map_err(refused)?;
+    // Up to 512 KiB of someone else's XML, which must not hold an async worker.
+    let draft = tokio::task::spawn_blocking(move || parse_sp_metadata(&document))
+        .await
+        .unwrap_or(Err(MetadataError::NotSpMetadata))
+        .map_err(refused)?;
     Ok(SamlSpMetadataDraft {
         service_provider: draft.service_provider,
         signing_certificate_fingerprint: draft.signing_certificate_fingerprint,

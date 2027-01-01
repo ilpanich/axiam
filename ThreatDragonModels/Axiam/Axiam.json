@@ -12452,6 +12452,17 @@
                   "mitigation": "**Built (T23.2.5, 2026-10-04).** Contract \u00a729.2 and D-42: `SamlIdpCredential` on the wire is a response type of its own with the public facts only (certificate, serial, fingerprint, dates, status, issuer CA) \u2014 no key, no ciphertext, no custody \u2014 built from `SamlIdpCredential`, which carries no key field, and never from `SealedSamlIdpCredential`; only the signer calls `get_active_sealed`. The core type derives no `Serialize`, so a route cannot expose the row by accident. SDKs must drop an undeclared key member (\u00a729.5). Tests (T23.2.5): `saml_admin_test.rs::the_credential_list_is_a_bare_array_newest_first_and_carries_no_key`, `::issuing_fills_an_empty_slot_with_a_keyless_answer_and_a_sealed_key`, `::promote_swaps_the_slots_in_one_transaction_and_destroys_the_old_key`, `::retire_works_on_next_and_active_and_is_idempotent`, `::a_promotion_that_cannot_happen_is_a_409_or_404_and_changes_nothing` (the error bodies) and `::the_spec_has_the_eleven_operations_and_a_credential_with_no_key_member` \u2014 each asserts that no answer contains `PRIVATE KEY`, a key column name or the sealed bytes.",
                   "modelType": "STRIDE",
                   "number": 365
+                },
+                {
+                  "id": "d7495231-b160-43db-8cd7-b30b972bbe8f",
+                  "title": "Defaulting ACS indexes on SP metadata import takes quadratic time",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "type": "Denial of service",
+                  "description": "`parse_sp_metadata` gives each `AssertionConsumerService` without an `index` the lowest unused one. It searched from 0 again for every element, so the work grew with the square of their number, which only the 512 KiB document cap bounds: one document of bare elements held a REST worker for about 15 seconds, and was refused only afterwards. A principal with `saml_sp:write` in one tenant, by upload or URL, could so slow or stall the REST API for every tenant.",
+                  "mitigation": "Mitigated 2026-12-31 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; TA-53, A-03). **The search keeps its place.** Used indexes only ever grow, so the next candidate is carried from one element to the next and the assigned indexes are the same as before (`crates/axiam-federation/src/saml_idp/sp_metadata.rs`). The route also runs the parse on the blocking pool, off the async workers. Permission `saml_sp:write` and the `SAML_ADMIN_PER_MIN` bucket bound who and how often. Tests: `saml_idp::sp_metadata::tests::a_full_size_document_without_indexes_is_read_quickly`, `mixed_present_and_absent_indexes_are_assigned_the_lowest_unused_in_order`.",
+                  "modelType": "STRIDE",
+                  "number": 581
                 }
               ]
             }

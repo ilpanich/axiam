@@ -38,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sends run at a time and at most one per tenant, and the wait before a retry holds up no other mail. The broker
   gets one new queue, `axiam.mail.outbound.deferred`
   ([upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100)).
+- Importing SAML service-provider metadata no longer takes seconds of CPU for a document with many
+  `AssertionConsumerService` elements without an `index`: the time grew with the square of their number. The
+  indexes assigned are unchanged, and the import now runs off the request workers.
 
 ## [1.9.0] - 2026-12-31
 

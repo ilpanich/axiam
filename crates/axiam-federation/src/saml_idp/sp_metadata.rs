@@ -311,11 +311,18 @@ fn normalise_tree(
             .iter()
             .filter_map(|n| n.get_attribute("index")?.trim().parse::<u64>().ok())
             .collect();
+        // `used` only grows, so the lowest unused index never moves down: keep
+        // it between elements. Searching from 0 each time is quadratic in a
+        // count only the size cap bounds (TA-53).
+        let mut next = 0u64;
         for mut endpoint in acs {
             if endpoint.has_attribute("index") {
                 continue;
             }
-            let index = (0u64..).find(|i| !used.contains(i)).unwrap_or(0);
+            while used.contains(&next) {
+                next += 1;
+            }
+            let index = next;
             if endpoint.set_attribute("index", &index.to_string()).is_ok() {
                 used.insert(index);
                 changed = true;
@@ -907,6 +914,60 @@ mod tests {
         assert_eq!(warned.len(), 2, "one warning per defaulted endpoint");
         assert!(warned[0].contains("https://sp.example.test/b") && warned[0].contains("index 1"));
         assert!(warned[1].contains("https://sp.example.test/d") && warned[1].contains("index 3"));
+    }
+
+    /// The defaulted indexes are part of what an import suggests: the lowest
+    /// unused one each time, whatever gaps, duplicates and order the present
+    /// ones have.
+    #[test]
+    fn mixed_present_and_absent_indexes_are_assigned_the_lowest_unused_in_order() {
+        // `None` is an element without an index.
+        type Case = (&'static [Option<&'static str>], &'static [u64]);
+        let cases: [Case; 5] = [
+            (&[None, None, None], &[0, 1, 2]),
+            (&[None, Some("0"), None, Some("2"), None], &[1, 3, 4]),
+            (&[Some("1"), Some("1"), None, None, None], &[0, 2, 3]),
+            // A present index far above, padded, repeated or out of range for
+            // the draft still counts as used or not exactly as written.
+            (
+                &[Some("70000"), Some(" 3 "), None, None, None, None, None],
+                &[0, 1, 2, 4, 5],
+            ),
+            // Indexes declared after the elements that have none.
+            (&[None, None, None, Some("1"), Some("0")], &[2, 3, 4]),
+        ];
+        for (present, expected) in cases {
+            let body: String = present
+                .iter()
+                .map(|index| {
+                    let attr = index.map(|i| format!(" index=\"{i}\"")).unwrap_or_default();
+                    acs_with(&attr, "https://sp.example.test/acs")
+                })
+                .collect();
+            let draft = parse(&metadata("", "", &body)).expect("readable");
+            let assigned: Vec<u64> = draft
+                .warnings
+                .iter()
+                .filter_map(|w| w.split_once("it was given index "))
+                .map(|(_, index)| index.parse().expect("a number"))
+                .collect();
+            assert_eq!(assigned, expected, "present: {present:?}");
+        }
+    }
+
+    /// TA-53: defaulting searched from 0 for every element, so one document
+    /// under the size cap held a worker for many seconds.
+    #[test]
+    fn a_full_size_document_without_indexes_is_read_quickly() {
+        let element = "<md:AssertionConsumerService/>";
+        let room = MAX_SP_METADATA_BYTES - metadata("", "", "").len();
+        let xml = metadata("", "", &element.repeat(room / element.len()));
+        assert!(xml.len() > MAX_SP_METADATA_BYTES - element.len());
+        let started = std::time::Instant::now();
+        // No Binding or Location, so it is refused, after the work is done.
+        assert_eq!(parse(&xml), Err(MetadataError::NotSpMetadata));
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
     }
 
     #[test]

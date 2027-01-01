@@ -2108,6 +2108,7 @@ The 1.0.1 release wave's W2 F4 review (2026-10-13, [`security-review-release-1.0
 | T-567 | Attribute mapping & JIT provisioning <br/>*Process* | E | A person without a password changes the ways in to an account on the strength of a session alone, or never can | Medium | Mitigated |
 | T-568 | Attribute mapping & JIT provisioning <br/>*Process* | E | Somebody whose company removed them at its provider keeps a way in that they linked themselves | Medium | Mitigated |
 | T-577 | Directory sign-in (bind-as-user, bounded pool) <br/>*Process* | S | A directory account is bound to an attribute its owner can write | Medium | Mitigated |
+| T-581 | SAML registry management (/api/v1/tenants/{t}/saml) <br/>*Process* | D | Defaulting ACS indexes on SP metadata import takes quadratic time | Medium | Mitigated |
 
 <details>
 <summary>Threat detail and mitigations</summary>
@@ -2719,6 +2720,13 @@ With T-567 a person who signs in through the company's provider can link a priva
 AXIAM finds a person's directory entry by the attribute mapped as `external_id`. Mapped to a mail address or a telephone number that people edit themselves, one person could take over another's AXIAM account by writing that value.
 
 > Mitigated 2026-12-27 (hardening round after the audit of 2026-12-16, `claude_dev/security-next-round-plan.md`; model 2.50.0, ilpanich/axiam#1015, H-083). **Well-known self-service attributes are refused** when a configuration is created or replaced; any other attribute that is not a known immutable identifier is logged as a warning. Tests: `directory_config_test`. Residual: configurations stored earlier keep working, and a directory may let people write attributes AXIAM does not know.
+
+**T-581 — Defaulting ACS indexes on SP metadata import takes quadratic time**  
+`SAML registry management (/api/v1/tenants/{t}/saml)` (Process) · Denial of service · Medium · Mitigated
+
+`parse_sp_metadata` gives each `AssertionConsumerService` without an `index` the lowest unused one. It searched from 0 again for every element, so the work grew with the square of their number, which only the 512 KiB document cap bounds: one document of bare elements held a REST worker for about 15 seconds, and was refused only afterwards. A principal with `saml_sp:write` in one tenant, by upload or URL, could so slow or stall the REST API for every tenant.
+
+> Mitigated 2026-12-31 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; TA-53, A-03). **The search keeps its place.** Used indexes only ever grow, so the next candidate is carried from one element to the next and the assigned indexes are the same as before (`crates/axiam-federation/src/saml_idp/sp_metadata.rs`). The route also runs the parse on the blocking pool, off the async workers. Permission `saml_sp:write` and the `SAML_ADMIN_PER_MIN` bucket bound who and how often. Tests: `saml_idp::sp_metadata::tests::a_full_size_document_without_indexes_is_read_quickly`, `mixed_present_and_absent_indexes_are_assigned_the_lowest_unused_in_order`.
 
 </details>
 

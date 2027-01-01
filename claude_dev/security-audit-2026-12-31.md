@@ -243,6 +243,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-19 | Withdrawing consent ends the application's access | F-07 | axiam | M | yes | **Opus** |
 | TA-51 | Bound the body drain of a refused gRPC call | A-01 (TA-38) | axiam | S | – | **Opus** |
 | TA-52 | Keep gRPC up when descriptors run out | A-02 (TA-38) | axiam | S | – | **Opus** |
+| TA-53 | Default ACS indexes in linear time | A-03 (TA-38) | axiam | S | – | **Sonnet** |
 | | **Wave 2: open issues and residuals** | | | | | |
 | TA-20 | Make cached authority trustworthy | #1176, H-035 | axiam | M | yes | **Opus** |
 | TA-21 | Close the rate-limit gaps | #1175, #1164, H-110, H-112 | axiam | M | yes | **Sonnet** |
@@ -565,6 +566,22 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 **Do:** Retry the four errors of exhausted descriptors or memory after a short pause. Report every fatal accept error as an error. Treat an end of the gRPC server that nobody asked for as a failure of the process.
 
 **Done when:** A listener at its descriptor limit serves the waiting connection and new ones once descriptors are free, without spinning, and stops promptly meanwhile; a fatal accept error with no connection open gives an error in every one of 2,000 runs; an unasked end of the gRPC server stops the instance.
+##### TA-53 — Default ACS indexes in linear time
+
+> **EXECUTED (2026-12-31).** `normalise_tree` keeps the next candidate index from one element to the next; the indexes
+> assigned are unchanged. `import_metadata` runs the parse with `spawn_blocking`. A document over `MAX_ACS_ENDPOINTS`
+> still imports with a warning. New threat T-581.
+> Failed before, in `saml_idp::sp_metadata::tests`: `a_full_size_document_without_indexes_is_read_quickly` (10.9 s in a
+> debug build against a bound of 5 s). `mixed_present_and_absent_indexes_are_assigned_the_lowest_unused_in_order` passed
+> before and after: it holds the assignment in place.
+
+**Origin:** A-03 (medium, found by TA-38 after the report). **Where:** axiam. **Size:** S. **Model:** Sonnet.
+
+**Finding:** Importing SP metadata gave each `AssertionConsumerService` without an `index` the lowest unused one, searching from 0 every time. One document under the 512 KiB cap held a REST worker for about 15 s. It needs `saml_sp:write`, and the effect reaches other tenants.
+
+**Do:** Keep the next free index across elements. Refuse no document that imports today.
+
+**Done when:** A full-size document without indexes is read within seconds, and mixed present and absent indexes are assigned as before.
 
 #### Wave 2: open issues and residuals
 

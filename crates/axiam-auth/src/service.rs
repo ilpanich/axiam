@@ -10,13 +10,14 @@ use axiam_core::models::password_history::CreatePasswordHistoryEntry;
 use axiam_core::models::reactor::{
     ReactorGate, ReactorOutcome, SharedReactorGate, events as reactor_events, noop_reactor_gate,
 };
-use axiam_core::models::session::{Amr, AuthenticationEvidence, CreateSession};
+use axiam_core::models::session::{Amr, AuthenticationEvidence, CreateSession, Session};
 use axiam_core::models::settings::{LockoutPolicy, MfaPolicy, PasswordPolicy};
 use axiam_core::models::user::{UpdateUser, User, UserStatus};
 use axiam_core::repository::{
     FederationLinkRepository, PasswordHistoryRepository, RefreshTokenRepository, SessionRepository,
     UserRepository, WebauthnCredentialRepository,
 };
+use axiam_core::session_end::SessionEnd;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -1927,6 +1928,123 @@ impl<
         Err(AuthError::MfaInvalidCode.into())
     }
 
+    /// The session that replaces the consumed `session` in a refresh, for an
+    /// account and a tenant that may still act, with its user, its refresh token,
+    /// the microseconds the checks took and when the creation started.
+    async fn succeed(
+        &self,
+        session: &Session,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+    ) -> AxiamResult<(User, Session, String, u64, std::time::Instant)> {
+        // 3. Verify the account may still act (#519, P23W1-07). Not the
+        //    password login's rule: the email-verification grace period is
+        //    about signing in with a password, and every federated account is
+        //    `PendingVerification` for life, so applying it here ended every
+        //    federated user's session a day after the account was provisioned.
+        let t_user = std::time::Instant::now();
+        let user = self
+            .user_repo
+            // A status check on rotation: through the record cache, ≤ TTL old
+            // (`axiam_db::record_cache`); the new session is built from the
+            // consumed one, never from credential material.
+            .get_by_id_cached(session.tenant_id, session.user_id)
+            .await?;
+        account_may_act(&user)?;
+        // SA-13 (N16, D-3): and its tenant still admits it. The consumed row
+        // stays consumed: a suspension revoked it anyway, and un-suspending
+        // restores sign-in through a new session, not this one.
+        self.admit_tenant(session.tenant_id).await?;
+        let user_lookup_us = t_user.elapsed().as_micros() as u64;
+
+        // 4. Create new session with rotated refresh token.
+        let t_create = std::time::Instant::now();
+        let raw_refresh = token::generate_refresh_token();
+        let new_hash = token::hash_refresh_token(&raw_refresh);
+        let expires_at =
+            Utc::now() + Duration::seconds(self.config.refresh_token_lifetime_secs as i64);
+
+        // SR16-1: a rotation is a session mint and gets the protection a
+        // sign-in has. The version the consumed row carries is the credential
+        // it was minted under; the new row is written only if the user's is
+        // still that, inside the write's own transaction. A row with no stored
+        // version (written before schema v119, or by a path that checked no
+        // credential) is trusted only if the credential has not changed since
+        // it was created, and then takes the user's current version — so an
+        // upgrade logs nobody out, and a legacy row that predates a reset is
+        // refused like any other.
+        let rotation_version = match session.credential_version {
+            Some(version) => version,
+            None => {
+                // One tie rule (SR19-1): a change at or after the row's
+                // creation refuses, as `User::credential_changed_since` does
+                // everywhere else.
+                if user.credential_changed_since(session.created_at) {
+                    // The uniform refusal: a distinct reason would tell a holder
+                    // of a stale token that it was genuine and the credential
+                    // has since changed (QR17-2).
+                    return Err(AuthError::TokenInvalid(
+                        "refresh token not found or already used".into(),
+                    )
+                    .into());
+                }
+                user.credential_version
+            }
+        };
+
+        let new_session = CreateSession {
+            tenant_id: session.tenant_id,
+            user_id: user.id,
+            token_hash: new_hash,
+            ip_address,
+            user_agent,
+            expires_at,
+            // X7.2 (plan §4.3): **copied**, never re-stamped. A refresh is
+            // not an authentication event — nobody proved anything to
+            // AXIAM here — and a session whose `authenticated_at` reset on
+            // every refresh would report a freshness that grows younger
+            // the longer the user stays signed in. OIDC Core §12.2 says
+            // the same thing about the `auth_time` of a refreshed ID
+            // token: it must equal the original.
+            authenticated_at: session.authenticated_at,
+            amr: session.amr.clone(),
+            // W3: **copied**, for a reason adjacent to the one above. A
+            // refresh response never reaches `/oauth2/authorize`'s cookie
+            // path, so the `axiam_op_session` value in the browser is not
+            // reissued here and cannot be. A rotation that dropped the
+            // digest would leave a live cookie pointing at a row that no
+            // longer exists, and the user would be signed out of the
+            // authorization endpoint alone — invisibly, at a moment nothing
+            // in the interface corresponds to.
+            browser_token_hash: session.browser_token_hash.clone(),
+            // #844 (D-N43): **copied**, and for the reason this whole
+            // field exists. The new row has a new id; every OAuth2 grant
+            // and session participant recorded under the old one still
+            // names that id, and the lineage is how a logout of this row
+            // reaches them. A rotation that started a new lineage would be
+            // exactly the bug it fixes.
+            lineage_id: Some(session.lineage_id),
+        };
+        let new_session = match self
+            .session_repo
+            .create_if_credential_version(new_session, rotation_version)
+            .await
+        {
+            Ok(created) => created,
+            // The version-checked write's refusal is a wrong-password answer;
+            // for a rotation the uniform refusal is the one a consumed or
+            // unknown token gets.
+            Err(AxiamError::AuthenticationFailed { .. }) => {
+                return Err(AuthError::TokenInvalid(
+                    "refresh token not found or already used".into(),
+                )
+                .into());
+            }
+            Err(e) => return Err(e),
+        };
+        Ok((user, new_session, raw_refresh, user_lookup_us, t_create))
+    }
+
     /// Rotate a refresh token: consume the old one, verify the user
     /// is still active, and issue a new token pair.
     ///
@@ -2015,111 +2133,18 @@ impl<
             return Err(AuthError::TokenExpired.into());
         }
 
-        // 3. Verify the account may still act (#519, P23W1-07). Not the
-        //    password login's rule: the email-verification grace period is
-        //    about signing in with a password, and every federated account is
-        //    `PendingVerification` for life, so applying it here ended every
-        //    federated user's session a day after the account was provisioned.
-        let t_user = std::time::Instant::now();
-        let user = self
-            .user_repo
-            // A status check on rotation: through the record cache, ≤ TTL old
-            // (`axiam_db::record_cache`); the new session is built from the
-            // consumed one, never from credential material.
-            .get_by_id_cached(input.tenant_id, session.user_id)
-            .await?;
-        account_may_act(&user)?;
-        // SA-13 (N16, D-3): and its tenant still admits it. The consumed row
-        // stays consumed: a suspension revoked it anyway, and un-suspending
-        // restores sign-in through a new session, not this one.
-        self.admit_tenant(input.tenant_id).await?;
-        let user_lookup_us = t_user.elapsed().as_micros() as u64;
-
-        // 4. Create new session with rotated refresh token.
-        let t_create = std::time::Instant::now();
-        let raw_refresh = token::generate_refresh_token();
-        let new_hash = token::hash_refresh_token(&raw_refresh);
-        let expires_at =
-            Utc::now() + Duration::seconds(self.config.refresh_token_lifetime_secs as i64);
-
-        // SR16-1: a rotation is a session mint and gets the protection a
-        // sign-in has. The version the consumed row carries is the credential
-        // it was minted under; the new row is written only if the user's is
-        // still that, inside the write's own transaction. A row with no stored
-        // version (written before schema v119, or by a path that checked no
-        // credential) is trusted only if the credential has not changed since
-        // it was created, and then takes the user's current version — so an
-        // upgrade logs nobody out, and a legacy row that predates a reset is
-        // refused like any other.
-        let rotation_version = match session.credential_version {
-            Some(version) => version,
-            None => {
-                // One tie rule (SR19-1): a change at or after the row's
-                // creation refuses, as `User::credential_changed_since` does
-                // everywhere else.
-                if user.credential_changed_since(session.created_at) {
-                    // The uniform refusal: a distinct reason would tell a holder
-                    // of a stale token that it was genuine and the credential
-                    // has since changed (QR17-2).
-                    return Err(AuthError::TokenInvalid(
-                        "refresh token not found or already used".into(),
-                    )
-                    .into());
+        // 3. and 4. Check the account and create the successor. A refusal leaves
+        //    the sign-in without a session although no revocation ended one: a
+        //    disable that ran meanwhile found none to end. So it is reported here.
+        let (ip_address, user_agent) = (input.ip_address, input.user_agent);
+        let (user, new_session, raw_refresh, user_lookup_us, t_create) =
+            match self.succeed(&session, ip_address, user_agent).await {
+                Ok(successor) => successor,
+                Err(e) => {
+                    self.session_repo.report_unreplaced(&session).await;
+                    return Err(e);
                 }
-                user.credential_version
-            }
-        };
-
-        let new_session = CreateSession {
-            tenant_id: input.tenant_id,
-            user_id: user.id,
-            token_hash: new_hash,
-            ip_address: input.ip_address,
-            user_agent: input.user_agent,
-            expires_at,
-            // X7.2 (plan §4.3): **copied**, never re-stamped. A refresh is
-            // not an authentication event — nobody proved anything to
-            // AXIAM here — and a session whose `authenticated_at` reset on
-            // every refresh would report a freshness that grows younger
-            // the longer the user stays signed in. OIDC Core §12.2 says
-            // the same thing about the `auth_time` of a refreshed ID
-            // token: it must equal the original.
-            authenticated_at: session.authenticated_at,
-            amr: session.amr,
-            // W3: **copied**, for a reason adjacent to the one above. A
-            // refresh response never reaches `/oauth2/authorize`'s cookie
-            // path, so the `axiam_op_session` value in the browser is not
-            // reissued here and cannot be. A rotation that dropped the
-            // digest would leave a live cookie pointing at a row that no
-            // longer exists, and the user would be signed out of the
-            // authorization endpoint alone — invisibly, at a moment nothing
-            // in the interface corresponds to.
-            browser_token_hash: session.browser_token_hash,
-            // #844 (D-N43): **copied**, and for the reason this whole
-            // field exists. The new row has a new id; every OAuth2 grant
-            // and session participant recorded under the old one still
-            // names that id, and the lineage is how a logout of this row
-            // reaches them. A rotation that started a new lineage would be
-            // exactly the bug it fixes.
-            lineage_id: Some(session.lineage_id),
-        };
-        let new_session = match self
-            .session_repo
-            .create_if_credential_version(new_session, rotation_version)
-            .await
-        {
-            Ok(created) => created,
-            // The version-checked write's refusal is a wrong-password answer;
-            // for a rotation the uniform refusal is the one a consumed or
-            // unknown token gets.
-            Err(AxiamError::AuthenticationFailed { .. }) => {
-                return Err(AuthError::TokenInvalid(
-                    "refresh token not found or already used".into(),
-                )
-                .into());
-            }
-            Err(e) => return Err(e),
-        };
+            };
 
         // SR13-1 for rotation (SR16-1): the in-transaction check is not
         // sufficient under snapshot isolation. A reset commits its credential
@@ -2133,7 +2158,10 @@ impl<
             .user_repo
             .get_by_id(input.tenant_id, session.user_id)
             .await
-            .is_ok_and(|u| account_may_act(&u).is_ok() && u.credential_version == rotation_version);
+            .is_ok_and(|u| {
+                account_may_act(&u).is_ok()
+                    && Some(u.credential_version) == new_session.credential_version
+            });
         if !stands {
             if let Err(e) = self
                 .session_repo
@@ -2344,6 +2372,18 @@ impl<
     ///
     /// [`Session::lineage_id`]: axiam_core::models::session::Session::lineage_id
     pub async fn logout(&self, tenant_id: Uuid, session_id: Uuid) -> AxiamResult<()> {
+        self.logout_for(tenant_id, session_id, SessionEnd::Revoked)
+            .await
+    }
+
+    /// [`Self::logout`], saying why the session ends: whether the relying
+    /// parties that joined it are told (M-5).
+    pub async fn logout_for(
+        &self,
+        tenant_id: Uuid,
+        session_id: Uuid,
+        end: SessionEnd,
+    ) -> AxiamResult<()> {
         let lineage = match self.session_repo.lineage_of(tenant_id, session_id).await {
             Ok(lineage) => lineage,
             // Nothing attempted: the session stays, so the caller can retry.
@@ -2360,11 +2400,20 @@ impl<
                     %tenant_id, %session_id, %lineage_id, refresh_tokens_revoked = count,
                     "logout: the session lineage's OAuth2 refresh tokens are revoked"
                 );
-                let own = self.session_repo.invalidate(tenant_id, session_id).await;
+                let own = self
+                    .session_repo
+                    .invalidate_for(tenant_id, session_id, end)
+                    .await;
                 Some(match (own, lineage) {
                     (Ok(()), Some(l)) => self
                         .session_repo
-                        .invalidate_lineage(tenant_id, l.lineage_id, l.user_id, Some(session_id))
+                        .invalidate_lineage_for(
+                            tenant_id,
+                            l.lineage_id,
+                            l.user_id,
+                            Some(session_id),
+                            end,
+                        )
                         .await
                         .map(|ended| {
                             if ended > 0 {

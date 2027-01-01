@@ -1986,6 +1986,13 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   `iss` is not the provider's issuer, one without `iss` from a provider that announces it, and an ID token for
   several audiences without this client as `azp` are refused. Update every replica before you create or move a
   provider. Schema v156, additive.
+- **Back-channel logout.** A relying party with a `backchannel_logout_uri` now gets a logout token wherever a
+  session ends, and no longer only after `/oauth2/end_session` and SAML logout:
+  [the list](../api/logout.md#when-it-is-sent). **Act** if such an application treats a logout token as the
+  user's own click, or if it cannot take one call per session when a large tenant is suspended. SSF
+  `session-revoked` events and the revocation feed name each `sid` an application holds besides the
+  session's current id, so a session can give several events, and a suspension now sends them too. Schema v161,
+  additive.
 
 - **Four-eyes reactor.** `grant.pre_assign` is now also asked before a permission is granted to a role, before
   somebody joins a group that holds a role (REST, SCIM, directory sign-in and sync), before a role's `is_global`
@@ -6066,6 +6073,9 @@ account disable therefore does not reach a token already in a caller's hands
 until it expires. The documented answer has been "route the decision through
 gRPC introspection instead" — correct, and a network round trip **per
 request**, which is why integrations rarely take it.
+
+An ended session has an entry for its current id and one for each `sid` that an
+application got before the console refreshed the session.
 
 With this set, the server publishes `GET /oauth2/revocations`:
 

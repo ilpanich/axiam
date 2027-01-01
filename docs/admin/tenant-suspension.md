@@ -54,6 +54,12 @@ verified, so the code tells an anonymous caller nothing about the tenant.
 **Sessions and refresh tokens are revoked** in the same transaction as the
 status write. Nothing is revoked if the write itself fails.
 
+**The applications are told** (since 1.10.0): each relying party with a
+[back-channel logout URI](../api/logout.md#back-channel-logout) gets a logout
+token for each session it took part in, and the tenant's SSF streams get a
+`session-revoked` event per session, with `initiating_entity: admin`. Both are sent
+in the background, and a tenant with many sessions takes a while.
+
 **Grants that are not redeemed yet are void** (since 1.10.0): authorization codes
 and CIBA approvals, because their session is gone, and device grants and sign-in
 handoff codes, which are deleted. They stay void when the suspension is lifted.

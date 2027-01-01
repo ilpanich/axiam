@@ -1583,6 +1583,10 @@ pub struct SessionClient {
     /// `session_id`, the key of the lineage it belonged to.
     #[serde(default)]
     pub lineage_id: Uuid,
+    /// The issuer the client signed in under, which its logout token must name.
+    /// `None` on a record written before schema v161.
+    #[serde(default)]
+    pub issuer: Option<String>,
 }
 
 /// Input for recording participation.
@@ -1592,6 +1596,8 @@ pub struct CreateSessionClient {
     pub session_id: Uuid,
     pub client_id: String,
     pub user_id: Uuid,
+    /// The issuer of the endpoint the client used.
+    pub issuer: Option<String>,
 }
 
 #[cfg(test)]

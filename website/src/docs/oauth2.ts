@@ -1079,7 +1079,7 @@ export const OAUTH2_PAGES: DocPage[] = [
       { type: "h", id: "backchannel", text: "Back-channel logout" },
       {
         type: "p",
-        text: "When a session ends at AXIAM — through logout, administrative revocation, or an incident response — every relying party registered for back-channel logout receives a signed **logout token** naming the `sid`. The notification is server-to-server, so it works even when the user's browser is closed.",
+        text: "When a session ends at AXIAM — through a logout, a disabled or deleted account, a password or MFA reset, a suspended tenant — every relying party that took part in it and registered a back-channel logout URI receives a signed **logout token** naming the `sid`. The notification is server-to-server, so it works even when the user's browser is closed. Two ends stay silent: a sign-out confirmed on AXIAM's own page without a signed hint, and the replay of a used refresh token.",
       },
       {
         type: "p",

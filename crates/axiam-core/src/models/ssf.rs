@@ -670,24 +670,24 @@ pub trait SsfOutbox: Send + Sync {
 /// The session-revocation port (D-52): the **only** way a CAEP
 /// `session-revoked` event is produced.
 ///
-/// `SessionRepository` calls it from exactly the three paths that publish to
-/// the revocation feed — `invalidate`, `invalidate_user_sessions` and
-/// `invalidate_user_sessions_except` — **after** the revocation has committed,
-/// with the sessions that really were removed. It is never called from
-/// `consume` or `consume_by_token_hash` (a redemption is not a revocation), nor
-/// by expiry, and it does not depend on `revocation_feed_enabled`.
+/// `SessionRepository` calls it from the paths that publish to the revocation
+/// feed, **after** the revocation has committed, with the sessions that really
+/// were removed. It is never called from `consume` or `consume_by_token_hash` (a
+/// redemption is not a revocation), nor by expiry, and it does not depend on
+/// `revocation_feed_enabled`. A tenant's suspension reports its sessions from the
+/// handler, in the background; a tenant's deletion takes its streams along.
 ///
 /// A sink must not fail the revocation it reports: it returns nothing, and
 /// logs what it cannot do.
 pub trait SessionRevocationSink: Send + Sync {
     /// Whether the sink will do anything with a revocation. A repository
-    /// reads a session's user (to name it) only when this is `true`, so a
-    /// sink that is not wired costs the revocation path nothing.
+    /// looks up which ids to name only when this is `true`.
     fn is_active(&self) -> bool {
         true
     }
 
-    /// `session_ids` of `user_id` in `tenant_id` were revoked just now.
+    /// `session_ids` of `user_id` in `tenant_id` were revoked just now: the live
+    /// ids and the older ones of the same sign-in that relying parties hold.
     fn sessions_revoked<'a>(
         &'a self,
         tenant_id: Uuid,

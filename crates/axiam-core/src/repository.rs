@@ -78,6 +78,7 @@ use crate::models::{
     webauthn_policy::WebauthnAttestationPolicy,
     webhook::{CreateWebhook, UpdateWebhook, Webhook},
 };
+use crate::session_end::SessionEnd;
 
 /// Clamp a pagination limit to [1, 200] at deserialization time.
 ///
@@ -1910,6 +1911,25 @@ pub trait SessionRepository: Send + Sync {
     /// Invalidate a single session.
     fn invalidate(&self, tenant_id: Uuid, id: Uuid)
     -> impl Future<Output = AxiamResult<()>> + Send;
+    /// [`Self::invalidate`], saying why: an end that
+    /// [does not concern relying parties](SessionEnd::tells_relying_parties)
+    /// sends them nothing. The default knows no relying parties.
+    fn invalidate_for(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        end: SessionEnd,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        let _ = end;
+        self.invalidate(tenant_id, id)
+    }
+    /// Report the end of a session that a refresh consumed and did not replace.
+    /// Nothing revoked it, so nothing else reports it. The default reports
+    /// nothing.
+    fn report_unreplaced(&self, session: &Session) -> impl Future<Output = ()> + Send {
+        let _ = session;
+        async {}
+    }
     /// #844 — which lineage `session_id` belongs to, whether or not the
     /// session is still live.
     ///
@@ -1976,6 +1996,18 @@ pub trait SessionRepository: Send + Sync {
     ) -> impl Future<Output = AxiamResult<u64>> + Send {
         let _ = (tenant_id, lineage_id, user_id, except);
         async { Ok(0) }
+    }
+    /// [`Self::invalidate_lineage`], saying why, as [`Self::invalidate_for`].
+    fn invalidate_lineage_for(
+        &self,
+        tenant_id: Uuid,
+        lineage_id: Uuid,
+        user_id: Uuid,
+        except: Option<Uuid>,
+        end: SessionEnd,
+    ) -> impl Future<Output = AxiamResult<u64>> + Send {
+        let _ = end;
+        self.invalidate_lineage(tenant_id, lineage_id, user_id, except)
     }
     /// Atomically consume (delete) a single session, returning `true` iff this
     /// call removed the row. Unlike [`Self::invalidate`] (idempotent, always

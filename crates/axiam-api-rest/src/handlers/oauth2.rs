@@ -36,6 +36,7 @@ use uuid::Uuid;
 use axiam_core::error::AxiamError;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::repository::{AuditLogRepository, TenantRepository};
+use axiam_core::session_end::SessionEnd;
 use axiam_db::{SurrealAuditLogRepository, SurrealTenantRepository};
 
 use crate::extractors::auth::{AuthenticatedUser, MaybeAuthenticatedUser};
@@ -2562,6 +2563,14 @@ pub async fn authorize<C: Connection + Clone>(
                     session_id: user.session_id,
                     client_id: authorized_client_id.clone(),
                     user_id: user.user_id,
+                    issuer: Some(
+                        crate::middleware::tenant_path::minting_config(
+                            &http_req,
+                            &state.auth_config,
+                        )
+                        .effective_issuer()
+                        .to_owned(),
+                    ),
                 })
                 .await
             {
@@ -5958,6 +5967,11 @@ async fn handle_provider_id_token<C: Connection + Clone>(
                     session_id: issued.session_id,
                     client_id: client_id.clone(),
                     user_id: subject.user_id,
+                    issuer: Some(
+                        crate::middleware::tenant_path::minting_config(req, &state.auth_config)
+                            .effective_issuer()
+                            .to_owned(),
+                    ),
                 })
                 .await
             {
@@ -7079,11 +7093,6 @@ pub async fn end_session<C: Connection + Clone>(
 ) -> HttpResponse {
     let q = query.into_inner();
     let tenant_id = q.tenant_id;
-    // T21.6 — `None` on the deployment-wide endpoint. Only the logout token's
-    // `iss` reads it; which session is ended and where the browser may be sent
-    // afterwards are decided exactly as before.
-    let tenant_issuer =
-        crate::middleware::tenant_path::binding_of(&req).map(|binding| binding.issuer().to_owned());
 
     // 1. Identify the session and client. The hint is a *signed* statement of
     //    both; `client_id` is an unauthenticated parameter and is only a
@@ -7115,24 +7124,14 @@ pub async fn end_session<C: Connection + Clone>(
 
     // 3. End the session a signed hint names, and notify the clients that were
     //    in it.
-    if let (Some(session_id), Some(subject_id)) = (session_id, subject_id) {
-        dispatch_backchannel_logout(
-            &state,
-            tenant_id,
-            session_id,
-            subject_id,
-            tenant_issuer.as_deref(),
-        )
-        .await;
+    if let (Some(session_id), Some(_)) = (session_id, subject_id) {
         // A session that has already expired is not an error — `invalidate`
         // and the refresh-token revocation are both idempotent, so the user
         // asked to be logged out and they are. A *failed* write is different
         // (D-N39, #839): the session or the refresh tokens issued under it may
         // still be live, and continuing as if the logout had worked would
         // leave it half-ended without anyone being told.
-        if state
-            .auth_service
-            .logout(tenant_id, session_id)
+        if logout_and_tell(&state, tenant_id, session_id)
             .await
             .is_err()
         {
@@ -7381,7 +7380,7 @@ pub async fn confirm_end_session_at_cookie_path<C: Connection + Clone>(
     // it is kept for the retry.
     if state
         .auth_service
-        .logout(tenant_id, session.id)
+        .logout_for(tenant_id, session.id, SessionEnd::CookieHopSignOut)
         .await
         .is_err()
     {
@@ -7623,159 +7622,24 @@ fn logout_incomplete_page(
     )
 }
 
-/// Build and dispatch logout tokens for a session's participants.
-///
-/// Spawned rather than awaited: the user's session is gone the moment this
-/// request returns, and making logout wait on N external HTTP calls would make
-/// it a hostage to the least reliable RP.
-pub(crate) async fn dispatch_backchannel_logout<C: Connection + Clone>(
-    state: &web::Data<AppState<C>>,
+/// Log `session_id` out and tell its relying parties, those of a session that
+/// had expired already too. They are told once the logout is complete: a failed
+/// one is repeated, and tells whoever is left.
+pub(crate) async fn logout_and_tell<C: Connection + Clone>(
+    state: &AppState<C>,
     tenant_id: Uuid,
     session_id: Uuid,
-    subject_id: Uuid,
-    // T21.6 — the issuer the end-session request arrived under. `None` on the
-    // deployment-wide endpoint, which is every request on a deployment with
-    // `AXIAM__AUTH__TENANT_ISSUER_PATHS` unset.
-    //
-    // Back-Channel Logout 1.0 §2.4 requires the logout token's `iss` to be the
-    // OP's issuer, and the relying party validates it against the `issuer` of
-    // the discovery document it registered with — so a logout token minted
-    // under the root issuer for a session established under a tenant issuer
-    // would be dropped by every conforming RP.
-    request_issuer: Option<&str>,
-) {
-    // #844 (D-N43) — the participants of the session's **lineage**, not of the
-    // one row: a relying party that joined before a console refresh recorded
-    // the id the refresh replaced, and was told nothing when the replacement
-    // was logged out. An id nothing ever recorded keeps the pre-#844 scope.
-    let lineage_id = match state.session_repo.lineage_of(tenant_id, session_id).await {
-        Ok(lineage) => lineage.map_or(session_id, |l| l.lineage_id),
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                "could not resolve the session lineage for logout; notifying the \
-                 participants of the named session only"
-            );
-            session_id
-        }
-    };
-    let participants = match state
-        .oauth2
-        .session_client_repo
-        .list_for_lineage(tenant_id, lineage_id)
-        .await
-    {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::warn!(error = %e, "could not list session participants for logout");
-            return;
-        }
-    };
-    if participants.is_empty() {
-        return;
-    }
-
-    let mut clients = Vec::new();
-    for client_id in participants
-        .iter()
-        .map(|p| p.client_id.clone())
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        match state
-            .oauth2_client_repo
-            .get_by_client_id(tenant_id, &client_id)
-            .await
-        {
-            Ok(c) => clients.push(c),
-            // A participant whose registration cannot be loaded is dropped
-            // from the fan-out — correct (a deleted client keeps its
-            // participation rows), but silent until now. The RP that does not
-            // get told sees nothing, and neither did anyone reading the logs.
-            Err(e) => tracing::debug!(
-                %client_id,
-                error = %e,
-                "back-channel logout: session participant is not a loadable client, skipping"
-            ),
-        }
-    }
-
-    let issuer = request_issuer
-        .unwrap_or_else(|| state.auth_config.effective_issuer())
-        .to_string();
-    let auth_config = state.auth_config.clone();
-    let participant_count = participants.len();
-
-    // #844 — one fan-out per `sid` the lineage's clients were issued under,
-    // because the logout token must carry the `sid` the relying party holds
-    // (Back-Channel Logout 1.0 §2.4): for a client that joined before a
-    // console refresh, that is the id the refresh replaced. Within one `sid`
-    // each client is told once, as before. A client that joined under two
-    // ids of the lineage holds two sessions in its own terms and is told
-    // about both.
-    let mut by_sid: std::collections::BTreeMap<Uuid, Vec<String>> =
-        std::collections::BTreeMap::new();
-    for p in participants {
-        by_sid.entry(p.session_id).or_default().push(p.client_id);
-    }
-
-    let mut deliveries = Vec::new();
-    for (sid, participant_ids) in &by_sid {
-        deliveries.extend(crate::backchannel_logout::select_targets(
-        participant_ids,
-        &clients,
-        |client_id| {
-            match axiam_oauth2::logout::issue_logout_token(
-                &issuer,
-                client_id,
-                *sid,
-                subject_id,
-                &auth_config,
-            ) {
-                Ok(token) => Some(token),
-                // This used to be `.ok()`. A token that cannot be minted (a
-                // misconfigured issuer, an unusable signing key) silently
-                // removed the client from the fan-out, so a whole deployment
-                // could stop notifying anyone with no signal anywhere — on a
-                // session-termination path, where "nothing happened" is
-                // exactly the outcome an attacker wants. WARN, not DEBUG: this
-                // one is never routine.
-                Err(e) => {
-                    tracing::warn!(
-                        %client_id,
-                        error = %e,
-                        "back-channel logout: could not issue a logout token, client will NOT be notified"
-                    );
-                    None
-                }
-            }
-        },
-    ));
-    }
-
-    // One line naming every stage of the funnel, so a delivery that never
-    // happens can be localised without a code read: how many clients joined
-    // the session, how many of those are still loadable registrations, and how
-    // many of those actually got a token and a URI to send it to. Each drop
-    // between those numbers has its own line above (or is the deliberate
-    // "client registered no backchannel_logout_uri" skip in `select_targets`).
-    tracing::debug!(
-        participants = participant_count,
-        clients = clients.len(),
-        deliveries = deliveries.len(),
-        "back-channel logout fan-out computed"
-    );
-
-    // Participation records are dropped after the fan-out list is built, not
-    // before — the list is what the fan-out iterates.
-    let _ = state
-        .oauth2
-        .session_client_repo
-        .delete_for_lineage(tenant_id, lineage_id)
+) -> axiam_core::error::AxiamResult<()> {
+    // #844 (D-N43): the participants are those of the session's lineage. Read
+    // first, while the rows that know it are there.
+    let lineage = state.session_repo.lineage_of(tenant_id, session_id).await?;
+    state.auth_service.logout(tenant_id, session_id).await?;
+    let lineage_id = lineage.map_or(session_id, |l| l.lineage_id);
+    state
+        .session_repo
+        .tell_participants_of(tenant_id, lineage_id)
         .await;
-
-    if !deliveries.is_empty() {
-        actix_web::rt::spawn(crate::backchannel_logout::deliver_all(deliveries));
-    }
+    Ok(())
 }
 
 #[cfg(test)]

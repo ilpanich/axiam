@@ -633,7 +633,11 @@ impl<C: Connection + Clone> AppState<C> {
             axiam_core::models::ssf::Late<dyn axiam_core::models::ssf::SsfSystemAccountSink>,
         > = Arc::default();
         let session_repo = SurrealSessionRepository::new(db.clone())
-            .with_revocation_sink(ssf_session_sink.clone());
+            .with_revocation_sink(ssf_session_sink.clone())
+            .with_logout_sink(Arc::new(crate::backchannel_logout::LogoutDispatcher::new(
+                SurrealOAuth2ClientRepository::new(db.clone()),
+                auth_config.clone(),
+            )));
         let federation_link_repo = SurrealFederationLinkRepository::new(db.clone());
         let refresh_token_repo = SurrealRefreshTokenRepository::new(db.clone());
         let webauthn_cred_repo = axiam_db::SurrealWebauthnCredentialRepository::new(db.clone());

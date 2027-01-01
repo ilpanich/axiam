@@ -227,7 +227,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-03 | Ask the four-eyes hook at every door | F-04, M-4 | axiam | M | yes | **Opus** |
 | TA-04 | Do not hold the Argon2 permit while waiting | F-06 | axiam | S | – | **Sonnet** |
 | TA-05 | Bound what one request can cost | F-02, F-10, F-13, H-113, H-127, P-1 | axiam | M | yes | **Sonnet** |
-| TA-06 | Tell relying parties that a session ended | F-08, F-19, M-5 | axiam | L | yes | **Opus** |
+| TA-06 | Tell relying parties that a session ended | F-08, F-19, M-5, A-04 | axiam | L | yes | **Opus** |
 | TA-07 | Refuse grants whose session has ended | F-15, residuals 2.1 (suspended tenant) | axiam | M | – | **Opus** |
 | TA-08 | Revoke the family of a device grant | F-16, M-10 | axiam | M | – | **Opus** |
 | TA-09 | Bind the federation callback to its provider | F-09, H-067, M-6 | axiam | L | yes | **Opus** |
@@ -447,7 +447,20 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-06 — Tell relying parties that a session ended
 
-**Origin:** F-08, F-19, M-5. **Where:** axiam. **Size:** L. **Model:** Opus (one property across the session store, OAuth2, SSF and tenant lifecycle).
+> **EXECUTED (2027-01-01).** The session store reports every end of a session through the port `BackchannelLogoutSink`
+> (`axiam-core::session_end`) beside the SSF sink. It removes the participation records of the lineage after the delete and
+> hands them on, so the one who removes a record sends its logout. `LogoutDispatcher` sends, from a bounded queue
+> per client; the token is minted when it is sent. New threat T-597, migration v161 (`session_client.issuer`).
+> Failed before: the 11 door tests of `backchannel_logout_doors_test` (no logout token; the one of the tenant deletion had a
+> mistake of its own then and was seen failing later, with the sink muted); there too
+> `suspending_a_tenant_reports_its_sessions_to_its_ssf_streams` (no event) and
+> `the_sessions_an_erasure_ends_are_reported_with_their_initiator` (`initiating_entity` null, N-022); in `ssf_session_sink_test`
+> `a_revocation_names_the_session_ids_its_relying_parties_hold` (only the live id, A-04). The two exceptions passed before and after.
+> **Not foreseen.** Participants outlive the session row, so they are taken after the delete and not before it. A refresh
+> refused after it consumed the session ended one that no revocation found: it reports it itself. Most doors are on no
+> issuer's path, so the record now keeps the issuer the client signed in under.
+
+**Origin:** F-08, F-19, M-5, A-04. **Where:** axiam. **Size:** L. **Model:** Opus (one property across the session store, OAuth2, SSF and tenant lifecycle).
 
 **Do:** Add a back-channel-logout port to the session store beside the SSF sink. Read the participants **before** the delete and send after the commit; a failed delivery never fails the revocation. Pass an explicit reason, so that the documented exceptions stay silent and `end_session` and SAML logout do not send twice. On tenant suspension collect (session, user) pairs before the status write, also when the revocation feed is off. Use the tenant's issuer in the logout token. Bound the fan-out for tenant-wide revocations.
 

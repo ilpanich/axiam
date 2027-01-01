@@ -106,6 +106,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Accept-Encoding: identity`, before the body is read. A small compressed body could expand far beyond the
   size limits before sign-in. The `compress-brotli`, `compress-gzip` and `compress-zstd` features of
   actix-web are removed. A client or gateway that compresses request bodies (SCIM included) has to stop.
+- Relying parties get a back-channel logout wherever a session ends. It was sent only after
+  `/oauth2/end_session` with a signed hint and SAML logout, so an application kept its own session when an
+  administrator disabled, locked or deleted the user, after a password or MFA reset, a logout through the API, a
+  SCIM or directory deactivation, an erasure request and the suspension or deletion of a tenant. Still silent: a
+  sign-out confirmed on AXIAM's page without a signed hint, and the replay of a used refresh token. Delivery is
+  queued per application. Adds a schema migration; see the
+  [upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100).
+- SSF `session-revoked` events and the revocation feed name every `sid` that applications hold of an ended session.
+  After a console refresh they named only the session's new id, which no application knew. The suspension of a
+  tenant now sends the events, and those of an erasure request say who asked for it.
 - The consent page of a self-registered or metadata-document application now says that allowing it lets it
   use AXIAM itself in the person's name, with their permissions, whatever scopes are listed. The
   documentation of the audience interlock (D3) says the same: a client that sends no `resource` gets an

@@ -581,8 +581,8 @@ async fn resolve_participants<C: Connection + Clone>(
     Ok(rows)
 }
 
-/// End `sessions` — back-channel logout to their OIDC clients, then
-/// `AuthService::logout`, which feeds the revocation feed — and plan the chain
+/// End `sessions` through `AuthService::logout`, which also tells their OIDC
+/// clients and feeds the revocation feed, and plan the chain
 /// that tells every **other** SP of those sessions (D-39). Revokes first.
 ///
 /// `Err` is the page to answer with when a session could not be revoked —
@@ -596,16 +596,10 @@ async fn end_sessions<C: Connection + Clone>(
 ) -> Result<SamlLogoutRun, Box<HttpResponse>> {
     let (state, tenant_id) = (cx.state, cx.tenant_id);
     let mut failed = false;
-    for (session_id, user_id) in sessions {
-        crate::handlers::oauth2::dispatch_backchannel_logout(
-            state,
-            tenant_id,
-            *session_id,
-            *user_id,
-            None,
-        )
-        .await;
-        if let Err(e) = state.auth_service.logout(tenant_id, *session_id).await {
+    for (session_id, _) in sessions {
+        if let Err(e) =
+            crate::handlers::oauth2::logout_and_tell(state, tenant_id, *session_id).await
+        {
             tracing::error!(error = %e, %tenant_id, session_id = %session_id,
                 "SAML SLO: could not revoke the session");
             failed = true;

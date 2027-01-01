@@ -9,17 +9,19 @@
 
 use std::sync::{Arc, Mutex};
 
+use axiam_core::models::oauth2_client::CreateSessionClient;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::session::{CreateSession, Session};
 use axiam_core::models::ssf::{Late, SessionRevocationSink, SsfFuture};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::CreateUser;
 use axiam_core::repository::{
-    OrganizationRepository, SessionRepository, TenantRepository, UserRepository,
+    OrganizationRepository, SessionClientRepository, SessionRepository, TenantRepository,
+    UserRepository,
 };
 use axiam_db::repository::{
-    SurrealOrganizationRepository, SurrealRevokedSessionRepository, SurrealSessionRepository,
-    SurrealTenantRepository, SurrealUserRepository,
+    SurrealOrganizationRepository, SurrealRevokedSessionRepository, SurrealSessionClientRepository,
+    SurrealSessionRepository, SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_test_support::test_password;
 use chrono::{Duration, Utc};
@@ -271,4 +273,78 @@ async fn an_inactive_or_unbound_sink_changes_nothing() {
     let c = session(&db, tenant, user, Duration::days(1)).await;
     repo.invalidate(tenant, c.id).await.unwrap();
     assert_eq!(recording.calls(), vec![(tenant, user, vec![c.id])]);
+}
+
+/// A-04: after a console refresh the live row has a new id, while the relying
+/// parties hold the ids they joined under. A revocation names all of them, in
+/// one report, and the feed carries them; another sign-in stays unmentioned.
+#[tokio::test]
+async fn a_revocation_names_the_session_ids_its_relying_parties_hold() {
+    use axiam_core::revocation_feed::revocation_hash;
+    for bulk in [false, true] {
+        let (db, tenant, user) = setup().await;
+        let sink = Arc::new(Recording::default());
+        let first = session(&db, tenant, user, Duration::days(1)).await;
+        join(&db, &first).await;
+        join(&db, &first).await;
+        let live = rotated(&db, &first).await;
+        let other = session(&db, tenant, user, Duration::days(1)).await;
+        join(&db, &other).await;
+
+        let repo = repo_with(&db, &sink).with_revocation_feed(Duration::minutes(15));
+        if bulk {
+            repo.invalidate_user_sessions_except(tenant, user, other.id)
+                .await
+                .unwrap();
+        } else {
+            repo.invalidate(tenant, live.id).await.unwrap();
+        }
+
+        assert_eq!(
+            sink.calls(),
+            vec![(tenant, user, vec![live.id, first.id])],
+            "bulk: {bulk}"
+        );
+        let feed = SurrealRevokedSessionRepository::new(db.clone())
+            .list_live(Utc::now())
+            .await
+            .unwrap();
+        for (id, listed) in [(live.id, true), (first.id, true), (other.id, false)] {
+            assert_eq!(feed.contains(&revocation_hash(id)), listed, "{id}");
+        }
+    }
+}
+
+/// A relying party joins `session`.
+async fn join(db: &Handle, session: &Session) {
+    SurrealSessionClientRepository::new(db.clone())
+        .record(CreateSessionClient {
+            tenant_id: session.tenant_id,
+            session_id: session.id,
+            client_id: "rp".into(),
+            user_id: session.user_id,
+            issuer: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// What a console refresh leaves: the row replaced under the same lineage.
+async fn rotated(db: &Handle, session: &Session) -> Session {
+    let repo = SurrealSessionRepository::new(db.clone());
+    assert!(repo.consume(session.tenant_id, session.id).await.unwrap());
+    repo.create(CreateSession {
+        tenant_id: session.tenant_id,
+        user_id: session.user_id,
+        token_hash: Uuid::new_v4().simple().to_string(),
+        ip_address: None,
+        user_agent: None,
+        expires_at: session.expires_at,
+        authenticated_at: session.authenticated_at,
+        amr: Vec::new(),
+        browser_token_hash: None,
+        lineage_id: Some(session.lineage_id),
+    })
+    .await
+    .unwrap()
 }

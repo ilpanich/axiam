@@ -4742,6 +4742,17 @@
                   "mitigation": "Mitigated 2026-12-27 (hardening round after the audit of 2026-12-16, `claude_dev/security-next-round-plan.md`; model 2.50.0, ilpanich/axiam#1055, ilpanich/axiam#1056). **Unknown means ask.** The question is always asked for a client that registered itself, and a failed read asks instead of skipping. The page serves these clients and says that nobody has verified them. Tests: `dynamic_registration_test`, `oauth2_flow_test`. Residual: the page shows the client's id only, not the name it gave itself.",
                   "modelType": "STRIDE",
                   "number": 572
+                },
+                {
+                  "id": "b0c5a3de-5b0e-4f0d-9f53-2f7d3c1a0597",
+                  "title": "A session AXIAM ended goes on at the applications that joined it",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "type": "Elevation of privilege",
+                  "description": "An application that signs a person in through AXIAM keeps a session of its own. Back-channel logout is how it learns that the AXIAM session ended, but only an RP-initiated logout with a signed hint and SAML logout sent it. When an administrator disabled, locked or deleted an account, after a password or MFA reset, a logout through the API, a SCIM or directory deactivation or a tenant suspension, the applications heard nothing and went on serving the person, or the intruder the measure was aimed at. A suspension did not reach the SSF streams either. And after a console refresh the SSF event and the revocation feed named the session by an id that no application had ever seen.",
+                  "mitigation": "Mitigated 2027-01-01 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; TA-06, F-08, F-19, A-04, decision M-5). **The session store tells the relying parties, not the door.** Every repository path that ends sessions reports them through `axiam_core::session_end::BackchannelLogoutSink` once they are gone. Participation records are found by the session's lineage and removed as they are read, so two passes or two concurrent revocations send one logout per relying party and `sid`. Two ends are silent by decision and named by `SessionEnd`: a sign-out on the cookie hop (T-290, logout CSRF) and a refresh-token replay, which whoever holds a rotated token can cause. A refresh that is refused after it consumed the session reports it too. `LogoutDispatcher` sends through the SSRF-guarded fetch, from a bounded queue per client, with the token minted at send time under the issuer the client signed in under; a failed or slow delivery neither fails nor delays the revocation. SSF events and the revocation feed name the live id and every `sid` of the lineage, and a suspension reports to the SSF streams. Tests: `crates/axiam-api-rest/tests/backchannel_logout_doors_test.rs` (one per door, both exceptions, a relying party that hangs), `backchannel_logout::tests`, `crates/axiam-db/tests/ssf_session_sink_test.rs` `a_revocation_names_the_session_ids_its_relying_parties_hold`. Residual: delivery is best effort (three attempts, in memory, at most 10,000 waiting for ten minutes per client); a client that got its tokens through CIBA or the device grant is not a participant; a suspension or deletion reports sessions as read just before the write.",
+                  "modelType": "STRIDE",
+                  "number": 597
                 }
               ]
             }

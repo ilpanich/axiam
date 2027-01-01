@@ -199,8 +199,8 @@ changes nothing until it is answered.
 derived from the OP-session cookie. Another site can neither read nor compute
 it, so it cannot answer for the person; a wrong value ends nothing and asks
 again. A confirmed logout ends the browser's session and its refresh tokens. It
-sends **no** back-channel logout: telling the other relying parties is reserved
-for a signed hint.
+sends **no** back-channel logout: this page knows the browser, not that the
+person wants to leave the other applications.
 
 Until 1.8 AXIAM ended the browser's session without asking.
 
@@ -248,12 +248,42 @@ Four properties an RP must check, each because skipping it has a name:
 `jti` is the dedup key. Delivery is at-least-once, so a valid token can arrive
 twice — that is a retry, not an attack.
 
+### When it is sent
+
+Wherever a session ends before its time (since 1.10.0; until then only for
+`/oauth2/end_session` with a signed hint and for SAML logout):
+
+- a logout: `/oauth2/end_session` with a signed hint, `POST /api/v1/auth/logout`, SAML logout;
+- a user disabled, locked or deleted through the admin API, SCIM or a directory sync;
+- a password reset, an MFA reset, a password change (the user's other sessions);
+- an account-lock report, an erasure request;
+- a tenant suspended or deleted, an organization deleted;
+- an authorization code presented twice, which ends the session it was issued in;
+- a console refresh refused because the account or its tenant may not act any more.
+
+It is **not** sent when
+
+- the person signs out on AXIAM's own page without a signed hint (above);
+- a refresh token that was already used is presented again. This ends the
+  session, but whoever holds an old token can cause it;
+- a session simply expires.
+
+One session gives each relying party one logout token per `sid` it holds, also
+when AXIAM sweeps the sessions twice, as it does for a suspension.
+
 ### Who gets told
 
 Only clients that participated in the session. Participation is recorded when
 an authorization code is issued, which is the moment a client actually joins,
 and when the native sign-in grant creates a session for its client (D-N39), so
-a native app that registered a `backchannel_logout_uri` is told as well.
+a native app that registered a `backchannel_logout_uri` is told as well. A
+client that got its tokens through CIBA or the device grant is **not** recorded
+and not told: nobody signed in to it in a browser session. Its refresh tokens are
+revoked where the session's are.
+
+The token's `iss` is the issuer the client signed in under. A record from before
+1.10.0 does not say; the tenant's issuer is used for it, which is
+`{root}/t/{tenant_id}` with `AXIAM__AUTH__TENANT_ISSUER_PATHS` on.
 
 This is tracked in a `session_client` table rather than a column on the
 session, because one AXIAM session serves many RPs — that is what SSO is. A
@@ -271,13 +301,16 @@ the moment the request returns, whether or not any RP acknowledged; making
 logout synchronous on N external HTTP calls would make it a hostage to the
 least reliable RP.
 
-The fan-out is dispatched **before** the logout's own writes (the session
-delete and the refresh-token revocation). On the `500` path above the relying
-parties have therefore already been told the session ended while AXIAM still
-holds it. That is the conservative direction — an RP that drops its session
-early costs the user a sign-in, never access — and the retry that completes the
-logout sends them a second logout token (a new `jti`), which an RP handles as
-any repeated delivery.
+The fan-out starts **after** the session is gone. If the logout then fails on a
+later write and answers `500`, the relying parties may have been told already;
+the repeat tells only those that were not.
+
+Each client has a queue of its own, with up to 4 deliveries at a time, so a slow
+relying party delays nobody else. Suspending a large tenant can fill it: at most
+10,000 logouts wait for one client, and none longer than 10 minutes. What is
+over that is dropped with a warning in the log. The token is signed when it is
+sent, so its 120 seconds do not run in the queue. The queue is in memory: a
+restart loses what waits in it.
 
 Each client is POSTed its own token (`aud` names one client, so tokens are not
 interchangeable), with up to 3 attempts, 500 ms then 2 s backoff, 5 s per
@@ -354,8 +387,8 @@ WARN back-channel logout rejected by RP   client_id=… status=…  attempt=1
 The first is "we could not reach it"; the second is "we reached it and it said
 no". If an RP reports that it is never told about logouts, that pair of lines is
 the first thing to look at — and if *neither* appears, the fan-out never
-selected the client, which `back-channel logout fan-out computed` (DEBUG) breaks
-down by stage.
+selected the client, which `back-channel logouts queued` (DEBUG) shows per
+client.
 
 ## Discovery
 

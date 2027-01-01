@@ -173,6 +173,7 @@ async fn an_erasure_takes_the_export_jobs_and_session_participations_and_no_one_
                 session_id: Uuid::new_v4(),
                 client_id: "client".into(),
                 user_id: id,
+                issuer: None,
             })
             .await
             .unwrap();

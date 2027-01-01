@@ -32,6 +32,7 @@ use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::extractors::body::DeferredJson;
 use crate::read_or_return;
+use crate::ssf_emitter::{InitiatingEntity, with_cause};
 use crate::state::AppState;
 use axiam_authz::types::SubjectScope;
 
@@ -664,10 +665,17 @@ pub async fn request_account_delete<C: Connection + Clone>(
     // separate, subsequent call — not part of the D-14 strand-risk
     // transaction: a failure here leaves an unrevoked session, a lesser and
     // pre-existing concern, not an uncancellable purge.
-    state
-        .auth_service
-        .revoke_all_sessions(scope, target_id)
-        .await?;
+    // N-022: the events of these revocations name who asked for the erasure.
+    let initiator = if is_own_resource(&auth_user, target_id) {
+        InitiatingEntity::User
+    } else {
+        InitiatingEntity::Admin
+    };
+    with_cause(
+        Some(initiator),
+        state.auth_service.revoke_all_sessions(scope, target_id),
+    )
+    .await?;
 
     // Resolve org_id for the mail message.
     let org_id = match state.tenant_repo.get_by_id(scope).await {

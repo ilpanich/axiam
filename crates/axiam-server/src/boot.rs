@@ -1064,7 +1064,15 @@ where
         axiam_core::models::ssf::Late<dyn axiam_core::models::ssf::SsfSystemAccountSink>,
     > = Arc::default();
     let session_repo = SurrealSessionRepository::new(pool.handle_for_repo())
-        .with_revocation_sink(ssf_session_sink.clone());
+        .with_revocation_sink(ssf_session_sink.clone())
+        // M-5: and the relying parties that joined a session to the sender of
+        // back-channel logouts.
+        .with_logout_sink(Arc::new(
+            axiam_api_rest::backchannel_logout::LogoutDispatcher::new(
+                SurrealOAuth2ClientRepository::new(pool.handle_for_repo()),
+                config.auth.clone(),
+            ),
+        ));
     let session_repo = match revocation_feed_ttl {
         Some(ttl) => session_repo.with_revocation_feed(ttl),
         None => session_repo,

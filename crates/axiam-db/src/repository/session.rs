@@ -6,16 +6,19 @@ use axiam_core::models::session::{Amr, CreateSession, Session, SessionLineage};
 use axiam_core::models::ssf::SessionRevocationSink;
 use axiam_core::models::user::User;
 use axiam_core::repository::SessionRepository;
+use axiam_core::session_end::{BackchannelLogoutSink, EndedSession, RevokedSessions, SessionEnd};
 use chrono::{DateTime, Utc};
 use surrealdb::Connection;
 use surrealdb_types::SurrealValue;
 use uuid::Uuid;
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{CountRow, retry_on_write_conflict, take_first_or_not_found, thrown};
+use crate::repository::session_client::SurrealSessionClientRepository;
 use crate::repository::user::{UserRow, user_by_id_sql, user_in_tenant_from_rows};
 use crate::session_validation_cache::SessionValidationCache;
 
@@ -197,10 +200,36 @@ impl SessionRowWithId {
     }
 }
 
-/// The owner of a session a revocation just removed (G-5).
+/// What is reported of a session that ends.
+const ENDED_FIELDS: &str = "meta::id(id) AS record_id, user_id, lineage_id";
+
+/// A session a revocation removed, from the DELETE's own before-image: a session
+/// that two revocations race for is reported by the one that removed it.
 #[derive(Debug, SurrealValue)]
-struct RemovedSessionUser {
+struct EndedRow {
+    record_id: String,
     user_id: String,
+    #[surreal(default)]
+    lineage_id: Option<String>,
+}
+
+/// The [`EndedRow`]s of statement `index`. What does not decode is left out: the
+/// session is gone all the same, and the others are still reported.
+fn ended_sessions(result: &mut surrealdb::IndexedResults, index: usize) -> Vec<EndedSession> {
+    let rows: Vec<EndedRow> = result.take(index).unwrap_or_else(|error| {
+        tracing::error!(%error, "the sessions a revocation ended could not be read, so nobody is told");
+        Vec::new()
+    });
+    rows.into_iter()
+        .filter_map(|row| {
+            let session_id = Uuid::parse_str(&row.record_id).ok()?;
+            Some(EndedSession {
+                session_id,
+                lineage_id: decode_lineage(row.lineage_id.as_deref(), session_id).ok()?,
+                user_id: Uuid::parse_str(&row.user_id).ok()?,
+            })
+        })
+        .collect()
 }
 
 /// SurrealDB implementation of the Session repository.
@@ -219,9 +248,11 @@ pub struct SurrealSessionRepository<C: Connection> {
     revocation_feed_ttl: Option<chrono::Duration>,
     /// G-5 (D-52): where a revocation is reported as a CAEP `session-revoked`
     /// event, or `None` — the default — for a repository nothing listens to.
-    /// Called by the same three revocation paths as the feed, never by
-    /// `consume*` and never by expiry, and independent of the feed's switch.
+    /// Called by the revocation paths, as the feed is, never by `consume*` and
+    /// never by expiry, and independent of the feed's switch.
     revocation_sink: Option<Arc<dyn SessionRevocationSink>>,
+    /// M-5: who tells the relying parties that joined a session of its end.
+    logout_sink: Option<Arc<dyn BackchannelLogoutSink>>,
 }
 
 // Manual Clone impl (not derive): `#[derive(Clone)]` would add a `C: Clone`
@@ -237,6 +268,7 @@ impl<C: Connection> Clone for SurrealSessionRepository<C> {
             validation_cache: self.validation_cache.clone(),
             revocation_feed_ttl: self.revocation_feed_ttl,
             revocation_sink: self.revocation_sink.clone(),
+            logout_sink: self.logout_sink.clone(),
         }
     }
 }
@@ -249,6 +281,7 @@ impl<C: Connection> SurrealSessionRepository<C> {
             validation_cache: None,
             revocation_feed_ttl: None,
             revocation_sink: None,
+            logout_sink: None,
         }
     }
 
@@ -283,18 +316,20 @@ impl<C: Connection> SurrealSessionRepository<C> {
 
     /// Report revoked sessions to `sink` (G-5, D-52).
     ///
-    /// The sink hears of a revocation **after** it committed, from `invalidate`,
-    /// `invalidate_user_sessions` and `invalidate_user_sessions_except` only —
-    /// never from `consume` or `consume_by_token_hash` (a redemption is not a
-    /// revocation) and never from expiry. It does not depend on
-    /// [`Self::with_revocation_feed`]. Only when the sink [`is_active`]
-    /// does a revocation read the session's user to name it, so a repository
-    /// whose sink is not bound issues the queries it always did.
-    ///
-    /// [`is_active`]: SessionRevocationSink::is_active
+    /// The sink hears of a revocation **after** it committed, never from
+    /// `consume` or `consume_by_token_hash` (a redemption is not a revocation)
+    /// and never from expiry. It does not depend on
+    /// [`Self::with_revocation_feed`].
     #[must_use]
     pub fn with_revocation_sink(mut self, sink: Arc<dyn SessionRevocationSink>) -> Self {
         self.revocation_sink = Some(sink);
+        self
+    }
+
+    /// Tell the relying parties of ended sessions through `sink` (M-5).
+    #[must_use]
+    pub fn with_logout_sink(mut self, sink: Arc<dyn BackchannelLogoutSink>) -> Self {
+        self.logout_sink = Some(sink);
         self
     }
 
@@ -317,89 +352,112 @@ impl<C: Connection> SurrealSessionRepository<C> {
         sink.sessions_revoked(tenant_id, user_id, session_ids).await;
     }
 
-    /// Record that these sessions were revoked, if the feed is enabled.
+    /// Report sessions that are gone: to the revocation feed, to the relying
+    /// parties that joined them (unless `end` is an exception of M-5) and to the
+    /// SSF sink.
+    async fn report_ended(&self, tenant_id: Uuid, ended: &[EndedSession], end: SessionEnd) {
+        for revoked in self.publish_ended(tenant_id, ended, end).await {
+            self.notify_sink(tenant_id, revoked.user_id, &revoked.session_ids)
+                .await;
+        }
+    }
+
+    /// [`Self::report_ended`] without the SSF sink; returns what to tell it.
     ///
-    /// # Which delete paths call this, and which deliberately do not
+    /// A-04: a console refresh gives the session row a new id, while a relying
+    /// party's tokens keep the `sid` it joined under. The ids reported are
+    /// therefore the ended row's and those of the lineage's participants.
     ///
-    /// The three **revocation** paths do: `invalidate` (a logout, an
-    /// administrator ending a session), `invalidate_user_sessions` and
-    /// `invalidate_user_sessions_except` (a password or MFA reset). Those are
-    /// the events T-39 and T-143 are about — a role removal, an account
-    /// disable, a sign-out that an access token in flight does not hear about.
-    ///
-    /// `consume` and `consume_by_token_hash` do **not**. Those are single-use
-    /// redemptions of a handoff, where the session is being exchanged rather
-    /// than withdrawn, and publishing them would have a guard reject a token
-    /// whose own grant is proceeding normally. A feed that can produce a false
-    /// rejection is worse than the fifteen-minute window it narrows.
-    ///
-    /// # Why a failure here is not a failure of the revocation
-    ///
-    /// The revocation has already committed by the time this runs, and it is
-    /// effective on every REST request regardless — the session row is gone.
-    /// The feed is a **narrowing** of a residual window, not the control. So a
-    /// failed publish is logged at `warn` and swallowed: turning it into an
-    /// error would make a logout fail because an optional optimisation did,
-    /// which is exactly the wrong trade.
-    /// The ids of this user's live sessions, read **before** a bulk revocation
-    /// so the feed can name them (T-39/T-143).
-    ///
-    /// A separate read rather than decoding the `DELETE ... RETURN BEFORE`
-    /// images, for two reasons. The BEFORE image carries the record id in
-    /// SurrealDB's own record form rather than the `meta::id(id) AS record_id`
-    /// alias every row struct in this file expects, so decoding it would mean a
-    /// second row type whose only job is to be decoded differently. And this
-    /// runs **only when the feed is on**: a deployment that has not opted in
-    /// issues exactly the queries it issued before, which is the property that
-    /// makes the feature genuinely off.
-    ///
-    /// A session created between this read and the DELETE is missed by the
-    /// feed and revoked by the DELETE. That is the right way round: the
-    /// revocation is the control and the feed narrows a residual window, so a
-    /// missed entry costs one token lifetime — exactly what the deployment had
-    /// before the feed — while a spurious entry would cost a false rejection.
-    async fn live_session_ids_for_user(
+    /// Participation records outlive the session row, so they are read once it
+    /// is gone, and removed as they are read when the relying parties are told:
+    /// a second pass, or a revocation that runs at the same time, finds none.
+    /// A failure is logged; the sessions are revoked either way.
+    async fn publish_ended(
         &self,
         tenant_id: Uuid,
-        user_id: Uuid,
-        except: Option<Uuid>,
-    ) -> AxiamResult<Vec<Uuid>> {
-        if self.revocation_feed_ttl.is_none() && !self.sink_is_active() {
-            return Ok(Vec::new());
+        ended: &[EndedSession],
+        end: SessionEnd,
+    ) -> Vec<RevokedSessions> {
+        let logout_sink = self
+            .logout_sink
+            .as_ref()
+            .filter(|_| end.tells_relying_parties());
+        let wanted =
+            logout_sink.is_some() || self.revocation_feed_ttl.is_some() || self.sink_is_active();
+        if ended.is_empty() || !wanted {
+            return Vec::new();
         }
-        let mut result = self
-            .db
-            .current()
-            .query(
-                "SELECT meta::id(id) AS record_id FROM session \
-                 WHERE tenant_id = $tenant_id AND user_id = $user_id",
-            )
-            .bind(("tenant_id", tenant_id.to_string()))
-            .bind(("user_id", user_id.to_string()))
-            .await
-            .map_err(DbError::from)?
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let lineages: BTreeSet<Uuid> = ended.iter().map(|s| s.lineage_id).collect();
+        let lineages: Vec<Uuid> = lineages.into_iter().collect();
+        let clients = SurrealSessionClientRepository::new(self.db.clone());
+        let read = match logout_sink {
+            Some(_) => clients.take_for_lineages(tenant_id, &lineages).await,
+            None => clients.list_for_lineages(tenant_id, &lineages).await,
+        };
+        let participants = read.unwrap_or_else(|error| {
+            tracing::error!(
+                %tenant_id, %error, sessions = ended.len(),
+                "the relying parties of ended sessions could not be read and are not told"
+            );
+            Vec::new()
+        });
 
-        #[derive(Debug, SurrealValue)]
-        struct IdRow {
-            record_id: String,
+        let mut users: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+        for session in ended {
+            users
+                .entry(session.user_id)
+                .or_default()
+                .push(session.session_id);
         }
-        let rows: Vec<IdRow> = result.take(0).map_err(DbError::from)?;
-        Ok(rows
+        let owners: HashMap<Uuid, Uuid> = ended.iter().map(|s| (s.lineage_id, s.user_id)).collect();
+        for joined in &participants {
+            if let Some(ids) = owners
+                .get(&joined.lineage_id)
+                .and_then(|user| users.get_mut(user))
+                && !ids.contains(&joined.session_id)
+            {
+                ids.push(joined.session_id);
+            }
+        }
+        for session_ids in users.values() {
+            self.publish_revocations(session_ids).await;
+        }
+        if let Some(sink) = logout_sink
+            && !participants.is_empty()
+        {
+            sink.sessions_ended(tenant_id, participants).await;
+        }
+        users
             .into_iter()
-            .filter_map(|r| Uuid::parse_str(&r.record_id).ok())
-            .filter(|id| Some(*id) != except)
-            .collect())
+            .map(|(user_id, session_ids)| RevokedSessions {
+                user_id,
+                session_ids,
+            })
+            .collect()
+    }
+
+    /// Tell the relying parties of `lineage_id` that were not told yet: those of
+    /// a session that had expired before the logout that names it.
+    pub async fn tell_participants_of(&self, tenant_id: Uuid, lineage_id: Uuid) {
+        let Some(sink) = &self.logout_sink else {
+            return;
+        };
+        let clients = SurrealSessionClientRepository::new(self.db.clone());
+        match clients.take_for_lineages(tenant_id, &[lineage_id]).await {
+            Ok(left) if left.is_empty() => {}
+            Ok(left) => sink.sessions_ended(tenant_id, left).await,
+            Err(error) => tracing::error!(
+                %tenant_id, %error,
+                "the relying parties of a logout could not be read and are not told"
+            ),
+        }
     }
 
     /// Record that these sessions were revoked, if the feed is enabled.
     ///
     /// # Which delete paths call this, and which deliberately do not
     ///
-    /// The three **revocation** paths do: `invalidate` (a logout, an
-    /// administrator ending a session), `invalidate_user_sessions` and
-    /// `invalidate_user_sessions_except` (a password or MFA reset). Those are
+    /// The **revocation** paths do, through [`Self::publish_ended`]. Those are
     /// the events T-39 and T-143 are about — a role removal, an account
     /// disable, a sign-out that an access token in flight does not hear about.
     ///
@@ -452,47 +510,29 @@ impl<C: Connection> SurrealSessionRepository<C> {
         }
     }
 
-    /// The ids of every session of a tenant, read for the revocation feed —
-    /// empty when the feed is off. A read only: nothing is revoked.
+    /// Every session of a tenant. A read only: nothing is revoked.
     ///
-    /// For a caller whose revocation happens elsewhere, in a transaction that
-    /// does not publish to the feed: the tenant suspension (SA-13, QR1-5),
-    /// whose status write deletes the tenant's sessions atomically with the
-    /// status. It reads the ids first, then, once that write succeeded,
-    /// publishes them with [`Self::publish_session_revocations`].
+    /// For the tenant suspension (SA-13, QR1-5), whose status write deletes the
+    /// sessions atomically with the status and reports none of them. It reads
+    /// them first and hands them to [`Self::end_tenant_sessions`] once the write
+    /// succeeded.
     ///
     /// # Errors
     ///
     /// A datastore failure.
-    pub async fn tenant_session_ids_for_feed(&self, tenant_id: Uuid) -> AxiamResult<Vec<Uuid>> {
-        #[derive(Debug, SurrealValue)]
-        struct IdRow {
-            record_id: String,
-        }
-        if self.revocation_feed_ttl.is_none() {
-            return Ok(Vec::new());
-        }
+    pub async fn tenant_sessions(&self, tenant_id: Uuid) -> AxiamResult<Vec<EndedSession>> {
         let mut result = self
             .db
             .current()
-            .query("SELECT meta::id(id) AS record_id FROM session WHERE tenant_id = $tenant_id")
+            .query(format!(
+                "SELECT {ENDED_FIELDS} FROM session WHERE tenant_id = $tenant_id"
+            ))
             .bind(("tenant_id", tenant_id.to_string()))
             .await
             .map_err(DbError::from)?
             .check()
             .map_err(|e| DbError::Migration(e.to_string()))?;
-        let rows: Vec<IdRow> = result.take(0).map_err(DbError::from)?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| Uuid::parse_str(&r.record_id).ok())
-            .collect())
-    }
-
-    /// Publish already-revoked sessions to the revocation feed (a no-op when
-    /// it is off). Best effort, as every publish to the feed is — see
-    /// `publish_revocations`.
-    pub async fn publish_session_revocations(&self, session_ids: &[Uuid]) {
-        self.publish_revocations(session_ids).await;
+        Ok(ended_sessions(&mut result, 0))
     }
 
     /// Revoke every session of a tenant — the first step of a tenant deletion
@@ -500,11 +540,9 @@ impl<C: Connection> SurrealSessionRepository<C> {
     ///
     /// The bulk counterpart of `invalidate_user_sessions`: the rows go, the
     /// validity cache forgets the tenant (before the check, for the reason
-    /// `invalidate` gives), and the revocation feed, when it is on, names every
-    /// session it removed, so a resource server reading the feed refuses the
-    /// tenant's access tokens before they expire. The SSF sink is not told:
-    /// the tenant's streams are removed in the same request, so no receiver
-    /// is left to hear it.
+    /// `invalidate` gives), the revocation feed, when it is on, names every
+    /// session it removed, and the relying parties are told. The SSF sink is
+    /// not: the tenant's streams are removed in the same request.
     ///
     /// Returns the number of sessions removed.
     ///
@@ -512,37 +550,41 @@ impl<C: Connection> SurrealSessionRepository<C> {
     ///
     /// A datastore failure, including a statement-level one (OBS-3).
     pub async fn invalidate_tenant_sessions(&self, tenant_id: Uuid) -> AxiamResult<u64> {
-        #[derive(Debug, SurrealValue)]
-        struct IdRow {
-            record_id: String,
-        }
-        // The ids are read only when the feed will publish them; the DELETE
-        // counts what it removed either way.
-        let to_publish: Vec<Uuid> = if self.revocation_feed_ttl.is_some() {
-            let mut result = self
-                .db
-                .current()
-                .query("SELECT meta::id(id) AS record_id FROM session WHERE tenant_id = $tenant_id")
-                .bind(("tenant_id", tenant_id.to_string()))
-                .await
-                .map_err(DbError::from)?
-                .check()
-                .map_err(|e| DbError::Migration(e.to_string()))?;
-            let rows: Vec<IdRow> = result.take(0).map_err(DbError::from)?;
-            rows.into_iter()
-                .filter_map(|r| Uuid::parse_str(&r.record_id).ok())
-                .collect()
-        } else {
-            Vec::new()
-        };
+        self.end_tenant_sessions(tenant_id, Vec::new()).await.1
+    }
 
+    /// [`Self::invalidate_tenant_sessions`], reporting the sessions in
+    /// `already_ended` too. Also returns what a suspension, which keeps the
+    /// tenant's SSF streams, has to tell them; it stands when the second value is
+    /// an error.
+    pub async fn end_tenant_sessions(
+        &self,
+        tenant_id: Uuid,
+        already_ended: Vec<EndedSession>,
+    ) -> (Vec<RevokedSessions>, AxiamResult<u64>) {
+        let mut revoked = self
+            .publish_ended(tenant_id, &already_ended, SessionEnd::Revoked)
+            .await;
+        match self.delete_tenant_sessions(tenant_id).await {
+            Ok(ended) => {
+                revoked.extend(
+                    self.publish_ended(tenant_id, &ended, SessionEnd::Revoked)
+                        .await,
+                );
+                (revoked, Ok(ended.len() as u64))
+            }
+            Err(e) => (revoked, Err(e)),
+        }
+    }
+
+    async fn delete_tenant_sessions(&self, tenant_id: Uuid) -> AxiamResult<Vec<EndedSession>> {
         let result = self
             .db
             .current()
-            .query(
-                "SELECT count() AS total FROM session WHERE tenant_id = $tenant_id GROUP ALL; \
-                 DELETE session WHERE tenant_id = $tenant_id",
-            )
+            .query(format!(
+                "LET $ended = (DELETE session WHERE tenant_id = $tenant_id RETURN BEFORE); \
+                 SELECT {ENDED_FIELDS} FROM $ended"
+            ))
             .bind(("tenant_id", tenant_id.to_string()))
             .await
             .map_err(DbError::from)?;
@@ -555,10 +597,7 @@ impl<C: Connection> SurrealSessionRepository<C> {
         let mut result = result
             .check()
             .map_err(|e| DbError::Migration(e.to_string()))?;
-        let counted: Vec<crate::helpers::CountRow> = result.take(0).map_err(DbError::from)?;
-
-        self.publish_revocations(&to_publish).await;
-        Ok(counted.first().map_or(0, |r| r.total))
+        Ok(ended_sessions(&mut result, 1))
     }
 
     /// Is the session behind an access token still usable, by `user_id`, the
@@ -1197,23 +1236,31 @@ impl<C: Connection> SessionRepository for SurrealSessionRepository<C> {
     }
 
     async fn invalidate(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {
-        // G-5 (D-52): with an active sink the DELETE also says whose session it
-        // was, in the same statement (no extra read, and no window in which the
-        // row is gone before it is read). Without one this is the query it
-        // always was.
-        let want_user = self.sink_is_active();
-        let query = if want_user {
-            "LET $removed = (DELETE type::record('session', $id) \
-                 WHERE tenant_id = $tenant_id RETURN BEFORE); \
-             SELECT user_id FROM $removed"
-        } else {
-            "DELETE type::record('session', $id) \
-             WHERE tenant_id = $tenant_id"
+        self.invalidate_for(tenant_id, id, SessionEnd::Revoked)
+            .await
+    }
+
+    async fn report_unreplaced(&self, session: &Session) {
+        let ended = EndedSession {
+            session_id: session.id,
+            lineage_id: session.lineage_id,
+            user_id: session.user_id,
         };
+        self.report_ended(session.tenant_id, &[ended], SessionEnd::Revoked)
+            .await;
+    }
+
+    async fn invalidate_for(&self, tenant_id: Uuid, id: Uuid, end: SessionEnd) -> AxiamResult<()> {
+        // The DELETE also says whose session it was, in the same request: no
+        // window in which the row is gone before it is read.
         let result = self
             .db
             .current()
-            .query(query)
+            .query(format!(
+                "LET $ended = (DELETE type::record('session', $id) \
+                     WHERE tenant_id = $tenant_id RETURN BEFORE); \
+                 SELECT {ENDED_FIELDS} FROM $ended"
+            ))
             .bind(("id", id.to_string()))
             .bind(("tenant_id", tenant_id.to_string()))
             .await
@@ -1237,28 +1284,17 @@ impl<C: Connection> SessionRepository for SurrealSessionRepository<C> {
         // the *statement* level still returns `Ok` from the `.await` — only
         // `.check()` surfaces it. Without this, logout / password-reset session
         // revocation / MFA reset were told "revoked" when nothing was deleted.
-        // No `take()` here, so no deserialization is involved: this can only
-        // fail when the statement itself did.
         let mut result = result
             .check()
             .map_err(|e| DbError::Migration(e.to_string()))?;
 
-        // T-39/T-143, after the check: a revocation that did not happen must
-        // not be published as one.
-        self.publish_revocations(&[id]).await;
-
-        // G-5 (D-52), likewise after the check, and only for a session that
-        // was really there: a logout of one already gone revoked nothing.
-        if want_user {
-            let removed: Vec<RemovedSessionUser> = result.take(1).unwrap_or_default();
-            if let Some(user_id) = removed
-                .first()
-                .and_then(|row| Uuid::parse_str(&row.user_id).ok())
-            {
-                self.notify_sink(tenant_id, user_id, &[id]).await;
-            }
+        // After the check: a revocation that did not happen must not be reported
+        // as one. Only the feed hears of a session that was already gone.
+        let ended = ended_sessions(&mut result, 1);
+        if ended.is_empty() {
+            self.publish_revocations(&[id]).await;
         }
-
+        self.report_ended(tenant_id, &ended, end).await;
         Ok(())
     }
 
@@ -1369,6 +1405,18 @@ impl<C: Connection> SessionRepository for SurrealSessionRepository<C> {
         user_id: Uuid,
         except: Option<Uuid>,
     ) -> AxiamResult<u64> {
+        self.invalidate_lineage_for(tenant_id, lineage_id, user_id, except, SessionEnd::Revoked)
+            .await
+    }
+
+    async fn invalidate_lineage_for(
+        &self,
+        tenant_id: Uuid,
+        lineage_id: Uuid,
+        user_id: Uuid,
+        except: Option<Uuid>,
+        end: SessionEnd,
+    ) -> AxiamResult<u64> {
         // #844 — the live rows of the lineage: those that recorded it, and the
         // lineage's first row, whose id *is* the key (and which carries no
         // stored lineage if it was written before v115). Each is then ended by
@@ -1407,7 +1455,7 @@ impl<C: Connection> SessionRepository for SurrealSessionRepository<C> {
             if Some(id) == except || !ended.insert(id) {
                 continue;
             }
-            self.invalidate(tenant_id, id).await?;
+            self.invalidate_for(tenant_id, id, end).await?;
         }
         Ok(ended.len() as u64)
     }
@@ -1519,15 +1567,14 @@ impl<C: Connection> SessionRepository for SurrealSessionRepository<C> {
     }
 
     async fn invalidate_user_sessions(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<()> {
-        // T-39/T-143, read before the DELETE — see `live_session_ids_for_user`.
-        // Empty, and free, when the feed is off.
-        let to_publish = self
-            .live_session_ids_for_user(tenant_id, user_id, None)
-            .await?;
         let result = self
             .db
             .current()
-            .query("DELETE session WHERE tenant_id = $tenant_id AND user_id = $user_id")
+            .query(format!(
+                "LET $ended = (DELETE session \
+                     WHERE tenant_id = $tenant_id AND user_id = $user_id RETURN BEFORE); \
+                 SELECT {ENDED_FIELDS} FROM $ended"
+            ))
             .bind(("tenant_id", tenant_id.to_string()))
             .bind(("user_id", user_id.to_string()))
             .await
@@ -1543,13 +1590,13 @@ impl<C: Connection> SessionRepository for SurrealSessionRepository<C> {
 
         // OBS-3: propagate a statement-level DELETE failure instead of
         // reporting a revocation that may not have happened.
-        result
+        let mut result = result
             .check()
             .map_err(|e| DbError::Migration(e.to_string()))?;
 
-        self.publish_revocations(&to_publish).await;
-        self.notify_sink(tenant_id, user_id, &to_publish).await;
-
+        let ended = ended_sessions(&mut result, 1);
+        self.report_ended(tenant_id, &ended, SessionEnd::Revoked)
+            .await;
         Ok(())
     }
 
@@ -1559,19 +1606,13 @@ impl<C: Connection> SessionRepository for SurrealSessionRepository<C> {
         user_id: Uuid,
         current_session_id: Uuid,
     ) -> AxiamResult<u64> {
-        // T-39/T-143: which sessions this is about to revoke, minus the one
-        // it deliberately keeps. Empty, and free, when the feed is off.
-        let to_publish = self
-            .live_session_ids_for_user(tenant_id, user_id, Some(current_session_id))
-            .await?;
-
         // DELETE all sessions for this user in this tenant EXCEPT the
         // current one (identified by its record ID). RETURN BEFORE gives us
-        // the deleted rows so we can count them.
+        // the deleted rows so we can count and report them.
         let result = self
             .db
             .current()
-            .query(
+            .query(format!(
                 // SR16-1: the kept session is the one the caller deliberately
                 // continues with after a credential change, and it must still
                 // be able to rotate its refresh token. It therefore takes the
@@ -1589,13 +1630,14 @@ impl<C: Connection> SessionRepository for SurrealSessionRepository<C> {
                          type::record('user', $user_id) \
                          WHERE tenant_id = $tenant_id)[0] ?? 0 \
                    WHERE tenant_id = $tenant_id AND user_id = $user_id; \
-                 DELETE session \
+                 LET $ended = (DELETE session \
                  WHERE tenant_id = $tenant_id \
                    AND user_id = $user_id \
                    AND id != type::record('session', $current_session_id) \
-                 RETURN BEFORE; \
+                 RETURN BEFORE); \
+                 SELECT {ENDED_FIELDS} FROM $ended; \
                  COMMIT TRANSACTION",
-            )
+            ))
             .bind(("tenant_id", tenant_id.to_string()))
             .bind(("user_id", user_id.to_string()))
             .bind(("current_session_id", current_session_id.to_string()))
@@ -1604,7 +1646,7 @@ impl<C: Connection> SessionRepository for SurrealSessionRepository<C> {
 
         // I6: same set, minus the session the caller deliberately kept.
         //
-        // Ordered before `take(2)` for the same reason as `consume` — the
+        // Ordered before the decoding for the same reason as `consume` — the
         // DELETE is already committed once the `.await` returns, so a
         // deserialize failure of the BEFORE image must not be able to strand a
         // positive cache entry for a session that no longer exists
@@ -1619,11 +1661,11 @@ impl<C: Connection> SessionRepository for SurrealSessionRepository<C> {
             .check()
             .map_err(|e| DbError::Migration(e.to_string()))?;
 
-        // BEGIN=0, UPDATE=1, DELETE=2.
-        let deleted: Vec<SessionRow> = result.take(2).map_err(DbError::from)?;
-        self.publish_revocations(&to_publish).await;
-        self.notify_sink(tenant_id, user_id, &to_publish).await;
-        Ok(deleted.len() as u64)
+        // BEGIN=0, UPDATE=1, LET=2, SELECT=3.
+        let ended = ended_sessions(&mut result, 3);
+        self.report_ended(tenant_id, &ended, SessionEnd::Revoked)
+            .await;
+        Ok(ended.len() as u64)
     }
 
     async fn list_by_user(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<Vec<Session>> {

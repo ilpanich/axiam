@@ -285,7 +285,13 @@ fn world_state(
         Some(PairwiseKey::new(runtime_bytes())),
     ));
     let session_repo = SurrealSessionRepository::new(db.clone())
-        .with_revocation_feed(chrono::Duration::seconds(900));
+        .with_revocation_feed(chrono::Duration::seconds(900))
+        .with_logout_sink(Arc::new(
+            axiam_api_rest::backchannel_logout::LogoutDispatcher::new(
+                axiam_db::repository::SurrealOAuth2ClientRepository::new(db.clone()),
+                auth.clone(),
+            ),
+        ));
     state.auth_service = axiam_auth::service::AuthService::new(
         SurrealUserRepository::new(db.clone()),
         session_repo.clone(),
@@ -1426,6 +1432,7 @@ async fn back_channel_logout_is_dispatched_to_oidc_rps_bound_to_the_session() {
             session_id: session,
             client_id: client.client_id.clone(),
             user_id,
+            issuer: None,
         })
         .await
         .unwrap();

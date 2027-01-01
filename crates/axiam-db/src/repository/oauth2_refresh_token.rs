@@ -1543,6 +1543,7 @@ mod tests {
                 session_id: second.id,
                 client_id: "oa_rp".into(),
                 user_id,
+                issuer: None,
             })
             .await
             .unwrap();

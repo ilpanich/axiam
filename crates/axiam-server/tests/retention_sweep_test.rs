@@ -514,6 +514,7 @@ impl Sessions {
                 session_id: session,
                 client_id: name.into(),
                 user_id: Uuid::new_v4(),
+                issuer: None,
             })
             .await
             .unwrap();

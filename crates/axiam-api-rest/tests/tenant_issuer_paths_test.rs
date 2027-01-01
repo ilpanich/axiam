@@ -991,6 +991,7 @@ async fn the_logout_token_iss_is_the_tenant_issuer() {
             session_id,
             client_id: f.a.client_id.clone(),
             user_id: f.a.user_id,
+            issuer: None,
         })
         .await
         .unwrap();

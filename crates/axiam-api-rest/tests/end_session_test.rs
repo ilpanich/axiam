@@ -878,6 +878,7 @@ async fn ending_a_session_clears_its_participation_rows() {
             session_id: session,
             client_id: f.client_id.clone(),
             user_id: f.user_id,
+            issuer: None,
         })
         .await
         .unwrap();
@@ -917,6 +918,7 @@ async fn a_hint_from_before_a_console_refresh_ends_the_live_sso_session() {
             session_id: first,
             client_id: f.client_id.clone(),
             user_id: f.user_id,
+            issuer: None,
         })
         .await
         .unwrap();

@@ -1435,7 +1435,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
       { type: "h", id: "logout", text: "Single logout" },
       {
         type: "p",
-        text: "AXIAM records, for each sign-on, which SP was given which `NameID` and `SessionIndex`. A `LogoutRequest` is honoured only if it is signed by the certificate registered for that SP and names a session that SP really holds. AXIAM then **revokes the whole AXIAM session first** — back-channel logout to its OIDC clients, then the ordinary revocation, which also reaches the revocation feed — and only then walks the browser through the other SPs, each with a signed request, one at a time. A chain that stalls midway never leaves an AXIAM session alive; the initiating SP is told `Success`, or `PartialLogout` if some SP could not be reached.",
+        text: "AXIAM records, for each sign-on, which SP was given which `NameID` and `SessionIndex`. A `LogoutRequest` is honoured only if it is signed by the certificate registered for that SP and names a session that SP really holds. AXIAM then **revokes the whole AXIAM session first** — which also tells its OIDC clients by back-channel logout and reaches the revocation feed — and only then walks the browser through the other SPs, each with a signed request, one at a time. A chain that stalls midway never leaves an AXIAM session alive; the initiating SP is told `Success`, or `PartialLogout` if some SP could not be reached.",
       },
       {
         type: "warn",
@@ -1732,7 +1732,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
         rows: [
           [
             "`session-revoked`",
-            "A session is ended by logout, by an administrator, or by policy. One SET per session id, naming the session as well as the person.",
+            "A session is ended by logout, by an administrator, by policy, or by the suspension of its tenant. One SET per session id, naming the session as well as the person. A session the console refreshed has more than one id: the current one and each `sid` that an application still holds.",
             "A session simply **expires**; a refresh token is revoked (RFC 7009), which is not a session revocation; a token is redeemed. It does not depend on `revocation_feed_enabled`.",
           ],
           [

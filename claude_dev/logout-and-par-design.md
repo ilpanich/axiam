@@ -97,7 +97,7 @@ See `docs/api/logout.md`, "When the person is asked".
 ## 2. Back-channel logout (OIDC Back-Channel Logout 1.0)
 
 When a session ends — by RP-initiated logout, by `/api/v1/auth/logout`, by
-admin revocation, by user deletion — every client that participated in that
+admin revocation, by user deletion, by the suspension of its tenant — every client that participated in that
 session and has a `backchannel_logout_uri` receives:
 
 ```
@@ -167,6 +167,15 @@ gone from AXIAM the moment the request returns, whether or not any RP
 acknowledged. Making logout synchronous on N external HTTP calls would make the
 feature a hostage to the least reliable RP — one hung endpoint would hang the
 user's logout.
+
+**Amended 2027-01-01 (TA-06, F-08, M-5).** Until 1.10.0 only `end_session` and
+SAML logout sent it. Now the session store does, through the port
+`axiam_core::session_end::BackchannelLogoutSink`, so no door can forget it. The
+store removes the participation records of an ended lineage and hands them to the
+port: whoever removes a record sends its logout, which makes it one per relying
+party when two passes or two revocations meet. `SessionEnd` names the two
+exceptions. The sender (`axiam_api_rest::backchannel_logout::LogoutDispatcher`)
+queues per client and mints at send time; its bounds are in `docs/api/logout.md`.
 
 ### Which clients get told
 

@@ -20,6 +20,7 @@ use axiam_core::repository::{
     AuditLogRepository, AuthorizationCodeRepository, ClientLookup, OAuth2ClientRepository,
     RefreshTokenRepository, ServiceAccountRepository, TenantRepository, UserRepository,
 };
+use axiam_core::session_end::SessionEnd;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -1364,7 +1365,11 @@ where
             };
         };
 
-        let invalidated = match self.session_repo.invalidate(tenant_id, session_id).await {
+        let invalidated = match self
+            .session_repo
+            .invalidate_for(tenant_id, session_id, SessionEnd::RefreshTokenReplay)
+            .await
+        {
             Ok(()) => true,
             Err(e) => {
                 tracing::error!(

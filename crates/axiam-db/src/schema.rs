@@ -833,6 +833,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "federation_saml_issuer_and_acs",
         sql: SCHEMA_V160,
     },
+    Migration {
+        version: 161,
+        name: "session_client_issuer",
+        sql: SCHEMA_V161,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -7051,6 +7056,17 @@ DEFINE FIELD IF NOT EXISTS enforce_idp_issuer ON TABLE federation_config TYPE op
 DEFINE FIELD IF NOT EXISTS extra_acs_urls ON TABLE federation_config TYPE option<array<string>>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v161 — F-08: the issuer a relying party signed in under
+// -----------------------------------------------------------------------
+//
+// Its logout token must name that issuer, and most of the doors that end a
+// session are not on an issuer's path. Optional, no backfill: for an older
+// record the tenant's issuer is used.
+const SCHEMA_V161: &str = "\
+DEFINE FIELD IF NOT EXISTS issuer ON TABLE session_client TYPE option<string>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7108,6 +7124,14 @@ mod tests {
             "DEFINE FIELD IF NOT EXISTS callback_url_mode ON TABLE federation_config \
              TYPE option<string>;\n"
         );
+    }
+
+    /// F-08 — v161 adds one optional field.
+    #[test]
+    fn v161_is_additive() {
+        assert!(is_additive(SCHEMA_V161));
+        assert_eq!(SCHEMA_V161.matches(';').count(), 1);
+        assert!(SCHEMA_V161.contains("ON TABLE session_client TYPE option<string>;"));
     }
 
     /// #1106 — v151 adds one optional field.
@@ -9788,8 +9812,9 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&160),
-            "v160 is the newest migration (V-06 and V-05: the SAML IdP entity ID and extra ACS URLs on \
+            Some(&161),
+            "v161 is the newest migration (F-08: the optional `session_client.issuer`, additive, no backfill); \
+             v160 was (V-06 and V-05: the SAML IdP entity ID and extra ACS URLs on \
              `federation_config`, additive, no backfill); \
              v159 was (F-17: the data step that cleans the audit log up \
              after earlier erasures; its statement is a no-op); \

@@ -64,6 +64,7 @@ use actix_web::http::header;
 use actix_web::{HttpResponse, web};
 use axiam_core::error::AxiamError;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
+use axiam_core::models::ssf::SessionRevocationSink as _;
 use axiam_core::models::tenant::{CreateTenant, Tenant, TenantKind, TenantStatus, UpdateTenant};
 use axiam_core::repository::{
     AuditLogFilter, AuditLogRepository, PaginatedResult, Pagination, TenantRepository,
@@ -82,6 +83,7 @@ use crate::extractors::body::DeferredJson;
 use crate::handlers::gdpr::write_audit_with_dead_letter;
 use crate::permissions::PERMISSION_REGISTRY;
 use crate::read_or_return;
+use crate::ssf_emitter::{InitiatingEntity, with_cause};
 use crate::state::AppState;
 use axiam_authz::types::SubjectScope;
 
@@ -706,36 +708,40 @@ pub async fn update<C: Connection + Clone>(
     // suspend must leave an active tenant's users signed in.
     //
     // The status write itself revokes every session and refresh token of the
-    // tenant in its own transaction, atomically with the status. The session
-    // ids are read first (a read, no revocation) only so they can be published
-    // to the revocation feed afterwards, which the transaction does not do;
-    // then the repositories' own passes drop the validity cache and catch a
+    // tenant in its own transaction, atomically with the status, and reports
+    // none of them. So the sessions are read first (a read, no revocation) and
+    // reported afterwards: to the revocation feed, to the relying parties that
+    // joined them (F-08) and to the tenant's SSF streams, which it keeps (F-19).
+    // The repositories' own passes then drop the validity cache and catch a
     // session or token written after the commit. A session written between
     // the read and the commit is revoked by the transaction itself but is not
-    // published to the feed, which never saw it; the per-request tenant check
+    // reported, as nobody saw it; the per-request tenant check
     // at every door refuses it all the same. A failure
     // after the commit leaves the tenant suspended and revoked, and repeating
     // the PUT repeats the passes. Its data stays, and the caller — an
     // organization principal, whose own tenant this is not — keeps reading it
     // and can set it back to `Active`; sign-in then needs a new session.
-    let revoked_sessions = if suspends {
-        state
-            .session_repo
-            .tenant_session_ids_for_feed(path.tenant_id)
-            .await?
+    let sessions = if suspends {
+        state.session_repo.tenant_sessions(path.tenant_id).await?
     } else {
         Vec::new()
     };
     let tenant = state.tenant_repo.update(path.tenant_id, body).await?;
     if suspends {
-        state
+        let (revoked, second_pass) = state
             .session_repo
-            .publish_session_revocations(&revoked_sessions)
+            .end_tenant_sessions(path.tenant_id, sessions)
             .await;
-        state
-            .session_repo
-            .invalidate_tenant_sessions(path.tenant_id)
-            .await?;
+        // In the background, one user after the other: a tenant may have many.
+        let (emitter, tenant_id) = (state.ssf.emitter.clone(), path.tenant_id);
+        actix_web::rt::spawn(with_cause(Some(InitiatingEntity::Admin), async move {
+            for user in revoked {
+                emitter
+                    .sessions_revoked(tenant_id, user.user_id, &user.session_ids)
+                    .await;
+            }
+        }));
+        second_pass?;
         state
             .refresh_token_repo
             .revoke_all_for_tenant(path.tenant_id)

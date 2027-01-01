@@ -2,6 +2,10 @@
 //!
 //! When a session ends, every client that participated in it and registered a
 //! `backchannel_logout_uri` receives a POST carrying a signed logout token.
+//! The session store reports the end through [`LogoutDispatcher`], so every door
+//! that ends a session tells them (M-5), except a sign-out confirmed on the
+//! cookie hop and a refresh-token replay
+//! ([`SessionEnd`](axiam_core::session_end::SessionEnd)).
 //!
 //! # Delivery is best-effort and never blocks the logout
 //!
@@ -43,12 +47,21 @@
 //! | a `3xx` | failed attempt, retried, never followed |
 //! | anything else, a timeout, a refused address, no connection | failed attempt, retried |
 
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-use axiam_core::models::oauth2_client::OAuth2Client;
+use axiam_auth::config::AuthConfig;
+use axiam_core::models::oauth2_client::{OAuth2Client, SessionClient};
+use axiam_core::repository::OAuth2ClientRepository;
+use axiam_core::session_end::BackchannelLogoutSink;
 use axiam_federation::ssrf;
+use futures::StreamExt;
 use tracing::{debug, warn};
+use uuid::Uuid;
 
 /// Whether delivery may reach a non-public address. `false` unless
 /// [`admit_private_networks_for_tests`] was called, which nothing outside the
@@ -136,7 +149,7 @@ pub fn select_targets(
 /// POST one logout token, retrying a bounded number of times.
 ///
 /// One guarded, non-redirecting hop per attempt (R101W2-04). `allow_private` is
-/// `false` in production; [`deliver_all`] passes the test seam's value.
+/// `false` in production; the dispatcher passes the test seam's value.
 ///
 /// Returns `true` if some attempt got a 2xx. Never panics and never propagates:
 /// the caller is a detached task whose failure must not affect the logout that
@@ -209,15 +222,229 @@ pub async fn deliver_one(delivery: &LogoutDelivery, allow_private: bool) -> bool
     false
 }
 
-/// Fan out to every target. Intended to be spawned, not awaited by a handler.
-pub async fn deliver_all(deliveries: Vec<LogoutDelivery>) {
-    let allow_private = ADMIT_PRIVATE_FOR_TESTS.load(Ordering::SeqCst);
-    for delivery in &deliveries {
-        // Sequential rather than concurrent: the list is one user's RPs, so it
-        // is small, and a slow RP delaying the next one costs nothing that
-        // matters — the user is already logged out.
-        deliver_one(delivery, allow_private).await;
+/// Deliveries to one client at a time. A suspended tenant may owe it thousands.
+const PARALLEL_PER_CLIENT: usize = 4;
+
+/// Logouts waiting for one client. Beyond it the newest are dropped, and logged.
+const MAX_WAITING_PER_CLIENT: usize = 10_000;
+
+/// How long a logout may wait for its turn. A client that answers slowly must not
+/// receive session-termination commands hours later.
+const MAX_WAIT: Duration = Duration::from_secs(600);
+
+/// One logout on its way to one client. The token is minted when it is sent: its
+/// lifetime is shorter than the queue may take.
+struct Waiting {
+    client: Arc<OAuth2Client>,
+    session_id: Uuid,
+    user_id: Uuid,
+    issuer: String,
+    since: Instant,
+}
+
+type ClientKey = (Uuid, String);
+
+/// What waits for each client, by tenant and `client_id`. A key is present while
+/// a task sends its logouts. The lock is held to move entries, never to send.
+#[derive(Default)]
+struct Queues(Mutex<HashMap<ClientKey, VecDeque<Waiting>>>);
+
+impl Queues {
+    fn lock(&self) -> MutexGuard<'_, HashMap<ClientKey, VecDeque<Waiting>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// Queue `logouts`. `true` when nobody sends for this client yet.
+    fn push(&self, key: &ClientKey, logouts: Vec<Waiting>) -> bool {
+        let mut queues = self.lock();
+        let idle = !queues.contains_key(key);
+        let queue = queues.entry(key.clone()).or_default();
+        let room = MAX_WAITING_PER_CLIENT.saturating_sub(queue.len());
+        let dropped = logouts.len().saturating_sub(room);
+        queue.extend(logouts.into_iter().take(room));
+        drop(queues);
+        if dropped > 0 {
+            warn!(tenant_id = %key.0, client_id = %key.1, dropped,
+                "too many back-channel logouts wait for this client; the newest are dropped");
+        }
+        idle
+    }
+}
+
+/// The task that sends one client's logouts.
+struct Sender {
+    queues: Arc<Queues>,
+    key: ClientKey,
+    done: bool,
+}
+
+impl Sender {
+    /// The next logout that is not too old at `now`.
+    fn next(&self, now: Instant) -> Option<Waiting> {
+        let mut expired = 0_usize;
+        let next = {
+            let mut queues = self.queues.lock();
+            let queue = queues.get_mut(&self.key)?;
+            loop {
+                match queue.pop_front() {
+                    Some(logout) if now.duration_since(logout.since) > MAX_WAIT => expired += 1,
+                    other => break other,
+                }
+            }
+        };
+        if expired > 0 {
+            warn!(tenant_id = %self.key.0, client_id = %self.key.1, expired,
+                "back-channel logouts waited too long for this client and are dropped");
+        }
+        next
+    }
+
+    /// Give the queue up if nothing waits in it. One lock for both, so that no
+    /// logout is queued for a task that is about to end.
+    fn finish(&mut self) -> bool {
+        let mut queues = self.queues.lock();
+        if queues.get(&self.key).is_none_or(VecDeque::is_empty) {
+            queues.remove(&self.key);
+            self.done = true;
+        }
+        self.done
+    }
+}
+
+impl Drop for Sender {
+    /// Its runtime is shutting down. Let the next logout start a new task.
+    fn drop(&mut self) {
+        if !self.done {
+            self.queues.lock().remove(&self.key);
+        }
+    }
+}
+
+/// Sends the back-channel logouts of sessions that ended (M-5).
+///
+/// Each client has its own queue and its own task, so one that hangs delays
+/// nobody else, and what a tenant-wide revocation sends at once is bounded.
+pub struct LogoutDispatcher<R> {
+    clients: R,
+    auth_config: Arc<AuthConfig>,
+    queues: Arc<Queues>,
+}
+
+impl<R: OAuth2ClientRepository> LogoutDispatcher<R> {
+    pub fn new(clients: R, auth_config: AuthConfig) -> Self {
+        Self {
+            clients,
+            auth_config: Arc::new(auth_config),
+            queues: Arc::default(),
+        }
+    }
+
+    async fn dispatch(&self, tenant_id: Uuid, participants: Vec<SessionClient>) {
+        let mut by_client: BTreeMap<String, Vec<SessionClient>> = BTreeMap::new();
+        for joined in participants {
+            by_client
+                .entry(joined.client_id.clone())
+                .or_default()
+                .push(joined);
+        }
+        for (client_id, joined) in by_client {
+            let client = match self.clients.get_by_client_id(tenant_id, &client_id).await {
+                Ok(client) if client.backchannel_logout_uri.is_some() => Arc::new(client),
+                Ok(_) => continue,
+                // A deleted client keeps its participation records.
+                Err(error) => {
+                    debug!(%client_id, %error,
+                        "back-channel logout: session participant is not a loadable client, skipping");
+                    continue;
+                }
+            };
+            // A client that authorized twice in a session is told once. One that
+            // joined before and after a console refresh holds two `sid`s.
+            let mut seen = HashSet::new();
+            let logouts: Vec<Waiting> = joined
+                .into_iter()
+                .filter(|j| seen.insert(j.session_id))
+                .map(|j| Waiting {
+                    client: Arc::clone(&client),
+                    session_id: j.session_id,
+                    user_id: j.user_id,
+                    issuer: j.issuer.unwrap_or_else(|| self.issuer_of(tenant_id)),
+                    since: Instant::now(),
+                })
+                .collect();
+            debug!(%tenant_id, %client_id, logouts = logouts.len(),
+                "back-channel logouts queued");
+            let key = (tenant_id, client_id);
+            if self.queues.push(&key, logouts) {
+                tokio::spawn(send_all(
+                    Sender {
+                        queues: Arc::clone(&self.queues),
+                        key,
+                        done: false,
+                    },
+                    Arc::clone(&self.auth_config),
+                ));
+            }
+        }
+    }
+
+    /// The issuer of a participant that did not record one.
+    fn issuer_of(&self, tenant_id: Uuid) -> String {
+        self.auth_config
+            .tenant_issuer(tenant_id)
+            .unwrap_or_else(|| self.auth_config.effective_issuer().to_owned())
+    }
+}
+
+impl<R: OAuth2ClientRepository> BackchannelLogoutSink for LogoutDispatcher<R> {
+    fn sessions_ended<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        participants: Vec<SessionClient>,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(self.dispatch(tenant_id, participants))
+    }
+}
+
+async fn send_all(mut sender: Sender, auth_config: Arc<AuthConfig>) {
+    let allow_private = ADMIT_PRIVATE_FOR_TESTS.load(Ordering::SeqCst);
+    // What is queued while the last deliveries run is sent after them, so that
+    // the client never gets more than its share at once.
+    while !sender.finish() {
+        let waiting = std::iter::from_fn(|| sender.next(Instant::now()));
+        futures::stream::iter(waiting)
+            .for_each_concurrent(PARALLEL_PER_CLIENT, |logout| {
+                let auth_config = Arc::clone(&auth_config);
+                async move {
+                    let client = logout.client.as_ref();
+                    for target in select_targets(
+                        std::slice::from_ref(&client.client_id),
+                        std::slice::from_ref(client),
+                        |client_id| mint(&logout, client_id, &auth_config),
+                    ) {
+                        deliver_one(&target, allow_private).await;
+                    }
+                }
+            })
+            .await;
+    }
+}
+
+/// WARN on a failure: with a misconfigured signing key a whole deployment would
+/// otherwise stop telling anyone, with no sign of it.
+fn mint(logout: &Waiting, client_id: &str, auth_config: &AuthConfig) -> Option<String> {
+    axiam_oauth2::logout::issue_logout_token(
+        &logout.issuer,
+        client_id,
+        logout.session_id,
+        logout.user_id,
+        auth_config,
+    )
+    .inspect_err(|error| {
+        warn!(%client_id, %error,
+            "back-channel logout: could not issue a logout token, client will NOT be notified");
+    })
+    .ok()
 }
 
 #[cfg(test)]
@@ -332,6 +559,49 @@ mod tests {
         // only look like a working notification in the logs.
         let clients = vec![client("rp-a", Some("https://a.example/logout"))];
         assert!(select_targets(&["rp-a".into()], &clients, |_| None).is_empty());
+    }
+
+    fn waiting(since: Instant) -> Waiting {
+        Waiting {
+            client: Arc::new(client("rp-a", Some("https://a.example/logout"))),
+            session_id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            issuer: "https://id.example".into(),
+            since,
+        }
+    }
+
+    #[test]
+    fn what_waits_for_one_client_is_bounded_in_number_and_age() {
+        let queues = Arc::new(Queues::default());
+        let (key, now) = ((Uuid::new_v4(), "rp-a".to_owned()), Instant::now());
+        let many = (0..MAX_WAITING_PER_CLIENT + 5).map(|_| waiting(now));
+        assert!(queues.push(&key, many.collect()), "nobody sends for it yet");
+        assert!(!queues.push(&key, vec![waiting(now)]), "one task a client");
+        let other = (key.0, "rp-b".to_owned());
+        assert!(
+            queues.push(&other, vec![waiting(now)]),
+            "a full queue is no one else's"
+        );
+
+        let mut sender = Sender {
+            queues: Arc::clone(&queues),
+            key,
+            done: false,
+        };
+        assert!(!sender.finish());
+        let sent = std::iter::from_fn(|| sender.next(now)).count();
+        assert_eq!(sent, MAX_WAITING_PER_CLIENT);
+
+        let late = now + MAX_WAIT + Duration::from_secs(1);
+        assert!(!queues.push(&sender.key, vec![waiting(now), waiting(late)]));
+        assert_eq!(sender.next(late).expect("the fresh one").since, late);
+        assert!(sender.next(late).is_none());
+        assert!(sender.finish());
+        assert!(
+            queues.push(&sender.key, vec![waiting(now)]),
+            "a new task is needed"
+        );
     }
 
     #[test]

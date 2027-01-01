@@ -32,10 +32,10 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::CountRow;
+use crate::helpers::{CountRow, retry_on_write_conflict};
 
 const SELECT_FIELDS: &str = "meta::id(id) AS record_id, tenant_id, session_id, client_id, \
-     user_id, created_at, lineage_id";
+     user_id, created_at, lineage_id, issuer";
 
 #[derive(Debug, SurrealValue)]
 struct SessionClientRow {
@@ -49,6 +49,8 @@ struct SessionClientRow {
     /// `session_id` (see the module docs).
     #[surreal(default)]
     lineage_id: Option<String>,
+    #[surreal(default)]
+    issuer: Option<String>,
 }
 
 impl SessionClientRow {
@@ -69,6 +71,7 @@ impl SessionClientRow {
             client_id: self.client_id,
             user_id: parse(&self.user_id, "user UUID")?,
             created_at: self.created_at,
+            issuer: self.issuer,
         })
     }
 }
@@ -83,7 +86,92 @@ impl<C: Connection> SurrealSessionClientRepository<C> {
     pub fn new(db: impl Into<DbHandle<C>>) -> Self {
         Self { db: db.into() }
     }
+
+    /// The records of `lineages`, in insertion order (the set
+    /// [`list_for_lineage`](SessionClientRepository::list_for_lineage) returns
+    /// for each).
+    pub(crate) async fn list_for_lineages(
+        &self,
+        tenant_id: Uuid,
+        lineages: &[Uuid],
+    ) -> AxiamResult<Vec<SessionClient>> {
+        self.of_lineages(tenant_id, lineages, "SELECT * FROM", "")
+            .await
+    }
+
+    /// [`Self::list_for_lineages`], removing them: of two callers, one gets a
+    /// record. That is what makes a back-channel logout go out once.
+    pub(crate) async fn take_for_lineages(
+        &self,
+        tenant_id: Uuid,
+        lineages: &[Uuid],
+    ) -> AxiamResult<Vec<SessionClient>> {
+        self.of_lineages(tenant_id, lineages, "DELETE", "RETURN BEFORE")
+            .await
+    }
+
+    async fn of_lineages(
+        &self,
+        tenant_id: Uuid,
+        lineages: &[Uuid],
+        verb: &str,
+        returning: &str,
+    ) -> AxiamResult<Vec<SessionClient>> {
+        let mut out = Vec::new();
+        for lineages in lineages.chunks(LINEAGE_CHUNK) {
+            // Numbered parameters, bound with the query: with a variable of a
+            // closure the second index column is not used (see
+            // `session_sweep_token_reads`). One transaction, so that a retry
+            // after a conflict finds what the first attempt had removed.
+            let reads: String = (0..lineages.len())
+                .map(|n| {
+                    format!(
+                        "LET $joined_{n} = ({verb} session_client \
+                             WHERE tenant_id = $tenant_id AND lineage_id = $lineage_{n} \
+                             {returning}); \
+                         LET $older_{n} = ({verb} session_client \
+                             WHERE tenant_id = $tenant_id AND session_id = $lineage_{n} \
+                               AND lineage_id = NONE {returning}); "
+                    )
+                })
+                .collect();
+            let all: Vec<String> = (0..lineages.len())
+                .map(|n| format!("$joined_{n}, $older_{n}"))
+                .collect();
+            let query = format!(
+                "BEGIN TRANSACTION; {reads}\
+                 SELECT {SELECT_FIELDS} FROM array::flatten([{}]) ORDER BY created_at; \
+                 COMMIT TRANSACTION",
+                all.join(", ")
+            );
+            let mut result = retry_on_write_conflict(|| async {
+                let db = self.db.current();
+                let mut query = db
+                    .query(query.as_str())
+                    .bind(("tenant_id", tenant_id.to_string()));
+                for (n, lineage) in lineages.iter().enumerate() {
+                    query = query.bind((format!("lineage_{n}"), lineage.to_string()));
+                }
+                query
+                    .await
+                    .map_err(DbError::from)?
+                    .check()
+                    .map_err(DbError::from)
+            })
+            .await?;
+            // BEGIN=0, two LETs per lineage, then the SELECT.
+            let rows: Vec<SessionClientRow> =
+                result.take(1 + 2 * lineages.len()).map_err(DbError::from)?;
+            for row in rows {
+                out.push(row.try_into_model()?);
+            }
+        }
+        Ok(out)
+    }
 }
+
+/// Lineages read in one request, which has two statements for each.
+const LINEAGE_CHUNK: usize = 100;
 
 impl<C: Connection> SessionClientRepository for SurrealSessionClientRepository<C> {
     async fn record(&self, input: CreateSessionClient) -> AxiamResult<SessionClient> {
@@ -103,7 +191,8 @@ impl<C: Connection> SessionClientRepository for SurrealSessionClientRepository<C
                      session_id = $session_id, \
                      client_id = $client_id, \
                      user_id = $user_id, \
-                     lineage_id = $lineage); \
+                     lineage_id = $lineage, \
+                     issuer = $issuer); \
                  SELECT {SELECT_FIELDS} FROM $created"
             ))
             .bind(("id", id.to_string()))
@@ -111,6 +200,7 @@ impl<C: Connection> SessionClientRepository for SurrealSessionClientRepository<C
             .bind(("session_id", input.session_id.to_string()))
             .bind(("client_id", input.client_id))
             .bind(("user_id", input.user_id.to_string()))
+            .bind(("issuer", input.issuer))
             .await
             .map_err(DbError::from)?;
 

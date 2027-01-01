@@ -224,6 +224,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   responses, `AuthnRequest`s and logout messages. Identity-provider metadata without a signing certificate is
   now also refused when it has an unquoted attribute value, a `<` inside a tag or a control character, which
   was never well-formed XML.
+- A SAML document may have at most 128 namespace declarations in scope at once, which is the sum over all
+  elements open at one point. libxml2 searches them for the prefix of every name, so nested elements that each
+  kept to the limit above could still hold a CPU for several seconds. The refusal comes before any parser, at
+  the same places. Real metadata and messages have about ten.
 - AXIAM can sign its tokens with ES384. A P-384 key pair in place of the Ed25519 one is enough, and a second pair
   (`AXIAM__AUTH__JWT_SECOND_PRIVATE_KEY_PEM`, `AXIAM__AUTH__JWT_SECOND_PUBLIC_KEY_PEM`) signs beside it for the
   clients that register `id_token_signed_response_alg` (admin API, DCR, CIMD; DCR and CIMD ignore a value no

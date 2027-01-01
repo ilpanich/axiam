@@ -2279,6 +2279,10 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   million. A start that is cut goes on where it stopped. Each later erasure reads the log once as well.
   **Act** on a log of several million rows: allow for it in your startup probe (the shipped one allows ten
   minutes), and stop 1.9.0 replicas first. Copies exported or forwarded earlier keep the ids.
+- **Namespace declarations in SAML documents.** A metadata document or message with more than 128 `xmlns`
+  declarations in scope at one point is refused, with the same message as one with too many attributes on an
+  element. Real ones have about ten. **Act** if a provider's or application's document is refused with "too many
+  attributes" though no element has 256: have it declare each namespace once, near the root.
 
 ### Who vouches for an email address
 

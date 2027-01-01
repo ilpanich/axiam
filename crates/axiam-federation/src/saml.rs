@@ -3777,7 +3777,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_response_with_too_many_attributes_on_one_element_is_refused() {
         use crate::saml_idp::test_support::{attributes, namespaces};
-        for extra in [attributes(257), namespaces(257)] {
+        for extra in [attributes(257), namespaces(257), namespaces(129)] {
             let crowd = |t: String| t.replacen(" ID=", &format!("{extra} ID="), 1);
             let err = resigned_acs(&crowd)
                 .await

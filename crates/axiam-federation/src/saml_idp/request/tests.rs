@@ -1094,7 +1094,7 @@ fn r101w2_01_the_receiver_admits_enveloped_and_the_c14n_family() {
 /// with more than [`MAX_ELEMENT_ATTRIBUTES`] on one element never reaches it.
 #[test]
 fn a_request_with_too_many_attributes_on_one_element_is_refused() {
-    for extra in [attributes(257), namespaces(257)] {
+    for extra in [attributes(257), namespaces(257), namespaces(129)] {
         let on_the_root = request_with("_c1", &instant(0), &extra, "");
         let inside = format!("<samlp:Extensions{extra}/>");
         let inside = request_with("_c1", &instant(0), "", &inside);
@@ -1117,13 +1117,15 @@ fn a_request_with_too_many_attributes_on_one_element_is_refused() {
 #[test]
 fn a_signature_over_too_many_attributes_is_not_verified() {
     let template = super::super::sign::signature_template("_c3", &sp_key().cert_der);
-    let document = request_with("_c3", &instant(0), &attributes(257), &template);
-    let signed = <XmlSec as CryptoProvider>::sign_xml(document.as_bytes(), &sp_key().key_der)
-        .expect("signing");
-    assert_eq!(
-        verify_post_signature(&signed, &sp_key().cert_der),
-        Err(RequestError::SignatureInvalid)
-    );
+    for extra in [attributes(257), namespaces(129)] {
+        let document = request_with("_c3", &instant(0), &extra, &template);
+        let signed = <XmlSec as CryptoProvider>::sign_xml(document.as_bytes(), &sp_key().key_der)
+            .expect("signing");
+        assert_eq!(
+            verify_post_signature(&signed, &sp_key().cert_der),
+            Err(RequestError::SignatureInvalid)
+        );
+    }
 }
 
 /// What the scan passes over as text, and what it reads as tags.
@@ -1187,4 +1189,273 @@ fn an_element_hidden_behind_an_error_is_refused() {
         let start: String = document.chars().take(40).collect();
         assert_eq!(admit_document(&document), refusal, "{start}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// TA-70: the namespace declarations in scope
+// ---------------------------------------------------------------------------
+
+/// `depth` nested elements with `count` declarations each, around `inside`.
+fn nested_namespaces(depth: usize, count: usize, inside: &str) -> String {
+    let open = format!("<x{}>", namespaces(count)).repeat(depth);
+    format!("{open}{inside}{}", "</x>".repeat(depth))
+}
+
+/// libxml2 searches every declaration in scope for each prefix it reads. The
+/// shape R-14 names passed the limit for one element, and a parse took seconds.
+#[test]
+fn nested_elements_with_many_namespace_declarations_are_refused() {
+    let refused = Err(RequestError::TooManyAttributes);
+    let head = nested_namespaces(75, 250, "");
+    let filler = "<n0:x/>".repeat((512 * 1024 - head.len()) / "<n0:x/>".len());
+    for document in [
+        nested_namespaces(75, 250, &filler),
+        // Just past the limit: on two levels, on the innermost element, on an
+        // element without content, and with one declaration a level.
+        nested_namespaces(1, 128, "<y xmlns='urn:n'></y>"),
+        nested_namespaces(1, 128, "<y><z xmlns:q='urn:n'/></y>"),
+        nested_namespaces(129, 1, ""),
+        nested_namespaces(2, 64, "<y xmlns = \"\"/>"),
+        // An earlier sibling gives back only its own.
+        nested_namespaces(
+            2,
+            50,
+            &format!("{}<y{}/>", namespaces_closed(28), namespaces(29)),
+        ),
+    ] {
+        assert_eq!(admit_document(&document).map(|_| ()), refused);
+    }
+}
+
+fn namespaces_closed(count: usize) -> String {
+    format!("<y{0}></y><y{0}/>", namespaces(count))
+}
+
+/// A declaration counts while its element is open, whatever the document holds.
+#[test]
+fn namespace_declarations_leave_the_count_with_their_element() {
+    let names_that_only_look_alike = (0..56)
+        .map(|i| format!(" xmlnsa{i}='' a:xmlns{i}='' xmln{i}='>'"))
+        .collect::<String>();
+    for document in [
+        nested_namespaces(1, 128, "<y/><y></y>"),
+        nested_namespaces(2, 64, "<y>/></y>"),
+        nested_namespaces(2, 50, &namespaces_closed(28).repeat(50)),
+        nested_namespaces(1, 128, &format!("<y{names_that_only_look_alike}/>")),
+        // No tags in any of these.
+        nested_namespaces(
+            1,
+            128,
+            "<!-- <y xmlns='u'> </x> --><![CDATA[<y xmlns='u'></x>]]><?p <y xmlns='u'></x>?>",
+        ),
+    ] {
+        assert_eq!(admit_document(&document), Ok(document.as_str()));
+    }
+}
+
+/// Comments, CDATA sections, processing instructions and values that look like
+/// end tags take nothing off the count, and no end tag takes more than one element.
+#[test]
+fn what_only_looks_like_an_end_tag_closes_nothing() {
+    for inside in [
+        "<!-- </x> -->",
+        "<![CDATA[</x>]]>",
+        "<?p </x>?>",
+        "<y a='/>'>",
+        "<y a=\"'/>\">",
+        "<y></y>",
+        "<y/>",
+    ] {
+        let document = nested_namespaces(2, 64, &format!("{inside}<y xmlns:q='urn:n'/>"));
+        assert_eq!(
+            admit_document(&document).map(|_| ()),
+            Err(RequestError::TooManyAttributes),
+            "{inside}"
+        );
+    }
+    for document in ["<r/></r>", "</r>", "<r></r></r><r>"] {
+        assert_eq!(admit_document(document), Err(RequestError::Malformed));
+    }
+}
+
+/// Documents in the styles of common providers, each with half the limit still
+/// free: a federation's aggregate whose entities declare every prefix again, AD
+/// FS with a declaration on each claim, and a response with a signed and an
+/// encrypted assertion whose parts were serialized on their own.
+#[test]
+fn what_common_identity_providers_send_is_admitted() {
+    let prefixes = |names: &str| -> String {
+        names
+            .split(' ')
+            .map(|p| format!(" xmlns:{p}=\"urn:{p}\""))
+            .collect()
+    };
+    let federation = prefixes(
+        "md ds saml samlp mdui mdattr mdrpi shibmd xs xsi alg idpdisc init remd pyff xenc hoksso \
+         ukfedlabel wayf eidas",
+    );
+    let entity = format!(
+        "<md:EntityDescriptor{federation} entityID='https://idp.example.test'><md:Extensions>\
+         <mdattr:EntityAttributes><saml:Attribute{federation} Name='n'><saml:AttributeValue \
+         xmlns:xsi='urn:xsi' xsi:type='xs:string'>v</saml:AttributeValue></saml:Attribute>\
+         </mdattr:EntityAttributes></md:Extensions></md:EntityDescriptor>"
+    );
+    let aggregate = format!(
+        "<md:EntitiesDescriptor{federation}>{}</md:EntitiesDescriptor>",
+        entity.repeat(200)
+    );
+    let ad_fs = format!(
+        "<EntityDescriptor xmlns='urn:md'><RoleDescriptor{}><fed:ClaimTypesOffered>{}\
+         </fed:ClaimTypesOffered></RoleDescriptor></EntityDescriptor>",
+        prefixes("xsi fed"),
+        "<auth:ClaimType Uri='u' xmlns:auth='urn:auth'><auth:DisplayName>n</auth:DisplayName>\
+         </auth:ClaimType>"
+            .repeat(300)
+    );
+    let signature = "<ds:Signature xmlns:ds='urn:ds'><ds:SignedInfo><ds:Reference URI='#a'>\
+         <ds:Transforms><ds:Transform Algorithm='a'><ec:InclusiveNamespaces xmlns:ec='urn:ec' \
+         PrefixList='xs'/></ds:Transform></ds:Transforms></ds:Reference></ds:SignedInfo>\
+         <KeyInfo xmlns='urn:ds'><X509Data/></KeyInfo></ds:Signature>";
+    let response = format!(
+        "<soap:Envelope{}><soap:Body><samlp:Response{}>{signature}<Assertion{}>{signature}\
+         <AttributeStatement>{}</AttributeStatement></Assertion><saml:EncryptedAssertion>\
+         <xenc:EncryptedData xmlns:xenc='urn:xenc'><ds:KeyInfo xmlns:ds='urn:ds'>\
+         <xenc:EncryptedKey><xenc:EncryptionMethod xmlns:xenc11='urn:xenc11'><ds:DigestMethod \
+         xmlns:ds='urn:ds'/></xenc:EncryptionMethod></xenc:EncryptedKey></ds:KeyInfo>\
+         </xenc:EncryptedData></saml:EncryptedAssertion></samlp:Response></soap:Body>\
+         </soap:Envelope>",
+        prefixes("soap wsa wsse wsu"),
+        prefixes("samlp saml ds xs xsi"),
+        " xmlns='urn:saml'",
+        "<Attribute><AttributeValue xmlns:xs='urn:xs' xmlns:xsi='urn:xsi'>v</AttributeValue>\
+         </Attribute>"
+            .repeat(200)
+    );
+    let mut documents = vec![aggregate, ad_fs, response];
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/saml");
+    for file in std::fs::read_dir(fixtures).expect("the fixtures") {
+        let path = file.expect("an entry").path();
+        if path.extension().is_some_and(|extension| extension == "xml") {
+            documents.push(std::fs::read_to_string(path).expect("a fixture"));
+        }
+    }
+    assert!(documents.len() > 10);
+    for document in documents {
+        admit_document(&document).expect("admitted");
+        // Once more around it, without its XML declaration.
+        let root = document
+            .split_once("?>")
+            .filter(|_| document.starts_with("<?xml"))
+            .map_or(document.as_str(), |(_, root)| root);
+        let crowded = format!("<o{}>{root}</o>", namespaces(MAX_NAMESPACES_IN_SCOPE / 2));
+        admit_document(&crowded).expect("half the limit is free");
+    }
+}
+
+/// The most declarations in scope anywhere below `node`, as libxml2 read them.
+fn most_in_scope(node: &libxml::tree::Node, outside: usize) -> usize {
+    let here = outside + node.get_namespace_declarations().len();
+    node.get_child_elements()
+        .iter()
+        .map(|child| most_in_scope(child, here))
+        .fold(here, usize::max)
+}
+
+/// The scan against libxml2's own view of generated documents: of a well-formed
+/// one both count the same, and of a damaged one, which libxml2 reads on after
+/// the error, the scan never counts less.
+#[test]
+fn the_scan_counts_what_libxml2_reads() {
+    #[rustfmt::skip]
+    const JUNK: [&str; 26] = [
+        "", "<", ">", "/", "/>", "'", "\"", "=", "&", "&x;", "]]>", "--", "?>", "\u{1}", "</a>", "</>",
+        "<b>", "</", "<1>", " ", ":", "<b c='1'd='2'>", "<b c='&'>", "<b xmlns:q&='u'>",
+        // An element that libxml2 meets only because it gave up what is before it.
+        "</a <b xmlns:j='u' xmlns:k='u'>", "<b c=\"<b xmlns:j='u' xmlns:k='u'>\">",
+    ];
+    /// A fixed sequence, so that a failure repeats.
+    struct Dice(u64);
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % sides as u64) as usize
+        }
+    }
+    fn element(dice: &mut Dice, depth: usize, out: &mut String) {
+        let name = ["a", "b", "xmlnsc"][dice.roll(3)];
+        out.push_str(&format!("<{name}"));
+        for i in 0..[0, 1, 3, 9][dice.roll(4)] {
+            let blank = [" ", "\n\t", "  "][dice.roll(3)];
+            let equals = ["=", " = ", "\r\n="][dice.roll(3)];
+            let value = ["'u>'", "\"u/>\"", "'\"'", "\"</a>\""][dice.roll(3)];
+            let plain = ["xmlnsa", "xml:a", "a"][dice.roll(3)];
+            match dice.roll(8) {
+                0 => out.push_str(&format!("{blank}{plain}{i}{equals}{value}")),
+                1 if i == 0 => out.push_str(&format!("{blank}xmlns{equals}''")),
+                _ => out.push_str(&format!("{blank}xmlns:p{i}{equals}{value}")),
+            }
+        }
+        if dice.roll(4) == 0 {
+            out.push_str([" />", "/>"][dice.roll(2)]);
+            return;
+        }
+        out.push('>');
+        for _ in 0..dice.roll(6) {
+            match dice.roll(7) {
+                0 => out.push_str("<!-- </a><b xmlns='u'> -->"),
+                1 => out.push_str("<![CDATA[</a><b xmlns='u'>]]>"),
+                2 => out.push_str("<?p </a><b xmlns='u'>?>"),
+                3 => out.push_str("text > ' \""),
+                _ if depth < 9 => element(dice, depth + 1, out),
+                _ => {}
+            }
+        }
+        out.push_str(&format!("</{name}{}>", [" ", ""][dice.roll(2)]));
+    }
+    let most = |document: &str, recover: bool| {
+        let options = libxml::parser::ParserOptions {
+            recover,
+            ..receiver_parser_options()
+        };
+        let doc = libxml::parser::Parser::default()
+            .parse_string_with_options(document, options)
+            .ok()?;
+        Some(most_in_scope(&doc.get_root_element()?, 0))
+    };
+
+    // Around a document, as many declarations as bring it to the edge.
+    let inside = |count: usize, document: &str| format!("<o{}>{document}</o>", namespaces(count));
+    let admitted = |document: &str| admit_document(document).is_ok();
+
+    let mut dice = Dice(0x7a70_2027);
+    let mut damaged = 0;
+    for round in 0..2000 {
+        let mut document = String::new();
+        element(&mut dice, 0, &mut document);
+        let room = MAX_NAMESPACES_IN_SCOPE - most(&document, false).expect("well-formed");
+        assert!(admitted(&inside(room, &document)), "round {round}");
+        assert_eq!(
+            admit_document(&inside(room + 1, &document)).map(|_| ()),
+            Err(RequestError::TooManyAttributes),
+            "round {round}"
+        );
+
+        for _ in 0..1 + dice.roll(3) {
+            let at = dice.roll(document.len());
+            let to = (at + dice.roll(4)).min(document.len());
+            document.replace_range(at..to, JUNK[dice.roll(JUNK.len())]);
+        }
+        let Some(read) = most(&document, true) else {
+            continue;
+        };
+        let edge = inside(MAX_NAMESPACES_IN_SCOPE + 1 - read, &document);
+        if most(&edge, true) > Some(MAX_NAMESPACES_IN_SCOPE) {
+            assert!(!admitted(&edge), "round {round}: {document}");
+            // Refused for its count, not for the damage.
+            damaged += usize::from(admitted(&document));
+        }
+    }
+    assert!(damaged > 200, "only {damaged} damaged documents compared");
 }

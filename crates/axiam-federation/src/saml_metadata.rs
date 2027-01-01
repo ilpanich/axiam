@@ -744,7 +744,7 @@ mod tests {
     #[test]
     fn metadata_with_too_many_attributes_on_one_element_is_refused_before_parsing() {
         use crate::saml_idp::test_support::{attributes, namespaces};
-        for extra in [attributes(257), namespaces(257)] {
+        for extra in [attributes(257), namespaces(257), namespaces(129)] {
             for pem in [None, Some("not consulted")] {
                 let doc = document("https://sso.example.test/sso", &extra);
                 let err = parse_idp_metadata(&doc, pem, Utc::now()).unwrap_err();

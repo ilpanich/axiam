@@ -973,7 +973,7 @@ mod tests {
     #[test]
     fn a_full_size_document_with_too_many_attributes_on_one_element_is_refused_quickly() {
         use crate::saml_idp::test_support::{attributes, namespaces};
-        for extra in [attributes(257), namespaces(257)] {
+        for extra in [attributes(257), namespaces(257), namespaces(129)] {
             let xml = metadata("", &extra, ACS_POST);
             assert_eq!(parse(&xml), Err(MetadataError::NotSpMetadata));
         }

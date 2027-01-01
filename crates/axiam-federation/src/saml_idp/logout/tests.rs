@@ -956,7 +956,7 @@ fn every_outbound_request_gets_its_own_256_bit_id() {
 #[test]
 fn a_logout_message_with_too_many_attributes_on_one_element_is_refused() {
     use super::super::test_support::{attributes, namespaces};
-    for extra in [attributes(257), namespaces(257)] {
+    for extra in [attributes(257), namespaces(257), namespaces(129)] {
         let document = request("_c1", &[]).replacen(" ID=", &format!("{extra} ID="), 1);
         assert_eq!(
             parse_logout_message(&document, Utc::now()).map(|_| ()),

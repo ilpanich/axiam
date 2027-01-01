@@ -1152,6 +1152,20 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-70 — Bound the namespace declarations in scope
 
+> **EXECUTED (2027-01-01).** The scan of `admit_document` also keeps the declarations of every open element and refuses
+> more than 128 together, as `TooManyAttributes`, so answers and doors stay those of TA-58. T-604 amended.
+> Why 128 and not 256: the repository's and samael's sample documents have at most 9, a federation aggregate that
+> declares twenty prefixes three times over has 61, and quick-xml 0.42 defaults to 128.
+> Measured (512 KiB, CPU time, busy machine): worst before 5 to 7 s (60 to 75 levels of 250 declarations, then
+> `<p:a/>` whose prefix the outermost declares; prefixed attributes 3 s, an undeclared or default one under 1 s),
+> worst after 0.09 s in C and 0.18 s in the test build. Siblings that each declare are harmless. quick-xml: 0.01 s.
+> Failed before (each read instead of refused): `nested_elements_with_many_namespace_declarations_are_refused`,
+> `what_only_looks_like_an_end_tag_closes_nothing`, `the_scan_counts_what_libxml2_reads`, and the TA-58 test of each
+> door, which now also sends 129 declarations on one element.
+> Not foreseen: libxml2 gives an element up after a broken start tag, so the two stacks differ; the scan's always
+> contains libxml2's. The last test compares both on 2000 generated documents, whole and damaged. An end tag with
+> nothing open is now refused.
+
 **Origin:** R-14 (low to medium), found in the review of TA-58. **Where:** axiam. **Size:** S. **Model:** Opus (the same pre-check in front of a parser).
 
 **Finding:** TA-58 bounds the attributes of one element. 512 KiB of nested elements with 250 namespace declarations each stay below that bound and take libxml2 6 to 7 s per parse.

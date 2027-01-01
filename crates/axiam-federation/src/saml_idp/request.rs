@@ -81,6 +81,12 @@ pub const MAX_REQUEST_XML_BYTES: usize = 64 * 1024;
 /// received document may carry. Real messages and metadata stay below twenty.
 pub const MAX_ELEMENT_ATTRIBUTES: usize = 256;
 
+/// The most namespace declarations, a repeated prefix included, all open elements
+/// of a received document may carry together. Real metadata and messages keep to
+/// a few dozen: about twenty on the root, a few more where a nested part that was
+/// made on its own declares its prefixes again. quick-xml 0.42 has the same default.
+pub const MAX_NAMESPACES_IN_SCOPE: usize = 128;
+
 /// The largest encoded `SAMLRequest` value accepted, in bytes (base64 of
 /// [`MAX_REQUEST_XML_BYTES`], with room for line breaks on the POST binding).
 pub const MAX_ENCODED_REQUEST_BYTES: usize = 96 * 1024;
@@ -131,7 +137,8 @@ pub enum RequestError {
     /// The document contains a markup declaration (a DTD, an entity).
     #[error("the SAML request declares a DTD or an entity")]
     Dtd,
-    /// An element carries more than [`MAX_ELEMENT_ATTRIBUTES`] attributes.
+    /// An element carries more than [`MAX_ELEMENT_ATTRIBUTES`] attributes, or
+    /// has more than [`MAX_NAMESPACES_IN_SCOPE`] namespace declarations in scope.
     #[error("an element of the SAML request carries too many attributes")]
     TooManyAttributes,
     /// The document is not well-formed UTF-8 XML.
@@ -293,10 +300,12 @@ pub fn refuse_markup_declarations(document: &str) -> Result<(), RequestError> {
 }
 
 /// Refuse a document in which an element carries more than
-/// [`MAX_ELEMENT_ATTRIBUTES`] attributes: libxml2 compares each attribute of an
-/// element with the others, so its time grows with the square of their number
-/// (T-604). Call after [`refuse_markup_declarations`]: without a DTD, `<` begins
-/// a tag, a comment, a CDATA section or a processing instruction.
+/// [`MAX_ELEMENT_ATTRIBUTES`] attributes, or all open elements together more than
+/// [`MAX_NAMESPACES_IN_SCOPE`] namespace declarations (T-604). libxml2 compares
+/// each attribute of an element with the others, and looks for the prefix of each
+/// name among all declarations in scope. Call after [`refuse_markup_declarations`]:
+/// without a DTD, `<` begins a tag, a comment, a CDATA section or a processing
+/// instruction.
 ///
 /// This has to see every element the parsers see, and libxml2 reads on after an
 /// error, from wherever it stood. So a `<` inside a tag is refused, and so is
@@ -304,6 +313,12 @@ pub fn refuse_markup_declarations(document: &str) -> Result<(), RequestError> {
 /// instruction before its end. Wherever a parser gives up on a construct, it is
 /// then back in step at the next `<`. Nothing refused here is well-formed,
 /// except a processing instruction with both a `<` and an unusual target.
+///
+/// The count of declarations is never below libxml2's. Every start tag it reads is
+/// counted here, and every end tag closes exactly one element in both. Elements
+/// that only libxml2 gives up, after an error in the start tag, stay open here, so
+/// what it has open is always among `open`. Names are not compared for that: a
+/// mismatched end tag closes an element in libxml2 too.
 fn refuse_crowded_elements(document: &str) -> Result<(), RequestError> {
     let malformed = RequestError::Malformed;
     // Not an XML character: libxml2 leaves a comment or CDATA section at one.
@@ -312,6 +327,9 @@ fn refuse_crowded_elements(document: &str) -> Result<(), RequestError> {
     ) {
         return Err(malformed);
     }
+    // The declarations of each open element, and their sum.
+    let mut open: Vec<usize> = Vec::new();
+    let mut in_scope = 0;
     let mut rest = document;
     while let Some((_, markup)) = rest.split_once('<') {
         rest = if let Some(comment) = markup.strip_prefix("!--") {
@@ -329,9 +347,18 @@ fn refuse_crowded_elements(document: &str) -> Result<(), RequestError> {
             if name.contains('<') {
                 return Err(malformed);
             }
+            in_scope -= open.pop().ok_or(malformed)?;
             after
         } else {
-            after_start_tag(markup)?
+            let tag = read_start_tag(markup)?;
+            if in_scope + tag.declarations > MAX_NAMESPACES_IN_SCOPE {
+                return Err(RequestError::TooManyAttributes);
+            }
+            if !tag.is_empty_element {
+                open.push(tag.declarations);
+                in_scope += tag.declarations;
+            }
+            tag.after
         };
     }
     Ok(())
@@ -346,22 +373,43 @@ fn has_plain_target(instruction: &str) -> bool {
         && !target.eq_ignore_ascii_case("xml")
 }
 
-/// What follows the start tag whose text, after its `<`, begins `tag`.
-fn after_start_tag(tag: &str) -> Result<&str, RequestError> {
+/// What the scan needs of one start tag.
+struct StartTag<'a> {
+    /// The text behind it.
+    after: &'a str,
+    /// How many of its attributes declare a namespace.
+    declarations: usize,
+    /// It ends `/>`, so no end tag follows.
+    is_empty_element: bool,
+}
+
+/// Read the start tag whose text, after its `<`, begins `tag`.
+fn read_start_tag(tag: &str) -> Result<StartTag<'_>, RequestError> {
     let malformed = RequestError::Malformed;
     let after_name = |text: &str| -> Result<usize, RequestError> {
         text.find(|c| XML_BLANKS.contains(&c) || matches!(c, '=' | '/' | '<' | '>' | '"' | '\''))
             .filter(|end| *end > 0)
             .ok_or(malformed)
     };
+    let mut declarations = 0;
     let mut rest = &tag[after_name(tag)?..];
     // One round more than the limit: the last one has to close the tag.
     for _ in 0..=MAX_ELEMENT_ATTRIBUTES {
         let next = rest.trim_start_matches(XML_BLANKS);
-        if let Some(after) = next.strip_prefix('>').or_else(|| next.strip_prefix("/>")) {
-            return Ok(after);
+        let empty = next.strip_prefix("/>");
+        if let Some(after) = empty.or_else(|| next.strip_prefix('>')) {
+            return Ok(StartTag {
+                after,
+                declarations,
+                is_empty_element: empty.is_some(),
+            });
         }
-        let value = next[after_name(next)?..]
+        let (name, value) = next.split_at(after_name(next)?);
+        // A name cannot be written another way: it takes no character reference.
+        if name == "xmlns" || name.starts_with("xmlns:") {
+            declarations += 1;
+        }
+        let value = value
             .trim_start_matches(XML_BLANKS)
             .strip_prefix('=')
             .ok_or(malformed)?
@@ -380,9 +428,9 @@ fn after_start_tag(tag: &str) -> Result<&str, RequestError> {
 }
 
 /// The one gate in front of every parser of a document AXIAM receives:
-/// [`refuse_other_encodings`], [`refuse_markup_declarations`] and the attribute
-/// limit, in the order they rely on each other. Returns the text to parse, without
-/// its byte-order mark. Linear in the document's length.
+/// [`refuse_other_encodings`], [`refuse_markup_declarations`] and the limits on
+/// attributes and namespaces, in the order they rely on each other. Returns the
+/// text to parse, without its byte-order mark. Linear in the document's length.
 ///
 /// # Errors
 ///

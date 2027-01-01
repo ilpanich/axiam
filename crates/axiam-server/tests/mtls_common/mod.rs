@@ -72,7 +72,8 @@ impl TestCa {
     }
 }
 
-/// A client that trusts `server_ca_pem` and holds `cert`. Reusing the returned
+/// A client that trusts `server_ca_pem` and holds `cert`, the PEM of its leaf
+/// and of any intermediate it sends along. Reusing the returned
 /// configuration resumes sessions, as a real client would.
 pub fn client(server_ca_pem: &str, cert: &(String, String)) -> Arc<rustls::ClientConfig> {
     let mut roots = RootCertStore::empty();
@@ -85,7 +86,9 @@ pub fn client(server_ca_pem: &str, cert: &(String, String)) -> Arc<rustls::Clien
             .unwrap()
             .with_root_certificates(roots)
             .with_client_auth_cert(
-                vec![CertificateDer::from_pem_slice(cert.0.as_bytes()).unwrap()],
+                CertificateDer::pem_slice_iter(cert.0.as_bytes())
+                    .collect::<Result<_, _>>()
+                    .unwrap(),
                 PrivateKeyDer::from_pem_slice(cert.1.as_bytes()).unwrap(),
             )
             .unwrap(),

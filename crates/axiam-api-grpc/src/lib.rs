@@ -14,3 +14,4 @@ pub mod proto {
 pub use config::GrpcConfig;
 pub use server::{GrpcTls, start_grpc_server};
 pub use services::ReactorAdminServiceImpl;
+pub use tls_incoming::ClientChainExpiry;

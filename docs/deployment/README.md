@@ -2159,6 +2159,12 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   of yours sends a code twice, for example after a timeout: its users are now signed out every time. **Act** if
   an alert matches every `oauth2.*_replayed` action: a device that lost the answer to its last poll causes this
   row too.
+- **Expired CAs of client certificates.** A client certificate is refused, by the REST and the gRPC listener, once
+  an intermediate on its path or the CA in the client trust bundle has expired. Until now an expired CA in a
+  bundle of your own stayed trusted until you took it out; a CA flagged in AXIAM already left the set by itself.
+  **Act** if you set `AXIAM__SERVER__TLS__CLIENT_CA_PATH` or `AXIAM__GRPC_TLS_CLIENT_CA_PATH` to a bundle of your
+  own: check the `notAfter` of each CA in it, and add a renewed certificate before the old one expires. A
+  connection opened under the old one has to be opened again when that expires.
 
 ### Who vouches for an email address
 

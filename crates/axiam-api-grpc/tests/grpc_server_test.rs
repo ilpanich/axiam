@@ -302,7 +302,10 @@ async fn start_grpc_server_boots_in_plaintext_mode() {
 async fn start_grpc_server_boots_in_tls_mode() {
     let result = tokio::time::timeout(
         Duration::from_millis(400),
-        boot(GrpcTls::Rustls(test_tls_config()), std::future::pending()),
+        boot(
+            GrpcTls::Rustls(test_tls_config(), None),
+            std::future::pending(),
+        ),
     )
     .await;
     assert!(
@@ -317,8 +320,8 @@ async fn start_grpc_server_boots_in_tls_mode() {
 /// reach tonic through different entry points).
 #[tokio::test]
 async fn start_grpc_server_stops_in_order_when_its_shutdown_future_resolves() {
-    for tls in [GrpcTls::Plaintext, GrpcTls::Rustls(test_tls_config())] {
-        let mode = matches!(tls, GrpcTls::Rustls(_));
+    for tls in [GrpcTls::Plaintext, GrpcTls::Rustls(test_tls_config(), None)] {
+        let mode = matches!(tls, GrpcTls::Rustls(..));
         let stop = async {
             tokio::time::sleep(Duration::from_millis(300)).await;
         };
@@ -341,10 +344,10 @@ async fn start_grpc_server_stops_in_order_when_its_shutdown_future_resolves() {
 /// stop the two listeners sharing one resolver.
 #[test]
 fn grpc_tls_is_cheaply_cloneable() {
-    let tls = GrpcTls::Rustls(test_tls_config());
+    let tls = GrpcTls::Rustls(test_tls_config(), None);
     let clone = tls.clone();
     match (tls, clone) {
-        (GrpcTls::Rustls(a), GrpcTls::Rustls(b)) => {
+        (GrpcTls::Rustls(a, _), GrpcTls::Rustls(b, _)) => {
             assert!(Arc::ptr_eq(&a, &b), "cloning must share the configuration");
         }
         _ => panic!("clone must preserve the variant"),
@@ -668,7 +671,7 @@ async fn the_running_tls_listener_negotiates_every_offered_group() {
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     let server = tokio::spawn(boot_at(
         addr,
-        GrpcTls::Rustls(config),
+        GrpcTls::Rustls(config, None),
         std::future::pending(),
     ));
 
@@ -809,7 +812,7 @@ async fn exhaust_and_recover() {
         probe.local_addr().unwrap()
     };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(boot_at(addr, GrpcTls::Rustls(config), async move {
+    let server = tokio::spawn(boot_at(addr, GrpcTls::Rustls(config, None), async move {
         let _ = stopped.await;
     }));
     let mut first = None;

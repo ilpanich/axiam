@@ -22,6 +22,7 @@
 //! harmless — a reload re-reads each listener's own bundle file, and no test
 //! but the reload test changes its file after building.
 
+mod mtls_chains;
 mod mtls_fingerprint;
 
 use std::net::SocketAddr;
@@ -32,7 +33,7 @@ use std::time::Duration;
 
 use axiam_api_grpc::proto::IntrospectTokenRequest;
 use axiam_api_grpc::proto::token_service_client::TokenServiceClient;
-use axiam_api_grpc::{GrpcConfig, GrpcTls, start_grpc_server};
+use axiam_api_grpc::{GrpcConfig, start_grpc_server};
 use axiam_api_rest::TrustAnchorReloader as _;
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{CnfClaim, issue_service_account_token};
@@ -56,7 +57,7 @@ use axiam_db::repository::{
 };
 use axiam_server::mtls_anchors::TrustAnchorReload;
 use axiam_server::tls::{
-    GrpcClientAuth, build_grpc_rustls_server_config_with_client_auth, resolve_grpc_tls,
+    GrpcClientAuth, build_grpc_rustls_server_config_with_client_auth, grpc_tls, resolve_grpc_tls,
 };
 use mtls_fingerprint::fingerprint;
 use rcgen::{
@@ -448,7 +449,7 @@ async fn serve(db: &Surreal<Db>, auth: &AuthConfig, tls: ServerConfig) -> Socket
                 SurrealServiceAccountRepository::new(db.clone()),
                 axiam_db::repository::SurrealOAuth2ClientRepository::new(db.clone()),
             )),
-            GrpcTls::Rustls(Arc::new(tls)),
+            grpc_tls(Arc::new(tls)),
             axiam_core::models::deployment::DeploymentProfile::Full,
             std::future::pending(),
         )
@@ -1103,4 +1104,117 @@ async fn an_expired_certificate_is_no_identity_on_the_grpc_listener() {
         wrong.is_empty(),
         "an expired certificate was still served: {wrong:#?}"
     );
+}
+
+/// R-04: the certificate itself lives on, but a CA above it has expired. One
+/// that is still reached another way is served on a new connection.
+#[tokio::test]
+async fn an_expired_ca_ends_the_identities_below_it_on_the_grpc_listener() {
+    init();
+    let (db, at) = database().await;
+    let auth = auth_config();
+    // After the slow part, since their time runs from here.
+    let (anchors, cases) = mtls_chains::cases();
+    let mut pki = pki();
+    pki.a.pem = anchors;
+    let token = device_token(&auth, at, None);
+    let bearer: tonic::metadata::MetadataValue<_> = format!("Bearer {token}").parse().unwrap();
+
+    let mut listeners = Vec::new();
+    for (mode, client_auth) in [
+        (
+            "required",
+            GrpcClientAuth::required as fn(PathBuf) -> GrpcClientAuth,
+        ),
+        ("optional", GrpcClientAuth::optional),
+    ] {
+        let config = server_config(&pki, &Scratch::new(), client_auth);
+        listeners.push((mode, serve(&db, &auth, config).await));
+    }
+    let mut open = Vec::new();
+    for (mode, addr) in listeners {
+        for case in &cases {
+            let what = format!("{mode}, {}", case.name);
+            let client = chain_client(&pki, &case.identity);
+            assert_eq!(
+                open_h2(addr, &client).await,
+                (Some(rustls::HandshakeKind::Full), true),
+                "{what}"
+            );
+            assert_eq!(
+                open_h2(addr, &client).await,
+                (Some(rustls::HandshakeKind::Resumed), true),
+                "{what}: resumption works"
+            );
+            let channel = Channel::from_shared(format!("https://{addr}"))
+                .unwrap()
+                .tls_config(
+                    ClientTlsConfig::new()
+                        .ca_certificate(Certificate::from_pem(&pki.server_ca.pem))
+                        .domain_name("localhost")
+                        .identity(Identity::from_pem(&case.identity.0, &case.identity.1)),
+                )
+                .unwrap()
+                .connect()
+                .await
+                .unwrap();
+            let bearer = bearer.clone();
+            let mut kept =
+                TokenServiceClient::with_interceptor(channel, move |mut req: tonic::Request<()>| {
+                    req.metadata_mut().insert("authorization", bearer.clone());
+                    Ok(req)
+                });
+            kept.introspect_token(IntrospectTokenRequest {
+                access_token: token.clone(),
+            })
+            .await
+            .expect("served before the expiry");
+            open.push((what, addr, case.still_valid, client, kept));
+        }
+    }
+
+    tokio::time::sleep(mtls_chains::LIFETIME + Duration::from_secs(3)).await;
+
+    let mut wrong = Vec::new();
+    for (what, addr, still_valid, client, mut kept) in open {
+        // The path this connection was verified through has expired.
+        let code = kept
+            .introspect_token(IntrospectTokenRequest {
+                access_token: token.clone(),
+            })
+            .await
+            .map(|_| ())
+            .map_err(|status| status.code());
+        if code != Err(tonic::Code::Unauthenticated) {
+            wrong.push(format!("{what}, open connection: {code:?}"));
+        }
+        for _ in 0..2 {
+            let (kind, served) = open_h2(addr, &client).await;
+            if served != still_valid {
+                wrong.push(format!("{what}, new connection ({kind:?}): {served}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A client that sends the certificates of `chain_pem`, and resumes.
+fn chain_client(pki: &Pki, (chain_pem, key_pem): &(String, String)) -> Arc<ClientConfig> {
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_slice(pki.server_ca.pem.as_bytes()).unwrap())
+        .unwrap();
+    let mut config = ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_client_auth_cert(
+            CertificateDer::pem_slice_iter(chain_pem.as_bytes())
+                .collect::<Result<_, _>>()
+                .unwrap(),
+            PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).unwrap(),
+        )
+        .unwrap();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    Arc::new(config)
 }

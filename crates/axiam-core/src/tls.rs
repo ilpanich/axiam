@@ -96,6 +96,21 @@ pub fn check_certificate_is_current(leaf: &CertificateDer<'_>) -> Result<(), rus
     check_certificate_validity(leaf, UnixTime::now())
 }
 
+/// The last moment at which `cert` is in date: its `notAfter`.
+///
+/// # Errors
+///
+/// [`CertificateError::BadEncoding`] for bytes that do not parse.
+pub fn certificate_expiry(cert: &CertificateDer<'_>) -> Result<UnixTime, rustls::Error> {
+    let (_, cert) = x509_parser::parse_x509_certificate(cert.as_ref())
+        .map_err(|_| rustls::Error::InvalidCertificate(CertificateError::BadEncoding))?;
+    // X.509 reaches before the epoch; such a certificate expired then.
+    let secs = u64::try_from(cert.validity().not_after.timestamp()).unwrap_or(0);
+    Ok(UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+        secs,
+    )))
+}
+
 /// The key-exchange group AXIAM offers first as a client and supports on
 /// every listener.
 pub const POST_QUANTUM_KX_GROUP: NamedGroup = NamedGroup::X25519MLKEM768;
@@ -340,8 +355,10 @@ mod tests {
             check_certificate_validity(&leaf, at(until + 1)),
             refused(CertificateError::Expired)
         );
+        assert_eq!(certificate_expiry(&leaf), Ok(at(until)));
         // Dates that cannot be read are no dates.
         let cut = CertificateDer::from(&leaf.as_ref()[..leaf.len() / 2]);
+        assert!(certificate_expiry(&cut).is_err());
         assert_eq!(
             check_certificate_validity(&cut, at(from)),
             refused(CertificateError::BadEncoding)

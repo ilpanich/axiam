@@ -166,6 +166,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gRPC listener. Both read the validity dates only in a full handshake, so a client that kept resuming stayed
   recognised. A resumed connection is now refused, as a full handshake refuses it, and a request on a
   connection that outlived its certificate gets 401 or `UNAUTHENTICATED`.
+- **Breaking.** The same now holds for the CAs above a client certificate. An expired intermediate was noticed in
+  a full handshake only, and an expired CA in the client trust bundle went on vouching for its clients. Both
+  listeners now refuse a connection, new or resumed, whose certificate reaches no trust anchor that is in date,
+  and a request on a connection whose path has expired since. A cross-signed CA, or one renewed with its key,
+  keeps its clients as long as one path is valid
+  ([upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100)).
 - A sign-in code is redeemed only at the identity provider that sent the browser back. A hostile provider among
   several could pass a person on to another one with its own `state`, and AXIAM then sent the other provider's
   code to the hostile one. Every OIDC and OAuth2 provider now has a callback URL of its own

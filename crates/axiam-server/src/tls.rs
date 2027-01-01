@@ -33,9 +33,11 @@ use arc_swap::ArcSwap;
 use axiam_api_rest::config::{ClientAuth, TlsConfig};
 use axiam_api_rest::{ListenerAnchors, TrustAnchorsReloaded};
 use axiam_core::models::certificate::CertTrust;
-use axiam_core::tls::{check_certificate_is_current, check_certificate_validity};
+use axiam_core::tls::{
+    certificate_expiry, check_certificate_is_current, check_certificate_validity,
+};
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 use rustls::server::danger::ClientCertVerifier;
 use rustls::server::{
     ClientHello, ProducesTickets, ResolvesServerCert, ServerSessionMemoryCache,
@@ -453,31 +455,35 @@ pub fn peer_certificate_trust(
     }
 }
 
-/// The chain a peer certificate the live listener accepted verifies through,
-/// as fingerprints, nearest issuer first and the trust anchor last (R1W1-02).
+/// The chain a peer certificate the live listener accepted verifies through
+/// now; see [`ReloadableClientCertVerifier::peer_chain`].
 ///
 /// Called from the `on_connect` hook beside [`peer_certificate_trust`], for a
-/// certificate that chained; see
-/// [`ReloadableClientCertVerifier::issuer_path`]. `None` when there is no live
-/// verifier or no path can be named, which `tls_client_auth` refuses for a
-/// certificate AXIAM did not issue.
-pub fn peer_certificate_issuer_path(
+/// certificate that chained. `None` when there is no such chain any more.
+fn peer_certificate_chain(
     leaf: &CertificateDer<'_>,
     intermediates: &[CertificateDer<'_>],
-) -> Option<Vec<String>> {
-    LIVE_VERIFIER
-        .get()
-        .and_then(|live| live.verifier.issuer_path(leaf, intermediates))
+) -> Option<PeerChain> {
+    LIVE_VERIFIER.get().and_then(|live| {
+        live.verifier
+            .peer_chain(leaf, intermediates, UnixTime::now())
+    })
 }
 
-/// Marks a connection whose client certificate was outside its validity window
-/// when [`lift_verified_client_certificate`] took it over.
+/// Marks a connection whose client certificate no longer verified, for its own
+/// dates or a CA's, when [`lift_verified_client_certificate`] took it over.
 #[derive(Debug)]
 pub struct ExpiredClientCertificate;
 
+/// Until when a connection's client certificate is accepted
+/// ([`PeerChain::valid_until`]).
+#[derive(Debug)]
+struct ClientCertificateExpiry(UnixTime);
+
 /// Answer 401 and close, for every request on a connection whose client
-/// certificate is not valid now: taken over expired (a resumed session), or
-/// expired since, on a connection that stayed open.
+/// certificate, or a CA on the path it was verified through, is not valid now:
+/// taken over expired (a resumed session), or expired since, on a connection
+/// that stayed open.
 ///
 /// A middleware because `on_connect` cannot close a connection.
 ///
@@ -490,11 +496,8 @@ pub async fn refuse_expired_client_certificate<B: MessageBody>(
 ) -> Result<ServiceResponse<EitherBody<B>>, actix_web::Error> {
     let expired = req.conn_data::<ExpiredClientCertificate>().is_some()
         || req
-            .conn_data::<axiam_api_rest::VerifiedClientCert>()
-            .is_some_and(|cert| {
-                let leaf = CertificateDer::from(cert.der.as_slice());
-                check_certificate_is_current(&leaf).is_err()
-            });
+            .conn_data::<ClientCertificateExpiry>()
+            .is_some_and(|expiry| UnixTime::now() > expiry.0);
     if expired {
         let refusal = HttpResponse::Unauthorized()
             .force_close()
@@ -509,10 +512,11 @@ pub async fn refuse_expired_client_certificate<B: MessageBody>(
 /// [`axiam_api_rest::VerifiedClientCert`] cert-auth handlers and the token
 /// endpoint read through `HttpRequest::conn_data`.
 ///
-/// Resumption restores a certificate without reading its dates, so they are
-/// read here. An expired one is not handed on: [`ExpiredClientCertificate`]
-/// takes its place, and [`refuse_expired_client_certificate`] refuses the
-/// connection, as a full handshake would in every client-auth mode.
+/// Resumption restores the certificates the client sent without verifying them,
+/// so the chain is built again here, once per connection. One that no longer
+/// verifies is not handed on: [`ExpiredClientCertificate`] takes its place, and
+/// [`refuse_expired_client_certificate`] refuses the connection. Otherwise the
+/// moment the chain expires is kept for that middleware.
 ///
 /// Only a rustls connection with a peer certificate inserts anything; on a
 /// plaintext or server-auth-only connection there is no peer certificate and
@@ -534,11 +538,6 @@ pub fn lift_verified_client_certificate(
     let Some(leaf) = certs.first() else {
         return;
     };
-    if let Err(error) = check_certificate_is_current(leaf) {
-        tracing::debug!(%error, "refusing a connection whose client certificate is not valid");
-        ext.insert(ExpiredClientCertificate);
-        return;
-    }
     // Whether this certificate chained to a configured anchor cannot be read
     // off the handshake result — rustls's `ClientCertVerified` carries no
     // payload and the verifier is given no connection handle to key a side
@@ -546,17 +545,30 @@ pub fn lift_verified_client_certificate(
     // Free under every client-auth policy except `optional_self_signed`; see
     // [`peer_certificate_trust`].
     let trust = peer_certificate_trust(leaf, &certs[1..]);
+    let chain = if trust.is_chained_to_anchor() {
+        peer_certificate_chain(leaf, &certs[1..])
+    } else {
+        // Nobody stands above a self-asserted certificate.
+        check_certificate_is_current(leaf)
+            .and_then(|()| certificate_expiry(leaf))
+            .ok()
+            .map(|valid_until| PeerChain {
+                issuer_path: Vec::new(),
+                valid_until,
+            })
+    };
+    let Some(chain) = chain else {
+        tracing::debug!("refusing a connection whose client certificate is not valid");
+        ext.insert(ExpiredClientCertificate);
+        return;
+    };
+    ext.insert(ClientCertificateExpiry(chain.valid_until));
     match axiam_api_rest::VerifiedClientCert::from_der(leaf.as_ref(), trust) {
         Ok(vc) => {
             // R1W1-02: the chain it verified through, so `tls_client_auth`
             // can require its anchor to be the client's organization's. A
             // self-asserted certificate has none.
-            let issuer_path = if trust.is_chained_to_anchor() {
-                peer_certificate_issuer_path(leaf, &certs[1..]).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            ext.insert(vc.with_issuer_path(issuer_path));
+            ext.insert(vc.with_issuer_path(chain.issuer_path));
         }
         Err(e) => {
             tracing::warn!(
@@ -1476,37 +1488,48 @@ enum Anchors {
 }
 
 /// An installed anchor set: the verifier rustls asks, and what
-/// [`ReloadableClientCertVerifier::issuer_path`] needs to name the anchor a
+/// [`ReloadableClientCertVerifier::peer_chain`] needs to know of the anchor a
 /// chain reached.
 #[derive(Debug)]
 struct Installed {
     verifier: Arc<dyn ClientCertVerifier>,
     roots: Arc<RootCertStore>,
-    fingerprints: Arc<Vec<AnchorFingerprint>>,
+    /// One for each of `roots`, in the same order.
+    certificates: Vec<AnchorCertificate>,
     provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
-/// Which certificate an installed trust anchor came from.
-#[derive(Debug, Clone)]
-struct AnchorFingerprint {
-    /// The anchor's subject and public key, as webpki holds them.
-    subject: Vec<u8>,
-    spki: Vec<u8>,
+/// What a [`RootCertStore`] does not keep of an anchor's certificate.
+#[derive(Debug)]
+struct AnchorCertificate {
     /// Lowercase hex SHA-256 of the certificate's DER — how AXIAM's CA records
     /// name it (`ca_certificate.fingerprint`).
     fingerprint: String,
+    /// Its `notAfter`. webpki knows no dates of an anchor, so it is read here.
+    not_after: UnixTime,
+}
+
+/// The chain a peer certificate verifies through.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PeerChain {
+    /// SHA-256 fingerprints (lowercase hex): each intermediate, nearest the
+    /// leaf first, then the trust anchor (R1W1-02).
+    pub issuer_path: Vec<String>,
+    /// The earliest `notAfter` on it, the leaf's and the anchor's included.
+    pub valid_until: UnixTime,
 }
 
 /// A client trust-anchor set as read from a PEM bundle: the store rustls
 /// verifies against, and which certificate each anchor is (R1W1-02).
 ///
 /// A [`RootCertStore`] keeps only an anchor's subject and key, so the bundle's
-/// certificates are fingerprinted as they are read: the fingerprint is what
-/// lets `tls_client_auth` ask whose CA a client's chain ended at.
+/// certificates are fingerprinted as they are read, and their expiry noted: the
+/// fingerprint is what lets `tls_client_auth` ask whose CA a client's chain
+/// ended at.
 #[derive(Debug)]
 pub struct ClientAnchors {
     roots: RootCertStore,
-    fingerprints: Vec<AnchorFingerprint>,
+    certificates: Vec<AnchorCertificate>,
 }
 
 impl Default for ClientAnchors {
@@ -1527,15 +1550,14 @@ impl ClientAnchors {
     }
 }
 
-/// A store with no fingerprints: its anchors verify chains, and a chain that
-/// reaches one is reported without a path, which `tls_client_auth` refuses
-/// for a certificate AXIAM did not issue. For tests that build a store
-/// directly.
+/// A store without the certificates: its anchors verify a handshake, and a
+/// chain that reaches one is not reported, so a listener refuses it when it
+/// takes the connection over. For tests that build a store directly.
 impl From<RootCertStore> for ClientAnchors {
     fn from(roots: RootCertStore) -> Self {
         Self {
             roots,
-            fingerprints: Vec::new(),
+            certificates: Vec::new(),
         }
     }
 }
@@ -1607,7 +1629,7 @@ impl ReloadableClientCertVerifier {
     ) -> io::Result<usize> {
         let ClientAnchors {
             roots,
-            fingerprints,
+            certificates,
         } = anchors.into();
         if roots.is_empty() {
             if self.policy == ClientAuth::Required {
@@ -1635,7 +1657,7 @@ impl ReloadableClientCertVerifier {
         self.install(Anchors::Some(Installed {
             verifier,
             roots,
-            fingerprints: Arc::new(fingerprints),
+            certificates,
             provider: provider.clone(),
         }));
         Ok(count)
@@ -1657,53 +1679,86 @@ impl ReloadableClientCertVerifier {
         }
     }
 
-    /// The chain a leaf verifies through against the installed anchors, as
-    /// SHA-256 fingerprints (lowercase hex): each intermediate it used, nearest
-    /// the leaf first, then the trust anchor (R1W1-02).
+    /// The chain `leaf` verifies through at `now` against the installed
+    /// anchors, and when it expires.
     ///
-    /// `None` when no chain verifies — a self-asserted certificate — or the
-    /// anchor it reached was installed without its certificate's fingerprint.
+    /// `None` when no chain verifies: a self-asserted certificate, one below an
+    /// expired CA, or one whose anchor was installed without its certificate.
+    /// Of several valid chains the first one webpki finds is reported.
     ///
     /// # Why the path is rebuilt here
     ///
     /// For the reason [`Self::chains_to_anchor`] gives: rustls's verdict
     /// carries nothing, so which anchor the handshake reached cannot be read
-    /// off it. webpki is asked again, with the same anchors, intermediates,
+    /// off it. After a resumption there is no verdict at all: the session holds
+    /// the certificates the client once sent, and neither the anchor nor a date
+    /// (R-04). So webpki is asked again, with the same anchors, intermediates,
     /// signature algorithms and client-auth usage the handshake's verifier
-    /// uses, and returns the path it built. One more chain validation per mTLS
-    /// connection (not per request); the trust level it complements is free.
+    /// uses. One more chain validation per mTLS connection (not per request).
+    ///
+    /// webpki treats an anchor as a name and a key and never asks whether its
+    /// certificate has expired. A path that ends at an expired one is passed
+    /// over here, in favour of any other that is valid.
+    pub fn peer_chain(
+        &self,
+        leaf: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> Option<PeerChain> {
+        let anchors = self.anchors.load();
+        let Anchors::Some(installed) = &**anchors else {
+            return None;
+        };
+        let roots = &installed.roots.roots;
+        // By identity rather than by name and key, which a CA that was renewed
+        // with its key has in common with its predecessor.
+        let certificate_of = |path: &webpki::VerifiedPath<'_>| {
+            let at = roots.iter().position(|a| std::ptr::eq(a, path.anchor()))?;
+            installed.certificates.get(at)
+        };
+        let anchor_is_in_date = |path: &webpki::VerifiedPath<'_>| match certificate_of(path) {
+            Some(anchor) if now <= anchor.not_after => Ok(()),
+            Some(anchor) => Err(webpki::Error::CertExpired {
+                time: now,
+                not_after: anchor.not_after,
+            }),
+            None => Err(webpki::Error::UnknownIssuer),
+        };
+        let end_entity = webpki::EndEntityCert::try_from(leaf).ok()?;
+        let path = end_entity
+            .verify_for_usage(
+                installed.provider.signature_verification_algorithms.all,
+                roots,
+                intermediates,
+                now,
+                webpki::KeyUsage::client_auth(),
+                None,
+                Some(&anchor_is_in_date),
+            )
+            .ok()?;
+        let anchor = certificate_of(&path)?;
+        let mut issuer_path = Vec::new();
+        let mut valid_until = certificate_expiry(leaf).ok()?.min(anchor.not_after);
+        for intermediate in path.intermediate_certificates() {
+            let der = intermediate.der();
+            issuer_path.push(hex::encode(Sha256::digest(&der)));
+            valid_until = valid_until.min(certificate_expiry(&der).ok()?);
+        }
+        issuer_path.push(anchor.fingerprint.clone());
+        Some(PeerChain {
+            issuer_path,
+            valid_until,
+        })
+    }
+
+    /// The [`PeerChain::issuer_path`] of a leaf at the present moment.
     pub fn issuer_path(
         &self,
         leaf: &CertificateDer<'_>,
         intermediates: &[CertificateDer<'_>],
     ) -> Option<Vec<String>> {
-        let anchors = self.anchors.load();
-        let Anchors::Some(installed) = &**anchors else {
-            return None;
-        };
-        let leaf = webpki::EndEntityCert::try_from(leaf).ok()?;
-        let path = leaf
-            .verify_for_usage(
-                installed.provider.signature_verification_algorithms.all,
-                &installed.roots.roots,
-                intermediates,
-                rustls::pki_types::UnixTime::now(),
-                webpki::KeyUsage::client_auth(),
-                None,
-                None,
-            )
-            .ok()?;
-        let anchor = path.anchor();
-        let anchor = installed.fingerprints.iter().find(|a| {
-            a.subject == anchor.subject.as_ref()
-                && a.spki == anchor.subject_public_key_info.as_ref()
-        })?;
-        let mut fingerprints: Vec<String> = path
-            .intermediate_certificates()
-            .map(|cert| hex::encode(Sha256::digest(cert.der())))
-            .collect();
-        fingerprints.push(anchor.fingerprint.clone());
-        Some(fingerprints)
+        self.peer_chain(leaf, intermediates, UnixTime::now())
+            .map(|chain| chain.issuer_path)
     }
 
     /// Would this leaf have chained to a currently-installed trust anchor?
@@ -1731,14 +1786,10 @@ impl ReloadableClientCertVerifier {
         leaf: &CertificateDer<'_>,
         intermediates: &[CertificateDer<'_>],
     ) -> bool {
-        match self.current() {
-            Some(v) => v
-                .verify_client_cert(leaf, intermediates, rustls::pki_types::UnixTime::now())
-                .is_ok(),
-            // No anchors installed: nothing to chain to. Reporting `false` is
-            // both the truth and the fail-closed answer.
-            None => false,
-        }
+        // No anchors installed: nothing to chain to. Reporting `false` is both
+        // the truth and the fail-closed answer.
+        self.peer_chain(leaf, intermediates, UnixTime::now())
+            .is_some()
     }
 
     /// Classify a peer certificate rustls has already accepted.
@@ -1898,15 +1949,12 @@ pub fn roots_from_pem(pem: &str, source: &str) -> io::Result<ClientAnchors> {
     };
     let mut anchors = ClientAnchors::default();
     for cert in certs {
-        // The anchor exactly as `RootCertStore::add` derives it, so the
-        // subject and key webpki reports for a path compare equal.
-        let anchor = webpki::anchor_from_trusted_cert(&cert).map_err(|e| invalid(&e))?;
-        anchors.fingerprints.push(AnchorFingerprint {
-            subject: anchor.subject.as_ref().to_vec(),
-            spki: anchor.subject_public_key_info.as_ref().to_vec(),
+        let certificate = AnchorCertificate {
             fingerprint: hex::encode(Sha256::digest(cert.as_ref())),
-        });
+            not_after: certificate_expiry(&cert).map_err(|e| invalid(&e))?,
+        };
         anchors.roots.add(cert).map_err(|e| invalid(&e))?;
+        anchors.certificates.push(certificate);
     }
     Ok(anchors)
 }
@@ -2405,6 +2453,26 @@ pub fn grpc_tls_from_env(
     Some(Arc::new(config))
 }
 
+/// The gRPC listener's [`axiam_api_grpc::GrpcTls`] over `config`, together with
+/// what decides how long the client certificates it verifies are accepted.
+pub fn grpc_tls(config: Arc<ServerConfig>) -> axiam_api_grpc::GrpcTls {
+    // The sessions are the verifier's own, so they tell whose config it is.
+    let sessions = Arc::as_ptr(&config.session_storage).cast::<()>();
+    let verifier = grpc_sources()
+        .iter()
+        .filter_map(|source| source.verifier.upgrade())
+        .find(|verifier| std::ptr::eq(Arc::as_ptr(&verifier.sessions).cast::<()>(), sessions));
+    let expiry = verifier.map(|verifier| -> axiam_api_grpc::ClientChainExpiry {
+        Arc::new(move |certs| {
+            let (leaf, intermediates) = certs.split_first()?;
+            verifier
+                .peer_chain(leaf, intermediates, UnixTime::now())
+                .map(|chain| chain.valid_until)
+        })
+    });
+    axiam_api_grpc::GrpcTls::Rustls(config, expiry)
+}
+
 /// Build the gRPC listener's TLS 1.3-only rustls [`ServerConfig`] over the
 /// given certificate and key, requesting no client certificate.
 ///
@@ -2474,7 +2542,7 @@ pub fn build_grpc_rustls_server_config(
 /// with [`reload_trust_anchors`]. `required` is enforced by rustls in the
 /// handshake; nothing downstream needs to know the mode. A certificate the
 /// verifier accepts reaches the auth interceptor through tonic's
-/// `TlsConnectInfo` — the `Connected` impl on the `TlsStream` that
+/// `TlsConnectInfo` — the `Connected` impl on the stream that
 /// `axiam_api_grpc`'s accept loop yields — where `enforce_sender_constraint`
 /// matches it against a token's `cnf.x5t#S256`.
 ///
@@ -3510,6 +3578,93 @@ mod tests {
             verifier.issuer_path(direct.der(), &[]),
             None,
             "an anchor installed without its certificate names no path"
+        );
+    }
+
+    /// R-04: a chain expires with the first certificate on it, the anchor
+    /// included, and only if no other path is left. The years are the clock.
+    #[test]
+    fn a_chain_expires_with_the_first_certificate_on_the_path_in_use() {
+        let at = |year: i32| {
+            UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+                u64::try_from(rcgen::date_time_ymd(year, 1, 1).unix_timestamp()).unwrap(),
+            ))
+        };
+        let until = |params: &CertificateParams, year| {
+            let mut params = params.clone();
+            params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+            params.not_after = rcgen::date_time_ymd(year, 1, 1);
+            params
+        };
+        let ca = |name: &str| {
+            let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, name);
+            (params, KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap())
+        };
+        let (root, root_key) = ca("Root");
+        let (other, other_key) = ca("Other Root");
+        let (sub, sub_key) = ca("Sub CA");
+        let by_root = Issuer::from_params(&root, &root_key);
+        let by_other = Issuer::from_params(&other, &other_key);
+        let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        let leaf = |issuer: &Issuer<'_, _>| {
+            until(&CertificateParams::new(Vec::<String>::new()).unwrap(), 2090)
+                .signed_by(&leaf_key, issuer)
+                .unwrap()
+        };
+        let below_sub = leaf(&Issuer::from_params(&sub, &sub_key));
+        let below_root = leaf(&by_root);
+        let sub_by_root = until(&sub, 2050).signed_by(&sub_key, &by_root).unwrap();
+        let sub_by_other = until(&sub, 2070).signed_by(&sub_key, &by_other).unwrap();
+        let root_pem = |year| until(&root, year).self_signed(&root_key).unwrap().pem();
+        let other_pem = until(&other, 2080).self_signed(&other_key).unwrap().pem();
+
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
+        let verifier = ReloadableClientCertVerifier::empty(ClientAuth::OptionalSelfSigned);
+        let trust = |pem: &str| {
+            verifier
+                .replace(roots_from_pem(pem, "the test bundle").unwrap(), &provider)
+                .unwrap();
+        };
+        let expiry = |leaf: &rcgen::Certificate, sent: &[&rcgen::Certificate], now| {
+            let sent: Vec<_> = sent.iter().map(|cert| cert.der().clone()).collect();
+            verifier
+                .peer_chain(leaf.der(), &sent, at(now))
+                .map(|chain| chain.valid_until)
+        };
+
+        trust(&format!("{}{other_pem}", root_pem(2060)));
+        // The intermediate goes first, then the anchor.
+        assert_eq!(expiry(&below_sub, &[&sub_by_root], 2030), Some(at(2050)));
+        assert_eq!(expiry(&below_sub, &[&sub_by_root], 2050), Some(at(2050)));
+        assert_eq!(expiry(&below_sub, &[&sub_by_root], 2051), None);
+        assert_eq!(expiry(&below_root, &[], 2051), Some(at(2060)));
+        assert_eq!(expiry(&below_root, &[], 2061), None);
+        // A certificate that was sent along and is not on the path says nothing.
+        assert_eq!(
+            expiry(&below_root, &[&sub_by_root], 2051),
+            Some(at(2060)),
+            "an expired certificate off the path"
+        );
+        // Another path takes over, and has its own end.
+        let both = [&sub_by_root, &sub_by_other];
+        assert_eq!(expiry(&below_sub, &both, 2030), Some(at(2050)));
+        assert_eq!(expiry(&below_sub, &both, 2051), Some(at(2070)));
+        assert_eq!(expiry(&below_sub, &both, 2071), None);
+        // So does the CA's next certificate, of the same name and key.
+        trust(&format!("{}{}", root_pem(2040), root_pem(2085)));
+        assert_eq!(expiry(&below_root, &[], 2030), Some(at(2040)));
+        assert_eq!(expiry(&below_root, &[], 2041), Some(at(2085)));
+
+        // `optional_self_signed`: below an expired anchor a certificate is what
+        // it would be with no anchor at all.
+        trust(&root_pem(2001));
+        assert_eq!(
+            verifier.trust_of(below_root.der(), &[]),
+            CertTrust::SelfAsserted
         );
     }
 

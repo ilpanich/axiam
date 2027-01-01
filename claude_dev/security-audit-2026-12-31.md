@@ -944,6 +944,18 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-60 — Re-check the whole client certificate chain on resumption
 
+> **EXECUTED (2027-01-01).** rustls 0.23.49 keeps in a session the certificates the client sent, not the anchor and no
+> date. So each listener builds the path again when it takes a connection over, resumed or not
+> (`ReloadableClientCertVerifier::peer_chain`), and keeps one moment, the earliest `notAfter` on it; requests compare the
+> time with it. The anchor's expiry is noted when the bundle is read. T-585 amended.
+> Failed before: `mtls_chain_expiry::an_expired_ca_ends_the_identities_below_it_on_the_rest_listener` (200) and
+> `grpc_client_auth::an_expired_ca_ends_the_identities_below_it_on_the_grpc_listener` (served), for an expired
+> intermediate and an expired anchor, resumed and open, under `optional` and `required`.
+> **Not foreseen.** webpki never reads an anchor's dates, so the rule for anchors holds for full handshakes too; refusing
+> only resumed connections would have let a client in on every other attempt. This concerns bundles of the operator's
+> own (flagged CAs leave the set when they expire) and is in the upgrade notes as breaking. tonic has one slot for what
+> it knows of a connection, so the gRPC stream got a type of its own and `GrpcTls::Rustls` a second value.
+
 **Origin:** R-04 (low), found in the reviews of wave 1. **Where:** axiam. **Size:** S. **Model:** Opus (TLS internals, continues TA-17).
 
 **Finding:** A resumed TLS session is refused when the client's own certificate has expired, but not when an intermediate or the trust anchor has expired since the full handshake.

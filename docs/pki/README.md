@@ -1485,11 +1485,15 @@ Properties worth knowing:
   That is correct rather than a limitation: a certificate accepted a moment ago
   does not become invalid mid-connection. Ending a session that is already
   authenticated is what session revocation is for.
-- **A certificate's own expiry is read on every request.** Removing an anchor
-  leaves open connections alone; a certificate past its `notAfter` does not
-  authenticate on them, and neither does a resumed session that carries it. The
-  REST listener answers `401` and closes, the gRPC listener closes a new
-  connection and answers `UNAUTHENTICATED` on an open one.
+- **Expiry is checked on every request.** Removing an anchor leaves open
+  connections alone; the expiry of a certificate does not. When a connection is
+  opened, resumed or not, the listener notes the earliest `notAfter` on the path
+  the client certificate verifies through: its own, that of each intermediate,
+  and that of the trust anchor. After that moment the REST listener answers
+  `401` and closes, and the gRPC listener answers `UNAUTHENTICATED`; a new
+  connection is accepted only if another path is valid, for example through a
+  cross-signed CA or the CA's renewed certificate. Without one the gRPC listener
+  closes it, and the REST listener answers `401` and closes.
 - **Removing an anchor ends TLS session resumption.** A resumed session skips
   the client-certificate check, so when a CA leaves the trust store both
   listeners forget every session opened before, and offer no new one for 30

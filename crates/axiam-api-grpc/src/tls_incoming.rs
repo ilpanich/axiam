@@ -40,11 +40,13 @@
 //! `ConnectInfo = TlsConnectInfo<T::ConnectInfo>`. So a stream of
 //! `TlsStream<TcpStream>` inserts exactly one extension,
 //! `TlsConnectInfo<TcpConnectInfo>` — the second arm the extractor already
-//! looks in. Verified against the pinned tonic before this module was written,
-//! because if `remote_addr()` came back `None` the extractor would return
-//! `UnableToExtractKey` and the limiter would fail closed for every caller.
+//! looks in ([`GrpcTlsStream`] adds a date to it, and
+//! [`expose_tls_connect_info`] puts it there). Verified against the pinned
+//! tonic before this module was written, because if `remote_addr()` came back
+//! `None` the extractor would return `UnableToExtractKey` and the limiter would
+//! fail closed for every caller.
 //!
-//! # So do peer certificates, with no code here (S-8)
+//! # So do peer certificates (S-8)
 //!
 //! The same `connect_info()` fills `TlsConnectInfo::certs` from
 //! `ServerConnection::peer_certificates()` — the chain the configuration's
@@ -52,7 +54,7 @@
 //! that extension (`tonic-0.14.6/src/request.rs:260`). So when the composition
 //! root builds the configuration with `AXIAM__GRPC_TLS_CLIENT_AUTH` set to
 //! `optional` or `required`, the auth interceptor's `cnf.x5t#S256` check sees
-//! the verified certificate without this module capturing anything; under `off`
+//! the verified certificate; under `off`
 //! no certificate is requested and `peer_certs()` is `None`, as before. This is
 //! asserted end to end, through this accept loop and the real interceptor, in
 //! `axiam-server`'s `tests/grpc_client_auth.rs`, not assumed.
@@ -74,16 +76,20 @@
 //!   listener recovers on its own.
 
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use axiam_core::tls::check_certificate_is_current;
 use futures::Stream;
+use rustls::pki_types::{CertificateDer, UnixTime};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
+use tonic::transport::server::{Connected, TcpConnectInfo, TlsConnectInfo};
 
 /// How many TLS handshakes may be in flight at once.
 ///
@@ -126,6 +132,98 @@ const EXHAUSTION_WARN_INTERVAL: Duration = Duration::from_secs(60);
 /// attack the bound exists to survive.
 static SHED_WARNED: AtomicBool = AtomicBool::new(false);
 
+/// Until when the certificates a client sent, leaf first, are accepted: the
+/// earliest `notAfter` on the path they verify through now, the trust anchor's
+/// included. `None` when there is no such path.
+///
+/// Asked once per connection. A resumed TLS session restores the certificates
+/// without verifying them, and holds nothing of the anchor (R-04).
+pub type ClientChainExpiry = Arc<dyn Fn(&[CertificateDer<'_>]) -> Option<UnixTime> + Send + Sync>;
+
+/// A connection whose handshake is complete.
+pub(crate) struct GrpcTlsStream {
+    io: TlsStream<TcpStream>,
+    /// `None` when the client presented no certificate.
+    certificate_expiry: Option<UnixTime>,
+}
+
+/// What tonic attaches to every request of a [`GrpcTlsStream`].
+#[derive(Clone)]
+pub(crate) struct TlsPeer {
+    tls: TlsConnectInfo<TcpConnectInfo>,
+    certificate_expiry: Option<UnixTime>,
+}
+
+impl TlsPeer {
+    /// Whether the client certificate, or a CA on its path, has expired since
+    /// the connection was opened.
+    pub(crate) fn certificate_has_expired(&self) -> bool {
+        self.certificate_expiry
+            .is_some_and(|expiry| UnixTime::now() > expiry)
+    }
+}
+
+impl Connected for GrpcTlsStream {
+    type ConnectInfo = TlsPeer;
+
+    fn connect_info(&self) -> TlsPeer {
+        TlsPeer {
+            tls: self.io.connect_info(),
+            certificate_expiry: self.certificate_expiry,
+        }
+    }
+}
+
+/// Put tonic's own record of the connection where `Request::peer_certs()` and
+/// the rate limiters look for it.
+pub(crate) fn expose_tls_connect_info<B>(mut req: http::Request<B>) -> http::Request<B> {
+    if let Some(peer) = req.extensions().get::<TlsPeer>() {
+        let tls = peer.tls.clone();
+        req.extensions_mut().insert(tls);
+    }
+    req
+}
+
+impl AsyncRead for GrpcTlsStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for GrpcTlsStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+}
+
 /// Accept TCP connections on `listener`, complete the TLS handshake for each,
 /// and yield the encrypted streams.
 ///
@@ -142,11 +240,13 @@ static SHED_WARNED: AtomicBool = AtomicBool::new(false);
 pub(crate) fn tls_incoming(
     listener: TcpListener,
     config: Arc<rustls::ServerConfig>,
+    client_chains: Option<ClientChainExpiry>,
     fatal: oneshot::Sender<io::Error>,
-) -> impl Stream<Item = io::Result<TlsStream<TcpStream>>> + Send + 'static {
+) -> impl Stream<Item = io::Result<GrpcTlsStream>> + Send + 'static {
     tls_incoming_with_bounds(
         listener,
         config,
+        client_chains,
         fatal,
         Bounds {
             max_concurrent_handshakes: MAX_CONCURRENT_HANDSHAKES,
@@ -177,12 +277,20 @@ pub(crate) struct Bounds {
 fn tls_incoming_with_bounds(
     listener: TcpListener,
     config: Arc<rustls::ServerConfig>,
+    client_chains: Option<ClientChainExpiry>,
     fatal: oneshot::Sender<io::Error>,
     bounds: Bounds,
-) -> impl Stream<Item = io::Result<TlsStream<TcpStream>>> + Send + 'static {
-    let (ready_tx, ready_rx) = mpsc::channel::<TlsStream<TcpStream>>(READY_QUEUE_DEPTH);
+) -> impl Stream<Item = io::Result<GrpcTlsStream>> + Send + 'static {
+    let (ready_tx, ready_rx) = mpsc::channel::<GrpcTlsStream>(READY_QUEUE_DEPTH);
 
-    tokio::spawn(accept_loop(listener, config, ready_tx, fatal, bounds));
+    tokio::spawn(accept_loop(
+        listener,
+        config,
+        client_chains,
+        ready_tx,
+        fatal,
+        bounds,
+    ));
 
     // `unfold` rather than a `ReceiverStream` so this crate does not need
     // tokio-stream as a non-dev dependency for one adapter.
@@ -200,7 +308,8 @@ fn tls_incoming_with_bounds(
 async fn accept_loop(
     listener: TcpListener,
     config: Arc<rustls::ServerConfig>,
-    ready_tx: mpsc::Sender<TlsStream<TcpStream>>,
+    client_chains: Option<ClientChainExpiry>,
+    ready_tx: mpsc::Sender<GrpcTlsStream>,
     fatal: oneshot::Sender<io::Error>,
     bounds: Bounds,
 ) {
@@ -274,20 +383,29 @@ async fn accept_loop(
 
         let acceptor = acceptor.clone();
         let ready_tx = ready_tx.clone();
+        let client_chains = client_chains.clone();
         tokio::spawn(async move {
             // Held for the whole handshake, released on every exit path.
             let _permit = permit;
             match tokio::time::timeout(bounds.handshake_timeout, acceptor.accept(tcp)).await {
-                Ok(Ok(tls)) => {
-                    // A resumed session restores the client certificate
-                    // without reading its dates; refuse as a full handshake
-                    // would.
-                    if let Some(leaf) = tls.get_ref().1.peer_certificates().and_then(<[_]>::first)
-                        && let Err(e) = check_certificate_is_current(leaf)
-                    {
-                        tracing::debug!(peer = %peer, error = %e, "gRPC TLS client certificate refused");
-                        return;
-                    }
+                Ok(Ok(io)) => {
+                    // A resumed session restores the client's certificates
+                    // without verifying them, so they are judged here.
+                    let certificate_expiry = match io.get_ref().1.peer_certificates() {
+                        None => None,
+                        Some(certs) => {
+                            let expiry = client_chains.as_ref().and_then(|judge| judge(certs));
+                            if expiry.is_none() {
+                                tracing::debug!(peer = %peer, "gRPC TLS client certificate refused");
+                                return;
+                            }
+                            expiry
+                        }
+                    };
+                    let tls = GrpcTlsStream {
+                        io,
+                        certificate_expiry,
+                    };
                     // A closed receiver means tonic has stopped serving; the
                     // connection is dropped with it, which is correct.
                     let _ = ready_tx.send(tls).await;
@@ -347,7 +465,6 @@ mod tests {
     use tokio::io::AsyncWriteExt as _;
     use tokio::net::TcpStream as TokioTcpStream;
     use tokio_rustls::TlsConnector;
-    use tonic::transport::server::{Connected, TcpConnectInfo, TlsConnectInfo};
     use tower_governor::key_extractor::KeyExtractor;
 
     use super::*;
@@ -513,12 +630,16 @@ mod tests {
     fn spawn_listener(
         resolver: Arc<dyn ResolvesServerCert>,
         listener: TcpListener,
-    ) -> Arc<Mutex<Vec<TlsStream<TcpStream>>>> {
+    ) -> Arc<Mutex<Vec<GrpcTlsStream>>> {
         // Deliberately through `tls_incoming`, not `tls_incoming_with_bounds`:
         // that is the entry point `start_grpc_server` calls, so it is the one
         // that must be exercised. Only the two tests that need to *reach* a
         // bound go through the inner function.
-        drive(tls_incoming, resolver, listener)
+        drive(
+            |listener, config, fatal| tls_incoming(listener, config, None, fatal),
+            resolver,
+            listener,
+        )
     }
 
     /// As above, with the two bounds set explicitly so a test can reach them
@@ -527,10 +648,10 @@ mod tests {
         resolver: Arc<dyn ResolvesServerCert>,
         listener: TcpListener,
         bounds: Bounds,
-    ) -> Arc<Mutex<Vec<TlsStream<TcpStream>>>> {
+    ) -> Arc<Mutex<Vec<GrpcTlsStream>>> {
         drive(
             move |listener, config, fatal| {
-                tls_incoming_with_bounds(listener, config, fatal, bounds)
+                tls_incoming_with_bounds(listener, config, None, fatal, bounds)
             },
             resolver,
             listener,
@@ -545,10 +666,10 @@ mod tests {
         build: F,
         resolver: Arc<dyn ResolvesServerCert>,
         listener: TcpListener,
-    ) -> Arc<Mutex<Vec<TlsStream<TcpStream>>>>
+    ) -> Arc<Mutex<Vec<GrpcTlsStream>>>
     where
         F: FnOnce(TcpListener, Arc<rustls::ServerConfig>, oneshot::Sender<io::Error>) -> S,
-        S: Stream<Item = io::Result<TlsStream<TcpStream>>> + Send + 'static,
+        S: Stream<Item = io::Result<GrpcTlsStream>> + Send + 'static,
     {
         let accepted = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&accepted);
@@ -699,6 +820,8 @@ mod tests {
         let connect_info = server_side.connect_info();
         let mut req = http::Request::builder().body(()).expect("request");
         req.extensions_mut().insert(connect_info);
+        // The first layer of `start_grpc_server`.
+        let req = expose_tls_connect_info(req);
 
         // Sanity: the extension really is the TLS-shaped one, i.e. the second
         // arm of the extractor's lookup and not the plaintext first arm.

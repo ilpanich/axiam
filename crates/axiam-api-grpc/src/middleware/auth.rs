@@ -12,9 +12,10 @@ use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{
     AUD_M2M, AUD_USER, PresentedProofs, validate_access_token, verify_token_binding,
 };
-use axiam_core::tls::check_certificate_is_current;
 use tonic::service::Interceptor;
 use tonic::{Request, Status};
+
+use crate::tls_incoming::TlsPeer;
 
 /// Tonic interceptor that enforces bearer JWT authentication.
 ///
@@ -35,9 +36,12 @@ impl AuthInterceptor {
 
 impl Interceptor for AuthInterceptor {
     fn call(&mut self, mut req: Request<()>) -> Result<Request<()>, Status> {
-        // The handshake judged the certificate once; a connection can outlive it.
-        if let Some(leaf) = req.peer_certs().as_deref().and_then(|chain| chain.first())
-            && check_certificate_is_current(leaf).is_err()
+        // The certificate was judged once; a connection can outlive it, or a CA
+        // above it.
+        if req
+            .extensions()
+            .get::<TlsPeer>()
+            .is_some_and(TlsPeer::certificate_has_expired)
         {
             return Err(Status::unauthenticated("client certificate is not valid"));
         }

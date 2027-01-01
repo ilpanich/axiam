@@ -192,10 +192,12 @@ and gives out none for 30 seconds; clients then make one full handshake. The
 gRPC listener does the same with its in-process sessions when it verifies
 clients.
 
-A resumed session also skips the reading of the certificate's validity dates,
-so both listeners read them when they take the certificate over, and on every
-request after that. An expired certificate is refused as a full handshake would
-refuse it.
+A resumed session also skips the reading of validity dates, so both listeners
+verify the client's chain again, once, when they take a connection over. They
+keep the earliest `notAfter` on its path, the trust anchor's included, and
+compare it with the time on every request. Once the certificate or a CA above it
+has expired, the client is refused unless a new connection finds another valid
+path.
 
 ### 0-RTT / early data — **explicitly disabled** (decision)
 

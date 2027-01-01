@@ -58,7 +58,7 @@ use axiam_pki::{CaService, CertService, IssuingScope, PkiConfig};
 use axiam_server::mtls_anchors::TrustAnchorReload;
 use axiam_server::tls::{
     ClientCaOrigin, ReloadableClientCertVerifier, build_rustls_server_config_with_origin,
-    lift_verified_client_certificate,
+    lift_verified_client_certificate, roots_from_pem,
 };
 use rustls::RootCertStore;
 use rustls::pki_types::pem::PemObject;
@@ -345,8 +345,10 @@ async fn the_client_cert_verifier_refuses_a_server_leaf_by_its_usage() {
     // what separates them is the trust classification every consumer reads:
     // the Server leaf is `SelfAsserted`, which device login and
     // `tls_client_auth` both refuse.
+    // Read from PEM as the listener does, which notes when the anchor expires.
     let verifier = ReloadableClientCertVerifier::empty(ClientAuth::OptionalSelfSigned);
-    verifier.replace(roots(&pki.root_pem), &provider()).unwrap();
+    let anchors = roots_from_pem(&pki.root_pem, "the test bundle").unwrap();
+    verifier.replace(anchors, &provider()).unwrap();
     assert_eq!(
         verifier.trust_of(&server, &intermediates),
         CertTrust::SelfAsserted
@@ -362,7 +364,7 @@ async fn the_client_cert_verifier_refuses_a_server_leaf_by_its_usage() {
 // ---------------------------------------------------------------------------
 
 /// The listener's verifier is a process-global the `on_connect` hook reads
-/// (`tls::peer_certificate_issuer_path`), and each test below installs its own
+/// (`tls::ReloadableClientCertVerifier::peer_chain`), and each test below installs its own
 /// anchors on it, so the route-level tests take turns.
 static LISTENER_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

@@ -79,7 +79,7 @@ use crate::services::{
     AuthorizationServiceImpl, ReactorAdminServiceImpl, TokenServiceImpl, UserInfoServiceImpl,
     UserServiceImpl,
 };
-use crate::tls_incoming::tls_incoming;
+use crate::tls_incoming::{ClientChainExpiry, expose_tls_connect_info, tls_incoming};
 
 /// The largest inbound gRPC message any service accepts (CQ-B20, SA-44). This
 /// equals tonic's default; it is set explicitly so the cap is a stated
@@ -120,7 +120,7 @@ pub const MAX_DECODING_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 ///         // Idempotent — the REST bind calls this too, and either listener
 ///         // can be the only one with TLS on.
 ///         axiam_server::tls::spawn_leaf_reloader(reload_interval_secs);
-///         axiam_api_grpc::GrpcTls::Rustls(config)
+///         axiam_server::tls::grpc_tls(config)
 ///     }
 ///     None => axiam_api_grpc::GrpcTls::Plaintext,
 /// };
@@ -137,7 +137,7 @@ pub const MAX_DECODING_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 /// use axiam_api_grpc::GrpcTls;
 ///
 /// # fn build(config: Arc<rustls::ServerConfig>) -> GrpcTls {
-/// let tls = GrpcTls::Rustls(config);
+/// let tls = GrpcTls::Rustls(config, None);
 /// # tls
 /// # }
 /// // ...or, for an in-mesh deployment behind a sidecar:
@@ -167,7 +167,11 @@ pub enum GrpcTls {
     /// Nothing in this crate reads the mode: `required` is enforced by rustls
     /// in the handshake, and a verified certificate reaches the interceptor
     /// through `Request::peer_certs()` (see [`crate::tls_incoming`]).
-    Rustls(Arc<rustls::ServerConfig>),
+    ///
+    /// The second value says how long such a certificate is accepted
+    /// (`axiam_server::tls::grpc_tls` supplies it). With `None`, a connection
+    /// that carries a client certificate is refused.
+    Rustls(Arc<rustls::ServerConfig>, Option<ClientChainExpiry>),
 }
 
 /// Start the gRPC server with all registered services.
@@ -473,6 +477,10 @@ where
         .max_frame_size(4 * 1024 * 1024) // CQ-B20: 4 MiB HTTP/2 frame cap (per frame, not per message)
         .timeout(Duration::from_secs(30))
         .concurrency_limit_per_connection(256)
+        // Before everything that asks who the peer is. Answers nothing itself.
+        .layer(tower::util::MapRequestLayer::new(
+            expose_tls_connect_info::<tonic::body::Body>,
+        ))
         // OUTERMOST (added first = runs first): refunds h2's small-DATA-frame
         // budget for any call the rate limiters below answer without reading
         // its body. Without it the listener GOAWAYs the connection every ~102
@@ -498,7 +506,7 @@ where
         .add_service(reactor_svc);
 
     match tls {
-        GrpcTls::Rustls(tls_config) => {
+        GrpcTls::Rustls(tls_config, client_chains) => {
             // Bound here rather than by `serve()` so the accept loop can be
             // ours: tonic's `serve_with_incoming` consumes a stream of
             // already-connected IO and never binds anything itself.
@@ -521,7 +529,7 @@ where
             // `unless_accept_failed` turns it back into the error the caller
             // expects.
             let (fatal_tx, fatal_rx) = tokio::sync::oneshot::channel();
-            let incoming = tls_incoming(listener, tls_config, fatal_tx);
+            let incoming = tls_incoming(listener, tls_config, client_chains, fatal_tx);
             unless_accept_failed(
                 router.serve_with_incoming_shutdown(incoming, shutdown),
                 fatal_rx,
@@ -611,7 +619,7 @@ mod tests {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
 
             let (fatal_tx, fatal_rx) = oneshot::channel();
-            let incoming = tls_incoming(listener, Arc::clone(&config), fatal_tx);
+            let incoming = tls_incoming(listener, Arc::clone(&config), None, fatal_tx);
             let served = Server::builder()
                 .add_routes(Routes::default())
                 .serve_with_incoming_shutdown(incoming, std::future::pending());

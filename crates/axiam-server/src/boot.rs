@@ -3451,7 +3451,7 @@ where
             // be the only one with TLS on — and idempotent, so the REST bind
             // calling it again below is a no-op.
             crate::tls::spawn_leaf_reloader(config_tls_reload_interval_secs);
-            axiam_api_grpc::GrpcTls::Rustls(config)
+            crate::tls::grpc_tls(config)
         }
         None => axiam_api_grpc::GrpcTls::Plaintext,
     };
@@ -3462,7 +3462,7 @@ where
     // below the parse), and a bad list still stops the boot at the parse.
     if let Some(warning) = trusted_proxies.boot_warning_for(
         config.server.tls.enabled,
-        matches!(grpc_tls, axiam_api_grpc::GrpcTls::Rustls(_)),
+        matches!(grpc_tls, axiam_api_grpc::GrpcTls::Rustls(..)),
     ) {
         tracing::warn!(
             variable = axiam_core::forwarded_for::TRUSTED_PROXIES_VAR,

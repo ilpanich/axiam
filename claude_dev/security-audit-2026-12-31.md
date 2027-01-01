@@ -272,6 +272,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-71 | Ask four eyes before a denied scope is deleted | R-16 (low) | axiam | S | TA-63 | **Opus** |
 | TA-72 | Events for two account acts still missing | R-15 (low) | axiam | S | TA-66 | **Opus** |
 | TA-74 | Switch MFA on only for a factor that exists | R-18 (low) | axiam | S | – | **Opus** |
+| TA-79 | Switch MFA off when linking removes the only factor | R-21 (low) | axiam | S | – | **Opus** |
 | | **Wave 3: server hardening** | | | | | |
 | TA-30 | Protect changes of sign-in factors | NIST SP 800-63B-4 §4, ASVS 6.3.7, 7.4.3, 7.5.1 | axiam | M | yes | **Opus** |
 | TA-31 | Password rules | M-14, NIST SP 800-63B-4 §3.1.1.2, §3.2.2 | axiam | M | yes | **Sonnet** |
@@ -296,7 +297,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-37 | Threat model, compliance and operator guides | all tasks | axiam | M | – | **Sonnet** |
 | TA-50 | Integration review and release 1.10.0 | M-9 | all 12 | M | yes | **Opus** |
 
-70 tasks: **39 for Sonnet, 31 for Opus**.
+71 tasks: **39 for Sonnet, 32 for Opus**.
 
 ### 6.2 Order and dependencies
 
@@ -1296,6 +1297,23 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 **Do:** Count the factors and switch MFA on in one transaction that conflicts with the removal of a factor.
 
 **Done when:** Finishing an enrolment and deleting its factor end with MFA on and a factor, or with MFA off.
+
+##### TA-79 — Switch MFA off when linking removes the only factor
+
+> **EXECUTED (2027-01-01).** `UserRepository::disable_mfa_without_factor` switches MFA off if the account has no TOTP secret and no
+> WebAuthn credential, in one write on the user's row. Linking calls it after the passkeys are deleted and records `mfa_disabled` in
+> `directory.account_linked`. A repeated link repairs an account that an earlier release left this way. T-336 and T-337 amended; no
+> migration. Failed before: `linking_switches_mfa_off_when_the_passkey_was_the_only_factor`,
+> `linking_again_repairs_an_account_left_without_a_factor` (MFA still on in both).
+> Trade-off: unless the tenant requires MFA, the directory password alone then opens the account.
+
+**Origin:** R-21 (low), found in the review of TA-72. **Where:** axiam. **Size:** S. **Model:** Opus (done by the orchestrator).
+
+**Finding:** Linking an account to the directory deletes its passkeys but left MFA on. A person whose only second factor was a passkey could not sign in until an administrator reset MFA.
+
+**Do:** Switch MFA off in the same step when no second factor is left.
+
+**Done when:** A linked account has MFA on and a factor, or MFA off.
 
 #### Wave 3: server hardening
 

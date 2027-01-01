@@ -764,6 +764,25 @@ pub trait UserRepository: Send + Sync {
         }
     }
 
+    /// Switch MFA off if the account holds no second factor: no TOTP secret, no
+    /// passkey and no security key. `true` if it was on and is now off.
+    ///
+    /// For a caller that deletes factors as part of another act, such as
+    /// linking an account to a directory. The check and the switch are one
+    /// write on the user's own row, so it conflicts with an enrolment
+    /// ([`Self::enable_mfa`]). The default implementation refuses.
+    fn disable_mfa_without_factor(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not disable MFA".into(),
+            ))
+        }
+    }
+
     /// Spend an MFA setup token (SA-43, h08-authn-recovery): record its `jti`
     /// in the shared single-use store until `expires_at` (the token's `exp`,
     /// after which the token is refused on its own and the sweep removes the

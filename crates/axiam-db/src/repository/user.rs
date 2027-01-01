@@ -3056,6 +3056,37 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         Ok(activation)
     }
 
+    async fn disable_mfa_without_factor(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> AxiamResult<bool> {
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
+        let disabled = crate::helpers::retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE type::record('user', $id) \
+                     SET mfa_enabled = false, updated_at = time::now() \
+                     WHERE tenant_id = $tenant_id AND mfa_enabled AND mfa_secret = NONE \
+                       AND array::is_empty(SELECT VALUE id FROM webauthn_credential \
+                           WHERE tenant_id = $tenant_id AND user_id = $id) \
+                     RETURN VALUE mfa_enabled",
+                )
+                .bind(("id", user_id.to_string()))
+                .bind(("tenant_id", tenant_id.to_string()))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "user"))?;
+            let rows: Vec<bool> = result.take(0).map_err(DbError::from)?;
+            Ok::<_, DbError>(!rows.is_empty())
+        })
+        .await?;
+        Ok(disabled)
+    }
+
     async fn consume_mfa_setup_token(
         &self,
         tenant_id: Uuid,

@@ -309,6 +309,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could not be written can be replayed while it is fresh, and one that the broker delivers twice is recorded once.
 - MFA is no longer switched on for an account without a factor, when a passkey or security key is deleted while its
   enrolment ends (TA-74). A forced enrolment whose key is gone answers `401` and opens no session.
+- Linking an account to the directory switches MFA off when a deleted passkey or security key was its only second
+  factor. MFA stayed on, and the person could not sign in until an administrator reset it. Linking such an account
+  again repairs it. A tenant that requires MFA asks for a new factor at the next sign-in.
 
 ## [1.9.0] - 2026-12-31
 

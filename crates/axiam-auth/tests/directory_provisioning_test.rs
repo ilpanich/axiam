@@ -1121,6 +1121,7 @@ async fn linking_marks_the_account_and_retires_what_the_directory_does_not_decid
     assert_eq!(rows[0].resource_id, Some(h.local_user));
     assert_eq!(rows[0].metadata["webauthn_credentials_deleted"], 1);
     assert_eq!(rows[0].metadata["certificates_revoked"], 2);
+    assert_eq!(rows[0].metadata["mfa_disabled"], false);
     assert!(!row_mentions(&rows[0], &h.local_credential));
     assert!(!row_mentions(&rows[0], &directory_credential));
 
@@ -1132,6 +1133,72 @@ async fn linking_marks_the_account_and_retires_what_the_directory_does_not_decid
         svc.login(input(&h, "bob", &directory_credential)).await,
         Ok(LoginResult::MfaRequired(_)),
     ));
+}
+
+/// Bob with MFA on and a passkey as the only second factor.
+async fn give_bob_a_passkey_only(h: &Harness) {
+    give_bob_everything(h).await;
+    h.users
+        .update(
+            h.tenant_id,
+            h.local_user,
+            UpdateUser {
+                mfa_secret: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// **R-21** — linking deletes the passkeys. When one was the only second
+/// factor, MFA goes off with it: otherwise the next sign-in asks for a factor
+/// that the account does not have, and nobody but an administrator can help.
+#[tokio::test]
+async fn linking_switches_mfa_off_when_the_passkey_was_the_only_factor() {
+    let h = harness().await;
+    give_bob_a_passkey_only(&h).await;
+    let credential = fresh_credential();
+    let directory =
+        StubDirectory::arc(identity(OTHER_ENTRY, "bob", "bob@example.com"), &credential);
+    let svc = service(&h, Some(directory));
+
+    let outcome = link(&h, &svc).await.expect("linking must succeed");
+    assert!(!outcome.user.mfa_enabled);
+    let bob = h.users.get_by_id(h.tenant_id, h.local_user).await.unwrap();
+    assert!(!bob.mfa_enabled);
+    let rows = audit_rows(&h, AUDIT_ACCOUNT_LINKED).await;
+    assert_eq!(rows[0].metadata["mfa_disabled"], true);
+    assert!(matches!(
+        svc.login(input(&h, "bob", &credential)).await,
+        Ok(LoginResult::Success(_)),
+    ));
+}
+
+/// An account that an earlier release linked and left without a factor is
+/// repaired by linking it again.
+#[tokio::test]
+async fn linking_again_repairs_an_account_left_without_a_factor() {
+    let h = harness().await;
+    give_bob_a_passkey_only(&h).await;
+    h.users
+        .mark_directory_account(h.tenant_id, h.local_user, OTHER_ENTRY)
+        .await
+        .unwrap();
+    h.webauthn
+        .delete_by_user(h.tenant_id, h.local_user)
+        .await
+        .unwrap();
+    let directory = StubDirectory::arc(
+        identity(OTHER_ENTRY, "bob", "bob@example.com"),
+        &fresh_credential(),
+    );
+    let svc = service(&h, Some(directory));
+
+    let outcome = link(&h, &svc).await.expect("the repeat must succeed");
+    assert!(outcome.was_already_linked);
+    let bob = h.users.get_by_id(h.tenant_id, h.local_user).await.unwrap();
+    assert!(!bob.mfa_enabled);
 }
 
 /// **F4 P23W3-01** — a federation link is a way in the directory never sees,

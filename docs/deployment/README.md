@@ -913,7 +913,10 @@ identity bound to it) deleted, its `User`-type certificates revoked (those
 issued for it with `user_id`, and those without that binding which the 1.0.0
 name convention ties to it — see
 [PKI](../pki/README.md#a-user-certificate-names-its-account-user_id-101)), and all its
-sessions and OAuth2 refresh tokens revoked. TOTP is kept. **The owner is signed
+sessions and OAuth2 refresh tokens revoked. TOTP is kept. If a passkey or security
+key was the only second factor, MFA is switched off with it, and the directory
+password alone signs the account in until its owner enrols a new factor; a tenant
+that requires MFA asks for one at the next sign-in. **The owner is signed
 out everywhere.** Linking an account that is already linked to that entry is `200`
 with `was_already_linked: true` and repeats the revocations (the way an
 interrupted link is completed); an entry linked to another account, an account

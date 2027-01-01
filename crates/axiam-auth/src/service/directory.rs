@@ -532,7 +532,9 @@ impl<
     ///   names no other account holds, R101W1-01 — see
     ///   [`CertificateRepository::revoke_user_certificates`]), and every session
     ///   and OAuth2 refresh token revoked. TOTP is kept: it is a second factor
-    ///   *behind* the directory password.
+    ///   *behind* the directory password. Without it MFA is switched off, since
+    ///   no second factor is left; a tenant that requires MFA asks for a new one
+    ///   at the next sign-in (R-21).
     ///
     /// # One unit of work, by order rather than by transaction
     ///
@@ -618,7 +620,7 @@ impl<
         };
 
         // 1. Mark. From here no local password opens a new session.
-        let marked = if was_already_linked {
+        let mut marked = if was_already_linked {
             user.clone()
         } else {
             match self
@@ -640,37 +642,43 @@ impl<
         let retired = self
             .retire_local_credentials(tenant_id, &marked, webauthn_repo, certificate_repo)
             .await;
-        let (webauthn_credentials_deleted, federation_links_deleted, certificates_revoked) =
-            match retired {
-                Ok(counts) => counts,
-                Err((stage, error)) => {
-                    tracing::error!(
-                        target: "axiam::directory",
-                        %tenant_id,
-                        user_id = %marked.id,
-                        stage,
-                        %error,
-                        "linking is incomplete: the account is marked but a revocation failed; \
-                         repeat the call"
-                    );
-                    self.audit_directory_raw(
-                        tenant_id,
-                        ip_address,
-                        AUDIT_ACCOUNT_LINKED,
-                        ActorType::User,
-                        actor_id,
-                        marked.id,
-                        serde_json::json!({
-                            "stage": stage,
-                            "directory_external_id": identity.external_id,
-                            "marked": true,
-                        }),
-                        AuditOutcome::Failure,
-                    )
-                    .await;
-                    return Err(error);
-                }
-            };
+        let (
+            webauthn_credentials_deleted,
+            federation_links_deleted,
+            certificates_revoked,
+            mfa_disabled,
+        ) = match retired {
+            Ok(counts) => counts,
+            Err((stage, error)) => {
+                tracing::error!(
+                    target: "axiam::directory",
+                    %tenant_id,
+                    user_id = %marked.id,
+                    stage,
+                    %error,
+                    "linking is incomplete: the account is marked but a revocation failed; \
+                     repeat the call"
+                );
+                self.audit_directory_raw(
+                    tenant_id,
+                    ip_address,
+                    AUDIT_ACCOUNT_LINKED,
+                    ActorType::User,
+                    actor_id,
+                    marked.id,
+                    serde_json::json!({
+                        "stage": stage,
+                        "directory_external_id": identity.external_id,
+                        "marked": true,
+                    }),
+                    AuditOutcome::Failure,
+                )
+                .await;
+                return Err(error);
+            }
+        };
+
+        marked.mfa_enabled &= !mfa_disabled;
 
         self.audit_directory_raw(
             tenant_id,
@@ -684,6 +692,7 @@ impl<
                 "webauthn_credentials_deleted": webauthn_credentials_deleted,
                 "federation_links_deleted": federation_links_deleted,
                 "certificates_revoked": certificates_revoked,
+                "mfa_disabled": mfa_disabled,
                 "sessions_and_refresh_tokens_revoked": true,
                 "retry_of_interrupted_link": was_already_linked,
             }),
@@ -710,7 +719,7 @@ impl<
         user: &User,
         webauthn_repo: &W,
         certificate_repo: &C,
-    ) -> Result<(u64, u64, u64), (&'static str, AxiamError)>
+    ) -> Result<(u64, u64, u64, bool), (&'static str, AxiamError)>
     where
         W: WebauthnCredentialRepository,
         C: CertificateRepository,
@@ -719,6 +728,13 @@ impl<
             .delete_by_user(tenant_id, user.id)
             .await
             .map_err(|error| ("webauthn_credentials", error))?;
+        // R-21: MFA without a factor would refuse every later sign-in. Only
+        // after the passkeys are gone, so a failure never leaves one unasked.
+        let mfa_disabled = self
+            .user_repo
+            .disable_mfa_without_factor(tenant_id, user.id)
+            .await
+            .map_err(|error| ("mfa", error))?;
         // F4 P23W3-01: a federation link is a sign-in the directory never
         // sees, exactly as a passkey is. Federated provisioning never links by
         // name or address, so a deleted link is not re-made at the next
@@ -756,7 +772,7 @@ impl<
         self.revoke_all_sessions(tenant_id, user.id)
             .await
             .map_err(|error| ("sessions_and_refresh_tokens", error))?;
-        Ok((passkeys, links.len() as u64, certificates))
+        Ok((passkeys, links.len() as u64, certificates, mfa_disabled))
     }
 
     /// One audit row, written through the injected sink, if there is one.

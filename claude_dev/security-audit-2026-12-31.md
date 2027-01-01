@@ -1569,8 +1569,8 @@ approval page showed it.
 > The `proto/` files gained comments only. The exemption in `frontend/src/test/apiRoutes.test.ts` is gone.
 > Not foreseen: a role assignment names an unknown role or subject with `403`, not `404` (documented so); a vector file
 > for five DPoP and JWS key types needs its own small verifier, because the check runs with the standard library only.
-> Left open: whether an SDK compares the discovery `issuer` (TA-47 says yes, §12.3 rule 6 says no); the contract is
-> unchanged there.
+> Settled at the review: §12.3 rule 6 forbids comparing the discovery `issuer` with the base URL, because the two can
+> differ behind a proxy. TA-47 (N-084) therefore compares it only with an issuer that the application configured.
 
 **Origin:** all C tasks, P-1, P-8, M-3, M-15. **Where:** axiam. **Size:** M. **Model:** Opus (normative text that eleven SDKs implement).
 
@@ -1632,7 +1632,7 @@ approval page showed it.
 
 **Origin:** M-15, CONTRACT §6. **Where:** 11 SDKs. **Size:** M. **Model:** Sonnet (one rule, eleven places).
 
-**Do:** Refuse a base URL or gRPC target that is not https, unless it is loopback; make an unparsable URL an error. Compare the issuer of a discovery document (Go, Rust). Reset or document a caller's `hostnameVerifier` and `DialTLSContext`. Say whether a custom CA replaces or extends the system roots, and do the same everywhere.
+**Do:** Refuse a base URL or gRPC target that is not https, unless it is loopback; make an unparsable URL an error. Compare the issuer of a discovery document with the one the application configured, never with the base URL (Go, Rust; CONTRACT §12.3 rule 6). Reset or document a caller's `hostnameVerifier` and `DialTLSContext`. Say whether a custom CA replaces or extends the system roots, and do the same everywhere.
 
 **Done when:** `http://example.test` is refused before any request; `http://127.0.0.1` works.
 

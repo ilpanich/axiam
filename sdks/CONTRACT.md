@@ -4660,7 +4660,9 @@ NOT split them across two hosts.
    for [§12.4](#124-id-token-validation-checklist-normative-for-oidc_exchange) rule 3; because
    the server derives it from `AuthConfig::oauth2_issuer_url` (falling back to
    `AuthConfig::jwt_issuer`) it may legitimately differ from the base URL behind a proxy, so an
-   SDK MUST NOT reject a discovery document on an issuer/base-URL mismatch. Likewise SDKs MUST
+   SDK MUST NOT reject a discovery document on an issuer/base-URL mismatch. *(Contract 1.77:)* where the
+   application configured the expected issuer itself ([§10.1](#101-minimum-local-verification-set-normative) rule 5), a document that names another `issuer` MUST be
+   refused before any of its endpoints is used. Likewise SDKs MUST
    read `jwks_uri` from the document rather than hardcoding `/oauth2/jwks`.
 
 ### §12.4 ID-token validation checklist (normative for `oidc_exchange`)
@@ -6904,7 +6906,7 @@ recorded here until one exists.
   **Corrected:** §8 no longer says that one audit event can be recorded twice.
   **Server versions:** the first server that implements contract 1.77 is AXIAM 1.10.0.
   **Sections changed:** the introduction, §1, §1.1, §2, §3, §5.2, §6, §8, §9, §10.1, §10.3, §10.4, §11.2, §12.1,
-  §12.4, §12.7, §15.7, §20.2, §21.5, §21.7.2, §21.8, §22.2, §22.3, §22.5, §22.10, §22.11, §22.13, §24.1, §24.7,
+  §12.3, §12.4, §12.7, §15.7, §20.2, §21.5, §21.7.2, §21.8, §22.2, §22.3, §22.5, §22.10, §22.11, §22.13, §24.1, §24.7,
   §24.8, §25.1, §25.4, §27.1, §27.4 (rule 2), §27.6, §27.6.1, §27.9, §27.10, §27.19 (new), §32.3, §32.6, §32.7,
   §33.2, §34.2 (P6, P12), §34.21 (new), §38.
   Recorded in **§34.21**; the management side in **§27.19**.
@@ -18827,6 +18829,7 @@ The column "Vectors" names the group in the file, or says why there is none.
 | (w) Mailed links carry the token in the fragment | §25.4 | normative for an application with its own page | documentation, a helper that parses such a link | all eleven, where one exists | **wrong** where it reads only the query | `mailed_links` |
 | (x) One audit event is recorded once; limits of an AMQP body | §8 | the first informative, the second normative (SHOULD) | the size check before signing | the seven AMQP SDKs | correct: such a request gets no answer | none: a length |
 | (y) When logout tokens are sent; `session-revoked` per `sid`; subjects of an external exchange; `login_hint`; device-grant replay | §12.7.1, §32.3 rule 14, §15.7, §33.2, §9 | informative | nothing to implement | none | correct | none: server behaviour |
+| (z) A discovery document is held to an issuer the application configured, never to the base URL | §12.3 rule 6 | normative | the comparison, where an expected issuer can be configured | all eleven | **does not conform** where it goes on with another issuer | none: one string comparison; a test with a configured and an unconfigured issuer |
 
 **The vectors.** `conformance-vectors.json` is `{ contract, about, keys, groups }`. Each group is `{ clause,
 cases[] }`, with a `note` where it needs one; members that a group shares stand beside `cases`. A case is

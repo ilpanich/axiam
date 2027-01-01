@@ -63,9 +63,9 @@ export interface ThreatModelSummary {
 export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
  "version": "2.52.0",
  "diagramCount": 10,
- "total": 601,
+ "total": 602,
  "open": 22,
- "mitigated": 569,
+ "mitigated": 570,
  "notApplicable": 10,
  "areas": [
   {
@@ -85,7 +85,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   {
    "id": 2,
    "title": "OAuth2 / OIDC authorization server",
-   "total": 105,
+   "total": 106,
    "open": 0,
    "notApplicable": 0
   },
@@ -142,7 +142,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
  "categories": [
   {
    "name": "Spoofing",
-   "total": 140,
+   "total": 141,
    "open": 5,
    "notApplicable": 2
   },
@@ -198,7 +198,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   },
   {
    "name": "Low",
-   "total": 63,
+   "total": 64,
    "open": 2,
    "notApplicable": 1
   }

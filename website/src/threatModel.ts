@@ -17,9 +17,9 @@ export const THREAT_MODEL: ThreatModel = {
  "description": "Complete IAM SW written in Rust using SurrealDB to store data and relationships. STRIDE threat model covering the system context, authentication and session management, the OAuth2/OIDC provider, inbound federation, the RBAC authorization engine, PKI and IoT device identity, audit/webhooks/email, and the Kubernetes deployment, and a RADIUS front end whose native listener is not built — its native elements recorded Not applicable — with the operator-run FreeRADIUS recipe of 1.0.1 and, since 1.1.0, AXIAM's decision route and network management API (the Live profile, formerly RADIUS D4) on the same diagram.",
  "version": "2.52.0",
  "diagramCount": 10,
- "total": 601,
+ "total": 602,
  "open": 22,
- "mitigated": 569,
+ "mitigated": 570,
  "notApplicable": 10,
  "diagrams": [
   {
@@ -2076,7 +2076,7 @@ export const THREAT_MODEL: ThreatModel = {
        "severity": "Medium",
        "status": "Mitigated",
        "description": "Bearer values placed in query strings end up in access logs, browser history and Referer headers sent to third parties.",
-       "mitigation": "Tokens are delivered in the response body and in Secure/HttpOnly cookies, never as URL parameters; secret-bearing types carry manual Debug implementations that redact them from logs (SEC-067 / SECHRD-09)."
+       "mitigation": "Tokens are delivered in the response body and in Secure/HttpOnly cookies, never as URL parameters; secret-bearing types carry manual Debug implementations that redact them from logs (SEC-067 / SECHRD-09). **Amended 2027-01-01 (TA-56).** The links AXIAM mails to the console's own pages (password reset, email verification) carried their token in the query; it now rides in the fragment, and the page takes it out of the address bar as it loads. The console's nginx logs no query string and no `Referer`. Residual: mails sent earlier still use the query until they expire; links that open an API route (deletion cancel, data export) and the device and approval pages keep their parameter in the URL; nginx error lines and an ingress with its default log format record requests as sent."
       },
       {
        "number": 189,
@@ -2585,6 +2585,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "An application that signs a person in through AXIAM keeps a session of its own. Back-channel logout is how it learns that the AXIAM session ended, but only an RP-initiated logout with a signed hint and SAML logout sent it. When an administrator disabled, locked or deleted an account, after a password or MFA reset, a logout through the API, a SCIM or directory deactivation or a tenant suspension, the applications heard nothing and went on serving the person, or the intruder the measure was aimed at. A suspension did not reach the SSF streams either. And after a console refresh the SSF event and the revocation feed named the session by an id that no application had ever seen.",
        "mitigation": "Mitigated 2027-01-01 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; TA-06, F-08, F-19, A-04, decision M-5). **The session store tells the relying parties, not the door.** Every repository path that ends sessions reports them through `axiam_core::session_end::BackchannelLogoutSink` once they are gone. Participation records are found by the session's lineage and removed as they are read, so two passes or two concurrent revocations send one logout per relying party and `sid`. Two ends are silent by decision and named by `SessionEnd`: a sign-out on the cookie hop (T-290, logout CSRF) and a refresh-token replay, which whoever holds a rotated token can cause. A refresh that is refused after it consumed the session reports it too. `LogoutDispatcher` sends through the SSRF-guarded fetch, from a bounded queue per client, with the token minted at send time under the issuer the client signed in under; a failed or slow delivery neither fails nor delays the revocation. SSF events and the revocation feed name the live id and every `sid` of the lineage, and a suspension reports to the SSF streams. Tests: `crates/axiam-api-rest/tests/backchannel_logout_doors_test.rs` (one per door, both exceptions, a relying party that hangs), `backchannel_logout::tests`, `crates/axiam-db/tests/ssf_session_sink_test.rs` `a_revocation_names_the_session_ids_its_relying_parties_hold`. Residual: delivery is best effort (three attempts, in memory, at most 10,000 waiting for ten minutes per client); a client that got its tokens through CIBA or the device grant is not a participant; a suspension or deletion reports sessions as read just before the write."
+      },
+      {
+       "number": 624,
+       "title": "A user approves a device or CIBA request without being told which service the token is for",
+       "type": "Spoofing",
+       "severity": "Low",
+       "status": "Mitigated",
+       "description": "A device grant and a CIBA request may name an RFC 8707 `resource`, and the tokens are bound to it, but the page the person approves on showed the client and the scopes only.",
+       "mitigation": "**Closed 2027-01-01 (TA-76).** `GET /api/v1/device/verify` and the CIBA request and pending-list answers carry the stored `resource` (absent when none was asked), and both pages show it as plain text in its own direction, never a link, in the consent page's words. The value is the normalised URI the client's `allowed_resources` holds."
       }
      ],
      "open": 0,
@@ -4342,12 +4351,12 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 105,
+   "total": 106,
    "open": 0,
    "notApplicable": 0,
    "bySeverity": {
     "High": 36,
-    "Low": 11,
+    "Low": 12,
     "Medium": 53,
     "Critical": 5
    }
@@ -6786,7 +6795,7 @@ export const THREAT_MODEL: ThreatModel = {
        "severity": "Low",
        "status": "Mitigated",
        "description": "The HTTP-Redirect binding carries `RelayState` (and `SAMLRequest`) in the query string, and the continue leg carries the pending handle there. The request-tracing middleware records the request target, query included, as it does for every route.",
-       "mitigation": "**Closed 2026-10-04 (W3 F4 review, P23W3-03).** `axiam-server` wraps the application in `TracingLogger::<RedactingRootSpanBuilder>` (`axiam_api_rest::middleware::request_span`): the default builder's field set, span name and target, with `http.target` recorded as the path and every query **value** replaced by `[redacted]` unless its parameter is on a short allow-list of structural ones (tenant, organization and client ids, protocol switches, pagination), and a `{token}` path segment redacted too; parameter names stay. An allow-list rather than a deny-list, so a parameter added later is redacted until someone decides otherwise. The same change takes `/oauth2/authorize`'s `state` and `login_hint`, `end_session`'s `id_token_hint`, password-reset, GDPR-cancellation and export tokens and administrators' search terms out of the request log, which the default builder recorded on every route (with the shipped `axiam=info` filter the root span is recorded only where an operator enables `tracing_actix_web`). Unchanged: the SSO handlers never log `SAMLRequest`, `SAMLResponse`, `RelayState`, the handle, the binding value or the OP cookie, the audit middleware records paths only, and a handle is useless without the browser's binding cookie (T-322) and single-use. Tests: `request_span::tests` (each sensitive parameter redacted and each structural one kept, the export token redacted from the path, and a request through `TracingLogger` whose recorded span carries the redacted target and never the handle) and `t9_4_the_request_logging_layer_records_no_headers_at_all` (the server installs this builder, and the builder reads no header but `User-Agent`)."
+       "mitigation": "**Closed 2026-10-04 (W3 F4 review, P23W3-03).** `axiam-server` wraps the application in `TracingLogger::<RedactingRootSpanBuilder>` (`axiam_api_rest::middleware::request_span`): the default builder's field set, span name and target, with `http.target` recorded as the path and every query **value** replaced by `[redacted]` unless its parameter is on a short allow-list of structural ones (tenant, organization and client ids, protocol switches, pagination), and a `{token}` path segment redacted too; parameter names stay. An allow-list rather than a deny-list, so a parameter added later is redacted until someone decides otherwise. The same change takes `/oauth2/authorize`'s `state` and `login_hint`, `end_session`'s `id_token_hint`, password-reset, GDPR-cancellation and export tokens and administrators' search terms out of the request log, which the default builder recorded on every route (with the shipped `axiam=info` filter the root span is recorded only where an operator enables `tracing_actix_web`). Unchanged: the SSO handlers never log `SAMLRequest`, `SAMLResponse`, `RelayState`, the handle, the binding value or the OP cookie, the audit middleware records paths only, and a handle is useless without the browser's binding cookie (T-322) and single-use. Tests: `request_span::tests` (each sensitive parameter redacted and each structural one kept, the export token redacted from the path, and a request through `TracingLogger` whose recorded span carries the redacted target and never the handle) and `t9_4_the_request_logging_layer_records_no_headers_at_all` (the server installs this builder, and the builder reads no header but `User-Agent`). **Amended 2027-01-01 (TA-56).** The same tracing redaction does not reach a proxy in front: the console's nginx now logs paths only, and the deployment guide tells an operator to give an ingress the same format."
       }
      ],
      "open": 0,

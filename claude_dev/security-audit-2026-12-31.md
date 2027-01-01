@@ -302,7 +302,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-37 | Threat model, compliance and operator guides | all tasks | axiam | M | – | **Sonnet** |
 | TA-50 | Integration review and release 1.10.0 | M-9 | all 12 | M | yes | **Opus** |
 
-73 tasks: **39 for Sonnet, 34 for Opus**.
+76 tasks: **42 for Sonnet, 34 for Opus**.
 
 ### 6.2 Order and dependencies
 

@@ -9,8 +9,8 @@ Threat model for AXIAM (Access eXtended Identity and Authorization Management), 
 | **Tool** | OWASP Threat Dragon, model schema v2 |
 | **Model version** | 2.52.0 |
 | **Diagrams** | 10 (one of them, §5.10, for a surface whose native listener is not built) |
-| **Threats identified** | 601 |
-| **Mitigated / Open / Not applicable** | 569 / 22 / 10 |
+| **Threats identified** | 602 |
+| **Mitigated / Open / Not applicable** | 570 / 22 / 10 |
 | **Owner** | ilpanich |
 
 ---
@@ -5867,7 +5867,7 @@ The decision's answer becomes RADIUS attributes on FreeRADIUS's side. A mapping 
 
 ## 6. Open risk register
 
-22 of 601 threats remain open. None of them is a gap in the audit trail any more: T-19, T-103 and T-111, reopened at model 2.51.0 (2026-12-29), are mitigated since the audit log is signed automatically and can be verified (TA-25, ilpanich/axiam#1142). That needs a signing key; see *Audit integrity* below.
+22 of 602 threats remain open. None of them is a gap in the audit trail any more: T-19, T-103 and T-111, reopened at model 2.51.0 (2026-12-29), are mitigated since the audit log is signed automatically and can be verified (TA-25, ilpanich/axiam#1142). That needs a signing key; see *Audit integrity* below.
 
 
 | # | Severity | Threat | Element | Why it is open |

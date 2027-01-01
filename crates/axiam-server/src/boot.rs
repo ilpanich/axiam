@@ -1745,6 +1745,35 @@ where
         ));
     // R110W3-02 (#675): once per process, beside boot, counts only — see the module.
     let _ = crate::device_grant_scan::spawn_boot_scan(oauth2_client_repo.clone());
+    // F-02: names stored before the 256-byte limit are refused by every check
+    // now. Say which, once, beside boot.
+    {
+        let permissions = SurrealPermissionRepository::new(pool.handle_for_repo());
+        let scopes = SurrealScopeRepository::new(pool.handle_for_repo());
+        tokio::spawn(async move {
+            for (table, rows) in [
+                ("permission", permissions.over_long_actions().await),
+                ("scope", scopes.over_long_names().await),
+            ] {
+                match rows {
+                    Ok(rows) => {
+                        for (tenant_id, id) in rows {
+                            tracing::warn!(
+                                table,
+                                %tenant_id,
+                                %id,
+                                "a stored action or scope name is longer than the limit; \
+                                 authorization checks naming it are refused, rename it"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, table, "could not look for over-long names");
+                    }
+                }
+            }
+        });
+    }
     // T21.4 — RFC 7591 initial access tokens. Read by the unauthenticated
     // registration endpoint and swept by the cleanup task.
     let oauth2_registration_token_repo =

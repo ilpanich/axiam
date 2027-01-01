@@ -1,5 +1,7 @@
 //! Public types for the authorization engine.
 
+use axiam_core::error::AxiamResult;
+use axiam_core::limits::check_name_len;
 use uuid::Uuid;
 
 /// The result of an authorization check.
@@ -89,6 +91,17 @@ pub struct AccessRequest {
     pub resource_id: Uuid,
     /// Optional scope for sub-resource granularity.
     pub scope: Option<String>,
+}
+
+impl AccessRequest {
+    /// Refuse an action or scope above
+    /// [`axiam_core::limits::MAX_ACTION_OR_SCOPE_BYTES`] (F-02).
+    pub fn check_lengths(&self) -> AxiamResult<()> {
+        check_name_len("action", &self.action)?;
+        self.scope
+            .as_deref()
+            .map_or(Ok(()), |scope| check_name_len("scope", scope))
+    }
 }
 
 /// Whose grants answer for a subject, and how far they reach.

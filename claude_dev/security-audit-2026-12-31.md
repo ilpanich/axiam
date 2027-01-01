@@ -421,6 +421,15 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-05 — Bound what one request can cost
 
+> **EXECUTED.** `axiam_core::limits` (256 bytes, 100 items, sign-in name 256). Engine, gRPC/REST handlers,
+> repositories, decision cache (refusal and 60 s sweep), unknown-name table and both AMQP consumers (64 KiB)
+> enforce them. T-82, T-83 and T-332 corrected, T-589 added. Failed before: `request_limits_test` (over-long
+> accepted; 3 entries after sweep), `a_long_name_is_cut...`, `an_over_long_name_is_not_stored`, `f13_...`
+> (directory asked), both AMQP tests (published / accepted), `name_limit_test`, REST 200 and gRPC OK tests.
+> Not foreseen: the default scope name of a long resource name had to be cut; nothing bounded stored names,
+> so a boot task reports them; UMA resource registration checks before it writes; idle entries of the
+> unknown-name table are not swept, since 50,000 names of 256 bytes are a fixed, small bound.
+
 **Origin:** F-02, F-10, F-13, H-113, H-127, P-1. **Where:** axiam. **Size:** M. **Model:** Sonnet (constant limits at known places).
 
 **Do:** Refuse an action or scope above the limit in the engine, and enforce the same limit where permissions and scopes are created; check stored names first. Put the item cap into the **gRPC and REST handlers**, not into `check_access_batch`: `network_decide.rs` calls it with one item per network segment. Do not cache over-long keys, and sweep expired entries. Move `LOGIN_NAME_MAX_LEN` to `axiam-core` and apply it before the unknown-name table. Cap AMQP bodies before parsing. Correct T-82 and T-83.

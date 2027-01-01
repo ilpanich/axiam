@@ -1,5 +1,6 @@
 //! Authorization engine configuration.
 
+use axiam_core::limiter_sweep::SweepOutcome;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -264,7 +265,16 @@ impl AuthzConfig {
         if self.decision_cache_broadcast_enabled {
             cache.set_trusted(false);
         }
-        Some(Arc::new(cache))
+        let cache = Arc::new(cache);
+        // Expired entries are released by the server's sweep task.
+        let weak = Arc::downgrade(&cache);
+        axiam_core::limiter_sweep::register(move || match weak.upgrade() {
+            Some(cache) => SweepOutcome::Swept {
+                remaining: cache.sweep_expired(),
+            },
+            None => SweepOutcome::Dropped,
+        });
+        Some(cache)
     }
 
     /// Whether cross-replica invalidation is actually active — the broadcast

@@ -3,6 +3,8 @@
 use axiam_auth::token::ValidatedClaims;
 use axiam_authz::AuthorizationEngine;
 use axiam_authz::types::{AccessDecision, AccessRequest, SubjectScope};
+use axiam_core::error::AxiamError;
+use axiam_core::limits::MAX_BATCH_CHECK_ITEMS;
 use axiam_core::repository::{
     GroupRepository, PermissionRepository, ResourceRepository, RoleRepository, ScopeRepository,
 };
@@ -52,6 +54,13 @@ fn parse_uuid(value: &str, field: &str) -> Result<Uuid, Status> {
     value
         .parse::<Uuid>()
         .map_err(|_| Status::invalid_argument(format!("invalid {field}")))
+}
+
+fn engine_status(error: AxiamError) -> Status {
+    match error {
+        AxiamError::Validation { .. } => Status::invalid_argument(error.to_string()),
+        _ => Status::internal(error.to_string()),
+    }
 }
 
 /// Resolve the request's subject against the verified token (SEC-003).
@@ -159,7 +168,7 @@ where
             .engine
             .check_access(&access_req)
             .await
-            .map_err(|e| Status::internal(e.to_string()))?;
+            .map_err(engine_status)?;
 
         Ok(Response::new(to_check_response(decision)))
     }
@@ -179,6 +188,13 @@ where
         let claims_subject_id = parse_uuid(&claims.0.sub, "claims.sub")?;
 
         let req = request.into_inner();
+
+        // F-10: one call may not start an unbounded run of datastore reads.
+        if req.requests.len() > MAX_BATCH_CHECK_ITEMS {
+            return Err(Status::invalid_argument(format!(
+                "a batch holds at most {MAX_BATCH_CHECK_ITEMS} requests"
+            )));
+        }
 
         // T-27-12: validate ALL cross-request identity checks synchronously
         // up front. Any single tenant_id/subject_id mismatch rejects the
@@ -215,7 +231,7 @@ where
             .engine
             .check_access_batch(&access_requests)
             .await
-            .map_err(|e| Status::internal(e.to_string()))?;
+            .map_err(engine_status)?;
 
         let results = decisions.into_iter().map(to_check_response).collect();
 
@@ -555,5 +571,69 @@ mod tests {
             tonic::Code::InvalidArgument,
             "a malformed subject_id is still a bad request, not an empty one"
         );
+    }
+
+    fn over_limit_request<T>(message: T, tenant_id: Uuid, user_id: Uuid) -> Request<T> {
+        let claims: axiam_auth::token::AccessTokenClaims =
+            serde_json::from_value(serde_json::json!({
+                "sub": user_id.to_string(),
+                "tenant_id": tenant_id.to_string(),
+                "org_id": Uuid::nil().to_string(),
+                "iss": "axiam-test",
+                "iat": 0,
+                "exp": i64::MAX,
+                "jti": "t",
+            }))
+            .unwrap();
+        let mut request = Request::new(message);
+        request.extensions_mut().insert(ValidatedClaims(claims));
+        request
+    }
+
+    /// F-02, F-10: limit plus one is `INVALID_ARGUMENT`.
+    #[tokio::test]
+    async fn over_long_strings_and_over_large_batches_are_invalid_argument() {
+        let (db, tenant_id, user_id) = setup().await;
+        let svc = AuthorizationServiceImpl::new(make_engine(&db), 2);
+        let item = |action: String, scope: Option<String>| CheckAccessRequest {
+            tenant_id: tenant_id.to_string(),
+            subject_id: String::new(),
+            action,
+            resource_id: Uuid::new_v4().to_string(),
+            scope,
+        };
+
+        for bad in [
+            item("a".repeat(257), None),
+            item("read".into(), Some("s".repeat(257))),
+        ] {
+            let status = svc
+                .check_access(over_limit_request(bad.clone(), tenant_id, user_id))
+                .await
+                .expect_err("over-long string");
+            assert_eq!(status.code(), tonic::Code::InvalidArgument);
+            let batch = BatchCheckAccessRequest {
+                requests: vec![bad],
+            };
+            let status = svc
+                .batch_check_access(over_limit_request(batch, tenant_id, user_id))
+                .await
+                .expect_err("over-long string in a batch");
+            assert_eq!(status.code(), tonic::Code::InvalidArgument);
+        }
+
+        let of = |count: usize| BatchCheckAccessRequest {
+            requests: (0..count).map(|_| item("read".into(), None)).collect(),
+        };
+        let status = svc
+            .batch_check_access(over_limit_request(of(101), tenant_id, user_id))
+            .await
+            .expect_err("101 items");
+        assert_eq!(status.code(), tonic::Code::InvalidArgument);
+        let ok = svc
+            .batch_check_access(over_limit_request(of(100), tenant_id, user_id))
+            .await
+            .unwrap();
+        assert_eq!(ok.into_inner().results.len(), 100);
     }
 }

@@ -196,6 +196,10 @@ pub fn verify_tenant_signature(
 // Message types
 // ---------------------------------------------------------------------------
 
+/// The largest authorization request or audit event a consumer reads; a larger
+/// body is dead-lettered before it is parsed or its signature computed (H-113).
+pub const MAX_INBOUND_BODY_BYTES: usize = 64 * 1024;
+
 /// Authorization check request received from `axiam.authz.request`.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct AuthzRequest {

@@ -914,3 +914,59 @@ async fn n2_the_tenant_suspended_denial_is_signed() {
     assert!(!allowed_field(&payload));
     assert_signed_for(&payload, tenant_id, correlation_id, nonce);
 }
+
+/// H-113: a body above the byte cap is dead-lettered before it is parsed, and an
+/// over-long action is answered as a refusal, not as an internal error (F-02).
+#[tokio::test]
+async fn an_over_long_body_is_nackdropped_and_an_over_long_action_is_denied() {
+    let db = setup_db().await;
+    let (tenant_id, user_id) = seed_tenant_user(&db).await;
+    let engine = make_engine(&db);
+    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
+    let now = Utc::now();
+    let ask = |action: String| {
+        signed_request(
+            tenant_id,
+            user_id,
+            Uuid::new_v4(),
+            &action,
+            CURRENT_KEY_VERSION,
+            now,
+            Uuid::new_v4(),
+        )
+    };
+
+    let raw = ask("a".repeat(64 * 1024));
+    let outcome = process_authz_request(
+        &raw,
+        &engine,
+        MASTER,
+        &nonce_repo,
+        &tenants(&db),
+        skew(),
+        now,
+    )
+    .await;
+    assert!(matches!(outcome, AuthzOutcome::NackDrop), "{outcome:?}");
+
+    let raw = ask("a".repeat(257));
+    let outcome = process_authz_request(
+        &raw,
+        &engine,
+        MASTER,
+        &nonce_repo,
+        &tenants(&db),
+        skew(),
+        now,
+    )
+    .await;
+    let AuthzOutcome::Publish(payload) = outcome else {
+        panic!("expected a published refusal, got {outcome:?}");
+    };
+    let response: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(response["allowed"], false);
+    assert_eq!(
+        response["reason"],
+        "Validation error: action must be at most 256 bytes"
+    );
+}

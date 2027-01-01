@@ -1208,3 +1208,38 @@ async fn an_event_refused_on_an_unreadable_tenant_can_be_replayed() {
     }
     assert_eq!(*audit_repo.count.lock().unwrap(), 1);
 }
+
+/// H-113: a validly signed event above the byte cap is dead-lettered unread.
+#[tokio::test]
+async fn an_over_long_event_is_nackdropped() {
+    let db = setup_db().await;
+    let audit_repo = CountingAuditRepo {
+        count: Mutex::new(0),
+    };
+    let now = Utc::now();
+    let mut raw = signed_event(
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        "User",
+        "Success",
+        "user.login",
+        CURRENT_KEY_VERSION,
+        now,
+        Uuid::new_v4(),
+    );
+    // Trailing blanks keep it valid JSON under the same signature.
+    raw.resize(64 * 1024 + 1, b' ');
+    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
+    let outcome = process_audit_event(
+        &raw,
+        &audit_repo,
+        MASTER,
+        &nonce_repo,
+        &AnyTenant,
+        skew(),
+        now,
+    )
+    .await;
+    assert!(matches!(outcome, AuditIngestOutcome::NackDrop));
+    assert_eq!(*audit_repo.count.lock().unwrap(), 0);
+}

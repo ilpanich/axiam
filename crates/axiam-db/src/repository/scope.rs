@@ -2,6 +2,7 @@
 
 use axiam_core::error::AxiamResult;
 use axiam_core::id::new_id;
+use axiam_core::limits::check_name_len;
 use axiam_core::models::scope::{CreateScope, Scope, UpdateScope};
 use axiam_core::repository::ScopeRepository;
 use chrono::{DateTime, Utc};
@@ -11,6 +12,7 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
+use crate::helpers::over_long_rows;
 use crate::helpers::take_first_or_not_found;
 
 #[derive(Debug, SurrealValue)]
@@ -67,8 +69,18 @@ impl<C: Connection> SurrealScopeRepository<C> {
     }
 }
 
+impl<C: Connection> SurrealScopeRepository<C> {
+    /// `(tenant id, record id)` of every stored scope whose name is above
+    /// the limit, across all tenants. Rows written before 1.10.0 only.
+    pub async fn over_long_names(&self) -> AxiamResult<Vec<(String, String)>> {
+        over_long_rows(&self.db.current(), "scope", "name").await
+    }
+}
+
 impl<C: Connection> ScopeRepository for SurrealScopeRepository<C> {
     async fn create(&self, input: CreateScope) -> AxiamResult<Scope> {
+        // No check may ask for a longer one (F-02, P-1).
+        check_name_len("name", &input.name)?;
         let id = new_id();
         let id_str = id.to_string();
         let tenant_id_str = input.tenant_id.to_string();
@@ -149,6 +161,9 @@ impl<C: Connection> ScopeRepository for SurrealScopeRepository<C> {
     }
 
     async fn update(&self, tenant_id: Uuid, id: Uuid, input: UpdateScope) -> AxiamResult<Scope> {
+        if let Some(name) = &input.name {
+            check_name_len("name", name)?;
+        }
         let id_str = id.to_string();
         let tenant_id_str = tenant_id.to_string();
 

@@ -119,7 +119,7 @@ export const AUTHORIZATION_PAGES: DocPage[] = [
       { type: "h", id: "checks", text: "Making a check" },
       {
         type: "p",
-        text: "Every SDK exposes the same `can(action, resource)` call — a plain yes/no — alongside a fuller form that also returns *why* a refusal was refused (`no_grant` versus `denied_by_rule`), and a batched form for when one request needs several decisions. The transport underneath is a deployment choice, not a semantic one.",
+        text: "Every SDK exposes the same `can(action, resource)` call — a plain yes/no — alongside a fuller form that also returns *why* a refusal was refused (`no_grant` versus `denied_by_rule`), and a batched form for when one request needs several decisions, up to 100 per call (an action or scope name is at most 256 bytes). The transport underneath is a deployment choice, not a semantic one.",
       },
       {
         type: "api",

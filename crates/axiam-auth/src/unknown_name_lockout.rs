@@ -144,6 +144,10 @@ impl UnknownNameLockout {
         policy: &LockoutPolicy,
         now: Instant,
     ) {
+        // The capacity bounds names, so each name must be bounded too (F-13).
+        if login_name.len() > axiam_core::limits::LOGIN_NAME_MAX_LEN {
+            return;
+        }
         let k = key(tenant_id, login_name);
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         if !entries.contains_key(&k) && entries.len() >= self.capacity {
@@ -213,6 +217,17 @@ mod tests {
             lockout_backoff_multiplier: 2.0,
             max_lockout_duration_secs: 300,
         }
+    }
+
+    /// F-13: a name no directory can hold leaves no state.
+    #[test]
+    fn an_over_long_name_is_not_stored() {
+        let lockout = UnknownNameLockout::default();
+        let (tenant, now) = (Uuid::new_v4(), Instant::now());
+        lockout.record_failure(tenant, &"a".repeat(257), &policy(), now);
+        assert!(lockout.is_empty());
+        lockout.record_failure(tenant, &"a".repeat(256), &policy(), now);
+        assert_eq!(lockout.len(), 1);
     }
 
     #[test]

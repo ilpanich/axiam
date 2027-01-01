@@ -23,7 +23,8 @@ use crate::confirm::{CHANNELS, PUBLISH_TIMEOUT, PublishChannels, Published};
 use crate::connection::{AmqpManager, queues, response_queue, to_the_end};
 use crate::error::AmqpError;
 use crate::messages::{
-    AuthzRequest, AuthzResponse, MIN_ACCEPTED_KEY_VERSION, is_fresh, verify_tenant_signature,
+    AuthzRequest, AuthzResponse, MAX_INBOUND_BODY_BYTES, MIN_ACCEPTED_KEY_VERSION, is_fresh,
+    verify_tenant_signature,
 };
 use crate::reply_queue::{RefusalWarnings, ReplyQueues, ReplyRoute};
 
@@ -143,6 +144,11 @@ where
     N: AmqpNonceRepository,
     T: TenantAdmission + ?Sized,
 {
+    if raw.len() > MAX_INBOUND_BODY_BYTES {
+        warn!(len = raw.len(), "Authz request body too large, nacking");
+        return AuthzOutcome::NackDrop;
+    }
+
     // Deserialize request. Bad payload → nack requeue:false (not re-deliverable).
     let mut request: AuthzRequest = match serde_json::from_slice(raw) {
         Ok(r) => r,
@@ -328,6 +334,19 @@ where
             nonce,
             hmac_signature: None,
         },
+        // The request itself is wrong (an over-long name): say so.
+        Err(e @ AxiamError::Validation { .. }) => {
+            warn!(error = %e, correlation_id = %correlation_id, "AuthzRequest refused");
+            AuthzResponse {
+                correlation_id,
+                allowed: false,
+                reason: Some(e.to_string()),
+                reason_code: None,
+                tenant_id,
+                nonce,
+                hmac_signature: None,
+            }
+        }
         Err(e) => {
             error!(
                 error = %e,

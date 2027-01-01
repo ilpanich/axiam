@@ -687,3 +687,51 @@ fn a_machine_principal_audits_as_a_service_account() {
     assert!(matches!(machine.actor_type(), ActorType::ServiceAccount));
     assert!(matches!(human.actor_type(), ActorType::User));
 }
+
+// ---------------------------------------------------------------------------
+// (g) F-02, F-10, H-127: limits, refused before the engine is asked
+// ---------------------------------------------------------------------------
+
+fn check(action: &str, scope: Option<String>, subject_id: Option<Uuid>) -> CheckAccessBody {
+    CheckAccessBody {
+        action: action.into(),
+        resource_id: Uuid::new_v4(),
+        scope,
+        subject_id,
+    }
+}
+
+#[tokio::test]
+async fn over_long_strings_and_over_large_batches_are_400_without_a_read() {
+    let recorder = Arc::new(RecordingAuthzChecker::default());
+    let authz: AuthzData = web::Data::new(recorder.clone() as Arc<dyn AuthzChecker>);
+    let state = make_state(setup_db().await);
+    let user = || make_user(Uuid::new_v4(), Uuid::new_v4());
+    let long = "a".repeat(257);
+    let other = Some(Uuid::new_v4());
+
+    for body in [
+        check(&long, None, other),
+        check("read", Some(long.clone()), other),
+    ] {
+        let result = check_access(user(), authz.clone(), state.clone(), single(body)).await;
+        assert_eq!(status_code(&result), 400);
+    }
+    for checks in [
+        vec![check("read", None, other), check(&long, None, None)],
+        (0..101).map(|_| check("read", None, other)).collect(),
+    ] {
+        let body = batch(BatchCheckAccessBody { checks });
+        let result = batch_check_access(user(), authz.clone(), state.clone(), body).await;
+        assert_eq!(status_code(&result), 400);
+    }
+    assert!(
+        recorder.seen.lock().unwrap().is_empty(),
+        "nothing may reach the engine"
+    );
+
+    let checks = (0..100).map(|_| check("read", None, None)).collect();
+    let body = batch(BatchCheckAccessBody { checks });
+    let result = batch_check_access(user(), authz, state, body).await;
+    assert_eq!(status_code(&result), 200);
+}

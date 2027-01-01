@@ -1968,6 +1968,12 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   `grantee_kind` and refuse those it does not know
   ([payloads](../admin/reactors.md#what-grantpre_assign-asks-about)), and expect more questions, one per user
   and group where the directory maps groups. Without such a reactor nothing changes.
+- **Limits on authorization checks.** An `action` or `scope` is at most 256 bytes and a batch check holds at most
+  100 items (REST `400`, gRPC `INVALID_ARGUMENT`, AMQP a signed refusal). Permissions and scopes can no longer be
+  given a longer name. A message above 64 KiB on `axiam.authz.request` or `axiam.audit.events` is dead-lettered
+  unread. **Act** if a caller batches more than 100 checks (split the list), if the log says at start that a stored
+  name `is longer than the limit` (rename it, and update the callers that send it), or if you publish audit events
+  with very large `metadata` (watch `axiam.audit.events.dlq`).
 
 ### Who vouches for an email address
 

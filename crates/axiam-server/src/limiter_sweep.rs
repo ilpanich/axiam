@@ -2,7 +2,8 @@
 //!
 //! Every governor of the REST and gRPC crates registers its map with
 //! `axiam_core::limiter_sweep` when it is built; this task calls the sweep once
-//! a minute, the time a cell takes to replenish. It stops with the cleanup
+//! a minute, the time a cell takes to replenish. The authorization decision
+//! cache registers there too (F-02). It stops with the cleanup
 //! task's shutdown signal, so it ends with the server.
 
 use std::time::Duration;
@@ -26,7 +27,7 @@ pub fn spawn(mut shutdown: watch::Receiver<bool>, every: Duration) -> JoinHandle
                     tracing::debug!(
                         limiters = report.limiters,
                         cells = report.cells,
-                        "in-process rate-limiter maps swept"
+                        "in-process rate-limiter maps and caches swept"
                     );
                 }
                 changed = shutdown.changed() => {

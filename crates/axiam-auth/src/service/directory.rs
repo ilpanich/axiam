@@ -844,11 +844,15 @@ impl<
         input: &LoginInput,
     ) -> AxiamResult<Option<DirectoryIdentity>> {
         let authenticator = match &self.directory_authenticator {
-            Some(authenticator) if !input.password.is_empty() => {
+            Some(authenticator)
+                if !input.password.is_empty()
+                    && input.username_or_email.len() <= axiam_core::limits::LOGIN_NAME_MAX_LEN =>
+            {
                 std::sync::Arc::clone(authenticator)
             }
             _ => {
                 // Nothing to ask, or nobody to ask: the plain unknown-user cost.
+                // A name no directory is asked about (F-13) leaves no state.
                 self.equalising_dummy_verify().await?;
                 return Ok(None);
             }

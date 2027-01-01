@@ -487,6 +487,23 @@ impl TenantShard {
         self.compact_if_needed(now, cfg);
     }
 
+    /// Drop every expired entry and every superseded FIFO slot.
+    fn remove_expired(&mut self, now: Instant, ttl: Duration) {
+        let expired: Vec<Arc<SubKey>> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| now.duration_since(e.inserted_at) >= ttl)
+            .map(|(k, _)| Arc::clone(k))
+            .collect();
+        for key in expired {
+            self.entries.remove(&*key);
+            self.unindex(&key);
+        }
+
+        let Self { entries, order, .. } = self;
+        order.retain(|(slot_seq, key)| entries.get(&**key).map(|e| e.seq) == Some(*slot_seq));
+    }
+
     /// Reclaim superseded FIFO slots (and TTL-expired entries) once the queue
     /// has grown past ~2× the live set. Amortised O(1) per insert: a compaction
     /// leaves `order.len() == entries.len()`, so the next one cannot trigger
@@ -504,19 +521,7 @@ impl TenantShard {
         // Expired entries are already logically absent (a read would reap
         // them); drop them here so the live set — and therefore the queue
         // bound — reflects reality even for keys never read again.
-        let expired: Vec<Arc<SubKey>> = self
-            .entries
-            .iter()
-            .filter(|(_, e)| now.duration_since(e.inserted_at) >= cfg.ttl)
-            .map(|(k, _)| Arc::clone(k))
-            .collect();
-        for key in expired {
-            self.entries.remove(&*key);
-            self.unindex(&key);
-        }
-
-        let Self { entries, order, .. } = self;
-        order.retain(|(slot_seq, key)| entries.get(&**key).map(|e| e.seq) == Some(*slot_seq));
+        self.remove_expired(now, cfg.ttl);
     }
 
     /// Drop every entry for one subject. O(that subject's entries).
@@ -727,7 +732,10 @@ impl DecisionCache {
         decision: AccessDecision,
         generation: CacheGeneration,
     ) -> bool {
-        if !self.is_trusted() || generation.tenant_id != request.tenant_id {
+        if !self.is_trusted()
+            || generation.tenant_id != request.tenant_id
+            || request.check_lengths().is_err()
+        {
             return false;
         }
         let key = SubKey::from_request(request);
@@ -757,7 +765,8 @@ impl DecisionCache {
     /// so an outage cannot accumulate entries whose freshness nobody can
     /// vouch for.
     pub fn insert(&self, request: &AccessRequest, decision: AccessDecision) {
-        if !self.is_trusted() {
+        // The entry cap bounds memory only while each key is bounded (F-02).
+        if !self.is_trusted() || request.check_lengths().is_err() {
             return;
         }
         let key = SubKey::from_request(request);
@@ -848,6 +857,33 @@ impl DecisionCache {
             self.lock_stripe(index).clear();
             self.bump(index);
         }
+    }
+
+    /// Release every expired entry, and the shards that empties, returning
+    /// how many entries remain. The server calls this on an interval: a read
+    /// or an insert reaps only what it happens to touch.
+    ///
+    /// A stripe's lock is held for one tenant's shard at a time, never for the
+    /// whole pass.
+    pub fn sweep_expired(&self) -> usize {
+        let now = Instant::now();
+        let mut remaining = 0;
+        for index in 0..STRIPE_COUNT {
+            let tenants: Vec<Uuid> = self.lock_stripe(index).keys().copied().collect();
+            for tenant_id in tenants {
+                let mut stripe = self.lock_stripe(index);
+                let Some(shard) = stripe.get_mut(&tenant_id) else {
+                    continue;
+                };
+                shard.remove_expired(now, self.config.ttl);
+                if shard.entries.is_empty() {
+                    stripe.remove(&tenant_id);
+                } else {
+                    remaining += shard.entries.len();
+                }
+            }
+        }
+        remaining
     }
 
     /// Cumulative (hits, misses) since construction — for observability/tests.

@@ -76,6 +76,9 @@ pub struct UpdateScope {
 /// it. A name that is short and ambiguous cannot be fixed after the fact,
 /// because by then policy refers to it.
 ///
+/// A very long resource name is cut, at a character boundary, so that the
+/// result stays within [`crate::limits::MAX_ACTION_OR_SCOPE_BYTES`].
+///
 /// Returns `None` when the name has no non-whitespace content, because there is
 /// no scope name to build — the caller creates no default scope in that case
 /// rather than one called `"_<id>"`.
@@ -108,7 +111,14 @@ pub fn default_scope_name(resource_name: &str, resource_id: uuid::Uuid) -> Optio
     if name.is_empty() {
         None
     } else {
-        Some(format!("{name}_{resource_id}"))
+        // 37: the underscore and the id.
+        let mut end = name
+            .len()
+            .min(crate::limits::MAX_ACTION_OR_SCOPE_BYTES - 37);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        Some(format!("{}_{resource_id}", &name[..end]))
     }
 }
 
@@ -227,6 +237,16 @@ mod default_scope_tests {
             .expect("an underscore separates the halves");
         assert_eq!(prefix, "Multi-Region-Billing");
         assert_eq!(Uuid::parse_str(suffix).unwrap(), id());
+    }
+
+    /// The seeded name must fit the 256-byte scope name limit, whatever the
+    /// resource is called.
+    #[test]
+    fn a_long_name_is_cut_so_the_scope_name_fits_the_limit() {
+        let n = name(&"é".repeat(300)).unwrap();
+        assert!(n.len() <= 256, "{}", n.len());
+        assert!(n.ends_with(&format!("_{ID}")));
+        assert!(n.starts_with('é'));
     }
 
     #[test]

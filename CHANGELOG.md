@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   membership, not the sign-in, and is audited as `directory.groups_refused`. The new values of `grantee_kind`
   and their fields are in `docs/admin/reactors.md`; a reactor that exists must refuse those it does not know.
   Without a reactor on the event nothing changes.
+- **Breaking.** What one request can cost is bounded. An authorization check with an action or scope longer
+  than 256 bytes, and a batch check of more than 100 items, is refused (REST `400`, gRPC `INVALID_ARGUMENT`,
+  AMQP a signed refusal). Permissions and scopes can no longer be created or renamed with a longer name; the
+  server logs a warning at start for each one already stored. The decision cache does not keep over-long keys
+  and releases expired entries once a minute; until now any signed-in user could make it hold gigabytes. An
+  AMQP authorization request or audit event above 64 KiB is dead-lettered unread. A sign-in name above
+  256 bytes is answered as an unknown user and is not remembered.
 - A password sign-in no longer holds one of the process-wide password-hashing permits while a tenant's reactor
   answers. A few sign-ins of one tenant with a slow or absent reactor took every permit, so password sign-ins,
   changes and resets of all tenants answered `503`. A password change or reset, gRPC `ValidateCredentials` and CA

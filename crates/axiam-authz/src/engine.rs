@@ -483,6 +483,7 @@ where
         // a fresh cached decision skips the DB round-trips entirely. When no
         // cache is attached the call returns here and is identical to a
         // build without the cache.
+        request.check_lengths()?;
         let Some(cache) = self.decision_cache.as_ref() else {
             return self.evaluate(request).await;
         };
@@ -513,6 +514,7 @@ where
         &self,
         request: &AccessRequest,
     ) -> AxiamResult<AccessDecision> {
+        request.check_lengths()?;
         self.evaluate(request).await
     }
 
@@ -774,6 +776,9 @@ where
         &self,
         requests: &[AccessRequest],
     ) -> AxiamResult<Vec<AccessDecision>> {
+        // Every item before any read. The number of items is not limited here
+        // (see `axiam_core::limits::MAX_BATCH_CHECK_ITEMS`).
+        requests.iter().try_for_each(AccessRequest::check_lengths)?;
         match self.batch_strategy {
             BatchStrategy::Concurrent => self.evaluate_concurrent(requests).await,
             BatchStrategy::Coalesced => self.evaluate_coalesced_cached(requests).await,

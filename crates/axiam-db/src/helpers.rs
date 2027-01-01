@@ -3,6 +3,7 @@
 
 use axiam_core::at_rest::{AtRestKeyring, Location, Stored};
 use axiam_core::error::{AxiamError, AxiamResult};
+use axiam_core::limits::MAX_ACTION_OR_SCOPE_BYTES;
 use axiam_core::repository::{PaginatedResult, Pagination};
 use surrealdb::Connection;
 use surrealdb_types::SurrealValue;
@@ -71,6 +72,39 @@ pub(crate) fn open_text(
     std::str::from_utf8(&plaintext)
         .map(|text| Zeroizing::new(text.to_owned()))
         .map_err(|_| AxiamError::Crypto(format!("{at}: the decrypted value is not valid UTF-8")))
+}
+
+#[derive(Debug, surrealdb_types::SurrealValue)]
+struct NamedRow {
+    record_id: String,
+    tenant_id: String,
+    name: String,
+}
+
+/// `(tenant id, record id)` of the rows of `table` whose `field` is above
+/// [`MAX_ACTION_OR_SCOPE_BYTES`]. `table` and `field` are identifiers from this
+/// crate, never input.
+pub(crate) async fn over_long_rows<C: surrealdb::Connection>(
+    db: &surrealdb::Surreal<C>,
+    table: &'static str,
+    field: &'static str,
+) -> axiam_core::error::AxiamResult<Vec<(String, String)>> {
+    // The datastore counts characters, the limit counts bytes. A character is
+    // at most four bytes, so this narrows and the filter below decides.
+    let mut result = db
+        .query(format!(
+            "SELECT meta::id(id) AS record_id, tenant_id, {field} AS name FROM {table} \
+             WHERE string::len({field}) > {}",
+            MAX_ACTION_OR_SCOPE_BYTES / 4
+        ))
+        .await
+        .map_err(DbError::from)?;
+    let rows: Vec<NamedRow> = result.take(0).map_err(DbError::from)?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| row.name.len() > MAX_ACTION_OR_SCOPE_BYTES)
+        .map(|row| (row.tenant_id, row.record_id))
+        .collect())
 }
 
 // ---------------------------------------------------------------------------

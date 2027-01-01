@@ -342,6 +342,8 @@ pub async fn register_resource_set<C: Connection + Clone>(
     )
     .await?;
 
+    check_new_scope_names(&body.resource_scopes, &[])?;
+
     let resource = state
         .resource_repo
         .create_uma_registered(
@@ -452,6 +454,9 @@ pub async fn update_resource_set<C: Connection + Clone>(
         },
     )
     .await?;
+
+    let declared = declared_scope_names(&state, pat.tenant_id, id).await?;
+    check_new_scope_names(&body.resource_scopes, &declared)?;
 
     let resource = state
         .resource_repo
@@ -593,6 +598,15 @@ async fn registered_by_pat<C: Connection + Clone>(
         }));
     }
     Ok(resource)
+}
+
+/// Refuse an over-long new scope name before anything is written. A name the
+/// resource already declares is left as it is.
+fn check_new_scope_names(wanted: &[String], declared: &[String]) -> Result<(), AxiamApiError> {
+    for name in wanted.iter().filter(|name| !declared.contains(name)) {
+        axiam_core::limits::check_name_len("resource_scopes", name)?;
+    }
+    Ok(())
 }
 
 /// Replace a resource's declared scopes with `wanted`, returning the result.

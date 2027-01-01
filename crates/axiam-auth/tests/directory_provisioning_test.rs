@@ -1245,6 +1245,34 @@ async fn p23w3_02_guessing_at_an_unknown_name_stops_reaching_the_directory() {
     assert_eq!(directory.provision_calls(), 4);
 }
 
+/// F-13: a name above the directory's 256-byte limit gets the unknown-user
+/// answer, at the unknown-user cost, without the directory or the per-name
+/// table hearing of it.
+#[tokio::test]
+async fn f13_an_over_long_name_is_answered_as_unknown_and_reaches_nothing() {
+    let h = harness().await;
+    let directory = StubDirectory::arc(
+        identity(ENTRY, "newcomer", "newcomer@example.com"),
+        &fresh_credential(),
+    );
+    let svc = service(&h, Some(Arc::clone(&directory)));
+    let before = unknown_user_cost(&h).await;
+    let started = Instant::now();
+    let outcome = svc
+        .login(input(&h, &"n".repeat(257), &fresh_credential()))
+        .await;
+    let took = started.elapsed();
+    assert!(is_invalid_credentials(&outcome));
+    assert!(took >= bracketed_floor(&h, before).await, "no dummy verify");
+    assert_eq!(directory.provision_calls(), 0);
+
+    // At the limit the name still goes to the directory.
+    let _ = svc
+        .login(input(&h, &"n".repeat(256), &fresh_credential()))
+        .await;
+    assert_eq!(directory.provision_calls(), 1);
+}
+
 /// Below the threshold nothing changes: failures, then the right password,
 /// provisions the account as before.
 #[tokio::test]

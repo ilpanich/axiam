@@ -15,7 +15,8 @@ use tracing::{error, info, warn};
 
 use crate::connection::queues;
 use crate::messages::{
-    AuditEventMessage, MIN_ACCEPTED_KEY_VERSION, is_fresh, verify_tenant_signature,
+    AuditEventMessage, MAX_INBOUND_BODY_BYTES, MIN_ACCEPTED_KEY_VERSION, is_fresh,
+    verify_tenant_signature,
 };
 
 fn parse_actor_type(s: &str) -> Option<ActorType> {
@@ -162,6 +163,11 @@ where
     N: AmqpNonceRepository,
     T: TenantAdmission + ?Sized,
 {
+    if raw.len() > MAX_INBOUND_BODY_BYTES {
+        warn!(len = raw.len(), "Audit event body too large, nacking");
+        return AuditIngestOutcome::NackDrop;
+    }
+
     let mut msg: AuditEventMessage = match serde_json::from_slice(raw) {
         Ok(m) => m,
         Err(e) => {

@@ -854,7 +854,7 @@ returns, within the bounded revocation window described below.
 | --- | --- | --- |
 | `AXIAM__AUTHZ__DECISION_CACHE_ENABLED` | `true` | Master switch. When `false`, the authorization path is byte-for-byte identical to a build without the cache. |
 | `AXIAM__AUTHZ__DECISION_CACHE_TTL_SECS` | `5` | Time-to-live for a cached decision, in seconds. Also the **bound on worst-case revocation latency** if an invalidation event is ever missed (see below). Keep it short. |
-| `AXIAM__AUTHZ__DECISION_CACHE_MAX_ENTRIES` | `10000` | Maximum cached decisions retained **per tenant** before FIFO eviction (memory bound). |
+| `AXIAM__AUTHZ__DECISION_CACHE_MAX_ENTRIES` | `10000` | Maximum cached decisions retained **per tenant** before FIFO eviction (memory bound: an action or scope is at most 256 bytes, so a full tenant stays in the low megabytes). Expired entries are released once a minute. |
 | `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED` | `false` | Fan invalidations out to **every replica** over RabbitMQ (§4.2). Requires the master switch above. See [below](#cross-replica-invalidation-optional-42). |
 | `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_SKEW_SECS` | `30` | Freshness window for an inbound invalidation broadcast. Only used when the broadcast channel is on. |
 

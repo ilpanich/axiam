@@ -51,6 +51,9 @@ fn registry() -> std::sync::MutexGuard<'static, Vec<Sweeper>> {
 
 /// Register one limiter's sweeper. The closure must hold the limiter weakly and
 /// return [`SweepOutcome::Dropped`] once it can no longer be upgraded.
+///
+/// The authorization decision cache registers here too, so that the same task
+/// releases its expired entries.
 pub fn register(sweeper: impl Fn() -> SweepOutcome + Send + Sync + 'static) {
     registry().push(Box::new(sweeper));
 }

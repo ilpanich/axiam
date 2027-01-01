@@ -55,6 +55,13 @@ is the `aud` claim, and the OpenAPI document says it per operation:
 | `service_account` | a service account's (`aud` = `axiam:m2m`, `sub_kind` = `service_account`), from client credentials or the mTLS device login | only the operations that list it |
 | `session` | a user's, from a console sign-in with a live session behind it; a token AXIAM minted for an OAuth2 client is refused with `403` even though it names the user (T-447) | only the approval routes: CIBA's and the device grant's (`/api/v1/device/verify`, `/decide`) |
 
+**Request limits of the authorization checks.** An `action` or `scope` is at most
+256 bytes (UTF-8), and a batch (`/authz/check/batch`, gRPC `BatchCheckAccess`) at
+most 100 items; more answers `400` (gRPC `INVALID_ARGUMENT`) and nothing is
+evaluated, so a caller splits a longer list. Permissions and scopes cannot be
+named longer either. An AMQP authorization request with a longer name is answered
+with a refusal.
+
 An operation that lists both admits either. Since T22.13 (S-9, after 1.0.0-beta16)
 those are the **management families** — resources, scopes, permissions, roles
 (the assignment routes included), groups, service accounts, certificates

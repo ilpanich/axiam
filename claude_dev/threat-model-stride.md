@@ -2771,6 +2771,8 @@ AXIAM finds a person's directory entry by the attribute mapped as `external_id`.
 T-302's brake is the per-account counter, and an unknown name has no account. With `jit_provisioning` on, every sign-in for a name AXIAM does not hold is a directory search and, when the directory knows the name, a bind with the presented password: AXIAM can be used to spray passwords at directory accounts that have never signed in to AXIAM — guessing them, or tripping the directory's own lockout for them — at whatever rate the login endpoint admits.
 
 > **Closed 2026-10-04 (W3 F4 review, P23W3-02).** A failure counter for names AXIAM holds no account for: `axiam_auth::unknown_name_lockout`, keyed by tenant and the login name as typed, trimmed and lower-cased (directories compare names without regard to case), applying the tenant's own lockout policy — after `max_failed_login_attempts` failures the directory decided (a wrong password or no such entry; an unusable directory counts against nobody, as for accounts) the name is locked for `lockout_duration_secs`, growing by the backoff to `max_lockout_duration_secs`. A locked name is answered as an unknown user, dummy verify included, **without asking the directory**, even with the right password; a successful sign-in clears it. The provisioning gate, the hash permit taken first, the per-IP login limits and the unknown-user answer (T-333) still stand in front of it. Tests (`axiam-auth/tests/directory_provisioning_test.rs`): `p23w3_02_guessing_at_an_unknown_name_stops_reaching_the_directory`, `p23w3_02_failures_below_the_threshold_still_provision`, the counter's unit tests (`unknown_name_lockout::tests`), and the three that pinned the bounds before: `every_refusal_is_the_unknown_user_answer_and_pays_the_dummy_verify`, `saturation_answers_the_same_503_before_the_directory_is_contacted`, `a_tenant_without_a_directory_observes_nothing_new`. Residual: the counter lives in each process's memory, so with N replicas a name gets at most N times the policy's attempts per lockout window (the bound the in-memory rate-limit governor has) and a restart forgets it; at most 50 000 names are tracked per process, and a full table makes room from the least recently failed name that is not locked, so a spray of other names cannot free a locked one; whoever guesses at a name can lock it out of its first sign-in for the lockout window — the account lockout's own trade-off.
+>
+> **Amended 2027-01-01 (TA-05, F-13).** The 50,000 names were bounded in number, not in size: a name above the directory's 256-byte limit was refused locally as a wrong password and stored whole. Such a name is now answered as an unknown user, dummy verify included, before the table is read, and `record_failure` ignores it. Tests: `f13_an_over_long_name_is_answered_as_unknown_and_reaches_nothing`, `an_over_long_name_is_not_stored`.
 
 **T-333 — Just-in-time provisioning tells an outsider which names the directory holds**  
 `Directory sign-in (bind-as-user, bounded pool)` (Process) · Information disclosure · Medium · Mitigated
@@ -3198,6 +3200,7 @@ The three authorization entry points (REST middleware, gRPC CheckAccess, AMQP as
 | T-87 | RBAC engine (graph traversal, hierarchy, scopes) <br/>*Process* | E | No deny-override in the additive cascade | Medium | Mitigated |
 | T-88 | Decision cache <br/>*Process* | E | Stale allow served after revocation | High | Mitigated |
 | T-89 | Decision cache <br/>*Process* | I | Cache key collision leaks a decision across subjects | High | Mitigated |
+| T-589 | Decision cache <br/>*Process* | D | Caller-sized action and scope strings fill the decision cache | Medium | Mitigated |
 | T-90 | role / permission / resource graph <br/>*Store* | T | Direct edge insertion grants privilege silently | Critical | Mitigated |
 | T-91 | audit_log (decisions & changes) <br/>*Store* | R | Denied decisions not recorded | Medium | Mitigated |
 | T-92 | authz.request <br/>*Flow* | T | Request tampered in flight on the broker | High | Mitigated |
@@ -3258,6 +3261,8 @@ A handler registered outside the guarded scope — or a new route added without 
 BatchCheckAccess answers many questions per call, so a caller can map another subject's complete entitlement surface cheaply.
 
 > Batch size is bounded, the caller is authenticated and tenant-scoped, and gRPC rate limiting applies per caller.
+>
+> **Amended 2027-01-01 (TA-05, F-10, H-127).** **Corrected.** No item limit existed until now: one gRPC call could carry about 50,000 items. The gRPC and REST handlers now refuse a batch above 100 items (`axiam_core::limits::MAX_BATCH_CHECK_ITEMS`). Tests: `over_long_strings_and_over_large_batches_are_invalid_argument` (gRPC), `over_long_strings_and_over_large_batches_are_400_without_a_read` (REST).
 
 **T-83 — Batch amplification as a denial-of-service vector**  
 `gRPC CheckAccess / BatchCheckAccess` (Process) · Denial of service · Medium · Mitigated
@@ -3265,6 +3270,8 @@ BatchCheckAccess answers many questions per call, so a caller can map another su
 One request expanding into thousands of graph traversals amplifies a modest request rate into heavy datastore load.
 
 > Batch size limits, per-caller rate limiting and the decision cache bound the work a single caller can induce.
+>
+> **Amended 2027-01-01 (TA-05, F-10, H-127, H-113).** **Corrected.** No batch size limit existed until now. The REST and gRPC handlers now refuse more than 100 items before any item is read, so one call starts at most a few hundred datastore reads. The limit is not in the engine: `POST /api/v1/network/decide` asks one item per enabled segment of a site, a number the operator's configuration sets. The gRPC message is still decoded (at most 4 MiB) before it is counted, and the limiter still charges one token per batch. The AMQP authorization and audit consumers dead-letter a body above 64 KiB before it is parsed.
 
 **T-84 — Decision response delivered to the wrong reply queue**  
 `AMQP async authz consumer` (Process) · Information disclosure · Medium · Mitigated
@@ -3323,6 +3330,13 @@ A cached allow decision keeps granting access after the role or group membership
 A key that omits tenant, subject, action, resource or scope would return one subject's decision to another.
 
 > The cache key includes every input to the decision — tenant, subject, action, resource and scopes — so distinct questions cannot collide.
+
+**T-589 — Caller-sized action and scope strings fill the decision cache**  
+`Decision cache` (Process) · Denial of service · Medium · Mitigated
+
+The decision cache counted entries, not bytes, and its key holds the action and scope the caller sent (the deny reason repeats the action). Any signed-in user, with no permission at all, could make the process that serves every tenant hold gigabytes; expired entries stayed until 10,000 newer ones arrived.
+
+> The engine refuses an action or scope above 256 bytes before it reads the datastore or the cache, on REST, gRPC, AMQP and UMA; permissions and scopes cannot be created with a longer name, and the server logs each stored one at start. The cache refuses an over-long key as a second line and releases expired entries once a minute, locking one tenant's shard at a time. Tests: `axiam-authz/tests/request_limits_test.rs`, `axiam-db/tests/name_limit_test.rs`. Residual: the bound is still per tenant, not for the whole process.
 
 **T-90 — Direct edge insertion grants privilege silently**  
 `role / permission / resource graph` (Store) · Tampering · Critical · Mitigated

@@ -2,6 +2,7 @@
 
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
+use axiam_core::limits::check_name_len;
 use axiam_core::models::permission::{
     CreatePermission, Permission, PermissionEffect, PermissionGrant, UpdatePermission,
 };
@@ -15,6 +16,7 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
+use crate::helpers::over_long_rows;
 use crate::helpers::{
     CountRow, classify_write_error, paginate, retry_on_write_conflict, search_bind, search_filter,
     take_first_or_not_found,
@@ -529,8 +531,18 @@ fn network_grant_statements(role_id: &str) -> String {
     )
 }
 
+impl<C: Connection> SurrealPermissionRepository<C> {
+    /// `(tenant id, record id)` of every stored permission whose action is above
+    /// the limit, across all tenants. Rows written before 1.10.0 only.
+    pub async fn over_long_actions(&self) -> AxiamResult<Vec<(String, String)>> {
+        over_long_rows(&self.db.current(), "permission", "action").await
+    }
+}
+
 impl<C: Connection> PermissionRepository for SurrealPermissionRepository<C> {
     async fn create(&self, input: CreatePermission) -> AxiamResult<Permission> {
+        // No check may ask for a longer one (F-02, P-1).
+        check_name_len("action", &input.action)?;
         let id = new_id();
         let id_str = id.to_string();
         let tenant_id_str = input.tenant_id.to_string();
@@ -607,6 +619,9 @@ impl<C: Connection> PermissionRepository for SurrealPermissionRepository<C> {
         id: Uuid,
         input: UpdatePermission,
     ) -> AxiamResult<Permission> {
+        if let Some(action) = &input.action {
+            check_name_len("action", action)?;
+        }
         let id_str = id.to_string();
         let tenant_id_str = tenant_id.to_string();
 

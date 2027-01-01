@@ -32,14 +32,7 @@
 
 use crate::config::USERNAME_PLACEHOLDER;
 
-/// Longest login name, in bytes, that is ever sent to a directory.
-///
-/// Longer input is refused before any network I/O, as a generic failure. Real
-/// directory login names are short (`sAMAccountName` is at most 20 characters,
-/// a UPN at most a few hundred); the bound exists so a hostile caller cannot
-/// make AXIAM ship a multi-kilobyte filter, three times inflated by escaping,
-/// to a tenant's directory on every attempt.
-pub const LOGIN_NAME_MAX_LEN: usize = 256;
+pub use axiam_core::limits::LOGIN_NAME_MAX_LEN;
 
 /// Escape `value` for use as an RFC 4515 assertion value.
 ///

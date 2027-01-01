@@ -16,6 +16,8 @@
 
 use actix_web::{HttpResponse, web};
 use axiam_authz::types::{AccessDecision, AccessRequest, SubjectScope};
+use axiam_core::error::AxiamError;
+use axiam_core::limits::{MAX_BATCH_CHECK_ITEMS, check_name_len};
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::repository::AuditLogRepository;
 use axiam_db::SurrealAuditLogRepository;
@@ -74,7 +76,8 @@ pub struct CheckAccessResponse {
     pub reason_code: String,
 }
 
-/// Body for a batch authorization check.
+/// Body for a batch authorization check. At most 100 checks; each `action` and
+/// `scope` is at most 256 bytes.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct BatchCheckAccessBody {
     /// Ordered list of checks to evaluate.
@@ -103,6 +106,15 @@ fn decision_to_response(decision: AccessDecision) -> CheckAccessResponse {
         },
         reason_code: decision.reason_code().to_string(),
     }
+}
+
+/// F-02: refused before the `authz:check_as` read and its audit row.
+fn check_lengths(check: &CheckAccessBody) -> Result<(), AxiamApiError> {
+    check_name_len("action", &check.action)?;
+    if let Some(scope) = &check.scope {
+        check_name_len("scope", scope)?;
+    }
+    Ok(())
 }
 
 /// Append an authz.check_as audit entry, fire-and-forget (legally significant).
@@ -164,6 +176,7 @@ async fn append_check_as_audit<C: Connection + Clone>(
     request_body = CheckAccessBody,
     responses(
         (status = 200, description = "Authorization decision", body = CheckAccessResponse),
+        (status = 400, description = "An action or scope above 256 bytes"),
         (status = 403, description = "Forbidden — caller lacks authz:check_as for subject_id override"),
         (status = 401, description = "Unauthenticated"),
     ),
@@ -176,6 +189,7 @@ pub async fn check_access<C: Connection + Clone>(
     body: DeferredJson<CheckAccessBody>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let body = read_or_return!(body).into_inner();
+    check_lengths(&body)?;
     let resource_id = body.resource_id;
 
     // T-15-01: subject_id override requires authz:check_as; T-15-03: tenant_id
@@ -255,6 +269,7 @@ pub async fn check_access<C: Connection + Clone>(
     request_body = BatchCheckAccessBody,
     responses(
         (status = 200, description = "Ordered batch of authorization decisions", body = BatchCheckAccessResponse),
+        (status = 400, description = "More than 100 checks, or an action or scope above 256 bytes"),
         (status = 403, description = "Forbidden — caller lacks authz:check_as for subject_id override"),
         (status = 401, description = "Unauthenticated"),
     ),
@@ -267,6 +282,15 @@ pub async fn batch_check_access<C: Connection + Clone>(
     body: DeferredJson<BatchCheckAccessBody>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let body = read_or_return!(body).into_inner();
+
+    // F-10, H-127: the whole batch is refused before anything is read.
+    if body.checks.len() > MAX_BATCH_CHECK_ITEMS {
+        return Err(AxiamError::Validation {
+            message: format!("a batch holds at most {MAX_BATCH_CHECK_ITEMS} checks"),
+        }
+        .into());
+    }
+    body.checks.iter().try_for_each(check_lengths)?;
 
     // T-15-01: validate authz:check_as ONCE up front if any check uses subject_id override.
     // This is the batch's "reject the whole thing on a single bad item" gate

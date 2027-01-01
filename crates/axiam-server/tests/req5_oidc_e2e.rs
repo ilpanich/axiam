@@ -90,6 +90,7 @@ fn discovery(base_url: &str, issuer: &str) -> OidcDiscoveryDocument {
         token_endpoint: format!("{base_url}/token"),
         userinfo_endpoint: None,
         jwks_uri: format!("{base_url}/jwks"),
+        authorization_response_iss_parameter_supported: false,
     }
 }
 
@@ -491,18 +492,6 @@ async fn oidc_jwks_served_stale_on_idp_outage() {
     let config_id = Uuid::new_v4();
     let cache_key = (tenant_id, config_id);
 
-    let stale_fetched_at = Utc::now() - CDuration::hours(2);
-    cache
-        .insert_for_test(
-            cache_key,
-            JwksCacheEntry {
-                keys: jwks,
-                fetched_at: stale_fetched_at,
-                last_refetch_attempt: None,
-            },
-        )
-        .await;
-
     // Build a JWKS server that returns 500 (IdP down).
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -512,12 +501,27 @@ async fn oidc_jwks_served_stale_on_idp_outage() {
         .await;
 
     let issuer = server.uri();
+
+    let stale_fetched_at = Utc::now() - CDuration::hours(2);
+    cache
+        .insert_for_test(
+            cache_key,
+            JwksCacheEntry {
+                jwks_uri: format!("{issuer}/jwks"),
+                keys: jwks,
+                fetched_at: stale_fetched_at,
+                last_refetch_attempt: None,
+            },
+        )
+        .await;
+
     let doc = OidcDiscoveryDocument {
         issuer: issuer.clone(),
         authorization_endpoint: format!("{issuer}/authorize"),
         token_endpoint: format!("{issuer}/token"),
         userinfo_endpoint: None,
         jwks_uri: format!("{issuer}/jwks"),
+        authorization_response_iss_parameter_supported: false,
     };
 
     let svc = make_oidc_svc(cache).await;

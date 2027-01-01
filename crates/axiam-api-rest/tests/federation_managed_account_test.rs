@@ -379,7 +379,7 @@ async fn a_link_started_before_the_account_was_managed_is_not_completed() {
 
     manages(&app, &admin, &corp, true).await;
     w.add_link(alice, &corp, "alice-work").await;
-    let body = json!({ "state": started["state"], "code": "gh-1" });
+    let body = json!({ "state": started["state"], "code": "gh-1", "callback_config_id": callback_id(&started) });
     let uri = format!("{LINKS}/complete");
     let (status, body, _) = call(&app, req("POST", &uri, &token, &cookies, Some(body))).await;
     assert_managed(status, &body, "complete");
@@ -565,7 +565,7 @@ async fn an_administrators_invitation_works_for_a_managed_account() {
             idp.answer_code_with("su", "fay-work", &nonce, json!({ "auth_time": now_secs() }))
                 .await;
             let uri = format!("{LINKS}/step-up/complete");
-            let body = json!({ "state": started["state"], "code": "su" });
+            let body = json!({ "state": started["state"], "code": "su", "callback_config_id": callback_id(&started) });
             let (status, body, _) =
                 call(&app, req("POST", &uri, &token, &cookies, Some(body))).await;
             assert_eq!(status, 200, "{body}");
@@ -589,7 +589,7 @@ async fn an_administrators_invitation_works_for_a_managed_account() {
         let code = format!("gh-{name}");
         idp.answer_oauth2_code(&code, &format!("{name}-private"))
             .await;
-        let body = json!({ "state": started["state"], "code": code });
+        let body = json!({ "state": started["state"], "code": code, "callback_config_id": callback_id(&started) });
         let uri = format!("{LINKS}/complete");
         let (status, body, _) = call(&app, req("POST", &uri, &token, &cookies, Some(body))).await;
         assert_eq!(status, 200, "{body}");

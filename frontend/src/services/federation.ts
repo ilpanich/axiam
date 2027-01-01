@@ -407,6 +407,14 @@ export interface FederationConfig {
   button_icon?: string | null;
   has_bundled_mark?: boolean;
   /**
+   * Whether the provider returns the browser to the callback URL all providers
+   * of before 1.10.0 share, instead of to its own (T-65). Absent on an older
+   * server.
+   */
+  shared_callback_url?: boolean;
+  /** Whether it may: only a provider created before 1.10.0. */
+  shared_callback_url_available?: boolean;
+  /**
    * SAML only: whether IdP responses signed with SHA-1 are accepted (#531).
    * Absent on a pre-1.0.0 server, which accepted them unconditionally.
    */
@@ -456,6 +464,8 @@ export interface CreateFederationConfigRequest {
 
 /** Client → server payload for updating a federation config (all fields optional). */
 export interface UpdateFederationConfigRequest {
+  /** Migration flag; true is refused for a provider that never used the shared URL. */
+  shared_callback_url?: boolean;
   provider?: string;
   metadata_url?: string | null;
   client_id?: string;
@@ -529,35 +539,47 @@ const LINKS_BASE = "/api/v1/federation-links";
  * (`GET /api/v1/federation-configs/callback-urls`). The UI never composes one.
  */
 export interface FederationCallbackUrls {
-  /** OIDC and OAuth2 providers: the SPA callback route, one per allowed origin. */
+  /**
+   * The SPA callback route, one per allowed origin: what OIDC and OAuth2
+   * providers from before 1.10.0 use while their migration flag is on.
+   */
   spa_callback_urls: string[];
   /** Sign in with Apple (`response_mode=form_post`): the server form callback. */
   oidc_form_post_url: string | null;
   /** SAML providers: the assertion consumer service URL. */
   saml_acs_url: string | null;
+  /** The same two for the provider asked about alone. Empty without one. */
+  provider_spa_callback_urls?: string[];
+  provider_oidc_form_post_url?: string | null;
 }
 
 /**
  * Which of the server-built URLs a provider of this kind/protocol registers.
  * Apple posts to the server, SAML posts to the ACS, everyone else redirects the
- * browser to the SPA.
+ * browser to the SPA. `shared` is the URL of the migration period instead of
+ * the provider's own; SAML has one URL only.
  */
 export function callbackUrlsFor(
   urls: FederationCallbackUrls,
   kind: ProviderKind,
   protocol: FederationProtocol,
+  shared = false,
 ): string[] {
   if (protocol === "Saml") return urls.saml_acs_url ? [urls.saml_acs_url] : [];
   if (kind === "apple") {
-    return urls.oidc_form_post_url ? [urls.oidc_form_post_url] : [];
+    const url = shared ? urls.oidc_form_post_url : urls.provider_oidc_form_post_url;
+    return url ? [url] : [];
   }
-  return urls.spa_callback_urls ?? [];
+  return (shared ? urls.spa_callback_urls : urls.provider_spa_callback_urls) ?? [];
 }
 
 export const federationService = {
-  getCallbackUrls: (): Promise<FederationCallbackUrls> =>
+  /** With `configId`, also the URLs of that provider alone. */
+  getCallbackUrls: (configId?: string): Promise<FederationCallbackUrls> =>
     api
-      .get<FederationCallbackUrls>(`${BASE}/callback-urls`)
+      .get<FederationCallbackUrls>(`${BASE}/callback-urls`, {
+        params: configId ? { config_id: configId } : undefined,
+      })
       .then((r) => r.data),
 
   getAll: (): Promise<FederationConfig[]> =>

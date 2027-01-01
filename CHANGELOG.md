@@ -77,6 +77,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gRPC listener. Both read the validity dates only in a full handshake, so a client that kept resuming stayed
   recognised. A resumed connection is now refused, as a full handshake refuses it, and a request on a
   connection that outlived its certificate gets 401 or `UNAUTHENTICATED`.
+- A sign-in code is redeemed only at the identity provider that sent the browser back. A hostile provider among
+  several could pass a person on to another one with its own `state`, and AXIAM then sent the other provider's
+  code to the hostile one. Every OIDC and OAuth2 provider now has a callback URL of its own
+  (`…/auth/sso/callback/<id>`, Apple `…/oidc/callback/form/<id>`), and the `iss` parameter of the answer
+  (RFC 9207) is compared, and required where the provider announces it. All of this happens before any request
+  to a token endpoint, for sign-in, linking and step-up. Providers from before this release keep the shared URL
+  until their `shared_callback_url` is turned off
+  ([steps](docs/admin/federation-providers.md#moving-a-provider-from-before-1100-to-its-own-url)). A refused
+  answer is audited (`federation.callback_refused`).
+- The browser callback refuses an ID token for several audiences unless its `azp` is this client. Keys cached
+  from a provider's former `jwks_uri` are no longer trusted after the provider is moved. Changes that decide
+  whose subject a link means (`metadata_url`, endpoints, client id, subject mapping) are audited
+  (`federation.identity_source_changed`). `POST /api/v1/federation/oidc/callback` finishes a link that the
+  console started only in the browser that started it.
 
 ## [1.9.0] - 2026-12-31
 

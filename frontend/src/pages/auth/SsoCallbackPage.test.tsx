@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { screen } from "@testing-library/react";
+import { Route, Routes } from "react-router";
 import { apiMock, res } from "@/test/apiMock";
 
 vi.mock("@/lib/api", () => ({ default: apiMock }));
@@ -19,7 +20,7 @@ vi.mock("@/lib/fetchCurrentUser", () => ({
 import { SsoCallbackPage } from "./SsoCallbackPage";
 import { renderWithProviders } from "@/test/renderWithProviders";
 import { rememberPendingSso } from "@/services/ssoLogin";
-import { rememberPendingLink } from "@/services/federationLinks";
+import { rememberPendingLink, rememberPendingStepUp } from "@/services/federationLinks";
 import { useAuthStore } from "@/stores/auth";
 
 const hydratedUser = {
@@ -79,6 +80,56 @@ describe("SsoCallbackPage", () => {
         { state: "s", code: "c" },
       ),
     );
+  });
+
+  /**
+   * T-65: the server tells one provider's answer from another's by the path the
+   * browser came back to and by `iss`. The page passes on what it was given.
+   */
+  it.each([
+    ["sign-in", "OidcConnect", "/api/v1/auth/federation/oidc/callback"],
+    ["OAuth2 sign-in", "OAuth2", "/api/v1/auth/federation/oauth2/callback"],
+    ["link", "link", "/api/v1/users/me/federation-links/complete"],
+    ["step-up", "step-up", "/api/v1/users/me/federation-links/step-up/complete"],
+  ])("says which provider answered a %s", async (_, flow, endpoint) => {
+    apiMock.get.mockResolvedValue(res({ links: [], providers: [] }));
+    if (flow === "link") rememberPendingLink({ state: "s", providerName: "Okta" });
+    else if (flow === "step-up") {
+      rememberPendingStepUp({
+        state: "s",
+        proofLinkId: "l1",
+        action: { kind: "unlink", linkId: "l2" },
+      });
+    } else {
+      rememberPendingSso({
+        protocol: flow === "OAuth2" ? "OAuth2" : "OidcConnect",
+        displayName: "Okta",
+      });
+    }
+    renderWithProviders(
+      <Routes>
+        <Route path="/auth/sso/callback/:configId" element={<SsoCallbackPage />} />
+      </Routes>,
+      { route: "/auth/sso/callback/cfg-1?code=c&state=s&iss=https%3A%2F%2Fidp.example" },
+    );
+    await vi.waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith(endpoint, {
+        state: "s",
+        code: "c",
+        callback_config_id: "cfg-1",
+        iss: "https://idp.example",
+      }),
+    );
+  });
+
+  it("explains an answer that came from another provider", async () => {
+    rememberPendingSso({ protocol: "OidcConnect", displayName: "Apple" });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?error=provider_mismatch&state=s",
+    });
+    expect(
+      await screen.findByText(/This answer did not come from Apple, so it was not used/),
+    ).toBeInTheDocument();
   });
 
   /**

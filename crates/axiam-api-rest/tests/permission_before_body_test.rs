@@ -444,6 +444,7 @@ const READS_AT_ONCE: &[(&str, &[&str])] = &[
             "oauth2_callback_public",
             "oauth2_start_public",
             "oidc_form_callback_public",
+            "oidc_provider_form_callback_public",
             "saml_acs_form_public",
             "sso_handoff_public",
         ],

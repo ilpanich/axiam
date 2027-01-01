@@ -588,6 +588,19 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                 ))
                 .route(web::post().to(handlers::federation_login::oidc_form_callback_public::<C>)),
         )
+        // The same at the URL a provider has for itself (T-65), on one budget.
+        .service(
+            web::resource("/federation/oidc/callback/form/{config_id}")
+                .wrap(build_governor(rate_limit_cfg.login_per_min))
+                .wrap(RateLimitShared::<C>::new(
+                    "federation_oidc_callback_form",
+                    rate_limit_cfg.login_per_min,
+                ))
+                .route(
+                    web::post()
+                        .to(handlers::federation_login::oidc_provider_form_callback_public::<C>),
+                ),
+        )
         // The plain-OAuth2 variant (GitHub, Facebook, generic_oauth2).
         .service(
             web::resource("/federation/oauth2/start")

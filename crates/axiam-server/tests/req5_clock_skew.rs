@@ -90,6 +90,7 @@ async fn make_svc(
         token_endpoint: format!("{issuer}/token"),
         userinfo_endpoint: None,
         jwks_uri: format!("{issuer}/jwks"),
+        authorization_response_iss_parameter_supported: false,
     };
     (server, doc, issuer)
 }

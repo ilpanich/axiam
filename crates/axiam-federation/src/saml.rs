@@ -1858,6 +1858,7 @@ pub(crate) mod tests {
             button_icon: None,
             allow_sha1_signatures: false,
             manages_accounts: false,
+            callback_url_mode: Default::default(),
             idp_metadata_signing_cert_pem: None,
         }
     }

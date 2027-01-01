@@ -422,6 +422,7 @@ use crate::handlers;
         handlers::federation_login::oauth2_start_public,
         handlers::federation_login::oauth2_callback_public,
         handlers::federation_login::oidc_form_callback_public,
+        handlers::federation_login::oidc_provider_form_callback_public,
         handlers::federation_login::sso_handoff_public,
         // Email Verification
         handlers::email_verification::verify_email,

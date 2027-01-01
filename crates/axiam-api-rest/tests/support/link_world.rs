@@ -564,6 +564,22 @@ pub fn query_param(url: &str, name: &str) -> String {
         .unwrap_or_else(|| panic!("{name} missing from {url}"))
 }
 
+/// The provider id at the end of the callback URL a started flow sent to the
+/// provider, which the callback page passes back (T-65). `null` for the shared
+/// URL.
+pub fn callback_id(started: &Value) -> Value {
+    let url = started["authorize_url"]
+        .as_str()
+        .or(started["url"].as_str())
+        .unwrap();
+    let sent = query_param(url, "redirect_uri");
+    json!(
+        sent.rsplit('/')
+            .next()
+            .and_then(|id| id.parse::<Uuid>().ok())
+    )
+}
+
 /// Start a console browser link; returns `(status, body, cookies)`.
 pub async fn start<S>(app: &S, token: &str, config_id: &str, extra: Value) -> (u16, Value, String)
 where
@@ -621,7 +637,7 @@ where
             "/api/v1/users/me/federation-links/complete",
             token,
             &cookies,
-            Some(json!({ "state": started["state"], "code": code })),
+            Some(json!({ "state": started["state"], "code": code, "callback_config_id": callback_id(&started) })),
         ),
     )
     .await;
@@ -754,7 +770,7 @@ where
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/federation/oidc/callback")
         .insert_header(("Cookie", cookies.trim_start_matches("; ").to_owned()))
-        .set_json(json!({ "state": started["state"], "code": code }))
+        .set_json(json!({ "state": started["state"], "code": code, "callback_config_id": callback_id(&started) }))
         .to_request();
     let (status, body, _) = call(app, r).await;
     assert_eq!(status, 200, "sign-in callback: {body}");

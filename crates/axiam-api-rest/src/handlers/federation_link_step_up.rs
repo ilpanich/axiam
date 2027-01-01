@@ -56,6 +56,7 @@ use super::federation_account_links::{
     audit, consume_link_state, is_federated_only, refuse_step_up_if_managed, start_browser_flow,
     verify_browser_answer,
 };
+use super::federation_callback::{ProviderAnswer, check_provider_answer};
 use super::federation_login::{
     EffectiveProvider, browser_binding_for_start, effective_providers, redirect_with_code,
     redirect_with_error, require_browser_binding, require_deployment_spa_origin,
@@ -148,6 +149,14 @@ pub struct CompleteLinkStepUpRequest {
     pub state: String,
     /// The `code` the browser came back with.
     pub code: String,
+    /// The provider id at the end of the callback path the browser came back
+    /// to (T-65). Required when the provider has a callback URL of its own.
+    #[serde(default)]
+    pub callback_config_id: Option<Uuid>,
+    /// The `iss` parameter of the provider's answer (RFC 9207), as received.
+    /// Required when the provider announces that it sends it.
+    #[serde(default)]
+    pub iss: Option<String>,
 }
 
 impl std::fmt::Debug for CompleteLinkStepUpRequest {
@@ -854,6 +863,16 @@ pub async fn complete_step_up<C: Connection + Clone>(
         )?;
         return mint(&state, &http_req, &user, lineage_id, link_id).await;
     }
+    check_provider_answer(
+        &state,
+        &http_req,
+        &b.state,
+        ProviderAnswer {
+            callback_config_id: b.callback_config_id,
+            iss: b.iss.as_deref(),
+        },
+    )
+    .await?;
     let row = consume_link_state(
         &state,
         &http_req,

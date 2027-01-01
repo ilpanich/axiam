@@ -22,7 +22,7 @@ import {
   type LinkOfferResult,
 } from "@/services/linkOffer";
 import { messagesFor, format, resolveLocale } from "@/i18n";
-import { ssoCallbackUrl } from "@/services/ssoLogin";
+import { providerAnswer, ssoCallbackUrl, type ProviderAnswer } from "@/services/ssoLogin";
 
 /**
  * The return leg of a step-up (H-134): confirm the new sign-in, then carry out
@@ -86,6 +86,7 @@ function failureMessage(err: unknown): string {
 async function confirmOffer(
   state: string,
   params: URLSearchParams,
+  answer: ProviderAnswer,
   listing: MyFederationLinks,
   proofName: string,
 ): Promise<LinkOfferResult> {
@@ -105,7 +106,7 @@ async function confirmOffer(
   }
   if (params.get("error") || !code) return again(failed, true);
   try {
-    const { step_up_token } = await federationLinksService.completeStepUp(state, code);
+    const { step_up_token } = await federationLinksService.completeStepUp(state, code, answer);
     return await finishWithLinkOffer({ step_up_token });
   } catch (err) {
     if (isManagedRefusal(err)) {
@@ -126,8 +127,11 @@ async function confirmOffer(
 export async function finishStepUp(
   pending: PendingStepUp,
   params: URLSearchParams,
+  /** The provider id of the callback path the browser came back to. */
+  configId?: string,
 ): Promise<StepUpOutcome> {
   const { action, proofLinkId, state } = pending;
+  const answer = providerAnswer(params, configId);
   // Only ids were stored; the names to show are read again. Best effort.
   const listing: MyFederationLinks = await federationLinksService
     .listMine()
@@ -136,7 +140,7 @@ export async function finishStepUp(
   const proofName = linkName(proofLinkId) ?? "Your identity provider";
 
   if (action.kind === "offer") {
-    return { kind: "offer", result: await confirmOffer(state, params, listing, proofName) };
+    return { kind: "offer", result: await confirmOffer(state, params, answer, listing, proofName) };
   }
 
   const error = params.get("error");
@@ -158,7 +162,7 @@ export async function finishStepUp(
 
   let step_up_token: string;
   try {
-    ({ step_up_token } = await federationLinksService.completeStepUp(state, code));
+    ({ step_up_token } = await federationLinksService.completeStepUp(state, code, answer));
   } catch (err) {
     // The server says which of the reasons it was (another account, another
     // session, a spent code): show its sentence.

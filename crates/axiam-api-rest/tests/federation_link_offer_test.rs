@@ -174,7 +174,7 @@ async fn oidc_sign_in_at(
     }
     idp.answer_code_with(&code, person.sub, &nonce, claims)
         .await;
-    let body = json!({ "state": started["state"], "code": code });
+    let body = json!({ "state": started["state"], "code": code, "callback_config_id": callback_id(&started) });
     let answer = post(app, "/api/v1/auth/federation/oidc/callback", &jar, body).await;
     (answer, jar)
 }
@@ -394,7 +394,7 @@ async fn the_offer_is_the_same_for_every_kind_of_account() {
         let (started, jar) = begin(&app, &w, w.tenant_id, &github, "oauth2").await;
         let code = format!("g{}", Uuid::new_v4().simple());
         answer_github(&idp, &code, "alice@example.com").await;
-        let body = json!({ "state": started["state"], "code": code });
+        let body = json!({ "state": started["state"], "code": code, "callback_config_id": callback_id(&started) });
         let oauth2 = post(&app, "/api/v1/auth/federation/oauth2/callback", &jar, body).await;
         answers.push((case, oidc, oauth2, described));
     }
@@ -1035,7 +1035,7 @@ async fn an_account_without_a_password_confirms_at_its_provider() {
     let github_offer = async |code: &str| {
         let (started, jar) = begin(&app, &w, w.tenant_id, &github, "oauth2").await;
         answer_github(&idp, code, "fay@idp.example").await;
-        let body = json!({ "state": started["state"], "code": code });
+        let body = json!({ "state": started["state"], "code": code, "callback_config_id": callback_id(&started) });
         let answer = post(&app, "/api/v1/auth/federation/oauth2/callback", &jar, body).await;
         (offer_of(&answer), jar)
     };
@@ -1080,7 +1080,7 @@ async fn an_account_without_a_password_confirms_at_its_provider() {
     let nonce = query_param(started.body["authorize_url"].as_str().unwrap(), "nonce");
     idp.answer_code_with("su-1", "fay", &nonce, json!({ "auth_time": now_secs() }))
         .await;
-    let body = json!({ "state": started.body["state"], "code": "su-1" });
+    let body = json!({ "state": started.body["state"], "code": "su-1", "callback_config_id": callback_id(&started.body) });
     let proven = post(&app, &format!("{LINKS}/step-up/complete"), &jar, body).await;
     assert_eq!(proven.status, 200);
     let proof = json!({ "step_up_token": proven.body["step_up_token"] });
@@ -1487,7 +1487,7 @@ async fn sign_in_with_apple_returns_to_the_page_with_the_offer() {
         let state = started["state"].as_str().unwrap().to_owned();
         let user = r#"{"name":{"firstName":"Alice","lastName":"Example"}}"#;
         let fields = [("state", state.as_str()), ("code", &code), ("user", user)];
-        let (status, returned) = post_form(&app, FORM, &fields).await;
+        let (status, returned) = post_form(&app, &format!("{FORM}/{apple}"), &fields).await;
         (status, returned, state, jar)
     };
 

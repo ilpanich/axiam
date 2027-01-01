@@ -1,5 +1,6 @@
 import api from "@/lib/api";
 import { getApiErrorReasonCode, getApiErrorStatus } from "@/lib/apiError";
+import type { ProviderAnswer } from "@/services/ssoLogin";
 
 /**
  * Linking a sign-in provider to an account that already exists (U-2b).
@@ -139,11 +140,16 @@ export const federationLinksService = {
       .post<StartLinkResponse>("/api/v1/users/me/federation-links/start", body)
       .then((r) => r.data),
 
-  complete: async (state: string, code: string): Promise<LinkResult> => {
+  complete: async (
+    state: string,
+    code: string,
+    answer: ProviderAnswer,
+  ): Promise<LinkResult> => {
     await ensureSession();
     const r = await api.post<LinkResult>("/api/v1/users/me/federation-links/complete", {
       state,
       code,
+      ...answer,
     });
     return r.data;
   },
@@ -163,11 +169,16 @@ export const federationLinksService = {
       .post<StartLinkResponse>("/api/v1/users/me/federation-links/step-up/start", body)
       .then((r) => r.data),
 
-  completeStepUp: async (state: string, code: string): Promise<StepUpResponse> => {
+  completeStepUp: async (
+    state: string,
+    code: string,
+    answer: ProviderAnswer,
+  ): Promise<StepUpResponse> => {
     await ensureSession();
     const r = await api.post<StepUpResponse>("/api/v1/users/me/federation-links/step-up/complete", {
       state,
       code,
+      ...answer,
     });
     return r.data;
   },

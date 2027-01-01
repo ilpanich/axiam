@@ -1140,6 +1140,10 @@ const responseJson = assertion.toJSON();   // → back to the SDK, unchanged`,
         type: "note",
         text: "**The same rule governs the OIDC and plain-OAuth2 flows**, where the provider *does* see the redirect URI and compares it against its registered set. That comparison stays, as a second layer — but it is only as strict as each provider's registration hygiene, several accept wildcard or prefix registrations, and it is not a control your deployment owns. So a split-origin deployment must name its SPA origin in `AXIAM__AUTH__SSO_SPA_ORIGINS` for **every** federated sign-in, not just SAML and Apple; the `400` names the variable when it does not.",
       },
+      {
+        type: "p",
+        text: "**Each OIDC and OAuth2 provider returns to a callback URL of its own**, which ends in the provider's id; the admin UI shows it once the provider exists. AXIAM compares that URL, and the `iss` parameter of the answer (RFC 9207), with the provider the sign-in was started at before it redeems the code, so a hostile provider cannot have another provider's code sent to itself. Providers from before 1.10.0 keep the URL they shared until you register the new one and turn the shared one off.",
+      },
       { type: "h", id: "inheritance", text: "Organization providers a tenant inherits" },
       {
         type: "p",
@@ -1160,6 +1164,11 @@ const responseJson = assertion.toJSON();   // → back to the SDK, unchanged`,
             label: "Federated login providers, end to end",
             href: `${GH_BLOB}/claude_dev/federation-sso-login-design.md`,
             note: "The protocol matrix, the inheritance precedence table, the handoff-code mechanism and the alternatives rejected.",
+          },
+          {
+            label: "What to register at the identity provider",
+            href: `${GH_BLOB}/docs/admin/federation-providers.md`,
+            note: "The callback URL of each provider kind, and the four steps that move an older provider to its own.",
           },
           {
             label: "SDK contract §12.1",

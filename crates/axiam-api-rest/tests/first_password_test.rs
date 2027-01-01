@@ -64,7 +64,7 @@ where
         public(
             "/api/v1/auth/federation/oauth2/callback",
             &cookies,
-            json!({ "state": started["state"], "code": code }),
+            json!({ "state": started["state"], "code": code, "callback_config_id": callback_id(&started) }),
         ),
     )
     .await
@@ -217,7 +217,7 @@ async fn an_account_of_an_oauth2_provider_sets_a_password_and_links_a_second_pro
             "/api/v1/users/me/federation-links/complete",
             &token,
             &cookies,
-            Some(json!({ "state": started["state"], "code": "okta-1" })),
+            Some(json!({ "state": started["state"], "code": "okta-1", "callback_config_id": callback_id(&started) })),
         ),
     )
     .await;

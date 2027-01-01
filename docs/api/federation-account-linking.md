@@ -67,9 +67,14 @@ password: `reset_mail`, `verify_email_first` or `administrator`. `managed` is
   single use) records the caller's user id and tenant; PKCE and a server nonce
   are always used.
 
-`complete` body: `{ "state": "…", "code": "…" }`, posted from the same browser.
+`complete` body: `{ "state": "…", "code": "…", "callback_config_id": "…", "iss": "…" }`,
+posted from the same browser. `callback_config_id` is the provider id at the end of
+the callback URL the browser came back to, and is required unless the provider
+still uses the shared URL; `iss` is that parameter of the provider's answer, when
+it has one ([why](../admin/federation-providers.md#why-each-provider-has-its-own-url)).
+The step-up completion and the older pair below take the same two fields.
 It answers `401` for an unknown, spent or expired state, a state started by
-another account, a sign-in state, a missing binding cookie, or a provider whose
+another account, a sign-in state, an answer of another provider, a missing binding cookie, or a provider whose
 `auth_time` predates the start; `409` when the
 provider identity is linked to another account; `200` with
 `{ "link": {...}, "already_linked": false }` on success, and

@@ -21,6 +21,11 @@ use crate::helpers::{CountRow, classify_conflict_write_error};
 // Row structs
 // ---------------------------------------------------------------------------
 
+/// The columns of [`FederationLoginStateRow`].
+const STATE_COLUMNS: &str = "state, nonce, tenant_id, federation_config_id, redirect_uri, \
+    expires_at, request_id, code_verifier, idp_redirect_uri, browser_binding_hash, \
+    reauthenticate_after, link_user_id, purpose, step_up_link_id, lineage_id, purpose_user_id";
+
 #[derive(Debug, SurrealValue)]
 struct FederationLoginStateRow {
     state: String,
@@ -80,6 +85,34 @@ impl FederationLoginStateRow {
             optional_id(self.link_user_id.as_deref(), "link_user_id")?
         };
         Ok(account.filter(|id| !id.is_nil()))
+    }
+
+    fn into_state(self) -> AxiamResult<FederationLoginState> {
+        let tenant_id = Uuid::parse_str(&self.tenant_id)
+            .map_err(|_| AxiamError::Database("invalid tenant_id in state row".into()))?;
+        let federation_config_id = Uuid::parse_str(&self.federation_config_id)
+            .map_err(|_| AxiamError::Database("invalid config_id in state row".into()))?;
+
+        let link_user_id = self.account()?;
+        let step_up_link_id = optional_id(self.step_up_link_id.as_deref(), "step_up_link_id")?;
+        let lineage_id = optional_id(self.lineage_id.as_deref(), "lineage_id")?;
+        Ok(FederationLoginState {
+            state: self.state,
+            nonce: self.nonce,
+            tenant_id,
+            federation_config_id,
+            redirect_uri: self.redirect_uri,
+            expires_at: self.expires_at,
+            request_id: self.request_id.unwrap_or_default(),
+            code_verifier: self.code_verifier,
+            idp_redirect_uri: self.idp_redirect_uri,
+            browser_binding_hash: self.browser_binding_hash,
+            reauthenticate_after: self.reauthenticate_after,
+            link_user_id,
+            purpose: self.purpose,
+            step_up_link_id,
+            lineage_id,
+        })
     }
 }
 
@@ -180,20 +213,14 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
         let mut result = self
             .db
             .current()
-            .query(
+            .query(format!(
                 "BEGIN TRANSACTION; \
-                 LET $row = (SELECT state, nonce, tenant_id, federation_config_id, \
-                               redirect_uri, expires_at, request_id, \
-                               code_verifier, idp_redirect_uri, \
-                               browser_binding_hash, reauthenticate_after, \
-                               link_user_id, purpose, step_up_link_id, \
-                               lineage_id, purpose_user_id \
-                             FROM federation_login_state \
+                 LET $row = (SELECT {STATE_COLUMNS} FROM federation_login_state \
                              WHERE state = $state LIMIT 1); \
                  DELETE federation_login_state WHERE state = $state; \
                  RETURN $row; \
-                 COMMIT TRANSACTION",
-            )
+                 COMMIT TRANSACTION"
+            ))
             .bind(("state", state_owned))
             .await
             .map_err(DbError::from)?;
@@ -205,43 +232,32 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
 
         match rows.into_iter().next() {
             None => Ok(None),
-            Some(row) => {
-                let tenant_id = Uuid::parse_str(&row.tenant_id)
-                    .map_err(|_| AxiamError::Database("invalid tenant_id in state row".into()))?;
-                let federation_config_id = Uuid::parse_str(&row.federation_config_id)
-                    .map_err(|_| AxiamError::Database("invalid config_id in state row".into()))?;
-
-                let link_user_id = row.account()?;
-                let step_up_link_id =
-                    optional_id(row.step_up_link_id.as_deref(), "step_up_link_id")?;
-                let lineage_id = optional_id(row.lineage_id.as_deref(), "lineage_id")?;
-                let state_obj = FederationLoginState {
-                    state: row.state,
-                    nonce: row.nonce,
-                    tenant_id,
-                    federation_config_id,
-                    redirect_uri: row.redirect_uri,
-                    expires_at: row.expires_at,
-                    request_id: row.request_id.unwrap_or_default(),
-                    code_verifier: row.code_verifier,
-                    idp_redirect_uri: row.idp_redirect_uri,
-                    browser_binding_hash: row.browser_binding_hash,
-                    reauthenticate_after: row.reauthenticate_after,
-                    link_user_id,
-                    purpose: row.purpose,
-                    step_up_link_id,
-                    lineage_id,
-                };
-
-                // Check expiry in Rust — row was deleted; returning None here
-                // means the caller gets "state not found or expired" → 401.
-                if state_obj.expires_at <= Utc::now() {
-                    return Ok(None);
-                }
-
-                Ok(Some(state_obj))
-            }
+            // Check expiry in Rust — the row was deleted; returning None here
+            // means the caller gets "state not found or expired" → 401.
+            Some(row) => Ok(Some(row.into_state()?).filter(|r| r.expires_at > Utc::now())),
         }
+    }
+
+    async fn find_by_state(&self, state: &str) -> AxiamResult<Option<FederationLoginState>> {
+        let mut result = self
+            .db
+            .current()
+            .query(format!(
+                "SELECT {STATE_COLUMNS} FROM federation_login_state \
+                 WHERE state = $state LIMIT 1"
+            ))
+            .bind(("state", state.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(DbError::from)?;
+        let rows: Vec<FederationLoginStateRow> = result.take(0).map_err(DbError::from)?;
+        let row = rows
+            .into_iter()
+            .next()
+            .map(|r| r.into_state())
+            .transpose()?;
+        Ok(row.filter(|r| r.expires_at > Utc::now()))
     }
 
     async fn cleanup_expired(&self) -> AxiamResult<u64> {

@@ -265,7 +265,7 @@ async fn a_native_attempt_is_not_exchanged_with_another_flow() {
         "/api/v1/auth/federation/oidc/callback",
     ] {
         let (_, started) = begin(&app, &token, &okta).await;
-        let body = json!({ "state": started["state"], "code": "x" });
+        let body = json!({ "state": started["state"], "code": "x", "callback_config_id": okta });
         let (status, body, _) = call(&app, req("POST", uri, &token, "", Some(body))).await;
         assert_eq!(status, 401, "{uri}: {body}");
     }

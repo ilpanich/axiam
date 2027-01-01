@@ -8393,8 +8393,8 @@
                   "status": "Mitigated",
                   "severity": "Medium",
                   "type": "Spoofing",
-                  "description": "With multiple IdPs configured, an attacker starts a flow at IdP A and delivers the response to the callback expecting IdP B, so a code from a weak IdP is redeemed against a trusted one.",
-                  "mitigation": "The federation config id is bound into the state value and checked on callback, and the issuer in the returned id_token must match the configuration that started the flow.",
+                  "description": "With multiple IdPs configured, a hostile or compromised IdP A answers its own sign-in by sending the browser on to IdP B with the same state. B's code comes back to AXIAM, which redeems it at A, the provider the state names, and A then uses it at B (RFC 9700 section 4.4).",
+                  "mitigation": "Each OIDC and OAuth2 provider has its own callback URL ending in the config id; it is sent in the authorization request, stored in the state row and repeated in the token request. Every completion (sign-in, linking, step-up, JSON and form return) compares the URL the browser came back to with the state row, and the iss parameter with the discovered issuer, before any token request; iss is required when discovery announces it (RFC 9207). A mismatch is audited and does not consume the state. A provider from before 1.10.0 keeps the shared URL behind a per-provider migration flag; until it is moved and the old URL is removed at the provider, only iss protects it. Providers created since cannot use the shared URL.",
                   "modelType": "STRIDE",
                   "number": 65
                 },

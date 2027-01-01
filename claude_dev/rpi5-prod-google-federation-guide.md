@@ -853,6 +853,12 @@ Every one of them needs the **same redirect URI**:
 https://axiam-iam.duckdns.org/auth/sso/callback
 ```
 
+> **Since 1.10.0** each provider has a redirect URI of its own: the URL above, and
+> Apple's in §10.4, followed by `/` and the id AXIAM gives the provider. Create the
+> provider in the admin UI first, then register the URI its form shows. Providers
+> from before 1.10.0 keep the URLs as written here until you
+> [move them](../docs/admin/federation-providers.md#moving-a-provider-from-before-1100-to-its-own-url).
+
 That is a real SPA route (`frontend/src/router.tsx`), which is what changed
 since the previous version of this guide. Apple is the exception and is called
 out in §10.4.

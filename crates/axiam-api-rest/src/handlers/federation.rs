@@ -9,9 +9,9 @@ use axiam_core::at_rest::Location;
 use axiam_core::id::new_id;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::federation::{
-    CreateFederationConfig, EncryptedClientSecret, FederationConfig, FederationLink,
-    FederationProtocol, NativeLoginTrust, ProviderKind, SubjectMapping, TokenExchangeTrust,
-    UpdateFederationConfig,
+    CallbackUrlMode, CreateFederationConfig, EncryptedClientSecret, FederationConfig,
+    FederationLink, FederationProtocol, NativeLoginTrust, ProviderKind, SubjectMapping,
+    TokenExchangeTrust, UpdateFederationConfig,
 };
 use axiam_core::models::session::{Amr, AuthenticationEvidence};
 use axiam_core::repository::{
@@ -76,6 +76,11 @@ pub const AUDIT_TOKEN_EXCHANGE_RESTRICTIONS_CHANGED: &str =
 /// Audit action: a provider starts or stops managing its accounts
 /// (LINK-MANAGED).
 pub const AUDIT_MANAGES_ACCOUNTS_CHANGED: &str = "federation.manages_accounts_changed";
+/// F-09: a provider moved to its own callback URL, or back to the shared one.
+pub const AUDIT_SHARED_CALLBACK_URL_CHANGED: &str = "federation.shared_callback_url_changed";
+/// N-071: a change of where a provider's subjects come from. Links are keyed by
+/// configuration and subject, so it can give an existing link to somebody else.
+pub const AUDIT_IDENTITY_SOURCE_CHANGED: &str = "federation.identity_source_changed";
 
 // ---------------------------------------------------------------------------
 // Request / response DTOs
@@ -436,6 +441,12 @@ pub struct UpdateFederationConfigRequest {
     /// The provider manages its accounts; see the create request. Omitted
     /// leaves it.
     pub manages_accounts: Option<bool>,
+    /// Migration flag for a provider from before 1.10.0: `true` keeps the
+    /// callback URL such providers share, `false` moves this one to its own,
+    /// which has to be registered at the provider first. `true` is refused for
+    /// a provider created since. A change is audited
+    /// (`federation.shared_callback_url_changed`).
+    pub shared_callback_url: Option<bool>,
     /// SAML only: the IdP metadata signing certificate (#530). Explicit
     /// `null` clears it; omitted leaves it. Clearing it is audited
     /// (`federation.metadata_signing_cert_cleared`), and so is replacing it
@@ -509,6 +520,11 @@ pub struct FederationConfigResponse {
     /// Whether the provider manages its accounts: the people linked to it
     /// change none of their provider links themselves (default `false`).
     pub manages_accounts: bool,
+    /// Whether the provider returns the browser to the callback URL that
+    /// providers from before 1.10.0 share, instead of to its own.
+    pub shared_callback_url: bool,
+    /// Whether `shared_callback_url` may be turned on.
+    pub shared_callback_url_available: bool,
     /// SAML only: the certificate the IdP's metadata must be signed with
     /// (#530); `null` when the metadata is not signature-checked.
     pub idp_metadata_signing_cert_pem: Option<String>,
@@ -523,6 +539,7 @@ impl From<FederationConfig> for FederationConfigResponse {
         let effective_scopes = c.effective_scopes();
         let mints_client_secret = c.mints_client_secret();
         let pkce_required = c.pkce_required();
+        let has_callback_url = c.protocol != FederationProtocol::Saml;
         Self {
             id: c.id,
             tenant_id: c.tenant_id,
@@ -550,6 +567,8 @@ impl From<FederationConfig> for FederationConfigResponse {
             button_icon: c.button_icon.clone(),
             allow_sha1_signatures: c.allow_sha1_signatures,
             manages_accounts: c.manages_accounts,
+            shared_callback_url: has_callback_url && c.callback_url_mode.is_shared(),
+            shared_callback_url_available: has_callback_url && c.callback_url_mode.may_be_shared(),
             idp_metadata_signing_cert_pem: c.idp_metadata_signing_cert_pem.clone(),
             token_exchange: c.token_exchange.into(),
             native_login: c.native_login.into(),
@@ -610,6 +629,14 @@ pub struct OidcCallbackRequest {
     /// `expected_nonce` always comes from the server-side `FederationLoginState`
     /// row looked up via `state`, never from this field).
     pub nonce: String,
+    /// The provider id at the end of the callback path the browser came back
+    /// to (T-65). Required when the provider has a callback URL of its own.
+    #[serde(default)]
+    pub callback_config_id: Option<Uuid>,
+    /// The `iss` parameter of the provider's answer (RFC 9207), as received.
+    /// Required when the provider announces that it sends it.
+    #[serde(default)]
+    pub iss: Option<String>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -1065,6 +1092,122 @@ async fn audit_manages_accounts<C: Connection + Clone>(
             %error,
             "the audit row of a changed manages_accounts could not be written"
         );
+    }
+}
+
+/// The mode an update's `shared_callback_url` asks for, or `None` to leave it.
+///
+/// Only a provider that used the shared URL may use it: one that never did has
+/// nothing to migrate, and could be there to receive another one's codes.
+fn requested_callback_url_mode(
+    existing: &FederationConfig,
+    shared: Option<bool>,
+) -> Result<Option<CallbackUrlMode>, AxiamApiError> {
+    let current = existing.callback_url_mode;
+    match shared {
+        Some(true) if existing.protocol == FederationProtocol::Saml => Err(validation_err(
+            "shared_callback_url is not supported for Saml providers",
+        )),
+        Some(true) if !current.may_be_shared() => Err(validation_err(
+            "shared_callback_url is only for providers created before 1.10.0",
+        )),
+        Some(true) if !current.is_shared() => Ok(Some(CallbackUrlMode::Shared)),
+        Some(false) if current.is_shared() => Ok(Some(CallbackUrlMode::Moved)),
+        _ => Ok(None),
+    }
+}
+
+/// What an update changed of the settings that decide whose subject a sign-in
+/// yields, and for the URLs among them the hosts.
+fn identity_source_change(
+    old: &FederationConfig,
+    new: &FederationConfig,
+) -> (Vec<&'static str>, serde_json::Value) {
+    let mut changed = Vec::new();
+    let mut hosts = serde_json::Map::new();
+    let host = |url: &Option<String>| {
+        url.as_deref()
+            .and_then(|u| url::Url::parse(u).ok())
+            .and_then(|u| u.host_str().map(str::to_owned))
+    };
+    for (name, before, after) in [
+        ("metadata_url", &old.metadata_url, &new.metadata_url),
+        ("token_endpoint", &old.token_endpoint, &new.token_endpoint),
+        (
+            "userinfo_endpoint",
+            &old.userinfo_endpoint,
+            &new.userinfo_endpoint,
+        ),
+    ] {
+        if before != after {
+            changed.push(name);
+            hosts.insert(
+                name.into(),
+                serde_json::json!({ "old_host": host(before), "new_host": host(after) }),
+            );
+        }
+    }
+    if old.client_id != new.client_id {
+        changed.push("client_id");
+    }
+    if old.allowed_issuer_tenants != new.allowed_issuer_tenants {
+        changed.push("allowed_issuer_tenants");
+    }
+    if old.attribute_map.get("external_subject") != new.attribute_map.get("external_subject") {
+        changed.push("attribute_map.external_subject");
+    }
+    (changed, hosts.into())
+}
+
+/// The audit rows of an update for F-09 and N-071. Never fails the request: the
+/// write they describe has been done.
+async fn audit_provider_binding<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    old: &FederationConfig,
+    new: &FederationConfig,
+) {
+    let mut rows = Vec::new();
+    if old.callback_url_mode.is_shared() != new.callback_url_mode.is_shared() {
+        rows.push((
+            AUDIT_SHARED_CALLBACK_URL_CHANGED,
+            serde_json::json!({ "shared_callback_url": new.callback_url_mode.is_shared() }),
+        ));
+    }
+    let (changed, hosts) = identity_source_change(old, new);
+    if !changed.is_empty() {
+        rows.push((
+            AUDIT_IDENTITY_SOURCE_CHANGED,
+            serde_json::json!({ "changed": changed, "hosts": hosts }),
+        ));
+    }
+    for (action, mut metadata) in rows {
+        metadata["federation_config_id"] = serde_json::json!(new.id);
+        metadata["provider"] = serde_json::json!(new.provider);
+        if let Err(error) = state
+            .audit_repo
+            .append(CreateAuditLogEntry {
+                tenant_id: user.tenant_id,
+                actor_id: user.user_id,
+                actor_type: ActorType::User,
+                action: action.to_owned(),
+                resource_id: Some(new.id),
+                outcome: AuditOutcome::Success,
+                ip_address: client_ip(http_req),
+                metadata: Some(metadata),
+                organization_id: None,
+            })
+            .await
+        {
+            tracing::error!(
+                tenant_id = %user.tenant_id,
+                config_id = %new.id,
+                action,
+                %error,
+                "an audit row of a changed federation provider could not be written"
+            );
+        }
     }
 }
 
@@ -1593,6 +1736,7 @@ pub async fn update<C: Connection + Clone>(
         ));
     }
     validate_allow_sha1(existing.protocol, req.allow_sha1_signatures)?;
+    let callback_url_mode = requested_callback_url_mode(&existing, req.shared_callback_url)?;
     validate_metadata_signing_cert(
         existing.protocol,
         req.idp_metadata_signing_cert_pem
@@ -1676,6 +1820,7 @@ pub async fn update<C: Connection + Clone>(
                 button_icon: req.button_icon,
                 allow_sha1_signatures: req.allow_sha1_signatures,
                 manages_accounts: req.manages_accounts,
+                callback_url_mode,
                 idp_metadata_signing_cert_pem: req.idp_metadata_signing_cert_pem,
             },
         )
@@ -1700,6 +1845,7 @@ pub async fn update<C: Connection + Clone>(
         None,
     )
     .await;
+    audit_provider_binding(&state, &http_req, &user, &existing, &config).await;
     if let Some(action) = metadata_cert_change {
         audit_signing_cert_change(
             &state,
@@ -1883,6 +2029,8 @@ pub async fn oidc_callback<C: Connection + Clone>(
     http_req: HttpRequest,
     body: DeferredJson<OidcCallbackRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
+    use super::federation_callback::{ProviderAnswer, check_provider_answer};
+
     super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
     let req = read_or_return!(body).into_inner();
 
@@ -1898,6 +2046,16 @@ pub async fn oidc_callback<C: Connection + Clone>(
     // An unconfigured deployment says so before any state is spent.
     super::federation_login::oidc_service(&state)?;
 
+    check_provider_answer(
+        &state,
+        &http_req,
+        &req.state,
+        ProviderAnswer {
+            callback_config_id: req.callback_config_id,
+            iss: req.iss.as_deref(),
+        },
+    )
+    .await?;
     let row = super::federation_account_links::consume_link_state(
         &state,
         &http_req,
@@ -1907,6 +2065,15 @@ pub async fn oidc_callback<C: Connection + Clone>(
         &[None],
     )
     .await?;
+    // A row of `oidc/authorize` names no browser. One the console started does,
+    // and this door finishes it in that browser only (N-026).
+    if row.browser_binding_hash.is_some() {
+        super::federation_login::require_browser_binding(
+            &http_req,
+            state.auth_config.cookie_secure,
+            row.browser_binding_hash.as_deref(),
+        )?;
+    }
     let (link, _already, _config) = super::federation_account_links::complete_browser_link(
         &state, &http_req, &user, &row, &req.code,
     )
@@ -2473,6 +2640,14 @@ pub struct OidcStartResponse {
 pub struct OidcPublicCallbackRequest {
     pub state: String,
     pub code: String,
+    /// The provider id at the end of the callback path the browser came back
+    /// to (T-65). Required when the provider has a callback URL of its own.
+    #[serde(default)]
+    pub callback_config_id: Option<Uuid>,
+    /// The `iss` parameter of the provider's answer (RFC 9207), as received.
+    /// Required when the provider announces that it sends it.
+    #[serde(default)]
+    pub iss: Option<String>,
 }
 
 /// Request body for `POST /api/v1/auth/federation/saml/login`.
@@ -3076,6 +3251,7 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     body: web::Json<OidcPublicCallbackRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
+    use super::federation_callback::{ProviderAnswer, check_provider_answer};
     use super::federation_login::{
         consume_login_state, oidc_service, require_browser_binding, require_fresh_upstream,
         resolve_config_for_login, workspace_for_tenant,
@@ -3090,7 +3266,17 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
         return Err(validation_err("code must not be empty"));
     }
 
-    // Atomically consume the state row (single-use; expired → None → 401).
+    // Then atomically consume the state row (single-use; expired → None → 401).
+    check_provider_answer(
+        &state,
+        &http_req,
+        &b.state,
+        ProviderAnswer {
+            callback_config_id: b.callback_config_id,
+            iss: b.iss.as_deref(),
+        },
+    )
+    .await?;
     let login_state = consume_login_state(&state, &b.state).await?;
     // #837 — before the code is redeemed: this browser must be the one that
     // started the sign-in.

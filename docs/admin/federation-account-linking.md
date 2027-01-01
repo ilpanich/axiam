@@ -26,9 +26,8 @@ and OAuth2 providers. SAML providers cannot be linked this way.
    provider created, which never set a password of its own, must
    confirm by a [new sign-in at a provider it already has, or set a password
    first](#an-account-without-a-password-of-its-own).
-2. The browser goes to the provider and comes back to the same
-   `/auth/sso/callback` URL a sign-in uses — nothing new to register at the
-   provider.
+2. The browser goes to the provider and comes back to the same callback URL a
+   sign-in at that provider uses — nothing new to register at the provider.
 3. The provider is asked to authenticate the person again (and, for Google and
    GitHub, to show its account chooser), so the account linked is one they
    chose. A provider that answers from an earlier session is refused when it

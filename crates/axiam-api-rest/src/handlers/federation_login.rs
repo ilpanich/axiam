@@ -35,6 +35,7 @@ use super::federation::{
     SsoLoginSuccessResponse, random_base64url, sso_login_post_auth, sso_new_account_gate,
     validate_redirect_uri, validation_err,
 };
+use super::federation_callback::{ProviderAnswer, check_provider_answer, ends_in};
 use super::federation_link_offer::{Door, LinkOfferConflictResponse, refuse_with_offer};
 
 /// How long a federation login state row lives.
@@ -403,7 +404,7 @@ pub async fn list_providers_public<C: Connection + Clone>(
 /// normalises the default port away, so `https://app.example.com` and
 /// `https://app.example.com:443/` are the same origin, and a path or query
 /// cannot smuggle a second host past a string compare.
-fn origin_of(uri: &str) -> Option<String> {
+pub(crate) fn origin_of(uri: &str) -> Option<String> {
     let parsed = url::Url::parse(uri).ok()?;
     let origin = parsed.origin();
     origin.is_tuple().then(|| origin.ascii_serialization())
@@ -971,6 +972,14 @@ pub struct OAuth2CallbackRequest {
     pub state: String,
     /// The authorization code returned by the provider.
     pub code: String,
+    /// The provider id at the end of the callback path the browser came back
+    /// to (T-65). Required when the provider has a callback URL of its own.
+    #[serde(default)]
+    pub callback_config_id: Option<Uuid>,
+    /// The `iss` parameter of the provider's answer (RFC 9207), as received.
+    /// Required when the provider announces that it sends it.
+    #[serde(default)]
+    pub iss: Option<String>,
 }
 
 /// `POST /api/v1/auth/federation/oauth2/start`
@@ -1032,10 +1041,12 @@ pub async fn oauth2_start_public<C: Connection + Clone>(
     let state = random_base64url();
     let pkce = axiam_federation::pkce::generate();
 
+    let (sent_redirect_uri, idp_redirect_uri) =
+        idp_redirect_uri_for(&app_state, &resolved.config, &b.redirect_uri)?;
     let auth_url = service
         .build_oauth2_authorization_url(
             &resolved.config,
-            &b.redirect_uri,
+            &sent_redirect_uri,
             &state,
             &pkce.challenge,
             b.reauthenticate,
@@ -1059,8 +1070,7 @@ pub async fn oauth2_start_public<C: Connection + Clone>(
             expires_at: chrono::Utc::now() + chrono::Duration::minutes(LOGIN_STATE_TTL_MINUTES),
             request_id: String::new(),
             code_verifier: Some(pkce.verifier),
-            // The SPA's redirect_uri went to the provider verbatim.
-            idp_redirect_uri: None,
+            idp_redirect_uri,
             browser_binding_hash: Some(binding.hash),
             // #838 — recorded for symmetry; a plain-OAuth2 provider asserts no
             // instant, so `check_fresh` has nothing to compare on this path.
@@ -1113,6 +1123,16 @@ pub async fn oauth2_callback_public<C: Connection + Clone>(
         return Err(validation_err("code must not be empty"));
     }
 
+    check_provider_answer(
+        &state,
+        &http_req,
+        &b.state,
+        ProviderAnswer {
+            callback_config_id: b.callback_config_id,
+            iss: b.iss.as_deref(),
+        },
+    )
+    .await?;
     let login_state = consume_login_state(&state, &b.state).await?;
     // #837 — before the code is redeemed at the provider.
     require_browser_binding(
@@ -1188,6 +1208,8 @@ pub struct OidcFormCallbackForm {
     /// Present instead of `code` when the user cancelled or the provider
     /// refused.
     pub error: Option<String>,
+    /// The provider's `iss` parameter (RFC 9207).
+    pub iss: Option<String>,
 }
 
 /// `POST /api/v1/auth/federation/oidc/callback/form`
@@ -1220,9 +1242,58 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     form: web::Form<OidcFormCallbackForm>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    let f = form.into_inner();
+    finish_form_callback(http_req, state, form.into_inner(), None).await
+}
+
+/// `POST /api/v1/auth/federation/oidc/callback/form/{config_id}`
+///
+/// [`oidc_form_callback_public`] at the URL a provider has for itself (T-65).
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/federation/oidc/callback/form/{config_id}",
+    tag = "federation-sso",
+    params(("config_id" = Uuid, Path, description = "The provider this URL is registered at")),
+    request_body(content = String, description = "application/x-www-form-urlencoded \
+        with `state`, `code`, and optionally `iss` and Apple's `user`",
+        content_type = "application/x-www-form-urlencoded"),
+    responses(
+        (status = 303, description = "As at the shared form callback; with \
+         `error=provider_mismatch` when the answer is not from the provider the sign-in was \
+         started at, which can then still be finished"),
+        (status = 401, description = "State not found or expired"),
+    )
+)]
+pub async fn oidc_provider_form_callback_public<C: Connection + Clone>(
+    http_req: actix_web::HttpRequest,
+    state: web::Data<AppState<C>>,
+    path: web::Path<Uuid>,
+    form: web::Form<OidcFormCallbackForm>,
+) -> Result<HttpResponse, AxiamApiError> {
+    let came_to = Some(path.into_inner());
+    finish_form_callback(http_req, state, form.into_inner(), came_to).await
+}
+
+async fn finish_form_callback<C: Connection + Clone>(
+    http_req: actix_web::HttpRequest,
+    state: web::Data<AppState<C>>,
+    f: OidcFormCallbackForm,
+    callback_config_id: Option<Uuid>,
+) -> Result<HttpResponse, AxiamApiError> {
     if f.state.is_empty() {
         return Err(validation_err("state must not be empty"));
+    }
+
+    // First of all: an answer of another provider, a refusal included, is not
+    // the end of this sign-in.
+    let answer = ProviderAnswer {
+        callback_config_id,
+        iss: f.iss.as_deref(),
+    };
+    if let Err(refused) = check_provider_answer(&state, &http_req, &f.state, answer).await {
+        return match &refused.redirect_uri {
+            Some(uri) => redirect_with_error(&state, uri, refused.code, &f.state),
+            None => Err(refused.into()),
+        };
     }
 
     // The state row is consumed whatever the outcome. A cancelled sign-in must
@@ -1687,11 +1758,16 @@ pub(crate) fn server_form_callback_url<C: Connection + Clone>(
     Ok(url)
 }
 
-/// Which callback URL to register with the IdP for a config.
+/// The `redirect_uri` a sign-in, link or step-up sends to the provider, and what
+/// the state row stores of it for the token request and the callback.
 ///
 /// Apple posts its response cross-site rather than redirecting the browser to
 /// it, so the URI it is given must be an AXIAM **server** endpoint. Everyone
 /// else gets the SPA route the caller asked for.
+///
+/// Either way the provider's id ends the path, so that only this provider's
+/// answers arrive there (T-65), unless the provider still uses the shared URL.
+/// [`callback_urls_for`] shows an operator the same URLs.
 pub(crate) fn idp_redirect_uri_for<C: Connection + Clone>(
     state: &AppState<C>,
     config: &FederationConfig,
@@ -1704,13 +1780,36 @@ pub(crate) fn idp_redirect_uri_for<C: Connection + Clone>(
         // difference between a 400 the caller can read and a sign-in that dies
         // at its last hop.
         require_deployment_spa_origin(state, spa_redirect_uri)?;
-        let server = server_form_callback_url(state, OIDC_FORM_CALLBACK_PATH)?;
+        let path = if config.callback_url_mode.is_shared() {
+            OIDC_FORM_CALLBACK_PATH.to_owned()
+        } else {
+            format!("{OIDC_FORM_CALLBACK_PATH}/{}", config.id)
+        };
+        let server = server_form_callback_url(state, &path)?;
         // Returned as `Some` so the state row records it: the token exchange
         // must echo the exact string the authorize request carried, and
         // reconstructing it later is how the two drift apart.
         return Ok((server.clone(), Some(server)));
     }
-    Ok((spa_redirect_uri.to_string(), None))
+    if config.callback_url_mode.is_shared() {
+        return Ok((spa_redirect_uri.to_string(), None));
+    }
+    let own = own_callback_url(spa_redirect_uri, config.id)?;
+    Ok((own.clone(), Some(own)))
+}
+
+/// `uri` with the provider's id as the last segment of its path. A caller that
+/// names the provider's own URL already gets it back.
+fn own_callback_url(uri: &str, config_id: Uuid) -> Result<String, AxiamApiError> {
+    let unusable = || validation_err("redirect_uri cannot be made the provider's own callback URL");
+    let mut url = url::Url::parse(uri).map_err(|_| unusable())?;
+    if !ends_in(&url, config_id) {
+        url.path_segments_mut()
+            .map_err(|()| unusable())?
+            .pop_if_empty()
+            .push(&config_id.to_string());
+    }
+    Ok(url.into())
 }
 
 /// The URLs an operator registers at an identity provider (U-2a).
@@ -1722,14 +1821,20 @@ pub(crate) fn idp_redirect_uri_for<C: Connection + Clone>(
 /// will accept. Contains no secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct FederationCallbackUrlsResponse {
-    /// OIDC and OAuth2 providers (Google, Microsoft, GitHub, Facebook, generic):
-    /// the SPA callback route on the issuer's origin first, then on each
-    /// origin in `AXIAM__AUTH__SSO_SPA_ORIGINS`. Register the one for the
-    /// address users sign in from.
+    /// The SPA callback route on the issuer's origin first, then on each
+    /// origin in `AXIAM__AUTH__SSO_SPA_ORIGINS`. OIDC and OAuth2 providers
+    /// from before 1.10.0 use it while their `shared_callback_url` is on.
     pub spa_callback_urls: Vec<String>,
-    /// Sign in with Apple (`response_mode=form_post`): the server endpoint
-    /// Apple posts to. `null` when the issuer is not a usable HTTPS origin.
+    /// The same for Sign in with Apple (`response_mode=form_post`): the server
+    /// endpoint Apple posts to. `null` when the issuer is not a usable HTTPS
+    /// origin.
     pub oidc_form_post_url: Option<String>,
+    /// With `config_id`: what that OIDC or OAuth2 provider (Google, Microsoft,
+    /// GitHub, Facebook, generic) registers, on the same origins. Register the
+    /// one for the address users sign in from. Empty without `config_id`.
+    pub provider_spa_callback_urls: Vec<String>,
+    /// With `config_id`: what that Sign in with Apple provider registers.
+    pub provider_oidc_form_post_url: Option<String>,
     /// SAML providers: the assertion consumer service URL. `null` when the
     /// issuer is not a usable HTTPS origin, or this build has no SAML.
     pub saml_acs_url: Option<String>,
@@ -1737,7 +1842,11 @@ pub struct FederationCallbackUrlsResponse {
 
 /// The response over the two configuration values it reads, so it can be tested
 /// without an `AppState`.
-fn callback_urls_for(issuer: &str, extra_origins: &[String]) -> FederationCallbackUrlsResponse {
+fn callback_urls_for(
+    issuer: &str,
+    extra_origins: &[String],
+    config_id: Option<Uuid>,
+) -> FederationCallbackUrlsResponse {
     let mut origins: Vec<String> = Vec::new();
     for origin in std::iter::once(issuer)
         .chain(extra_origins.iter().map(String::as_str))
@@ -1751,11 +1860,22 @@ fn callback_urls_for(issuer: &str, extra_origins: &[String]) -> FederationCallba
         let url = format!("{}{path}", issuer.trim_end_matches('/'));
         validate_redirect_uri(&url).ok().map(|_| url)
     };
+    let spa_callback_urls: Vec<String> = origins
+        .into_iter()
+        .map(|o| format!("{o}{SPA_SSO_CALLBACK_PATH}"))
+        .collect();
     FederationCallbackUrlsResponse {
-        spa_callback_urls: origins
+        provider_spa_callback_urls: config_id
             .into_iter()
-            .map(|o| format!("{o}{SPA_SSO_CALLBACK_PATH}"))
+            .flat_map(|id| {
+                spa_callback_urls
+                    .iter()
+                    .filter_map(move |u| own_callback_url(u, id).ok())
+            })
             .collect(),
+        provider_oidc_form_post_url: config_id
+            .and_then(|id| server_url(&format!("{OIDC_FORM_CALLBACK_PATH}/{id}"))),
+        spa_callback_urls,
         oidc_form_post_url: server_url(OIDC_FORM_CALLBACK_PATH),
         #[cfg(feature = "saml")]
         saml_acs_url: server_url(SAML_FORM_ACS_PATH),
@@ -1764,11 +1884,20 @@ fn callback_urls_for(issuer: &str, extra_origins: &[String]) -> FederationCallba
     }
 }
 
+/// Query of `GET /api/v1/federation-configs/callback-urls`.
+#[derive(Debug, Deserialize)]
+pub struct CallbackUrlsQuery {
+    /// The provider to name the own URLs of.
+    pub config_id: Option<Uuid>,
+}
+
 /// `GET /api/v1/federation-configs/callback-urls`
 #[utoipa::path(
     get,
     path = "/api/v1/federation-configs/callback-urls",
     tag = "federation",
+    params(("config_id" = Option<Uuid>, Query,
+        description = "Also answer the callback URLs this provider has for itself")),
     responses(
         (status = 200, description = "The redirect / callback URLs to register at an \
             identity provider, built from this deployment's issuer and SPA origins",
@@ -1780,6 +1909,7 @@ pub async fn federation_callback_urls<C: Connection + Clone>(
     user: crate::extractors::auth::AuthenticatedUser,
     authz: crate::authz::AuthzData,
     state: web::Data<AppState<C>>,
+    query: web::Query<CallbackUrlsQuery>,
 ) -> Result<HttpResponse, AxiamApiError> {
     // The audience of the forms that show it: whoever can create a provider or
     // edit one. A caller with neither gets the create refusal.
@@ -1802,6 +1932,7 @@ pub async fn federation_callback_urls<C: Connection + Clone>(
     Ok(HttpResponse::Ok().json(callback_urls_for(
         state.auth_config.effective_issuer(),
         &state.auth_config.sso_spa_origins,
+        query.config_id,
     )))
 }
 
@@ -1828,6 +1959,7 @@ mod tests {
                 "https://spa.example.com".into(),
                 "https://iam.example.com:443/".into(),
             ],
+            None,
         );
         assert_eq!(
             urls.spa_callback_urls,
@@ -1840,11 +1972,44 @@ mod tests {
             urls.oidc_form_post_url.as_deref(),
             Some("https://iam.example.com/api/v1/auth/federation/oidc/callback/form")
         );
+        assert!(urls.provider_spa_callback_urls.is_empty());
+        assert_eq!(urls.provider_oidc_form_post_url, None);
+    }
+
+    /// T-65 — what the operator is shown for one provider is what a sign-in at
+    /// it is sent with.
+    #[test]
+    fn a_provider_has_the_callback_url_its_sign_ins_are_sent_to() {
+        let id = Uuid::new_v4();
+        let urls = callback_urls_for("https://iam.example.com/", &[], Some(id));
+        assert_eq!(
+            urls.provider_spa_callback_urls,
+            [format!("https://iam.example.com/auth/sso/callback/{id}")]
+        );
+        assert_eq!(
+            urls.provider_oidc_form_post_url,
+            Some(format!(
+                "https://iam.example.com/api/v1/auth/federation/oidc/callback/form/{id}"
+            ))
+        );
+        let own = &urls.provider_spa_callback_urls[0];
+        for sent in [
+            &urls.spa_callback_urls[0],
+            own,
+            &format!("{}/", urls.spa_callback_urls[0]),
+        ] {
+            assert_eq!(&own_callback_url(sent, id).unwrap(), own, "{sent}");
+        }
+        assert_eq!(
+            own_callback_url("https://a.example/cb?x=1", id).unwrap(),
+            format!("https://a.example/cb/{id}?x=1")
+        );
+        assert!(own_callback_url("mailto:a@example.com", id).is_err());
     }
 
     #[test]
     fn an_issuer_that_cannot_receive_a_form_post_yields_no_server_urls() {
-        let urls = callback_urls_for("not a url", &[]);
+        let urls = callback_urls_for("not a url", &[], Some(Uuid::new_v4()));
         assert!(urls.spa_callback_urls.is_empty());
         assert_eq!(urls.oidc_form_post_url, None);
         assert_eq!(urls.saml_acs_url, None);

@@ -702,6 +702,9 @@ pub const PUBLIC_PATHS: &[&str] = &[
     // is by construction no AXIAM credential on them; each verifies the
     // provider's own assertion and answers 303 with a single-use handoff code.
     "/api/v1/auth/federation/oidc/callback/form",
+    // The first of the two at the URL each provider has for itself; a wildcard
+    // only because its last segment is the provider's id.
+    "/api/v1/auth/federation/oidc/callback/form/*",
     "/api/v1/auth/federation/saml/acs/form",
     // Redeeming that handoff code. Public because the SPA holding it has no
     // session yet — obtaining one is what the call is for. The code is the

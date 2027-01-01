@@ -50,10 +50,10 @@ afterEach(() => {
 });
 
 describe.each([
-  ["/api/v1/users/me/federation-links/complete", () => federationLinksService.complete("s", "c")],
+  ["/api/v1/users/me/federation-links/complete", () => federationLinksService.complete("s", "c", {})],
   [
     "/api/v1/users/me/federation-links/step-up/complete",
-    () => federationLinksService.completeStepUp("s", "c"),
+    () => federationLinksService.completeStepUp("s", "c", {}),
   ],
 ])("%s with an expired access cookie", (url, complete) => {
   it("renews first and sends the single-use value once", async () => {

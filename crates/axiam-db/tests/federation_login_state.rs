@@ -257,3 +257,27 @@ async fn a_row_without_its_account_belongs_to_nobody() {
         assert_eq!(read.purpose, row.purpose, "{stored}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Test: a lookup (T-65) answers the same row and leaves it to be consumed
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_lookup_leaves_the_row_and_finds_no_expired_one() {
+    let repo = SurrealFederationLoginStateRepository::new(setup().await);
+    let mut row = fresh_row();
+    row.idp_redirect_uri = Some("https://app.example.com/callback/own".into());
+    repo.insert(&row).await.unwrap();
+    for _ in 0..2 {
+        let found = repo.find_by_state(&row.state).await.unwrap().unwrap();
+        assert_eq!(found.federation_config_id, row.federation_config_id);
+        assert_eq!(found.idp_redirect_uri, row.idp_redirect_uri);
+    }
+    assert!(repo.consume_by_state(&row.state).await.unwrap().is_some());
+    assert!(repo.find_by_state(&row.state).await.unwrap().is_none());
+
+    let mut expired = fresh_row();
+    expired.expires_at = Utc::now() - Duration::seconds(1);
+    repo.insert(&expired).await.unwrap();
+    assert!(repo.find_by_state(&expired.state).await.unwrap().is_none());
+}

@@ -678,8 +678,10 @@ script tries the current and previous log and stops if it finds neither.
 
 Unchanged; none of it is about the container runtime.
 **[Pi guide §10](../../claude_dev/rpi5-prod-google-federation-guide.md#10-the-five-providers).**
-Redirect URI `https://axiam-iam.duckdns.org/auth/sso/callback` for every provider
-but Apple, which uses `…/api/v1/auth/federation/oidc/callback/form`.
+Since 1.10.0 each provider has a redirect URI of its own, which ends in its id:
+`https://axiam-iam.duckdns.org/auth/sso/callback/<id>`, and for Apple
+`…/api/v1/auth/federation/oidc/callback/form/<id>`. The admin UI shows it once the
+provider exists ([what to register](../admin/federation-providers.md)).
 
 `infra/rpi5-k3s/scripts/providers.example.yml` is a template for feeding them to
 `03-axiam-bootstrap.sh --federation`. **Copy it, never edit it in place** — the

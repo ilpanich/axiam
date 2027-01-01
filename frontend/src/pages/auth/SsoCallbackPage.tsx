@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useLayoutEffect } from "react";
-import { useNavigate, useSearchParams, Link } from "react-router";
+import { useNavigate, useParams, useSearchParams, Link } from "react-router";
 import { AlertCircle, Loader2 } from "lucide-react";
 
 import { PublicLayout } from "@/components/layout/PublicLayout";
@@ -19,6 +19,7 @@ import {
   clearAutoRedirect,
   hopForCallback,
   loginHopRetryPath,
+  providerAnswer,
   ssoLoginService,
   takePendingSso,
   type SsoLoginHop,
@@ -73,10 +74,16 @@ import { finishStepUp, stepUpReasonMessage } from "@/services/federationStepUp";
  * the provider's redirect does, and the server echoes it beside a handoff code
  * or a form-post error. A mismatched or missing `state` ends on the dashboard
  * (or a bare `/login` on failure).
+ *
+ * **Which provider answered** (T-65). Each provider returns to a path of its
+ * own, `/auth/sso/callback/<provider id>`. The page passes that id and the
+ * `iss` parameter on with the code; the server compares them and redeems a code
+ * only at the provider that sent it.
  */
 export function SsoCallbackPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { configId } = useParams();
   const { setUser } = useAuthStore();
   const linkOfferEnd = useLinkOfferEnd({ navigateOptions: { replace: true } });
   const [error, setError] = useState<string | null>(null);
@@ -117,7 +124,7 @@ export function SsoCallbackPage() {
         window.history.replaceState(null, "", window.location.pathname);
         setIsLinkArrival(true);
         setIsStepUp(true);
-        const outcome = await finishStepUp(pendingStepUp, searchParams);
+        const outcome = await finishStepUp(pendingStepUp, searchParams, configId);
         if (outcome.kind === "offer") {
           linkOfferEnd.settle(outcome.result, null);
         } else if (outcome.kind === "link") {
@@ -155,7 +162,11 @@ export function SsoCallbackPage() {
           return;
         }
         try {
-          const result = await federationLinksService.complete(pendingLink.state, code);
+          const result = await federationLinksService.complete(
+            pendingLink.state,
+            code,
+            providerAnswer(searchParams, configId),
+          );
           navigate("/profile", {
             replace: true,
             state: {
@@ -239,9 +250,10 @@ export function SsoCallbackPage() {
           // the provider, which the redirect itself does not say. The pending
           // record is how the SPA knows; OIDC is the fallback because it is
           // both the common case and the one that existed first.
+          const answer = providerAnswer(searchParams, configId);
           await (pending?.protocol === "OAuth2"
-            ? ssoLoginService.completeOauth2(state, code)
-            : ssoLoginService.completeOidc(state, code));
+            ? ssoLoginService.completeOauth2(state, code, answer)
+            : ssoLoginService.completeOidc(state, code, answer));
         } else {
           setError(
             "This sign-in link is incomplete. Start again from the sign-in page.",
@@ -348,6 +360,8 @@ function errorMessageFor(code: string, providerName: string): string {
     case "unauthorized_client":
     case "invalid_client":
       return `This ${providerName} sign-in is not configured correctly. Ask an administrator to check the federation settings.`;
+    case "provider_mismatch":
+      return `This answer did not come from ${providerName}, so it was not used. Start again from the sign-in page.`;
     default:
       return `${providerName} refused the sign-in (${code}).`;
   }

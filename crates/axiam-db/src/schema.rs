@@ -808,6 +808,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "grant_session_lineage",
         sql: SCHEMA_V155,
     },
+    Migration {
+        version: 156,
+        name: "federation_callback_url_mode",
+        sql: SCHEMA_V156,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -6940,6 +6945,17 @@ DEFINE FIELD IF NOT EXISTS approval_lineage_id ON TABLE ciba_request TYPE option
 DEFINE INDEX IF NOT EXISTS idx_device_grant_user ON TABLE device_grant FIELDS tenant_id, user_id;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v156 — F-09: which callback URL a provider returns to
+// -----------------------------------------------------------------------
+//
+// `own`, `moved` or `shared`. Optional, no backfill: a provider without it was
+// written before every provider had a callback URL of its own and keeps the
+// shared one until its operator moves it.
+const SCHEMA_V156: &str = "\
+DEFINE FIELD IF NOT EXISTS callback_url_mode ON TABLE federation_config TYPE option<string>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6962,6 +6978,17 @@ mod tests {
         }
         assert_eq!(SCHEMA_V152.matches(';').count(), 1);
         assert!(SCHEMA_V152.starts_with("DEFINE FIELD OVERWRITE kind ON TABLE email_template "));
+    }
+
+    /// F-09 — v156 adds one optional field.
+    #[test]
+    fn v156_is_additive() {
+        assert!(is_additive(SCHEMA_V156));
+        assert_eq!(
+            SCHEMA_V156,
+            "DEFINE FIELD IF NOT EXISTS callback_url_mode ON TABLE federation_config \
+             TYPE option<string>;\n"
+        );
     }
 
     /// #1106 — v151 adds one optional field.
@@ -9642,8 +9669,9 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&155),
-            "v155 is the newest migration (TA-07: the lineage of a grant's \
+            Some(&156),
+            "v156 is the newest migration (F-09: the optional `federation_config.callback_url_mode`, additive, no backfill); \
+             v155 was (TA-07: the lineage of a grant's \
              session, additive, no backfill); v154 was (TA-01: the unique index \
              on the address without letter case, additive, after the data step of \
              `email_backfill`); v153 was (TA-01: who an address comes from, \

@@ -879,6 +879,45 @@ async fn a_pre_v111_row_reads_native_login_as_disabled() {
     assert_eq!(all[0].native_login, NativeLoginTrust::default());
 }
 
+/// T-65: a new provider has a callback URL of its own, in every projection. A
+/// row without the column, which an older release wrote, uses the shared one.
+#[tokio::test]
+async fn a_new_provider_has_its_own_callback_url_and_an_old_row_the_shared_one() {
+    use axiam_core::models::federation::CallbackUrlMode;
+    let (db, _org, tenant_id) = setup().await;
+    let repo = SurrealFederationConfigRepository::new(db.clone());
+    let input = oidc_config_with_native_login(tenant_id, "okta", None);
+    let id = repo.create(input).await.unwrap().id;
+    let modes = async || {
+        let one = repo.get_by_id(tenant_id, id).await.unwrap();
+        let page = repo.list(tenant_id, Pagination::default()).await.unwrap();
+        let all = repo.list_all(tenant_id).await.unwrap();
+        [&one, &page.items[0], &all[0]].map(|c| c.callback_url_mode)
+    };
+    assert_eq!(modes().await, [CallbackUrlMode::Own; 3]);
+    for (stored, read) in [
+        ("NONE", CallbackUrlMode::Shared),
+        ("'unheard-of'", CallbackUrlMode::Own),
+    ] {
+        db.query(format!(
+            "UPDATE federation_config SET callback_url_mode = {stored}"
+        ))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        assert_eq!(modes().await, [read; 3], "{stored}");
+    }
+    for mode in [CallbackUrlMode::Shared, CallbackUrlMode::Moved] {
+        let change = UpdateFederationConfig {
+            callback_url_mode: Some(mode),
+            ..Default::default()
+        };
+        repo.update(tenant_id, id, change).await.unwrap();
+        assert_eq!(modes().await, [mode; 3]);
+    }
+}
+
 /// Tenant isolation: another tenant can neither read nor overwrite the block.
 #[tokio::test]
 async fn a_native_login_block_is_invisible_and_immutable_from_another_tenant() {

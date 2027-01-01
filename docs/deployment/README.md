@@ -1948,6 +1948,16 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   says, and one SMTP exchange is cut after 60 seconds
   ([Delivery and time limits](../admin/email-delivery.md#delivery-and-time-limits)). Mail order was never
   guaranteed and is less so now.
+- **Callback URLs of identity providers.** Every OIDC and OAuth2 provider now has a callback URL of its own,
+  which ends in the provider's id. Existing providers keep the shared URL and keep working; new ones cannot use
+  it. **Act:** move each existing provider
+  ([steps](../admin/federation-providers.md#moving-a-provider-from-before-1100-to-its-own-url)): until then a
+  provider you federate with can obtain a sign-in code of one that does not send `iss`. **Act** if you have a sign-in page
+  or a provisioning script of your own: a provider created since needs its own URL registered after the
+  creation, and the callback page has to pass `callback_config_id` and `iss` on. From now on an answer whose
+  `iss` is not the provider's issuer, one without `iss` from a provider that announces it, and an ID token for
+  several audiences without this client as `azp` are refused. Update every replica before you create or move a
+  provider. Schema v156, additive.
 
 ### Who vouches for an email address
 

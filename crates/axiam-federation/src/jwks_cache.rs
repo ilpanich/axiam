@@ -36,6 +36,9 @@ pub const FORCED_REFETCH_COOLDOWN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub struct JwksCacheEntry {
+    /// Where the keys came from. An entry of another URI is no entry: a
+    /// provider that was moved is not trusted by its old keys (F-09).
+    pub jwks_uri: String,
     pub keys: JwkSet,
     /// When the keys were last successfully fetched.
     pub fetched_at: DateTime<Utc>,
@@ -53,7 +56,8 @@ pub type JwksCacheMap = HashMap<(Uuid, Uuid), JwksCacheEntry>;
 // JwksCache
 // ---------------------------------------------------------------------------
 
-/// Process-wide JWKS cache keyed by `(tenant_id, federation_config_id)`.
+/// Process-wide JWKS cache keyed by `(tenant_id, federation_config_id)`, with
+/// one entry each, which counts only for the `jwks_uri` it was fetched from.
 ///
 /// Uses a [`tokio::sync::RwLock`] so it can be shared across async handlers
 /// without blocking the executor.
@@ -120,7 +124,7 @@ impl JwksCache {
         // --- Fast path: cache hit within TTL ---
         {
             let guard = self.0.read().await;
-            if let Some(entry) = guard.get(&key) {
+            if let Some(entry) = entry_of(&guard, key, jwks_uri) {
                 // Compare expiry directly to handle sub-millisecond clock jitter
                 // (to_std() returns Err for negative durations — fetched_at in the
                 // future by a tiny amount — which would falsely miss the cache).
@@ -135,11 +139,7 @@ impl JwksCache {
         match fetch_jwks(http, jwks_uri, self.1).await {
             Ok(jwks) => {
                 let mut guard = self.0.write().await;
-                let entry = guard.entry(key).or_insert_with(|| JwksCacheEntry {
-                    keys: jwks.clone(),
-                    fetched_at: now,
-                    last_refetch_attempt: None,
-                });
+                let entry = entry_for(&mut guard, key, jwks_uri);
                 entry.keys = jwks.clone();
                 entry.fetched_at = now;
                 Ok(jwks)
@@ -147,7 +147,7 @@ impl JwksCache {
             Err(fetch_err) => {
                 // Check for stale-while-revalidate.
                 let guard = self.0.read().await;
-                if let Some(entry) = guard.get(&key) {
+                if let Some(entry) = entry_of(&guard, key, jwks_uri) {
                     let stale_window_chrono =
                         chrono::Duration::from_std(STALE_WINDOW).unwrap_or_default();
                     if entry.fetched_at + stale_window_chrono > now {
@@ -176,7 +176,7 @@ impl JwksCache {
         // Check rate-limit window (read lock).
         {
             let guard = self.0.read().await;
-            if let Some(entry) = guard.get(&key)
+            if let Some(entry) = entry_of(&guard, key, jwks_uri)
                 && let Some(last_attempt) = entry.last_refetch_attempt
             {
                 let cooldown_chrono =
@@ -191,22 +191,16 @@ impl JwksCache {
         // callers also see the cooldown.
         {
             let mut guard = self.0.write().await;
-            let entry = guard.entry(key).or_insert_with(|| JwksCacheEntry {
-                keys: JwkSet { keys: vec![] },
-                fetched_at: DateTime::UNIX_EPOCH,
-                last_refetch_attempt: None,
-            });
-            entry.last_refetch_attempt = Some(now);
+            entry_for(&mut guard, key, jwks_uri).last_refetch_attempt = Some(now);
         }
 
         // Perform the fetch.
         match fetch_jwks(http, jwks_uri, self.1).await {
             Ok(jwks) => {
                 let mut guard = self.0.write().await;
-                if let Some(entry) = guard.get_mut(&key) {
-                    entry.keys = jwks.clone();
-                    entry.fetched_at = now;
-                }
+                let entry = entry_for(&mut guard, key, jwks_uri);
+                entry.keys = jwks.clone();
+                entry.fetched_at = now;
                 Ok(jwks)
             }
             Err(_) => Err(FederationError::JwksKidUnknown),
@@ -218,6 +212,35 @@ impl Default for JwksCache {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The entry for `key`, if its keys came from `jwks_uri`.
+fn entry_of<'a>(
+    map: &'a JwksCacheMap,
+    key: (Uuid, Uuid),
+    jwks_uri: &str,
+) -> Option<&'a JwksCacheEntry> {
+    map.get(&key).filter(|e| e.jwks_uri == jwks_uri)
+}
+
+/// The entry for `key` to write keys of `jwks_uri` to: an empty, long expired
+/// one where there is none or one of another URI.
+fn entry_for<'a>(
+    map: &'a mut JwksCacheMap,
+    key: (Uuid, Uuid),
+    jwks_uri: &str,
+) -> &'a mut JwksCacheEntry {
+    let empty = || JwksCacheEntry {
+        jwks_uri: jwks_uri.to_owned(),
+        keys: JwkSet { keys: vec![] },
+        fetched_at: DateTime::UNIX_EPOCH,
+        last_refetch_attempt: None,
+    };
+    let entry = map.entry(key).or_insert_with(empty);
+    if entry.jwks_uri != jwks_uri {
+        *entry = empty();
+    }
+    entry
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +310,34 @@ mod tests {
     use super::*;
     use chrono::Duration as CDuration;
 
+    /// Port 0: a fetch fails, so an `Ok` came from the cache.
+    const UNREACHABLE: &str = "http://127.0.0.1:0/jwks-unreachable";
+
+    /// F-09 (N-074): keys of another URI count neither as fresh nor as stale,
+    /// and a refetch there does not wait out the cooldown of the old one.
+    #[tokio::test]
+    async fn an_entry_of_another_uri_is_no_entry() {
+        let cache = JwksCache::new();
+        let http = reqwest::Client::new();
+        let moved = "http://127.0.0.1:0/moved";
+        for age in [0, 90] {
+            let k = test_key();
+            insert_entry(
+                &cache,
+                k,
+                Utc::now() - CDuration::minutes(age),
+                empty_jwks(),
+            )
+            .await;
+            assert!(cache.get_or_fetch(&http, k, moved).await.is_err(), "{age}");
+            assert!(cache.get_or_fetch(&http, k, UNREACHABLE).await.is_ok());
+            let _ = cache.force_refetch_if_allowed(&http, k, moved).await;
+            let guard = cache.0.read().await;
+            assert_eq!(guard[&k].jwks_uri, moved);
+            assert!(guard[&k].last_refetch_attempt.is_some());
+        }
+    }
+
     fn test_key() -> (Uuid, Uuid) {
         (Uuid::new_v4(), Uuid::new_v4())
     }
@@ -306,6 +357,7 @@ mod tests {
         guard.insert(
             key,
             JwksCacheEntry {
+                jwks_uri: UNREACHABLE.into(),
                 keys: jwks,
                 fetched_at,
                 last_refetch_attempt: None,

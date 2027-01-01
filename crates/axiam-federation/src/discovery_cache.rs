@@ -272,6 +272,7 @@ mod tests {
             token_endpoint: "https://idp.example.com/token".to_string(),
             userinfo_endpoint: None,
             jwks_uri: "https://idp.example.com/jwks".to_string(),
+            authorization_response_iss_parameter_supported: false,
         }
     }
 

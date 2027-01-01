@@ -450,6 +450,19 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-09 — Bind the federation callback to its provider
 
+> **EXECUTED 2027-01-01.** As planned. One check (`handlers/federation_callback.rs`) runs at all seven doors that
+> redeem a provider code, before the state is consumed: path first, then `iss`. New providers always have their own
+> callback URL; existing ones stay on the shared URL (`shared_callback_url`, schema v156) until an operator moves them.
+> Failed before (`federation_callback_binding_test`): `a_code_of_another_provider_never_reaches_the_token_endpoint`,
+> `links_and_step_ups_are_bound_to_their_provider_too`, `an_announced_issuer_is_required` and
+> `the_form_return_of_a_step_up_is_bound_too` (one token request instead of none), `the_form_return_is_bound_to_its_provider_too`
+> (403, not 303), `several_audiences_need_this_client_as_the_authorized_party`,
+> `keys_of_the_previous_metadata_url_are_not_trusted_after_a_move` and
+> `a_console_link_is_not_finished_from_another_browser_by_the_application_door` (200, not 401), the audit, flag and URL tests.
+> Not foreseen: the id exists only after creation, so the console opens the edit form then; a provider that could use the
+> shared URL can go back to it; a plain OAuth2 provider has no issuer on record, so its `iss` is compared only on the
+> shared URL, by origin; the old URL has to be removed at the provider after the move.
+
 **Origin:** F-09, H-067, M-6. **Where:** axiam. **Size:** L. **Model:** Opus (server, console and a migration, in the sign-in path).
 
 **Do:** Accept `iss` in all callback types and compare it before redemption when it is present, and require it when discovery advertises it (RFC 9207). Add one callback URL per provider and compare its provider with the stored state before the token request. Keep the shared URL behind a per-provider migration flag, show the new URL in the console and in `callback-urls`, and document the re-registration. Require `azp` for several audiences. Key the JWKS cache by `jwks_uri` as well. Audit changes that re-point existing links. Correct T-65.

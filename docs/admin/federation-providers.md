@@ -2,24 +2,78 @@
 
 An administrator adding Google, Apple, GitHub, Microsoft, a generic OIDC or
 OAuth2 provider, or a SAML IdP has to register a **redirect / callback URL** at
-the provider. The admin UI shows it in the *New Config* form, before anything is
-saved, and updates it as the provider changes; it is also on the edit form.
+the provider. Each OIDC and OAuth2 provider has one of its own, which ends in the
+provider's id. The admin UI shows it as soon as the provider is created, and
+always on the edit form.
 
 The values are built **by the server**, never by the browser:
-`GET /api/v1/federation-configs/callback-urls` (same permission as creating a
-provider, `federation:create`; it carries no secret).
+`GET /api/v1/federation-configs/callback-urls?config_id=<id>` (same permission
+as creating a provider, `federation:create`; it carries no secret).
 
 | Provider | Register this | Built from |
 |---|---|---|
-| OIDC / OAuth2: Google, Microsoft, GitHub, Facebook, generic | `<origin>/auth/sso/callback` (`spa_callback_urls`) | the origin of the effective issuer, plus every origin in `AXIAM__AUTH__SSO_SPA_ORIGINS` |
-| Sign in with Apple (`form_post`) | `<issuer>/api/v1/auth/federation/oidc/callback/form` (`oidc_form_post_url`) | the effective issuer |
+| OIDC / OAuth2: Google, Microsoft, GitHub, Facebook, generic | `<origin>/auth/sso/callback/<id>` (`provider_spa_callback_urls`) | the origin of the effective issuer, plus every origin in `AXIAM__AUTH__SSO_SPA_ORIGINS` |
+| Sign in with Apple (`form_post`) | `<issuer>/api/v1/auth/federation/oidc/callback/form/<id>` (`provider_oidc_form_post_url`) | the effective issuer |
 | SAML | `<issuer>/api/v1/auth/federation/saml/acs/form` (`saml_acs_url`) | the effective issuer |
 
 When the SPA is served from the same host as the API there is one OIDC URL. When
 `AXIAM__AUTH__SSO_SPA_ORIGINS` (origins separated by commas, or a TOML array in
 `config/default.toml`) lists additional origins, one URL per origin is returned; register the one for the address your users sign in from (or all of
 them). A redirect URI whose origin is neither the issuer's nor listed there is
-refused at sign-in start.
+refused at sign-in start. A provider inherited from the organization has the same
+URL for every tenant.
+
+A sign-in page of your own names its callback page without the id in
+`redirect_uri`; the server appends the id. The page has to be served under that
+path too, and has to pass the id on as `callback_config_id`, and the `iss`
+parameter of the address as `iss`, with `state` and `code`.
+
+## Why each provider has its own URL
+
+A provider you federate with can send a person on to another of your providers
+with the `state` of its own sign-in. The code that comes back belongs to the
+other provider; if AXIAM redeemed it where the `state` says, the first one would
+receive it. So before AXIAM redeems a code, it compares the URL the browser came
+back to, and the `iss` parameter if the answer has one
+([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)), with the provider the
+sign-in was started at. `iss` must equal the issuer of the provider's discovery
+document, and is required when that document says
+`authorization_response_iss_parameter_supported`. A plain OAuth2 provider has no
+issuer on record: its own URL identifies it, and on the shared URL an `iss` must
+be on the origin of its authorization endpoint.
+
+An answer that does not match gets `401` (after a form post, the callback page
+opens with `error=provider_mismatch`), reaches no provider, leaves the sign-in
+open, and writes the audit row `federation.callback_refused`.
+
+## Moving a provider from before 1.10.0 to its own URL
+
+Providers created before 1.10.0 all returned to `<origin>/auth/sso/callback`, or
+`…/oidc/callback/form` for Apple, and keep doing so after the upgrade
+(`shared_callback_url: true`). There only `iss` can tell two providers apart, and
+not every provider sends it. Move each of them:
+
+1. Open the provider in the admin UI and register the redirect URI it shows at
+   the provider, next to the old one.
+2. Turn **Use the shared redirect URI** off (`shared_callback_url: false`) and
+   save.
+3. Sign in once. If the provider refuses the redirect URI, turn the switch on
+   again and check the registration.
+4. Remove the old URI at the provider. While it is registered, a code of this
+   provider can still be sent to the shared URL.
+
+A provider created since 1.10.0 cannot use the shared URL: turning the switch on
+answers `400`. A change is audited (`federation.shared_callback_url_changed`).
+
+## Changing who a provider's people are
+
+A link joins an AXIAM account to a **subject** at one provider configuration.
+Pointing the configuration somewhere else, or reading the subject from another
+claim, makes every existing link mean whoever has that subject there. The audit
+row `federation.identity_source_changed` records a change of `metadata_url`,
+`token_endpoint`, `userinfo_endpoint`, `client_id`, `allowed_issuer_tenants` or
+the `external_subject` mapping, with the old and new host of a URL. To move to
+another identity provider, create a new configuration instead.
 
 ## Changing where, or how, a stored secret is used
 

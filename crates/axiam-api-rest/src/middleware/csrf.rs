@@ -144,11 +144,21 @@ const CSRF_EXEMPT_PATHS: &[&str] = &[
 /// Path prefixes that are exempt from CSRF validation (OAuth2).
 const CSRF_EXEMPT_PREFIXES: &[&str] = &["/oauth2/"];
 
+/// The form return at a provider's own URL, `…/form/{config_id}` (T-65): exempt
+/// as `…/form` is, with one segment below it and nothing further.
+const PROVIDER_FORM_CALLBACK_PREFIX: &str = "/api/v1/auth/federation/oidc/callback/form/";
+
 fn is_csrf_exempt(path: &str) -> bool {
     // Exact equality on the full path (every entry is `/api/v1/...`, and the
     // middleware only wraps scopes that see that full path). `ends_with` would
     // exempt any future nested route whose tail happens to equal an entry.
     if CSRF_EXEMPT_PATHS.contains(&path) {
+        return true;
+    }
+    if path
+        .strip_prefix(PROVIDER_FORM_CALLBACK_PREFIX)
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
         return true;
     }
     for prefix in CSRF_EXEMPT_PREFIXES {
@@ -744,6 +754,9 @@ mod tests {
             "/t/abc/api/v1/auth/login",
             "/api/v1/auth/login/",
             "/api/v1/auth/login/extra",
+            "/api/v1/auth/federation/oidc/callback/form/",
+            "/api/v1/auth/federation/oidc/callback/form/a/b",
+            "/api/v1/auth/federation/oidc/callback/extra",
         ] {
             assert!(!is_csrf_exempt(path), "{path} must not be CSRF-exempt");
         }

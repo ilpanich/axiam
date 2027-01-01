@@ -330,6 +330,7 @@ impl Idp {
 
 /// A started sign-in: what the browser holds afterwards.
 struct Started {
+    config_id: String,
     state: String,
     nonce: String,
     authorize_url: url::Url,
@@ -416,6 +417,7 @@ where
         .map(|(_, v)| v.into_owned())
         .unwrap();
     Started {
+        config_id: config_id.to_string(),
         state: body["state"].as_str().unwrap().to_owned(),
         nonce,
         authorize_url,
@@ -425,6 +427,7 @@ where
 
 async fn callback<S, B>(
     app: &S,
+    config_id: &str,
     state: &str,
     cookie: Option<actix_web::cookie_0_18::Cookie<'static>>,
 ) -> (u16, String)
@@ -444,8 +447,10 @@ where
     }
     let resp = test::call_service(
         app,
-        req.set_json(json!({ "state": state, "code": "mock-authorization-code" }))
-            .to_request(),
+        req.set_json(json!({
+            "state": state, "code": "mock-authorization-code", "callback_config_id": config_id,
+        }))
+        .to_request(),
     )
     .await;
     let status = resp.status().as_u16();
@@ -520,7 +525,8 @@ async fn two_sign_ins_in_one_browser_both_complete() {
     idp.mount_token(&first.nonce, None, 1).await;
     idp.mount_token(&second.nonce, None, 1).await;
     for s in [&first, &second] {
-        let (status, body) = callback(&app, &s.state, Some(second.binding.clone())).await;
+        let (status, body) =
+            callback(&app, &s.config_id, &s.state, Some(second.binding.clone())).await;
         assert_eq!(status, 200, "{body}");
     }
 }
@@ -537,17 +543,29 @@ async fn a_callback_from_a_browser_that_did_not_start_it_is_refused_before_the_e
     // Zero exchanges: the refusal happens first. Verified when `idp` drops.
     idp.mount_token(&attacker.nonce, None, 0).await;
 
-    let (status, body) = callback(&app, &attacker.state, Some(victim.binding.clone())).await;
+    let (status, body) = callback(
+        &app,
+        &attacker.config_id,
+        &attacker.state,
+        Some(victim.binding.clone()),
+    )
+    .await;
     assert_eq!(status, 401, "another browser's binding: {body}");
     assert!(body.contains("not started in this browser"), "{body}");
 
     // Spent: even the right browser cannot complete it now.
-    let (status, _) = callback(&app, &attacker.state, Some(attacker.binding.clone())).await;
+    let (status, _) = callback(
+        &app,
+        &attacker.config_id,
+        &attacker.state,
+        Some(attacker.binding.clone()),
+    )
+    .await;
     assert_eq!(status, 401, "the state was consumed by the refused attempt");
 
     // And no cookie at all is the same refusal.
     let other = start(&app, org_id, tenant_id, &config_id, None, false).await;
-    let (status, body) = callback(&app, &other.state, None).await;
+    let (status, body) = callback(&app, &other.config_id, &other.state, None).await;
     assert_eq!(status, 401, "{body}");
     assert!(body.contains("not started in this browser"), "{body}");
 }
@@ -582,7 +600,7 @@ async fn an_unbound_login_state_row_is_refused_by_the_public_callback() {
         .await
         .unwrap();
     let cookie = actix_web::cookie_0_18::Cookie::new(BINDING_COOKIE, WELL_FORMED);
-    let (status, body) = callback(&app, "attacker-chosen-state", Some(cookie)).await;
+    let (status, body) = callback(&app, &config_id, "attacker-chosen-state", Some(cookie)).await;
     assert_eq!(status, 401, "{body}");
 }
 
@@ -790,7 +808,7 @@ async fn reauthentication_refuses_an_auth_time_from_before_the_start() {
     fixture!(_db, org_id, tenant_id, _auth, app, idp, config_id);
     let s = start(&app, org_id, tenant_id, &config_id, None, true).await;
     idp.mount_token(&s.nonce, Some(now_secs() - 3600), 1).await;
-    let (status, body) = callback(&app, &s.state, Some(s.binding.clone())).await;
+    let (status, body) = callback(&app, &s.config_id, &s.state, Some(s.binding.clone())).await;
     assert_eq!(status, 401, "{body}");
     assert!(
         body.contains("did not authenticate the user again"),
@@ -803,7 +821,7 @@ async fn reauthentication_accepts_an_auth_time_after_the_start() {
     fixture!(_db, org_id, tenant_id, _auth, app, idp, config_id);
     let s = start(&app, org_id, tenant_id, &config_id, None, true).await;
     idp.mount_token(&s.nonce, Some(now_secs()), 1).await;
-    let (status, body) = callback(&app, &s.state, Some(s.binding.clone())).await;
+    let (status, body) = callback(&app, &s.config_id, &s.state, Some(s.binding.clone())).await;
     assert_eq!(status, 200, "{body}");
 }
 
@@ -814,7 +832,7 @@ async fn reauthentication_an_old_auth_time_on_an_ordinary_sign_in_is_accepted() 
     fixture!(_db, org_id, tenant_id, _auth, app, idp, config_id);
     let s = start(&app, org_id, tenant_id, &config_id, None, false).await;
     idp.mount_token(&s.nonce, Some(now_secs() - 3600), 1).await;
-    let (status, body) = callback(&app, &s.state, Some(s.binding.clone())).await;
+    let (status, body) = callback(&app, &s.config_id, &s.state, Some(s.binding.clone())).await;
     assert_eq!(status, 200, "{body}");
 }
 
@@ -887,7 +905,10 @@ async fn reauthentication_at_a_provider_with_a_lagging_clock_answers_prompt_logi
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/federation/oidc/callback")
         .cookie_0_18(s.binding.clone())
-        .set_json(json!({ "state": s.state, "code": "mock-authorization-code" }))
+        .set_json(json!({
+            "state": s.state, "code": "mock-authorization-code",
+            "callback_config_id": s.config_id,
+        }))
         .to_request();
     let signed_in = test::call_service(&app, signed_in).await;
     assert_eq!(signed_in.status().as_u16(), 200);

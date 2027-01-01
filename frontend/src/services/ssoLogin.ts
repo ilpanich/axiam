@@ -41,15 +41,36 @@ export const SSO_CALLBACK_PATH = "/auth/sso/callback";
 export const HANDOFF_QUERY_PARAM = "axiam_handoff";
 
 /**
- * The absolute callback URL sent to the provider.
+ * The callback route, as the start calls name it.
  *
- * It must match what is registered at the provider byte for byte — the server
- * passes it straight through and echoes it at the token exchange — which is why
- * it is built from `window.location.origin` and one constant rather than being
- * configured in two places that can drift.
+ * What the provider is sent is the server's decision: it appends the provider's
+ * id, so that each provider returns to a URL of its own, unless the provider
+ * was set up before 1.10.0 and still uses this one.
  */
 export function ssoCallbackUrl(): string {
   return `${window.location.origin}${SSO_CALLBACK_PATH}`;
+}
+
+/**
+ * Which provider sent the browser back, as far as this arrival can tell
+ * (T-65): the id at the end of the callback path, and the `iss` parameter
+ * (RFC 9207). The server compares both with the provider the sign-in was
+ * started at before it redeems the code.
+ */
+export interface ProviderAnswer {
+  callback_config_id?: string;
+  iss?: string;
+}
+
+export function providerAnswer(
+  params: URLSearchParams,
+  configId: string | undefined,
+): ProviderAnswer {
+  const iss = params.get("iss");
+  return {
+    ...(configId ? { callback_config_id: configId } : {}),
+    ...(iss === null ? {} : { iss }),
+  };
 }
 
 /** One sign-in button, as the server describes it. */
@@ -320,15 +341,23 @@ export const ssoLoginService = {
   }> => api.post("/api/v1/auth/federation/saml/login", body).then((r) => r.data),
 
   /** Complete an OIDC login. Same-origin, so this response sets the cookies. */
-  completeOidc: (state: string, code: string): Promise<SsoLoginSuccess> =>
+  completeOidc: (
+    state: string,
+    code: string,
+    answer: ProviderAnswer,
+  ): Promise<SsoLoginSuccess> =>
     api
-      .post<SsoLoginSuccess>("/api/v1/auth/federation/oidc/callback", { state, code })
+      .post<SsoLoginSuccess>("/api/v1/auth/federation/oidc/callback", { state, code, ...answer })
       .then((r) => r.data),
 
   /** Complete a plain-OAuth2 login. */
-  completeOauth2: (state: string, code: string): Promise<SsoLoginSuccess> =>
+  completeOauth2: (
+    state: string,
+    code: string,
+    answer: ProviderAnswer,
+  ): Promise<SsoLoginSuccess> =>
     api
-      .post<SsoLoginSuccess>("/api/v1/auth/federation/oauth2/callback", { state, code })
+      .post<SsoLoginSuccess>("/api/v1/auth/federation/oauth2/callback", { state, code, ...answer })
       .then((r) => r.data),
 
   /**

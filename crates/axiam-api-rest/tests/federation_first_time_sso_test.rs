@@ -89,6 +89,21 @@ const CSRF_TOKEN: &str = "test-csrf-token";
 /// Test-only AES-256-GCM key (32 bytes of 0x2a) — not a secret. gitleaks:allow
 const TEST_FED_ENC_KEY: [u8; 32] = [0x2a; 32];
 
+/// The provider id at the end of the callback URL a started sign-in sent to the
+/// provider, which the callback page passes back (T-65).
+fn callback_id(start: &serde_json::Value) -> serde_json::Value {
+    let url = url::Url::parse(start["authorize_url"].as_str().unwrap()).unwrap();
+    let (_, sent) = url
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_uri")
+        .unwrap();
+    json!(
+        sent.rsplit('/')
+            .next()
+            .and_then(|id| id.parse::<Uuid>().ok())
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Mock-IdP helpers (mirrors axiam-server/tests/req5_oidc_e2e.rs)
 // ---------------------------------------------------------------------------
@@ -434,6 +449,7 @@ async fn first_time_oidc_sso_sets_cookies_and_me_succeeds() {
         .set_json(json!({
             "state": state,
             "code": "mock-authorization-code",
+            "callback_config_id": config_id,
         }))
         .to_request();
     let callback_resp = test::call_service(&app, callback_req).await;
@@ -682,6 +698,7 @@ async fn oidc_authorize_and_callback_authenticated_happy_path() {
         .set_json(json!({
             "config_id": config_id,
             "code": "auth-code",
+            "callback_config_id": config_id,
             "redirect_uri": "https://spa.example.com/auth/sso/callback",
             "state": server_state,
             "nonce": client_supplied_nonce,
@@ -813,6 +830,7 @@ async fn oidc_callback_authenticated_propagates_idp_token_error() {
         .set_json(json!({
             "config_id": config_id,
             "code": "auth-code",
+            "callback_config_id": config_id,
             "redirect_uri": "https://spa.example.com/auth/sso/callback",
             "state": server_state,
             "nonce": Uuid::new_v4().to_string(),
@@ -1300,7 +1318,10 @@ async fn run_oidc_callback_gated(
     let callback = test::TestRequest::post().peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap());
     let callback = if form_post {
         callback
-            .uri("/api/v1/auth/federation/oidc/callback/form")
+            .uri(&format!(
+                "/api/v1/auth/federation/oidc/callback/form/{}",
+                callback_id(&start).as_str().unwrap()
+            ))
             .set_form([
                 ("state", start["state"].as_str().unwrap()),
                 ("code", "mock-authorization-code"),
@@ -1309,7 +1330,7 @@ async fn run_oidc_callback_gated(
         callback
             .uri("/api/v1/auth/federation/oidc/callback")
             .cookie_0_18(binding)
-            .set_json(json!({ "state": start["state"], "code": "mock-authorization-code" }))
+            .set_json(json!({ "state": start["state"], "code": "mock-authorization-code", "callback_config_id": callback_id(&start) }))
     };
     let resp = test::call_service(&app, callback.to_request()).await;
     if let Some(user) = returning {
@@ -1454,7 +1475,7 @@ async fn run_oauth2_callback_gated(
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
             .uri("/api/v1/auth/federation/oauth2/callback")
             .cookie_0_18(binding)
-            .set_json(json!({ "state": start["state"], "code": "provider-code" }))
+            .set_json(json!({ "state": start["state"], "code": "provider-code", "callback_config_id": callback_id(&start) }))
             .to_request(),
     )
     .await;

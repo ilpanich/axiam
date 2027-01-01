@@ -64,7 +64,11 @@ async fn complete_at(
     state: &Value,
     code: &str,
 ) -> (u16, Value) {
-    let body = json!({ "state": state, "code": code });
+    // What a start answered, or the `state` a form return came back with.
+    let body = match state.get("state") {
+        Some(s) => json!({ "state": s, "code": code, "callback_config_id": callback_id(state) }),
+        None => json!({ "state": state, "code": code }),
+    };
     let (status, body, _) = call(app, req("POST", uri, token, cookies, Some(body))).await;
     (status, body)
 }
@@ -89,7 +93,7 @@ async fn step_up(app: &impl TestApp, idp: &Idp, token: &str, link: Uuid, sub: &s
     let nonce = query_param(started["authorize_url"].as_str().unwrap(), "nonce");
     idp.answer_code_with(&code, sub, &nonce, json!({ "auth_time": now_secs() }))
         .await;
-    let (status, body) = step_up_complete(app, token, &cookies, &started["state"], &code).await;
+    let (status, body) = step_up_complete(app, token, &cookies, &started, &code).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["expires_in_secs"], 300);
     body["step_up_token"].as_str().unwrap().to_owned()
@@ -178,7 +182,7 @@ async fn a_new_sign_in_at_the_linked_provider_confirms_a_link_and_an_unlink() {
     assert_eq!(status, 200, "{started}");
     idp.answer_oauth2_code("gh-1", "ada-at-github").await;
     let uri = format!("{LINKS}/complete");
-    let (status, body) = complete_at(&app, &uri, &token, &cookies, &started["state"], "gh-1").await;
+    let (status, body) = complete_at(&app, &uri, &token, &cookies, &started, "gh-1").await;
     // A provider that states no sign-in time can still be *linked*.
     assert_eq!(status, 200, "{body}");
     assert_eq!(w.links_of(user).await, 2);
@@ -549,8 +553,7 @@ async fn the_provider_must_say_that_the_person_signed_in_just_now() {
         let code = format!("tim{}", Uuid::new_v4().simple());
         let nonce = query_param(started["authorize_url"].as_str().unwrap(), "nonce");
         idp.answer_code_with(&code, "tim", &nonce, extra).await;
-        let (status, body) =
-            step_up_complete(&app, &token, &cookies, &started["state"], &code).await;
+        let (status, body) = step_up_complete(&app, &token, &cookies, &started, &code).await;
         match expected {
             None => assert_eq!(status, 200, "{offset:?}: {body}"),
             Some(reason) => {
@@ -591,8 +594,7 @@ async fn another_identity_of_the_provider_is_no_proof() {
         let code = format!("c-{sub}");
         idp.answer_code_with(&code, sub, &nonce, json!({ "auth_time": now_secs() }))
             .await;
-        let (status, body) =
-            step_up_complete(&app, &token, &cookies, &started["state"], &code).await;
+        let (status, body) = step_up_complete(&app, &token, &cookies, &started, &code).await;
         assert_eq!(status, 401, "{sub}: {body}");
         assert_eq!(rows(&w, "federation_link_step_up").await, 0);
     }
@@ -633,12 +635,10 @@ async fn an_attempt_belongs_to_its_account_session_and_browser() {
         idp.answer_code_with(&code, "own", &nonce, json!({ "auth_time": now_secs() }))
             .await;
         let cookies = cookies.unwrap_or(own_cookies.clone());
-        let (status, body) =
-            step_up_complete(&app, &completing, &cookies, &started["state"], &code).await;
+        let (status, body) = step_up_complete(&app, &completing, &cookies, &started, &code).await;
         assert_eq!(status, 401, "{who}: {body}");
         // Spent by the attempt: the right one cannot follow.
-        let (status, _) =
-            step_up_complete(&app, &token, &own_cookies, &started["state"], &code).await;
+        let (status, _) = step_up_complete(&app, &token, &own_cookies, &started, &code).await;
         assert_eq!(status, 401, "{who}, retried");
     }
     assert_eq!(rows(&w, "federation_link_step_up").await, 0);
@@ -667,7 +667,7 @@ async fn states_are_not_exchanged_between_link_step_up_and_sign_in() {
         idp.answer_code_with(&code, "sam", &nonce, json!({ "auth_time": now_secs() }))
             .await;
         let body = json!({
-            "state": started["state"], "code": code, "config_id": okta,
+            "state": started["state"], "code": code, "callback_config_id": callback_id(&started), "config_id": okta,
             "redirect_uri": SPA_CALLBACK, "nonce": Uuid::new_v4().to_string(),
         });
         let (status, body, _) = call(&app, req("POST", uri, &token, &cookies, Some(body))).await;
@@ -688,7 +688,7 @@ async fn states_are_not_exchanged_between_link_step_up_and_sign_in() {
     assert_eq!(status, 200, "{signing_in}");
     let proofs = rows(&w, "federation_link_step_up").await;
     for (started, cookies) in [(linking, link_cookies), (signing_in, sign_in_cookies)] {
-        let (status, body) = step_up_complete(&app, &token, &cookies, &started["state"], "x").await;
+        let (status, body) = step_up_complete(&app, &token, &cookies, &started, "x").await;
         assert_eq!(status, 401, "{body}");
     }
     assert_eq!(rows(&w, "federation_link_step_up").await, proofs);
@@ -841,7 +841,7 @@ async fn a_token_survives_a_refresh_and_not_another_sign_in() {
         let (_, started, cookies) = call(&app, req("POST", uri, "", "", Some(body))).await;
         let nonce = query_param(started["authorize_url"].as_str().unwrap(), "nonce");
         idp.answer_code(code, "ref", &nonce).await;
-        let body = json!({ "state": started["state"], "code": code });
+        let body = json!({ "state": started["state"], "code": code, "callback_config_id": callback_id(&started) });
         let uri = "/api/v1/auth/federation/oidc/callback";
         let (status, body, cookies) = call(&app, req("POST", uri, "", &cookies, Some(body))).await;
         assert_eq!(status, 200, "{body}");
@@ -1056,13 +1056,18 @@ mod form_return {
             let url = started["authorize_url"].as_str().unwrap();
             assert_eq!(
                 query_param(url, "redirect_uri"),
-                format!("{ISSUER}{APPLE_FORM}")
+                format!("{ISSUER}{APPLE_FORM}/{apple}")
             );
             let state = started["state"].as_str().unwrap().to_owned();
             let code = format!("ap{}", Uuid::new_v4().simple());
             idp.answer_code_with(&code, sub, &query_param(url, "nonce"), extra)
                 .await;
-            let returned = post_form(&app, APPLE_FORM, &[("state", &state), ("code", &code)]).await;
+            let returned = post_form(
+                &app,
+                &format!("{APPLE_FORM}/{apple}"),
+                &[("state", &state), ("code", &code)],
+            )
+            .await;
             assert_eq!(returned["state"], state);
             (returned, started["state"].clone(), cookies)
         };
@@ -1098,7 +1103,7 @@ mod form_return {
             ("state", started["state"].as_str().unwrap()),
             ("error", "user_cancelled_authorize"),
         ];
-        let returned = post_form(&app, APPLE_FORM, &fields).await;
+        let returned = post_form(&app, &format!("{APPLE_FORM}/{apple}"), &fields).await;
         assert_eq!(returned["error"], "user_cancelled_authorize");
 
         // Another account, session or browser spends the code for nothing.
@@ -1187,7 +1192,7 @@ mod form_return {
             ("state", started["state"].as_str().unwrap()),
             ("code", "fc"),
         ];
-        let returned = post_form(&app, APPLE_FORM, &fields).await;
+        let returned = post_form(&app, &format!("{APPLE_FORM}/{apple}"), &fields).await;
         let uri = format!("{LINKS}/complete");
         let state = &started["state"];
         let (status, _) = complete_at(&app, &uri, &token, &cookies, state, &returned["code"]).await;

@@ -86,6 +86,11 @@ export const router = createBrowserRouter([
     element: <SsoCallbackPage />,
   },
   {
+    // The same page at the URL each provider has for itself (T-65).
+    path: "/auth/sso/callback/:configId",
+    element: <SsoCallbackPage />,
+  },
+  {
     // U-2b: the landing page of an administrator's "link a sign-in provider"
     // mail. Public, because the person may not be signed in yet; it only keeps
     // the invitation for this tab and points them at their profile.

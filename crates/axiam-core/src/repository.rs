@@ -3911,8 +3911,9 @@ pub struct FederationLoginState {
     /// with Apple is an AXIAM **server** endpoint, because the IdP posts the
     /// response rather than redirecting the browser to it. The token exchange
     /// must echo *that* value, byte for byte, so it is stored rather than
-    /// reconstructed. `None` means the SPA `redirect_uri` was sent, which is
-    /// every row written before v52.
+    /// reconstructed. They also differ for a provider with a callback URL of
+    /// its own (T-65), whose id ends the sent URI. `None` means the SPA
+    /// `redirect_uri` was sent, which is every row written before v52.
     pub idp_redirect_uri: Option<String>,
     /// #837 — lowercase hex SHA-256 of the browser-binding cookie the start
     /// endpoint set (or found) on the browser that began this sign-in
@@ -4096,6 +4097,16 @@ pub trait FederationLoginStateRepository: Send + Sync {
     /// Persist a new login state row. Returns `Err(Conflict)` if the same
     /// `state` value already exists (UNIQUE index violation).
     fn insert(&self, row: &FederationLoginState) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// The unexpired row of this `state`, left where it is.
+    ///
+    /// For the checks of a provider's answer that must not spend the sign-in
+    /// when they fail (T-65). It authorizes nothing: a completion still has to
+    /// win [`Self::consume_by_state`].
+    fn find_by_state(
+        &self,
+        state: &str,
+    ) -> impl Future<Output = AxiamResult<Option<FederationLoginState>>> + Send;
 
     /// Atomically consume a state row: SELECT + DELETE in one transaction.
     ///

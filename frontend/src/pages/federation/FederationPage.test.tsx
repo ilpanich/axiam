@@ -80,54 +80,39 @@ describe("FederationPage", () => {
 
   // ─── Create: field-level validation ────────────────────────────────────────
 
-  // ─── Create: the callback URL, before anything is saved (U-2a) ──────────────
+  // ─── The callback URL of each provider (U-2a, T-65) ─────────────────────────
 
-  const callbackUrls = {
-    spa_callback_urls: [
-      "https://iam.example.com/auth/sso/callback",
-      "https://spa.example.com/auth/sso/callback",
-    ],
-    oidc_form_post_url:
-      "https://iam.example.com/api/v1/auth/federation/oidc/callback/form",
-    saml_acs_url: "https://iam.example.com/api/v1/auth/federation/saml/acs/form",
-  };
+  const SPA = "https://iam.example.com/auth/sso/callback";
+  const SPA_2 = "https://spa.example.com/auth/sso/callback";
+  const FORM = "https://iam.example.com/api/v1/auth/federation/oidc/callback/form";
 
-  function mockGets() {
-    apiMock.get.mockImplementation((url: string) =>
-      Promise.resolve(
-        url.endsWith("/callback-urls") ? res(callbackUrls) : res(configs),
-      ),
+  function mockGets(list: unknown[] = configs) {
+    apiMock.get.mockImplementation(
+      (url: string, options?: { params?: { config_id: string } }) => {
+        if (!url.endsWith("/callback-urls")) return Promise.resolve(res(list));
+        const id = options?.params?.config_id;
+        return Promise.resolve(
+          res({
+            spa_callback_urls: [SPA, SPA_2],
+            oidc_form_post_url: FORM,
+            saml_acs_url: "https://iam.example.com/api/v1/auth/federation/saml/acs/form",
+            provider_spa_callback_urls: id ? [`${SPA}/${id}`, `${SPA_2}/${id}`] : [],
+            provider_oidc_form_post_url: id ? `${FORM}/${id}` : null,
+          }),
+        );
+      },
     );
   }
 
-  it("shows the server-built redirect URI in the create form, before save, and follows the provider", async () => {
+  it("says in the create form that the redirect URI follows, and shows a SAML ACS URL at once", async () => {
     mockGets();
     renderWithProviders(<FederationPage />);
     await userEvent.click(await screen.findByRole("button", { name: /New Config/ }));
     const dialog = screen.getByRole("dialog");
-
-    // Default provider is an OIDC one: the SPA callback(s), one per origin.
     expect(
-      await within(dialog).findByText("https://iam.example.com/auth/sso/callback"),
+      within(dialog).getByText(/Each provider has a redirect URI of its own/),
     ).toBeInTheDocument();
-    expect(
-      within(dialog).getByText("https://spa.example.com/auth/sso/callback"),
-    ).toBeInTheDocument();
-    expect(
-      within(dialog).getAllByRole("button", { name: "Copy redirect URI" }),
-    ).toHaveLength(2);
-    expect(apiMock.get).toHaveBeenCalledWith("/api/v1/federation-configs/callback-urls");
-    expect(apiMock.post).not.toHaveBeenCalled();
-
-    await userEvent.selectOptions(within(dialog).getByLabelText("Provider *"), "apple");
-    expect(
-      await within(dialog).findByText(
-        "https://iam.example.com/api/v1/auth/federation/oidc/callback/form",
-      ),
-    ).toBeInTheDocument();
-    expect(
-      within(dialog).queryByText("https://iam.example.com/auth/sso/callback"),
-    ).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(SPA)).not.toBeInTheDocument();
 
     await userEvent.selectOptions(
       within(dialog).getByLabelText("Provider *"),
@@ -138,6 +123,52 @@ describe("FederationPage", () => {
         "https://iam.example.com/api/v1/auth/federation/saml/acs/form",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("shows a created provider's own redirect URIs as soon as it exists", async () => {
+    mockGets();
+    apiMock.post.mockResolvedValue(res({ ...configs[0], id: "f3", provider: "Auth0" }));
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /New Config/ }));
+    const create = screen.getByRole("dialog");
+    await userEvent.type(within(create).getByLabelText("Display name *"), "Auth0");
+    await userEvent.type(within(create).getByLabelText("Client ID *"), "c");
+    await userEvent.type(within(create).getByLabelText(/Client Secret/), "shh-secret");
+    await userEvent.click(within(create).getByRole("button", { name: "Create" }));
+
+    expect(await screen.findByText(`${SPA}/f3`)).toBeInTheDocument();
+    expect(screen.getByText(`${SPA_2}/f3`)).toBeInTheDocument();
+    expect(screen.queryByText(SPA)).not.toBeInTheDocument();
+    // It never used the shared one, so there is nothing to switch.
+    expect(screen.queryByLabelText("Use the shared redirect URI")).not.toBeInTheDocument();
+  });
+
+  it("shows both redirect URIs while a provider migrates, and turns the shared one off", async () => {
+    const apple = {
+      ...configs[0],
+      id: "f9",
+      provider: "Apple",
+      provider_kind: "apple",
+      shared_callback_url: true,
+      shared_callback_url_available: true,
+    };
+    mockGets([apple]);
+    apiMock.put.mockResolvedValue(res(apple));
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Apple" }));
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByText(`${FORM}/f9`)).toBeInTheDocument();
+    expect(within(dialog).getByText(FORM)).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByLabelText("Use the shared redirect URI"));
+    expect(within(dialog).queryByText(FORM)).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(apiMock.put).toHaveBeenCalledWith(
+        "/api/v1/federation-configs/f9",
+        expect.objectContaining({ shared_callback_url: false }),
+      ),
+    );
   });
 
   it("requires a provider before creating", async () => {

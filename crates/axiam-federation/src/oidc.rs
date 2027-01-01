@@ -48,6 +48,16 @@ pub struct OidcDiscoveryDocument {
     pub token_endpoint: String,
     pub userinfo_endpoint: Option<String>,
     pub jwks_uri: String,
+    /// RFC 9207: the provider names itself in every authorization response, so
+    /// a response without `iss` is not its own.
+    #[serde(default, deserialize_with = "literal_true")]
+    pub authorization_response_iss_parameter_supported: bool,
+}
+
+/// `true` for the JSON `true` and for nothing else. A provider that publishes
+/// something else here keeps working as if it had published nothing.
+fn literal_true<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)? == serde_json::Value::Bool(true))
 }
 
 /// The result of building an authorization URL for the external IdP.
@@ -843,20 +853,23 @@ where
         // `JwtClaimRejected` with the decoder's own text. The browser login's
         // behaviour is exactly what it was before native sign-in shared the
         // core below.
-        self.verify_id_token_core(
-            token,
-            discovery,
-            &[client_id],
-            allowed_algorithms,
-            allowed_issuer_tenants,
-            cache_key,
-        )
-        .await
-        .map(|checked| checked.verified)
-        .map_err(|e| match e {
-            IdTokenCheckError::Federation(f) => f,
-            IdTokenCheckError::Claims(e) => FederationError::JwtClaimRejected(e.to_string()),
-        })
+        let verified = self
+            .verify_id_token_core(
+                token,
+                discovery,
+                &[client_id],
+                allowed_algorithms,
+                allowed_issuer_tenants,
+                cache_key,
+            )
+            .await
+            .map(|checked| checked.verified)
+            .map_err(|e| match e {
+                IdTokenCheckError::Federation(f) => f,
+                IdTokenCheckError::Claims(e) => FederationError::JwtClaimRejected(e.to_string()),
+            })?;
+        require_authorized_party(&verified.raw, client_id)?;
+        Ok(verified)
     }
 
     /// The verification behind [`Self::verify_id_token_full`], for any
@@ -1268,6 +1281,21 @@ pub(crate) fn map_algorithm_strings(names: &[String]) -> Vec<Algorithm> {
         .collect()
 }
 
+/// OpenID Connect Core §3.1.3.7: an ID token for several audiences names in
+/// `azp` the client it was issued to, and that is this one.
+fn require_authorized_party(
+    claims: &serde_json::Value,
+    client_id: &str,
+) -> Result<(), FederationError> {
+    let several = claims["aud"].as_array().is_some_and(|aud| aud.len() > 1);
+    if several && claims["azp"].as_str() != Some(client_id) {
+        return Err(FederationError::JwtClaimRejected(
+            "the token has several audiences and its azp is not this client".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Find a JWK by `kid` in a JWK set.
 ///
 /// If `kid` is `None` and the set has exactly one key, returns that key
@@ -1366,6 +1394,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
         guard.insert(
             (tenant_id, config_id),
             crate::jwks_cache::JwksCacheEntry {
+                jwks_uri: "http://127.0.0.1:0/unreachable-jwks".into(),
                 keys: jwks,
                 fetched_at: chrono::Utc::now(),
                 last_refetch_attempt: None,
@@ -1413,6 +1442,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             token_endpoint: format!("{iss}/token"),
             userinfo_endpoint: None,
             jwks_uri: "http://127.0.0.1:0/unreachable-jwks".to_string(),
+            authorization_response_iss_parameter_supported: false,
         }
     }
 
@@ -1652,6 +1682,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             userinfo_endpoint: None,
             // Unreachable — forced refetch will fail, returning JwksKidUnknown.
             jwks_uri: "http://127.0.0.1:0/unreachable-jwks".to_string(),
+            authorization_response_iss_parameter_supported: false,
         };
 
         let result = verify(
@@ -2647,6 +2678,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             button_icon: None,
             allow_sha1_signatures: false,
             manages_accounts: false,
+            callback_url_mode: Default::default(),
             idp_metadata_signing_cert_pem: None,
         }
     }
@@ -3468,6 +3500,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             token_endpoint: "https://idp.example.com/token".to_string(),
             userinfo_endpoint: None,
             jwks_uri: "http://127.0.0.1:0/unreachable-jwks".to_string(),
+            authorization_response_iss_parameter_supported: false,
         };
 
         let result = svc
@@ -3523,6 +3556,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             token_endpoint: format!("{base}/token"),
             userinfo_endpoint: None,
             jwks_uri: format!("{base}/jwks"),
+            authorization_response_iss_parameter_supported: false,
         };
 
         let result = svc
@@ -3591,6 +3625,61 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
                 Algorithm::PS512,
             ]
         );
+    }
+
+    #[test]
+    fn several_audiences_need_this_client_as_azp() {
+        let client = "client";
+        for (claims, ok) in [
+            (serde_json::json!({ "aud": client }), true),
+            (serde_json::json!({ "aud": [client] }), true),
+            (
+                serde_json::json!({ "aud": [client, "b"], "azp": client }),
+                true,
+            ),
+            (serde_json::json!({ "aud": [client, "b"] }), false),
+            (
+                serde_json::json!({ "aud": [client, "b"], "azp": "b" }),
+                false,
+            ),
+            (
+                serde_json::json!({ "aud": [client, "b"], "azp": [client] }),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                require_authorized_party(&claims, client).is_ok(),
+                ok,
+                "{claims}"
+            );
+        }
+    }
+
+    /// RFC 9207 support is the literal `true`; anything else published there
+    /// neither counts nor breaks the document.
+    #[test]
+    fn iss_parameter_support_is_read_leniently() {
+        let doc = |extra: serde_json::Value| {
+            let mut d = serde_json::json!({
+                "issuer": "i", "authorization_endpoint": "a",
+                "token_endpoint": "t", "jwks_uri": "j",
+            });
+            if !extra.is_null() {
+                d["authorization_response_iss_parameter_supported"] = extra["v"].clone();
+            }
+            serde_json::from_value::<OidcDiscoveryDocument>(d)
+                .unwrap()
+                .authorization_response_iss_parameter_supported
+        };
+        assert!(doc(serde_json::json!({ "v": true })));
+        for v in [
+            serde_json::Value::Null,
+            serde_json::json!({ "v": false }),
+            serde_json::json!({ "v": null }),
+            serde_json::json!({ "v": "true" }),
+        ] {
+            assert!(!doc(v.clone()), "{v}");
+        }
     }
 
     #[test]

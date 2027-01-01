@@ -73,6 +73,7 @@ async fn the_authenticated_oidc_pair_links_to_the_caller_not_a_new_user() {
             Some(json!({
                 "config_id": config_id,
                 "code": "legacy-code",
+                "callback_config_id": config_id,
                 "redirect_uri": SPA_CALLBACK,
                 "state": server_state,
                 "nonce": fresh_nonce(),
@@ -224,7 +225,9 @@ async fn another_accounts_session_cannot_complete_the_link() {
             "/api/v1/users/me/federation-links/complete",
             token,
             &cookies,
-            Some(json!({ "state": started["state"], "code": "code-x" })),
+            Some(
+                json!({ "state": started["state"], "code": "code-x", "callback_config_id": callback_id(&started) }),
+            ),
         )
     };
     let (status, ..) = call(&app, complete(&mallory_token)).await;
@@ -257,7 +260,7 @@ async fn a_replayed_link_state_is_refused() {
         &query_param(started["authorize_url"].as_str().unwrap(), "nonce"),
     )
     .await;
-    let body = json!({ "state": started["state"], "code": "code-r" });
+    let body = json!({ "state": started["state"], "code": "code-r", "callback_config_id": callback_id(&started) });
     let path_ = "/api/v1/users/me/federation-links/complete";
     let (first, ..) = call(
         &app,
@@ -290,7 +293,7 @@ async fn a_link_state_cannot_complete_a_sign_in() {
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/federation/oidc/callback")
         .insert_header(("Cookie", cookies.trim_start_matches("; ").to_owned()))
-        .set_json(json!({ "state": started["state"], "code": "code-s" }))
+        .set_json(json!({ "state": started["state"], "code": "code-s", "callback_config_id": callback_id(&started) }))
         .to_request();
     let (status, body, set) = call(&app, r).await;
     assert_eq!(status, 401, "{body}");
@@ -1027,7 +1030,7 @@ async fn a_sign_in_with_another_address_leaves_the_accounts_address_alone() {
     let claims = json!({ "email": "moved.away@idp.example", "email_verified": true });
     idp.answer_code_with("moved-2", "moved", &nonce, claims)
         .await;
-    let body = json!({ "state": started["state"], "code": "moved-2" });
+    let body = json!({ "state": started["state"], "code": "moved-2", "callback_config_id": callback_id(&started) });
     let uri = "/api/v1/auth/federation/oidc/callback";
     let (status, body, _) = call(&app, post(uri, &cookies, body)).await;
     assert_eq!(status, 200, "{body}");
@@ -1097,7 +1100,7 @@ async fn a_link_asks_the_provider_to_authenticate_again_and_names_the_linked_acc
             "/api/v1/users/me/federation-links/complete",
             &token,
             &cookies,
-            Some(json!({ "state": started["state"], "code": "code-m" })),
+            Some(json!({ "state": started["state"], "code": "code-m", "callback_config_id": callback_id(&started) })),
         ),
     )
     .await;
@@ -1345,6 +1348,7 @@ async fn the_legacy_authorize_refuses_a_foreign_redirect_and_makes_its_own_state
             Some(json!({
                 "config_id": config_id,
                 "code": "code-l4",
+                "callback_config_id": config_id,
                 "redirect_uri": SPA_CALLBACK,
                 "state": state,
                 "nonce": fresh_nonce(),

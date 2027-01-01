@@ -203,6 +203,12 @@ interface ConfigFieldsProps {
   onIdpMetadataSigningCertPemChange: (v: string) => void;
   idPrefix: string;
   isEditMode?: boolean;
+  /** The saved provider being edited. */
+  configId?: string;
+  sharedCallbackUrl: boolean;
+  /** Whether the provider may use the shared URL, i.e. is from before 1.10.0. */
+  sharedCallbackUrlAvailable: boolean;
+  onSharedCallbackUrlChange: (v: boolean) => void;
   /** Whether this principal can offer the provider to the organization's tenants. */
   canOfferInheritance?: boolean;
 }
@@ -219,32 +225,63 @@ const SELECT_CLASS = cn(
  *
  * Read from the server rather than composed here: it depends on the
  * deployment's issuer and on `AXIAM__AUTH__SSO_SPA_ORIGINS`, neither of which
- * the browser can know. It follows the provider kind and protocol live, so it
- * is on screen before the config is saved — the provider's console is usually
- * where the operator is *while* filling this form in.
+ * the browser can know. An OIDC or OAuth2 provider has a URL of its own, which
+ * ends in its id (T-65), so there is one to show only once it is saved. While
+ * the migration flag is on, the shared URL is the one in use and the own one is
+ * what to register before turning it off.
  */
 function CallbackUrlHint({
   providerKind,
   protocol,
   idPrefix,
+  configId,
+  shared,
 }: {
   providerKind: ProviderKind;
   protocol: FederationProtocol;
   idPrefix: string;
+  configId?: string;
+  shared: boolean;
 }) {
+  const isSaml = protocol === "Saml";
   const { data } = useQuery({
-    queryKey: ["federation-callback-urls"],
-    queryFn: federationService.getCallbackUrls,
+    queryKey: ["federation-callback-urls", configId ?? null],
+    queryFn: () => federationService.getCallbackUrls(configId),
     staleTime: 5 * 60_000,
+    enabled: isSaml || configId !== undefined,
   });
+  if (!isSaml && !configId) {
+    return (
+      <div
+        className="space-y-1.5 rounded-md border border-primary/20 bg-white/5 p-3"
+        data-testid={`${idPrefix}-callback-urls`}
+      >
+        <p className="text-sm font-medium">Redirect URI</p>
+        <p className="text-xs text-muted-foreground">
+          Each provider has a redirect URI of its own. It is shown here as soon
+          as the provider is created; register it at the provider then.
+        </p>
+      </div>
+    );
+  }
   // Tolerate an answer of the wrong shape: this is a hint, never a reason to
   // break the form.
-  const urls =
+  const listed = (ofShared: boolean) =>
     data && typeof data === "object" && !Array.isArray(data)
-      ? callbackUrlsFor(data, providerKind, protocol)
+      ? callbackUrlsFor(data, providerKind, protocol, ofShared)
       : [];
-  if (urls.length === 0) return null;
-  const isSaml = protocol === "Saml";
+  const urls = listed(false);
+  const inUse = shared && !isSaml ? listed(true) : [];
+  if (urls.length === 0 && inUse.length === 0) return null;
+  const list = (values: string[]) => (
+    <ul className="space-y-1">
+      {values.map((u) => (
+        <li key={u}>
+          <CopyValue label="redirect URI" value={u} />
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <div
       className="space-y-1.5 rounded-md border border-primary/20 bg-white/5 p-3"
@@ -264,13 +301,17 @@ function CallbackUrlHint({
         {urls.length > 1 &&
           " Register the one for the address your users sign in from; several are listed because this deployment serves its sign-in page from more than one origin."}
       </p>
-      <ul className="space-y-1">
-        {urls.map((u) => (
-          <li key={u}>
-            <CopyValue label="redirect URI" value={u} />
-          </li>
-        ))}
-      </ul>
+      {list(urls)}
+      {inUse.length > 0 && (
+        <>
+          <p className="pt-2 text-xs text-amber-400">
+            In use now: the redirect URI this provider shares with others.
+            Register the one above next to it, turn the switch below off, try a
+            sign-in, then remove this one at the provider.
+          </p>
+          {list(inUse)}
+        </>
+      )}
     </div>
   );
 }
@@ -385,7 +426,19 @@ function ConfigFields(props: ConfigFieldsProps) {
         providerKind={providerKind}
         protocol={protocol}
         idPrefix={idPrefix}
+        configId={props.configId}
+        shared={props.sharedCallbackUrl}
       />
+
+      {props.sharedCallbackUrlAvailable && (
+        <ToggleField
+          id={`${idPrefix}-shared-callback-url`}
+          label="Use the shared redirect URI"
+          checked={props.sharedCallbackUrl}
+          onChange={props.onSharedCallbackUrlChange}
+          description="For providers set up before 1.10.0. On the shared URI, AXIAM can tell a provider's answer from another provider's only if the provider names itself in it. Turn this off once the redirect URI above is registered."
+        />
+      )}
 
       <div className="space-y-2">
         <Label htmlFor={`${idPrefix}-protocol`}>Protocol *</Label>
@@ -805,6 +858,9 @@ function useConfigFormState() {
   const [allowTenantInheritance, setAllowTenantInheritance] = useState(false);
   const [managesAccounts, setManagesAccounts] = useState(false);
   const [requirePkce, setRequirePkce] = useState(false);
+  const [sharedCallbackUrl, setSharedCallbackUrl] = useState(false);
+  const [sharedCallbackUrlAvailable, setSharedCallbackUrlAvailable] =
+    useState(false);
   const [allowSha1Signatures, setAllowSha1Signatures] = useState(false);
   const [idpMetadataSigningCertPem, setIdpMetadataSigningCertPem] =
     useState("");
@@ -875,6 +931,8 @@ function useConfigFormState() {
     setAllowTenantInheritance(false);
     setManagesAccounts(false);
     setRequirePkce(false);
+    setSharedCallbackUrl(false);
+    setSharedCallbackUrlAvailable(false);
     setAllowSha1Signatures(false);
     setIdpMetadataSigningCertPem("");
     setEnabled(true);
@@ -917,6 +975,8 @@ function useConfigFormState() {
     setAllowTenantInheritance(config.allow_tenant_inheritance ?? false);
     setManagesAccounts(config.manages_accounts ?? false);
     setRequirePkce(config.pkce_required ?? false);
+    setSharedCallbackUrl(config.shared_callback_url ?? false);
+    setSharedCallbackUrlAvailable(config.shared_callback_url_available ?? false);
     setAllowSha1Signatures(config.allow_sha1_signatures ?? false);
     // A certificate is public, so unlike the client secret it is returned
     // and prefilled; emptying the field clears it.
@@ -1006,6 +1066,9 @@ function useConfigFormState() {
     setManagesAccounts,
     requirePkce,
     setRequirePkce,
+    sharedCallbackUrl,
+    setSharedCallbackUrl,
+    sharedCallbackUrlAvailable,
     allowSha1Signatures,
     setAllowSha1Signatures,
     idpMetadataSigningCertPem,
@@ -1038,7 +1101,10 @@ function useConfigFormState() {
  */
 function configFieldProps(
   form: ReturnType<typeof useConfigFormState>,
-): Omit<ConfigFieldsProps, "idPrefix" | "isEditMode" | "canOfferInheritance"> {
+): Omit<
+  ConfigFieldsProps,
+  "idPrefix" | "isEditMode" | "configId" | "canOfferInheritance"
+> {
   return {
     provider: form.provider,
     providerKind: form.providerKind,
@@ -1061,6 +1127,9 @@ function configFieldProps(
     allowTenantInheritance: form.allowTenantInheritance,
     managesAccounts: form.managesAccounts,
     requirePkce: form.requirePkce,
+    sharedCallbackUrl: form.sharedCallbackUrl,
+    sharedCallbackUrlAvailable: form.sharedCallbackUrlAvailable,
+    onSharedCallbackUrlChange: form.setSharedCallbackUrl,
     allowSha1Signatures: form.allowSha1Signatures,
     idpMetadataSigningCertPem: form.idpMetadataSigningCertPem,
     onProviderChange: form.setProvider,
@@ -1150,12 +1219,15 @@ export function FederationPage() {
   const createMutation = useMutation({
     mutationFn: (payload: CreateFederationConfigRequest) =>
       federationService.create(payload),
-    onSuccess: () => {
+    onSuccess: (created) => {
       void queryClient.invalidateQueries({
         queryKey: ["federation-configs"],
       });
       setCreateOpen(false);
       createForm.reset();
+      // The redirect URI ends in the id the provider just got, and has to be
+      // registered before anybody can sign in with it: show it.
+      if (created.protocol !== "Saml") openEdit(created);
     },
     onError: (err: unknown) => {
       const msg = getApiErrorMessage(err);
@@ -1284,6 +1356,10 @@ export function FederationPage() {
       enabled: editForm.enabled,
       ...login,
     };
+
+    if (editConfig.shared_callback_url_available) {
+      payload.shared_callback_url = editForm.sharedCallbackUrl;
+    }
 
     // N18: the server binds the stored secret to the endpoints it is sent to,
     // so moving the discovery URL or the token endpoint needs a new secret in
@@ -1586,6 +1662,7 @@ export function FederationPage() {
           {...configFieldProps(editForm)}
           idPrefix="edit"
           isEditMode={true}
+          configId={editConfig?.id}
           canOfferInheritance={isOrganizationLevel}
         />
         {/* Enabled toggle only in edit */}

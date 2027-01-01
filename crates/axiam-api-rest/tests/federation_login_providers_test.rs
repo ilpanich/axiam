@@ -86,6 +86,21 @@ const TEST_FED_ENC_KEY: [u8; 32] = [0x2a; 32];
 /// raster so the validator is exercised against something a browser would emit.
 const TEST_ICON: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
+/// The provider id at the end of the callback URL a started sign-in sent to the
+/// provider, which the callback page passes back (T-65).
+fn callback_id(start: &Value) -> Value {
+    let url = url::Url::parse(start["authorize_url"].as_str().unwrap()).unwrap();
+    let (_, sent) = url
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_uri")
+        .unwrap();
+    json!(
+        sent.rsplit('/')
+            .next()
+            .and_then(|id| id.parse::<Uuid>().ok())
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Scaffolding
 // ---------------------------------------------------------------------------
@@ -1126,7 +1141,7 @@ async fn an_oauth2_login_round_trips_through_userinfo_and_provisions_a_user() {
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/federation/oauth2/callback")
         .cookie_0_18(binding.clone())
-        .set_json(json!({ "state": start["state"], "code": "provider-code" }))
+        .set_json(json!({ "state": start["state"], "code": "provider-code", "callback_config_id": callback_id(&start) }))
         .to_request();
     let cb_resp = test::call_service(&app, cb_req).await;
     let cb_status = cb_resp.status().as_u16();
@@ -1161,7 +1176,7 @@ async fn an_oauth2_login_round_trips_through_userinfo_and_provisions_a_user() {
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/federation/oauth2/callback")
         .cookie_0_18(binding)
-        .set_json(json!({ "state": start["state"], "code": "provider-code" }))
+        .set_json(json!({ "state": start["state"], "code": "provider-code", "callback_config_id": callback_id(&start) }))
         .to_request();
     assert_eq!(
         test::call_service(&app, replay).await.status().as_u16(),
@@ -1239,7 +1254,7 @@ async fn an_oauth2_login_with_no_verified_email_is_refused() {
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/federation/oauth2/callback")
         .cookie_0_18(binding)
-        .set_json(json!({ "state": start["state"], "code": "c" }))
+        .set_json(json!({ "state": start["state"], "code": "c", "callback_config_id": callback_id(&start) }))
         .to_request();
     let resp = test::call_service(&app, cb).await;
     assert_eq!(resp.status().as_u16(), 401);
@@ -1536,7 +1551,7 @@ async fn oauth2_login_against(
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/federation/oauth2/callback")
         .cookie_0_18(binding)
-        .set_json(json!({ "state": start["state"], "code": "provider-code" }))
+        .set_json(json!({ "state": start["state"], "code": "provider-code", "callback_config_id": callback_id(&start) }))
         .to_request();
     let resp = test::call_service(&app, cb).await;
     let status = resp.status().as_u16();
@@ -2343,7 +2358,10 @@ async fn the_form_post_error_redirect_sends_no_referrer() {
 
     let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
-        .uri("/api/v1/auth/federation/oidc/callback/form")
+        .uri(&format!(
+            "/api/v1/auth/federation/oidc/callback/form/{}",
+            created["id"].as_str().unwrap()
+        ))
         .insert_header((
             actix_web::http::header::CONTENT_TYPE,
             "application/x-www-form-urlencoded",
@@ -3295,7 +3313,7 @@ async fn a_social_login_to_a_suspended_tenant_is_refused() {
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
             .uri("/api/v1/auth/federation/oauth2/callback")
             .cookie_0_18(binding)
-            .set_json(json!({ "state": start["state"], "code": "provider-code" }))
+            .set_json(json!({ "state": start["state"], "code": "provider-code", "callback_config_id": callback_id(&start) }))
             .to_request(),
     )
     .await;

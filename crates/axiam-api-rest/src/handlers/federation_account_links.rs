@@ -94,6 +94,7 @@ use crate::state::AppState;
 use crate::{read_optional_or_return, read_or_return};
 
 use super::federation::{random_base64url, validate_redirect_uri, validation_err};
+use super::federation_callback::{ProviderAnswer, check_provider_answer};
 use super::federation_link_step_up::{
     FirstPassword, LinkStepUpKind, can_step_up, config_of, first_password, lineage_of_caller,
     require_link_step_up, step_up_of,
@@ -369,6 +370,14 @@ pub struct CompleteFederationLinkRequest {
     pub state: String,
     /// The authorization code the provider returned.
     pub code: String,
+    /// The provider id at the end of the callback path the browser came back
+    /// to (T-65). Required when the provider has a callback URL of its own.
+    #[serde(default)]
+    pub callback_config_id: Option<Uuid>,
+    /// The `iss` parameter of the provider's answer (RFC 9207), as received.
+    /// Required when the provider announces that it sends it.
+    #[serde(default)]
+    pub iss: Option<String>,
 }
 
 impl std::fmt::Debug for CompleteFederationLinkRequest {
@@ -1330,6 +1339,16 @@ pub async fn complete_link<C: Connection + Clone>(
     if b.code.is_empty() {
         return Err(validation_err("code must not be empty"));
     }
+    check_provider_answer(
+        &state,
+        &http_req,
+        &b.state,
+        ProviderAnswer {
+            callback_config_id: b.callback_config_id,
+            iss: b.iss.as_deref(),
+        },
+    )
+    .await?;
     let managed = is_managed(&state, &user).await?;
     let purposes = [None, Some(LOGIN_STATE_INVITED_LINK)];
     let row = consume_link_state(&state, &http_req, &user, &b.state, None, &purposes).await;

@@ -40,10 +40,13 @@ describe("federationLinksService", () => {
       expect.objectContaining({ federation_config_id: CONFIG, current_password: "pw" }),
     );
 
-    await federationLinksService.complete("s", "c");
+    await federationLinksService.complete("s", "c", {
+      callback_config_id: CONFIG,
+      iss: "https://idp.example",
+    });
     expect(apiMock.post).toHaveBeenCalledWith(
       "/api/v1/users/me/federation-links/complete",
-      { state: "s", code: "c" },
+      { state: "s", code: "c", callback_config_id: CONFIG, iss: "https://idp.example" },
     );
 
     // U-bundle review L3: the unlink carries the current password.

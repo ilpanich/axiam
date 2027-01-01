@@ -975,6 +975,53 @@ impl NativeLoginTrust {
     }
 }
 
+/// Which callback URL a provider returns the browser to (T-65).
+///
+/// A URL of its own tells this provider's answers from every other one's. The
+/// shared URL cannot, so only a provider that already used it may, until its
+/// operator has registered the new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallbackUrlMode {
+    /// The URL all providers shared before 1.10.0; what a row without a stored
+    /// mode means.
+    #[default]
+    Shared,
+    /// Its own URL, and may still go back to the shared one.
+    Moved,
+    /// Its own URL, for good: every provider created since 1.10.0.
+    Own,
+}
+
+impl CallbackUrlMode {
+    /// The stored spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Moved => "moved",
+            Self::Own => "own",
+        }
+    }
+
+    /// Read a stored value. An unknown one is the strict mode.
+    pub fn from_stored(value: Option<&str>) -> Self {
+        match value {
+            None | Some("shared") => Self::Shared,
+            Some("moved") => Self::Moved,
+            Some(_) => Self::Own,
+        }
+    }
+
+    pub fn is_shared(self) -> bool {
+        self == Self::Shared
+    }
+
+    /// Whether the provider may use the shared URL.
+    pub fn may_be_shared(self) -> bool {
+        self != Self::Own
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct FederationConfig {
     pub id: Uuid,
@@ -1150,6 +1197,9 @@ pub struct FederationConfig {
     /// strength of its HTTPS fetch alone.
     #[serde(default)]
     pub idp_metadata_signing_cert_pem: Option<String>,
+    /// Which callback URL the provider returns to. Without meaning for SAML.
+    #[serde(default)]
+    pub callback_url_mode: CallbackUrlMode,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1251,6 +1301,7 @@ impl std::fmt::Debug for FederationConfig {
             .field("require_pkce", &self.require_pkce)
             .field("allow_sha1_signatures", &self.allow_sha1_signatures)
             .field("manages_accounts", &self.manages_accounts)
+            .field("callback_url_mode", &self.callback_url_mode)
             .field(
                 "idp_metadata_signing_cert_pem",
                 &self.idp_metadata_signing_cert_pem,
@@ -1405,6 +1456,8 @@ pub struct UpdateFederationConfig {
     /// SAML only: the certificate that signs the IdP's metadata (#530).
     /// `Some(None)` clears it.
     pub idp_metadata_signing_cert_pem: Option<Option<String>>,
+    /// See [`FederationConfig::callback_url_mode`].
+    pub callback_url_mode: Option<CallbackUrlMode>,
 }
 
 /// Tracks the link between an AXIAM user and their external IdP identity.
@@ -1545,6 +1598,7 @@ mod tests {
             allow_sha1_signatures: false,
             manages_accounts: false,
             idp_metadata_signing_cert_pem: None,
+            callback_url_mode: CallbackUrlMode::Own,
         };
 
         let json = serde_json::to_string(&config).expect("serialization must succeed");
@@ -1798,6 +1852,7 @@ mod tests {
             allow_sha1_signatures: false,
             manages_accounts: false,
             idp_metadata_signing_cert_pem: None,
+            callback_url_mode: CallbackUrlMode::Own,
         }
     }
 

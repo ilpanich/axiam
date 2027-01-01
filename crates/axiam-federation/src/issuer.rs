@@ -116,6 +116,28 @@ pub fn resolve_expected_issuer(
     Ok(discovered_issuer.replace(TENANT_PLACEHOLDER, &tid))
 }
 
+/// Whether the `iss` parameter of an authorization response (RFC 9207) names
+/// the provider with this discovered issuer. Compared as strings, as §2.4 has
+/// it.
+///
+/// A templated issuer is met by the template itself or by the issuer of one of
+/// the `allowed` tenants: the token that says which tenant signed in comes
+/// only after this comparison.
+pub fn response_issuer_matches(
+    discovered_issuer: &str,
+    presented: &str,
+    allowed: &[String],
+) -> bool {
+    presented == discovered_issuer
+        || (is_templated(discovered_issuer)
+            && allowed.iter().map(|t| t.trim()).any(|tenant| {
+                !tenant.is_empty()
+                    && presented
+                        == discovered_issuer
+                            .replace(TENANT_PLACEHOLDER, &tenant.to_ascii_lowercase())
+            }))
+}
+
 /// Read `tid` from a JWT payload **without verifying the signature**.
 ///
 /// See the module docs for why that is sound here. The value is used only to
@@ -148,6 +170,31 @@ mod tests {
 
     const MS_COMMON: &str = "https://login.microsoftonline.com/{tenantid}/v2.0";
     const TENANT_A: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+    #[test]
+    fn a_response_issuer_is_compared_as_a_string() {
+        let own = "https://idp.example/realm";
+        assert!(response_issuer_matches(own, own, &[]));
+        for other in [
+            "",
+            "https://idp.example/realm/",
+            "https://IDP.example/realm",
+            "https://idp.example",
+        ] {
+            assert!(!response_issuer_matches(own, other, &[]), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_templated_response_issuer_names_an_allowed_tenant() {
+        let allowed = [TENANT_A.to_uppercase(), " ".into()];
+        let concrete = MS_COMMON.replace(TENANT_PLACEHOLDER, TENANT_A);
+        assert!(response_issuer_matches(MS_COMMON, MS_COMMON, &allowed));
+        assert!(response_issuer_matches(MS_COMMON, &concrete, &allowed));
+        assert!(!response_issuer_matches(MS_COMMON, &concrete, &[]));
+        let empty = MS_COMMON.replace(TENANT_PLACEHOLDER, "");
+        assert!(!response_issuer_matches(MS_COMMON, &empty, &allowed));
+    }
     const TENANT_B: &str = "72f988bf-86f1-41af-91ab-2d7cd011db47";
 
     fn token_with_tid(tid: &str) -> String {

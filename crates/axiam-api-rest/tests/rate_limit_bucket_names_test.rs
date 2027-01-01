@@ -72,6 +72,15 @@ const CONSTRUCTORS: [&str; 4] = [
 /// the test: say which routes share it and why one allowance is the intent.
 const SHARED_ON_PURPOSE: &[(&str, usize, &str)] = &[
     (
+        "federation_oidc_callback_form",
+        2,
+        // `/auth/federation/oidc/callback/form` and the same with a
+        // `{config_id}` — one sign-in step, at the shared address and at the one
+        // each provider has for itself. Apart, a caller would have the allowance
+        // twice by alternating between them.
+        "the shared and the per-provider address of the form_post callback",
+    ),
+    (
         "directory_config",
         3,
         // `PUT`, `PATCH` and `DELETE` on `/api/v1/tenants/{tenant_id}/directory`

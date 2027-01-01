@@ -60,7 +60,7 @@ use axiam_core::error::AxiamError;
 use axiam_core::models::group::Group;
 use axiam_core::models::scim_target::{
     DeprovisionPolicy, NewScimTargetLink, ScimLinkState, ScimResourceType, ScimTarget,
-    ScimTargetAuth, ScimTargetLink, ScimTargetScope, ScimTargetState,
+    ScimTargetAuth, ScimTargetLink, ScimTargetScope, ScimTargetState, UserNameSource,
 };
 use axiam_core::models::user::{User, UserStatus};
 use axiam_core::outbound::{
@@ -463,8 +463,12 @@ where
 
     async fn create_user(&self, run: &mut Run, user: &User) -> Step<()> {
         let target = run.target.clone();
-        let representation = UserRepresentation::new(user, &target, true);
-        if representation.user_name.is_none() {
+        let mut representation = UserRepresentation::new(user, &target, true);
+        // Of what an update would send, so that an unchanged account is not
+        // sent again.
+        let digest = digest_of(&representation);
+        let by_address = target.user_name_from == UserNameSource::Email && !user.email.is_empty();
+        if representation.user_name.is_none() && by_address {
             // TA-01: the `userName` here is the address, and its owner only
             // claims it. Any other name would be one the target's mapping does
             // not give; the change that vouches for the address is delivered
@@ -477,6 +481,12 @@ where
             );
             return Ok(());
         }
+        // TA-64: a `POST` needs a `userName`, and the held-back username is
+        // none. The id stands in; no `PATCH` replaces it until the name may be
+        // passed on.
+        representation
+            .user_name
+            .get_or_insert_with(|| user.id.to_string());
         let body = encode(&representation)?;
         let url = resource_url(&target.base_url, USERS, None, None)?;
         let response = self
@@ -494,12 +504,8 @@ where
                 let link = self
                     .link_new(&target, ScimResourceType::User, user.id, downstream_id)
                     .await?;
-                self.set_synced(
-                    &link,
-                    Some(digest_of(&representation)),
-                    ScimLinkState::Active,
-                )
-                .await?;
+                self.set_synced(&link, Some(digest), ScimLinkState::Active)
+                    .await?;
                 self.converge_groups_of(&target, user.id).await;
                 Ok(())
             }

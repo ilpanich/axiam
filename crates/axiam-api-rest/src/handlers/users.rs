@@ -3,7 +3,7 @@
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_auth::policy::check_complexity;
 use axiam_core::error::AxiamError;
-use axiam_core::models::email_address::{EmailSource, validate_email_format};
+use axiam_core::models::email_address::{EmailSource, fold_email, validate_email_format};
 use axiam_core::models::settings::PasswordPolicy;
 use axiam_core::models::user::{
     CreateUser, UpdateUser, User, UserStatus, drop_provisioned_metadata,
@@ -145,6 +145,47 @@ impl From<User> for UserResponse {
     }
 }
 
+/// TA-64 (R-09): `409` when another account of the tenant than `account` holds
+/// one of `names`, as its username or its address, ignoring case. A username
+/// that is another person's address would take their sign-in by it: usernames
+/// are looked up first.
+///
+/// Ask only about what a write changes, so that accounts that collided before
+/// keep working.
+pub async fn refuse_taken_names<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    names: &[String],
+    account: Option<Uuid>,
+) -> Result<(), AxiamError> {
+    let users = &state.user_repo;
+    let collision = match account {
+        Some(id) => {
+            users
+                .find_identity_collision_excluding(tenant_id, names, id)
+                .await?
+        }
+        None => users.find_identity_collision(tenant_id, names).await?,
+    };
+    match collision {
+        Some(_) => Err(AxiamError::AlreadyExists {
+            entity: "user".into(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The values of `writes` (new, current) that differ from the current ones in
+/// more than letter case.
+#[must_use]
+pub fn changed_names(writes: [(Option<&String>, &str); 2]) -> Vec<String> {
+    writes
+        .into_iter()
+        .filter_map(|(new, current)| new.filter(|n| fold_email(n) != fold_email(current)))
+        .cloned()
+        .collect()
+}
+
 // -----------------------------------------------------------------------
 // Handlers
 // -----------------------------------------------------------------------
@@ -161,6 +202,7 @@ impl From<User> for UserResponse {
     request_body = CreateUserRequest,
     responses(
         (status = 201, description = "User created", body = UserResponse),
+        (status = 409, description = "`conflict`: `username` or `email` is another account's username or address"),
     ),
     security(("bearer" = []))
 )]
@@ -223,6 +265,15 @@ pub async fn create<C: Connection + Clone>(
         .await?;
     // Again: a reactor may have put another address there.
     validate_email_format(&input.email)?;
+
+    // TA-64: after the reactor, which may have changed either.
+    refuse_taken_names(
+        &state,
+        user.tenant_id,
+        &[input.username.clone(), input.email.clone()],
+        None,
+    )
+    .await?;
 
     // Capture IP and User-Agent for the Art. 7 proof-of-consent record.
     let ip_address = client_ip(&http_req);
@@ -385,7 +436,7 @@ pub async fn get<C: Connection + Clone>(
         (status = 401, description = "A self-service email change with a wrong `current_password`"),
         (status = 403, description = "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"),
         (status = 404, description = "User not found"),
-        (status = 409, description = "`conflict`: `status: Active` or `PendingVerification` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"),
+        (status = 409, description = "`conflict`: the new `username` or `email` is another account's username or address; `status: Active` or `PendingVerification` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"),
     ),
     security(("bearer" = []))
 )]
@@ -533,7 +584,10 @@ pub async fn update<C: Connection + Clone>(
     // So is the address, when the write carries one — read AFTER the reactor
     // hook above, which may itself have set `email`: the new address may need
     // the verification mail (below).
-    let before = if input.status.is_some() || input.email.is_some() {
+    let before = if input.username.is_some() || input.email.is_some() {
+        // Not `.ok()`: the collision check below must not be skipped.
+        Some(state.user_repo.get_by_id(scope, target_id).await?)
+    } else if input.status.is_some() {
         state.user_repo.get_by_id(scope, target_id).await.ok()
     } else {
         None
@@ -545,6 +599,15 @@ pub async fn update<C: Connection + Clone>(
         && before.as_ref().is_none_or(|b| b.email != *address)
     {
         validate_email_format(address)?;
+    }
+
+    // TA-64: a name or address this write changes is nobody else's.
+    if let Some(current) = &before {
+        let names = changed_names([
+            (input.username.as_ref(), &current.username),
+            (input.email.as_ref(), &current.email),
+        ]);
+        refuse_taken_names(&state, scope, &names, Some(target_id)).await?;
     }
 
     // O-7b (D-a): while an account-lock report is open, only the report's own

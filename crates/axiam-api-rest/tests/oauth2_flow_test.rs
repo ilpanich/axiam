@@ -1029,6 +1029,92 @@ async fn refresh_token_grant() {
     );
 }
 
+/// TA-64 (R-13): neither the code exchange nor a refresh puts a self-chosen name
+/// that reads as an address into the ID token.
+#[actix_rt::test]
+async fn ta_64_the_id_token_omits_a_chosen_name_that_reads_as_an_address() {
+    use axiam_core::models::user::UpdateUser;
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    SurrealUserRepository::new(db.clone())
+        .update(
+            tenant_id,
+            user_id,
+            UpdateUser {
+                username: Some("ceo@bank.example".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let user_jwt = mint_token(&db, &auth, user_id, tenant_id, org_id).await;
+    let app = test_app!(db, auth);
+    let (client_id, client_secret, redirect_uri) = create_client(&app, &user_jwt).await;
+
+    let claims = |body: &serde_json::Value| -> serde_json::Value {
+        let token = body["id_token"].as_str().expect("an id_token");
+        let payload = token.split('.').nth(1).unwrap();
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
+    };
+    let uri = format!(
+        "/oauth2/authorize?response_type=code&client_id={client_id}\
+         &redirect_uri={redirect_uri}&scope=openid%20profile"
+    );
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&uri)
+            .insert_header(("Authorization", format!("Bearer {user_jwt}")))
+            .to_request(),
+    )
+    .await;
+    let location = resp.headers().get("Location").unwrap().to_str().unwrap();
+    let code = url::Url::parse(location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+        .expect("a code");
+    let resp = do_token_exchange(
+        &app,
+        tenant_id,
+        &client_id,
+        &client_secret,
+        &code,
+        &redirect_uri,
+        None,
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: serde_json::Value = test::read_body_json(resp).await;
+    let issued = claims(&body);
+    assert_eq!(issued["sub"], user_id.to_string());
+    assert!(issued.get("preferred_username").is_none(), "{issued}");
+
+    let form = format!(
+        "grant_type=refresh_token&refresh_token={}\
+         &client_id={client_id}&client_secret={client_secret}",
+        body["refresh_token"].as_str().unwrap()
+    );
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/oauth2/token?tenant_id={tenant_id}"))
+            .insert_header(("Content-Type", "application/x-www-form-urlencoded"))
+            .set_payload(form)
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: serde_json::Value = test::read_body_json(resp).await;
+    if body.get("id_token").is_some() {
+        assert!(claims(&body).get("preferred_username").is_none());
+    }
+}
+
 /// **F4 P23W1-01.** Locking a user revokes no credential, so the refresh grant
 /// re-reads the account, as the session refresh path does: a suspended
 /// account's refresh token mints nothing, is not consumed by the refusal, and

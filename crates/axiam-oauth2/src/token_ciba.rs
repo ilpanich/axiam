@@ -389,7 +389,7 @@ where
                     user_id,
                     &client.client_id,
                     None,
-                    Some(&user.username),
+                    user.username_for_relying_parties(),
                     &redeemed.scopes,
                     &minting,
                     Some(approval.session_id),

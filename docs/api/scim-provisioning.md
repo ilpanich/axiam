@@ -71,7 +71,9 @@ A provisioning client finds a person by `userName` or `externalId`.
 
 - `userName` is compared without letter case (RFC 7643 §4.1.1), in the filter and
   for uniqueness. A `userName` that another account holds, as its username or its
-  e-mail address, is answered `409` `uniqueness`. Accounts that already differ
+  e-mail address, is answered `409` `uniqueness`, and so is an e-mail address
+  that is another account's `userName`. Only a value the write changes is
+  checked. Accounts that already differ
   only in case keep working: the exact spelling finds its own account, any other
   finds both.
 - On the own account, `PUT /api/v1/users/{id}` ignores `metadata.scim`,

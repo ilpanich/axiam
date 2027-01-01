@@ -2303,6 +2303,15 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   own see no change. **Act** if a provider has both that mapping and token exchange: see
   [below](#accounts-that-token-exchange-made-beside-a-mapping). **Act** if `accepted_audiences` names a login
   client: [have the access tokens marked or issued for an API](../api/federated-token-exchange.md#why-there-is-no-accept-any-audience).
+- **Usernames that read as addresses.** A write that makes a username another account's e-mail address, or an
+  address another account's username, is answered `409` (update, creation, SCIM).
+  Existing collisions stay. A username with `@` is now left out of `preferred_username` (ID token, UserInfo,
+  gRPC) and the SAML `username` attribute, and outbound SCIM stops sending it as `userName`, unless it is the
+  account's own verified or assigned address or the directory or SCIM manages the account. This also covers such
+  names an administrator set, and unverified ones from social or SAML sign-in, because nothing records who chose a
+  username. **Act** if a relying party or SAML service provider reads such a username: let the person verify the
+  address, or map another attribute (`sub`, `email`). **Act** if a downstream application matches SCIM accounts on
+  `userName`: new ones for such a person carry the AXIAM user id.
 
 ### Who vouches for an email address
 

@@ -567,3 +567,37 @@ async fn ta_59_userinfo_says_whether_the_address_is_verified() {
         .unwrap();
     assert_eq!(ask(&["openid", "email"]).await, Some(true));
 }
+
+/// TA-64 (R-13): a self-chosen name that reads as an address is not passed on.
+#[tokio::test]
+async fn ta_64_userinfo_omits_a_chosen_name_that_reads_as_an_address() {
+    let (db, seed) = setup().await;
+    SurrealUserRepository::new(db.clone())
+        .update(
+            seed.tenant_id,
+            seed.user_id,
+            axiam_core::models::user::UpdateUser {
+                username: Some("ceo@bank.example".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let auth_config = test_auth_config();
+    let (endpoint, _shutdown) = start_test_server(&db, auth_config.clone()).await;
+    let token = mint_token(
+        seed.tenant_id,
+        seed.org_id,
+        seed.user_id,
+        &["openid", "profile"],
+        &auth_config,
+    );
+    let mut client = authed_client!(endpoint, token);
+    let resp = client
+        .get_user_info(GetUserInfoRequest {})
+        .await
+        .expect("profile userinfo must succeed")
+        .into_inner();
+    assert_eq!(resp.sub, seed.user_id.to_string());
+    assert_eq!(resp.preferred_username, None);
+}

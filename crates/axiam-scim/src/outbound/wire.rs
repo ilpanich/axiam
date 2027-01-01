@@ -23,6 +23,11 @@
 //! TA-01), as `emails` and as `userName`: a downstream that keys accounts on it
 //! would hand the claimant somebody else's. The other attributes are sent, the
 //! downstream keeps the address it has, and the verification sends the new one.
+//!
+//! A username that reads as an address and is nobody's to vouch for
+//! ([`User::username_for_relying_parties`], TA-64) is held back as `userName`
+//! too. A downstream that holds the account keeps the name it has; one that
+//! does not yet is given the AXIAM user id, which is unique and never changes.
 
 use axiam_core::models::group::Group;
 use axiam_core::models::scim_target::{ScimTarget, UserNameSource};
@@ -65,8 +70,8 @@ pub struct UserRepresentation {
     /// The AXIAM user id.
     #[serde(rename = "externalId")]
     pub external_id: String,
-    /// See the module documentation. `None` while it is an address that is
-    /// held back.
+    /// See the module documentation. `None` while it is an address, or a name
+    /// that reads as one, that is held back.
     #[serde(rename = "userName", skip_serializing_if = "Option::is_none")]
     pub user_name: Option<String>,
     /// `name.givenName` / `name.familyName`, when AXIAM holds either.
@@ -90,7 +95,7 @@ impl UserRepresentation {
         let email = Some(&user.email).filter(|e| !e.is_empty() && !user.email_is_unproven_claim());
         let user_name = match target.user_name_from {
             UserNameSource::Email if !user.email.is_empty() => email.cloned(),
-            _ => Some(user.username.clone()),
+            _ => user.username_for_relying_parties().map(str::to_owned),
         };
         let given_name = scim_metadata::get_str(&user.metadata, "givenName");
         let family_name = scim_metadata::get_str(&user.metadata, "familyName");

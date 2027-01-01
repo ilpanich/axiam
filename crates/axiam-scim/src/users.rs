@@ -45,6 +45,7 @@
 
 use actix_web::http::StatusCode;
 use actix_web::{HttpRequest, HttpResponse, web};
+use axiam_api_rest::handlers::users::{changed_names, refuse_taken_names};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::audit::ActorType;
 use axiam_core::models::email_address::{EmailSource, validate_email_format};
@@ -675,7 +676,13 @@ pub async fn create<C: Connection + Clone>(
     )
     .await?;
     validate_email_format(&input.email)?;
-    refuse_taken_user_name(&state, user.tenant_id(), &input.username, None).await?;
+    refuse_taken_names(
+        &state,
+        user.tenant_id(),
+        &[input.username.clone(), input.email.clone()],
+        None,
+    )
+    .await?;
 
     // Mirrors handlers::users::create exactly (axiam-api-rest): the
     // Art. 7 proof-of-consent row is written in the SAME transaction as the
@@ -783,40 +790,6 @@ fn vouches_for(caller: &ScimPrincipal, id: Uuid) -> Option<EmailSource> {
     (caller.user_id() != id).then_some(EmailSource::Scim)
 }
 
-/// TA-02: `409` `uniqueness` when another account holds `name`, as its username
-/// in any letter case (RFC 7643 §4.1.1) or as its address: the sign-in looks
-/// usernames up first, so such a name would take that person's sign-in by
-/// address. `account` is the one being renamed, if any.
-async fn refuse_taken_user_name<C: Connection + Clone>(
-    state: &AppState<C>,
-    tenant_id: Uuid,
-    name: &str,
-    account: Option<Uuid>,
-) -> Result<(), ScimError> {
-    let names = [name.to_owned()];
-    let collision = match account {
-        Some(id) => {
-            state
-                .user_repo
-                .find_identity_collision_excluding(tenant_id, &names, id)
-                .await?
-        }
-        None => {
-            state
-                .user_repo
-                .find_identity_collision(tenant_id, &names)
-                .await?
-        }
-    };
-    match collision {
-        Some(_) => Err(AxiamError::AlreadyExists {
-            entity: "user".into(),
-        }
-        .into()),
-        None => Ok(()),
-    }
-}
-
 /// N-047: `400` for an address that is none, unless it is the one the account
 /// already has: a sync repeats it.
 fn refuse_malformed_change(current: &User, address: &str) -> Result<(), ScimError> {
@@ -904,10 +877,12 @@ pub async fn replace<C: Connection + Clone>(
         ScimError::invalid_value("\"emails\" with at least one entry is required")
     })?;
     refuse_malformed_change(&current, &email)?;
-    // A name the account has is not asked about: a sync repeats it.
-    if req.user_name != current.username {
-        refuse_taken_user_name(&state, user.tenant_id(), &req.user_name, Some(id)).await?;
-    }
+    // A name or address the account has is not asked about: a sync repeats it.
+    let names = changed_names([
+        (Some(&req.user_name), &current.username),
+        (Some(&email), &current.email),
+    ]);
+    refuse_taken_names(&state, user.tenant_id(), &names, Some(id)).await?;
 
     // PUT is a full replace of the SCIM-visible representation: every key of
     // the "scim" sub-object that the request does not give is removed, and no
@@ -1260,11 +1235,11 @@ pub async fn patch<C: Connection + Clone>(
     if let Some(address) = &delta.email {
         refuse_malformed_change(&current, address)?;
     }
-    if let Some(name) = &delta.username
-        && *name != current.username
-    {
-        refuse_taken_user_name(&state, user.tenant_id(), name, Some(id)).await?;
-    }
+    let names = changed_names([
+        (delta.username.as_ref(), &current.username),
+        (delta.email.as_ref(), &current.email),
+    ]);
+    refuse_taken_names(&state, user.tenant_id(), &names, Some(id)).await?;
 
     let update = UpdateUser {
         username: delta.username.clone(),

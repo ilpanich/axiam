@@ -714,7 +714,7 @@ where
                     user_id,
                     &client.client_id,
                     Some(nonce),
-                    Some(&user.username),
+                    user.username_for_relying_parties(),
                     &grant.scopes,
                     &minting,
                     Some(session.id),

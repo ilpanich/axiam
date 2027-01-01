@@ -579,3 +579,34 @@ async fn ta_02_a_provisioned_user_name_is_not_another_accounts_address() {
     );
     assert_eq!(status, 200, "{body}");
 }
+
+/// TA-64: the same the other way round, where SCIM writes an address.
+#[actix_rt::test]
+async fn ta_64_a_provisioned_address_is_not_another_accounts_user_name() {
+    let w = setup_tenant().await;
+    provisioned(&w, "bob@corp.test", "bob.b@corp.test", "hr-1").await;
+    let other = provisioned(&w, "other", "other@corp.test", "hr-2").await;
+    let auth = test_auth_config();
+    let app = app!(w, auth, AppState::for_test(w.db.clone(), auth.clone()));
+    let admin = provisioner(&w, &auth).await;
+    let address_patch = serde_json::json!({
+        "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+        "Operations": [{ "op": "replace", "path": "emails",
+                         "value": [{ "value": "Bob@corp.test", "primary": true }] }]
+    });
+    for req in [
+        test::TestRequest::post()
+            .uri("/scim/v2/Users")
+            .set_json(scim_user("bob", "bob@corp.test", None)),
+        test::TestRequest::put()
+            .uri(&format!("/scim/v2/Users/{other}"))
+            .set_json(scim_user("other", "bob@corp.test", None)),
+        test::TestRequest::patch()
+            .uri(&format!("/scim/v2/Users/{other}"))
+            .set_json(address_patch),
+    ] {
+        let (status, body) = call!(app, req, admin);
+        assert_eq!(status, 409, "{body}");
+    }
+    assert_eq!(stored(&w, other).await.email, "other@corp.test");
+}

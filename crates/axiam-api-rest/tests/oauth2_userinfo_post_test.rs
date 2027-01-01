@@ -467,6 +467,39 @@ async fn t10_1_post_with_a_header_token_answers_exactly_what_get_answers() {
     assert_eq!(body["preferred_username"], "alice");
 }
 
+/// TA-64 (R-13): a self-chosen name that reads as an address is not passed on.
+#[actix_rt::test]
+async fn ta_64_userinfo_omits_a_chosen_name_that_reads_as_an_address() {
+    let (db, org_id, tenant_id, user_id) = setup_db().await;
+    SurrealUserRepository::new(db.clone())
+        .update(
+            tenant_id,
+            user_id,
+            UpdateUser {
+                username: Some("ceo@bank.example".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let auth = test_auth_config();
+    let token = token_with_scopes(&auth, user_id, tenant_id, org_id, &["openid", "profile"]);
+    let app = test_app!(db, auth);
+    let response = answer(
+        &app,
+        test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(USERINFO)
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(body["sub"], user_id.to_string());
+    assert!(body.get("preferred_username").is_none(), "{body}");
+}
+
 // ---------------------------------------------------------------------------
 // T10.2 — the RFC 6750 §2.2 form carrier
 // ---------------------------------------------------------------------------

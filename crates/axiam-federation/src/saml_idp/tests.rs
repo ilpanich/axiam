@@ -2062,6 +2062,35 @@ fn an_attribute_with_no_value_is_omitted_and_no_mapping_means_no_statement() {
     );
 }
 
+/// TA-64 (R-13): a name that reads as an address is asserted only where it is
+/// the person's own confirmed one, or a provisioning source manages it.
+#[test]
+fn ta_64_a_chosen_username_that_reads_as_an_address_is_not_asserted() {
+    let mut case = Case::new();
+    case.sp.attribute_mappings = vec![mapping("uid", AttributeSource::Username, None)];
+    let name_id = |case: &Case| xpath(&decode(&case.issue_ok()), "//*[local-name()='NameID']");
+    let before = name_id(&case);
+    let asserted = |case: &Case| attributes(&decode(&case.issue_ok()));
+
+    case.user.username = "ceo@bank.example".into();
+    assert_eq!(
+        asserted(&case),
+        vec![],
+        "a self-chosen address was asserted"
+    );
+    assert_eq!(name_id(&case), before);
+
+    case.user.username = "Ada@Example.test".into();
+    assert_eq!(asserted(&case)[0].2, vec!["Ada@Example.test".to_owned()]);
+
+    case.user.username = "ada@corp.local".into();
+    case.user.directory_external_id = Some("entry-1".into());
+    assert_eq!(asserted(&case)[0].2, vec!["ada@corp.local".to_owned()]);
+    case.user.directory_external_id = None;
+    case.user.metadata = serde_json::json!({ "scim": {} });
+    assert_eq!(asserted(&case)[0].2, vec!["ada@corp.local".to_owned()]);
+}
+
 #[test]
 fn values_are_escaped_and_round_trip_as_text_not_markup() {
     let hostile_name = r#"<b>Ada</b> & "Bob" 'C' ]]> <!-- x --> &amp;"#;

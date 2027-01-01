@@ -4368,6 +4368,8 @@ async fn userinfo_claims_for<C: Connection + Clone>(
     // is present.
     let (email, profile) = if has_scope("email") || has_scope("profile") || !requested.is_empty() {
         let u = account;
+        // TA-64: read before the row is taken apart.
+        let username = u.username_for_relying_parties().map(str::to_owned);
         (
             if release("email", "email") || asked_for("email_verified") {
                 // Both members or neither: `email_verified` describes
@@ -4382,7 +4384,7 @@ async fn userinfo_claims_for<C: Connection + Clone>(
             // §5.5 lets a client ask for `nickname` without asking for
             // `name`.
             Some((
-                u.username,
+                username,
                 axiam_core::models::user::ProfileClaims::from_metadata(&u.metadata),
                 u.updated_at,
             )),
@@ -4407,7 +4409,7 @@ async fn userinfo_claims_for<C: Connection + Clone>(
         preferred_username: profile
             .as_ref()
             .filter(|_| release("preferred_username", "profile"))
-            .map(|(username, _, _)| username.clone()),
+            .and_then(|(username, _, _)| username.clone()),
         // Absent, not null, when SCIM never provisioned them — OIDC Core
         // §5.3.2: a claim the OP cannot assert is omitted.
         name: profile

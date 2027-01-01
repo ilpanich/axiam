@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::account_lock_report::UnlockOutcome;
 
-use super::email_address::{EmailProvenance, EmailSource};
+use super::email_address::{EmailProvenance, EmailSource, fold_email};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 pub enum UserStatus {
@@ -326,6 +326,25 @@ impl User {
         // An earlier release stored what it was given: with whitespace around
         // it, the value reads as somebody else's address once it is trimmed.
         self.email == self.email.trim() && (self.email_verified_at.is_some() || assigned)
+    }
+
+    /// The username as a connected service may be told it (TA-64, R-13), or
+    /// `None`. One that reads as an address is passed on only where it is the
+    /// account's own vouched address, or a directory or SCIM manages the
+    /// account: somebody can choose a name that reads as another person's
+    /// address. Nothing records that an administrator set a username, so one
+    /// an administrator set is held to the same rule.
+    #[must_use]
+    pub fn username_for_relying_parties(&self) -> Option<&str> {
+        let managed = self.directory_external_id.is_some()
+            || self.metadata.get(SCIM_METADATA_KEY).is_some()
+            || self
+                .email_provenance
+                .as_ref()
+                .is_some_and(|p| p.source == EmailSource::Scim);
+        let own_address =
+            self.email_is_vouched_for() && fold_email(&self.username) == fold_email(&self.email);
+        (managed || own_address || !self.username.contains('@')).then_some(self.username.as_str())
     }
 
     /// Whether the address is known to be nothing but the holder's own claim:

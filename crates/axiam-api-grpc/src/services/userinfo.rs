@@ -89,11 +89,14 @@ impl<U: UserRepository + 'static> UserInfoService for UserInfoServiceImpl<U> {
             );
             return Err(Status::unauthenticated(ACCOUNT_MAY_NOT_ACT));
         }
+        // TA-64: a name that reads as somebody else's address is left out.
+        let preferred_username = has_scope("profile")
+            .then(|| user.username_for_relying_parties().map(str::to_owned))
+            .flatten();
         // Both or neither: the address is never released without its state.
         let (email, email_verified) = has_scope("email")
             .then(|| (user.email, user.email_verified_at.is_some()))
             .unzip();
-        let preferred_username = has_scope("profile").then_some(user.username);
 
         Ok(Response::new(GetUserInfoResponse {
             sub: claims.sub,

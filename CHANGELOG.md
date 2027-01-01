@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `user_deleted`; and a passkey or security key registered on an account, a factor removed and an
   administrator's MFA reset raise `mfa_enrollment_changed`. A failed `client_credentials` request concerns a
   client, not a person, and raises none.
+- **Breaking.** Nobody's username is another account's email address, and the other way round (ignoring case): a
+  self or administrator update, `POST /api/v1/users` and SCIM now answer `409` for such a write. Accounts that
+  already collide keep working. A username that contains `@` is no longer passed to connected services (OIDC and gRPC `preferred_username`, the SAML `username` attribute, outbound SCIM `userName`)
+  unless it is the account's own verified or assigned address, or the directory or SCIM manages the account; a
+  downstream SCIM account that has to be created gets the AXIAM user id as `userName` instead.
 - **Breaking.** A CIBA `login_hint` identifies a person by an email address only where somebody vouches for it. A
   hint with an `@` is now looked up as an address and no longer as a username first, and names an account only if
   the address is verified or was assigned by an administrator, SCIM or the directory. Until now a person who had

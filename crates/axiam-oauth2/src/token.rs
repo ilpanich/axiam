@@ -3060,7 +3060,7 @@ where
                     auth_code.user_id,
                     client_id,
                     auth_code.nonce.as_deref(),
-                    Some(&user.username),
+                    user.username_for_relying_parties(),
                     &auth_code.scopes,
                     &minting,
                     auth_code.session_id,
@@ -3964,7 +3964,7 @@ where
                         uid,
                         client_id,
                         None,
-                        Some(&user.username),
+                        user.username_for_relying_parties(),
                         &scopes,
                         &minting,
                         // The same session the original login created: an RP

@@ -776,7 +776,10 @@ fn attribute_values(source: AttributeSource, req: &SsoIssuance<'_>) -> Vec<Strin
             .collect::<Vec<_>>()
     };
     match source {
-        AttributeSource::Username => single(Some(req.user.username.clone())),
+        // TA-64: a name that reads as somebody else's address has no value.
+        AttributeSource::Username => {
+            single(req.user.username_for_relying_parties().map(str::to_owned))
+        }
         AttributeSource::Email => single(
             user_email(req.user)
                 .filter(|_| req.user.email_is_vouched_for())

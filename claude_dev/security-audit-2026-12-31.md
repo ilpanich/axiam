@@ -1079,6 +1079,15 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-64 — Keep usernames apart from other people's addresses
 
+> **EXECUTED 2027-01-01.** One check (`refuse_taken_names`) at self and admin update, `POST /users` and SCIM. A first
+> federated sign-in is unchanged (open point: its address may be another's username).
+> `User::username_for_relying_parties` feeds ID token, UserInfo (REST, gRPC), SAML `username` and outbound SCIM (`POST` then carries the user id). T-591.
+> Failed before: `ta_64_*` in `username_address_collision_test` (five: 201 or 200 for 409), `scim_match_key_protection_test`
+> (201), `saml_idp::tests`, `oauth2_userinfo_post_test`, `oauth2_flow_test`,
+> `grpc_userinfo_test`, `outbound_scim_test` (name passed on).
+> Not foreseen: there is no anonymous self-registration of users; nothing records that an administrator set a username,
+> so such a name with `@` is held to the same rule as a self-chosen one.
+
 **Origin:** R-09 (low to medium), found in the reviews of wave 1; R-13 (low to medium), found in the review of TA-59. **Where:** axiam. **Size:** S. **Model:** Sonnet (an existing collision check at more doors).
 
 **Finding:** In a tenant without SCIM or a directory a person can take another account's email address as username. That person can then no longer sign in with the address. No account is taken over. R-13: a username its owner chose and that reads as somebody else's address, also one outside AXIAM, is passed on to connected services: as SAML attribute source `username`, as SCIM `userName` and as OIDC and gRPC `preferred_username`.

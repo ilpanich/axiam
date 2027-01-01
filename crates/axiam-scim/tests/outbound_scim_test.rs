@@ -1840,3 +1840,54 @@ async fn ta_01_a_self_changed_address_is_no_user_name_until_it_is_verified() {
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].body["userName"], "victim@corp.test");
 }
+
+/// TA-64 (R-13): a self-chosen name that reads as an address is no `userName`.
+/// A downstream that holds the account keeps the name it has; one that does
+/// not gets the account under the AXIAM user id.
+#[actix_rt::test]
+async fn ta_64_a_chosen_name_that_reads_as_an_address_is_no_user_name() {
+    let w = World::new().await;
+    let (_target, user) = synced_user(&w, |_| {}).await;
+    w.users
+        .update(
+            w.tenant_id,
+            user.id,
+            UpdateUser {
+                username: Some("ceo@bank.example".into()),
+                // The fixture's account is a provisioned one; this one is not.
+                metadata: Some(json!({"scim": null})),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(all_delivered(&w.sync().await));
+    let patches = w.server.requests_of("PATCH", "/scim/v2/Users/");
+    assert_eq!(patches.len(), 1);
+    let ops = operations(&patches[0].body);
+    assert!(
+        !ops.iter().any(|(path, _)| path == "userName"),
+        "the chosen name was sent downstream: {ops:?}"
+    );
+    assert_eq!(
+        w.server.user_by_external_id(&user.id.to_string()).unwrap()["userName"],
+        "alice"
+    );
+
+    let late = w.add_target(|t| t.name = "Second".into()).await;
+    w.server.clear_requests();
+    use axiam_core::outbound::OutboundPublisher;
+    w.queue
+        .enqueue(&reference_message(
+            w.tenant_id,
+            late.id,
+            ScimResourceType::User,
+            user.id,
+        ))
+        .await
+        .unwrap();
+    assert!(all_delivered(&w.sync().await));
+    let posts = w.server.requests_of("POST", "/scim/v2/Users");
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].body["userName"], user.id.to_string());
+}

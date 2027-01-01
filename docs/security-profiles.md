@@ -192,6 +192,11 @@ and gives out none for 30 seconds; clients then make one full handshake. The
 gRPC listener does the same with its in-process sessions when it verifies
 clients.
 
+A resumed session also skips the reading of the certificate's validity dates,
+so both listeners read them when they take the certificate over, and on every
+request after that. An expired certificate is refused as a full handshake would
+refuse it.
+
 ### 0-RTT / early data — **explicitly disabled** (decision)
 
 TLS 1.3 **0-RTT / early-data is deliberately NOT enabled.** rustls'

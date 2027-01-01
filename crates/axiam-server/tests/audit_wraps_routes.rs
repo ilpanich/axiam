@@ -364,6 +364,20 @@ fn the_audit_middleware_is_on_the_app_new_chain() {
     );
 }
 
+/// T-585: the guard has its own test over a listener, `mtls_leaf_expiry`; this
+/// one holds that the served `App` carries it, outside audit and CORS.
+#[test]
+fn the_expired_certificate_guard_is_the_outermost_wrap() {
+    let chain = compose_app_body();
+    let last = chain
+        .rfind(".wrap(")
+        .expect("`compose_app` wraps the `App`");
+    assert!(
+        chain[last..].contains("crate::tls::refuse_expired_client_certificate"),
+        "the last `.wrap` of `compose_app` is not the guard against expired client certificates"
+    );
+}
+
 #[test]
 fn a_commented_out_wrap_does_not_satisfy_the_scan() {
     let src = "App::new()\n    // .wrap(deps.audit_middleware)\n    /* .wrap(deps.audit_middleware) */\n    .configure(x)";

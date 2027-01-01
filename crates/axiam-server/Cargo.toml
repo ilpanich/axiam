@@ -48,11 +48,6 @@ rustls = { workspace = true }
 # version rustls verifies with, already in the lock — for the path it built.
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false }
 
-# The `optional_self_signed` client-auth policy accepts a certificate webpki
-# never chain-builds, so the validity-window check webpki would have performed
-# as part of that has to be performed explicitly. Same parser the rest of the
-# workspace uses on X.509 bytes.
-x509-parser = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -101,6 +96,8 @@ saml = ["axiam-api-rest/saml", "axiam-federation/saml"]
 jemalloc = ["dep:tikv-jemallocator"]
 
 [dev-dependencies]
+# Tests read the certificates they make.
+x509-parser = { workspace = true }
 rand = { workspace = true }
 axiam-test-support = { workspace = true, features = ["wiremock"] }
 # The in-process test directory of axiam-directory's tests, shared by path

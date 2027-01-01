@@ -505,6 +505,16 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-17 — Re-check a client certificate after TLS resumption
 
+> **EXECUTED (2027-01-01).** One helper, `axiam_core::tls::check_certificate_validity`; the `optional_self_signed`
+> branch uses it too. A full handshake refuses an expired leaf in every mode, so take-over refuses as well: gRPC
+> drops the connection in the accept task; REST `on_connect` cannot close one, so it hands on no certificate and
+> the middleware `refuse_expired_client_certificate` answers 401 and closes. N-051 was valid and small: the same
+> middleware and the gRPC auth interceptor read the dates per request. New threat T-585.
+> Failed before: `mtls_leaf_expiry::an_expired_certificate_is_no_identity_on_the_rest_listener` (200 with the
+> certificate, resumed and open, in all three modes) and
+> `grpc_client_auth::an_expired_certificate_is_no_identity_on_the_grpc_listener` (served, `required` and `optional`).
+> **Not foreseen.** The REST side needs a middleware as well as the hook.
+
 **Origin:** V-04. **Where:** axiam. **Size:** S. **Model:** Sonnet (one check at two places).
 
 **Do:** Check `notBefore` and `notAfter` where the REST and gRPC servers take over the verified certificate, for full and resumed handshakes.

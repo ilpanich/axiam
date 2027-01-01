@@ -702,6 +702,11 @@ where
         ))
         .wrap(deps.audit_middleware)
         .wrap(build_cors(&deps.cors_allowed_origins))
+        // T-585: outside CORS and audit, so a connection whose client
+        // certificate is not valid reaches nothing.
+        .wrap(actix_web::middleware::from_fn(
+            crate::tls::refuse_expired_client_certificate,
+        ))
         // web::Data::new wraps rest_authz (Arc<dyn AuthzChecker>) to produce
         // web::Data<Arc<dyn AuthzChecker>>, matching the AuthzData type alias used
         // by every RBAC-protected handler. web::Data::from would unwrap the Arc and

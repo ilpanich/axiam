@@ -653,6 +653,17 @@
                   "mitigation": "Mitigated 2026-12-27 (hardening round after the audit of 2026-12-16, `claude_dev/security-next-round-plan.md`; model 2.50.0, ilpanich/axiam#1039, ilpanich/axiam#1067, ilpanich/axiam#1096, H-085, S2-R2, SCIM-NOTICE). **A synced address is a claim until somebody proves it.** It is unverified and gets a verification mail; the previous, verified address gets the notice with the link that locks the account (T-536). Whether the address changed is decided inside the write, so each change is told once. SCIM can neither lift a lock nor set the password, name or address of a locked account. Tests: `scim_email_change_test`, `directory_address_notice`, `scim_open_lock_report_test`. Residuals: notices of the sync that still wait when the server stops are lost; addresses the sync wrote before this release stay marked as verified; whoever holds the old domain can lock each moved account for seven days.",
                   "modelType": "STRIDE",
                   "number": 569
+                },
+                {
+                  "id": "8275157f-6284-405b-a0c1-14cced5c93e3",
+                  "title": "An expired client certificate stays accepted through TLS session resumption",
+                  "status": "Mitigated",
+                  "severity": "Low",
+                  "type": "Spoofing",
+                  "description": "Both listeners read a client certificate's validity dates only while a full handshake verifies it. A resumed TLS 1.3 session restores the certificate without that, and a connection that stays open is not looked at again. The former holder of an expired certificate, or whoever copied that client's session state, stayed recognised: past the `required` gate of the gRPC and REST listeners, and at the token endpoint for a certificate AXIAM did not issue, which only its thumbprint decides.",
+                  "mitigation": "Mitigated 2027-01-01 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; TA-17, V-04, N-051). **The dates are read where a certificate is taken over, and on every request.** One helper (`axiam_core::tls::check_certificate_validity`) refuses a leaf outside `notBefore`..`notAfter`, and one whose dates cannot be read. A full handshake refuses such a certificate in every client-auth mode, so a resumed one is refused too, not treated as absent: the gRPC listener closes the connection after the handshake, the REST listener answers 401 and closes. A call on a connection that outlived its certificate gets 401 or `UNAUTHENTICATED`. Tests: `mtls_leaf_expiry::an_expired_certificate_is_no_identity_on_the_rest_listener`, `grpc_client_auth::an_expired_certificate_is_no_identity_on_the_grpc_listener`, `tls::tests::a_certificate_is_valid_from_not_before_to_not_after_only`.",
+                  "modelType": "STRIDE",
+                  "number": 585
                 }
               ]
             }

@@ -1993,6 +1993,15 @@ another letter case.
 While both versions run side by side, an address that a 1.9.0 replica writes
 carries no record. It is held back until it is verified or written again.
 
+### Expired client certificates
+
+Where a listener asks for client certificates, an expired one no longer gets in
+by resuming a TLS session or by keeping a connection open. The REST listener
+answers `401` and closes the connection; the gRPC listener closes a new
+connection and answers `UNAUTHENTICATED` on an open one. A client that renews
+its certificate has to open a new connection with the new one, which also means
+building a new gRPC channel.
+
 ## Upgrading from 1.8.0 to 1.9.0
 
 1.9.0 migrates the schema (v146 to v152) at its first start, adds optional

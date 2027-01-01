@@ -50,9 +50,51 @@ use std::sync::Arc;
 
 use rustls::crypto::aws_lc_rs;
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
+use rustls::pki_types::{CertificateDer, UnixTime};
 use rustls::server::ProducesTickets;
-use rustls::{NamedGroup, SignatureScheme};
+use rustls::{CertificateError, NamedGroup, SignatureScheme};
 use webpki::aws_lc_rs as algs;
+
+/// Refuse `leaf` outside its `notBefore`..=`notAfter` window at `now`, or when
+/// the dates cannot be read.
+///
+/// webpki checks the dates only while it verifies a chain. A resumed TLS
+/// session restores the certificate without that, and RFC 8705 §2.2
+/// self-signed certificates are accepted without a chain, so every place that
+/// takes over a client certificate asks here.
+///
+/// # Errors
+///
+/// [`CertificateError::Expired`], [`CertificateError::NotValidYet`], or
+/// [`CertificateError::BadEncoding`] for bytes that do not parse.
+pub fn check_certificate_validity(
+    leaf: &CertificateDer<'_>,
+    now: UnixTime,
+) -> Result<(), rustls::Error> {
+    let unreadable = || rustls::Error::InvalidCertificate(CertificateError::BadEncoding);
+    let (_, cert) = x509_parser::parse_x509_certificate(leaf.as_ref()).map_err(|_| unreadable())?;
+    // Both are seconds since the epoch; signed, because X.509 reaches before it.
+    let now = i64::try_from(now.as_secs()).map_err(|_| unreadable())?;
+    let validity = cert.validity();
+    if now < validity.not_before.timestamp() {
+        return Err(rustls::Error::InvalidCertificate(
+            CertificateError::NotValidYet,
+        ));
+    }
+    if now > validity.not_after.timestamp() {
+        return Err(rustls::Error::InvalidCertificate(CertificateError::Expired));
+    }
+    Ok(())
+}
+
+/// [`check_certificate_validity`] at the present moment.
+///
+/// # Errors
+///
+/// As [`check_certificate_validity`].
+pub fn check_certificate_is_current(leaf: &CertificateDer<'_>) -> Result<(), rustls::Error> {
+    check_certificate_validity(leaf, UnixTime::now())
+}
 
 /// The key-exchange group AXIAM offers first as a client and supports on
 /// every listener.
@@ -276,6 +318,35 @@ pub fn ticketer() -> Result<Arc<dyn ProducesTickets>, rustls::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_certificate_is_valid_from_not_before_to_not_after_only() {
+        let at = |secs: u64| UnixTime::since_unix_epoch(std::time::Duration::from_secs(secs));
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.not_before = rcgen::date_time_ymd(2030, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2031, 1, 1);
+        let (from, until) = (1_893_456_000, 1_924_992_000);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let leaf = params.self_signed(&key).unwrap().der().clone();
+
+        let refused = |e| Err(rustls::Error::InvalidCertificate(e));
+        assert_eq!(
+            check_certificate_validity(&leaf, at(from - 1)),
+            refused(CertificateError::NotValidYet)
+        );
+        assert_eq!(check_certificate_validity(&leaf, at(from)), Ok(()));
+        assert_eq!(check_certificate_validity(&leaf, at(until)), Ok(()));
+        assert_eq!(
+            check_certificate_validity(&leaf, at(until + 1)),
+            refused(CertificateError::Expired)
+        );
+        // Dates that cannot be read are no dates.
+        let cut = CertificateDer::from(&leaf.as_ref()[..leaf.len() / 2]);
+        assert_eq!(
+            check_certificate_validity(&cut, at(from)),
+            refused(CertificateError::BadEncoding)
+        );
+    }
 
     fn names(p: &CryptoProvider) -> Vec<NamedGroup> {
         p.kx_groups.iter().map(|g| g.name()).collect()

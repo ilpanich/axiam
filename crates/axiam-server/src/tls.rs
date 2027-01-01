@@ -24,11 +24,16 @@ use std::fs::File;
 use std::io;
 use std::sync::Arc;
 
+use actix_web::HttpResponse;
+use actix_web::body::{EitherBody, MessageBody};
+use actix_web::dev::{ServiceRequest, ServiceResponse};
+use actix_web::middleware::Next;
 use arc_swap::ArcSwap;
 
 use axiam_api_rest::config::{ClientAuth, TlsConfig};
 use axiam_api_rest::{ListenerAnchors, TrustAnchorsReloaded};
 use axiam_core::models::certificate::CertTrust;
+use axiam_core::tls::{check_certificate_is_current, check_certificate_validity};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::danger::ClientCertVerifier;
@@ -465,10 +470,49 @@ pub fn peer_certificate_issuer_path(
         .and_then(|live| live.verifier.issuer_path(leaf, intermediates))
 }
 
+/// Marks a connection whose client certificate was outside its validity window
+/// when [`lift_verified_client_certificate`] took it over.
+#[derive(Debug)]
+pub struct ExpiredClientCertificate;
+
+/// Answer 401 and close, for every request on a connection whose client
+/// certificate is not valid now: taken over expired (a resumed session), or
+/// expired since, on a connection that stayed open.
+///
+/// A middleware because `on_connect` cannot close a connection.
+///
+/// # Errors
+///
+/// Only those of the services behind it.
+pub async fn refuse_expired_client_certificate<B: MessageBody>(
+    req: ServiceRequest,
+    next: Next<B>,
+) -> Result<ServiceResponse<EitherBody<B>>, actix_web::Error> {
+    let expired = req.conn_data::<ExpiredClientCertificate>().is_some()
+        || req
+            .conn_data::<axiam_api_rest::VerifiedClientCert>()
+            .is_some_and(|cert| {
+                let leaf = CertificateDer::from(cert.der.as_slice());
+                check_certificate_is_current(&leaf).is_err()
+            });
+    if expired {
+        let refusal = HttpResponse::Unauthorized()
+            .force_close()
+            .body("the client certificate is not valid");
+        return Ok(req.into_response(refusal).map_into_right_body());
+    }
+    Ok(next.call(req).await?.map_into_left_body())
+}
+
 /// The REST listener's `on_connect` hook: lift the client certificate rustls
 /// verified during the handshake into the connection's extensions, as the
 /// [`axiam_api_rest::VerifiedClientCert`] cert-auth handlers and the token
 /// endpoint read through `HttpRequest::conn_data`.
+///
+/// Resumption restores a certificate without reading its dates, so they are
+/// read here. An expired one is not handed on: [`ExpiredClientCertificate`]
+/// takes its place, and [`refuse_expired_client_certificate`] refuses the
+/// connection, as a full handshake would in every client-auth mode.
 ///
 /// Only a rustls connection with a peer certificate inserts anything; on a
 /// plaintext or server-auth-only connection there is no peer certificate and
@@ -490,6 +534,11 @@ pub fn lift_verified_client_certificate(
     let Some(leaf) = certs.first() else {
         return;
     };
+    if let Err(error) = check_certificate_is_current(leaf) {
+        tracing::debug!(%error, "refusing a connection whose client certificate is not valid");
+        ext.insert(ExpiredClientCertificate);
+        return;
+    }
     // Whether this certificate chained to a configured anchor cannot be read
     // off the handshake result — rustls's `ClientCertVerified` carries no
     // payload and the verifier is given no connection handle to key a side
@@ -1714,48 +1763,6 @@ impl ReloadableClientCertVerifier {
     }
 }
 
-/// Reject a self-asserted certificate that is outside its validity window.
-///
-/// webpki performs this check as part of building a chain, so the branch that
-/// accepts a certificate *without* building one silently loses it. That would
-/// quietly turn "the certificate expired, rotate it" from an enforced rule into
-/// advice, and only for the clients whose certificates nobody else vouches for.
-///
-/// # What is deliberately not checked here
-///
-/// The **self-signature**. Under RFC 8705 §2.2 the certificate's identity is
-/// the SHA-256 of its DER, and possession of the matching private key is proven
-/// by TLS 1.3's `CertificateVerify` over the handshake transcript — which
-/// rustls checks regardless. A certificate whose self-signature did not verify
-/// would still have to be byte-identical to one an administrator registered
-/// before it authenticated anything, so verifying it would refuse a strictly
-/// empty set of attacks. Validity dates are different: they are the one
-/// property of the certificate body that an operator relies on being enforced.
-fn self_asserted_is_within_validity(
-    leaf: &CertificateDer<'_>,
-    now: rustls::pki_types::UnixTime,
-) -> Result<(), rustls::Error> {
-    use rustls::CertificateError;
-
-    let (_, cert) = x509_parser::prelude::parse_x509_certificate(leaf.as_ref())
-        .map_err(|_| rustls::Error::InvalidCertificate(CertificateError::BadEncoding))?;
-
-    // `UnixTime::as_secs` is seconds since the epoch; `ASN1Time::timestamp` is
-    // the same scale, signed because it can predate 1970.
-    let now = i64::try_from(now.as_secs())
-        .map_err(|_| rustls::Error::InvalidCertificate(CertificateError::BadEncoding))?;
-    let validity = cert.validity();
-    if now < validity.not_before.timestamp() {
-        return Err(rustls::Error::InvalidCertificate(
-            CertificateError::NotValidYet,
-        ));
-    }
-    if now > validity.not_after.timestamp() {
-        return Err(rustls::Error::InvalidCertificate(CertificateError::Expired));
-    }
-    Ok(())
-}
-
 impl ClientCertVerifier for ReloadableClientCertVerifier {
     fn offer_client_auth(&self) -> bool {
         // Consulted per handshake, which is the whole mechanism: the answer
@@ -1813,7 +1820,12 @@ impl ClientCertVerifier for ReloadableClientCertVerifier {
         // `axiam_oauth2::mtls::authenticate_mtls_client`. Everything else
         // treats it as if no certificate had been presented; see
         // [`CertTrust::SelfAsserted`].
-        self_asserted_is_within_validity(end_entity, now)?;
+        //
+        // webpki checks the validity dates only as part of a chain, so this
+        // branch checks them itself. The self-signature is deliberately not
+        // checked: the certificate's identity is the SHA-256 of its DER, and
+        // TLS 1.3 `CertificateVerify` proves possession of the key.
+        check_certificate_validity(end_entity, now)?;
         tracing::debug!(
             "accepting a client certificate that chains to no configured anchor \
              (client_auth = optional_self_signed); it can authenticate only an \

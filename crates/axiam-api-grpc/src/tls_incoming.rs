@@ -78,6 +78,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use axiam_core::tls::check_certificate_is_current;
 use futures::Stream;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -278,6 +279,15 @@ async fn accept_loop(
             let _permit = permit;
             match tokio::time::timeout(bounds.handshake_timeout, acceptor.accept(tcp)).await {
                 Ok(Ok(tls)) => {
+                    // A resumed session restores the client certificate
+                    // without reading its dates; refuse as a full handshake
+                    // would.
+                    if let Some(leaf) = tls.get_ref().1.peer_certificates().and_then(<[_]>::first)
+                        && let Err(e) = check_certificate_is_current(leaf)
+                    {
+                        tracing::debug!(peer = %peer, error = %e, "gRPC TLS client certificate refused");
+                        return;
+                    }
                     // A closed receiver means tonic has stopped serving; the
                     // connection is dropped with it, which is correct.
                     let _ = ready_tx.send(tls).await;

@@ -965,3 +965,142 @@ async fn store_flagged_ca(repo: &SurrealCaCertificateRepository<Db>, org: Uuid, 
     .unwrap();
     repo.set_mtls_trust_anchor(org, id, true).await.unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// V-04 / N-051 — expiry after the handshake that verified the certificate
+// ---------------------------------------------------------------------------
+
+/// A leaf that expires `lifetime` from now.
+fn expiring_leaf(issuer: &Ca, lifetime: Duration) -> Leaf {
+    let key = KeyPair::generate_for(&PKCS_ED25519).unwrap();
+    let mut params = CertificateParams::new(vec!["device-01.example".to_owned()]).unwrap();
+    params.not_before = (std::time::SystemTime::now() - Duration::from_secs(60)).into();
+    params.not_after = (std::time::SystemTime::now() + lifetime).into();
+    let cert = params
+        .signed_by(&key, &Issuer::from_params(&issuer.params, &issuer.key))
+        .unwrap();
+    Leaf {
+        cert_pem: cert.pem(),
+        key_pem: key.serialize_pem(),
+        der: cert.der().clone(),
+    }
+}
+
+/// Open a connection with `client` and say how the handshake went and whether
+/// the listener then talks HTTP/2 on it.
+async fn open_h2(
+    addr: SocketAddr,
+    client: &Arc<ClientConfig>,
+) -> (Option<rustls::HandshakeKind>, bool) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let mut tls = TlsConnector::from(Arc::clone(client))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .expect("the client's side of the handshake");
+    // The preface and an empty SETTINGS frame.
+    let _ = tls
+        .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0")
+        .await;
+    let mut answer = [0u8; 64];
+    let read = tokio::time::timeout(Duration::from_secs(10), tls.read(&mut answer))
+        .await
+        .expect("the listener answers or closes");
+    (
+        tls.get_ref().1.handshake_kind(),
+        matches!(read, Ok(n) if n > 0),
+    )
+}
+
+#[tokio::test]
+async fn an_expired_certificate_is_no_identity_on_the_grpc_listener() {
+    init();
+    let pki = pki();
+    let (db, at) = database().await;
+    let auth = auth_config();
+    let lifetime = Duration::from_secs(8);
+
+    let mut listeners = Vec::new();
+    for (mode, client_auth) in [
+        (
+            "required",
+            GrpcClientAuth::required as fn(PathBuf) -> GrpcClientAuth,
+        ),
+        ("optional", GrpcClientAuth::optional),
+    ] {
+        let dir = Scratch::new();
+        let addr = serve(&db, &auth, server_config(&pki, &dir, client_auth)).await;
+        listeners.push((mode, addr));
+    }
+
+    let device = expiring_leaf(&pki.a, lifetime);
+    let token = device_token(&auth, at, None);
+    let bearer: tonic::metadata::MetadataValue<_> = format!("Bearer {token}").parse().unwrap();
+    let mut open = Vec::new();
+    for (mode, addr) in listeners {
+        // One configuration for both connections, so the second one resumes.
+        let (client, _) = client_config(&pki, Shape::Presenting(&device));
+        assert_eq!(
+            open_h2(addr, &client).await,
+            (Some(rustls::HandshakeKind::Full), true),
+            "{mode}"
+        );
+        assert_eq!(
+            open_h2(addr, &client).await,
+            (Some(rustls::HandshakeKind::Resumed), true),
+            "{mode}: resumption works"
+        );
+        // A channel that stays open across the expiry (N-051).
+        let channel = Channel::from_shared(format!("https://{addr}"))
+            .unwrap()
+            .tls_config(
+                ClientTlsConfig::new()
+                    .ca_certificate(Certificate::from_pem(&pki.server_ca.pem))
+                    .domain_name("localhost")
+                    .identity(Identity::from_pem(&device.cert_pem, &device.key_pem)),
+            )
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        let bearer = bearer.clone();
+        let mut kept =
+            TokenServiceClient::with_interceptor(channel, move |mut req: tonic::Request<()>| {
+                req.metadata_mut().insert("authorization", bearer.clone());
+                Ok(req)
+            });
+        kept.introspect_token(IntrospectTokenRequest {
+            access_token: token.clone(),
+        })
+        .await
+        .expect("served before the expiry");
+        open.push((mode, addr, client, kept));
+    }
+
+    tokio::time::sleep(lifetime + Duration::from_secs(3)).await;
+
+    let mut wrong = Vec::new();
+    for (mode, addr, client, mut kept) in open {
+        let code = kept
+            .introspect_token(IntrospectTokenRequest {
+                access_token: token.clone(),
+            })
+            .await
+            .map(|_| ())
+            .map_err(|status| status.code());
+        if code != Err(tonic::Code::Unauthenticated) {
+            wrong.push(format!("{mode}, open connection: {code:?}"));
+        }
+        for _ in 0..2 {
+            let (kind, served) = open_h2(addr, &client).await;
+            if served {
+                wrong.push(format!("{mode}, new connection served: {kind:?}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "an expired certificate was still served: {wrong:#?}"
+    );
+}

@@ -54,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   surrounding spaces, and an account is found by its address in any letter case. Existing pairs stay and are
   named in the server log. A changed address is checked when it is written, over REST and SCIM: a malformed
   one, or one with spaces around it, is answered with `400`.
+- A client certificate that has expired is no longer accepted on a resumed TLS session, by the REST or the
+  gRPC listener. Both read the validity dates only in a full handshake, so a client that kept resuming stayed
+  recognised. A resumed connection is now refused, as a full handshake refuses it, and a request on a
+  connection that outlived its certificate gets 401 or `UNAUTHENTICATED`.
 
 ## [1.9.0] - 2026-12-31
 

@@ -12,6 +12,7 @@ use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{
     AUD_M2M, AUD_USER, PresentedProofs, validate_access_token, verify_token_binding,
 };
+use axiam_core::tls::check_certificate_is_current;
 use tonic::service::Interceptor;
 use tonic::{Request, Status};
 
@@ -34,6 +35,13 @@ impl AuthInterceptor {
 
 impl Interceptor for AuthInterceptor {
     fn call(&mut self, mut req: Request<()>) -> Result<Request<()>, Status> {
+        // The handshake judged the certificate once; a connection can outlive it.
+        if let Some(leaf) = req.peer_certs().as_deref().and_then(|chain| chain.first())
+            && check_certificate_is_current(leaf).is_err()
+        {
+            return Err(Status::unauthenticated("client certificate is not valid"));
+        }
+
         let token = req
             .metadata()
             .get("authorization")

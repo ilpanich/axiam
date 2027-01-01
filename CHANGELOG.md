@@ -307,6 +307,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the replay store. An initial access token is claimed like every other single-use value. Two updates of a reactor
   can no longer leave an enabled `listen` registration together. An audit event from `axiam.audit.events` whose row
   could not be written can be replayed while it is fresh, and one that the broker delivers twice is recorded once.
+- MFA is no longer switched on for an account without a factor, when a passkey or security key is deleted while its
+  enrolment ends (TA-74). A forced enrolment whose key is gone answers `401` and opens no session.
 
 ## [1.9.0] - 2026-12-31
 

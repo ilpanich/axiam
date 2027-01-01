@@ -6396,3 +6396,45 @@ async fn a_rotation_overtaken_by_a_disable_or_lock_leaves_no_session() {
         );
     }
 }
+
+/// TA-74: an enrolment from a release before the pending column (its secret is
+/// in `mfa_secret`, MFA is off), removed after its code was checked. Confirming
+/// it must not switch MFA on for an account without a factor; undisturbed it
+/// still does.
+#[tokio::test]
+async fn ta74_an_old_enrolment_removed_meanwhile_is_not_confirmed() {
+    let (user_repo, session_repo, fed_repo, refresh_token_repo, _org_id, tenant_id, user_id, db) =
+        setup().await;
+    let svc = sa43_svc(user_repo, session_repo, fed_repo, refresh_token_repo);
+    let users = SurrealUserRepository::new(db.clone());
+    for removed in [true, false] {
+        let enrolment = svc.enroll_mfa(tenant_id, user_id).await.unwrap();
+        let code = totp_from_secret(&enrolment.secret_base32, "alice@example.com")
+            .generate_current()
+            .to_string();
+        db.query(
+            "UPDATE user SET mfa_secret = mfa_pending_secret, totp_last_used_step = NONE; \
+             UPDATE user SET mfa_pending_secret = NONE",
+        )
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        // The step of the code is written between its check and the switch.
+        let event = if removed {
+            "DEFINE EVENT removal ON TABLE user \
+             WHEN $before.totp_last_used_step = NONE AND $after.totp_last_used_step != NONE \
+             THEN { UPDATE $after.id SET mfa_secret = NONE }"
+        } else {
+            "REMOVE EVENT removal ON TABLE user"
+        };
+        db.query(event).await.unwrap().check().unwrap();
+
+        let confirmed = svc.confirm_mfa(tenant_id, user_id, &code).await;
+
+        let user = users.get_by_id(tenant_id, user_id).await.unwrap();
+        assert_eq!(user.mfa_secret.is_some(), !removed);
+        assert_eq!(user.mfa_enabled, !removed, "{confirmed:?}");
+        assert_eq!(confirmed.is_ok(), !removed, "{confirmed:?}");
+    }
+}

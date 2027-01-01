@@ -51,3 +51,14 @@ pub enum MfaFactorRemoval {
     /// The user has no such passkey or security key.
     NotFound,
 }
+
+/// What became of a request to require a second factor after an enrolment
+/// ([`crate::repository::UserRepository::enable_mfa`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MfaActivation {
+    Enabled,
+    /// MFA was on before; nothing was written.
+    AlreadyOn,
+    /// Refused: the enrolled factor is gone.
+    NoFactor,
+}

@@ -1040,6 +1040,51 @@ async fn sa43_concurrent_setup_finishes_register_one_credential() {
     );
 }
 
+/// TA-74: the key of a forced enrolment is deleted before the sign-in ends. The
+/// account has no factor then, so MFA stays off and there is no session.
+#[actix_web::test]
+async fn ta74_a_setup_finish_whose_key_is_gone_signs_nobody_in() {
+    let (db, org_id, tenant_id, user_id) = setup().await;
+    enforce_mfa(&db, org_id).await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    db.query(
+        "DEFINE EVENT removal ON TABLE webauthn_credential WHEN $event = 'CREATE' \
+         THEN { DELETE $after.id }",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let token = setup_token_for(&app, org_id, tenant_id, "wa-user-a").await;
+    let resp = test::call_service(&app, setup_start(&token).to_request()).await;
+    let body: Value = test::read_body_json(resp).await;
+    let challenge = body["challenge"]["publicKey"]["challenge"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let finish = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/webauthn/setup/register/finish")
+        .set_json(json!({
+            "setup_token": token,
+            "state_token": body["state_token"],
+            "credential_name": "key",
+            "response": sa43_none_registration(&challenge),
+        }))
+        .to_request();
+    let resp = test::call_service(&app, finish).await;
+
+    let user = SurrealUserRepository::new(db.clone())
+        .get_by_id(tenant_id, user_id)
+        .await
+        .unwrap();
+    assert!(!user.mfa_enabled, "MFA is on and there is no factor");
+    assert_eq!(resp.status().as_u16(), 401);
+    assert!(resp.headers().get("set-cookie").is_none());
+}
+
 /// SR1-2 / QR1-2: a TOTP setup confirm and a WebAuthn setup finish sent
 /// together with ONE setup token — say the user's passkey enrolment and the
 /// TOTP enrolment of whoever captured the token — leave exactly one factor.

@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use axiam_core::error::AxiamError;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
-use axiam_core::models::mfa_method::{MfaFactor, MfaFactorRemoval};
+use axiam_core::models::mfa_method::{MfaFactor, MfaFactorRemoval, MfaMethodType};
 use axiam_core::models::oauth2_registration_token::CreateOAuth2RegistrationToken;
 use axiam_core::models::reactor::{CreateReactor, ReactorMode, UpdateReactor};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
@@ -88,6 +88,32 @@ where
     results
 }
 
+fn alice(tenant_id: Uuid) -> CreateUser {
+    CreateUser {
+        tenant_id,
+        username: "alice".into(),
+        email: "alice@example.com".into(),
+        password: test_password(),
+        metadata: None,
+    }
+}
+
+fn key(tenant_id: Uuid, user_id: Uuid, round: usize, n: usize) -> CreateWebauthnCredential {
+    CreateWebauthnCredential {
+        tenant_id,
+        user_id,
+        credential_id: format!("{round}-{n}"),
+        name: format!("key {n}"),
+        credential_type: WebauthnCredentialType::Passkey,
+        passkey_json: "{}".into(),
+        aaguid: None,
+        attestation_format: None,
+        attested: false,
+        authenticator_name: None,
+        algorithm: None,
+    }
+}
+
 /// H-021: a TOTP secret and three keys, removed at once; one factor stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires a live SurrealDB instance (just dev-up)"]
@@ -96,16 +122,7 @@ async fn live_the_last_factor_survives_concurrent_removals() {
     let users = SurrealUserRepository::new(db.clone());
     let keys = SurrealWebauthnCredentialRepository::new(db);
     let tenant_id = Uuid::new_v4();
-    let user = users
-        .create(CreateUser {
-            tenant_id,
-            username: "alice".into(),
-            email: "alice@example.com".into(),
-            password: test_password(),
-            metadata: None,
-        })
-        .await
-        .unwrap();
+    let user = users.create(alice(tenant_id)).await.unwrap();
 
     for round in 0..ROUNDS {
         users
@@ -123,24 +140,9 @@ async fn live_the_last_factor_survives_concurrent_removals() {
             .unwrap();
         keys.delete_by_user(tenant_id, user.id).await.unwrap();
         let mut factors = vec![MfaFactor::Totp];
-        for key in 1..RACERS {
-            let made = keys
-                .create(CreateWebauthnCredential {
-                    tenant_id,
-                    user_id: user.id,
-                    credential_id: format!("{round}-{key}"),
-                    name: format!("key {key}"),
-                    credential_type: WebauthnCredentialType::Passkey,
-                    passkey_json: "{}".into(),
-                    aaguid: None,
-                    attestation_format: None,
-                    attested: false,
-                    authenticator_name: None,
-                    algorithm: None,
-                })
-                .await
-                .unwrap();
-            factors.push(MfaFactor::Webauthn(made.id));
+        for n in 1..RACERS {
+            let made = keys.create(key(tenant_id, user.id, round, n)).await;
+            factors.push(MfaFactor::Webauthn(made.unwrap().id));
         }
 
         let removals = race(RACERS, |i| {
@@ -168,6 +170,49 @@ async fn live_the_last_factor_survives_concurrent_removals() {
         assert!(stored.mfa_enabled);
         assert!(left >= 1, "round {round}: no factor left");
         assert_eq!(removed + left, RACERS, "round {round}: {removals:?}");
+    }
+}
+
+/// TA-74: a key is enrolled and deleted at once. MFA is on only with a factor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires a live SurrealDB instance (just dev-up)"]
+async fn live_mfa_is_never_on_without_a_factor() {
+    let db = database().await;
+    let users = SurrealUserRepository::new(db.clone());
+    let keys = SurrealWebauthnCredentialRepository::new(db);
+    let tenant_id = Uuid::new_v4();
+    let user = users.create(alice(tenant_id)).await.unwrap();
+    for round in 0..ROUNDS {
+        let off = UpdateUser {
+            mfa_enabled: Some(false),
+            ..Default::default()
+        };
+        users.update(tenant_id, user.id, off).await.unwrap();
+        keys.delete_by_user(tenant_id, user.id).await.unwrap();
+        let made = keys.create(key(tenant_id, user.id, round, 0)).await;
+        let factor = MfaFactor::Webauthn(made.unwrap().id);
+
+        let results = race(2, |i| {
+            let users = users.clone();
+            async move {
+                if i == 0 {
+                    let enabled = users.enable_mfa(tenant_id, user.id, MfaMethodType::Passkey);
+                    format!("{:?}", enabled.await)
+                } else {
+                    let removed = users.remove_mfa_factor(tenant_id, user.id, factor);
+                    format!("{:?}", removed.await)
+                }
+            }
+        })
+        .await;
+
+        let stored = users.get_by_id(tenant_id, user.id).await.unwrap();
+        let left = keys.count_by_user(tenant_id, user.id).await.unwrap();
+        assert_eq!(
+            u64::from(stored.mfa_enabled),
+            left,
+            "round {round}: {results:?}"
+        );
     }
 }
 

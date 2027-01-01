@@ -1041,3 +1041,78 @@ async fn ta27_concurrent_deletions_leave_one_factor() {
         );
     }
 }
+
+/// TA-74: the key is gone by the time its enrolment asks for MFA. An account
+/// without a factor is never told that it needs one.
+#[tokio::test]
+async fn ta74_mfa_stays_off_when_the_enrolled_factor_is_gone() {
+    let (user_repo, cred_repo, tenant_id, user_id, session_repo, refresh_repo) = setup().await;
+    let svc = build_service(
+        user_repo.clone(),
+        cred_repo.clone(),
+        session_repo,
+        refresh_repo,
+    );
+    let key = create_webauthn(
+        &cred_repo,
+        tenant_id,
+        user_id,
+        "Key",
+        WebauthnCredentialType::Passkey,
+    )
+    .await
+    .to_string();
+    svc.delete_method(tenant_id, user_id, &key).await.unwrap();
+
+    let enabled = svc.enable_after_enrollment(tenant_id, user_id).await;
+
+    let user = user_repo.get_by_id(tenant_id, user_id).await.unwrap();
+    assert!(!user.mfa_enabled, "MFA is on and there is no factor");
+    assert!(
+        matches!(enabled, Err(AxiamError::AuthenticationFailed { .. })),
+        "{enabled:?}"
+    );
+}
+
+/// TA-74: an enrolment and the deletion of its key at the same moment.
+#[tokio::test]
+async fn ta74_an_enrolment_and_a_deletion_never_leave_mfa_without_a_factor() {
+    let ((user_repo, cred_repo, tenant_id, user_id, session_repo, refresh_repo), _dir) =
+        setup_serialising().await;
+    let svc = build_service(
+        user_repo.clone(),
+        cred_repo.clone(),
+        session_repo,
+        refresh_repo,
+    );
+    for round in 0..20 {
+        let off = UpdateUser {
+            mfa_enabled: Some(false),
+            ..Default::default()
+        };
+        user_repo.update(tenant_id, user_id, off).await.unwrap();
+        cred_repo.delete_by_user(tenant_id, user_id).await.unwrap();
+        let key = create_webauthn(
+            &cred_repo,
+            tenant_id,
+            user_id,
+            &format!("key-{round}"),
+            WebauthnCredentialType::Passkey,
+        )
+        .await
+        .to_string();
+
+        let (enabled, deleted) = tokio::join!(
+            svc.enable_after_enrollment(tenant_id, user_id),
+            svc.delete_method(tenant_id, user_id, &key),
+        );
+
+        let user = user_repo.get_by_id(tenant_id, user_id).await.unwrap();
+        let keys = cred_repo.count_by_user(tenant_id, user_id).await.unwrap();
+        assert_eq!(
+            u64::from(user.mfa_enabled),
+            keys,
+            "round {round}: {enabled:?} {deleted:?}"
+        );
+    }
+}

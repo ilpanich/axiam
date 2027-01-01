@@ -271,6 +271,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-70 | Bound the namespace declarations in scope | R-14 (low to medium) | axiam | S | – | **Opus** |
 | TA-71 | Ask four eyes before a denied scope is deleted | R-16 (low) | axiam | S | TA-63 | **Opus** |
 | TA-72 | Events for two account acts still missing | R-15 (low) | axiam | S | TA-66 | **Opus** |
+| TA-74 | Switch MFA on only for a factor that exists | R-18 (low) | axiam | S | – | **Opus** |
 | | **Wave 3: server hardening** | | | | | |
 | TA-30 | Protect changes of sign-in factors | NIST SP 800-63B-4 §4, ASVS 6.3.7, 7.4.3, 7.5.1 | axiam | M | yes | **Opus** |
 | TA-31 | Password rules | M-14, NIST SP 800-63B-4 §3.1.1.2, §3.2.2 | axiam | M | yes | **Sonnet** |
@@ -1274,6 +1275,24 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 **Do:** Raise `mfa_enrollment_changed` when the "this address change wasn't me" link removes a person's factors, and when linking an account to the directory deletes its passkeys. Accepted and documented as known gaps: accounts created at the first federated or directory sign-in, accounts created or disabled by directory synchronization, and the final deletion at the end of an erasure.
 
 **Done when:** Both acts reach a subscribed rule, and the administrator guide names the three gaps.
+##### TA-74 — Switch MFA on only for a factor that exists
+
+> **EXECUTED (2027-01-01).** `UserRepository::enable_mfa` checks for the factor and switches MFA on in one transaction that writes the
+> user's row first, like `remove_mfa_factor`, so the two conflict. An enrolment whose key is gone leaves MFA off: a forced one answers
+> `401` without a session, one from the profile still `201` (the key was registered). T-610 amended; no migration.
+> The other writers of the flag: `promote_pending_mfa_secret` writes secret and flag in one statement and needed nothing. The
+> confirmation of an enrolment from before the pending column had the same gap and uses `enable_mfa` now.
+> Failed before: `ta74_mfa_stays_off_when_the_enrolled_factor_is_gone`, `ta74_a_setup_finish_whose_key_is_gone_signs_nobody_in`
+> ("MFA is on and there is no factor"), `ta74_an_enrolment_and_a_deletion_never_leave_mfa_without_a_factor` (MFA on, no key, in round
+> 11 of 20), `ta74_an_old_enrolment_removed_meanwhile_is_not_confirmed`. `single_use_live_test` races it on a SurrealDB server in CI.
+
+**Origin:** R-18 (low), found in TA-27. **Where:** axiam. **Size:** S. **Model:** Opus (transactions).
+
+**Finding:** Finishing an enrolment read the account and then switched MFA on. A deletion of that factor in between left MFA on without a factor, and the user could not sign in until an administrator reset it.
+
+**Do:** Count the factors and switch MFA on in one transaction that conflicts with the removal of a factor.
+
+**Done when:** Finishing an enrolment and deleting its factor end with MFA on and a factor, or with MFA off.
 
 #### Wave 3: server hardening
 

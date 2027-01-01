@@ -36,7 +36,7 @@ use crate::models::{
     },
     group::{CreateGroup, DirectoryMembershipWrite, Group, UpdateGroup},
     mds::{MdsBlobMeta, MdsEntry},
-    mfa_method::{MfaFactor, MfaFactorRemoval},
+    mfa_method::{MfaActivation, MfaFactor, MfaFactorRemoval, MfaMethodType},
     notification_rule::{
         CreateNotificationRule, NotificationRule, NotificationWindowClaim, UpdateNotificationRule,
     },
@@ -735,6 +735,31 @@ pub trait UserRepository: Send + Sync {
         async {
             Err(AxiamError::Internal(
                 "this user repository does not remove MFA factors".into(),
+            ))
+        }
+    }
+
+    /// Require a second factor, because one of `kind` was just enrolled; only
+    /// if the account holds one (TA-74).
+    ///
+    /// The check and the switch are one write, and it writes the user's own
+    /// row as [`Self::remove_mfa_factor`] does: an enrolment and the deletion
+    /// of its factor end with MFA on and a factor, or with MFA off.
+    ///
+    /// For a passkey or security key, a secret stored while MFA was off is
+    /// dropped: nobody confirmed it. For TOTP that secret is the factor, from
+    /// an enrolment begun before the pending column existed.
+    ///
+    /// `NotFound` for no such user. The default implementation refuses.
+    fn enable_mfa(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+        _kind: MfaMethodType,
+    ) -> impl Future<Output = AxiamResult<MfaActivation>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not enable MFA".into(),
             ))
         }
     }

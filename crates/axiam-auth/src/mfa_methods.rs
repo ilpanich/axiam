@@ -5,7 +5,9 @@
 //! while MFA is enabled.
 
 use axiam_core::error::{AxiamError, AxiamResult};
-use axiam_core::models::mfa_method::{MfaFactor, MfaFactorRemoval, MfaMethod, MfaMethodType};
+use axiam_core::models::mfa_method::{
+    MfaActivation, MfaFactor, MfaFactorRemoval, MfaMethod, MfaMethodType,
+};
 use axiam_core::models::user::UpdateUser;
 use axiam_core::models::webauthn_credential::WebauthnCredentialType;
 use axiam_core::repository::{
@@ -175,32 +177,31 @@ impl<
     ///
     /// Idempotent: enrolling a second credential on an account that already has
     /// MFA on writes nothing and returns `false`.
+    ///
+    /// # When the key is gone already (TA-74)
+    ///
+    /// The user can delete the key between its registration and this call. The
+    /// account has no factor then, so MFA stays off and the answer is
+    /// `AuthenticationFailed`. A forced enrolment ends in that `401`, without a
+    /// session. An enrolment from the profile still answers that the key was
+    /// registered, which it was.
     pub async fn enable_after_enrollment(
         &self,
         tenant_id: Uuid,
         user_id: Uuid,
     ) -> AxiamResult<bool> {
-        let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
-        if user.mfa_enabled {
-            return Ok(false);
+        // Either kind of key: they are counted together.
+        match self
+            .user_repo
+            .enable_mfa(tenant_id, user_id, MfaMethodType::Passkey)
+            .await?
+        {
+            MfaActivation::Enabled => Ok(true),
+            MfaActivation::AlreadyOn => Ok(false),
+            MfaActivation::NoFactor => Err(AxiamError::AuthenticationFailed {
+                reason: "the enrolled factor was deleted meanwhile".into(),
+            }),
         }
-
-        self.user_repo
-            .update(
-                tenant_id,
-                user_id,
-                UpdateUser {
-                    mfa_enabled: Some(true),
-                    // See the doc comment: an unconfirmed enrollment is
-                    // abandoned, not adopted. `None` here would leave it in
-                    // place, which is the whole hazard.
-                    mfa_secret: user.mfa_secret.is_some().then_some(None),
-                    ..Default::default()
-                },
-            )
-            .await?;
-
-        Ok(true)
     }
 
     /// Delete an MFA method by ID.

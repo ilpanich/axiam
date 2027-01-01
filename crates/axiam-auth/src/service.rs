@@ -6,6 +6,7 @@ use axiam_core::models::directory::{
     DirectoryAuthError, SharedDirectoryAuditSink, SharedDirectoryAuthenticator,
     SharedDirectoryGroupMapper, same_directory_entry,
 };
+use axiam_core::models::mfa_method::{MfaActivation, MfaMethodType};
 use axiam_core::models::password_history::CreatePasswordHistoryEntry;
 use axiam_core::models::reactor::{
     ReactorGate, ReactorOutcome, SharedReactorGate, events as reactor_events, noop_reactor_gate,
@@ -1928,17 +1929,16 @@ impl<
                 self.promote_enrolment(tenant_id, user_id, pending, &secret)
                     .await?;
             }
+            // TA-74: nor here, if the secret was removed since the code was
+            // checked.
             None => {
-                self.user_repo
-                    .update(
-                        tenant_id,
-                        user_id,
-                        UpdateUser {
-                            mfa_enabled: Some(true),
-                            ..Default::default()
-                        },
-                    )
+                let activation = self
+                    .user_repo
+                    .enable_mfa(tenant_id, user_id, MfaMethodType::Totp)
                     .await?;
+                if activation == MfaActivation::NoFactor {
+                    return Err(AuthError::MfaNotEnrolled.into());
+                }
             }
         }
 

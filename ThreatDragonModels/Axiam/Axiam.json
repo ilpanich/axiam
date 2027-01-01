@@ -664,6 +664,17 @@
                   "mitigation": "Mitigated 2027-01-01 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; TA-17, V-04, N-051). **The dates are read where a certificate is taken over, and on every request.** One helper (`axiam_core::tls::check_certificate_validity`) refuses a leaf outside `notBefore`..`notAfter`, and one whose dates cannot be read. A full handshake refuses such a certificate in every client-auth mode, so a resumed one is refused too, not treated as absent: the gRPC listener closes the connection after the handshake, the REST listener answers 401 and closes. A call on a connection that outlived its certificate gets 401 or `UNAUTHENTICATED`. Tests: `mtls_leaf_expiry::an_expired_certificate_is_no_identity_on_the_rest_listener`, `grpc_client_auth::an_expired_certificate_is_no_identity_on_the_grpc_listener`, `tls::tests::a_certificate_is_valid_from_not_before_to_not_after_only`.",
                   "modelType": "STRIDE",
                   "number": 585
+                },
+                {
+                  "id": "571ec0e5-8750-5d4e-8135-3248d3c02c77",
+                  "title": "A person presets the attributes SCIM matches on and the account is adopted",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "type": "Spoofing",
+                  "description": "SCIM and a directory match a person by userName and externalId. A person could set both on the own account (PUT /api/v1/users/{id} took any metadata and any free username), so an identity provider that links what it finds would adopt the account, whose password its holder keeps, and push the new person's groups and roles to it. A write of metadata also replaced the whole object, which dropped the keys a provisioning source had written.",
+                  "mitigation": "Mitigated 2027-01-01 (V-07, TA-02). A self update ignores the provisioned metadata keys (PROVISIONED_METADATA_KEYS), and may not change the username once a directory is enabled, a SCIM token works or an account was written by either. PUT merges metadata inside the write (RFC 7386), so concurrent writers keep each other's keys. SCIM compares userName without letter case (schema v158) and refuses a name another account holds, as username or as address; a federated sign-in takes a variant instead. Residual: a tenant whose provider signs in with OAuth2 only and has provisioned nobody yet is not detected; two provisioning writes at the same moment that differ only in case can both succeed.",
+                  "modelType": "STRIDE",
+                  "number": 591
                 }
               ]
             }

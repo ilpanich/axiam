@@ -818,6 +818,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "refresh_token_family",
         sql: SCHEMA_V157,
     },
+    Migration {
+        version: USERNAME_FOLD_VERSION,
+        name: "user_name_without_case",
+        sql: SCHEMA_V158,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -3190,6 +3195,17 @@ async fn apply_pending_migrations<C: Connection>(db: &Surreal<C>) -> Result<(), 
             // Data that v154 builds on, and that v154's record marks as done.
             if migration.version == EMAIL_KEY_VERSION {
                 crate::email_backfill::run(db).await?;
+            }
+            // Likewise for v158, whose own statements stay additive (#729):
+            // they run here first, so that the update has the column to fill,
+            // and again below, where they change nothing.
+            if migration.version == USERNAME_FOLD_VERSION {
+                retry_on_write_conflict(|| async {
+                    db.query(format!("{}{USERNAME_FOLD_BACKFILL}", migration.sql))
+                        .await?
+                        .check()
+                })
+                .await?;
             }
 
             // Wrap the schema DDL and the version-record CREATE in a single
@@ -6973,6 +6989,29 @@ DEFINE FIELD IF NOT EXISTS family_id ON TABLE oauth2_refresh_token TYPE option<s
 DEFINE INDEX IF NOT EXISTS idx_refresh_token_family ON TABLE oauth2_refresh_token FIELDS tenant_id, family_id;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v158 — TA-02: a user name is found in every letter case
+// -----------------------------------------------------------------------
+//
+// SCIM's `userName` is case-insensitive (RFC 7643 §4.1.1). `username_folded`
+// is derived by the schema, so every writer fills it; `USERNAME_FOLD_BACKFILL`
+// fills it for the rows that are there, before the version is recorded. The
+// index is not unique: accounts may already share a name but for case, and
+// keep working. The provisioning writers refuse a taken name themselves.
+const SCHEMA_V158: &str = "\
+DEFINE FIELD IF NOT EXISTS username_folded ON TABLE user TYPE option<string>
+    VALUE string::lowercase(string::trim(username));
+DEFINE INDEX IF NOT EXISTS idx_user_tenant_username_folded ON TABLE user
+    COLUMNS tenant_id, username_folded;
+";
+
+/// The rows from before v158: writing one fills its derived column.
+const USERNAME_FOLD_BACKFILL: &str =
+    "UPDATE user SET username_folded = NONE WHERE username_folded = NONE RETURN NONE";
+
+/// The migration that needs the rows filled.
+const USERNAME_FOLD_VERSION: u32 = 158;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9694,8 +9733,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&157),
-            "v157 is the newest migration (TA-08: the family of a refresh token \
+            Some(&158),
+            "v158 is the newest migration (TA-02: the derived `user.username_folded` and \
+             its index, filled for the rows that are there); \
+             v157 was (TA-08: the family of a refresh token \
              without a session, additive, no backfill); \
              v156 was (F-09: the optional `federation_config.callback_url_mode`, additive, no backfill); \
              v155 was (TA-07: the lineage of a grant's \

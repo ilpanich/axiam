@@ -5,7 +5,9 @@ use axiam_auth::policy::check_complexity;
 use axiam_core::error::AxiamError;
 use axiam_core::models::email_address::{EmailSource, validate_email_format};
 use axiam_core::models::settings::PasswordPolicy;
-use axiam_core::models::user::{CreateUser, UpdateUser, User, UserStatus};
+use axiam_core::models::user::{
+    CreateUser, UpdateUser, User, UserStatus, drop_provisioned_metadata,
+};
 use axiam_core::repository::{PaginatedResult, Pagination, UserRepository};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -365,6 +367,12 @@ pub async fn get<C: Connection + Clone>(
 }
 
 /// `PUT /api/v1/users/{user_id}`
+///
+/// `metadata` is merged into the stored object (RFC 7386): an absent key keeps
+/// its value, `null` removes it. On the own account the keys a provisioning
+/// source writes (`scim`, `oidc`, `federation_config_id`, `external_subject`,
+/// `provisioned_by`) are ignored, and `username` cannot be changed once SCIM or
+/// a directory serves the tenant.
 #[utoipa::path(
     put,
     path = "/api/v1/users/{user_id}",
@@ -373,7 +381,7 @@ pub async fn get<C: Connection + Clone>(
     request_body = UpdateUserRequest,
     responses(
         (status = 200, description = "User updated. When the email changes (by the user or by an administrator) the new address is sent the verification mail and stays unverified (and receives no password reset) until its link is followed; the previous, verified address is sent an email-change notice", body = UserResponse),
-        (status = 400, description = "`validation_error`, including a self-service email change without `current_password`, and `status: Deleted` or `status: Anonymized`, which only a deletion or an erasure sets"),
+        (status = 400, description = "`validation_error`, including a self-service email change without `current_password`, a change of one's own `username` in a tenant served by SCIM or a directory, a `metadata` that is no object, and `status: Deleted` or `status: Anonymized`, which only a deletion or an erasure sets"),
         (status = 401, description = "A self-service email change with a wrong `current_password`"),
         (status = 403, description = "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"),
         (status = 404, description = "User not found"),
@@ -429,20 +437,37 @@ pub async fn update<C: Connection + Clone>(
     //    mark the address unverified so it cannot be used until re-verified.
     let effective_status = if self_update { None } else { req.status };
 
-    // Load the current email to detect email changes on self-update. The write
-    // comes later, so an address somebody else changes in between can be written
-    // back without the password (S4-AB12). It then ends unverified and gets no
-    // reset mail, so nobody gains the account by it.
-    let email_changed_for_self = if self_update {
-        if let Some(ref new_email) = req.email {
-            let current = state.user_repo.get_by_id(scope, target_id).await?;
-            new_email != &current.email
-        } else {
-            false
-        }
+    // Load the current row to detect email and username changes on
+    // self-update. The write comes later, so an address somebody else changes in
+    // between can be written back without the password (S4-AB12). It then ends
+    // unverified and gets no reset mail, so nobody gains the account by it.
+    let own = if self_update && (req.email.is_some() || req.username.is_some()) {
+        Some(state.user_repo.get_by_id(scope, target_id).await?)
     } else {
-        false
+        None
     };
+    let email_changed_for_self = own
+        .as_ref()
+        .zip(req.email.as_ref())
+        .is_some_and(|(current, new)| *new != current.email);
+
+    // TA-02 (V-07): SCIM and a directory match people by `username`, so once
+    // either serves the tenant nobody chooses the own. Refused, not ignored: a
+    // rename is deliberate, and a client that repeats the name it read changes
+    // nothing.
+    if own
+        .as_ref()
+        .zip(req.username.as_ref())
+        .is_some_and(|(current, new)| *new != current.username)
+        && state.user_repo.is_provisioned_tenant(scope).await?
+    {
+        return Err(AxiamError::Validation {
+            message: "username: this tenant's accounts are provisioned by SCIM or a \
+                      directory, so you cannot change your own username; ask an administrator"
+                .into(),
+        }
+        .into());
+    }
 
     // SB-08 (audit lead N1; maintainer decision D-1): the email is the address
     // a password reset is mailed to, so changing one's own is a change to how
@@ -459,11 +484,19 @@ pub async fn update<C: Connection + Clone>(
         .await?;
     }
 
+    // TA-02 (V-07): on the own account the keys a provisioning source writes
+    // stay as stored. Dropped, not refused: a client may send back the whole
+    // object it read.
+    let mut metadata = req.metadata;
+    if self_update && let Some(patch) = metadata.as_mut() {
+        drop_provisioned_metadata(patch);
+    }
+
     let mut input = UpdateUser {
         username: req.username,
         email: req.email,
         status: effective_status,
-        metadata: req.metadata,
+        metadata,
         // SEC-050: on email change by self, clear email_verified_at so the
         // new address must be re-verified before it is considered valid.
         email_verified_at: if email_changed_for_self {

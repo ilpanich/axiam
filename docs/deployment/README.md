@@ -1941,6 +1941,15 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 - **Account-lock reports and SCIM.** A reported account is pushed to outbound SCIM targets as soon as it is
   locked, and deactivated there. **Act** if a downstream application relied on the account staying active
   until a reviewer had decided.
+
+- **Provisioned attributes.** `PUT /api/v1/users/{id}` now merges `metadata` instead of replacing it: an
+  absent key stays, `null` removes it. On their own account a person can no longer write `scim`, `oidc`,
+  `federation_config_id`, `external_subject` or `provisioned_by` (ignored), nor change the `username` once the
+  tenant has SCIM or a directory (`400`). SCIM compares `userName` without letter case (schema v158) and
+  answers `409` for a name another account holds, as username or address. **Act** if a client removes keys by
+  leaving them out (send `null`), or lets people rename themselves in such a tenant; and look for accounts
+  whose `metadata.scim` or `username` the holder may have set before the upgrade, which are kept as they are.
+
 - **Compressed request bodies are refused.** A REST request whose `Content-Encoding` is not `identity` gets
   `415`. **Act** if a client, a SCIM provider or a gateway in front of AXIAM compresses request bodies:
   turn that off. Responses were not compressed before and are not now.

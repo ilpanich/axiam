@@ -633,7 +633,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
           ["Groups", "Full CRUD plus PATCH, including membership."],
           [
             "Filtering",
-            "`userName eq \"...\"` on Users, `externalId eq \"...\"` on Users and Groups, and paging with `startIndex` / `count`.",
+            "`userName eq \"...\"` on Users, `externalId eq \"...\"` on Users and Groups, and paging with `startIndex` / `count`. `userName` is compared without letter case, and a person cannot set their own `externalId` or, once the tenant is provisioned, change their own username.",
           ],
           [
             "PATCH operations",

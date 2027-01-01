@@ -2380,7 +2380,7 @@ pub(crate) mod tests {
     use std::str::FromStr;
     use std::sync::Mutex;
 
-    use axiam_core::models::user::UserStatus;
+    use axiam_core::models::user::{CollisionAttribute, IdentityCollision, UserStatus};
 
     /// Config repo that returns a preset config (or NotFound if `None`).
     pub(crate) struct MapConfigRepo {
@@ -2597,6 +2597,25 @@ pub(crate) mod tests {
         }
     }
     impl UserRepository for RecordingUserRepo {
+        async fn find_identity_collision(
+            &self,
+            _: Uuid,
+            names: &[String],
+        ) -> axiam_core::error::AxiamResult<Option<IdentityCollision>> {
+            let named = |held: &str| names.iter().any(|n| n.eq_ignore_ascii_case(held));
+            Ok(self
+                .taken
+                .iter()
+                .find(|(name, email)| named(name) || named(email))
+                .map(|(name, _)| IdentityCollision {
+                    user_id: Uuid::new_v4(),
+                    attribute: if named(name) {
+                        CollisionAttribute::Username
+                    } else {
+                        CollisionAttribute::Email
+                    },
+                }))
+        }
         async fn create(&self, input: CreateUser) -> axiam_core::error::AxiamResult<User> {
             self.create_with_id(Uuid::new_v4(), input).await
         }
@@ -2797,6 +2816,45 @@ pub(crate) mod tests {
         let links = svc.federation_link_repo.created.lock().unwrap();
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].user_id, user.id);
+    }
+
+    /// TA-02: a mapped username that is another account's address, in any
+    /// letter case, would take that person's sign-in by address: the sign-in
+    /// looks names up first. The newcomer gets a variant.
+    #[tokio::test]
+    async fn ta_02_a_mapped_username_that_is_anothers_address_is_not_taken() {
+        let links = RecordingLinkRepo::provisioning();
+        let users = RecordingUserRepo {
+            taken: vec![("bob", "bob@corp.test")],
+            ..RecordingUserRepo::provisioning()
+        };
+        let user = crate::provisioning::Provisioning {
+            link_repo: &links,
+            user_repo: &users,
+            tenant_id: Uuid::new_v4(),
+            config_id: Uuid::new_v4(),
+            external_subject: "nid-1",
+        }
+        .link_or_create(
+            crate::provisioning::NewAccount {
+                user_id: Uuid::new_v4(),
+                username: "Bob@corp.test".into(),
+                email: "mallory@corp.test".into(),
+                link_email: None,
+                person: None,
+                transient_subject: false,
+                metadata: serde_json::json!({}),
+            },
+            &NewAccountGate::open(),
+        )
+        .await
+        .expect("provisioned")
+        .user;
+        assert!(
+            user.username.starts_with("Bob@corp.test-"),
+            "got {}",
+            user.username
+        );
     }
 
     /// An address that has an account is the clear refusal OIDC gives. Nothing

@@ -377,6 +377,15 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-02 — Protect the attributes SCIM matches on
 
+> **EXECUTED 2027-01-01.** Self updates ignore `PROVISIONED_METADATA_KEYS` (axiam-core) and refuse a rename (400) in a
+> provisioned tenant (enabled directory, working SCIM token, or an account either wrote). `PUT` merges `metadata`
+> (RFC 7386) in the write's transaction, for every writer (H1, N-100, N-101). SCIM `userName` without case (v158, not
+> unique); a name that is another's username or address is refused, federation takes a variant (N-072, N-102).
+> Failed before: eight `ta_02_*` in `scim_match_key_protection_test` (keys written; rename 200; `externalId` null
+> after an edit; one of four concurrent writes kept; `userName eq` 0; foreign address 201) and
+> `ta_02_a_mapped_username_that_is_anothers_address_is_not_taken`.
+> N-099 follows from the ignored keys. Not foreseen: OAuth2-only provisioning is detected from its first account on.
+
 **Origin:** V-07. **Where:** axiam. **Size:** M. **Model:** Sonnet (clear rule at known write paths).
 
 **Do:** A self update may not change `metadata.scim`, `metadata.oidc` or other provisioned keys, on any account. Decide `username` changes by the same rule once SCIM or a directory is active for the tenant. Merge metadata per sub-key instead of replacing the object, also for reactor patches. Compare SCIM `userName` without case (RFC 7643 §4.1.1). Refuse a provisioned username that equals another account's email.

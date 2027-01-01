@@ -409,6 +409,14 @@ pub const USER_COLUMNS: &[UserColumn] = &[
                Not exported: it repeats `email` and says which system wrote it.",
     },
     UserColumn {
+        name: "username_folded",
+        erasure: None,
+        export: None,
+        note: "TA-02 (schema v158): `username` without letter case, which SCIM's \
+               `userName` lookups read. Derived by the schema on every write of \
+               the row, so the erasure's replacement name replaces it too.",
+    },
+    UserColumn {
         name: "email_folded",
         erasure: None,
         export: None,

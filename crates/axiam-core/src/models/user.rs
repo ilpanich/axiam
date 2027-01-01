@@ -482,6 +482,10 @@ pub struct UpdateUser {
     #[schema(ignore = true)]
     pub opaque_record: Option<crate::models::opaque::CreateOpaqueCredential>,
     pub status: Option<UserStatus>,
+    /// A **merge patch** (RFC 7386), applied inside the write: an absent key
+    /// keeps the stored value, `null` removes it, objects merge key by key and
+    /// any other value replaces. It must be an object. Concurrent writers
+    /// therefore keep each other's keys (TA-02).
     pub metadata: Option<serde_json::Value>,
     pub mfa_enabled: Option<bool>,
     /// `Some(Some(val))` = set, `Some(None)` = clear, `None` = no change.
@@ -710,6 +714,29 @@ fn scim_photo(metadata: &serde_json::Value) -> Option<String> {
         .get("value")?
         .as_str()
         .map(str::to_owned)
+}
+
+/// The top-level `metadata` keys a provisioning source writes, which a person
+/// therefore does not write on the own account (TA-02, V-07): SCIM matches on
+/// `scim.externalId`, `scim` and `oidc` are the profile asserted to relying
+/// parties (directory sync writes `oidc.name`), and the last three record
+/// where a federated sign-in created the account.
+pub const PROVISIONED_METADATA_KEYS: [&str; 5] = [
+    SCIM_METADATA_KEY,
+    OIDC_METADATA_KEY,
+    "federation_config_id",
+    "external_subject",
+    "provisioned_by",
+];
+
+/// Remove [`PROVISIONED_METADATA_KEYS`] from a `metadata` patch
+/// ([`UpdateUser::metadata`]), so that the stored values stay.
+pub fn drop_provisioned_metadata(patch: &mut serde_json::Value) {
+    if let Some(object) = patch.as_object_mut() {
+        for key in PROVISIONED_METADATA_KEYS {
+            object.remove(key);
+        }
+    }
 }
 
 /// The OIDC Core §5.1 claims the `profile` scope promises, as AXIAM holds them.

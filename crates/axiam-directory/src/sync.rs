@@ -1639,19 +1639,8 @@ where
                 .and_then(|oidc| oidc.get("name"))
                 .and_then(serde_json::Value::as_str);
             if current != Some(name) {
-                let mut metadata = if user.metadata.is_object() {
-                    user.metadata.clone()
-                } else {
-                    serde_json::json!({})
-                };
-                if !metadata
-                    .get("oidc")
-                    .is_some_and(serde_json::Value::is_object)
-                {
-                    metadata["oidc"] = serde_json::json!({});
-                }
-                metadata["oidc"]["name"] = serde_json::Value::String(name.to_string());
-                update.metadata = Some(metadata);
+                // A merge patch: every other key of `metadata` stays (TA-02).
+                update.metadata = Some(serde_json::json!({ "oidc": { "name": name } }));
                 fields.push("display_name");
             }
         }

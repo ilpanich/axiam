@@ -1940,6 +1940,13 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
         }
     }
     impl UserRepository for StubUserRepo {
+        async fn find_identity_collision(
+            &self,
+            _: Uuid,
+            _: &[String],
+        ) -> AxiamResult<Option<axiam_core::models::user::IdentityCollision>> {
+            Ok(None)
+        }
         async fn create(&self, input: CreateUser) -> AxiamResult<User> {
             self.create_with_id(Uuid::new_v4(), input).await
         }

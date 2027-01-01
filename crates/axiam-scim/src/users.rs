@@ -464,18 +464,15 @@ pub async fn list<C: Connection + Clone>(
     let filter = crate::filter::parse_eq_filter(&raw_filter, &["username", "externalid"])?;
     match filter.attr.as_str() {
         "username" => {
-            let (items, total) = match state
+            let found = state
                 .user_repo
-                .get_by_username(user.tenant_id(), &filter.value)
-                .await
-            {
-                Ok(u) if offset == 0 && limit > 0 => (vec![u], 1),
-                Ok(_) => (vec![], 1),
-                Err(AxiamError::NotFound { .. }) => (vec![], 0),
-                Err(e) => return Err(e.into()),
-            };
-            let resources: Vec<ScimUser> = items
+                .find_by_user_name(user.tenant_id(), &filter.value)
+                .await?;
+            let total = found.len() as u64;
+            let resources: Vec<ScimUser> = found
                 .iter()
+                .skip(offset as usize)
+                .take(limit as usize)
                 .map(|u| ScimUser::from_user(u, &http_req))
                 .collect();
             Ok(HttpResponse::Ok().json(ScimListResponse::new(resources, total, start_index)))
@@ -566,6 +563,9 @@ pub async fn get<C: Connection + Clone>(
         .await?;
     Ok(HttpResponse::Ok().json(ScimUser::from_user(&target, &http_req)))
 }
+
+/// The keys of `metadata.scim` this module writes.
+const SCIM_NAME_FIELDS: [&str; 4] = ["externalId", "givenName", "familyName", "formatted"];
 
 fn build_scim_metadata(external_id: &Option<String>, name: &Option<ScimNameInput>) -> Value {
     let mut metadata = json!({});
@@ -671,6 +671,7 @@ pub async fn create<C: Connection + Clone>(
     )
     .await?;
     validate_email_format(&input.email)?;
+    refuse_taken_user_name(&state, user.tenant_id(), &input.username, None).await?;
 
     // Mirrors handlers::users::create exactly (axiam-api-rest): the
     // Art. 7 proof-of-consent row is written in the SAME transaction as the
@@ -775,6 +776,40 @@ fn vouches_for(caller: &ScimPrincipal, id: Uuid) -> Option<EmailSource> {
     (caller.user_id() != id).then_some(EmailSource::Scim)
 }
 
+/// TA-02: `409` `uniqueness` when another account holds `name`, as its username
+/// in any letter case (RFC 7643 §4.1.1) or as its address: the sign-in looks
+/// usernames up first, so such a name would take that person's sign-in by
+/// address. `account` is the one being renamed, if any.
+async fn refuse_taken_user_name<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    name: &str,
+    account: Option<Uuid>,
+) -> Result<(), ScimError> {
+    let names = [name.to_owned()];
+    let collision = match account {
+        Some(id) => {
+            state
+                .user_repo
+                .find_identity_collision_excluding(tenant_id, &names, id)
+                .await?
+        }
+        None => {
+            state
+                .user_repo
+                .find_identity_collision(tenant_id, &names)
+                .await?
+        }
+    };
+    match collision {
+        Some(_) => Err(AxiamError::AlreadyExists {
+            entity: "user".into(),
+        }
+        .into()),
+        None => Ok(()),
+    }
+}
+
 /// N-047: `400` for an address that is none, unless it is the one the account
 /// already has: a sync repeats it.
 fn refuse_malformed_change(current: &User, address: &str) -> Result<(), ScimError> {
@@ -861,24 +896,28 @@ pub async fn replace<C: Connection + Clone>(
         ScimError::invalid_value("\"emails\" with at least one entry is required")
     })?;
     refuse_malformed_change(&current, &email)?;
+    // A name the account has is not asked about: a sync repeats it.
+    if req.user_name != current.username {
+        refuse_taken_user_name(&state, user.tenant_id(), &req.user_name, Some(id)).await?;
+    }
 
-    // PUT is a full replace of the SCIM-visible representation: rebuild the
-    // "scim" metadata sub-object from scratch, but leave any OTHER top-level
-    // metadata key (written by some other feature) exactly as it was.
-    let mut metadata = current.metadata.clone();
-    if let Some(obj) = metadata.as_object_mut() {
-        obj.remove("scim");
+    // PUT is a full replace of the SCIM-visible representation: every key of
+    // the "scim" sub-object that the request does not give is removed, and no
+    // other top-level key of `metadata` is written.
+    let mut scim = serde_json::Map::new();
+    let stored = current.metadata.get("scim").and_then(Value::as_object);
+    for field in SCIM_NAME_FIELDS.iter().copied().chain(
+        stored
+            .into_iter()
+            .flat_map(|s| s.keys().map(String::as_str)),
+    ) {
+        scim.insert(field.to_owned(), Value::Null);
     }
-    let scim_fields = build_scim_metadata(&req.external_id, &req.name);
-    if let Some(scim_obj) = scim_fields.get("scim") {
-        if !metadata.is_object() {
-            metadata = json!({});
-        }
-        metadata
-            .as_object_mut()
-            .expect("just ensured object above")
-            .insert("scim".to_string(), scim_obj.clone());
+    let mut built = build_scim_metadata(&req.external_id, &req.name);
+    if let Some(Value::Object(given)) = built.get_mut("scim") {
+        scim.append(given);
     }
+    let metadata = json!({ "scim": scim });
 
     let status = if req.active {
         UserStatus::Active
@@ -1135,28 +1174,27 @@ fn user_patch_is_noop(u: &UpdateUser) -> bool {
         && address.is_none()
 }
 
-fn apply_user_delta_metadata(current: &Value, delta: &UserPatchDelta) -> Option<Value> {
-    let touches_metadata = delta.external_id.is_some()
-        || delta.given_name.is_some()
-        || delta.family_name.is_some()
-        || delta.formatted.is_some();
-    if !touches_metadata {
-        return None;
-    }
-    let mut metadata = current.clone();
-    if let Some(ext) = &delta.external_id {
-        scim_metadata::set_str(&mut metadata, "externalId", ext.clone());
-    }
-    if let Some(g) = &delta.given_name {
-        scim_metadata::set_str(&mut metadata, "givenName", g.clone());
-    }
-    if let Some(f) = &delta.family_name {
-        scim_metadata::set_str(&mut metadata, "familyName", f.clone());
-    }
-    if let Some(fmt) = &delta.formatted {
-        scim_metadata::set_str(&mut metadata, "formatted", fmt.clone());
-    }
-    Some(metadata)
+/// The `metadata` patch a SCIM PATCH asks for: only the keys it names, `null`
+/// for a removed one, so that a concurrent writer's keys stay.
+fn apply_user_delta_metadata(delta: &UserPatchDelta) -> Option<Value> {
+    let changes = [
+        &delta.external_id,
+        &delta.given_name,
+        &delta.family_name,
+        &delta.formatted,
+    ];
+    let scim: serde_json::Map<String, Value> = SCIM_NAME_FIELDS
+        .iter()
+        .zip(changes)
+        .filter_map(|(field, change)| {
+            let value = change.as_ref()?.clone();
+            Some((
+                (*field).to_owned(),
+                value.map_or(Value::Null, Value::String),
+            ))
+        })
+        .collect();
+    (!scim.is_empty()).then(|| json!({ "scim": scim }))
 }
 
 /// `PATCH /scim/v2/Users/{id}` (RFC 7644 §3.5.2) — op subset in
@@ -1212,6 +1250,11 @@ pub async fn patch<C: Connection + Clone>(
     if let Some(address) = &delta.email {
         refuse_malformed_change(&current, address)?;
     }
+    if let Some(name) = &delta.username
+        && *name != current.username
+    {
+        refuse_taken_user_name(&state, user.tenant_id(), name, Some(id)).await?;
+    }
 
     let update = UpdateUser {
         username: delta.username.clone(),
@@ -1224,7 +1267,7 @@ pub async fn patch<C: Connection + Clone>(
                 UserStatus::Inactive
             }
         }),
-        metadata: apply_user_delta_metadata(&current.metadata, &delta),
+        metadata: apply_user_delta_metadata(&delta),
         password_hash,
         // W7 — `None` when the PATCH said nothing about the attribute, which
         // is the whole difference between PATCH and PUT: a partial update
@@ -1639,7 +1682,7 @@ mod tests {
             active: Some(false),
             ..Default::default()
         };
-        assert!(apply_user_delta_metadata(&serde_json::json!({}), &delta).is_none());
+        assert!(apply_user_delta_metadata(&delta).is_none());
     }
 
     #[test]
@@ -1652,7 +1695,7 @@ mod tests {
             ..Default::default()
         };
 
-        let metadata = apply_user_delta_metadata(&serde_json::json!({}), &delta)
+        let metadata = apply_user_delta_metadata(&delta)
             .expect("a delta naming SCIM name fields must write metadata");
 
         assert_eq!(

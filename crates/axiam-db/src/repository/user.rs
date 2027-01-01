@@ -932,29 +932,29 @@ impl<C: Connection> SurrealUserRepository<C> {
         if folded.is_empty() {
             return Ok(None);
         }
-        // Every status, tombstones included. The scan is bounded by the
-        // tenant (the first column of both unique indexes) and runs once per
-        // first-ever directory login or per changed directory attribute, never
-        // per sign-in.
+        // Every status, tombstones included. One indexed probe per column
+        // (v153, v158); the username first, which is what is reported.
+        let excluded = "($exclude = NONE OR meta::id(id) != $exclude)";
         let mut result = self
             .db
             .current()
-            .query(
-                "SELECT meta::id(id) AS record_id, \
-                        string::lowercase(username) IN $names AS by_username \
-                 FROM user \
-                 WHERE tenant_id = $tenant_id \
-                   AND ($exclude = NONE OR meta::id(id) != $exclude) \
-                   AND (string::lowercase(username) IN $names \
-                        OR string::lowercase(email) IN $names) \
-                 LIMIT 1",
-            )
+            .query(format!(
+                "SELECT meta::id(id) AS record_id, true AS by_username FROM user \
+                 WHERE tenant_id = $tenant_id AND username_folded IN $names \
+                   AND {excluded} LIMIT 1; \
+                 SELECT meta::id(id) AS record_id, false AS by_username FROM user \
+                 WHERE tenant_id = $tenant_id AND email_folded IN $names \
+                   AND {excluded} LIMIT 1"
+            ))
             .bind(("tenant_id", tenant_id.to_string()))
             .bind(("names", folded))
             .bind(("exclude", exclude.map(|id| id.to_string())))
             .await
             .map_err(DbError::from)?;
-        let rows: Vec<CollisionRow> = result.take(0).map_err(DbError::from)?;
+        let mut rows: Vec<CollisionRow> = result.take(0).map_err(DbError::from)?;
+        if rows.is_empty() {
+            rows = result.take(1).map_err(DbError::from)?;
+        }
         let Some(row) = rows.into_iter().next() else {
             return Ok(None);
         };
@@ -1005,6 +1005,22 @@ impl<C: Connection> SurrealUserRepository<C> {
         rand::rng().fill_bytes(&mut bytes);
         let secret = zeroize::Zeroizing::new(hex::encode(bytes));
         self.stored_hash(&secret).await
+    }
+}
+
+/// A metadata patch as `MERGE` reads it: a `null` member becomes `NONE`, which
+/// removes the key. Arrays are replaced whole and keep their values.
+fn merge_value(patch: surrealdb_types::Value) -> surrealdb_types::Value {
+    use surrealdb_types::Value;
+    match patch {
+        Value::Null => Value::None,
+        Value::Object(mut object) => {
+            for value in object.values_mut() {
+                *value = merge_value(std::mem::take(value));
+            }
+            Value::Object(object)
+        }
+        other => other,
     }
 }
 
@@ -1168,6 +1184,63 @@ impl<C: Connection> SurrealUserRepository<C> {
             total,
             offset: pagination.offset,
             limit: pagination.limit,
+        })
+    }
+
+    /// The accounts a SCIM `userName eq` names: compared without letter case
+    /// (RFC 7643 §4.1.1), deleted ones left out. Accounts from before a name
+    /// was one in every case may share it: the exact spelling then names only
+    /// its own account.
+    pub async fn find_by_user_name(&self, tenant_id: Uuid, name: &str) -> AxiamResult<Vec<User>> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT meta::id(id) AS record_id, * FROM user \
+                 WHERE tenant_id = $tenant_id AND username_folded = $name \
+                   AND status != 'Deleted' \
+                 ORDER BY record_id ASC",
+            )
+            .bind(("tenant_id", tenant_id.to_string()))
+            .bind(("name", fold_email(name)))
+            .await
+            .map_err(DbError::from)?;
+        let mut rows: Vec<UserRowWithId> = result.take(0).map_err(DbError::from)?;
+        if let Some(exact) = rows.iter().position(|row| row.username == name) {
+            rows = vec![rows.swap_remove(exact)];
+        }
+        Ok(rows
+            .into_iter()
+            .map(UserRowWithId::try_into_user)
+            .collect::<Result<Vec<_>, DbError>>()?)
+    }
+
+    /// Whether the tenant's user names are the business of a provisioning
+    /// source, so that nobody renames the own account (TA-02): it has an
+    /// enabled directory, a SCIM token that works, or an account that SCIM or
+    /// a directory wrote.
+    pub async fn is_provisioned_tenant(&self, tenant_id: Uuid) -> AxiamResult<bool> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "RETURN \
+                    array::len((SELECT VALUE id FROM directory_config \
+                        WHERE tenant_id = $tenant_id AND enabled = true LIMIT 1)) > 0 \
+                    OR array::len((SELECT VALUE id FROM scim_token \
+                        WHERE tenant_id = $tenant_id AND revoked_at = NONE \
+                          AND expires_at > time::now() LIMIT 1)) > 0 \
+                    OR array::len((SELECT VALUE id FROM user \
+                        WHERE tenant_id = $tenant_id \
+                          AND (metadata.scim != NONE OR directory_external_id != NONE \
+                               OR email_provenance.source = 'scim') LIMIT 1)) > 0",
+            )
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?;
+        let provisioned: Option<bool> = result.take(0).map_err(DbError::from)?;
+        provisioned.ok_or_else(|| {
+            DbError::Migration("the provisioning check gave no answer".into()).into()
         })
     }
 }
@@ -1377,6 +1450,11 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 });
             }
         }
+        if input.metadata.as_ref().is_some_and(|m| !m.is_object()) {
+            return Err(AxiamError::Validation {
+                message: "metadata must be a JSON object".into(),
+            });
+        }
         let updated = crate::helpers::retry_on_write_conflict(|| async {
             let input = input.clone();
             let id_str = id.to_string();
@@ -1445,9 +1523,6 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             }
             if input.status.as_ref().is_some_and(|s| !s.shuts_out()) {
                 sets.push(&spends_withdrawal);
-            }
-            if input.metadata.is_some() {
-                sets.push("metadata = $metadata");
             }
             if input.mfa_enabled.is_some() {
                 sets.push("mfa_enabled = $mfa_enabled");
@@ -1558,6 +1633,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             // the request already parked as `Inactive` unchanged — survives the
             // cancel instead of being replaced by the older status.
             let writes_status = input.status.is_some();
+            let writes_metadata = input.metadata.is_some();
             let reviewed_unlock = input.resolves_lock_report.is_some();
             // H-147: a status that shuts the account out takes its pending
             // password-reset link with it, for every writer of the status. A
@@ -1583,6 +1659,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             let (query, update_slot) = if email_changes
                 || rotates_hash
                 || writes_status
+                || writes_metadata
                 || holds_identity
                 || reviewed_unlock
                 || !kept.is_empty()
@@ -1718,6 +1795,18 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                     ));
                     slot += 3;
                 }
+                if writes_metadata {
+                    // TA-02: `MERGE` is deep, removes a key set to `NONE` and
+                    // merges into the row this transaction holds, so that no
+                    // writer replaces the object from an earlier read. Before
+                    // the `SET`, which then returns the merged row.
+                    q.push_str(&format!(
+                        "UPDATE type::record('user', $id) MERGE {{ metadata: $metadata }} \
+                             WHERE tenant_id = $tenant_id \
+                               AND status NOT IN {TOMBSTONE_STATUSES} RETURN NONE; "
+                    ));
+                    slot += 1;
+                }
                 q.push_str(&update);
                 q.push_str("; ");
                 if email_changes {
@@ -1821,7 +1910,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 builder = builder.bind(("requested_status", status_to_string(status).to_string()));
             }
             if let Some(metadata) = input.metadata {
-                builder = builder.bind(("metadata", metadata));
+                builder = builder.bind(("metadata", merge_value(metadata.into_value())));
             }
             if let Some(mfa_enabled) = input.mfa_enabled {
                 builder = builder.bind(("mfa_enabled", mfa_enabled));

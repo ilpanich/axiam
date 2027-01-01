@@ -201,9 +201,17 @@ where
                 if let Some(existing) = self.linked_account().await? {
                     return Ok(existing);
                 }
-                self.user_repo
-                    .create_with_id(user_id, create_user.clone())
-                    .await
+                if create_user.username != candidate
+                    && self.username_in_use(&create_user.username).await?
+                {
+                    Err(AxiamError::AlreadyExists {
+                        entity: "user".into(),
+                    })
+                } else {
+                    self.user_repo
+                        .create_with_id(user_id, create_user.clone())
+                        .await
+                }
             };
             match created {
                 Ok(user) => break user,
@@ -286,19 +294,17 @@ where
         }
     }
 
-    /// Whether `username` is already an account's.
+    /// Whether `username` is taken: another account's, in any letter case, or
+    /// another account's address, which a sign-in by that address would then
+    /// resolve to (TA-02, N-072).
     async fn username_in_use(&self, username: &str) -> Result<bool, FederationError> {
-        match self
-            .user_repo
-            .get_by_username(self.tenant_id, username)
+        self.user_repo
+            .find_identity_collision(self.tenant_id, &[username.to_owned()])
             .await
-        {
-            Ok(_) => Ok(true),
-            Err(AxiamError::NotFound { .. }) => Ok(false),
-            Err(e) => Err(FederationError::ProvisioningFailed(format!(
-                "Failed to look up the username: {e}"
-            ))),
-        }
+            .map(|collision| collision.is_some())
+            .map_err(|e| {
+                FederationError::ProvisioningFailed(format!("Failed to look up the username: {e}"))
+            })
     }
 
     /// Record that a just-provisioned account came from a federated sign-in

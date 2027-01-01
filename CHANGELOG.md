@@ -40,6 +40,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and releases expired entries once a minute; until now any signed-in user could make it hold gigabytes. An
   AMQP authorization request or audit event above 64 KiB is dead-lettered unread. A sign-in name above
   256 bytes is answered as an unknown user and is not remembered.
+- A person can no longer preset the attributes SCIM matches on. On the own account,
+  `PUT /api/v1/users/{id}` ignores the `metadata` keys a provisioning source writes (`scim`, `oidc`,
+  `federation_config_id`, `external_subject`, `provisioned_by`) and refuses a `username` change (`400`) in a
+  tenant served by SCIM or a directory. `metadata` is now merged inside the write for every caller (an absent
+  key stays, `null` removes), so an administrator's edit, a reactor's patch and concurrent writers no longer
+  drop `externalId` or each other's keys. SCIM treats `userName` without letter case and refuses one that is
+  another account's username or address; a federated sign-in takes a variant instead
+  ([upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100)).
 - A password sign-in no longer holds one of the process-wide password-hashing permits while a tenant's reactor
   answers. A few sign-ins of one tenant with a slow or absent reactor took every permit, so password sign-ins,
   changes and resets of all tenants answered `503`. A password change or reset, gRPC `ValidateCredentials` and CA

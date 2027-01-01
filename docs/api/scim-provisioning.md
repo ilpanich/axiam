@@ -62,6 +62,27 @@ stores the handful of SCIM-only fields (`externalId`, `name.givenName`,
 column both models already have, under a `"scim"` sub-key that never
 collides with metadata some other feature writes.
 
+A SCIM write changes only these keys (`PUT` replaces the `"scim"` object, `PATCH`
+the keys it names); the rest of `metadata` stays.
+
+### What SCIM matches on is not the account holder's to set
+
+A provisioning client finds a person by `userName` or `externalId`.
+
+- `userName` is compared without letter case (RFC 7643 §4.1.1), in the filter and
+  for uniqueness. A `userName` that another account holds, as its username or its
+  e-mail address, is answered `409` `uniqueness`. Accounts that already differ
+  only in case keep working: the exact spelling finds its own account, any other
+  finds both.
+- On the own account, `PUT /api/v1/users/{id}` ignores `metadata.scim`,
+  `metadata.oidc`, `metadata.federation_config_id`, `metadata.external_subject`
+  and `metadata.provisioned_by`.
+- Nobody changes the own `username` once the tenant has an enabled directory, a
+  SCIM token that is neither revoked nor expired, or an account that SCIM or a
+  directory wrote. A client that signs in with OAuth2 only is therefore seen from
+  its first provisioned account on; issue a SCIM token before that if the rule
+  has to hold earlier.
+
 | SCIM attribute | AXIAM field |
 |---|---|
 | `User.userName` | `User.username` |

@@ -68,6 +68,9 @@ event's allow-list. Seven events are interceptable (§22.5; the two `network.*` 
 | `network.pre_profile_write` | yes | no | `fail_closed` |
 | `network.pre_segment_write` | yes | no | `fail_closed` |
 
+On `user.pre_update` a `metadata.` patch is merged into the stored `metadata`,
+as the request itself is: keys that neither of them names stay.
+
 **Where `token.pre_issue` and `login.post_auth` fire.** `token.pre_issue` runs
 whenever AXIAM mints an access token:
 

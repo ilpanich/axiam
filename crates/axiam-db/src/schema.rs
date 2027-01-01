@@ -823,10 +823,19 @@ static MIGRATIONS: &[Migration] = &[
         name: "user_name_without_case",
         sql: SCHEMA_V158,
     },
+    Migration {
+        version: ERASED_AUDIT_VERSION,
+        name: "erased_accounts_audit_identifiers",
+        sql: SCHEMA_V159,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
 const EMAIL_KEY_VERSION: u32 = 154;
+
+/// The migration that records that the audit log's rows about accounts erased
+/// earlier have been cleaned up (TA-14).
+const ERASED_AUDIT_VERSION: u32 = 159;
 
 // -----------------------------------------------------------------------
 // Schema v1 — initial table definitions
@@ -3206,6 +3215,9 @@ async fn apply_pending_migrations<C: Connection>(db: &Surreal<C>) -> Result<(), 
                         .check()
                 })
                 .await?;
+            }
+            if migration.version == ERASED_AUDIT_VERSION {
+                crate::repository::clear_identifiers_of_erased(db).await?;
             }
 
             // Wrap the schema DDL and the version-record CREATE in a single
@@ -7012,6 +7024,16 @@ const USERNAME_FOLD_BACKFILL: &str =
 /// The migration that needs the rows filled.
 const USERNAME_FOLD_VERSION: u32 = 158;
 
+// -----------------------------------------------------------------------
+// Schema v159 — F-17: the audit log's rows about accounts erased earlier
+// -----------------------------------------------------------------------
+//
+// The work is a data step (`repository::audit::clear_identifiers_of_erased`),
+// run before this is recorded. The statement changes nothing: the table exists.
+const SCHEMA_V159: &str = "\
+DEFINE TABLE IF NOT EXISTS erasure_proof SCHEMAFULL;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7042,6 +7064,14 @@ mod tests {
         }
         assert_eq!(SCHEMA_V152.matches(';').count(), 1);
         assert!(SCHEMA_V152.starts_with("DEFINE FIELD OVERWRITE kind ON TABLE email_template "));
+    }
+
+    /// F-17 — v159 is the record of a data step; its statement changes nothing
+    /// and applies late.
+    #[test]
+    fn v159_is_additive() {
+        assert!(is_additive(SCHEMA_V159));
+        assert_eq!(SCHEMA_V159.matches(';').count(), 1);
     }
 
     /// F-09 — v156 adds one optional field.
@@ -9733,8 +9763,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&158),
-            "v158 is the newest migration (TA-02: the derived `user.username_folded` and \
+            Some(&159),
+            "v159 is the newest migration (F-17: the data step that cleans the audit log up \
+             after earlier erasures; its statement is a no-op); \
+             v158 was (TA-02: the derived `user.username_folded` and \
              its index, filled for the rows that are there); \
              v157 was (TA-08: the family of a refresh token \
              without a session, additive, no backfill); \

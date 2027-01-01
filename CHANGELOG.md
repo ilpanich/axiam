@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- An Art. 17 erasure left identifiers of the erased person in the audit log: `metadata.user_id` and the
+  provider's subject or address in federated sign-in, link and link-offer rows, the directory entry id, the
+  account id in further rows others wrote, and the address of sign-in attempts nobody was signed in for. They
+  are cleared now, and once for accounts erased earlier (schema migration v159). Downloading another account's
+  GDPR export is decided by the caller's grants in the tenant the export is in, not in the tenant selected with
+  `X-Axiam-Tenant`.
 - **Breaking.** A directory (LDAP / Active Directory) account must send its directory password as
   `current_password` to register a passkey or security key or to confirm a TOTP authenticator, the first
   factor included. Until now its first factor was enrolled on the session alone, so whoever held a hijacked

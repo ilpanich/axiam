@@ -2440,6 +2440,10 @@ pub trait AuditLogRepository: Send + Sync {
     /// - `ip_address` → NULL
     /// - known PII metadata keys (`email`, `username`, `name`, etc.) → `[redacted]`
     /// - `resource_id` → nil UUID where it equals `user_id`
+    /// - in rows that name the subject in their metadata, whoever the actor is:
+    ///   its account id → nil UUID, and what other systems call it (provider
+    ///   subject or address, directory entry id) removed, with the address of a
+    ///   sign-in nobody was signed in for
     ///
     /// The scrub covers every tenant of the organization `tenant_id` belongs to
     /// (an organization principal's rows land in the tenant it acted in), and

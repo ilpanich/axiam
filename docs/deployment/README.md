@@ -1938,6 +1938,12 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 
 ## Upgrading from 1.9.0 to 1.10.0
 
+- **Erasure and the audit log.** An Art. 17 erasure now also takes the person's account id, provider subject,
+  provider address, directory entry id and sign-in address out of audit rows that name them, and the first
+  start of 1.10.0 does so once for accounts erased before (no row is deleted; on a large log with many
+  erasures that start takes longer). **Act** if you export or forward audit logs: copies made before keep the
+  identifiers. **Act** if you upgrade replica by replica: an erasure that a 1.9.0 replica runs after the
+  clean-up leaves them, so stop those replicas first.
 - **Account-lock reports and SCIM.** A reported account is pushed to outbound SCIM targets as soon as it is
   locked, and deactivated there. **Act** if a downstream application relied on the account staying active
   until a reviewer had decided.

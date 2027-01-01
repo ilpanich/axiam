@@ -27,18 +27,204 @@ use axiam_core::id::new_id;
 use axiam_core::models::audit::{ActorType, AuditLogEntry, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::repository::{AuditLogFilter, AuditLogRepository, PaginatedResult, Pagination};
 use chrono::{DateTime, Utc};
-use serde_json::json;
+use std::collections::BTreeMap;
 use surrealdb::Connection;
 use surrealdb_types::{RecordId, SurrealValue};
 use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{CountRow, paginate, take_first_or_not_found};
+use crate::helpers::{CountRow, paginate, retry_on_write_conflict, take_first_or_not_found};
 
 // ---------------------------------------------------------------------------
 // Row structs
 // ---------------------------------------------------------------------------
+
+/// The metadata keys whose value is an account id: set to the nil UUID where it
+/// is the erased person's.
+const ERASED_ID_KEYS: &[&str] = &[
+    "user_id",
+    "subject_id",
+    "queried_subject",
+    "actor_id",
+    "existing_user_id",
+    "created_by",
+    "exported_by",
+];
+
+/// The metadata keys holding what another system calls the person (a provider's
+/// subject or address, a directory entry): removed from the rows about them.
+const ERASED_EXTERNAL_KEYS: &[&str] = &[
+    "external_subject",
+    "external_account",
+    "directory_external_id",
+];
+
+/// The metadata keys redacted in the subject's own rows and in the rows that
+/// name them in `user_id`.
+const ERASED_PII_KEYS: &[&str] = &["email", "username", "name", "display_name", "phone"];
+
+/// Every metadata key the Art. 17 erasure clears. A producer that records
+/// another identifier of a person must get it cleared and listed here;
+/// `audit_erasure_sources_test` reads the sources and fails until it is.
+#[doc(hidden)]
+pub fn erased_metadata_keys() -> Vec<&'static str> {
+    // The first six are named one by one in `ERASE_GRANTEE_SQL` and in the
+    // actor scrub.
+    [
+        &[
+            "forwarded_for_claimed",
+            "client_ip_unverified",
+            "account_id",
+            "grantee",
+            "user",
+            "unrelated_token",
+        ][..],
+        ERASED_ID_KEYS,
+        ERASED_EXTERNAL_KEYS,
+        ERASED_PII_KEYS,
+    ]
+    .concat()
+}
+
+/// Rows that name the account only by `resource_id`, with what the provider
+/// asserted about it (`federation_link_offer`).
+const LINK_OFFER_ACTIONS: &str = "['federation.link_offered', \
+    'federation.link_offer_completed', 'federation.link_offer_declined', \
+    'federation.link_offer_refused']";
+
+/// The statement that clears the identifiers of erased accounts from the rows
+/// that name them, whoever the actor is (F-17).
+///
+/// `$user_ids` are the accounts. `$resources` are the resource ids that stand
+/// for them: their own ids during an erasure, and the nil id for an account
+/// erased earlier, whose resource ids are cleared already. So it must run
+/// before the erasure clears `resource_id`.
+///
+/// A directory sign-in refused before the account existed names only the
+/// directory entry; it is found through the entry id of the account's other
+/// rows. The address is removed from the rows of a sign-in or an offer that
+/// nobody was signed in for: it is the person's. A signed-in actor's address
+/// is the actor's.
+fn erase_identifiers_sql(scope: &str) -> String {
+    let offer = format!("(action IN {LINK_OFFER_ACTIONS} AND resource_id IN $resources)");
+    let refused_entry = "(actor_id = $nil_uuid AND resource_id = NONE \
+        AND metadata.directory_external_id IN $entries)";
+    let named = "metadata.user_id IN $user_ids";
+
+    let mut matches: Vec<String> = ERASED_ID_KEYS
+        .iter()
+        .map(|k| format!("metadata.{k} IN $user_ids"))
+        .collect();
+    matches.push(offer.clone());
+    matches
+        .push("(resource_id IN $resources AND metadata.directory_external_id != NONE)".to_owned());
+    matches.push(refused_entry.to_owned());
+
+    // Each assignment sees the ones before it, so whatever reads a key comes
+    // before the assignment that clears it: `user_id` is last.
+    let mut set = vec![format!(
+        "ip_address = IF actor_id = $nil_uuid AND (\
+             (action = 'federation.native_login' AND {named}) OR {offer} OR {refused_entry}) \
+             THEN NONE ELSE ip_address END"
+    )];
+    let mut clear = |key: &str, when: &str, value: &str| {
+        set.push(format!(
+            "metadata.{key} = IF {when} THEN {value} ELSE metadata.{key} END"
+        ));
+    };
+    clear("external_subject", named, "NONE");
+    clear("external_account", &format!("{named} OR {offer}"), "NONE");
+    clear(
+        "directory_external_id",
+        &format!("{named} OR resource_id IN $resources OR {refused_entry}"),
+        "NONE",
+    );
+    for key in ERASED_PII_KEYS {
+        clear(
+            key,
+            &format!("{named} AND metadata.{key} != NONE"),
+            "'[redacted]'",
+        );
+    }
+    for key in ERASED_ID_KEYS.iter().rev() {
+        clear(key, &format!("metadata.{key} IN $user_ids"), "$nil_uuid");
+    }
+
+    format!(
+        "LET $entries = array::distinct((SELECT VALUE metadata.directory_external_id \
+             FROM audit_log WHERE {scope} AND resource_id IN $resources \
+             AND metadata.directory_external_id != NONE)); \
+         LET $rows = (SELECT VALUE id FROM audit_log WHERE {scope} AND ({})); \
+         UPDATE $rows SET {} RETURN NONE",
+        matches.join(" OR "),
+        set.join(", ")
+    )
+}
+
+/// How many erasures [`clear_identifiers_of_erased`] reads at a time.
+const ERASED_PAGE: usize = 100;
+
+#[derive(Debug, SurrealValue)]
+struct ErasedRow {
+    record_id: String,
+    tenant_id: String,
+    user_id: String,
+}
+
+/// The one-time clean-up for accounts erased before 1.10.0 (TA-14), run by the
+/// schema migration under the startup lease.
+///
+/// Reads the erasures [`ERASED_PAGE`] at a time, from the proofs and from the
+/// accounts whose erasure still owes its record, and clears one statement per
+/// tenant of a page; no audit row is read into the server. Running it again
+/// matches nothing new.
+pub(crate) async fn clear_identifiers_of_erased<C: Connection>(
+    db: &surrealdb::Surreal<C>,
+) -> Result<(), DbError> {
+    let repo = SurrealAuditLogRepository::new(db.clone());
+    let mut after = String::new();
+    let mut erasures = 0usize;
+    loop {
+        // The id is one this table returned; it is part of the range, which
+        // takes no parameter.
+        let from = if after.is_empty() {
+            "erasure_proof".to_owned()
+        } else {
+            format!("erasure_proof:⟨{after}⟩>..")
+        };
+        let mut result = db
+            .query(format!(
+                "SELECT meta::id(id) AS record_id, tenant_id, user_id FROM {from} \
+                 LIMIT {ERASED_PAGE}"
+            ))
+            .await?
+            .check()?;
+        let page: Vec<ErasedRow> = result.take(0)?;
+        let Some(last) = page.last() else { break };
+        after.clone_from(&last.record_id);
+        erasures += page.len();
+        repo.clear_page(&page).await?;
+    }
+    // Anonymized, but cut before the proof was written.
+    let mut result = db
+        .query(
+            "SELECT meta::id(id) AS record_id, tenant_id, meta::id(id) AS user_id FROM user \
+             WHERE erasure_audit_pending != NONE AND status = 'Anonymized'",
+        )
+        .await?
+        .check()?;
+    let pending: Vec<ErasedRow> = result.take(0)?;
+    erasures += pending.len();
+    repo.clear_page(&pending).await?;
+    if erasures > 0 {
+        tracing::info!(
+            erasures,
+            "cleared the audit log's remaining identifiers of accounts erased before"
+        );
+    }
+    Ok(())
+}
 
 /// Query 2b of `pseudonymize_actor` (#808): one `SELECT` over the four
 /// network-role actions, the rows about a reactor's question (S5g-L3) and the
@@ -459,6 +645,59 @@ impl<C: Connection> SurrealAuditLogRepository<C> {
         Ok((organization, ids))
     }
 
+    /// Run [`erase_identifiers_sql`] over the organization of `tenant_id`.
+    async fn erase_identifiers(
+        &self,
+        organization: &Option<String>,
+        tenant_ids: &[String],
+        user_ids: Vec<String>,
+        resources: Vec<String>,
+    ) -> Result<(), DbError> {
+        let sql = erase_identifiers_sql(erasure_scope_clause(organization.is_some()));
+        retry_on_write_conflict(|| async {
+            self.db
+                .current()
+                .query(&sql)
+                .bind(("nil_uuid", Uuid::nil().to_string()))
+                .bind(("tenant_ids", tenant_ids.to_vec()))
+                .bind(("org_id", organization.clone()))
+                .bind(("user_ids", user_ids.clone()))
+                .bind(("resources", resources.clone()))
+                .await?
+                .check()
+        })
+        .await
+        .map_err(|e| DbError::Migration(e.to_string()))?;
+        Ok(())
+    }
+
+    /// The clean-up for one page of earlier erasures, tenant by tenant.
+    async fn clear_page(&self, page: &[ErasedRow]) -> Result<(), DbError> {
+        let mut by_tenant: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for row in page {
+            by_tenant
+                .entry(&row.tenant_id)
+                .or_default()
+                .push(row.user_id.clone());
+        }
+        for (tenant_id, user_ids) in by_tenant {
+            let tenant_id = Uuid::parse_str(tenant_id)
+                .map_err(|e| DbError::Migration(format!("erasure of a malformed tenant: {e}")))?;
+            let (organization, tenant_ids) = self
+                .organization_tenant_ids(tenant_id)
+                .await
+                .map_err(|e| DbError::Migration(e.to_string()))?;
+            self.erase_identifiers(
+                &organization,
+                &tenant_ids,
+                user_ids,
+                vec![Uuid::nil().to_string()],
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Write one already-minimised entry under `id`.
     async fn create_one(&self, id: Uuid, input: CreateAuditLogEntry) -> AxiamResult<AuditLogEntry> {
         let organization_id_str = system_partition_organization(&input);
@@ -691,6 +930,9 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         // (b) metadata.actor_pseudonym → pseudonym string (the new correlation key)
         // (c) ip_address → NULL
         // (d) known PII metadata keys redacted to "[redacted]"
+        // (h) in rows that name the user, whoever the actor: account ids to the
+        //     nil UUID, external identifiers and the sign-in's address removed
+        //     (F-17, [`erase_identifiers_sql`])
         // (e) resource_id → nil UUID in entries where resource_id == user_id
         // (f) metadata.grantee.id → nil UUID in `network_role.assigned` /
         //     `.unassigned` rows naming the user as grantee (#758 (e))
@@ -715,20 +957,21 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         // sweep.
         let (organization, scope_tenant_ids) = self.organization_tenant_ids(tenant_id).await?;
         let scope = erasure_scope_clause(organization.is_some());
-        let pii_keys = ["email", "username", "name", "display_name", "phone"];
-        let redacted_value = json!("[redacted]");
-
-        // Build a SET clause for metadata PII keys using SurrealDB object merge.
-        // We set each known PII key to "[redacted]" if present.
-        let pii_clauses: Vec<String> = pii_keys
+        let pii_set: String = ERASED_PII_KEYS
             .iter()
-            .map(|k| format!("metadata.{k} = IF metadata.{k} != NONE THEN '[redacted]' END"))
+            .map(|k| format!(", metadata.{k} = IF metadata.{k} != NONE THEN '[redacted]' END"))
             .collect();
-        let pii_set = if pii_clauses.is_empty() {
-            String::new()
-        } else {
-            format!(", {}", pii_clauses.join(", "))
-        };
+
+        // Query 0: the identifiers in rows that name the subject, whoever the
+        // actor is. First, because it finds link offers and directory rows by
+        // the `resource_id` that query 2 clears.
+        self.erase_identifiers(
+            &organization,
+            &scope_tenant_ids,
+            vec![user_id_str.clone()],
+            vec![user_id_str.clone()],
+        )
+        .await?;
 
         // Query 1: scrub actor fields + metadata PII on all entries for this actor.
         // `metadata.forwarded_for_claimed` is the request row's second client
@@ -842,7 +1085,6 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
             .map_err(|e| DbError::Migration(e.to_string()))?;
 
         let count_rows: Vec<CountRow> = count_result.take(0).map_err(DbError::from)?;
-        let _ = redacted_value; // used conceptually in the pii_clauses above
         Ok(count_rows.first().map(|r| r.total).unwrap_or(0))
     }
 
@@ -930,6 +1172,7 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
 mod tests {
     use super::*;
     use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
+    use serde_json::json;
     use surrealdb::Surreal;
     use surrealdb::engine::local::Mem;
 

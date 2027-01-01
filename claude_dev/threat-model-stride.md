@@ -4023,6 +4023,7 @@ The 1.0.0 release wave (model 2.38.0) enters **T-473**, Mitigated (#529, P23W3-1
 | T-511 | outbound mail queue (RabbitMQ) <br/>*Store* | S | An unsigned message on the mail, webhook or SSF queues is acted on | High | Mitigated |
 | T-528 | Audit middleware & service <br/>*Process* | I | A path-borne export token reaches the audit action, and `/health/jobs` returns error text | Low | Mitigated |
 | T-545 | audit_log (append-only) <br/>*Store* | I | The Art. 17 audit scrub leaves an organization principal's identifiers in its other tenants' audit logs | Medium | Mitigated |
+| T-598 | audit_log (append-only) <br/>*Store* | I | Identifiers of an erased person survive in audit rows that name them | Medium | Mitigated |
 | T-582 | Email service (SMTP / provider API, templates) <br/>*Process* | D | A tenant's silent mail server holds back every tenant's mail | Medium | Mitigated |
 | T-587 | Audit middleware & service <br/>*Process* | R | A request about one tenant is recorded in another tenant's audit log | Medium | Mitigated |
 
@@ -4471,6 +4472,13 @@ The audit middleware recorded the request path in the action, so `GET /api/v1/ac
 `pseudonymize_actor` scrubbed only the erased subject's home tenant. An organization principal acts in many tenants of its organization, so its actor id and IP survived in the audit logs of every other tenant it had acted in, after the erasure was certified.
 
 > Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-15, lead N15, ilpanich/axiam#951, commits `5141e02`, `ba3d2dd`). **The scrub follows the organization.** The actor, `resource_id` and network-role grantee scrubs filter `tenant_id IN <the organization's tenants>`, tombstoned ones included and none of another organization's; since the wave-4 review (M3) they also reach the organization's system rows and its purged tenants, located through the system log's `tenants.deleted` and `purged` records. The trait signature is unchanged. Tests: `audit_repository_test::pseudonymize_actor_reaches_every_tenant_of_the_organization_only` (on unfixed code a sibling tenant's row kept the subject's actor id and IP) and the wave-4 M3 test. Residual: a tenant removed without a `tenants.deleted` or `purged` record is not found (next round, H-139).
+
+**T-598 — Identifiers of an erased person survive in audit rows that name them**  
+`audit_log (append-only)` (Store) · Information disclosure · Medium · Mitigated
+
+The erasure scrub rewrote the rows the erased account was the actor of, and named a few further keys. Rows that named the person only in their metadata kept the account id, the provider's subject or address (`external_subject`, `external_account`) and the directory entry id, and a sign-in or link offer that nobody was signed in for kept the person's address. A reader of the audit log or of its export could still identify an erased person.
+
+> Mitigated 2027-01-01 (TA-14, F-17). `pseudonymize_actor` selects rows by the account ids in their metadata as well as by actor, in every tenant of the organization, and clears the external identifiers and the anonymous sign-in's address; link offers are matched by `resource_id` before it is cleared. No row is deleted and no second writer is added. Accounts erased earlier are cleaned up once (schema v159). A source test fails when a producer writes a metadata key that can name a person and the erasure does not know it. Residual: metadata an external producer reports over AMQP is not covered.
 
 **T-587 — A request about one tenant is recorded in another tenant's audit log**  
 `Audit middleware & service` (Process) · Repudiation · Medium · Mitigated

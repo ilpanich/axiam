@@ -17910,6 +17910,17 @@
                   "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-15, lead N15, ilpanich/axiam#951, commits `5141e02`, `ba3d2dd`). **The scrub follows the organization.** The actor, `resource_id` and network-role grantee scrubs filter `tenant_id IN <the organization's tenants>`, tombstoned ones included and none of another organization's; since the wave-4 review (M3) they also reach the organization's system rows and its purged tenants, located through the system log's `tenants.deleted` and `purged` records. The trait signature is unchanged. Tests: `audit_repository_test::pseudonymize_actor_reaches_every_tenant_of_the_organization_only` (on unfixed code a sibling tenant's row kept the subject's actor id and IP) and the wave-4 M3 test. Residual: a tenant removed without a `tenants.deleted` or `purged` record is not found (next round, H-139).",
                   "modelType": "STRIDE",
                   "number": 545
+                },
+                {
+                  "id": "7d0c1f5e-2b3a-5c8e-9a41-6f1d2e4b8c97",
+                  "title": "Identifiers of an erased person survive in audit rows that name them",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "type": "Information disclosure",
+                  "description": "The erasure scrub rewrote the rows the erased account was the actor of, and named a few further keys. Rows that named the person only in their metadata kept the account id, the provider's subject or address (`external_subject`, `external_account`) and the directory entry id, and a sign-in or link offer that nobody was signed in for kept the person's address. A reader of the audit log or of its export could still identify an erased person.",
+                  "mitigation": "Mitigated 2027-01-01 (TA-14, F-17). `pseudonymize_actor` selects rows by the account ids in their metadata as well as by actor, in every tenant of the organization, and clears the external identifiers and the anonymous sign-in's address; link offers are matched by `resource_id` before it is cleared. No row is deleted and no second writer is added. Accounts erased earlier are cleaned up once (schema v159). A source test fails when a producer writes a metadata key that can name a person and the erasure does not know it. Residual: metadata an external producer reports over AMQP is not covered.",
+                  "modelType": "STRIDE",
+                  "number": 598
                 }
               ]
             }

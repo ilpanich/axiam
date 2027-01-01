@@ -82,7 +82,8 @@ pub use account_deletion::{
 };
 pub use account_lock_report::SurrealAccountLockReportRepository;
 pub use amqp_nonce_replay::SurrealAmqpNonceRepository;
-pub use audit::SurrealAuditLogRepository;
+pub(crate) use audit::clear_identifiers_of_erased;
+pub use audit::{SurrealAuditLogRepository, erased_metadata_keys};
 pub use ca_certificate::{
     CaWithSeveralCertificates, MtlsTrustAnchorRows, SurrealCaCertificateRepository,
 };

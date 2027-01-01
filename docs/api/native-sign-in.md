@@ -503,6 +503,10 @@ limit bounds that cost per address.
 Every attempt that reached the grant writes one audit row, accepted or refused,
 with `action = federation.native_login`. The metadata carries:
 
+An Art. 17 erasure keeps these rows and takes the person out of them: `user_id` becomes the nil UUID,
+`external_subject` and the address are removed
+([what the erasure clears](../compliance/gdpr-compliance.md)).
+
 `client_id`, `outcome` (`accepted` or `refused`), `reason_code`, `provider`,
 `provider_name`, `provider_kind`, `provider_inherited`, `user_id`,
 `external_subject`, `newly_provisioned`, `granted_scopes`.

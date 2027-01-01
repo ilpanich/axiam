@@ -33,6 +33,7 @@ use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::extractors::body::DeferredJson;
 use crate::read_or_return;
 use crate::state::AppState;
+use axiam_authz::types::SubjectScope;
 
 // ---------------------------------------------------------------------------
 // Request types
@@ -472,10 +473,21 @@ pub async fn download_account_export<C: Connection + Clone>(
         id: "by-token".into(),
     })?;
 
-    // Ownership check.
+    // Ownership check. Somebody else's export is decided in the tenant the job
+    // is in, not the one the caller has selected (N-045).
     if !is_own_resource(&auth_user, job.user_id) {
+        let subject_scope = if job.tenant_id == auth_user.principal_tenant_id {
+            SubjectScope::Tenant
+        } else {
+            auth_user.subject_scope()
+        };
         RequirePermission::new("gdpr:export", Uuid::nil())
-            .check(&auth_user, authz.get_ref().as_ref())
+            .check_subject_from(
+                job.tenant_id,
+                subject_scope,
+                auth_user.user_id,
+                authz.get_ref().as_ref(),
+            )
             .await?;
     }
 

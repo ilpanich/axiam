@@ -197,9 +197,10 @@ invoked as a deliberate additional step rather than an always-on default.
   record in the system log), **and the organization's own rows in the system
   log** (`tenant_id` nil, `organization_id` the organization), and in no other
   organization: `actor_id` becomes the **nil UUID**, an
-  `actor_pseudonym` metadata field is set to the pseudonym, the original
-  user UUID no longer appears anywhere in the row, and `ip_address` is
-  nulled, together with the request row's second client address,
+  `actor_pseudonym` metadata field is set to the pseudonym, `email`,
+  `username`, `name`, `display_name` and `phone` in the metadata read
+  `[redacted]`, a `resource_id` that was the account's becomes the nil UUID,
+  and `ip_address` is nulled, together with the request row's second client address,
   `metadata.forwarded_for_claimed` (the caller's leftmost `X-Forwarded-For`
   entry, recorded since 1.1.2 when it differs from `ip_address`; #752, #794),
   and `metadata.client_ip_unverified`, the address a backend named for the user
@@ -212,11 +213,26 @@ invoked as a deliberate additional step rather than an always-on default.
   `metadata.account_id` becomes the nil UUID. So has a request to one tenant
   that came with the erased user's token for another tenant of the organization:
   the row has no actor, and `metadata.unrelated_token.subject_id` becomes the nil
-  UUID. For a token of another organization no id is recorded. The one row that names the erased account by id is the erasure's
+  UUID. For a token of another organization no id is recorded.
+  Rows that name the erased person in their metadata are cleaned **whoever is
+  recorded as the actor** (TA-14), in the same tenants. Where `user_id`,
+  `subject_id`, `queried_subject`, `actor_id`, `existing_user_id`,
+  `created_by` or `exported_by` is the account, it becomes the nil UUID; an id
+  of another person in the same row stays. What another system calls the person
+  is removed: `external_subject` and `external_account` from sign-in, link and
+  link-offer rows, and `directory_external_id` from the rows about the
+  account's directory entry. The address is removed from a native sign-in, a
+  link offer or a refused directory sign-in that nobody was signed in for; in a
+  row an administrator or another account wrote, `ip_address` is theirs and
+  stays. No row is deleted. These are the keys AXIAM's own writers use; what an
+  external producer puts into the metadata of a row it reports over AMQP is not
+  known to the scrub. The one row that names the erased account by id is the erasure's
   own record, `gdpr.user_pseudonymized`, written after the scrub with the
   anonymized row's id as its actor and only the pseudonym and a certificate
   count in its metadata; the scrub never rewrites it, so a unit that runs late
   cannot strip the record of the account it is about (#784, 1.1.2).
+  Accounts erased by an earlier release are cleaned up once, by the first start
+  of 1.10.0 (schema migration v159, under the startup lease).
 - Before any of that, every credential of the account ends, through
   `axiam_core::subject_credentials::end_subject_credentials` — the one routine
   the administrator's delete and SCIM `DELETE /Users/{id}` also run (SB-14,

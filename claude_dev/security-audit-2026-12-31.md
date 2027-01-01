@@ -566,6 +566,15 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-14 — Complete the erasure in the audit log
 
+> **EXECUTED** 2027-01-01 (T-598). `pseudonymize_actor` first clears account ids, provider subject and address,
+> directory entry id and anonymous sign-in address from rows that name the subject; data step v159 does it once for
+> earlier erasures (per `erasure_proof`, by page). N-045: `gdpr:export` is decided in the job's tenant. N-050 valid.
+> - **Failed before:** `audit_erasure_identifiers_test` (both: ids and external identifiers left in 15 rows);
+>   `audit_erasure_sources_test` (unknown keys); `gdpr_handlers_test::download_of_another_users_job_is_decided_in_the_jobs_tenant` (200).
+> - **Not foreseen:** more keys (`queried_subject`, `subject_id`, `existing_user_id`, `directory_external_id`,
+>   `actor_id`, `created_by`, `exported_by`); earlier erasures' offer rows are found by their nil `resource_id`.
+>   The audit log has no hash chain; batch signatures are made on request and none is stored.
+
 **Origin:** F-17. **Where:** axiam. **Size:** M. **Model:** Sonnet (known keys, existing pattern).
 
 **Do:** Select rows by `metadata.user_id` as well as by actor; clear `external_subject` and `external_account` and the address on `native_login` rows. Match offer rows before their resource id is cleared. Run once for accounts already erased. Decide the export permission in the job's tenant. Correct `gdpr-compliance.md`.

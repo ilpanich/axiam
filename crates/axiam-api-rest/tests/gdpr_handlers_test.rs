@@ -8,11 +8,13 @@
 use actix_web::{App, test, web};
 use axiam_api_rest::RateLimitConfig;
 use axiam_api_rest::authz::{AllowAllAuthzChecker, AuthzChecker, DenyAllAuthzChecker};
-use axiam_api_rest::register_api_v1_routes;
 use axiam_api_rest::state::AppState;
+use axiam_api_rest::{TenantScopeResolver, register_api_v1_routes};
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{AUD_USER, issue_access_token};
+use axiam_authz::{AccessDecision, AccessRequest};
 use axiam_core::at_rest::{AtRestFormat, AtRestKeyring, Location, SealedSplit};
+use axiam_core::error::AxiamResult;
 use axiam_core::models::gdpr::CreateExportJob;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
@@ -27,7 +29,9 @@ use axiam_db::repository::{
 use chrono::{Duration, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
@@ -36,7 +40,7 @@ use uuid::Uuid;
 type TestDb = surrealdb::engine::local::Db;
 
 mod org_scope_support;
-use org_scope_support::org_operator_token;
+use org_scope_support::{org_operator, org_operator_token};
 
 /// Loopback peer address: `/account/export`, `/account/delete` and
 /// `/account/delete/cancel` are all wrapped with a per-route governor
@@ -640,6 +644,95 @@ async fn download_other_users_job_denied_without_permission() {
         .to_request();
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status().as_u16(), 403);
+}
+
+/// Grants `gdpr:export` in one tenant and nowhere else.
+struct AllowsInTenant(Uuid);
+
+impl AuthzChecker for AllowsInTenant {
+    fn check_access<'a>(
+        &'a self,
+        request: &'a AccessRequest,
+    ) -> Pin<Box<dyn Future<Output = AxiamResult<AccessDecision>> + Send + 'a>> {
+        let decision = if request.tenant_id == self.0 {
+            AccessDecision::Allow
+        } else {
+            AccessDecision::Deny("no grant in this tenant".into())
+        };
+        Box::pin(async move { Ok(decision) })
+    }
+}
+
+/// N-045 (TA-14): somebody else's export is decided by the grants in the tenant
+/// the job is in, not in the tenant the caller has selected.
+#[actix_rt::test]
+async fn download_of_another_users_job_is_decided_in_the_jobs_tenant() {
+    let f = setup().await;
+    let auth = test_auth_config();
+    let (home, operator_id, token) = org_operator(&f.db, &auth, f.org_id, "export-operator").await;
+    let other = SurrealUserRepository::new(f.db.clone())
+        .create(CreateUser {
+            tenant_id: home,
+            username: "export-colleague".into(),
+            email: "export-colleague@example.com".into(),
+            password: TEST_PASSWORD.into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    assert_ne!(operator_id, other.id);
+
+    let job_repo = SurrealExportJobRepository::new(f.db.clone());
+    let job = job_repo
+        .create(CreateExportJob {
+            tenant_id: home,
+            user_id: other.id,
+        })
+        .await
+        .unwrap();
+    let raw_token = "colleagues-export";
+    let SealedSplit { nonce, ciphertext } = sealed_export(home, job.id, b"{}");
+    job_repo
+        .set_ready(
+            job.id,
+            sha256_hex(raw_token),
+            Some(ciphertext),
+            None,
+            nonce,
+            Utc::now() + Duration::hours(24),
+        )
+        .await
+        .unwrap();
+
+    // A grant in the selected tenant opens nothing; one in the job's does.
+    for (granted_in, expected) in [(f.tenant_id, 403), (home, 200)] {
+        let mut state = AppState::for_test(f.db.clone(), auth.clone());
+        state.mail.email_encryption_key = Some(EMAIL_KEY.into());
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(auth.clone()))
+                .app_data(web::Data::new(state))
+                .app_data(web::Data::new(
+                    Arc::new(SurrealTenantRepository::new(f.db.clone()))
+                        as Arc<dyn TenantScopeResolver>,
+                ))
+                .app_data(web::Data::new(
+                    Arc::new(AllowsInTenant(granted_in)) as Arc<dyn AuthzChecker>
+                ))
+                .configure(|cfg| {
+                    register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())
+                }),
+        )
+        .await;
+        let (bearer, header) = auth_headers(&token);
+        let req = test::TestRequest::get()
+            .uri(&format!("/api/v1/account/export/{raw_token}"))
+            .insert_header((header, bearer))
+            .insert_header(("X-Axiam-Tenant", f.tenant_id.to_string()))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), expected, "granted in {granted_in}");
+    }
 }
 
 // ---------------------------------------------------------------------------

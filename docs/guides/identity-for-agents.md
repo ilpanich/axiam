@@ -64,7 +64,8 @@ refusal you will otherwise meet at runtime:
   are limited to `authorization_code` and `refresh_token`. They also cannot name
   their own audiences: those come from the tenant's
   `external_client_allowed_resources`, and consent is forced on for the first
-  authorization per user.
+  authorization per user. Sending no `resource` still gets them an `axiam:user`
+  token, which reaches AXIAM's own APIs with that user's rights.
 - **A service account is not an OAuth2 client.** It has no registered scopes, so
   its token carries no `scope` claim and its authorization comes from the roles
   assigned to it. Its `sub` is its UUID with `sub_kind: service_account`, and

@@ -686,6 +686,10 @@ const fn dcr_ttl_strictness(days: u32) -> u32 {
 /// AXIAM itself. The operator has to name the MCP servers this tenant fronts
 /// before strangers may register for them.
 ///
+/// Naming them does not keep such a client away from AXIAM: one that sends no
+/// `resource` still gets an `axiam:user` token, with the consenting user's
+/// rights (M-8). The list bounds which *other* audiences it can address.
+///
 /// `initial_access_token` is deliberately **not** interlocked: a caller there
 /// presented a credential an administrator minted, so an administrator has
 /// already decided this registration should happen, and a deployment that

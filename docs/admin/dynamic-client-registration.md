@@ -78,11 +78,19 @@ whole; it does not add to it.
 > `external_client_allowed_resources` verbatim, and there is no request member
 > that changes that.
 
-This is the control that makes open registration safe to offer at all. Without
-it, a stranger who registered a client could name any `resource` they liked and
-obtain a token addressed at any service the deployment fronts.
+Without this control, a stranger who registered a client could name any
+`resource` they liked and obtain a token addressed at any service the deployment
+fronts.
 
-An **empty** list is therefore not a safe default for `anonymous` mode. It does
+**It does not keep such a client away from AXIAM itself.** The list bounds what
+a client may *name*. A client that sends no `resource`, whatever the list holds,
+gets an `axiam:user` token, and AXIAM's own APIs accept it with the rights of
+the user who consented; the requested scopes do not narrow them. Only the
+routes that require a console sign-in (approvals, consent, the person's own
+credentials and data requests) refuse it. The controls on that are the consent
+screen, which says so, the registration mode and the user's own permissions.
+
+An **empty** list is not a safe default for `anonymous` mode either. It does
 not mean "this client can get nothing": it means the client can obtain only
 today's `axiam:user` tokens, which are the tokens **AXIAM's own APIs accept**.
 So AXIAM refuses to store a policy that combines `anonymous` with an empty
@@ -524,6 +532,11 @@ administrator has verified it and that nobody has checked the name, and
 lists every scope the request asks for: `openid`, `profile`, `email` and `roles`
 in words, any other by its name. **Allow** records the whole set; **Not now**
 records nothing, and the application receives `access_denied`.
+
+The page also says that allowing the application lets it use this sign-in
+service in the person's name, with the permissions they have there, and that
+the listed scopes do not limit that (see
+[The D3 warning](#the-d3-warning-audiences)).
 
 **What the name and address are.** The page asks the server
 (`GET /api/v1/account/consents/oidc-client`, the signed-in user's own console

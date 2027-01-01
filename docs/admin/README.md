@@ -35,7 +35,8 @@ rule and why `localhost` and `127.0.0.1` are not interchangeable),
 and why such a token is refused by AXIAM's own endpoints),
 [Dynamic client registration](dynamic-client-registration.md)
 (`dynamic_registration`: letting an MCP client create itself over RFC 7591,
-the three modes, the D3 audience interlock that makes open registration safe,
+the three modes, the D3 audience interlock (which bounds the audiences such a
+client may name, not its reach into AXIAM's own APIs),
 the forced consent screen, and the ceiling, rate limit and sweeper that bound
 it),
 [Client ID metadata documents](client-id-metadata-documents.md)

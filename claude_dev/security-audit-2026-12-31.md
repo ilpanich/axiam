@@ -493,6 +493,15 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-18 — Correct texts and drop unused features
 
+> **EXECUTED (2026-12-31).** The three `compress-*` features are gone (`brotli` leaves the lock), and
+> `middleware::content_encoding` in `compose_app` answers any coding but `identity` with `415` before the body is read.
+> The D3 texts (admin, API, guide, website, console card, comments, T-273) say what a client without `resource` reaches.
+> The consent page of an external client says it too, in all five locales (`consentClientReach`). X-02 noted on T-10.
+> Failed before: `content_encoding_refused::a_compressed_request_body_is_refused_undecoded` (gzip login answered `400`
+> by the handler, so it was decoded).
+> **Not foreseen.** Removing the features alone gives no `415`: actix-web then hands the compressed bytes to the parser,
+> so the middleware is needed. The consent page made no claim before; it now states the reach.
+
 **Origin:** M-8, X-01, X-02. **Where:** axiam. **Size:** S. **Model:** Sonnet (texts and one feature list).
 
 **Do:** Say in the D3 texts that a client without `resource` reaches AXIAM's own APIs within the user's rights. Remove the three `compress-*` features of actix-web; check with `cargo tree -e features`, and answer a compressed body with 415.

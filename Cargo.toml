@@ -81,11 +81,10 @@ tokio = { version = "1", features = ["full"] }
 # release that offers 0.18; its API is `actix_web::cookie_0_18` and the
 # `*_0_18` methods. Every crate in the graph that enables actix-web's
 # `default` would put 0.16 back, so `cargo tree -i cookie@0.16.2` must stay empty.
+# No `compress-*` feature: they make every body extractor inflate a
+# `Content-Encoding` body before sign-in (X-02).
 actix-web = { version = "4.21", default-features = false, features = [
     "macros",
-    "compress-brotli",
-    "compress-gzip",
-    "compress-zstd",
     "cookies-0_18",
     "http2",
     "unicode",

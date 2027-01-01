@@ -1,4 +1,5 @@
 pub mod authz;
+pub mod content_encoding;
 pub mod csrf;
 pub mod rate_limit_shared;
 /// F4 P23W3-03 — the request tracer's root span, query values redacted (T-325).

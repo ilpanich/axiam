@@ -214,6 +214,9 @@ export function ConsentPage() {
               {m.consentClientUnverified}
             </p>
           )}
+          {/* M-8: a client that names no `resource` gets an `axiam:user` token,
+              which the scopes listed below do not narrow. */}
+          <p className="mt-4 text-sm font-medium">{m.consentClientReach}</p>
           <p className="mt-4">
             {request.scopes.length > 0
               ? m.consentClientScopes

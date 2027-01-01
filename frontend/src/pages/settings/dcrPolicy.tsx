@@ -159,7 +159,9 @@ export function DcrPolicyFields({
           this tenant fronts. A self-registered client cannot choose its own
           audiences — it inherits this list verbatim, so what a stranger can
           mint a token <em>for</em> is decided here, in advance, rather than
-          by the registration request.
+          by the registration request. A client that sends no
+          <code> resource</code> still reaches AXIAM's own APIs with the
+          consenting user's rights.
         </p>
         {d3Empty && (
           <p

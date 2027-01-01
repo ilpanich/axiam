@@ -164,6 +164,11 @@ accept. So the empty list is not the safe default for this mechanism, it is the
 dangerous one. Name the MCP servers this tenant fronts before strangers'
 clients may ask for tokens.
 
+A non-empty list does not keep such a client away from AXIAM itself: one that
+sends no `resource` still gets an `axiam:user` token, which AXIAM's own APIs
+accept with the consenting user's rights. See
+[The D3 warning](dynamic-client-registration.md#the-d3-warning-audiences).
+
 This is the same interlock that guards `dynamic_registration: anonymous`; see
 [Dynamic client registration](dynamic-client-registration.md) and
 [Resource indicators](../api/resource-indicators.md).

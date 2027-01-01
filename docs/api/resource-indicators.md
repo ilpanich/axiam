@@ -233,6 +233,12 @@ So a client that asks for a token for somebody else gets a token it cannot turn
 around and use here. If your client needs both — to call AXIAM's API *and* an
 MCP server — it needs two tokens, from two authorizations.
 
+The rule does not work the other way round. A request with no `resource` gets an
+`axiam:user` token, also for a self-registered (DCR) or metadata-document (CIMD)
+client, and AXIAM's own APIs accept it with the user's rights.
+`allowed_resources` bounds which other services a client may name, not whether
+it can reach AXIAM.
+
 The mirror of that rule is introspection. `POST /oauth2/introspect` will
 happily describe a resource-bound token, including its `aud` (RFC 7662 §2.2),
 because an introspecting resource server's whole audience check is "is this

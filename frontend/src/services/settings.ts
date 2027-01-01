@@ -428,7 +428,8 @@ const DCR_SENSITIVE_SCOPES = ["address", "phone"];
  * 1. **D3** — `anonymous` registration cannot be enabled while
  *    `external_client_allowed_resources` is empty: a client an unrelated
  *    party registered inherits that list verbatim, and an empty one leaves it
- *    able to obtain only the `axiam:user` tokens AXIAM's own APIs accept.
+ *    able to obtain only the `axiam:user` tokens AXIAM's own APIs accept. A
+ *    filled list does not remove that reach: omitting `resource` still does it.
  * 2. **Amendment 1** — `dcr_allowed_scopes` may not contain `address` or
  *    `phone`: both release personal data under W7's per-client consent
  *    record, and a self-registered client already carries a forced consent

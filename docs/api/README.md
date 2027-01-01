@@ -197,7 +197,8 @@ An MCP client that was handed a URL and nothing else creates its own
 `client_id` at `POST /oauth2/register` (RFC 7591). **Off by default on every
 tenant**, in which case the endpoint answers `403` and the discovery document
 carries no `registration_endpoint`. The three modes, every policy field, the
-audience interlock that makes open registration safe to offer, the consent
+audience interlock (it bounds what such a client may name; without `resource`
+it still reaches AXIAM's own APIs within the user's rights), the consent
 screen such a client always gets, and the ceiling, rate limit and sweeper that
 bound it are in
 [`../admin/dynamic-client-registration.md`](../admin/dynamic-client-registration.md).

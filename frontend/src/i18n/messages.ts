@@ -149,6 +149,8 @@ const en = {
   consentReturnsTo: "After you answer, you go back to",
   consentReturnsToOneOf: "After you answer, you go back to one of these",
   consentNameUnavailable: "The name of this application could not be loaded. Treat it as unverified.",
+  consentClientReach:
+    "Allowing it also lets it use this sign-in service in your name, with the permissions you have here. The list below does not limit that.",
   consentClientScopes: "It asks for:",
   consentClientNoScopes:
     "It asks for no specific permission, only to act for you.",
@@ -300,6 +302,8 @@ const it: Bundle = {
   consentReturnsTo: "Dopo la risposta torni a",
   consentReturnsToOneOf: "Dopo la risposta torni a uno di questi indirizzi",
   consentNameUnavailable: "Impossibile caricare il nome di questa applicazione. Considerala non verificata.",
+  consentClientReach:
+    "Se lo consenti, potrà anche usare questo servizio di accesso a tuo nome, con le autorizzazioni che hai qui. L'elenco qui sotto non lo limita.",
   consentClientScopes: "Chiede:",
   consentClientNoScopes: "Non chiede permessi specifici, solo di agire per te.",
   consentClientWithdrawNote:
@@ -448,6 +452,8 @@ const fr: Bundle = {
   consentReturnsTo: "Après votre réponse, vous retournez à",
   consentReturnsToOneOf: "Après votre réponse, vous retournez à l'une de ces adresses",
   consentNameUnavailable: "Impossible de charger le nom de cette application. Considérez-la comme non vérifiée.",
+  consentClientReach:
+    "Si vous l'autorisez, elle peut aussi utiliser ce service de connexion en votre nom, avec les droits que vous y avez. La liste ci-dessous ne limite pas cet accès.",
   consentClientScopes: "Elle demande :",
   consentClientNoScopes:
     "Elle ne demande aucune autorisation particulière, seulement d'agir pour vous.",
@@ -600,6 +606,8 @@ const de: Bundle = {
   consentReturnsTo: "Nach Ihrer Antwort kehren Sie zurück zu",
   consentReturnsToOneOf: "Nach Ihrer Antwort kehren Sie zu einer dieser Adressen zurück",
   consentNameUnavailable: "Der Name dieser Anwendung konnte nicht geladen werden. Behandeln Sie sie als ungeprüft.",
+  consentClientReach:
+    "Mit Ihrer Zustimmung kann sie auch diesen Anmeldedienst in Ihrem Namen nutzen, mit den Berechtigungen, die Sie hier haben. Die folgende Liste schränkt das nicht ein.",
   consentClientScopes: "Sie fordert an:",
   consentClientNoScopes:
     "Sie fordert keine bestimmte Berechtigung an, nur für Sie zu handeln.",
@@ -748,6 +756,8 @@ const es: Bundle = {
   consentReturnsTo: "Después de responder, vuelves a",
   consentReturnsToOneOf: "Después de responder, vuelves a una de estas direcciones",
   consentNameUnavailable: "No se pudo cargar el nombre de esta aplicación. Trátala como no verificada.",
+  consentClientReach:
+    "Si lo autorizas, también podrá usar este servicio de inicio de sesión en tu nombre, con los permisos que tienes aquí. La lista siguiente no limita ese acceso.",
   consentClientScopes: "Solicita:",
   consentClientNoScopes:
     "No solicita ningún permiso concreto, solo actuar por ti.",

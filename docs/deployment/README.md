@@ -1936,6 +1936,12 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 `AXIAM__AMQP__URL` at the deployment layer (see how
 `docker-compose.prod.yml` does this for the Compose path).
 
+## Upgrading from 1.9.0 to 1.10.0
+
+- **Compressed request bodies are refused.** A REST request whose `Content-Encoding` is not `identity` gets
+  `415`. **Act** if a client, a SCIM provider or a gateway in front of AXIAM compresses request bodies:
+  turn that off. Responses were not compressed before and are not now.
+
 ## Upgrading from 1.8.0 to 1.9.0
 
 1.9.0 migrates the schema (v146 to v152) at its first start, adds optional

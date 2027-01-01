@@ -186,7 +186,9 @@ audiences — a materialised client always inherits the tenant's
 the plan's terms). An **empty** list is not "no audiences": it leaves such a
 client able to obtain today's `axiam:user` tokens, which are exactly the
 tokens **AXIAM's own APIs accept**. Both mechanisms refuse to turn on while
-the list is empty. Name the MCP servers this tenant fronts first — see
+the list is empty. A filled list does not remove that reach: a client that sends
+no `resource` still gets an `axiam:user` token and calls AXIAM's own APIs with
+the consenting user's rights. Name the MCP servers this tenant fronts first — see
 [Dynamic client registration § The D3
 warning](../admin/dynamic-client-registration.md#the-d3-warning-audiences) and
 [Client ID metadata documents §

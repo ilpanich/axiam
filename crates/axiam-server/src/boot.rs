@@ -686,6 +686,10 @@ where
                 deps.request_deadline,
             ),
         )
+        // X-02: before any extractor, so no route reads an encoded body.
+        .wrap(actix_web::middleware::from_fn(
+            axiam_api_rest::middleware::content_encoding::refuse_content_encoding,
+        ))
         .wrap(SecurityHeadersMiddleware)
         // F4 P23W3-03 (T-325): the default builder's field set, with query
         // values (a SAML handle, `RelayState`, `state`, a reset token) and

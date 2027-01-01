@@ -24,6 +24,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   left it running without gRPC. New connections now wait until descriptors are free, and a warning names the
   open-file limit. A gRPC server that ends without being asked to always stops the instance in order, with a
   non-zero exit.
+- The REST listener no longer decodes compressed request bodies. A request whose `Content-Encoding` is
+  anything but `identity` (gzip, deflate, br, zstd or any other) is answered `415` with
+  `Accept-Encoding: identity`, before the body is read. A small compressed body could expand far beyond the
+  size limits before sign-in. The `compress-brotli`, `compress-gzip` and `compress-zstd` features of
+  actix-web are removed. A client or gateway that compresses request bodies (SCIM included) has to stop.
+- The consent page of a self-registered or metadata-document application now says that allowing it lets it
+  use AXIAM itself in the person's name, with their permissions, whatever scopes are listed. The
+  documentation of the audience interlock (D3) says the same: a client that sends no `resource` gets an
+  `axiam:user` token. No behaviour changes.
 
 ## [1.9.0] - 2026-12-31
 

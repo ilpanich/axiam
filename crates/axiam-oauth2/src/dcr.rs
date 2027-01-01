@@ -39,6 +39,8 @@
 //! from `OidcPolicy::external_client_allowed_resources` and from nowhere else,
 //! and the settings layer refuses to enable anonymous registration while that
 //! list is empty — see `axiam_core::models::settings::validate_dcr_policy`.
+//! It does not keep the client off AXIAM: without `resource` it gets an
+//! `axiam:user` token, with the consenting user's rights (M-8).
 //!
 //! # RFC 7592 — what a registered client may later change (T23.4.1)
 //!

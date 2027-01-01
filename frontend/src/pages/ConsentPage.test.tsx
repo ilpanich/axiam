@@ -199,6 +199,8 @@ describe("a client that registered itself", () => {
         screen.getByText("https://app.example/client.json"),
       ).toBeInTheDocument();
       expect(screen.getByText(m.consentClientUnverified)).toBeInTheDocument();
+      // M-8: the listed scopes do not bound what the client can do here.
+      expect(screen.getByText(m.consentClientReach)).toBeInTheDocument();
       expect(
         screen.getAllByRole("listitem").map((li) => li.textContent),
       ).toEqual([

@@ -2051,8 +2051,8 @@ async fn ta08_a_replay_of_a_1_9_0_row_leaves_no_live_successor() {
             Err("invalid_grant".into()),
             "rotated after the upgrade: {rotated_after_the_upgrade}"
         );
-        assert!(refresh!(f, app, &client, &new_device).is_ok());
-        assert!(refresh!(f, app, &other_client, &radio).is_ok());
+        refresh!(f, app, &client, &new_device).expect("a grant made after the upgrade");
+        refresh!(f, app, &other_client, &radio).expect("another client's grant");
     }
 }
 

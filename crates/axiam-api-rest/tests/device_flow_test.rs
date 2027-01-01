@@ -2032,7 +2032,14 @@ async fn ta08_a_replayed_device_refresh_token_ends_its_family_only() {
 #[actix_web::test]
 async fn ta08_a_replay_of_a_1_9_0_row_leaves_no_live_successor() {
     let f = setup().await;
-    let app = test_app!(f);
+    // More requests than a client first seen late in a minute may send.
+    let app = test_app!(
+        f,
+        RateLimitConfig {
+            token_per_min: 100_000,
+            ..RateLimitConfig::default()
+        }
+    );
     let client = refreshing_client(&f, "ta08-old-tv").await;
     let other_client = refreshing_client(&f, "ta08-old-radio").await;
     for rotated_after_the_upgrade in [false, true] {

@@ -1337,7 +1337,7 @@ impl std::fmt::Debug for FederationConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CreateFederationConfig {
     /// The id to create it under, for a caller that already sealed
     /// [`Self::encrypted_client_secret`] for it; `None` lets the repository
@@ -1400,6 +1400,7 @@ pub struct CreateFederationConfig {
     /// See [`FederationConfig::extra_acs_urls`]. Omitted ⇒ none.
     pub extra_acs_urls: Option<Vec<String>>,
 }
+crate::redacted_debug!(CreateFederationConfig);
 
 /// A client secret as `crate::at_rest` sealed it for the two columns (SEC-045).
 #[derive(Clone)]
@@ -1416,7 +1417,7 @@ impl std::fmt::Debug for EncryptedClientSecret {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct UpdateFederationConfig {
     pub provider: Option<String>,
     pub metadata_url: Option<Option<String>>,
@@ -1485,6 +1486,7 @@ pub struct UpdateFederationConfig {
     /// See [`FederationConfig::extra_acs_urls`]. Replaced wholesale.
     pub extra_acs_urls: Option<Vec<String>>,
 }
+crate::redacted_debug!(UpdateFederationConfig);
 
 /// Tracks the link between an AXIAM user and their external IdP identity.
 ///

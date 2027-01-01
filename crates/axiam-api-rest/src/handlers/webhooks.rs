@@ -25,7 +25,7 @@ use crate::state::AppState;
 // Request / response DTOs
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct CreateWebhookRequest {
     /// The HTTPS URL to deliver events to.
     pub url: String,
@@ -37,8 +37,9 @@ pub struct CreateWebhookRequest {
     /// Optional retry policy override.
     pub retry_policy: Option<RetryPolicy>,
 }
+axiam_core::redacted_debug!(CreateWebhookRequest);
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct UpdateWebhookRequest {
     pub url: Option<String>,
     pub events: Option<Vec<String>>,
@@ -58,6 +59,7 @@ pub struct UpdateWebhookRequest {
     #[schema(minimum = 0, maximum = 604800, default = 86400)]
     pub secret_grace_secs: Option<u32>,
 }
+axiam_core::redacted_debug!(UpdateWebhookRequest);
 
 /// How long a replaced webhook secret keeps signing unless the request says
 /// otherwise (CA-08).

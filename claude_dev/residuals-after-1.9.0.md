@@ -81,18 +81,18 @@ that changes an answer, a default or a public type and therefore needs the maint
 
 - ~~`x509-parser` accepts RSA with SHA-1 in device chains, FIDO chains and CSR possession.~~ Closed in 1.10.0
   (TA-33, T-554).
-- CRL texts promise identical bytes on every replica; this does not hold for ECDSA CAs.
+- ~~CRL texts promise identical bytes on every replica; this does not hold for ECDSA CAs.~~ Closed in 1.10.0 (TA-34), texts corrected.
 - ~~ilpanich/axiam#957 has no check of the signed leaf after signing.~~ Closed in 1.10.0 (TA-33, T-554).
-- A stored CA key leaves no log line when the server stops between the key store and the row.
-- No ordinary operation clears a CA, OpenPGP or OPAQUE setup key that can no longer be opened.
-- The seeder writes a new Vault version even if nothing changed, and mints new keys after
-  `vault kv delete`.
-- `default_cert_validity_days` and `max_cert_validity_days` are not read anywhere.
-- `CreateFederationConfig` and similar request models derive `Debug` over `client_secret`;
-  `LoginOutcome` and `RegistrationOutcome` of `axiam-opaque` over keys.
-- `saml_idp::test_support` is compiled into the server.
-- The crypto gate does not notice a library it does not know.
-- Automatic signing of audit batches (own issue).
+- ~~A stored CA key leaves no log line when the server stops between the key store and the row.~~ Closed in 1.10.0 (TA-34).
+- No ordinary operation clears a CA, OpenPGP or OPAQUE setup key that can no longer be opened. Left open: needs an audited destructive operation; the manual procedure is documented.
+- ~~The seeder writes a new Vault version even if nothing changed, and mints new keys after
+  `vault kv delete`.~~ Closed in 1.10.0 (TA-34).
+- ~~`default_cert_validity_days` and `max_cert_validity_days` are not read anywhere.~~ Closed in 1.10.0 (TA-23) for leaf certificates.
+- ~~`CreateFederationConfig` and similar request models derive `Debug` over `client_secret`;
+  `LoginOutcome` and `RegistrationOutcome` of `axiam-opaque` over keys.~~ Closed in 1.10.0 (TA-34).
+- ~~`saml_idp::test_support` is compiled into the server.~~ Closed in 1.10.0 (TA-34).
+- The crypto gate does not notice a library it does not know. Left open: a limit of a name-based gate, stated in the script.
+- ~~Automatic signing of audit batches (own issue).~~ Closed in 1.10.0 (TA-25).
 - TLS 1.3 is the floor for everything AXIAM serves; the directory client and the broker connection
   still accept 1.2, which CLAUDE.md does not say.
 

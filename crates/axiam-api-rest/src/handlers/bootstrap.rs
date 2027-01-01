@@ -48,7 +48,7 @@ use crate::state::AppState;
 // Request / response types
 // -----------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct BootstrapRequest {
     /// Display name of the organization to create (required). On a fresh
     /// deployment nothing exists yet, so bootstrap provisions the organization
@@ -134,6 +134,7 @@ pub struct BootstrapRequest {
     #[schema(value_type = Option<String>, example = "argon2id")]
     pub opaque_ksf: Option<OpaqueKsf>,
 }
+axiam_core::redacted_debug!(BootstrapRequest);
 
 /// Convert an arbitrary display name into a URL-safe slug: ASCII alphanumerics
 /// are lower-cased, every other run of characters collapses to a single `-`,

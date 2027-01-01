@@ -90,8 +90,8 @@ pub use repository::{
 /// function — which could hash without a key and is therefore gone.
 pub use axiam_auth::client_secret::{self, ClientSecretHasher, ClientSecretVerdict};
 pub use schema::{
-    MigrationLease, PendingMigrations, run_migrations, run_migrations_under_lease,
-    run_migrations_with_lease, schema_v1,
+    MigrationLease, PendingMigrations, installation_at_rest_format, run_migrations,
+    run_migrations_under_lease, run_migrations_with_lease, schema_v1,
 };
 pub use seeder::{
     ReconcileOutcome, SeedRolesResult, SeederStateRow, SetupTokenRemint,

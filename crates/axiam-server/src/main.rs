@@ -232,7 +232,6 @@ async fn main() -> std::io::Result<()> {
     config
         .read_encryption_keys(secret_provider.as_ref())
         .unwrap_or_else(|e| panic!("reading the encryption keys failed: {e}"));
-    tracing::info!(format = ?config.auth.at_rest_format, "form of newly encrypted values");
 
     if config.auth.mfa_encryption_key.is_some() {
         tracing::info!("MFA encryption key loaded");
@@ -616,6 +615,17 @@ async fn main() -> std::io::Result<()> {
         .expect("Failed to run database migrations");
 
     tracing::info!("Database connected and migrations applied");
+
+    // P-9: decided before anything takes a key ring.
+    let installation = axiam_db::installation_at_rest_format(&pool.handle_for_repo().current())
+        .await
+        .expect("Failed to read how this installation stores encrypted values");
+    config.settle_at_rest_format(installation);
+    tracing::info!(
+        format = ?config.auth.at_rest_format,
+        configured = config.at_rest_format_is_set,
+        "form of newly encrypted values"
+    );
 
     // Q-11 / S-12: build the timing-equalisation dummy hash now, so the first
     // unknown-user refusal after a restart costs what every later one does.

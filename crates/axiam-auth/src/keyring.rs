@@ -410,7 +410,10 @@ impl JwtKeyring {
     }
 
     /// Verify `token` under the keys usable at `now`, and check its claims with
-    /// `validation`, whose algorithm list is replaced by the key's own.
+    /// `validation`, whose algorithm list is replaced by the key's own. A token
+    /// of a retired key that says it was issued after the key's end date is
+    /// refused: the key signed nothing then. That stops a late honest signer,
+    /// not a holder of the private key, who chooses `iat`.
     ///
     /// A token that names a key (`kid`) is verified with that key or refused:
     /// no other key is tried, neither for an unknown name nor for a signature
@@ -426,34 +429,13 @@ impl JwtKeyring {
         validation: &Validation,
         now: DateTime<Utc>,
     ) -> Result<TokenData<T>, JwtError> {
-        self.decode_with(token, validation, self.published(now))
-    }
-
-    /// [`Self::decode`] for an `id_token_hint`: a retired key counts as long as
-    /// it is configured, past its end date too. A hint names a session or a user
-    /// and authenticates nothing, and is routinely older than any token.
-    ///
-    /// # Errors
-    ///
-    /// The library's error, for the caller to map.
-    pub fn decode_hint<T: DeserializeOwned>(
-        &self,
-        token: &str,
-        validation: &Validation,
-    ) -> Result<TokenData<T>, JwtError> {
-        self.decode_with(token, validation, self.keys.iter())
-    }
-
-    fn decode_with<'k, T: DeserializeOwned>(
-        &'k self,
-        token: &str,
-        validation: &Validation,
-        candidates: impl Iterator<Item = &'k JwtKey>,
-    ) -> Result<TokenData<T>, JwtError> {
         let kid = jsonwebtoken::decode_header(token)?.kid;
         let mut validation = validation.clone();
         let mut refusal: JwtError = ErrorKind::InvalidSignature.into();
-        for key in candidates.filter(|key| kid.as_deref().is_none_or(|kid| kid == key.kid)) {
+        for key in self
+            .published(now)
+            .filter(|key| kid.as_deref().is_none_or(|kid| kid == key.kid))
+        {
             validation.algorithms = vec![key.public.algorithm()];
             match jsonwebtoken::decode(token, &key.decoding, &validation) {
                 // Not this key's token. With a `kid` there is no other candidate.
@@ -465,10 +447,30 @@ impl JwtKeyring {
                 {
                     refusal = e;
                 }
+                Ok(_) if self.issued_after_end(key, token)? => {
+                    return Err(ErrorKind::InvalidToken.into());
+                }
                 decided => return decided,
             }
         }
         Err(refusal)
+    }
+
+    /// Whether `token`, already verified with `key`, claims an `iat` past the
+    /// end date of a retired `key`.
+    fn issued_after_end(&self, key: &JwtKey, token: &str) -> Result<bool, JwtError> {
+        #[derive(serde::Deserialize)]
+        struct IssuedAt {
+            iat: Option<i64>,
+        }
+        let Some(until) = self
+            .retired_until
+            .filter(|_| key.state == JwtKeyState::Retired)
+        else {
+            return Ok(false);
+        };
+        let claims = jsonwebtoken::dangerous::insecure_decode::<IssuedAt>(token)?.claims;
+        Ok(claims.iat.is_some_and(|iat| iat > until.timestamp()))
     }
 }
 
@@ -1108,7 +1110,7 @@ mod tests {
     }
 
     /// A retired key counts up to its end date and not at or after it, for
-    /// tokens and in the published set alike. A hint is still read.
+    /// tokens and in the published set alike.
     #[test]
     fn a_retired_key_ends_at_its_date() {
         let (new, old) = (pair(), pair());
@@ -1136,10 +1138,6 @@ mod tests {
             }
             assert!(accepts(&ring, &token(&new, Some(kid_of(&new))), after));
         }
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.required_spec_claims.clear();
-        assert!(ring.decode_hint::<Value>(&named, &validation).is_ok());
     }
 
     /// A named key is the only one tried; an unnamed token is tried with all.

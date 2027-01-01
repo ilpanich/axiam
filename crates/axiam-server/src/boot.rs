@@ -36,7 +36,7 @@ use axiam_auth::{
     AttestationCaCache, AuthService, EmailVerificationService, MfaMethodService,
     PasswordResetService, WebauthnService,
 };
-use axiam_core::at_rest::AtRestKeyring;
+use axiam_core::at_rest::{AtRestFormat, AtRestKeyring};
 use axiam_core::models::deployment::DeploymentProfile;
 use axiam_core::outbound::OutboundKind;
 use axiam_core::repository::ServiceAccountRepository;
@@ -241,6 +241,10 @@ pub struct AppConfig {
     /// provider. Without a private one the log is not signed.
     #[serde(skip)]
     pub audit_keys: Arc<axiam_auth::audit_keys::AuditKeys>,
+    /// Whether `AXIAM__AUTH__AT_REST_FORMAT` was set. Where it was not,
+    /// [`Self::settle_at_rest_format`] decides.
+    #[serde(skip)]
+    pub at_rest_format_is_set: bool,
 }
 
 impl AppConfig {
@@ -291,11 +295,37 @@ impl AppConfig {
     ///
     /// A source that cannot be read, or a value its setting does not take.
     pub fn load() -> Result<Self, config::ConfigError> {
-        config::Config::builder()
-            .add_source(config::File::with_name("config/default").required(false))
-            .add_source(config::Environment::with_prefix("AXIAM").separator("__"))
-            .build()?
-            .try_deserialize()
+        Self::from_sources(
+            config::Config::builder()
+                .add_source(config::File::with_name("config/default").required(false))
+                .add_source(config::Environment::with_prefix("AXIAM").separator("__"))
+                .build()?,
+        )
+    }
+
+    /// The configuration that `sources` hold.
+    ///
+    /// # Errors
+    ///
+    /// A value its setting does not take.
+    pub fn from_sources(sources: config::Config) -> Result<Self, config::ConfigError> {
+        // Blank is unset: the deployment files pass the variable through empty.
+        let format_set = sources
+            .get_string("auth.at_rest_format")
+            .is_ok_and(|value| !value.trim().is_empty());
+        let mut config: Self = sources.try_deserialize()?;
+        config.at_rest_format_is_set = format_set;
+        Ok(config)
+    }
+
+    /// The form of stored values where the configuration names none (P-9): what
+    /// [`axiam_db::installation_at_rest_format`] recorded when the database was
+    /// created, and for an older database the form of 1.8. A configured form
+    /// always wins.
+    pub fn settle_at_rest_format(&mut self, installation: Option<AtRestFormat>) {
+        if !self.at_rest_format_is_set {
+            self.auth.at_rest_format = installation.unwrap_or_default();
+        }
     }
 
     /// Read every key that encrypts stored values, and the previous ones.
@@ -570,6 +600,7 @@ impl std::fmt::Debug for AppConfig {
                 audit
                 deployment_operators
                 audit_keys
+                at_rest_format_is_set
             }
         }
     }
@@ -603,6 +634,7 @@ impl Default for AppConfig {
             directory_encryption_key_previous: None,
             pki_encryption_key_previous: None,
             audit_keys: Default::default(),
+            at_rest_format_is_set: false,
         }
     }
 }
@@ -4941,6 +4973,32 @@ mod tests {
         assert!(error.to_string().contains(AT_REST_FORMAT_VAR), "{error}");
     }
 
+    /// TA-34 (P-9): the installation's record decides only where the setting is
+    /// unset or blank.
+    #[test]
+    fn a_configured_at_rest_format_wins_over_the_installation() {
+        use axiam_core::at_rest::{AT_REST_FORMAT_VAR, AtRestFormat};
+        let settled = |env: &[(&str, &str)], installation| {
+            let mut config = config_from(env);
+            config.settle_at_rest_format(installation);
+            config.auth.at_rest_format
+        };
+        let new = Some(AtRestFormat::EnvelopeOnly);
+        for unset in [&[][..], &[(AT_REST_FORMAT_VAR, "")][..]] {
+            assert_eq!(settled(unset, new), AtRestFormat::EnvelopeOnly);
+            assert_eq!(settled(unset, None), AtRestFormat::Compat18);
+        }
+        for (value, format) in [
+            ("compat_1_8", AtRestFormat::Compat18),
+            ("envelope", AtRestFormat::Envelope),
+            ("envelope_only", AtRestFormat::EnvelopeOnly),
+        ] {
+            let env = [(AT_REST_FORMAT_VAR, value)];
+            assert_eq!(settled(&env, new), format, "{value}");
+            assert_eq!(settled(&env, None), format, "{value}");
+        }
+    }
+
     /// #1105: every previous key lands in its own field, and one without its
     /// current key stops the start, whichever it is.
     #[test]
@@ -5034,16 +5092,17 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
-        config::Config::builder()
-            .add_source(
-                config::Environment::with_prefix("AXIAM")
-                    .separator("__")
-                    .source(Some(source)),
-            )
-            .build()
-            .expect("build")
-            .try_deserialize()
-            .expect("deserialize")
+        super::AppConfig::from_sources(
+            config::Config::builder()
+                .add_source(
+                    config::Environment::with_prefix("AXIAM")
+                        .separator("__")
+                        .source(Some(source)),
+                )
+                .build()
+                .expect("build"),
+        )
+        .expect("deserialize")
     }
 
     /// The deployment files pass the second pair (#1109) and the three rollover

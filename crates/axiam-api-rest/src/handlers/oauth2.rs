@@ -77,7 +77,7 @@ fn truncate_bytes_on_char_boundary(s: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// Query parameters for the authorization endpoint.
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[derive(Deserialize, utoipa::IntoParams)]
 pub struct AuthorizeQuery {
     /// Required unless `request_uri` is present (B5 / RFC 9126 §4).
     pub response_type: Option<String>,
@@ -196,6 +196,7 @@ pub struct AuthorizeQuery {
     /// the browser already holds an OP session and no sign-in is needed.
     pub axiam_idp_hint: Option<String>,
 }
+axiam_core::redacted_debug!(AuthorizeQuery);
 
 /// Query parameter for the token endpoint tenant routing.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -6599,7 +6600,7 @@ mod jwks_handler_tests {
 /// pushing a `request_uri`, because a chained push would let the second
 /// request inherit the first's authentication, and AXIAM accepts no request
 /// object on any carrier (`request_not_supported`).
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct PushedAuthorizationRequest {
     pub client_id: String,
     /// Optional since SEC-093: a client registered for `tls_client_auth` or
@@ -6680,6 +6681,7 @@ pub struct PushedAuthorizationRequest {
     /// names nothing is answered as no hint.
     pub axiam_idp_hint: Option<String>,
 }
+axiam_core::redacted_debug!(PushedAuthorizationRequest);
 
 /// `POST /oauth2/par` success body (RFC 9126 §2.2).
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -7054,7 +7056,7 @@ async fn pushed_authorization_request_inner<C: Connection + Clone>(
 // ---------------------------------------------------------------------------
 
 /// Query parameters accepted by `/oauth2/end_session`.
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[derive(Deserialize, utoipa::IntoParams)]
 pub struct EndSessionQuery {
     pub tenant_id: Uuid,
     /// A previously-issued ID token identifying the session to end. The only
@@ -7068,6 +7070,7 @@ pub struct EndSessionQuery {
     /// Fallback identification when no `id_token_hint` is supplied.
     pub client_id: Option<String>,
 }
+axiam_core::redacted_debug!(EndSessionQuery);
 
 /// `GET`/`POST /oauth2/end_session` — OIDC RP-Initiated Logout 1.0 (B5).
 ///

@@ -152,7 +152,7 @@ fn default_active() -> bool {
 /// Body shape for both `POST /Users` (create) and `PUT /Users/{id}`
 /// (full replace) — RFC 7644 §3.3/§3.5.1 use the same resource
 /// representation for both.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct ScimUserWrite {
     #[serde(rename = "userName")]
     pub user_name: String,
@@ -181,6 +181,7 @@ pub struct ScimUserWrite {
     #[serde(default)]
     pub password: Option<String>,
 }
+axiam_core::redacted_debug!(ScimUserWrite);
 
 fn primary_email(emails: &[ScimEmailInput]) -> Option<String> {
     emails
@@ -1702,5 +1703,26 @@ mod tests {
             scim_metadata::get_str(&metadata, "formatted").as_deref(),
             Some("Ada Lovelace")
         );
+    }
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::ScimUserWrite;
+    use crate::patch::UserPatchDelta;
+
+    /// TA-34: formatting a SCIM write shows no password.
+    #[test]
+    fn a_scim_write_shows_no_password() {
+        let write: ScimUserWrite =
+            serde_json::from_value(serde_json::json!({"userName": "u", "password": "S3CR3T"}))
+                .unwrap();
+        let delta = UserPatchDelta {
+            password: Some("S3CR3T".into()),
+            ..Default::default()
+        };
+        for text in [format!("{write:?}"), format!("{delta:?}")] {
+            assert!(!text.contains("S3CR3T"), "prints a password");
+        }
     }
 }

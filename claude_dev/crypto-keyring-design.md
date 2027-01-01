@@ -86,7 +86,7 @@ impl JwtKeyring {
   fn active(&self) -> &JwtKey;
   fn verify_candidates(&self, kid: Option<&str>, now) -> impl Iterator<Item=&JwtKey>;
   fn published(&self, now) -> impl Iterator<Item=&JwtKey>;   // active, pending, retired
-  fn hint_candidates(&self, kid: Option<&str>) -> ..;        // ignores retired_until
+  fn hint_candidates(&self, kid: Option<&str>) -> ..;        // since 1.10 (TA-34): the same keys as verification_candidates
 }
 ```
 
@@ -138,7 +138,7 @@ impl JwtKeyring {
 - `ssf::sign_set` uses the shared signer.
 - `decode_id_token_hint`, `verify_id_token_hint`, `CibaService::new`, `build_jwks` and `JwksCache::get` take the keyring.
 - The JWKS cache key becomes a fingerprint of the *published* kids, and max-age is capped to the time left until `UNTIL`.
-- Hints ignore `UNTIL` but need the key to be configured. An unverifiable hint is treated as absent at end_session, and as naming somebody else at authorize.
+- Hints end at `UNTIL` like every other token (TA-34, 1.10.0; before, they ignored it). An unverifiable hint is treated as absent at end_session, and as naming somebody else at authorize.
 
 ### 1.3 Tests
 

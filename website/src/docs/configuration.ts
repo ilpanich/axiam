@@ -281,8 +281,8 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__AUTH__AT_REST_FORMAT",
-            "The form new encrypted database values are written in: `compat_1_8` (readable by 1.8), `envelope` (names its key and is bound to its row) or `envelope_only` (also refuses the old form). All read the new form. Switch only once every replica runs 1.9. See [Encryption at rest](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#encryption-at-rest-the-new-format-and-its-keys).",
-            "compat_1_8",
+            "The form new encrypted database values are written in: `compat_1_8` (readable by 1.8), `envelope` (names its key and is bound to its row) or `envelope_only` (also refuses the old form). All read the new form. Unset: `envelope_only` for a database that 1.10 or later created, `compat_1_8` for an older one. Switch only once every replica runs 1.9. See [Encryption at rest](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#encryption-at-rest-the-new-format-and-its-keys).",
+            "unset",
           ],
           [
             "AXIAM__AUTH__MFA_ENCRYPTION_KEY_PREVIOUS",

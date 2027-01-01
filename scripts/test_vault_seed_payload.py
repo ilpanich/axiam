@@ -480,13 +480,15 @@ class AFourOhFourIsAPositiveStatement(unittest.TestCase):
         # cas 0 means "create, and fail if anything is already there".
         self.assertEqual(cas, 0)
 
-    def test_a_deleted_latest_version_builds_on_the_version_it_left(self):
+    def test_a_deleted_latest_version_is_not_an_empty_vault(self):
+        # `vault kv delete` leaves the keys recoverable; minting here would
+        # replace every one of them under a datastore that still needs them.
         body = json.dumps(
             {"data": {"data": None, "metadata": {"version": 4, "deletion_time": "now"}}}
         )
-        fields, cas = interpret_read(404, body)
-        self.assertEqual(fields, {})
-        self.assertEqual(cas, 4)
+        with self.assertRaises(SeedAbort) as caught:
+            interpret_read(404, body)
+        self.assertIn("undelete", str(caught.exception))
 
     def test_an_empty_body_is_tolerated(self):
         self.assertEqual(interpret_read(404, ""), ({}, 0))
@@ -513,6 +515,17 @@ class TheWriteIsPinnedToTheReadThroughMain(unittest.TestCase):
         payload = json.loads(stdout)
         self.assertEqual(payload["options"]["cas"], 3)
         self.assertEqual(payload["data"]["opaque_setup_key"], "keep")
+
+    def test_a_complete_vault_emits_no_payload(self):
+        # KV v2 keeps every version written, so a write that changes nothing
+        # still pushes an older one out.
+        fields, _ = build({}, {}, keygen=lambda: ("p", "u"), audit_keygen=lambda: "a")
+        body = json.dumps({"data": {"data": fields, "metadata": {"version": 3}}})
+        code, stdout, stderr = self._run(
+            200, body, env={"JWT_PRIVATE_KEY_PEM": "", "JWT_PUBLIC_KEY_PEM": ""}
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stdout.strip(), "")
 
     def test_a_refused_read_exits_non_zero_and_emits_no_payload(self):
         # `vault-seed.sh` runs under `set -e`, so a non-zero exit here is what

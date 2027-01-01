@@ -150,8 +150,9 @@ data:
   # the keys in `jwt_previous_public_keys_pem` are neither accepted nor
   # published ("Rotating the JWT signing key" in docs/deployment/README.md).
   # AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL: "2030-01-31T12:00:00Z"
-  # The form new encrypted values are written in: compat_1_8 (the default,
-  # readable by 1.8), envelope or envelope_only. Change it only once every
+  # The form new encrypted values are written in: compat_1_8 (readable by 1.8),
+  # envelope or envelope_only. Unset: envelope_only for a database that 1.10 or
+  # later created, compat_1_8 for an older one. Change it only once every
   # replica runs 1.9, as "Encryption at rest" in docs/deployment/README.md says.
   # AXIAM__AUTH__AT_REST_FORMAT: "envelope"
   # Who may create an organization, besides the account created at bootstrap:

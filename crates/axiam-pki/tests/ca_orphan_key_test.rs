@@ -545,6 +545,53 @@ async fn no_permit_is_held_while_a_ca_row_is_written() {
     }
 }
 
+/// TA-34: a server that stops between the key store and the row leaves a key at
+/// the custodian; the log names it before the row is attempted.
+#[tokio::test]
+async fn a_stored_key_is_named_in_the_log_before_its_row_is_written() {
+    let (db, server) = (database().await, vault(204).await);
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+    let stalled = Arc::new(tokio::sync::Notify::new());
+    let svc = service_with(
+        &db,
+        &server,
+        CaKeyCustody::Vault,
+        Row::Stalled,
+        Arc::new(tokio::sync::Semaphore::new(1)),
+        stalled.clone(),
+    );
+    tokio::select! {
+        answer = svc.generate(new_ca(Uuid::new_v4())) => panic!("{:?}", answer.map(drop)),
+        () = stalled.notified() => {}
+    }
+
+    let (written, _) = written_and_deleted(&server).await;
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.contains("CA private key stored") && text.contains(&written[0]),
+        "the key at the custodian is not in the log"
+    );
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// R-06: one blocking thread, occupied: the key work stays queued while the
 /// request is dropped, and the permit must stay with it.
 #[test]

@@ -1874,7 +1874,7 @@ export const THREAT_MODEL: ThreatModel = {
        "severity": "High",
        "status": "Mitigated",
        "description": "A TOTP shared secret is a long-lived credential: whoever holds it can generate valid codes indefinitely.",
-       "mitigation": "Seeds are AES-256-GCM encrypted at rest with a key held outside the datastore, so a database-only compromise does not yield usable seeds."
+       "mitigation": "Seeds are AES-256-GCM encrypted at rest with a key held outside the datastore, so a database-only compromise does not yield usable seeds. The envelope form binds a value to its table, field and row; new installations refuse the unbound 1.8 form (AT_REST_FORMAT=envelope_only), upgraded ones once their operator switches."
       }
      ],
      "open": 0,
@@ -3139,7 +3139,7 @@ export const THREAT_MODEL: ThreatModel = {
        "severity": "Low",
        "status": "Mitigated",
        "description": "Removing a key from JWKS before its last token expires breaks verification; leaving a retired key indefinitely widens the window in which a compromised key is still trusted.",
-       "mitigation": "JWKS publishes the active key plus a bounded overlap window matching the maximum token lifetime, then drops the retired kid."
+       "mitigation": "JWKS publishes the active key plus a bounded overlap window matching the maximum token lifetime, then drops the retired kid. An end date (AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL) ends the retired key for every token and ID token hint, and a token of it that claims a later issue time is refused. Without an end date the key is accepted until it is removed, with a warning at each start."
       }
      ],
      "open": 0,

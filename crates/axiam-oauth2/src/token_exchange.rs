@@ -122,7 +122,7 @@ fn actor_token_client(actor: &AccessTokenClaims) -> Option<&str> {
 }
 
 /// `POST /oauth2/token` with `grant_type=…:token-exchange` (RFC 8693 §2.1).
-#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Deserialize, utoipa::ToSchema)]
 pub struct TokenExchangeRequest {
     pub subject_token: String,
     pub subject_token_type: String,
@@ -156,9 +156,10 @@ pub struct TokenExchangeRequest {
     /// mean something the caller did not write.
     pub resource: Option<String>,
 }
+axiam_core::redacted_debug!(TokenExchangeRequest);
 
 /// RFC 8693 §2.2.1 response.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct TokenExchangeResponse {
     pub access_token: String,
     /// Mandatory per §2.2.1, and not decoration: a client that asked for one
@@ -169,6 +170,7 @@ pub struct TokenExchangeResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
 }
+axiam_core::redacted_debug!(TokenExchangeResponse);
 
 // ---------------------------------------------------------------------------
 // X4 ports

@@ -276,10 +276,10 @@ def interpret_read(http_status, body_text):
 
     - **200** — the path holds data. The fields are preserved and the write is
       pinned to the version that was read.
-    - **404** — Vault is telling us positively that there is nothing to read.
-      For a path that never existed there is no metadata and the write is
-      pinned to version 0 ("create only"); for one whose latest version was
-      deleted, the metadata still carries the version to build on.
+    - **404** — there is nothing to read. For a path that never existed there is
+      no metadata and the write is pinned to version 0 ("create only"). Metadata
+      with a version means the latest one was deleted (`vault kv delete`): the
+      keys are still there, so this is refused.
 
     Everything else — 403 from a revoked or under-scoped token, 503 from a
     sealed Vault, 500 from a node that has been unsealed but has not yet become
@@ -310,9 +310,16 @@ def interpret_read(http_status, body_text):
     version = metadata.get("version")
 
     if http_status == 404:
-        # No data either way; the version, when present, is what a deleted
-        # latest version leaves behind and is what `cas` must build on.
-        return {}, int(version) if isinstance(version, int) else 0
+        if isinstance(version, int) and version > 0:
+            raise SeedAbort(
+                f"The latest version ({version}) of the secret was deleted or destroyed. "
+                "Seeding would mint new keys while the data sealed with the old ones "
+                "is still stored. Restore it (`vault kv undelete -versions="
+                f"{version} <mount>/<path>`, or roll back to an earlier version), or, "
+                "only for a deployment with no data to keep, remove it for good with "
+                "`vault kv metadata delete <mount>/<path>`. Nothing has been written."
+            )
+        return {}, 0
 
     fields = data.get("data")
     if not isinstance(fields, dict):
@@ -405,7 +412,9 @@ def main(argv=None) -> int:
     # in between. A read this script trusted can still be stale by the time the
     # write lands, and a blind overwrite of ten secrets is not something to
     # leave to timing.
-    print(json.dumps({"options": {"cas": cas}, "data": out}))
+    # Nothing to add: no payload, and so no new version.
+    if out != fields:
+        print(json.dumps({"options": {"cas": cas}, "data": out}))
     sys.stderr.write(
         "→ Minting: " + ", ".join(minted) + "\n"
         if minted

@@ -81,16 +81,17 @@ impl std::fmt::Debug for FinishRegistrationRequest {
 /// exactly as `POST /auth/mfa/setup/enroll` takes none (contract §25.2 rule 1).
 /// A caller in the middle of a forced first-login enrolment has no session to
 /// present — that is the situation the token exists for.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct SetupRegisterStartRequest {
     pub setup_token: String,
 }
+axiam_core::redacted_debug!(SetupRegisterStartRequest);
 
 /// Body of `POST /api/v1/auth/webauthn/setup/register/finish`.
 ///
 /// [`FinishRegistrationRequest`] plus the setup token, for the same reason:
 /// there is no session to identify the account with.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct SetupRegisterFinishRequest {
     pub setup_token: String,
     pub state_token: String,
@@ -98,6 +99,7 @@ pub struct SetupRegisterFinishRequest {
     #[schema(value_type = Object)]
     pub response: RegisterPublicKeyCredential,
 }
+axiam_core::redacted_debug!(SetupRegisterFinishRequest);
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CredentialResponse {
@@ -114,10 +116,11 @@ pub struct CredentialResponse {
     pub algorithm: Option<String>,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct StartAuthenticationRequest {
     pub challenge_token: String,
 }
+axiam_core::redacted_debug!(StartAuthenticationRequest);
 
 /// Body of `POST /api/v1/auth/webauthn/authenticate/discoverable/start`.
 ///
@@ -149,12 +152,13 @@ pub struct StartAuthenticationResponse {
     pub state_token: String,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct FinishAuthenticationRequest {
     pub state_token: String,
     #[schema(value_type = Object)]
     pub response: PublicKeyCredential,
 }
+axiam_core::redacted_debug!(FinishAuthenticationRequest);
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct WebauthnLoginResponse {

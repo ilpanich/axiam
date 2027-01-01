@@ -74,6 +74,9 @@ rustls = { workspace = true, features = ["ring"] }
 # crates in this workspace.
 wiremock = "0.6"
 
+# Test-only: read the log line written between a key store and its row.
+tracing-subscriber = { workspace = true }
+
 # Test-only: build an RSA-2048 CSR, which is the case the leaf CSR path's
 # modulus check exists for and the one `parse_ca_certificate`'s OID mapping
 # would otherwise accept as `Rsa4096`. rcgen's signer cannot generate RSA keys

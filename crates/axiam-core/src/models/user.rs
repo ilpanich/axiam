@@ -378,7 +378,7 @@ impl User {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CreateUser {
     pub tenant_id: Uuid,
     pub username: String,
@@ -387,6 +387,7 @@ pub struct CreateUser {
     pub password: String,
     pub metadata: Option<serde_json::Value>,
 }
+crate::redacted_debug!(CreateUser);
 
 /// What just-in-time provisioning (G-3, T23.3.3) creates: a directory account,
 /// in one write.
@@ -481,7 +482,7 @@ pub struct LockReportResolution {
     pub outcome: UnlockOutcome,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, utoipa::ToSchema)]
+#[derive(Clone, Serialize, Deserialize, Default, utoipa::ToSchema)]
 pub struct UpdateUser {
     pub username: Option<String>,
     pub email: Option<String>,
@@ -586,6 +587,7 @@ pub struct UpdateUser {
     #[schema(ignore = true)]
     pub email_vouched_by: Option<EmailSource>,
 }
+crate::redacted_debug!(UpdateUser);
 
 /// The address an account had until a write replaced it, as the write's own
 /// transaction read it (`UserRepository::update_with_replaced_address`).

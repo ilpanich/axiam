@@ -60,12 +60,13 @@ use crate::extractors::body::DeferredJson;
 use crate::state::AppState;
 
 /// `GET /api/v1/device/verify?user_code=…` — what is this code asking for?
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[derive(Deserialize, utoipa::IntoParams)]
 pub struct VerifyQuery {
     /// The code as the user typed it. Case, spaces and dashes are normalized
     /// server-side, so `WXYZ-1234`, `wxyz 1234` and `WXYZ1234` are one code.
     pub user_code: String,
 }
+axiam_core::redacted_debug!(VerifyQuery);
 
 /// The consent screen's data. Deliberately minimal: a client id, the scopes
 /// being asked for and the resource. Nothing here identifies the device or its network.
@@ -84,7 +85,7 @@ pub struct VerifyResponse {
 }
 
 /// `POST /api/v1/device/decide` — the user approves or refuses.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct DecideRequest {
     pub user_code: String,
     /// `true` approves, `false` refuses. A refusal is recorded rather than
@@ -93,6 +94,7 @@ pub struct DecideRequest {
     /// no (see `device_service`'s polling table).
     pub approved: bool,
 }
+axiam_core::redacted_debug!(DecideRequest);
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DecideResponse {

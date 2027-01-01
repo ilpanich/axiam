@@ -69,6 +69,15 @@ render() { # render <template> <dest>: replace @VAR@ placeholders
         -e '/: ""  # optional$/d' "$1" > "$2"
 }
 
+# From 1.10 on the server gives a new database envelope_only by itself. Here it is
+# written down, so that at_rest_guard and axiam-tech-data know of it.
+settle_at_rest_format() {
+    [[ -z "$AT_REST_FORMAT" ]] && at_rest_default_new "$AXIAM_IMAGE_TAG" || return 0
+    local volumes
+    volumes="$(docker volume ls -q)" || die "Docker does not answer. Nothing was changed."
+    grep -qx docker_surrealdb-data <<<"$volumes" || AT_REST_FORMAT=envelope_only
+}
+
 # envelope_only refuses every value in the 1.8 form, so a VM moves to it only
 # when none is left. One without a database has none.
 check_envelope_only() {
@@ -360,6 +369,7 @@ stage_config() {
     # axiam-tech-up refuses to start a release without its verified digests.
     [[ -s "$CONF_DIR/images/$AXIAM_IMAGE_TAG.yml" ]] || stage_images
     at_rest_guard "$CONF_DIR" "$AXIAM_IMAGE_TAG" || die "Nothing was changed."
+    settle_at_rest_format
     check_envelope_only
     install -d -o "$OPERATOR" -g "$OPERATOR" -m 0700 "$CONF_DIR"
     at_rest_mark "$CONF_DIR" "$AT_REST_FORMAT"   # before the setting that writes new values

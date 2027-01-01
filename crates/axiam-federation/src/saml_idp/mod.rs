@@ -975,7 +975,9 @@ fn response_envelope(p: &EnvelopeParts<'_>) -> String {
 /// and the e2e harness): what a service provider's SAML library does — generate a
 /// key, sign an `AuthnRequest`, `LogoutRequest` or `LogoutResponse` enveloped or
 /// over a Redirect query, deflate one. AXIAM never signs a message of an SP's;
-/// nothing in a server path calls these.
+/// nothing in a server path calls these, and the server is built without them
+/// (feature `test-support`, which only tests turn on).
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support {
     use std::io::Write;

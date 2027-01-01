@@ -77,6 +77,8 @@ default = ["saml"]
 saml = ["axiam-federation/saml"]
 
 [dev-dependencies]
+# The service provider the SAML IdP tests drive.
+axiam-federation = { workspace = true, features = ["test-support"] }
 axiam-test-support = { workspace = true, features = ["wiremock"] }
 actix-rt = { workspace = true }
 actix-http = { workspace = true }

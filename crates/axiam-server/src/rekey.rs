@@ -42,7 +42,11 @@ pub async fn run(command: Rekey) -> i32 {
         Ok(config) => config,
         Err(e) => return failed("the configuration cannot be read", &e),
     };
-    if let Err(refused) = check_format(command.action, config.auth.at_rest_format) {
+    // Refused before anything is read, where the configuration settles it.
+    // Otherwise the database does, and `execute` checks.
+    if config.at_rest_format_is_set
+        && let Err(refused) = check_format(command.action, config.auth.at_rest_format)
+    {
         eprintln!("{refused}");
         return REFUSED;
     }
@@ -54,6 +58,10 @@ pub async fn run(command: Rekey) -> i32 {
         Ok(pool) => pool,
         Err(e) => return failed("could not connect to the datastore", &e),
     };
+    match axiam_db::installation_at_rest_format(&pool.handle_for_repo().current()).await {
+        Ok(installation) => config.settle_at_rest_format(installation),
+        Err(e) => return failed("the datastore cannot be read", &e),
+    }
     execute(pool.handle_for_repo(), &config, command).await
 }
 

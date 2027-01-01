@@ -12,6 +12,11 @@ at_rest_capable() { # at_rest_capable <image tag>: 1.9.0 or later
     (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 9) ))
 }
 
+at_rest_default_new() { # at_rest_default_new <image tag>: does it give a new database the new form?
+    [[ "$1" =~ ^([0-9]+)\.([0-9]+)\. ]] || return 1
+    (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 10) ))
+}
+
 at_rest_configured() { # at_rest_configured <conf dir>: its AT_REST_FORMAT, or nothing
     [[ -f "$1/compose.override.yml" ]] || return 0
     sed -n 's/^ *AXIAM__AUTH__AT_REST_FORMAT: "\([a-z0-9_]*\)".*/\1/p' "$1/compose.override.yml"

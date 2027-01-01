@@ -1455,6 +1455,18 @@ approval page showed it.
 
 ##### TA-34 — Stored keys and secrets
 
+> **EXECUTED.** A database this release creates records `envelope_only` (`_installation`, no migration); a
+> configured format wins. A retired key's end date (the setting existed) now covers ID token hints and later
+> `iat`. Request models, three gRPC requests and the opaque outcomes print no field. Also: seeder writes only
+> changes, CA key locator logged, CRL texts, SAML fixtures behind a feature. N-041 not done: a new binding needs
+> dual reads that mixed replicas cannot open. Open: unopenable keys (needs an audited destructive operation),
+> unknown crypto libraries (gate limit, documented in the script), TLS 1.2 line in CLAUDE.md.
+> Failed before: `a_new_database_is_recorded_as_envelope_only_and_stays_so` (None), the `redaction_tests` of seven
+> crates ("prints a secret"), `a_retired_key_token_issued_after_the_end_date_is_refused`, both previous-key hint
+> tests, `a_stored_key_is_named_in_the_log_before_its_row_is_written`, three seeder tests.
+> Not foreseen: an `iat` check cannot stop a holder of the key, only the end date. Added in review: the axiam.tech
+> installer writes `envelope_only` down for a VM without a database, so that its rollback guards know of it.
+
 **Origin:** P-9, residuals 2.2. **Where:** axiam. **Size:** M. **Model:** Sonnet (itemised).
 
 **Do:** New installations start with `envelope_only`. Give a retired JWT key an end date. Remove `Debug` from request models that hold secrets. Work through the remaining rows of the residuals' §2.2 that no other task names.

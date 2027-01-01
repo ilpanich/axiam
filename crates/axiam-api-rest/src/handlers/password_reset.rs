@@ -44,7 +44,7 @@ pub struct RequestResetBody {
 }
 
 /// Body for the confirm-reset endpoint.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct ConfirmResetBody {
     pub tenant_id: Uuid,
     pub token: String,
@@ -58,6 +58,7 @@ pub struct ConfirmResetBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opaque: Option<axiam_core::models::opaque::OpaqueEnrollment>,
 }
+axiam_core::redacted_debug!(ConfirmResetBody);
 
 // ---------------------------------------------------------------------------
 // Tenant resolution (Open Question 1 / Assumption A4, D-05)
@@ -461,13 +462,14 @@ pub async fn confirm_reset<C: Connection + Clone>(
 }
 
 /// Query for `GET /api/v1/auth/reset/context`.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct ResetContextQuery {
     /// Tenant the reset link was issued for.
     pub tenant_id: Uuid,
     /// The raw reset token from the emailed link. Not consumed by this call.
     pub token: String,
 }
+axiam_core::redacted_debug!(ResetContextQuery);
 
 /// What a valid reset-token holder needs in order to build an OPAQUE record.
 ///

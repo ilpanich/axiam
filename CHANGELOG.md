@@ -40,6 +40,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   than permissive licences. Both images (`/usr/share/licenses/`) and the release tarballs carry it with the licence
   texts and a list of all other dependencies, written when the artifact is built; a build with an unknown licence or a
   missing text fails. The image label `org.opencontainers.image.licenses` names every licence in the image.
+- **Stored keys and secrets (TA-34).** A database that this release creates stores encrypted values only in the
+  row-bound form (`AXIAM__AUTH__AT_REST_FORMAT=envelope_only` when unset); an upgraded installation is unchanged,
+  and a configured value always wins. The shipped Compose files pass the variable empty. Such a new installation
+  cannot go back to a release before 1.9. The axiam.tech installer records the form for a new VM. Past `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` a previous JWT key is no
+  longer read for ID token hints either, and its tokens that claim a later issue time are refused before it.
+  Request models and the `axiam-opaque` outcomes no longer print their secrets through `Debug`. The Vault seeder
+  writes nothing when nothing is missing and stops, instead of minting new keys, after `vault kv delete`. A key
+  stored at a CA key custodian is logged before its row is written. The CRL documentation no longer promises
+  identical bytes from every replica for ECDSA CAs, and the SAML test fixtures are no longer built into the server.
 - **Mail templates and address classes (TA-35).** A save of a mail template that carries a link now
   refuses event handler attributes, links other than `https`, `http` and `mailto`, and `{{action_url}}`
   in text that a comment or an inline tag joins to something else; stored templates are still sent.

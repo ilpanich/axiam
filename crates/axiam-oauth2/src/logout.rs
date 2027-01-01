@@ -888,8 +888,8 @@ mod tests {
         }
     }
 
-    /// A hint of the previous key is read while the key is configured, past its
-    /// end date too; without the key it is no hint. CIBA reads it alike.
+    /// A hint of the previous key is read while the key is accepted: past its
+    /// end date, or without the key, it is no hint. CIBA reads it alike.
     #[test]
     fn a_hint_of_the_previous_key_is_read_while_the_key_is_configured() {
         let (before, after) = around_a_key_change(jwt_forgeries::ed25519());
@@ -908,10 +908,10 @@ mod tests {
             ..after.clone()
         };
         assert_eq!(published(&ended).keys.len(), 1);
-        for cfg in [&after, &ended] {
-            assert!(decode_id_token_hint(&hint, cfg).is_some());
-            assert!(ciba(cfg));
-        }
+        assert!(decode_id_token_hint(&hint, &after).is_some());
+        assert!(ciba(&after));
+        assert!(decode_id_token_hint(&hint, &ended).is_none());
+        assert!(!ciba(&ended));
         let mut finished = after;
         finished.jwt_previous_public_keys_pem.clear();
         assert!(decode_id_token_hint(&hint, &finished).is_none());

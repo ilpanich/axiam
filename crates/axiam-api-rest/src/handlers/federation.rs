@@ -279,7 +279,7 @@ fn validate_native_login_for(
         .map_err(|e| validation_err(e.to_string()))
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct CreateFederationConfigRequest {
     /// Display name for the identity provider (e.g., "Google", "Okta").
     pub provider: String,
@@ -375,8 +375,9 @@ pub struct CreateFederationConfigRequest {
     #[serde(default)]
     pub extra_acs_urls: Option<Vec<String>>,
 }
+axiam_core::redacted_debug!(CreateFederationConfigRequest);
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct UpdateFederationConfigRequest {
     pub provider: Option<String>,
     /// OIDC discovery or SAML metadata URL. Explicit `null` clears it;
@@ -479,6 +480,7 @@ pub struct UpdateFederationConfigRequest {
     /// SAML only: replaces the extra ACS URLs; see the create request.
     pub extra_acs_urls: Option<Vec<String>>,
 }
+axiam_core::redacted_debug!(UpdateFederationConfigRequest);
 
 /// Federation config response -- omits client_secret.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -650,7 +652,7 @@ impl std::fmt::Debug for OidcAuthorizeRequest {
     }
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct OidcCallbackRequest {
     /// ID of the federation config used in the authorization request.
     pub config_id: Uuid,
@@ -676,6 +678,7 @@ pub struct OidcCallbackRequest {
     #[serde(default)]
     pub iss: Option<String>,
 }
+axiam_core::redacted_debug!(OidcCallbackRequest);
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct OidcAuthorizeResponse {
@@ -2388,7 +2391,7 @@ pub struct SamlAuthnRequestResponse {
 
 /// Request to handle a SAML Response at the ACS endpoint.
 #[cfg(feature = "saml")]
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct SamlAcsRequest {
     /// ID of the SAML federation config.
     pub config_id: Uuid,
@@ -2408,6 +2411,8 @@ pub struct SamlAcsRequest {
     /// *this* SP rather than relayed from another one.
     pub acs_url: String,
 }
+#[cfg(feature = "saml")]
+axiam_core::redacted_debug!(SamlAcsRequest);
 
 /// Query parameters for SP metadata generation.
 #[cfg(feature = "saml")]
@@ -2893,7 +2898,7 @@ pub struct OidcStartResponse {
 }
 
 /// Request body for `POST /api/v1/auth/federation/oidc/callback`.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct OidcPublicCallbackRequest {
     pub state: String,
     pub code: String,
@@ -2906,6 +2911,7 @@ pub struct OidcPublicCallbackRequest {
     #[serde(default)]
     pub iss: Option<String>,
 }
+axiam_core::redacted_debug!(OidcPublicCallbackRequest);
 
 /// Request body for `POST /api/v1/auth/federation/saml/login`.
 #[cfg(feature = "saml")]
@@ -2949,11 +2955,13 @@ pub struct SamlLoginResponse {
 
 /// Request body for `POST /api/v1/auth/federation/saml/acs`.
 #[cfg(feature = "saml")]
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct SamlAcsPublicRequest {
     pub saml_response_b64: String,
     pub relay_state: String,
 }
+#[cfg(feature = "saml")]
+axiam_core::redacted_debug!(SamlAcsPublicRequest);
 
 /// Returned by both OIDC callback and SAML ACS on success (alongside
 /// Set-Cookie headers). The `redirect_uri` field allows the SPA to route

@@ -847,7 +847,7 @@ If session tokens were stored in plaintext, datastore read access would be equiv
 
 A TOTP shared secret is a long-lived credential: whoever holds it can generate valid codes indefinitely.
 
-> Seeds are AES-256-GCM encrypted at rest with a key held outside the datastore, so a database-only compromise does not yield usable seeds.
+> Seeds are AES-256-GCM encrypted at rest with a key held outside the datastore, so a database-only compromise does not yield usable seeds. The envelope form binds a value to its table, field and row; new installations refuse the unbound 1.8 form (AT_REST_FORMAT=envelope_only), upgraded ones once their operator switches.
 
 **T-46 — Counter store unavailability disables the shared limit**  
 `rate-limit counters (shared, write-behind)` (Store) · Denial of service · Medium · Mitigated
@@ -1338,7 +1338,7 @@ Codes that are not expired or purged remain redeemable long after the flow compl
 
 Removing a key from JWKS before its last token expires breaks verification; leaving a retired key indefinitely widens the window in which a compromised key is still trusted.
 
-> JWKS publishes the active key plus a bounded overlap window matching the maximum token lifetime, then drops the retired kid.
+> JWKS publishes the active key plus a bounded overlap window matching the maximum token lifetime, then drops the retired kid. An end date (AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL) ends the retired key for every token and ID token hint, and a token of it that claims a later issue time is refused. Without an end date the key is accepted until it is removed, with a warning at each start.
 
 **T-62 — Code leaked through the Referer header or browser history**  
 `redirect with code` (Flow) · Information disclosure · Medium · Mitigated

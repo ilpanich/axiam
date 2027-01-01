@@ -245,11 +245,13 @@ services:
       # "error sending request", which says nothing about trust.
       AXIAM__AUTH__VAULT_CA_CERT_PATH: "/etc/axiam/vault-tls/ca.pem"
       # The form new encrypted values are written in: compat_1_8 (readable by
-      # 1.8), envelope or envelope_only. Change it only as "Encryption at rest"
-      # in docs/deployment/README.md says, and export it for every later run:
-      # without it the stack is back on compat_1_8. The `_previous` keys of a
-      # key change go into Vault, beside the current ones.
-      AXIAM__AUTH__AT_REST_FORMAT: "${AXIAM__AUTH__AT_REST_FORMAT:-compat_1_8}"
+      # 1.8), envelope or envelope_only. Empty: the server decides, envelope_only
+      # for a database that 1.10 or later created and compat_1_8 for an older
+      # one. Change it only as "Encryption at rest" in docs/deployment/README.md
+      # says, and export it for every later run: without it the server decides
+      # again. The `_previous` keys of a key change go into Vault, beside the
+      # current ones.
+      AXIAM__AUTH__AT_REST_FORMAT: "${AXIAM__AUTH__AT_REST_FORMAT:-}"
       # Upgrading from 1.7: 1.7 cannot read the password hashes 1.8 writes. To
       # keep the way back open, set this BEFORE the first 1.8 server starts and
       # remove it once going back is ruled out ("Going back to 1.7" in

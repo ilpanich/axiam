@@ -248,7 +248,7 @@ const SECURITY_BEARING: [&str; 4] = ["prompt", "max_age", "acr_values", "id_toke
 /// Every field is `None`/empty when the parameter was absent **or** malformed;
 /// [`Self::parse_error`] distinguishes the two, and [`Self::present`] records
 /// what arrived regardless. See the module docs for why the parse cannot fail.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct AuthnRequestParams {
     /// OIDC Core §3.1.2.1 — deduplicated and sorted, so `"login consent"` and
     /// `"consent login"` are one request rather than two.
@@ -317,6 +317,7 @@ pub struct AuthnRequestParams {
     /// still be refused on `fapi2`.
     claims_sub_requested: bool,
 }
+axiam_core::redacted_debug!(AuthnRequestParams);
 
 impl AuthnRequestParams {
     /// Parse the nine parameters. Always succeeds — see the module docs.

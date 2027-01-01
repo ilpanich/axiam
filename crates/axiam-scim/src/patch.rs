@@ -72,7 +72,7 @@ fn normalize_path(path: &str) -> String {
 /// "explicitly cleared", `Some(Some(v))` = "set to v". Plain `Option<T>` is
 /// used where the attribute has no clear/remove semantics we support
 /// (required attributes reject `remove` outright — see below).
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub struct UserPatchDelta {
     pub username: Option<String>,
     /// From `emails` add/replace — the (first) primary email value.
@@ -90,6 +90,7 @@ pub struct UserPatchDelta {
     pub phone_number: Option<Option<String>>,
     pub address: Option<Option<axiam_core::models::user::Address>>,
 }
+axiam_core::redacted_debug!(UserPatchDelta);
 
 /// The exact set of top-level User attribute paths this crate accepts in a
 /// PATCH `path`, plus `name.*` sub-paths. Kept as a function (not a const

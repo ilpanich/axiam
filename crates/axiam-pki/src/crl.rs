@@ -92,12 +92,14 @@
 //! a list says is a function of the revocations in the store and of the epoch
 //! alone — `thisUpdate` is the epoch's start or the newest revocation date on
 //! the list, whichever is later, but never past the epoch's last second, and
-//! the CRL number is that `thisUpdate`, in seconds, above the entry count. Both
-//! CA key types sign deterministically (Ed25519, and RSA PKCS#1 v1.5), so two
-//! replicas signing the same state in the same epoch produce the same bytes and
-//! the same `ETag`, and a relying party behind a load balancer revalidates to
-//! `304`s wherever its request lands. A list served at the end of its epoch
-//! still has half its interval left.
+//! the CRL number is that `thisUpdate`, in seconds, above the entry count. An
+//! Ed25519 or RSA CA signs deterministically (PKCS#1 v1.5), so two replicas
+//! signing the same state in the same epoch produce the same bytes and the same
+//! `ETag`, and a relying party behind a load balancer revalidates to `304`s
+//! wherever its request lands. An ECDSA signature is randomised: the replicas
+//! state the same list and number, in different bytes under different `ETag`s,
+//! and a revalidation may fetch the list again. A list served at the end of its
+//! epoch still has half its interval left.
 //!
 //! # When the number only grows (#615)
 //!
@@ -991,8 +993,8 @@ const CRL_NUMBER_COUNT_BITS: u32 = 24;
 ///
 /// Both are functions of the list's contents and its epoch alone, so every
 /// replica signing the same state in the same epoch states the same ones — and,
-/// with a deterministic signature (Ed25519; RSA PKCS#1 v1.5, the two key types
-/// a CA can have), produces the same bytes and `ETag`:
+/// with a deterministic signature (Ed25519; RSA PKCS#1 v1.5; not ECDSA),
+/// produces the same bytes and `ETag`:
 ///
 /// - `thisUpdate` is the later of `floor` and the newest revocation date on
 ///   the list, in whole seconds — the moment the list's contents were last

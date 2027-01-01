@@ -21,11 +21,12 @@ use crate::state::AppState;
 // ---------------------------------------------------------------------------
 
 /// Body for the verify-email endpoint.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct VerifyEmailRequest {
     pub tenant_id: Uuid,
     pub token: String,
 }
+axiam_core::redacted_debug!(VerifyEmailRequest);
 
 /// Body for the resend-verification endpoint.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]

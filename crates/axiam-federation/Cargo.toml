@@ -74,6 +74,8 @@ openssl = { version = "0.10", optional = true }
 # libxml2 2.15.x). OIDC federation is unaffected; SAML simply isn't compiled.
 default = ["saml"]
 saml = ["dep:samael", "dep:libxml", "dep:openssl"]
+# The service provider of other crates' tests (`saml_idp::test_support`).
+test-support = []
 
 [dev-dependencies]
 # `MockServer`, safe to drop inside a test's runtime (#1129).

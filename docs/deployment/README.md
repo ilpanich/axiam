@@ -623,8 +623,9 @@ never in git):
 | `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT` | `true` keeps storing password hashes in the form that 1.7 and earlier read. Default `false`. Set it **before** the first 1.8 replica starts if you may have to go back, and unset it afterwards: read [Going back to 1.7](#going-back-to-17-password-hashes). |
 
 Two more settings are no secrets: set them in the ConfigMap or the Compose
-file. `AXIAM__AUTH__AT_REST_FORMAT` (`compat_1_8` by default, `envelope` or
-`envelope_only`) decides the form new encrypted values are written in, see
+file. `AXIAM__AUTH__AT_REST_FORMAT` (`compat_1_8`, `envelope` or
+`envelope_only`; unset, the server decides by the age of the installation)
+decides the form new encrypted values are written in, see
 [Encryption at rest](#encryption-at-rest-the-new-format-and-its-keys). The other
 decides who may do something:
 
@@ -1267,9 +1268,11 @@ restart. Count that time from the expected **end** of the roll: end of the roll,
 plus the token lifetime above, plus 60 s, plus a margin. If the roll stalls past
 it, the new replicas refuse the tokens the old ones still sign, so move the time
 before it passes. The `max-age` of the published key set gets shorter as that
-moment approaches. A time in the past is no answer to a leaked key, because ID
-token hints are still read after it (below); only emptying
-`jwt_previous_public_keys_pem` is.
+moment approaches. The answer to a leaked key is not a time but emptying
+`jwt_previous_public_keys_pem`: it holds at once and depends on no clock. A
+token of a previous key that says it was issued after the time is refused as
+well; that stops a late honest signer, not a holder of the private key, who
+writes whatever issue time they like.
 
 Two things outlive the access-token lifetime:
 
@@ -1280,8 +1283,8 @@ Two things outlive the access-token lifetime:
   that delay in the margin.
 - **ID token hints** (`id_token_hint` at logout, authorization and CIBA) are
   read after the token expired. A hint signed by the old key is read as long as
-  the key is configured, even after the `UNTIL` time. Keep the key configured,
-  with `UNTIL` set, for as long as your clients send old hints.
+  the key is accepted: not after the `UNTIL` time (since 1.10). Set that time,
+  or leave it unset, for as long as your clients send old hints.
 
 **Then destroy the old private key**, once the new one has signed and verified
 everywhere and you will not go back. Delete the file copies. In Vault, writing a
@@ -1569,14 +1572,29 @@ of the `*_encryption_key` secrets or `opaque_setup_key`.
 
 1.9 adds a second form for these values. It names the key it was sealed with, so
 a key can be changed, and it is bound to the row and column it belongs to, so a
-value copied elsewhere does not open. **1.9 reads both forms. It writes the old
-one until you say otherwise**, with `AXIAM__AUTH__AT_REST_FORMAT`:
+value copied elsewhere does not open. **1.9 and later read both forms. An
+installation set up before 1.10 writes the old one until you say otherwise**,
+with `AXIAM__AUTH__AT_REST_FORMAT`:
 
 | Value | Writes | Reads |
 |---|---|---|
-| `compat_1_8` (default) | the 1.8 form | both |
+| `compat_1_8` | the 1.8 form | both |
 | `envelope` | the new form | both |
 | `envelope_only` | the new form | the new form only; an old value is refused, and so is a federation client secret that was never encrypted |
+
+**Unset or blank**, the server decides (1.10 and later). A database that had no
+schema at the first start of a 1.10 or later server is a new installation and runs
+`envelope_only`; one that an earlier release set up runs `compat_1_8`. The record
+is in the database (`_installation`), so restarts, other replicas and backups of it
+agree, and an upgrade never changes it. A configured value always wins. The start
+logs the form in use.
+
+- A new installation cannot go back to a release before 1.9: everything it stored
+  is in the new form. To go back to 1.9, set `envelope_only` on the 1.9 servers
+  first; without it 1.9 writes the old form, which 1.10 then refuses.
+- Restoring the database of an older installation into a deployment that 1.10
+  already started on keeps that deployment's record. Restore before the first
+  start, or set the value the restored installation had.
 
 Any other value stops the start. The setting is read once, at start, on every
 replica. Data that only travels with a request (the passkey ceremony state and
@@ -1858,7 +1876,9 @@ use that value either, so go through this in order:
 #### Going back to the 1.8 format
 
 With the format never changed from `compat_1_8`, there is nothing to do here:
-start 1.8 with the same keys. Otherwise:
+start 1.8 with the same keys. A new installation of 1.10 or later
+([above](#encryption-at-rest-the-new-format-and-its-keys)) cannot go back to 1.8.
+Otherwise:
 
 1. **Finish any key change first.** 1.8 knows only the current key.
 2. **Set `AXIAM__AUTH__AT_REST_FORMAT=compat_1_8` on every replica and roll**, so
@@ -2426,6 +2446,17 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   `/auth/verify-email` and reads `?token=`, and give your ingress the log format described under the Kubernetes files.
 - **Approval pages name the service.** The device and CIBA approval pages show the `resource` a request asks for.
   The API answers behind them gain an optional `resource` field; **Act** if your own approval client should show it.
+- **Encrypted values of new installations.** A database that 1.10.0 creates runs
+  `AXIAM__AUTH__AT_REST_FORMAT=envelope_only` unless the setting says otherwise; an upgraded one keeps
+  `compat_1_8`. The shipped Compose files now pass the variable empty instead of `compat_1_8`. **Act** if your
+  own automation restores an older database into a freshly started deployment, or installs 1.10.0 and expects
+  to go back to 1.9: set the variable ([Encryption at rest](#encryption-at-rest-the-new-format-and-its-keys)).
+- **Retired JWT keys and ID token hints.** After `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` an `id_token_hint`
+  signed with a previous key is no longer read (end session then asks the browser's cookie; CIBA refuses the
+  hint). **Act** if relying parties keep ID tokens for a long time: choose a later date, or none.
+- **Vault seeder.** `just vault-seed` writes nothing when nothing is missing, and stops where the latest
+  version of the secret was deleted instead of minting new keys. **Act** if a script relied on `vault kv
+  delete` followed by a re-seed to reset a test deployment: use `vault kv metadata delete`.
 
 ### Who vouches for an email address
 

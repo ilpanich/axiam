@@ -269,6 +269,17 @@ impl<R: CaCertificateRepository> CaService<R> {
             custody: record.key_custody,
             locator,
         });
+        // The one trace of the key if the server stops before the row is
+        // written. A locator is a path or an issuer id, not key material.
+        if let Some(key_ref) = &key_ref {
+            tracing::info!(
+                organization_id = %key_ref.organization_id,
+                ca_id = %key_ref.ca_id,
+                custody = ?key_ref.custody,
+                locator = %key_ref.locator,
+                "CA private key stored; recording the CA"
+            );
+        }
         let error = match self.repo.create(record).await {
             Ok(certificate) => return Ok(certificate),
             Err(error) => error,

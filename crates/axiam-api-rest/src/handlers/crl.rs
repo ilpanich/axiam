@@ -48,9 +48,10 @@ pub struct CrlPath {
 /// origin's next scheduled re-sign — at most half the `nextUpdate` interval —
 /// and not to `nextUpdate` (#608): a shared cache revalidates with the `ETag`
 /// that often rather than serving a list from before a revocation for the
-/// whole interval. Every replica signs the same state in the same refresh
-/// epoch to the same bytes, CRL number and `ETag`, so revalidating behind a
-/// load balancer answers `304` wherever it lands.
+/// whole interval. Every replica states the same list and CRL number for the
+/// same state in the same refresh epoch. For an Ed25519 or RSA CA the bytes and
+/// `ETag` match too, so revalidating behind a load balancer answers `304`
+/// wherever it lands; an ECDSA signature is randomised, so theirs differ.
 ///
 /// `404` for a CA that does not exist in that organization and, alike, for one
 /// that publishes no list: a revoked or expired CA (its status is on its

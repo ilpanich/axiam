@@ -189,7 +189,7 @@ pub const REFRESH_REPLAY_RETENTION_SECS: i64 = 7 * 24 * 60 * 60;
 // ---------------------------------------------------------------------------
 
 /// Token request parameters (from form body).
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct TokenRequest {
     pub grant_type: String,
     pub code: Option<String>,
@@ -267,6 +267,7 @@ pub struct TokenRequest {
     /// that hash; a claim equal to this value unhashed is refused.
     pub nonce: Option<String>,
 }
+axiam_core::redacted_debug!(TokenRequest);
 
 impl TokenRequest {
     /// Project the RFC 8693 parameters, or `None` when the two mandatory ones
@@ -293,7 +294,7 @@ impl TokenRequest {
 }
 
 /// Token response per RFC 6749.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct TokenResponse {
     pub access_token: String,
     pub token_type: String,
@@ -305,6 +306,7 @@ pub struct TokenResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id_token: Option<String>,
 }
+axiam_core::redacted_debug!(TokenResponse);
 
 /// RFC 7009 token revocation request.
 ///
@@ -320,7 +322,7 @@ pub struct TokenResponse {
 /// `Authorization` header (RFC 6749 §2.3.1) and a `private_key_jwt` client in
 /// its assertion (RFC 7521 §4.2), and discovery now publishes both methods for
 /// this endpoint. [`resolve_client_id`] decides, and refuses a disagreement.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct RevokeRequest {
     pub token: String,
     pub token_type_hint: Option<String>,
@@ -329,11 +331,12 @@ pub struct RevokeRequest {
     pub client_assertion: Option<String>,
     pub client_assertion_type: Option<String>,
 }
+axiam_core::redacted_debug!(RevokeRequest);
 
 /// RFC 7662 token introspection request.
 ///
 /// Same credential shape, and for the same reason, as [`RevokeRequest`].
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct IntrospectRequest {
     pub token: String,
     pub token_type_hint: Option<String>,
@@ -342,6 +345,7 @@ pub struct IntrospectRequest {
     pub client_assertion: Option<String>,
     pub client_assertion_type: Option<String>,
 }
+axiam_core::redacted_debug!(IntrospectRequest);
 
 /// RFC 7662 token introspection response.
 #[derive(Debug, Default, Serialize, utoipa::ToSchema)]
@@ -413,7 +417,7 @@ pub struct IntrospectionResponse {
 /// server-only-TLS connection legitimately has. Every path that *needs* a
 /// certificate checks for it explicitly; nothing infers authentication from
 /// this type's absence.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct TokenRequestContext {
     /// The client certificate rustls verified during the TLS handshake, if
     /// this connection carried one.
@@ -484,6 +488,7 @@ pub struct TokenRequestContext {
     /// a form field, which is what keeps `iss` from being caller-chosen.
     pub issuer: Option<String>,
 }
+axiam_core::redacted_debug!(TokenRequestContext);
 
 /// Which client id a token request is for, given a body parameter that may be
 /// absent and an `Authorization: Basic` header that may name one (W8, RFC 6749

@@ -49,7 +49,7 @@ STORED = {
     "email_encryption_key": "55" * 32,
     "gdpr_pseudonym_pepper": "66" * 32,
     "pki_encryption_key": "77" * 32,
-    "amqp_signing_key": "88" * 32,
+    # No `amqp_signing_key`: one key is missing, so there is something to write.
     "auth_pepper": "the-existing-pepper",
     "jwt_private_key_pem": "EXISTING PRIVATE PEM",
     "jwt_public_key_pem": "EXISTING PUBLIC PEM",
@@ -73,7 +73,8 @@ class FakeVault:
     become active a moment later.
     """
 
-    def __init__(self, read_status=200, health_statuses=None, write_status=200):
+    def __init__(self, read_status=200, health_statuses=None, write_status=200, stored=None):
+        self.stored = stored
         self.read_status = read_status
         self.health_statuses = list(health_statuses or [])
         self.write_status = write_status
@@ -128,7 +129,7 @@ class FakeVault:
 
     def read_body(self):
         if self.read_status == 200:
-            return {"data": {"data": STORED, "metadata": {"version": STORED_VERSION}}}
+            return {"data": {"data": self.stored or STORED, "metadata": {"version": STORED_VERSION}}}
         if self.read_status == 404:
             return {"errors": []}
         return {"errors": ["something went wrong"]}
@@ -238,7 +239,7 @@ class AGoodReadPreservesEverything(unittest.TestCase):
         for name, value in STORED.items():
             with self.subTest(name=name):
                 self.assertEqual(written[name], value)
-        self.assertIn("nothing minted", result.stderr)
+        self.assertIn("Minting: amqp_signing_key\n", result.stderr)
 
     def test_the_write_is_pinned_to_the_version_that_was_read(self):
         # Without `cas`, a read this script trusted can still be stale by the
@@ -346,6 +347,20 @@ class AFreshVaultIsSeeded(unittest.TestCase):
         with FakeVault(read_status=404) as vault:
             run_seeder(vault)
         self.assertEqual(vault.writes[0]["options"]["cas"], 0)
+
+
+@unittest.skipUnless(
+    shutil.which("curl") and shutil.which("bash"), "needs curl and bash"
+)
+class NothingToAddWritesNothing(unittest.TestCase):
+    def test_a_second_run_does_not_write_a_new_version(self):
+        with FakeVault(read_status=404) as vault:
+            run_seeder(vault)
+        complete = vault.writes[0]["data"]
+        with FakeVault(read_status=200, stored=complete) as vault:
+            result = run_seeder(vault)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(vault.writes, [])
 
 
 @unittest.skipUnless(

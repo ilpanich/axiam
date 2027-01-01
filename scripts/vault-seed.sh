@@ -168,6 +168,10 @@ PAYLOAD="$(printf '%s' "$BODY" \
 # ---------------------------------------------------------------------------
 # 4. Write, pinned to the version that was read
 # ---------------------------------------------------------------------------
+if [[ -z "$PAYLOAD" ]]; then
+    echo "→ ${MOUNT}/${SECRET_PATH} is complete; nothing written"
+    exit 0
+fi
 vault_request POST "${VAULT_ADDR}/v1/${MOUNT}/data/${SECRET_PATH}" "$PAYLOAD"
 write_status="$STATUS"
 case "$write_status" in

@@ -55,7 +55,6 @@ pub use directory::{
 // -----------------------------------------------------------------------
 
 /// Input for the login flow.
-#[derive(Debug)]
 pub struct LoginInput {
     pub tenant_id: Uuid,
     pub org_id: Uuid,
@@ -78,6 +77,7 @@ pub struct LoginInput {
     /// close.
     pub lockout_policy: Option<LockoutPolicy>,
 }
+axiam_core::redacted_debug!(LoginInput);
 
 /// Successful login result (no MFA required).
 ///
@@ -176,7 +176,6 @@ impl std::fmt::Debug for MfaChallengeOutput {
 }
 
 /// Input for the refresh token rotation flow.
-#[derive(Debug)]
 pub struct RefreshInput {
     pub tenant_id: Uuid,
     pub org_id: Uuid,
@@ -184,9 +183,9 @@ pub struct RefreshInput {
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
 }
+axiam_core::redacted_debug!(RefreshInput);
 
 /// Successful refresh result (new token pair).
-#[derive(Debug)]
 pub struct RefreshOutput {
     pub access_token: String,
     pub refresh_token: String,
@@ -195,18 +194,18 @@ pub struct RefreshOutput {
     /// The new session's and refresh token's lifetime.
     pub refresh_expires_in: u64,
 }
+axiam_core::redacted_debug!(RefreshOutput);
 
 /// Result of MFA enrollment (step 1).
-#[derive(Debug)]
 pub struct EnrollMfaOutput {
     /// Base32-encoded TOTP secret (for manual entry).
     pub secret_base32: String,
     /// `otpauth://` URI for QR code generation.
     pub totp_uri: String,
 }
+axiam_core::redacted_debug!(EnrollMfaOutput);
 
 /// Input for MFA verification after login challenge.
-#[derive(Debug)]
 pub struct VerifyMfaInput {
     pub challenge_token: String,
     pub totp_code: String,
@@ -217,6 +216,7 @@ pub struct VerifyMfaInput {
     /// a wrong password does. `None` meters against the deployment default.
     pub lockout_policy: Option<LockoutPolicy>,
 }
+axiam_core::redacted_debug!(VerifyMfaInput);
 
 // -----------------------------------------------------------------------
 // MFA challenge token claims (internal JWT)

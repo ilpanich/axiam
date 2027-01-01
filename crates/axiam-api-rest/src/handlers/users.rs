@@ -47,7 +47,7 @@ const MINIMUM_PASSWORD_POLICY: PasswordPolicy = PasswordPolicy {
 // Request / response types
 // -----------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct CreateUserRequest {
     pub username: String,
     pub email: String,
@@ -68,6 +68,7 @@ pub struct CreateUserRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opaque: Option<axiam_core::models::opaque::OpaqueEnrollment>,
 }
+axiam_core::redacted_debug!(CreateUserRequest);
 
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct UpdateUserRequest {

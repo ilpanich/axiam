@@ -85,7 +85,11 @@ failure an absent `jwt_private_key_pem` is — the server falls back and says so
 ### Seeding them
 
 `just vault-seed` mints every **key** above that is missing and leaves every one
-that is present alone.
+that is present alone. If nothing is missing it writes nothing, so a re-run adds
+no KV version. If the latest version of the secret was deleted (`vault kv
+delete`), it stops instead of minting new keys: restore the version with `vault
+kv undelete`, or, only where there is no data to keep, remove the secret for
+good with `vault kv metadata delete`.
 
 **The three credentials are never minted**, and the difference is the point. A
 256-bit key is meaningful only to AXIAM, so inventing one for an empty slot is

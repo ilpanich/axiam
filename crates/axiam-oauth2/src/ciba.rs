@@ -404,7 +404,7 @@ pub fn validate_client_registration(
 // ---------------------------------------------------------------------------
 
 /// `POST /oauth2/bc-authorize` (CIBA Core §7.1), form-encoded.
-#[derive(Debug, Clone, Default, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Default, Deserialize, utoipa::ToSchema)]
 pub struct BackchannelAuthenticationRequest {
     /// The client, unless it authenticates with HTTP Basic or an assertion
     /// that names it.
@@ -445,6 +445,7 @@ pub struct BackchannelAuthenticationRequest {
     /// RFC 8707 target service.
     pub resource: Option<String>,
 }
+axiam_core::redacted_debug!(BackchannelAuthenticationRequest);
 
 /// `POST /oauth2/bc-authorize` success body (CIBA Core §7.3).
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]

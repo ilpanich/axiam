@@ -1540,7 +1540,7 @@ pub struct PushedAuthRequest {
 /// Each is `#[serde(default)]` because rows written before schema v54 carry
 /// none of them, and an absent parameter is indistinguishable from one the
 /// client never sent — which is the correct reading in both cases.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct PushedAuthParams {
     pub response_type: String,
     pub redirect_uri: String,
@@ -1616,6 +1616,7 @@ pub struct PushedAuthParams {
     #[serde(default)]
     pub axiam_idp_hint: Option<String>,
 }
+crate::redacted_debug!(PushedAuthParams);
 
 /// Input for creating a pushed authorization request.
 #[derive(Debug, Clone)]

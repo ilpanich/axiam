@@ -82,9 +82,8 @@ const NEVER_IN_AN_ID_TOKEN: [&str; 4] = ["jti", "purpose", "scope", "client_id"]
 /// Verify an `id_token_hint` with `validation` and return its claims, or
 /// `None` when it is not an ID token this deployment signed.
 ///
-/// A previous signing key counts for as long as it is configured, past its end
-/// date too ([`crate::keyring::JwtKeyring::decode_hint`]): a hint names a session
-/// or a user, authenticates nothing, and is routinely older than any live token.
+/// A previous signing key counts as for any other token, up to its end date.
+/// The hint itself may have expired: it is routinely older than any live token.
 ///
 /// Two rules beyond the signature, applied by both hint decoders
 /// (end-session and `/oauth2/authorize`, CIBA):
@@ -105,7 +104,7 @@ pub fn decode_id_token_hint_claims(
     let data = config
         .keyring()
         .ok()?
-        .decode_hint::<serde_json::Map<String, serde_json::Value>>(token, validation)
+        .decode::<serde_json::Map<String, serde_json::Value>>(token, validation, Utc::now())
         .ok()?;
     if !is_untyped(data.header.typ.as_deref()) {
         return None;
@@ -4751,6 +4750,33 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
         }
         assert!(decode_access_token(&token, &config).is_err());
         assert!(decode_access_token_any_audience(&token, &config).is_err());
+    }
+
+    /// TA-34 (N-039): a retired key signed nothing after its end date, so a
+    /// token that says it did is refused before that date too.
+    #[test]
+    fn a_retired_key_token_issued_after_the_end_date_is_refused() {
+        let (old, new) = (fresh_pair(), fresh_pair());
+        let mut config = config_with(&new, "", &old.1);
+        let now = Utc::now().timestamp();
+        config.jwt_previous_keys_until = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+        config.resolve_keys().unwrap();
+
+        for (iat, accepted) in [(now, true), (now + 7200, false)] {
+            let mut claims = access_shaped_claims();
+            claims["iat"] = iat.into();
+            claims["exp"] = (iat + 300).into();
+            let mut header = Header::new(Algorithm::EdDSA);
+            header.typ = Some(TYP_ACCESS_TOKEN.into());
+            header.kid = Some(ed25519_jwk_kid(&old.1).unwrap());
+            let token = jsonwebtoken::encode(
+                &header,
+                &claims,
+                &EncodingKey::from_ed_pem(old.0.as_bytes()).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(decode_access_token(&token, &config).is_ok(), accepted);
+        }
     }
 
     /// A key change with several replicas: those before the switch and those

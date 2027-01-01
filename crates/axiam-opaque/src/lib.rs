@@ -264,7 +264,7 @@ impl Ksf for AxiamKsf {
 // ---------------------------------------------------------------------------
 
 /// A finished registration, ready to post to the server.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RegistrationOutcome {
     /// Lowercase-hex serialized RFC 9807 `RegistrationRecord`.
     pub record: String,
@@ -277,6 +277,14 @@ pub struct RegistrationOutcome {
     /// end-to-end encryption on top of a login it already performs, and
     /// re-deriving it later is impossible without the password.
     pub export_key: String,
+}
+
+/// The type's name only: every field is or derives from a key.
+impl std::fmt::Debug for RegistrationOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegistrationOutcome")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Client state between the two messages of a registration.
@@ -340,7 +348,7 @@ impl ClientRegistrationState {
 // ---------------------------------------------------------------------------
 
 /// A finished login, ready to post to the server.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LoginOutcome {
     /// Lowercase-hex serialized RFC 9807 `KE3`.
     pub ke3: String,
@@ -354,6 +362,13 @@ pub struct LoginOutcome {
     /// The client's `export_key`, lowercase hex. Identical to the value
     /// produced at registration for the same password.
     pub export_key: String,
+}
+
+/// The type's name only: every field is or derives from a key.
+impl std::fmt::Debug for LoginOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginOutcome").finish_non_exhaustive()
+    }
 }
 
 /// Client state between the two messages of a login.
@@ -477,5 +492,27 @@ pub mod testing {
         )
         .unwrap();
         hex::encode(started.message.serialize())
+    }
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::{LoginOutcome, RegistrationOutcome};
+
+    /// TA-34: the export and session keys are never formatted.
+    #[test]
+    fn an_outcome_shows_no_key() {
+        let registration = RegistrationOutcome {
+            record: "S3CR3T".into(),
+            export_key: "S3CR3T".into(),
+        };
+        let login = LoginOutcome {
+            ke3: "S3CR3T".into(),
+            session_key: "S3CR3T".into(),
+            export_key: "S3CR3T".into(),
+        };
+        for text in [format!("{registration:?}"), format!("{login:?}")] {
+            assert!(!text.contains("S3CR3T"), "prints a key");
+        }
     }
 }

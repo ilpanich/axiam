@@ -1816,12 +1816,12 @@ async fn the_connection_outlives_its_token() {
     exec(&test.db, &format!("REMOVE USER {user} ON ROOT")).await;
 }
 
-/// Refused before anything is connected to: there is no database here.
+/// Refused before anything is connected to, where the configuration settles it:
+/// there is no database here.
 #[test]
 fn the_binary_refuses_with_2_and_never_serves() {
     let url = ("AXIAM__DB__URL", "http://127.0.0.1:1");
     for (args, format) in [
-        (vec!["rekey"], ""),
         (vec!["rekey"], "compat_1_8"),
         (vec!["rekey", "--table", "user"], "compat_1_8"),
         (vec!["rekey", "--to-legacy"], "envelope"),
@@ -1834,6 +1834,11 @@ fn the_binary_refuses_with_2_and_never_serves() {
         assert_eq!(out.status.code(), Some(2), "{args:?} in {format:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
     }
+    // With the variable unset the database says which format the installation
+    // has, so there is nothing to refuse before it is read.
+    let out = binary(&["rekey"], &[url, (AT_REST_FORMAT_VAR, "")]);
+    assert_eq!(out.status.code(), Some(1), "there is no database here");
+    assert!(out.stdout.is_empty());
     let out = binary(&["rekey", "--status"], &[(AT_REST_FORMAT_VAR, "envelop")]);
     assert_eq!(out.status.code(), Some(1), "a typo in the configuration");
 }

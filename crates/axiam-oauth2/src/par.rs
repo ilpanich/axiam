@@ -104,7 +104,7 @@ pub fn hash_request_uri(raw: &str) -> String {
 /// carriers of one request, and for a `require_par` client PAR is the only
 /// carrier there is: a parameter added to only one of them is silently lost by
 /// exactly the clients the FAPI profile insists on.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct PushedRequest {
     pub tenant_id: Uuid,
     pub client_id: String,
@@ -148,6 +148,7 @@ pub struct PushedRequest {
     /// as no hint on either carrier.
     pub axiam_idp_hint: Option<String>,
 }
+axiam_core::redacted_debug!(PushedRequest);
 
 /// What `/oauth2/par` answers with (RFC 9126 §2.2).
 #[derive(Debug, Clone)]

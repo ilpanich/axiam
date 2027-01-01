@@ -55,16 +55,18 @@ pub struct DeleteRequest {
 }
 
 /// Query-string for the public cancel endpoint.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct CancelQuery {
     pub token: String,
 }
+axiam_core::redacted_debug!(CancelQuery);
 
 /// Download token path parameter.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct DownloadPath {
     pub token: String,
 }
+axiam_core::redacted_debug!(DownloadPath);
 
 /// Response bodies.
 #[derive(Debug, Serialize)]

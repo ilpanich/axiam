@@ -57,7 +57,7 @@ pub(crate) fn blank_is_unnamed(slug: Option<&str>) -> Option<&str> {
 // Request / response types
 // -----------------------------------------------------------------------
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct LoginRequest {
     /// Tenant UUID. See `tenant_slug` for what naming neither means.
     #[serde(default)]
@@ -75,6 +75,7 @@ pub struct LoginRequest {
     pub username_or_email: String,
     pub password: String,
 }
+axiam_core::redacted_debug!(LoginRequest);
 
 /// User info included in login/me responses.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -381,11 +382,12 @@ pub(crate) async fn require_password_step_up<C: Connection + Clone>(
     Ok(())
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct MfaVerifyRequest {
     pub challenge_token: String,
     pub totp_code: String,
 }
+axiam_core::redacted_debug!(MfaVerifyRequest);
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct MfaEnrollResponse {
@@ -404,16 +406,18 @@ pub struct MfaSetupRequiredResponse {
     pub setup_token: String,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct MfaSetupEnrollRequest {
     pub setup_token: String,
 }
+axiam_core::redacted_debug!(MfaSetupEnrollRequest);
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct MfaSetupConfirmRequest {
     pub setup_token: String,
     pub totp_code: String,
 }
+axiam_core::redacted_debug!(MfaSetupConfirmRequest);
 
 /// GET /api/v1/auth/me response body.
 ///
@@ -445,7 +449,7 @@ pub struct MeResponse {
 }
 
 /// Request body for `POST /api/v1/auth/password/change`.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct ChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
@@ -458,6 +462,7 @@ pub struct ChangePasswordRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opaque: Option<axiam_core::models::opaque::OpaqueEnrollment>,
 }
+axiam_core::redacted_debug!(ChangePasswordRequest);
 
 /// File this sign-in request's audit row under the tenant it concerns, so that
 /// the tenant can read it and its notification rules see a failure (F-14).

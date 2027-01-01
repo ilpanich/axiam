@@ -48,3 +48,6 @@ pub mod ssf_delivery;
 pub mod token;
 pub mod token_exchange;
 pub mod uma;
+
+#[cfg(test)]
+mod redaction_tests;

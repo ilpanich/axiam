@@ -48,3 +48,6 @@ pub use service::{
 pub use token::{AccessTokenClaims, ValidatedClaims};
 pub use verification::EmailVerificationService;
 pub use webauthn::WebauthnService;
+
+#[cfg(test)]
+mod redaction_tests;

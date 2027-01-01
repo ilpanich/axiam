@@ -514,8 +514,8 @@ async fn replicas_around_a_key_change_serve_each_others_tokens() {
     }
 }
 
-/// An expired hint signed with the previous key still ends its session after
-/// the key's end date, while the key is configured; no longer once it is gone.
+/// An expired hint signed with the previous key still ends its session while the
+/// key is accepted; not after its end date, nor once the key is gone.
 #[actix_web::test]
 async fn an_expired_hint_of_the_previous_key_still_ends_its_session() {
     let mut f = setup().await;
@@ -535,15 +535,20 @@ async fn an_expired_hint_of_the_previous_key_still_ends_its_session() {
         jsonwebtoken::encode(&header, &claims, &key).unwrap()
     };
     let (kept, dropped) = (new_session(&f).await, new_session(&f).await);
+    let past = new_session(&f).await;
     let (hint_kept, hint_dropped) = (old_hint(kept), old_hint(dropped));
+    let hint_past = old_hint(past);
 
     let mut ended = after.clone();
     ended.jwt_previous_keys_until =
         (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
-    let mut without = after;
+    let mut without = after.clone();
     without.jwt_previous_public_keys_pem.clear();
+    // An expired hint still counts while its key does; not after the key's end
+    // date, nor once the key is gone.
     for (mut config, session, hint, live) in [
-        (ended, kept, hint_kept, false),
+        (after, kept, hint_kept, false),
+        (ended, past, hint_past, true),
         (without, dropped, hint_dropped, true),
     ] {
         config.resolve_keys().unwrap();

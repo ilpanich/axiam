@@ -191,10 +191,12 @@ services:
       AXIAM__AUTH__OPAQUE_SESSION_KEY: "${AXIAM__AUTH__OPAQUE_SESSION_KEY:?OPAQUE session key missing - run 'just minimal-up' instead of raw docker compose}"
       AXIAM__AUTH__OPAQUE_SETUP_KEY: "${AXIAM__AUTH__OPAQUE_SETUP_KEY:?OPAQUE setup key missing - run 'just minimal-up' instead of raw docker compose}"
       # The form new encrypted values are written in: compat_1_8 (readable by
-      # 1.8), envelope or envelope_only. Change it only as "Encryption at rest"
-      # in docs/deployment/README.md says, and keep it in
-      # docker/.secrets/minimal-credentials.env so that later runs keep it.
-      AXIAM__AUTH__AT_REST_FORMAT: "${AXIAM__AUTH__AT_REST_FORMAT:-compat_1_8}"
+      # 1.8), envelope or envelope_only. Empty: the server decides, envelope_only
+      # for a database that 1.10 or later created and compat_1_8 for an older
+      # one. Change it only as "Encryption at rest" in docs/deployment/README.md
+      # says, and keep it in docker/.secrets/minimal-credentials.env so that
+      # later runs keep it.
+      AXIAM__AUTH__AT_REST_FORMAT: "${AXIAM__AUTH__AT_REST_FORMAT:-}"
       # Only while an encryption key is being changed: the other key of the two.
       # Empty means unset. (For the directory key, add its
       # AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY line beside this one.)

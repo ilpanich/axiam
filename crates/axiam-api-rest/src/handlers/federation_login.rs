@@ -806,11 +806,12 @@ pub(crate) async fn mint_handoff_and_redirect<C: Connection + Clone>(
 }
 
 /// Request body for `POST /api/v1/auth/federation/handoff`.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct SsoHandoffRequest {
     /// The single-use code the SPA received on its callback route.
     pub code: String,
 }
+axiam_core::redacted_debug!(SsoHandoffRequest);
 
 /// `POST /api/v1/auth/federation/handoff`
 ///
@@ -969,7 +970,7 @@ pub struct OAuth2StartResponse {
 }
 
 /// Request body for `POST /api/v1/auth/federation/oauth2/callback`.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct OAuth2CallbackRequest {
     /// The `state` returned by the provider.
     pub state: String,
@@ -984,6 +985,7 @@ pub struct OAuth2CallbackRequest {
     #[serde(default)]
     pub iss: Option<String>,
 }
+axiam_core::redacted_debug!(OAuth2CallbackRequest);
 
 /// `POST /api/v1/auth/federation/oauth2/start`
 ///
@@ -1200,7 +1202,7 @@ pub async fn oauth2_callback_public<C: Connection + Clone>(
 ///
 /// `application/x-www-form-urlencoded`, not JSON: this is a browser form
 /// submission performed by the IdP, not an API call.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct OidcFormCallbackForm {
     /// The `state` AXIAM generated at start.
     pub state: String,
@@ -1215,6 +1217,7 @@ pub struct OidcFormCallbackForm {
     /// The provider's `iss` parameter (RFC 9207).
     pub iss: Option<String>,
 }
+axiam_core::redacted_debug!(OidcFormCallbackForm);
 
 /// `POST /api/v1/auth/federation/oidc/callback/form`
 ///
@@ -1421,7 +1424,7 @@ fn parse_apple_user_field(raw: &str) -> Option<serde_json::Value> {
 
 /// Form body a SAML IdP posts to the ACS.
 #[cfg(feature = "saml")]
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct SamlAcsForm {
     /// Base64-encoded `<samlp:Response>`, per the HTTP-POST binding.
     #[serde(rename = "SAMLResponse")]
@@ -1430,6 +1433,8 @@ pub struct SamlAcsForm {
     #[serde(rename = "RelayState")]
     pub relay_state: Option<String>,
 }
+#[cfg(feature = "saml")]
+axiam_core::redacted_debug!(SamlAcsForm);
 
 /// `POST /api/v1/auth/federation/saml/acs/form`
 ///

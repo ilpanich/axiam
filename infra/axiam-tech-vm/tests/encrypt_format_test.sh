@@ -572,6 +572,23 @@ check "refuses envelope for 1.8" says "needs release 1.9.0"
 check "nothing started" steps_are ""
 check "nothing configured" not grep -q AT_REST_FORMAT "$T/vm/axiam-tech/compose.override.yml"
 
+CASE="a new VM on 1.10 writes down the form its server picks"
+vm 1.10.0
+lose_vm
+mkdir -p "$T/vm/axiam-tech"
+printf 'AXIAM_DIR=%q\nAXIAM_IMAGE_TAG=1.10.0\n' "$T/vm/axiam" > "$T/vm/axiam-tech/settings.env"
+run "" install --from config
+check "goes through" test "$RC" = 0
+check "envelope_only is configured" grep -q 'AT_REST_FORMAT: "envelope_only"' "$T/vm/axiam-tech/compose.override.yml"
+check "marked, so 1.8 is refused later" marked
+
+CASE="an existing VM on 1.10 keeps the 1.8 form"
+vm 1.10.0
+run "" install --from config
+check "goes through" test "$RC" = 0
+check "nothing configured" not grep -q AT_REST_FORMAT "$T/vm/axiam-tech/compose.override.yml"
+check "not marked" not marked
+
 CASE="rollback to an archive with new values"
 vm 1.8.0
 run upgrade upgrade --encrypt-new-format 1.9.0

@@ -66,3 +66,6 @@ pub mod users;
 pub mod webauthn;
 pub mod webauthn_policy;
 pub mod webhooks;
+
+#[cfg(test)]
+mod redaction_tests;

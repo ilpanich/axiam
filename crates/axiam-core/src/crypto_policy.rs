@@ -461,7 +461,7 @@ pub const REGISTRY: &[CryptoUse] = &[
     CryptoUse {
         id: "saml-test-support",
         purpose: "`saml_idp::test_support`: the service provider of other crates' tests. \
-                  Compiled into the server, called by none of its paths",
+                  Built for tests only (feature `test-support`)",
         allowed: &[Alg::RsaPkcs1Sha256, Alg::RsaPkcs1Sha1],
         current: Alg::RsaPkcs1Sha256,
         deprecated: &[Deprecated {

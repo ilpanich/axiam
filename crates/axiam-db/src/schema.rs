@@ -9,6 +9,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use axiam_core::at_rest::AtRestFormat;
 use surrealdb::{Connection, Surreal};
 use surrealdb_types::SurrealValue;
 
@@ -45,6 +46,8 @@ DEFINE FIELD IF NOT EXISTS locked_at ON TABLE _migration_lock TYPE datetime \
 DEFINE FIELD IF NOT EXISTS holder ON TABLE _migration_lock TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS expires ON TABLE _migration_lock TYPE option<datetime>;
 DEFINE FIELD IF NOT EXISTS resume_after ON TABLE _migration_lock TYPE option<string>;
+DEFINE TABLE IF NOT EXISTS _installation SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS at_rest_format ON TABLE _installation TYPE string;
 ";
 
 struct Migration {
@@ -3029,6 +3032,31 @@ pub async fn run_migrations<C: Connection>(db: &Surreal<C>) -> Result<(), DbErro
     run_migrations_with_lease(db, MigrationLease::default()).await
 }
 
+/// The at-rest format recorded when this database was created (P-9): `None` for
+/// one that an earlier release set up, which keeps the configured default.
+///
+/// Read after [`run_migrations`]. The explicit setting, where there is one,
+/// wins over this.
+pub async fn installation_at_rest_format<C: Connection>(
+    db: &Surreal<C>,
+) -> Result<Option<AtRestFormat>, DbError> {
+    let read = db
+        .query("SELECT VALUE at_rest_format FROM _installation:at_rest")
+        .await?
+        .check();
+    let mut response = match read {
+        Ok(response) => response,
+        // `rekey` may run beside an earlier release, which has no such table.
+        Err(e) if e.to_string().contains("does not exist") => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    response
+        .take::<Vec<String>>(0)?
+        .first()
+        .map(|format| format.parse().map_err(DbError::Migration))
+        .transpose()
+}
+
 /// [`run_migrations`] with explicit lease timings. Production calls
 /// [`run_migrations`]; this exists for the lease's tests.
 #[doc(hidden)]
@@ -3228,6 +3256,17 @@ async fn apply_pending_migrations<C: Connection>(db: &Surreal<C>) -> Result<(), 
     let mut result = db.query("SELECT VALUE version FROM _migration").await?;
     let recorded: HashSet<u32> = result.take::<Vec<u32>>(0)?.into_iter().collect();
     let highest_recorded = recorded.iter().copied().max().unwrap_or(0);
+
+    // P-9: no version at all means that nothing is stored yet, so there is no
+    // value in the 1.8 form to keep reading. Recorded before the first
+    // migration, so that an interrupted first start does not lose it; carried
+    // by backups; never written for a database that has a version.
+    if recorded.is_empty() {
+        db.query("UPSERT _installation:at_rest SET at_rest_format = 'envelope_only'")
+            .await?
+            .check()
+            .map_err(|e| DbError::Migration(format!("failed to record the installation: {e}")))?;
+    }
 
     for migration in MIGRATIONS {
         if !recorded.contains(&migration.version) {

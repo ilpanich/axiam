@@ -1702,10 +1702,12 @@ GET /pki/v1/{org_id}/ca/{ca_id}/crl
   (never before the CA's own `notBefore`, and never past the epoch's last
   second); the CRL number is that `thisUpdate` in seconds, shifted left 24
   bits, plus the number of entries. Both are functions of the revocations and
-  the epoch alone, and both CA key types sign deterministically, so every
-  replica signs the same state in the same epoch to the same bytes, CRL number
-  and `ETag`: a relying party behind a load balancer revalidates to `304`
-  wherever its request lands.
+  the epoch alone, so every replica states the same list and number for the
+  same state in the same epoch. An Ed25519 or RSA CA signs it deterministically,
+  so the bytes and `ETag` match too, and a relying party behind a load balancer
+  revalidates to `304` wherever its request lands. An ECDSA signature is
+  randomised: the replicas' bytes and `ETag`s differ, and a revalidation at
+  another replica downloads the list again.
 - **When the CRL number only grows.** RFC 5280 §5.2.3 asks for a number that
   increases with every list, and some relying parties discard a list whose
   number is lower than the one they hold. AXIAM's number grows with every

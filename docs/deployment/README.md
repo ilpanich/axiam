@@ -2376,6 +2376,12 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 - **OpenTofu state encryption (Raspberry Pi).** The block that was documented could not be enabled. **Act** if
   you want the state encrypted: follow `docs/deployment/rpi5-k3s.md` §6.3 (`TF_VAR_state_passphrase`;
   `TOFU_ENCRYPTION_PASSPHRASE` is not read).
+- **Audit rows under load.** Anonymous `401` and `404` rows that record no decision now have a small queue of
+  their own; under load they are dropped first, counted in `GET /health/jobs`
+  `request_audit.anonymous_dropped` and not written to the dead-letter file. With `AXIAM__AUDIT__MINIMISE`, a
+  dead-letter line now holds the shortened address. **Act** if an alert or report counts every `401`/`404` row,
+  or if you replay [dead-letter lines](#the-audit-dead-letter-file) written before the upgrade with
+  minimisation on: they hold full addresses.
 
 ### Who vouches for an email address
 
@@ -5759,6 +5765,24 @@ variable), a refused request-audit row is counted and logged only, and a refused
 GDPR record is logged on `axiam.audit.dlq` only. Neither is recoverable from the
 server afterwards.
 
+**Anonymous `401` and `404` rows.** A request nobody speaks for, whose answer
+records no decision, cannot crowd out the rows that matter. These rows have a
+queue of their own (512 rows) that the writer reads only when the other queue is
+empty, and an orderly stop writes both. One that finds its queue full, or whose
+append fails, is counted in `request_audit.anonymous_dropped` and logged on
+`axiam.audit.loss` at most once a minute at `WARN`. It is **not** written to the
+dead-letter file, is not counted in `dropped` or `failed`, and does not turn
+`status` to `degraded`. In this queue are:
+
+* a `404` that no route matched;
+* a `401` on a request with neither an `Authorization` nor a `Cookie` header,
+  that no route matched or that the authentication check refused before a
+  handler ran (`POST` under `/oauth2` excepted).
+
+In both cases the request must carry no verified token and no statement of a
+handler (a tenant, a sign-in attempt, an event to notify). A refused sign-in or
+token request, a lockout and a refused credential are never in it.
+
 The server does not read the file back. An operator **replays it into the trail
 by hand**, once the datastore is healthy. There is no replay command; the file
 is the recipe's input and each line maps one-to-one onto a `CREATE audit_log
@@ -5773,6 +5797,13 @@ shipped files). Minimal profile; for `docker-compose.prod.yml` use the volume
 source docker/.secrets/minimal-credentials.env   # the datastore credentials
 # a distroless image has no shell, so read the volume rather than the container:
 docker run --rm -v axiam-minimal_gdpr-audit-dlq:/d busybox cat /d/gdpr-audit-dlq.jsonl > gdpr-audit-dlq.jsonl
+
+# Only with AXIAM__AUDIT__MINIMISE=true and lines written before 1.10.0: they
+# hold full client addresses, and the replay writes what a line holds. Drop them.
+jq -c 'del(.ip_address, .metadata.forwarded_for_claimed, .metadata.client_ip_unverified,
+    .entry.ip_address, .entry.metadata.forwarded_for_claimed, .entry.metadata.client_ip_unverified)
+  | if .entry == null then del(.entry) else . end' gdpr-audit-dlq.jsonl > minimised.jsonl \
+  && mv minimised.jsonl gdpr-audit-dlq.jsonl
 
 jq -r '(if has("entry") then .entry else . end) as $e
   | (.occurred_at // null) as $at | (.reason // null) as $why | ($e.metadata // {}) as $m
@@ -6538,7 +6569,9 @@ side (default 730 days, the table's only deletion path). This bounds the
 **collection** side, which was previously not configurable at all.
 
 With it on, four fields are reduced immediately before the append — after it
-there is no second chance, by construction:
+there is no second chance, by construction. A request row is reduced before it is
+queued, so a [dead-letter line](#the-audit-dead-letter-file) holds no more than
+the table would:
 
 | Field | Becomes | Kept for |
 |---|---|---|

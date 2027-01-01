@@ -15,6 +15,11 @@
 //!    [`REPORT_INTERVAL`], so a flood is one line a minute rather than one per
 //!    request.
 //!
+//! Anonymous `401` / `404` rows that record no decision (TA-32) are counted
+//! apart (`anonymous_dropped`), logged at most once a [`REPORT_INTERVAL`] at
+//! WARN, and never dead-lettered: anyone can make them, and a line each would
+//! let a flood fill the file's budget.
+//!
 //! `GET /health/jobs` reads [`RequestAuditLoss::snapshot`].
 
 use std::sync::Arc;
@@ -66,6 +71,10 @@ pub struct RequestAuditLossSnapshot {
     /// (or closed), since process start (R101W4-01, R101W4-06). Not request
     /// rows: not in `dropped`, not dead-lettered, not a `recent_loss`.
     pub outbound_abandoned_dropped: u64,
+    /// Anonymous `401` / `404` rows not recorded (their queue was full, or the
+    /// append failed), since process start. Not in `dropped` or `failed`, not
+    /// dead-lettered, not a `recent_loss`.
+    pub anonymous_dropped: u64,
     /// Whether a row was lost within [`RECENT_LOSS_WINDOW`].
     pub recent_loss: bool,
 }
@@ -74,6 +83,10 @@ struct Inner {
     dropped: AtomicU64,
     failed: AtomicU64,
     outbound_abandoned_dropped: AtomicU64,
+    anonymous_dropped: AtomicU64,
+    /// As `last_report_ms`, for the WARN line about anonymous rows: a flood of
+    /// them must not use up the ERROR line of the others.
+    last_anonymous_report_ms: AtomicU64,
     /// Unix milliseconds of the latest loss; 0 when none.
     last_loss_ms: AtomicI64,
     /// Milliseconds since `base` of the latest ERROR line; [`NEVER`] when none.
@@ -98,6 +111,8 @@ impl RequestAuditLoss {
                 dropped: AtomicU64::new(0),
                 failed: AtomicU64::new(0),
                 outbound_abandoned_dropped: AtomicU64::new(0),
+                anonymous_dropped: AtomicU64::new(0),
+                last_anonymous_report_ms: AtomicU64::new(NEVER),
                 last_loss_ms: AtomicI64::new(0),
                 last_report_ms: AtomicU64::new(NEVER),
                 reported_total: AtomicU64::new(0),
@@ -136,6 +151,21 @@ impl RequestAuditLoss {
             + 1
     }
 
+    /// An anonymous row was not recorded. Called on the request path, so
+    /// nothing here waits. Logs at most once a [`REPORT_INTERVAL`].
+    pub fn record_anonymous_dropped(&self) {
+        let dropped = self.inner.anonymous_dropped.fetch_add(1, Ordering::Relaxed) + 1;
+        let now_ms = self.inner.base.elapsed().as_millis() as u64;
+        if Self::claim_report(&self.inner.last_anonymous_report_ms, now_ms) {
+            tracing::warn!(
+                target: "axiam.audit.loss",
+                anonymous_dropped_total = dropped,
+                "anonymous 401/404 audit rows are being dropped (logged at most once a minute; \
+                 GET /health/jobs `request_audit` carries the running count)"
+            );
+        }
+    }
+
     /// The worker took a row off the channel and the append failed. `occurred_at`
     /// is when the request finished, not when the append failed: the worker may
     /// have waited on the datastore for a long time first. `error` is logged,
@@ -171,12 +201,15 @@ impl RequestAuditLoss {
 
     /// Claim the right to log at `now_ms`; at most one caller per interval wins.
     fn should_report(&self, now_ms: u64) -> bool {
-        let last = self.inner.last_report_ms.load(Ordering::Relaxed);
+        Self::claim_report(&self.inner.last_report_ms, now_ms)
+    }
+
+    fn claim_report(last_report_ms: &AtomicU64, now_ms: u64) -> bool {
+        let last = last_report_ms.load(Ordering::Relaxed);
         if last != NEVER && now_ms.saturating_sub(last) < REPORT_INTERVAL.as_millis() as u64 {
             return false;
         }
-        self.inner
-            .last_report_ms
+        last_report_ms
             .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
     }
@@ -230,6 +263,7 @@ impl RequestAuditLoss {
             dead_letter_full: dead_letter.is_full(),
             last_loss_at,
             recent_loss,
+            anonymous_dropped: self.inner.anonymous_dropped.load(Ordering::Relaxed),
             outbound_abandoned_dropped: self
                 .inner
                 .outbound_abandoned_dropped

@@ -136,9 +136,17 @@ impl AuditMinimisation {
 /// only accepted in its bracketed form when a port is present, because
 /// `::1:8080` is a valid address in its own right and guessing would corrupt
 /// it.
+///
+/// A prefix this function wrote is returned as it is: a row is minimised before
+/// it is queued and again before it is written (N-108).
 #[must_use]
 pub fn truncate_ip(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
+    if let Some((address, _)) = trimmed.split_once('/') {
+        // Taken only if truncating its address gives exactly this string, so
+        // nothing finer than a prefix passes.
+        return truncate_ip(address).filter(|prefix| prefix == trimmed);
+    }
     let candidate = if let Some(rest) = trimmed.strip_prefix('[') {
         // `[2001:db8::1]:8080` or `[2001:db8::1]`
         rest.split(']').next()?
@@ -181,6 +189,19 @@ pub fn truncate_ip(raw: &str) -> Option<String> {
 pub fn user_agent_family(raw: &str) -> &'static str {
     let ua = raw.to_ascii_lowercase();
     for (needle, family) in [
+        // A family this function already returned stays itself.
+        ("=edge", "Edge"),
+        ("=opera", "Opera"),
+        ("=firefox", "Firefox"),
+        ("=chrome", "Chrome"),
+        ("=safari", "Safari"),
+        ("=curl", "curl"),
+        ("=wget", "Wget"),
+        ("=python-requests", "python-requests"),
+        ("=okhttp", "OkHttp"),
+        ("=go", "Go"),
+        ("=postman", "Postman"),
+        ("=axiam sdk", "AXIAM SDK"),
         ("edg/", "Edge"),
         ("opr/", "Opera"),
         ("firefox/", "Firefox"),
@@ -194,7 +215,11 @@ pub fn user_agent_family(raw: &str) -> &'static str {
         ("postmanruntime", "Postman"),
         ("axiam", "AXIAM SDK"),
     ] {
-        if ua.contains(needle) {
+        let matched = match needle.strip_prefix('=') {
+            Some(whole) => ua == whole,
+            None => ua.contains(needle),
+        };
+        if matched {
             return family;
         }
     }
@@ -218,6 +243,30 @@ mod tests {
             ip_address: ip.map(str::to_owned),
             metadata,
             organization_id: None,
+        }
+    }
+
+    /// N-108: the middleware minimises before it queues, the repository again
+    /// before it writes, and a dead-letter line may be appended later.
+    #[test]
+    fn applying_it_twice_changes_nothing_more() {
+        for ip in ["203.0.113.42", "2001:db8:1:2::3", "::ffff:203.0.113.42"] {
+            let mut once = entry(
+                Some(ip),
+                Some(serde_json::json!({
+                    "user_agent": "Mozilla/5.0 Firefox/128.0",
+                    "forwarded_for_claimed": ip,
+                })),
+            );
+            AuditMinimisation::new(true).apply(&mut once);
+            let mut twice = once.clone();
+            AuditMinimisation::new(true).apply(&mut twice);
+            assert_eq!(twice.ip_address, once.ip_address);
+            assert_eq!(twice.metadata, once.metadata);
+        }
+        // Only the form this module writes is taken as it is.
+        for raw in ["203.0.113.42/24", "2001:db8:1:2::3/48", "203.0.113.0/16"] {
+            assert_eq!(truncate_ip(raw), None, "{raw}");
         }
     }
 

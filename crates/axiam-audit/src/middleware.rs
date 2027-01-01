@@ -6,6 +6,9 @@
 //!
 //! Unauthenticated requests are logged with `ActorType::System`, nil UUIDs,
 //! and `"authenticated": false` in metadata so they remain distinguishable.
+//!
+//! The anonymous `401`s and `404`s that record no decision (`Anonymity`)
+//! have a queue of their own, so a flood of them costs no other row (TA-32).
 
 use std::future::{Future, Ready, ready};
 use std::pin::Pin;
@@ -14,12 +17,14 @@ use std::sync::{Arc, Mutex};
 
 use actix_web::HttpMessage;
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform};
+use actix_web::http::header;
+use axiam_core::audit_minimisation::AuditMinimisation;
 use axiam_core::forwarded_for::{
     TrustedProxies, configured_trusted_hops, forwarded_for_claimed, forwarded_for_header,
     select_client_ip,
 };
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
-use axiam_core::models::notification_rule::NotificationEventType;
+use axiam_core::models::notification_rule::{NotificationEventType, route_without_mount};
 use axiam_core::repository::AuditLogRepository;
 use chrono::{DateTime, Utc};
 use std::time::{Duration, Instant};
@@ -189,9 +194,13 @@ impl PendingAuditOrganization {
         (tx, Self(rx))
     }
 
-    /// The answer, waiting no later than `deadline`.
-    async fn wait_until(self, deadline: tokio::time::Instant) -> Option<Uuid> {
-        tokio::time::timeout_at(deadline, self.0).await.ok()?.ok()?
+    /// The answer, waiting no later than `deadline`. Cancel-safe until it
+    /// returns; not to be called again afterwards.
+    async fn wait_until(&mut self, deadline: tokio::time::Instant) -> Option<Uuid> {
+        tokio::time::timeout_at(deadline, &mut self.0)
+            .await
+            .ok()?
+            .ok()?
     }
 }
 
@@ -298,6 +307,11 @@ pub const CHANNEL_CAPACITY: usize = 4096;
 /// another capacity keeps a quarter of that (none below four slots).
 pub const REQUEST_RESERVE: usize = CHANNEL_CAPACITY / 4;
 
+/// The capacity of the queue of anonymous `401` / `404` rows
+/// (`Anonymity`): an eighth of [`CHANNEL_CAPACITY`], and an eighth of
+/// whatever capacity a middleware is spawned with (at least one slot).
+pub const ANONYMOUS_CHANNEL_CAPACITY: usize = CHANNEL_CAPACITY / 8;
+
 /// The most rows the worker writes in one statement.
 ///
 /// The worker appends whatever is already queued when it is ready for more, up
@@ -315,25 +329,107 @@ pub const SINK_FLUSH_INTERVAL: Duration = Duration::from_secs(10);
 /// The least time between two WARN lines about dropped notifications.
 const NOTIFICATION_DROP_REPORT_INTERVAL: Duration = Duration::from_secs(60);
 
-/// What travels on the worker's channel: an entry, or [`AuditMiddleware::drain`]'s
-/// barrier, acknowledged once every entry queued before it has been written.
-// Nearly every queued item is an `Event`: boxing it would add an allocation per
+/// An entry and the moment the request finished — carried beside it, as the
+/// organization is, so a dead-letter line can say when the event happened
+/// however long the append then waited (#595).
+struct Row {
+    event: AuditEvent,
+    occurred_at: DateTime<Utc>,
+    /// The organization of a system-partition row, when it was still being
+    /// looked up as the response left (SR4-3), and the deadline for its
+    /// answer: [`PENDING_ORGANIZATION_WAIT`] after the row was queued (QR5-2).
+    pending_organization: Option<(PendingAuditOrganization, tokio::time::Instant)>,
+}
+
+impl Row {
+    fn take_organization(&mut self, organization: Option<Uuid>) {
+        self.pending_organization = None;
+        let entry = &mut self.event.entry;
+        if entry.tenant_id.is_nil() && entry.organization_id.is_none() {
+            entry.organization_id = organization;
+        }
+    }
+
+    /// Wait for the pending organization, if any. Cancel-safe.
+    async fn resolve(&mut self) {
+        if let Some((pending, deadline)) = self.pending_organization.as_mut() {
+            let organization = pending.wait_until(*deadline).await;
+            self.take_organization(organization);
+        }
+    }
+
+    /// As [`Self::resolve`] without waiting; `false` while the answer is due.
+    fn try_resolve(&mut self) -> bool {
+        let Some((pending, deadline)) = self.pending_organization.as_mut() else {
+            return true;
+        };
+        let organization = match pending.0.try_recv() {
+            Ok(organization) => organization,
+            Err(oneshot::error::TryRecvError::Closed) => None,
+            Err(oneshot::error::TryRecvError::Empty) => {
+                if tokio::time::Instant::now() < *deadline {
+                    return false;
+                }
+                None
+            }
+        };
+        self.take_organization(organization);
+        true
+    }
+}
+
+/// What travels on the worker's main channel: a row, or
+/// [`AuditMiddleware::drain`]'s barrier, acknowledged once every row queued
+/// before it, on either channel, has been through the append.
+// Nearly every queued item is a `Row`: boxing it would add an allocation per
 // request to save space for the rare `Barrier`.
 #[allow(clippy::large_enum_variant)]
 enum Queued {
-    /// An entry and the moment the request finished — carried beside it, as the
-    /// organization is, so a dead-letter line can say when the event happened
-    /// however long the append then waited (#595).
-    Event {
-        event: AuditEvent,
-        occurred_at: DateTime<Utc>,
-        /// The organization of a system-partition row, when it was still being
-        /// looked up as the response left (SR4-3), and the deadline for its
-        /// answer: [`PENDING_ORGANIZATION_WAIT`] after the row was queued
-        /// (QR5-2).
-        pending_organization: Option<(PendingAuditOrganization, tokio::time::Instant)>,
-    },
+    Event(Row),
     Barrier(oneshot::Sender<()>),
+}
+
+/// Whether a request row may be dropped under load (N-009): an anonymous `401`
+/// or `404` that records no decision. Both of:
+///
+/// * nobody and nothing speaks for it: no verified token, no
+///   [`AuditAttribution`] or [`AuditOrganization`], no [`AuditSignInAttempt`],
+///   no raised event, no supplemental row, no handler metadata, and its route
+///   raises no notification event (every sign-in route raises one);
+/// * it is a `404` that no route matched, or a `401` on a request with neither
+///   an `Authorization` nor a `Cookie` header that no route matched or that an
+///   extractor refused before any handler ran. Not a `POST` under `/oauth2`,
+///   where a credential can come in the body.
+///
+/// Everything else — a refused sign-in, a refused token request, a lockout, a
+/// refused credential — keeps the main channel.
+struct Anonymity<'a> {
+    status: u16,
+    /// The route pattern the router matched.
+    route: Option<&'a str>,
+    method: &'a str,
+    /// No `Authorization` and no `Cookie` header.
+    bare: bool,
+    /// The extractor refused the request ([`axiam_auth::carrier::AuthVerdict`]).
+    refused: bool,
+}
+
+impl Anonymity<'_> {
+    fn is_anonymous_noise(&self) -> bool {
+        match self.status {
+            404 => self.route.is_none(),
+            401 => {
+                let body_credential = self.method == "POST"
+                    && self
+                        .route
+                        .and_then(route_without_mount)
+                        .or(self.route)
+                        .is_some_and(|r| r.starts_with("/oauth2/"));
+                self.bare && (self.route.is_none() || self.refused) && !body_credential
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Middleware factory for audit logging.
@@ -344,6 +440,9 @@ enum Queued {
 #[derive(Clone)]
 pub struct AuditMiddleware {
     tx: mpsc::Sender<Queued>,
+    /// The queue of anonymous `401` / `404` rows.
+    anonymous_tx: mpsc::Sender<Row>,
+    minimisation: AuditMinimisation,
     /// Free slots [`Self::try_record`] leaves for request rows: a quarter of
     /// the channel ([`REQUEST_RESERVE`] at the production capacity).
     request_reserve: usize,
@@ -457,7 +556,12 @@ impl AuditMiddleware {
     /// The composition root passes [`DeadLetterWriter::from_env`]; tests pass a
     /// small capacity to fill the channel.
     ///
-    /// With a sink, a second task runs it: the worker appends a row and queues
+    /// Anonymous `401` and `404` rows that record no decision go to a second
+    /// queue of an eighth of `capacity` ([`ANONYMOUS_CHANNEL_CAPACITY`]); the
+    /// one worker takes from it only when the main channel is empty, and a row
+    /// it refuses is counted, not dead-lettered (TA-32).
+    ///
+    /// With a sink, a further task runs it: the worker appends a row and queues
     /// it for the sink without waiting, so a slow sink — a notification rule
     /// whose window is contended across replicas — costs notifications, never
     /// audit rows (R1W2-01).
@@ -468,20 +572,28 @@ impl AuditMiddleware {
         capacity: usize,
     ) -> Self {
         let (tx, rx) = mpsc::channel(capacity);
+        let (anonymous_tx, anonymous_rx) = mpsc::channel((capacity / 8).max(1));
         let shutting_down = Arc::new(AtomicBool::new(false));
         let loss = RequestAuditLoss::new(dead_letter);
         let notifications_dropped = Arc::new(AtomicU64::new(0));
         let sink =
             sink.map(|sink| SinkQueue::spawn(sink, capacity, Arc::clone(&notifications_dropped)));
-        tokio::spawn(audit_worker(
-            rx,
+        let writer = Writer {
             repo,
             sink,
+            loss: loss.clone(),
+            written: 0,
+        };
+        tokio::spawn(audit_worker(
+            rx,
+            anonymous_rx,
+            writer,
             Arc::clone(&shutting_down),
-            loss.clone(),
         ));
         Self {
             tx,
+            anonymous_tx,
+            minimisation: AuditMinimisation::default(),
             request_reserve: capacity / 4,
             shutting_down,
             loss,
@@ -495,6 +607,15 @@ impl AuditMiddleware {
     #[must_use]
     pub fn with_client_ip_rule(mut self, rule: ClientIpRule) -> Self {
         self.client_ip_rule = rule;
+        self
+    }
+
+    /// This middleware, minimising a row as it builds it, so that what it
+    /// queues and what it dead-letters hold no more than the datastore gets
+    /// (N-108). The composition root passes the repository's own setting.
+    #[must_use]
+    pub fn with_minimisation(mut self, minimisation: AuditMinimisation) -> Self {
+        self.minimisation = minimisation;
         self
     }
 
@@ -521,8 +642,9 @@ impl AuditMiddleware {
     pub fn try_record(&self, entry: CreateAuditLogEntry) -> bool {
         if self.tx.capacity() > self.request_reserve {
             let mut entry = entry;
+            self.minimisation.apply(&mut entry);
             crate::dead_letter::bound_fields(&mut entry);
-            let queued = Queued::Event {
+            let queued = Queued::Event(Row {
                 event: AuditEvent {
                     entry,
                     org_id: Uuid::nil(),
@@ -531,7 +653,7 @@ impl AuditMiddleware {
                 },
                 occurred_at: Utc::now(),
                 pending_organization: None,
-            };
+            });
             // Another sender may have taken the last free slots since the
             // check; that refusal is shed like the others.
             if self.tx.try_send(queued).is_ok() {
@@ -586,7 +708,8 @@ impl AuditMiddleware {
     /// (T23.8.2, P23W5-A1) is exactly that case.
     ///
     /// The wait is a barrier, not a close: a marker goes through the same FIFO
-    /// channel and the worker acknowledges it once it reaches it, so this does
+    /// channel and the worker acknowledges it once it reaches it and has then
+    /// written what the anonymous queue held, so this does
     /// not depend on every other sender having been dropped first. Returns
     /// `true` when the barrier was reached, `false` when `within` ran out or
     /// the worker is gone (whatever it still held is lost, and the caller logs
@@ -614,122 +737,186 @@ impl AuditMiddleware {
     }
 }
 
-/// Queue `queued` for the worker without waiting. A row the channel refuses —
+/// Queue `row` for the worker without waiting. A row the main channel refuses —
 /// full, or closed — is counted and offered to the dead-letter queue, both
 /// non-blocking. Returns whether the row was queued.
-fn offer(tx: &mpsc::Sender<Queued>, loss: &RequestAuditLoss, queued: Queued) -> bool {
-    let Err(refused) = tx.try_send(queued) else {
+fn offer(tx: &mpsc::Sender<Queued>, loss: &RequestAuditLoss, row: Row) -> bool {
+    let Err(refused) = tx.try_send(Queued::Event(row)) else {
         return true;
     };
     let (reason, queued) = match refused {
         TrySendError::Full(q) => (DeadLetterReason::ChannelFull, q),
         TrySendError::Closed(q) => (DeadLetterReason::ChannelClosed, q),
     };
-    if let Queued::Event {
-        event, occurred_at, ..
-    } = queued
-    {
-        loss.record_dropped(event.entry, occurred_at, reason);
+    if let Queued::Event(row) = queued {
+        loss.record_dropped(row.event.entry, row.occurred_at, reason);
     }
     false
 }
 
-async fn audit_worker<A: AuditLogRepository>(
-    mut rx: mpsc::Receiver<Queued>,
+/// The one writer of both queues. One task, so the row ids it mints, which the
+/// audit signing walks, stay in the order the rows are written.
+struct Writer<A> {
     repo: A,
     sink: Option<SinkQueue>,
-    shutting_down: Arc<AtomicBool>,
     loss: RequestAuditLoss,
+    written: u64,
+}
+
+impl<A: AuditLogRepository> Writer<A> {
+    /// Append `batch`, and leave it empty. `anonymous` says which queue it came
+    /// from. Returns whether every row was taken.
+    async fn append(&mut self, batch: &mut Vec<Row>, anonymous: bool) -> bool {
+        if batch.is_empty() {
+            return true;
+        }
+        let mut all_taken = true;
+        // Append first. The audit record is the guarantee; a notification
+        // is best-effort on top of it, and an event nobody was emailed
+        // about is a far smaller failure than one that was never recorded.
+        //
+        // A row the store refused is still offered to the rules (H-125):
+        // it is counted and dead-lettered, not gone, and a failing store is
+        // no reason to stay silent about a failed sign-in or a new grant.
+        // The mail can therefore name an event the audit log does not hold.
+        //
+        // One result per row, in order: a row the store refused is counted,
+        // logged (rate-limited) and dead-lettered on its own, as it was
+        // when each row had a round trip of its own — see
+        // `RequestAuditLoss` and `AuditLogRepository::append_many`.
+        let entries = batch.iter().map(|row| row.event.entry.clone()).collect();
+        let mut results = self.repo.append_many(entries).await.into_iter();
+        for row in batch.drain(..) {
+            // A repository that answered for fewer rows than it was given
+            // breaks `append_many`'s contract; a row it said nothing about
+            // is treated as not written rather than silently forgotten.
+            let result = results.next().unwrap_or_else(|| {
+                Err(axiam_core::error::AxiamError::Database(
+                    "the audit store reported no outcome for this row".into(),
+                ))
+            });
+            if let Err(e) = result {
+                all_taken = false;
+                if anonymous {
+                    self.loss.record_anonymous_dropped();
+                } else {
+                    self.loss
+                        .record_failed(row.event.entry.clone(), row.occurred_at, &e);
+                }
+            }
+
+            self.written += 1;
+
+            // Queued, never awaited: the sink's work — a rule read, a
+            // window claim that may contend with every other replica's —
+            // runs on its own task. A full queue costs this row its
+            // notification, not the next row its place in the audit
+            // channel (R1W2-01).
+            if let Some(ref queue) = self.sink {
+                queue.offer(row.event);
+            }
+        }
+        all_taken
+    }
+
+    /// Write what the anonymous queue holds now; what arrives meanwhile waits,
+    /// so a flood cannot keep a stop from ending. A datastore that refuses a
+    /// batch gets no further one: the rest is counted as dropped.
+    async fn drain_anonymous(&mut self, held: &mut Option<Row>, rx: &mut mpsc::Receiver<Row>) {
+        let mut left = rx.len() + usize::from(held.is_some());
+        let mut batch = Vec::new();
+        let mut healthy = true;
+        while left > 0 {
+            let Some(mut row) = held.take().or_else(|| rx.try_recv().ok()) else {
+                break;
+            };
+            left -= 1;
+            if !healthy {
+                self.loss.record_anonymous_dropped();
+                continue;
+            }
+            row.resolve().await;
+            batch.push(row);
+            if batch.len() == MAX_APPEND_BATCH || left == 0 {
+                healthy = self.append(&mut batch, true).await;
+            }
+        }
+        self.append(&mut batch, true).await;
+    }
+}
+
+async fn audit_worker<A: AuditLogRepository>(
+    mut rx: mpsc::Receiver<Queued>,
+    mut anonymous_rx: mpsc::Receiver<Row>,
+    mut writer: Writer<A>,
+    shutting_down: Arc<AtomicBool>,
 ) {
-    let mut written: u64 = 0;
-    let mut batch: Vec<(AuditEvent, DateTime<Utc>)> = Vec::with_capacity(MAX_APPEND_BATCH);
-    while let Some(queued) = rx.recv().await {
-        // Take what is already queued, up to `MAX_APPEND_BATCH` rows, without
-        // waiting for more: a lone row is written alone and at once, and only a
-        // backlog — the case where one row per round trip falls behind — is
-        // written several rows to a statement. A barrier ends the batch, and is
-        // acknowledged only once every row queued before it has been through
-        // the append, exactly as when rows were appended one at a time.
-        let mut barrier = None;
-        let mut next = Some(queued);
-        while let Some(queued) = next.take() {
-            match queued {
-                Queued::Event {
-                    mut event,
-                    occurred_at,
-                    pending_organization,
-                } => {
-                    // SR4-3: the organization the resolver was still looking up
-                    // when the response left. Waited for here, off the response
-                    // path; only a system-partition row that names none yet
-                    // takes it. The deadline was fixed when the row was queued
-                    // (QR5-2).
-                    if let Some((pending, deadline)) = pending_organization {
-                        let organization = pending.wait_until(deadline).await;
-                        if event.entry.tenant_id.is_nil() && event.entry.organization_id.is_none() {
-                            event.entry.organization_id = organization;
+    let mut batch: Vec<Row> = Vec::with_capacity(MAX_APPEND_BATCH);
+    // The next anonymous row, taken off its queue and perhaps still waiting
+    // for its organization. Waited for beside the main channel, never ahead of
+    // it.
+    let mut held: Option<Row> = None;
+    loop {
+        tokio::select! {
+            // The main channel first, always: an anonymous row is written only
+            // while no other row waits.
+            biased;
+            queued = rx.recv() => {
+                let Some(queued) = queued else { break };
+                // Take what is already queued, up to `MAX_APPEND_BATCH` rows,
+                // without waiting for more: a lone row is written alone and at
+                // once, and only a backlog — the case where one row per round
+                // trip falls behind — is written several rows to a statement. A
+                // barrier ends the batch, and is acknowledged only once every
+                // row queued before it has been through the append.
+                let mut barrier = None;
+                let mut next = Some(queued);
+                while let Some(queued) = next.take() {
+                    match queued {
+                        Queued::Event(mut row) => {
+                            // SR4-3: the organization the resolver was still
+                            // looking up when the response left. Waited for
+                            // here, off the response path.
+                            row.resolve().await;
+                            batch.push(row);
+                        }
+                        Queued::Barrier(reached) => {
+                            barrier = Some(reached);
+                            break;
                         }
                     }
-                    batch.push((event, occurred_at));
+                    if batch.len() < MAX_APPEND_BATCH {
+                        next = rx.try_recv().ok();
+                    }
                 }
-                Queued::Barrier(reached) => {
-                    barrier = Some(reached);
-                    break;
-                }
-            }
-            if batch.len() < MAX_APPEND_BATCH {
-                next = rx.try_recv().ok();
-            }
-        }
-
-        if !batch.is_empty() {
-            // Append first. The audit record is the guarantee; a notification
-            // is best-effort on top of it, and an event nobody was emailed
-            // about is a far smaller failure than one that was never recorded.
-            //
-            // A row the store refused is still offered to the rules (H-125):
-            // it is counted and dead-lettered, not gone, and a failing store is
-            // no reason to stay silent about a failed sign-in or a new grant.
-            // The mail can therefore name an event the audit log does not hold.
-            //
-            // One result per row, in order: a row the store refused is counted,
-            // logged (rate-limited) and dead-lettered on its own, as it was
-            // when each row had a round trip of its own — see
-            // `RequestAuditLoss` and `AuditLogRepository::append_many`.
-            let entries = batch.iter().map(|(event, _)| event.entry.clone()).collect();
-            let mut results = repo.append_many(entries).await.into_iter();
-            for (event, occurred_at) in batch.drain(..) {
-                // A repository that answered for fewer rows than it was given
-                // breaks `append_many`'s contract; a row it said nothing about
-                // is treated as not written rather than silently forgotten.
-                let result = results.next().unwrap_or_else(|| {
-                    Err(axiam_core::error::AxiamError::Database(
-                        "the audit store reported no outcome for this row".into(),
-                    ))
-                });
-                if let Err(e) = result {
-                    loss.record_failed(event.entry.clone(), occurred_at, &e);
-                }
-
-                written += 1;
-
-                // Queued, never awaited: the sink's work — a rule read, a
-                // window claim that may contend with every other replica's —
-                // runs on its own task. A full queue costs this row its
-                // notification, not the next row its place in the audit
-                // channel (R1W2-01).
-                if let Some(ref queue) = sink {
-                    queue.offer(event);
+                writer.append(&mut batch, false).await;
+                if let Some(reached) = barrier {
+                    writer.drain_anonymous(&mut held, &mut anonymous_rx).await;
+                    // The caller may have given up.
+                    let _ = reached.send(());
                 }
             }
-        }
-
-        if let Some(reached) = barrier {
-            // Everything queued before the barrier has been appended (or
-            // failed and been logged). The caller may have given up.
-            let _ = reached.send(());
+            () = async {
+                if let Some(row) = held.as_mut() {
+                    row.resolve().await;
+                }
+            }, if held.is_some() => {
+                let mut anonymous: Vec<Row> = held.take().into_iter().collect();
+                while anonymous.len() < MAX_APPEND_BATCH {
+                    let Ok(mut row) = anonymous_rx.try_recv() else { break };
+                    if !row.try_resolve() {
+                        held = Some(row);
+                        break;
+                    }
+                    anonymous.push(row);
+                }
+                writer.append(&mut anonymous, true).await;
+            }
+            Some(row) = anonymous_rx.recv(), if held.is_none() => held = Some(row),
         }
     }
+    writer.drain_anonymous(&mut held, &mut anonymous_rx).await;
+    let written = writer.written;
     if shutting_down.load(Ordering::SeqCst) {
         tracing::info!(
             entries_written = written,
@@ -778,6 +965,8 @@ where
         ready(Ok(AuditMiddlewareService {
             service,
             tx: self.tx.clone(),
+            anonymous_tx: self.anonymous_tx.clone(),
+            minimisation: self.minimisation,
             loss: self.loss.clone(),
             client_ip_rule: self.client_ip_rule.clone(),
         }))
@@ -808,6 +997,8 @@ impl ClientIpRule {
 pub struct AuditMiddlewareService<S> {
     service: S,
     tx: mpsc::Sender<Queued>,
+    anonymous_tx: mpsc::Sender<Row>,
+    minimisation: AuditMinimisation,
     loss: RequestAuditLoss,
     client_ip_rule: ClientIpRule,
 }
@@ -860,6 +1051,9 @@ where
         let ip_address = selected.ip.map(|ip| ip.to_string());
         let claimed = forwarded_for_claimed(forwarded_for, selected.ip);
 
+        let bare = !req.headers().contains_key(header::AUTHORIZATION)
+            && !req.headers().contains_key(header::COOKIE);
+
         // Extract cached claims from extensions (set by middleware or
         // extractor) or try to validate the JWT now and cache the result.
         let user_info = extract_or_cache_user_info(&req);
@@ -869,6 +1063,8 @@ where
         // is read from the response's extensions after the call, not from the
         // request's before it.
         let tx = self.tx.clone();
+        let anonymous_tx = self.anonymous_tx.clone();
+        let minimisation = self.minimisation;
         let loss = self.loss.clone();
         let fut = self.service.call(req);
 
@@ -972,6 +1168,13 @@ where
             // or, still being looked up, as the worker will receive it
             // through the `PendingAuditOrganization` (SR4-3).
             let system_partition = user_info.is_none() && attribution.is_none();
+            // Whether anybody speaks for the row (see `Anonymity`).
+            let stated = !system_partition
+                || system_org.is_some()
+                || sign_in
+                || !raised.is_empty()
+                || supplement.is_some()
+                || handler_metadata.is_some();
             // The wait for it is bounded from now, as the row is queued, not
             // from whenever the worker reaches it (QR5-2).
             let pending_organization = pending_org
@@ -1043,6 +1246,9 @@ where
                 metadata: Some(metadata),
                 organization_id,
             };
+            // Before the row is queued: a dead-letter line is written from
+            // here, not from what the repository stores (N-108).
+            minimisation.apply(&mut entry);
             // The path and the forwarded address are the client's to size; the
             // row, its dead-letter line and the notification all see them cut
             // to a bound (R1W2-02).
@@ -1069,41 +1275,60 @@ where
                 }
             });
 
-            let route = Some(format!("{method} {}", route.unwrap_or_default()));
             let mut raised = raised;
             if sign_in && matches!(entry.outcome, AuditOutcome::Failure) {
                 raised.push(NotificationEventType::LoginFailure);
             }
 
+            // Read before the route is taken into the event.
+            let noise = Anonymity {
+                status,
+                route: route.as_deref(),
+                method: &method,
+                bare,
+                refused: verdict == Some(axiam_auth::carrier::AuthVerdict::Refused),
+            }
+            .is_anonymous_noise();
+            let event = AuditEvent {
+                entry,
+                org_id,
+                route: Some(format!("{method} {}", route.unwrap_or_default())),
+                raised,
+            };
+            // A statement by a handler, or an event to raise, keeps the row
+            // out of the anonymous queue.
+            let anonymous = noise && !stated && event.notification_events().is_empty();
+            let row = Row {
+                event,
+                occurred_at,
+                pending_organization,
+            };
+
             // `try_send`, never `send`: a full channel must not hold the
-            // response. The row it refuses is counted and offered to the
-            // dead-letter queue — also non-blocking.
-            offer(
-                &tx,
-                &loss,
-                Queued::Event {
-                    event: AuditEvent {
-                        entry,
-                        org_id,
-                        route,
-                        raised,
-                    },
-                    occurred_at,
-                    pending_organization,
-                },
-            );
+            // response. A refused row is counted, and offered to the
+            // dead-letter queue — also non-blocking — unless it is anonymous
+            // noise: a line for each would only move the flood to the disk.
+            if anonymous {
+                if anonymous_tx.try_send(row).is_err() {
+                    loss.record_anonymous_dropped();
+                }
+            } else {
+                offer(&tx, &loss, row);
+            }
             if let Some(mut entry) = supplemental {
+                minimisation.apply(&mut entry);
                 crate::dead_letter::bound_fields(&mut entry);
+                let event = AuditEvent {
+                    entry,
+                    org_id,
+                    route: None,
+                    raised: Vec::new(),
+                };
                 offer(
                     &tx,
                     &loss,
-                    Queued::Event {
-                        event: AuditEvent {
-                            entry,
-                            org_id,
-                            route: None,
-                            raised: Vec::new(),
-                        },
+                    Row {
+                        event,
                         occurred_at,
                         pending_organization: None,
                     },

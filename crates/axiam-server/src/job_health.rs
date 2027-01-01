@@ -237,6 +237,7 @@ impl JobHealthReporter for JobHealth {
             last_loss_at: s.last_loss_at.map(|t| t.to_rfc3339()),
             recent_loss: s.recent_loss,
             outbound_abandoned_dropped: s.outbound_abandoned_dropped,
+            anonymous_dropped: s.anonymous_dropped,
         })
     }
 }
@@ -407,6 +408,15 @@ mod tests {
         let shed = h.request_audit().expect("counted");
         assert_eq!(shed.outbound_abandoned_dropped, 1);
         assert_eq!((shed.dropped, shed.failed, shed.not_recoverable), (1, 2, 3));
+
+        // TA-32: an anonymous row is counted apart too.
+        loss.record_anonymous_dropped();
+        let noise = h.request_audit().expect("counted");
+        assert_eq!(noise.anonymous_dropped, 1);
+        assert_eq!(
+            (noise.dropped, noise.failed, noise.not_recoverable),
+            (1, 2, 3)
+        );
     }
 
     #[test]

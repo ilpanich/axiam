@@ -135,6 +135,10 @@ pub struct RequestAuditHealth {
     /// the dead-letter file, and not a `recent_loss`; a rising count means an
     /// outbound queue is refusing faster than the audit trail records it.
     pub outbound_abandoned_dropped: u64,
+    /// Anonymous `401` / `404` rows that record no decision and were not
+    /// recorded: their queue was full, or the append failed. Counted apart,
+    /// not written to the dead-letter file, and not a `recent_loss`.
+    pub anonymous_dropped: u64,
 }
 
 /// Reports no jobs. The default in [`AppState::for_test`], and what a

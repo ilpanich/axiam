@@ -3646,7 +3646,10 @@ where
             dead_letter,
             axiam_audit::middleware::CHANNEL_CAPACITY,
         ),
-    };
+    }
+    // N-108: minimised before a row is queued or dead-lettered, not only as the
+    // repository stores it.
+    .with_minimisation(audit_minimisation);
     // A handle kept outside the App factory closure, which takes ownership of
     // the middleware. Cloning shares the shutdown flag — see
     // `AuditMiddleware::begin_shutdown` — so this is the same worker, reachable

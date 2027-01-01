@@ -613,7 +613,9 @@ async fn a_long_path_and_address_are_truncated_in_the_line() {
     let app = test::init_service(
         App::new()
             .wrap(mw.clone())
-            .default_service(web::to(|| async { HttpResponse::NotFound().finish() })),
+            // Not a `404`: an anonymous one that no route matched is not
+            // dead-lettered (TA-32).
+            .default_service(web::to(|| async { HttpResponse::BadRequest().finish() })),
     )
     .await;
     let long_path = format!("/{}", "a".repeat(20 * 1024));

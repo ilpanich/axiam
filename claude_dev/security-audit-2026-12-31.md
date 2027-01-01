@@ -1335,6 +1335,17 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-32 — Protect the audit pipeline under load
 
+> **EXECUTED.** Anonymous `401`/`404` rows that record no decision have their own 512-row queue, read by the one
+> writer only when the main queue is empty; drops are counted (`anonymous_dropped`) and logged, not
+> dead-lettered. Request rows are minimised before queueing, and minimisation is now idempotent. Failed before:
+> `a_flood_of_anonymous_requests_loses_no_other_row` (lost `GET /api/thing`),
+> `the_drain_writes_the_anonymous_rows_after_the_others` (arrival order),
+> `a_dead_letter_line_holds_no_full_address_when_minimisation_is_on` (full address in the line),
+> `applying_it_twice_changes_nothing_more` (a second pass dropped the address).
+> Not foreseen: the repository's second minimisation pass would have erased the shortened address.
+> Left: N-110 (the lookup is unanswered when a refused row is written; resolving needs a wait), table growth,
+> and old dead-letter lines, which the replay writes as they are (the deployment guide gives a `jq` step).
+
 **Origin:** ASVS 16.2, 16.4. **Where:** axiam. **Size:** M. **Model:** Sonnet (a second, small queue).
 
 **Do:** Give anonymous 401 and 404 rows a queue or a sampling of their own, so that they cannot push out authenticated rows. Minimise addresses before dead-lettering.

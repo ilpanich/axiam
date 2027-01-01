@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The audit pipeline under load (TA-32).** Anonymous `401` and `404` rows that record no decision have a
+  queue of their own, which the writer reads only when no other row waits, so a flood of them no longer costs
+  other rows their place. Those it drops are counted (`request_audit.anonymous_dropped` on `GET /health/jobs`)
+  and logged, not dead-lettered. With `AXIAM__AUDIT__MINIMISE`, request rows are minimised before they are
+  queued, so a dead-letter line no longer holds the full client address.
 - **Mail templates and address classes (TA-35).** A save of a mail template that carries a link now
   refuses event handler attributes, links other than `https`, `http` and `mailto`, and `{{action_url}}`
   in text that a comment or an inline tag joins to something else; stored templates are still sent.

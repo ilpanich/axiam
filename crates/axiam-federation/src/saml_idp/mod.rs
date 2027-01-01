@@ -989,6 +989,18 @@ pub mod test_support {
     pub use openssl;
     pub use samael;
 
+    /// `count` distinct attributes, to put into a start tag.
+    #[must_use]
+    pub fn attributes(count: usize) -> String {
+        (0..count).map(|i| format!(" a{i}='v'")).collect()
+    }
+
+    /// `count` distinct namespace declarations, to put into a start tag.
+    #[must_use]
+    pub fn namespaces(count: usize) -> String {
+        (0..count).map(|i| format!(" xmlns:n{i}='urn:n'")).collect()
+    }
+
     /// A key pair and a self-signed certificate over it.
     pub struct Material {
         /// PKCS#8 DER of the private key.

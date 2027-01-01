@@ -188,6 +188,7 @@ pub(crate) fn request_reason(error: RequestError) -> Reason {
         RequestError::Encoding => "encoding",
         RequestError::Inflate => "inflate",
         RequestError::Dtd => "markup_declaration",
+        RequestError::TooManyAttributes => "too_many_attributes",
         RequestError::Malformed => "malformed",
         RequestError::NotAnAuthnRequest => "not_an_authn_request",
         RequestError::InvalidId => "invalid_id",

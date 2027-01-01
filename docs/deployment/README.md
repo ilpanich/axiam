@@ -2048,6 +2048,10 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   verified their address: let it send the confirmed address, a username without an `@`, or an `id_token_hint`.
   gRPC `GetUserInfo` and `GetUser` return the new field `email_verified`. **Act** if a service recognises people by
   the address it gets there: accept it only when that field is true.
+- **SAML documents.** A metadata document or message with more than 256 attributes on one XML element is refused,
+  and so is identity-provider metadata that is not well-formed (an unquoted attribute value, a `<` inside a tag,
+  a control character), which was read until now when no metadata signing certificate was set. **Act** if a
+  SAML sign-in fails because "metadata is not well-formed UTF-8 XML": have the provider correct its document.
 
 ### Who vouches for an email address
 

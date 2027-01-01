@@ -40,8 +40,8 @@ use crate::oidc::{FederationCallbackResult, unmapped_username};
 use crate::provisioning::{NewAccount, Provisioning};
 use crate::saml_gate::CryptoGate;
 use crate::saml_idp::request::{
-    ALLOWED_XML_SIGNATURE_ALGORITHMS, receiver_parser_options, refuse_markup_declarations,
-    refuse_other_encodings, signature_transforms_admitted, sole_algorithm,
+    ALLOWED_XML_SIGNATURE_ALGORITHMS, RequestError, admit_document, receiver_parser_options,
+    signature_transforms_admitted, sole_algorithm,
 };
 use crate::saml_metadata::{
     MetadataFetcher, ResolvedIdpMetadata, SamlMetadataCache, SsoHostChange,
@@ -141,16 +141,27 @@ pub fn peek_in_response_to(saml_response_b64: &str) -> Result<Option<String>, Fe
     let decoded_xml = String::from_utf8(decoded).map_err(|e| {
         FederationError::SamlResponseFailed(format!("Invalid UTF-8 in SAML response: {e}"))
     })?;
-    let xml = refuse_other_encodings(&decoded_xml).map_err(|_| {
-        FederationError::SamlResponseFailed("SAML response is not plain UTF-8".into())
-    })?;
-    refuse_markup_declarations(xml).map_err(|_| {
-        FederationError::SamlResponseFailed("SAML response declares a DTD or an entity".into())
-    })?;
+    let xml = admit_response(&decoded_xml)?;
     let response: samael::schema::Response = xml.parse().map_err(|e| {
         FederationError::SamlResponseFailed(format!("Failed to parse SAML Response XML: {e}"))
     })?;
     Ok(response.in_response_to)
+}
+
+/// [`admit_document`] for a decoded `SAMLResponse`, before any parser sees it.
+fn admit_response(decoded_xml: &str) -> Result<&str, FederationError> {
+    admit_document(decoded_xml).map_err(|refusal| {
+        FederationError::SamlResponseFailed(
+            match refusal {
+                RequestError::Dtd => "SAML response declares a DTD or an entity",
+                RequestError::TooManyAttributes => {
+                    "an element of the SAML response has too many attributes"
+                }
+                _ => "SAML response is not well-formed UTF-8 XML",
+            }
+            .into(),
+        )
+    })
 }
 
 /// Claims extracted from a SAML assertion.
@@ -860,12 +871,7 @@ where
         // byte-order mark, if it had one. It is the only binding read below —
         // the samael parse, `verify_signature` and `bind_signature_to_assertion`
         // all read these same characters.
-        let xml = refuse_other_encodings(&decoded_xml).map_err(|_| {
-            FederationError::SamlResponseFailed("SAML response is not plain UTF-8".into())
-        })?;
-        refuse_markup_declarations(xml).map_err(|_| {
-            FederationError::SamlResponseFailed("SAML response declares a DTD or an entity".into())
-        })?;
+        let xml = admit_response(&decoded_xml)?;
 
         let response: samael::schema::Response = xml.parse().map_err(|e| {
             FederationError::SamlResponseFailed(format!("Failed to parse SAML Response XML: {e}"))
@@ -3764,6 +3770,23 @@ pub(crate) mod tests {
             &NewAccountGate::open(),
         )
         .await
+    }
+
+    /// TA-58: refused before either parser, at the ACS and where the linking
+    /// ACS looks up its request row.
+    #[tokio::test]
+    async fn a_response_with_too_many_attributes_on_one_element_is_refused() {
+        use crate::saml_idp::test_support::{attributes, namespaces};
+        for extra in [attributes(257), namespaces(257)] {
+            let crowd = |t: String| t.replacen(" ID=", &format!("{extra} ID="), 1);
+            let err = resigned_acs(&crowd)
+                .await
+                .expect_err("the ACS refuses the response");
+            assert!(err.to_string().contains("attributes"), "{err}");
+            let (xml, _) = resigned(&crowd, &|s| s);
+            let err = peek_in_response_to(&STANDARD.encode(xml)).unwrap_err();
+            assert!(err.to_string().contains("attributes"), "{err}");
+        }
     }
 
     /// N-070, SAML Core 2.5.1.4: every `AudienceRestriction` must name this SP.

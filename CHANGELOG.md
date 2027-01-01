@@ -181,6 +181,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replica; until now the others kept the old attestation roots until they restarted. The queue of the session
   cache no longer grows with every sign-in
   ([upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100)).
+- A SAML document may have at most 256 attributes, namespace declarations included, on one element. libxml2
+  compares them all with one another, so one metadata document within the size cap could hold a CPU for tens of
+  seconds. The refusal comes before any parser, for service-provider and identity-provider metadata, SAML
+  responses, `AuthnRequest`s and logout messages. Identity-provider metadata without a signing certificate is
+  now also refused when it has an unquoted attribute value, a `<` inside a tag or a control character, which
+  was never well-formed XML.
 
 ## [1.9.0] - 2026-12-31
 

@@ -62,8 +62,8 @@ use crate::error::FederationError;
 use crate::saml::IdpMetadata;
 use crate::saml_gate::{CryptoGate, GateRefusal};
 use crate::saml_idp::request::{
-    ALLOWED_XML_SIGNATURE_ALGORITHMS, receiver_parser_options, refuse_markup_declarations,
-    refuse_other_encodings, signature_placement,
+    ALLOWED_XML_SIGNATURE_ALGORITHMS, RequestError, admit_document, receiver_parser_options,
+    signature_placement,
 };
 
 /// SAML 2.0 metadata namespace.
@@ -172,8 +172,8 @@ fn metadata_failed(reason: impl Into<String>) -> FederationError {
 ///
 /// # Errors
 ///
-/// [`FederationError::SamlMetadataFailed`]: a markup declaration or another
-/// encoding; with a certificate, an unsigned document, a signature anywhere but
+/// [`FederationError::SamlMetadataFailed`]: anything [`admit_document`] refuses;
+/// with a certificate, an unsigned document, a signature anywhere but
 /// on the `EntityDescriptor` root, or one that does not verify; a document
 /// whose `validUntil` is not after `now`; no `EntityDescriptor`, `entityID`,
 /// `IDPSSODescriptor` or HTTPS SSO endpoint on either binding.
@@ -187,10 +187,13 @@ pub fn parse_idp_metadata(
     // R101W2-02: from here on `text` is the document without its one leading
     // byte-order mark (Entra ID's metadata has one), so the signature check
     // and samael read the same characters.
-    let text =
-        refuse_other_encodings(text).map_err(|_| metadata_failed("metadata is not plain UTF-8"))?;
-    refuse_markup_declarations(text)
-        .map_err(|_| metadata_failed("metadata declares a DTD or an entity"))?;
+    let text = admit_document(text).map_err(|refusal| {
+        metadata_failed(match refusal {
+            RequestError::Dtd => "metadata declares a DTD or an entity",
+            RequestError::TooManyAttributes => "an element of the metadata has too many attributes",
+            _ => "metadata is not well-formed UTF-8 XML",
+        })
+    })?;
 
     let verified;
     let readable = match signing_cert_pem {
@@ -735,6 +738,46 @@ mod tests {
         );
         let err = parse_idp_metadata(&doc, None, Utc::now()).unwrap_err();
         assert!(err.to_string().contains("DTD"), "{err}");
+    }
+
+    /// TA-58: refused before either parser, with and without a certificate.
+    #[test]
+    fn metadata_with_too_many_attributes_on_one_element_is_refused_before_parsing() {
+        use crate::saml_idp::test_support::{attributes, namespaces};
+        for extra in [attributes(257), namespaces(257)] {
+            for pem in [None, Some("not consulted")] {
+                let doc = document("https://sso.example.test/sso", &extra);
+                let err = parse_idp_metadata(&doc, pem, Utc::now()).unwrap_err();
+                assert!(err.to_string().contains("attributes"), "{err}");
+            }
+        }
+    }
+
+    /// The shape Shibboleth writes and federations such as eduGAIN publish:
+    /// dashes and markup in comments, many prefixes, markup characters in values.
+    #[test]
+    fn federation_style_metadata_is_read() {
+        let idp = document("https://sso.example.test/sso?a=1&amp;b=%3E", "").replace(
+            "<md:IDPSSODescriptor",
+            r#"<md:Extensions><mdrpi:RegistrationInfo registrationAuthority='https://fed.example.test/'/><mdattr:EntityAttributes><saml:Attribute Name="urn:c"><saml:AttributeValue>https://refeds.org/category</saml:AttributeValue></saml:Attribute></mdattr:EntityAttributes></md:Extensions><md:IDPSSODescriptor"#,
+        );
+        let text = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<?xml-stylesheet type="text/xsl" href="mdrpi.xsl"?>
+<!-- ---- Example <Federation>, do not edit ---- -->
+<md:EntitiesDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata"
+    xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"
+    xmlns:mdattr="urn:oasis:names:tc:SAML:metadata:attribute" xmlns:mdrpi="urn:oasis:names:tc:SAML:metadata:rpi"
+    Name = "a > b">
+{idp}
+</md:EntitiesDescriptor>
+"#
+        );
+        let parsed = parse_idp_metadata(&text, None, Utc::now()).expect("read");
+        assert_eq!(
+            parsed.metadata.sso_url,
+            "https://sso.example.test/sso?a=1&b=%3E"
+        );
     }
 
     /// #605 (R1W1-07): a byte-order mark in front of a declaration naming

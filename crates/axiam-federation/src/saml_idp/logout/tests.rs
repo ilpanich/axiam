@@ -951,3 +951,16 @@ fn every_outbound_request_gets_its_own_256_bit_id() {
             .all(|id| id.len() == 65 && id[1..].bytes().all(|b| b.is_ascii_hexdigit()))
     );
 }
+
+/// TA-58: the logout receiver reads through the same gate as the SSO one.
+#[test]
+fn a_logout_message_with_too_many_attributes_on_one_element_is_refused() {
+    use super::super::test_support::{attributes, namespaces};
+    for extra in [attributes(257), namespaces(257)] {
+        let document = request("_c1", &[]).replacen(" ID=", &format!("{extra} ID="), 1);
+        assert_eq!(
+            parse_logout_message(&document, Utc::now()).map(|_| ()),
+            Err(RequestError::TooManyAttributes)
+        );
+    }
+}

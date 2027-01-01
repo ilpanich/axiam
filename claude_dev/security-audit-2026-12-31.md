@@ -884,6 +884,18 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-58 — Bound the attributes of one XML element
 
+> **EXECUTED (2027-01-01).** `admit_document` (`saml_idp/request.rs`) is the one gate in front of libxml2, samael and
+> xmlsec: encoding, markup declarations, then at most 256 attributes (namespace declarations included) on one element.
+> All five places that read outside XML call it. New threat T-604.
+> Failed before: `a_request_with_too_many_attributes_on_one_element_is_refused`, `a_logout_message_with_…`,
+> `a_response_with_…`, `metadata_with_…_is_refused_before_parsing`, `a_full_size_document_with_…_is_refused_quickly`
+> (each was read: `Ok` instead of a refusal), `a_signature_over_too_many_attributes_is_not_verified` (it verified).
+> Measured (512 KiB, one element): libxml2 47 s, namespace declarations alone 0.18 s, quick-xml 4 ms (it hashes the names),
+> the new check 1.3 ms, and at most 13 ms on any document tried.
+> Not foreseen: libxml2 reads on after an error, from wherever it stood, so a count that only follows well-formed XML
+> misses elements behind a broken comment, CDATA section, processing instruction or tag. Such markup is refused. The one
+> effect on documents read today: unsigned IdP metadata that is not well-formed, which only quick-xml read, is refused.
+
 **Origin:** R-02 (medium), found in the reviews of wave 1. **Where:** axiam. **Size:** M. **Model:** Opus (a pre-check in front of a parser must read the text as the parser does).
 
 **Finding:** libxml2 compares every attribute of an element with the others, so the time grows with the square of their number. A metadata document under the 512 KiB cap can hold a CPU for tens of seconds; the import needs an administrator's permission, but the effect reaches other tenants. Routes without a sign-in accept at most 64 KiB, which takes about 0.14 s.

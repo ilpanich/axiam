@@ -13,10 +13,10 @@
 //! As the receiver refuses an `AuthnRequest` (`request.rs`), in the same order:
 //!
 //! 1. the size ([`MAX_SP_METADATA_BYTES`], 512 KiB) and UTF-8;
-//! 2. [`refuse_markup_declarations`] — any `<!` other than a comment or CDATA
-//!    section — and [`refuse_other_encodings`] on the bytes, before any parser
-//!    sees them: with no DTD there is no entity, external or internal, to read
-//!    or to expand;
+//! 2. [`admit_document`] on the bytes, before any parser sees them: another
+//!    encoding, any `<!` other than a comment or CDATA section (with no DTD
+//!    there is no entity, external or internal, to read or to expand), and an
+//!    element with too many attributes are refused;
 //! 3. libxml, without recovery, network or DTD defaults, which bounds the nesting
 //!    depth and decides that the root really is `md:EntityDescriptor` (an
 //!    `EntitiesDescriptor` aggregate is refused here, before `samael`'s
@@ -61,7 +61,7 @@ use samael::metadata::{
 use sha2::{Digest, Sha256};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
-use super::request::{receiver_parser_options, refuse_markup_declarations, refuse_other_encodings};
+use super::request::{admit_document, receiver_parser_options};
 
 /// The largest metadata document accepted, in bytes — the cap the SP side's
 /// `fetch_idp_metadata` already uses.
@@ -233,8 +233,7 @@ pub fn parse_sp_metadata(document: &[u8]) -> Result<SpMetadataDraft, MetadataErr
     // R101W2-02: from here on `text` is the document without its one leading
     // byte-order mark, and it is what every reader below takes — libxml
     // included, never the raw `document` bytes.
-    let text = refuse_other_encodings(text).map_err(|_| refused)?;
-    refuse_markup_declarations(text).map_err(|_| refused)?;
+    let text = admit_document(text).map_err(|_| refused)?;
 
     // libxml first: well-formedness, a bounded depth, and the root's identity.
     let doc = libxml::parser::Parser::default()
@@ -965,6 +964,24 @@ mod tests {
         assert!(xml.len() > MAX_SP_METADATA_BYTES - element.len());
         let started = std::time::Instant::now();
         // No Binding or Location, so it is refused, after the work is done.
+        assert_eq!(parse(&xml), Err(MetadataError::NotSpMetadata));
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+    }
+
+    /// TA-58: libxml2 takes about 40 seconds for one element of this size.
+    #[test]
+    fn a_full_size_document_with_too_many_attributes_on_one_element_is_refused_quickly() {
+        use crate::saml_idp::test_support::{attributes, namespaces};
+        for extra in [attributes(257), namespaces(257)] {
+            let xml = metadata("", &extra, ACS_POST);
+            assert_eq!(parse(&xml), Err(MetadataError::NotSpMetadata));
+        }
+        assert!(parse(&metadata("", &attributes(200), ACS_POST)).is_ok());
+
+        let xml = metadata("", &attributes(45_000), ACS_POST);
+        assert!((MAX_SP_METADATA_BYTES * 9 / 10..=MAX_SP_METADATA_BYTES).contains(&xml.len()));
+        let started = std::time::Instant::now();
         assert_eq!(parse(&xml), Err(MetadataError::NotSpMetadata));
         let took = started.elapsed();
         assert!(took < std::time::Duration::from_secs(5), "took {took:?}");

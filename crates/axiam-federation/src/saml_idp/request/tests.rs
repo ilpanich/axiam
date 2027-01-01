@@ -13,6 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{Duration, SecondsFormat, Utc};
 use samael::crypto::{CryptoProvider, XmlSec};
 
+use super::super::test_support::{attributes, namespaces};
 use super::*;
 
 const SP_ENTITY: &str = "https://sp.example.test/metadata";
@@ -1082,5 +1083,108 @@ fn r101w2_01_the_receiver_admits_enveloped_and_the_c14n_family() {
             Ok(()),
             "{label}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TA-58: the attributes of one element
+// ---------------------------------------------------------------------------
+
+/// libxml2 compares every attribute of an element with the others. A document
+/// with more than [`MAX_ELEMENT_ATTRIBUTES`] on one element never reaches it.
+#[test]
+fn a_request_with_too_many_attributes_on_one_element_is_refused() {
+    for extra in [attributes(257), namespaces(257)] {
+        let on_the_root = request_with("_c1", &instant(0), &extra, "");
+        let inside = format!("<samlp:Extensions{extra}/>");
+        let inside = request_with("_c1", &instant(0), "", &inside);
+        for document in [on_the_root, inside] {
+            assert_eq!(
+                parse_authn_request(&document, Utc::now()).map(|_| ()),
+                Err(RequestError::TooManyAttributes)
+            );
+        }
+    }
+    let at_the_limit = format!("<samlp:Extensions{}/>", attributes(256));
+    parse_authn_request(
+        &request_with("_c2", &instant(0), "", &at_the_limit),
+        Utc::now(),
+    )
+    .expect("256 attributes are read");
+}
+
+/// The signature check takes its own text, so it holds to the limit itself.
+#[test]
+fn a_signature_over_too_many_attributes_is_not_verified() {
+    let template = super::super::sign::signature_template("_c3", &sp_key().cert_der);
+    let document = request_with("_c3", &instant(0), &attributes(257), &template);
+    let signed = <XmlSec as CryptoProvider>::sign_xml(document.as_bytes(), &sp_key().key_der)
+        .expect("signing");
+    assert_eq!(
+        verify_post_signature(&signed, &sp_key().cert_der),
+        Err(RequestError::SignatureInvalid)
+    );
+}
+
+/// What the scan passes over as text, and what it reads as tags.
+#[test]
+fn ordinary_markup_around_few_attributes_is_admitted() {
+    let crowd = format!("<x{}/>", attributes(600));
+    for document in [
+        // No markup in any of these.
+        format!("<r><!-- ---- {crowd} ---- --></r>"),
+        format!("<r><!--> {crowd} --></r>"),
+        format!("<r><![CDATA[{crowd}]]></r>"),
+        format!("<r><?note {crowd}?></r>"),
+        "<?xml version='1.0' encoding='UTF-8'?>\n<?pi a=\"1\"?><r/>\n<!-- end -->".to_owned(),
+        "<r a = '>' b=\"/> it's\"\n\tc='\"'\r\n>a > b ' \" = &lt;x</r >".to_owned(),
+        "<\u{e9}:r \u{e9}:a=''><b/><b /></\u{e9}:r>".to_owned(),
+        // The limit is for one element, not for the document.
+        format!("<r>{}</r>", format!("<x{}/>", attributes(256)).repeat(9)),
+    ] {
+        assert_eq!(admit_document(&document), Ok(document.as_str()));
+    }
+}
+
+/// libxml2 reads on after an error, so each of these hands it an element this
+/// scan would otherwise pass over or cut short.
+#[test]
+fn an_element_hidden_behind_an_error_is_refused() {
+    let crowd = format!("<x{}/>", attributes(600));
+    let malformed = Err(RequestError::Malformed);
+    for (document, refusal) in [
+        (format!("<r><!-- \u{1} {crowd}--></r>"), malformed),
+        (format!("<r><!-- \u{ffff} {crowd}--></r>"), malformed),
+        (format!("<r><![CDATA[\u{8}{crowd}]]></r>"), malformed),
+        (format!("<r><?1 {crowd}?></r>"), malformed),
+        (format!("<r><?> {crowd}?></r>"), malformed),
+        (
+            format!("<r><?{} {crowd}?></r>", "n".repeat(50_001)),
+            malformed,
+        ),
+        (format!("<?xml version='1.0' {crowd}?><r/>"), malformed),
+        (format!("<r><a b=\"{crowd}\"/></r>"), malformed),
+        (format!("<r><a b=c {crowd}/></r>"), malformed),
+        (format!("<r><a {crowd}</r>"), malformed),
+        (format!("<r></a {crowd}></r>"), malformed),
+        (format!("<r>< {crowd}</r>"), malformed),
+        (format!("<r><!-- {crowd}</r>"), malformed),
+        (format!("<r><![CDATA[ {crowd}</r>"), malformed),
+        (format!("<r><?note {crowd}</r>"), malformed),
+        (
+            format!("<r><!-- a -- b -->{crowd}</r>"),
+            Err(RequestError::TooManyAttributes),
+        ),
+        (
+            format!("<r><a b='>' c=\"/>\"{}/></r>", attributes(255)),
+            Err(RequestError::TooManyAttributes),
+        ),
+        (
+            format!("<r{}>", attributes(300)),
+            Err(RequestError::TooManyAttributes),
+        ),
+    ] {
+        let start: String = document.chars().take(40).collect();
+        assert_eq!(admit_document(&document), refusal, "{start}");
     }
 }

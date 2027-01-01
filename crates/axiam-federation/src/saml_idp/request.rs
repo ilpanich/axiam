@@ -70,9 +70,16 @@ use super::{NS_ASSERTION, NS_PROTOCOL};
 /// XML-DSig namespace.
 const NS_DSIG: &str = "http://www.w3.org/2000/09/xmldsig#";
 
+/// XML's whitespace (`S`).
+const XML_BLANKS: [char; 4] = [' ', '\t', '\r', '\n'];
+
 /// The largest `AuthnRequest` document accepted, in bytes. A real one is a
 /// kilobyte or two; a signed one with a certificate in `KeyInfo` a few more.
 pub const MAX_REQUEST_XML_BYTES: usize = 64 * 1024;
+
+/// The most attributes, namespace declarations included, one element of a
+/// received document may carry. Real messages and metadata stay below twenty.
+pub const MAX_ELEMENT_ATTRIBUTES: usize = 256;
 
 /// The largest encoded `SAMLRequest` value accepted, in bytes (base64 of
 /// [`MAX_REQUEST_XML_BYTES`], with room for line breaks on the POST binding).
@@ -124,6 +131,9 @@ pub enum RequestError {
     /// The document contains a markup declaration (a DTD, an entity).
     #[error("the SAML request declares a DTD or an entity")]
     Dtd,
+    /// An element carries more than [`MAX_ELEMENT_ATTRIBUTES`] attributes.
+    #[error("an element of the SAML request carries too many attributes")]
+    TooManyAttributes,
     /// The document is not well-formed UTF-8 XML.
     #[error("the SAML request is not well-formed XML")]
     Malformed,
@@ -282,6 +292,109 @@ pub fn refuse_markup_declarations(document: &str) -> Result<(), RequestError> {
     Ok(())
 }
 
+/// Refuse a document in which an element carries more than
+/// [`MAX_ELEMENT_ATTRIBUTES`] attributes: libxml2 compares each attribute of an
+/// element with the others, so its time grows with the square of their number
+/// (T-604). Call after [`refuse_markup_declarations`]: without a DTD, `<` begins
+/// a tag, a comment, a CDATA section or a processing instruction.
+///
+/// This has to see every element the parsers see, and libxml2 reads on after an
+/// error, from wherever it stood. So a `<` inside a tag is refused, and so is
+/// whatever makes libxml2 leave a comment, a CDATA section or a processing
+/// instruction before its end. Wherever a parser gives up on a construct, it is
+/// then back in step at the next `<`. Nothing refused here is well-formed,
+/// except a processing instruction with both a `<` and an unusual target.
+fn refuse_crowded_elements(document: &str) -> Result<(), RequestError> {
+    let malformed = RequestError::Malformed;
+    // Not an XML character: libxml2 leaves a comment or CDATA section at one.
+    if document.contains(
+        |c| matches!(c, '\0'..='\x08' | '\x0b' | '\x0c' | '\x0e'..='\x1f' | '\u{fffe}' | '\u{ffff}'),
+    ) {
+        return Err(malformed);
+    }
+    let mut rest = document;
+    while let Some((_, markup)) = rest.split_once('<') {
+        rest = if let Some(comment) = markup.strip_prefix("!--") {
+            comment.split_once("-->").ok_or(malformed)?.1
+        } else if let Some(cdata) = markup.strip_prefix("![CDATA[") {
+            cdata.split_once("]]>").ok_or(malformed)?.1
+        } else if let Some(instruction) = markup.strip_prefix('?') {
+            let (instruction, after) = instruction.split_once("?>").ok_or(malformed)?;
+            if instruction.contains('<') && !has_plain_target(instruction) {
+                return Err(malformed);
+            }
+            after
+        } else if let Some(end_tag) = markup.strip_prefix('/') {
+            let (name, after) = end_tag.split_once('>').ok_or(malformed)?;
+            if name.contains('<') {
+                return Err(malformed);
+            }
+            after
+        } else {
+            after_start_tag(markup)?
+        };
+    }
+    Ok(())
+}
+
+/// Whether libxml2 is certain to read `instruction` to its end: it stops at a
+/// target that is not a name or is too long, and at errors in an XML declaration.
+fn has_plain_target(instruction: &str) -> bool {
+    let target = instruction.split(XML_BLANKS).next().unwrap_or_default();
+    target.len() <= 256
+        && target.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && !target.eq_ignore_ascii_case("xml")
+}
+
+/// What follows the start tag whose text, after its `<`, begins `tag`.
+fn after_start_tag(tag: &str) -> Result<&str, RequestError> {
+    let malformed = RequestError::Malformed;
+    let after_name = |text: &str| -> Result<usize, RequestError> {
+        text.find(|c| XML_BLANKS.contains(&c) || matches!(c, '=' | '/' | '<' | '>' | '"' | '\''))
+            .filter(|end| *end > 0)
+            .ok_or(malformed)
+    };
+    let mut rest = &tag[after_name(tag)?..];
+    // One round more than the limit: the last one has to close the tag.
+    for _ in 0..=MAX_ELEMENT_ATTRIBUTES {
+        let next = rest.trim_start_matches(XML_BLANKS);
+        if let Some(after) = next.strip_prefix('>').or_else(|| next.strip_prefix("/>")) {
+            return Ok(after);
+        }
+        let value = next[after_name(next)?..]
+            .trim_start_matches(XML_BLANKS)
+            .strip_prefix('=')
+            .ok_or(malformed)?
+            .trim_start_matches(XML_BLANKS);
+        let quote = if value.starts_with('"') { '"' } else { '\'' };
+        let (value, after) = value
+            .strip_prefix(quote)
+            .and_then(|value| value.split_once(quote))
+            .ok_or(malformed)?;
+        if value.contains('<') {
+            return Err(malformed);
+        }
+        rest = after;
+    }
+    Err(RequestError::TooManyAttributes)
+}
+
+/// The one gate in front of every parser of a document AXIAM receives:
+/// [`refuse_other_encodings`], [`refuse_markup_declarations`] and the attribute
+/// limit, in the order they rely on each other. Returns the text to parse, without
+/// its byte-order mark. Linear in the document's length.
+///
+/// # Errors
+///
+/// [`RequestError::Malformed`], [`RequestError::Dtd`] or
+/// [`RequestError::TooManyAttributes`].
+pub fn admit_document(document: &str) -> Result<&str, RequestError> {
+    let document = refuse_other_encodings(document)?;
+    refuse_markup_declarations(document)?;
+    refuse_crowded_elements(document)?;
+    Ok(document)
+}
+
 /// Refuse a document that is not plainly UTF-8: one containing a NUL (which is
 /// how UTF-16 and UTF-32 spell ASCII, and would hide a `<!DOCTYPE` from
 /// [`refuse_markup_declarations`]), one whose first character after XML
@@ -314,8 +427,7 @@ pub fn refuse_other_encodings(document: &str) -> Result<&str, RequestError> {
         return Err(RequestError::Malformed);
     }
     let document = document.strip_prefix('\u{feff}').unwrap_or(document);
-    // XML's whitespace (`S`): space, tab, CR, LF — and nothing else.
-    let trimmed = document.trim_start_matches([' ', '\t', '\r', '\n']);
+    let trimmed = document.trim_start_matches(XML_BLANKS);
     if !trimmed.starts_with('<') {
         return Err(RequestError::Malformed);
     }
@@ -445,15 +557,14 @@ pub fn receiver_parser_options() -> libxml::parser::ParserOptions<'static> {
 }
 
 /// Parse a document the way every message this IdP receives is parsed: size
-/// bound, no markup declaration, no other encoding — all on the bytes, before
-/// libxml — then libxml with [`receiver_parser_options`].
+/// bound, then [`admit_document`] — all on the bytes, before libxml — then libxml
+/// with [`receiver_parser_options`].
 pub(super) fn parse_xml(document: &str) -> Result<libxml::tree::Document, RequestError> {
     if document.len() > MAX_REQUEST_XML_BYTES {
         return Err(RequestError::TooLarge);
     }
     // R101W2-02: from here on, `document` is the text without its BOM.
-    let document = refuse_other_encodings(document)?;
-    refuse_markup_declarations(document)?;
+    let document = admit_document(document)?;
 
     libxml::parser::Parser::default()
         .parse_string_with_options(document.as_bytes(), receiver_parser_options())

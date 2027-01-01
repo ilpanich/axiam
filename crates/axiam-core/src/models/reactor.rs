@@ -205,7 +205,7 @@ pub const EVENT_REGISTRY: &[ReactorEventSpec] = &[
         // Four-eyes workflows live here. An unreachable approver is not an
         // approval.
         default_failure_policy: FailurePolicy::FailClosed,
-        description: "Veto a role or permission assignment (four-eyes workflows). Veto-only.",
+        description: "Veto what widens access: a role or permission assignment, a membership of a group that holds a role, a role made global, the removal of a deny (four-eyes workflows). Veto-only.",
     },
     ReactorEventSpec {
         name: "network.pre_profile_write",
@@ -454,7 +454,9 @@ pub mod events {
     pub const USER_PRE_CREATE: &str = "user.pre_create";
     /// Before a user row is updated. Mutable: `username`, `email`, `metadata.`.
     pub const USER_PRE_UPDATE: &str = "user.pre_update";
-    /// Before a role is assigned to a user or a group. Veto only.
+    /// Before a role or a permission is assigned, somebody joins a group that
+    /// holds a role, a role's `is_global` changes, or a deny is removed. Veto
+    /// only; `docs/admin/reactors.md` has the payloads.
     pub const GRANT_PRE_ASSIGN: &str = "grant.pre_assign";
     /// Before a RADIUS reply profile is created, replaced or deleted. Veto only.
     pub const NETWORK_PRE_PROFILE_WRITE: &str = "network.pre_profile_write";

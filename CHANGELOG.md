@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before, they kept it active until the daily reconciliation. The reviewer's unlock writes the account and
   resolves the report in one step: of two reviewers only one changes anything and the other gets `409`, and a
   failure part-way leaves the account locked and the report open.
+- The four-eyes hook `grant.pre_assign` is asked at more doors. Only the three role-assignment routes asked
+  it, so a permission granted to a role, or a new member of a group that holds a role (REST, SCIM, directory
+  mapping), passed without the second approval. So did making a role global and removing a deny. All are now
+  asked about before anything is written, once per request. In the directory mapping a refusal leaves out the
+  membership, not the sign-in, and is audited as `directory.groups_refused`. The new values of `grantee_kind`
+  and their fields are in `docs/admin/reactors.md`; a reactor that exists must refuse those it does not know.
+  Without a reactor on the event nothing changes.
 - A password sign-in no longer holds one of the process-wide password-hashing permits while a tenant's reactor
   answers. A few sign-ins of one tenant with a slow or absent reactor took every permit, so password sign-ins,
   changes and resets of all tenants answered `503`. A password change or reset, gRPC `ValidateCredentials` and CA

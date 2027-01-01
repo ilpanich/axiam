@@ -584,6 +584,9 @@ pub struct GroupMappingOutcome {
     /// Mapped AXIAM groups the user was already a **manual** member of: left
     /// exactly as they were, no second edge written (D-30).
     pub left_manual: Vec<Uuid>,
+    /// Mapped AXIAM groups a reactor was asked about and did not approve this
+    /// time: no membership was written (TA-03).
+    pub refused: Vec<Uuid>,
 }
 
 impl GroupMappingOutcome {
@@ -611,6 +614,9 @@ impl GroupMappingOutcome {
 ///   **directory-sourced** memberships equal to the result: add what is
 ///   missing, remove what is no longer backed. A membership an administrator
 ///   made by hand is never added, changed or removed.
+/// * Ask `grant.pre_assign` before adding anybody to a group that holds a role.
+///   A refusal leaves that membership out and is not an error
+///   ([`GroupMappingOutcome::refused`]); a removal is never asked about.
 /// * **Fail closed.** A lookup that fails, times out or hits the cap is
 ///   `Err(`[`DirectoryAuthError::Unavailable`]`)` and changes **nothing**: the
 ///   caller refuses the sign-in rather than keep memberships the directory may

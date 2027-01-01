@@ -387,7 +387,8 @@ impl<C: Connection> SurrealPermissionRepository<C> {
     /// absent if it read none. Otherwise the revoke could delete a deny an
     /// administrator wrote after the gate looked, releasing a quarantine
     /// without `network:grant` (H6 read "allow" or "none"). A revoke outside
-    /// the namespace is unchanged.
+    /// the namespace compares the effect only, and only with a claim: the one
+    /// the four-eyes hook was, or was not, asked about (TA-03).
     ///
     /// # Errors
     ///
@@ -419,11 +420,11 @@ impl<C: Connection> SurrealPermissionRepository<C> {
              IF array::len($ro) = 0 OR array::len($pe) = 0 {{ \
                  THROW 'cross-tenant edge denied'; \
              }}; \
+             LET $now = (SELECT VALUE (effect ?? 'allow') FROM grants \
+                 WHERE in = role:`{role_id_str}` AND out = permission:`{perm_id_str}`); \
+             IF $check_effect AND $now != $expect_effect {{ THROW '{ROLE_EPOCH_STALE}'; }}; \
              IF string::matches($pe[0], {NETWORK_ACTION_REGEX}) {{ \
                  {claim_check}\
-                 LET $now = (SELECT VALUE (effect ?? 'allow') FROM grants \
-                     WHERE in = role:`{role_id_str}` AND out = permission:`{perm_id_str}`); \
-                 IF $check_effect AND $now != $expect_effect {{ THROW '{ROLE_EPOCH_STALE}'; }}; \
                  {bump}\
              }}; \
              DELETE grants WHERE \
@@ -466,6 +467,39 @@ impl<C: Connection> SurrealPermissionRepository<C> {
             None => Ok(()),
             Some(refusal) => Err(refusal),
         }
+    }
+
+    /// The roles of the tenant that deny the permission.
+    ///
+    /// # Errors
+    ///
+    /// Only what the read returns.
+    pub async fn roles_denying(
+        &self,
+        tenant_id: Uuid,
+        permission_id: Uuid,
+    ) -> AxiamResult<Vec<Uuid>> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT VALUE meta::id(in) FROM grants \
+                 WHERE out = type::record('permission', $id) AND effect = 'deny' \
+                 AND in.tenant_id = $tenant_id AND out.tenant_id = $tenant_id",
+            )
+            .bind(("id", permission_id.to_string()))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(DbError::from)?;
+        let rows: Vec<String> = result.take(0).map_err(DbError::from)?;
+        rows.iter()
+            .map(|id| {
+                Uuid::parse_str(id)
+                    .map_err(|e| DbError::Migration(format!("invalid UUID: {e}")).into())
+            })
+            .collect()
     }
 }
 

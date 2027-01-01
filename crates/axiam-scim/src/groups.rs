@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use axiam_api_rest::authz::{AuthzChecker, AuthzData};
 use axiam_api_rest::extractors::body::DeferredJson;
+use axiam_api_rest::grant_approval::{self, Actor, MemberKind};
 use axiam_api_rest::network_gate::{CacheFlush, flush_subjects};
 use axiam_api_rest::read_or_return;
 use axiam_api_rest::state::AppState;
@@ -188,6 +189,24 @@ async fn remove_all_members<C: Connection + Clone>(
         .await
 }
 
+/// Four eyes on who joins a group that holds a role (TA-03): one question with
+/// everybody of `wanted` who is not in it yet, before anything of the request is
+/// written. Returns who was approved, `None` when nobody had to be asked.
+async fn approve_members<C: Connection + Clone>(
+    state: &AppState<C>,
+    user: &ScimPrincipal,
+    group_id: Uuid,
+    wanted: &HashSet<Uuid>,
+) -> Result<Option<HashSet<Uuid>>, ScimError> {
+    let actor = Actor {
+        tenant_id: user.tenant_id(),
+        id: user.user_id(),
+        kind: "user",
+    };
+    let kind = MemberKind::User;
+    Ok(grant_approval::approve_members(state, actor, group_id, kind, wanted, "scim").await?)
+}
+
 fn build_scim_metadata(external_id: &Option<String>) -> Value {
     let mut metadata = json!({});
     if let Some(ext) = external_id {
@@ -276,6 +295,9 @@ pub async fn create<C: Connection + Clone>(
         })
         .await?;
 
+    // No four-eyes question here: a group that is this new holds no role, and
+    // giving it one is asked about.
+    //
     // Best-effort, in request order — not wrapped in a transaction. A member
     // id that doesn't resolve (wrong tenant, unknown user) fails the whole
     // request with that id named in the error, but any members already
@@ -371,6 +393,9 @@ impl Drop for MembershipWrite {
 /// of it may have landed. The tenant is flushed in one case only, after a `PUT`
 /// of the group that left it unknown what landed ([`UnsettledWrites`]).
 ///
+/// With `approved`, nobody else is added: a member who was in the group when the
+/// four-eyes question was asked and has left since makes it a `409`.
+///
 /// A broadcast that is not confirmed answers `503`. This replica is flushed by
 /// then, and the broadcaster retries the event for the others
 /// (`axiam_authz::RetryingBroadcaster`, #1120); so a repeated request, which
@@ -381,6 +406,7 @@ async fn replace_members<G: GroupRepository>(
     tenant_id: Uuid,
     group_id: Uuid,
     requested: HashSet<Uuid>,
+    approved: Option<HashSet<Uuid>>,
 ) -> Result<(), AxiamError> {
     let write = MembershipWrite::begin(tenant_id, group_id);
     // Every member, not a page of them (SCIM-1000): one that is not seen here
@@ -392,6 +418,11 @@ async fn replace_members<G: GroupRepository>(
         .collect();
     let to_add: Vec<Uuid> = requested.difference(&current).copied().collect();
     let to_remove: Vec<Uuid> = current.difference(&requested).copied().collect();
+    if let Some(approved) = approved
+        && !to_add.iter().all(|member| approved.contains(member))
+    {
+        return Err(grant_approval::membership_changed());
+    }
 
     let written = async {
         for member in &to_add {
@@ -440,6 +471,8 @@ pub async fn replace<C: Connection + Clone>(
     let req = read_or_return!(body).into_inner();
     refuse_too_many_members(&req)?;
     let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
+    let requested = req.members.iter().map(|m| m.value).collect();
+    let approved = approve_members(&state, &user, id, &requested).await?;
 
     let mut metadata = current.metadata.clone();
     if let Some(obj) = metadata.as_object_mut() {
@@ -465,13 +498,13 @@ pub async fn replace<C: Connection + Clone>(
     // A task of its own: actix drops this future when the client goes away, and
     // a write that landed without its flush could not be made good by a retry,
     // which finds nothing to change (#1119).
-    let requested = req.members.iter().map(|m| m.value).collect();
     let task = state.network_writes.spawn(replace_members(
         state.group_repo.clone(),
         std::sync::Arc::clone(authz.get_ref()),
         user.tenant_id(),
         id,
         requested,
+        approved,
     ));
     match task.await {
         Ok(replaced) => replaced?,
@@ -508,6 +541,15 @@ pub async fn patch<C: Connection + Clone>(
     let body = read_or_return!(body);
     let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
     let delta: GroupPatchDelta = parse_group_patch(&body.into_inner())?;
+    let wanted = delta
+        .member_actions
+        .iter()
+        .filter_map(|action| match action {
+            MemberAction::Add(member_id) => Some(*member_id),
+            MemberAction::Remove(_) | MemberAction::RemoveAll => None,
+        })
+        .collect();
+    approve_members(&state, &user, id, &wanted).await?;
 
     let mut metadata_update: Option<Value> = None;
     if let Some(ext) = &delta.external_id {

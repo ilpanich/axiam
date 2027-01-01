@@ -1962,6 +1962,13 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   several audiences without this client as `azp` are refused. Update every replica before you create or move a
   provider. Schema v156, additive.
 
+- **Four-eyes reactor.** `grant.pre_assign` is now also asked before a permission is granted to a role, before
+  somebody joins a group that holds a role (REST, SCIM, directory sign-in and sync), before a role's `is_global`
+  changes and before a deny is removed. **Act** if a reactor is registered on it: make it read the new values of
+  `grantee_kind` and refuse those it does not know
+  ([payloads](../admin/reactors.md#what-grantpre_assign-asks-about)), and expect more questions, one per user
+  and group where the directory maps groups. Without such a reactor nothing changes.
+
 ### Who vouches for an email address
 
 1.10.0 records who wrote the address of each account (schema v153 and v154). It

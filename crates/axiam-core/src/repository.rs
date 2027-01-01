@@ -2192,6 +2192,22 @@ pub trait GroupRepository: Send + Sync {
         user_id: Uuid,
     ) -> impl Future<Output = AxiamResult<Vec<Group>>> + Send;
 
+    /// The ids of the roles the group holds, on whatever resource, each once and
+    /// in order: what its members inherit. Groups do not nest, so there is no
+    /// other source. Defaulted to a refusal, so a test double cannot pass "none"
+    /// off as the answer.
+    fn get_held_role_ids(
+        &self,
+        _tenant_id: Uuid,
+        _group_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<Vec<Uuid>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "get_held_role_ids is not implemented by this repository".into(),
+            ))
+        }
+    }
+
     /// Add a user to a group on the directory mapping's behalf (G-3, T23.3.4,
     /// D-30): the `member_of` edge is written with `source = directory`.
     ///

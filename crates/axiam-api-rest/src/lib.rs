@@ -13,6 +13,7 @@ pub mod cors;
 pub mod directory_address_notice;
 pub mod error;
 pub mod extractors;
+pub mod grant_approval;
 pub mod handlers;
 pub mod health;
 pub mod login_hop_record;

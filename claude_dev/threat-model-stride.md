@@ -3218,6 +3218,7 @@ The three authorization entry points (REST middleware, gRPC CheckAccess, AMQP as
 | T-505 | role / permission / resource graph <br/>*Store* | I | Group member counts cross the tenant boundary | Low | Mitigated |
 | T-512 | AMQP async authz consumer <br/>*Process* | T | Authorization responses on the shared queue carry no tenant, nonce or signature | Medium | Mitigated |
 | T-548 | REST authz middleware <br/>*Process* | E | An RPT is admitted as its user on the management API | Medium | Mitigated |
+| T-593 | REST authz middleware <br/>*Process* | E | Access is widened past the four-eyes approval through a door that does not ask it | Medium | Mitigated |
 | T-578 | RBAC engine (graph traversal, hierarchy, scopes) <br/>*Process* | E | Access is reported as removed and remains | Medium | Mitigated |
 
 <details>
@@ -3472,6 +3473,13 @@ Once the RPT carried the user's `sid` (T-547), the REST user extractors and `adm
 > Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, wave-5 review F1, approved by the maintainer on 2026-12-20, commit `5e43ea3`; contract 1.74 §20.4, informative). **A token carrying UMA `permissions` is not a user credential.** Both REST user extractors and `admissible_session` refuse it (`401`), and the principal rate limiter keys it on its address. The RPT keeps `sid`, and introspection still ends it with the session. Tests: the F1 cases of the wave-5 gate, each observed failing on the unfixed code. Residuals (next round): the same question is not yet examined on the gRPC and AMQP surfaces.
 >
 > **Amended 2026-12-27 (model 2.50.0; ilpanich/axiam#999, F1).** gRPC was examined and closed: an RPT is refused there, as the subject or actor token of an exchange and as the `claim_token` of a ticket. AMQP carries no user token. `ValidateToken` still answers `valid: true` for one, because it is the read-free check of a signature; `IntrospectToken` names the permissions.
+
+**T-593 — Access is widened past the four-eyes approval through a door that does not ask it**  
+`REST authz middleware` (Process) · Elevation of privilege · Medium · Mitigated
+
+A tenant can register a reactor on `grant.pre_assign` so that nobody gains a role or a permission without a second approval. Only the three routes that assign a role asked it. A delegated administrator could grant a permission to a role already held, or put an account into a group that holds a role (REST, SCIM, or an entry in the directory), and have the access at once. Making a role global, and removing a deny under deny-override, widened access the same way.
+
+> Mitigated 2027-01-01 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; TA-03, F-04, M-4, N-001, N-002). **Each of these doors asks, once per request and before it writes.** The grant of a permission, a new member of a group that holds a role (REST, SCIM `PUT` and `PATCH`, directory sign-in and sync), a change of `is_global` and the removal of a deny ask the same event, each with a `grantee_kind` of its own, so that a strict reactor refuses a change it does not know. A role or a membership that changed while the reactor decided makes the request a 409. In the directory mapping a refusal, or a `fail_closed` reactor that does not answer, leaves out the membership and not the sign-in, and is audited as `directory.groups_refused`; the questions are spaced out and bounded in time, and a removal is never held up. A source test (`grant_writers_gate.rs`) lists every writer of a grant, a role assignment and a membership with its decision. Tests: `grant_pre_assign_doors_test::a_refusing_reactor_stops_each_door_and_nothing_is_written`, `scim_grant_pre_assign_test::a_refusing_reactor_stops_each_membership_write_and_nothing_is_written`, `group_mapping_test::a_refused_membership_is_skipped_audited_once_and_tried_again`, `sync_test::a_refused_membership_is_skipped_and_the_run_goes_on`. Accepted: bootstrap, the seeded roles and erasure do not ask; where a refused directory group carries a deny, the user goes without it (`docs/admin/reactors.md`).
 
 **T-578 — Access is reported as removed and remains**  
 `RBAC engine (graph traversal, hierarchy, scopes)` (Process) · Elevation of privilege · Medium · Mitigated

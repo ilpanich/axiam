@@ -385,6 +385,22 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-03 — Ask the four-eyes hook at every door
 
+> **EXECUTED 2026-12-31.** `grant.pre_assign` is asked before a permission grant, before new members of a group that
+> holds a role (REST, SCIM `PUT`/`PATCH`, directory sign-in and sync), before `is_global` changes and before a deny is
+> removed (revocation, unassignment, deletion of the role or the permission). Same event, new `grantee_kind` values
+> (`role`, `group_members`, `role_scope`, `deny_removal`), so an allow-list reactor refuses what it does not know.
+> In the directory path a refused membership is left out, audited once per attempt and asked about again after
+> 15 minutes, doubling to 6 hours; the questions are bounded in time. `grant_writers_gate.rs` lists every writer.
+>
+> Failed before: `a_refusing_reactor_stops_each_door_and_nothing_is_written` (10 doors: 200/204, not 403);
+> `a_role_that_changed_during_the_question_is_not_made_global` (200, not 409); SCIM
+> `a_refusing_reactor_stops_each_membership_write_and_nothing_is_written` (200) and
+> `a_member_who_left_during_the_question_is_not_added_unasked` (200, not 409); directory
+> `a_refused_membership_is_skipped_audited_once_and_tried_again` and, for sync, `…_is_skipped_and_the_run_goes_on`.
+>
+> Not foreseen: groups do not nest, so "inherited" has no case. Federation maps no groups. SCIM group creation asks
+> nothing, because a new group holds no role. Removing a member is never asked about, also where the group denies.
+
 **Origin:** F-04, M-4. **Where:** axiam. **Size:** M. **Model:** Opus (fail-closed semantics inside sign-in and sync need judgement).
 
 **Do:** Ask `grant.pre_assign` in `grant_to_role`, in the REST and SCIM membership writes and in the directory mapping. Ask once per request with the list of members, and only if the group holds a role (directly or inherited). In the directory path a refusal or an unavailable `fail_closed` reactor must skip the *membership*, not the sign-in, and must be audited. Include `is_global` changes and the removal of a deny. Describe the new payload shapes in `reactors.md` for authors of existing reactors.

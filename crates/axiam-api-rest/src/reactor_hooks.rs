@@ -37,7 +37,7 @@ use crate::error::AxiamApiError;
 /// this caller has already proven a `users:create`-class permission and is an
 /// administrator who needs to know why their write was refused. The audit
 /// record carries the same string plus the reactor's id.
-fn veto(action: &str, reason: String) -> AxiamApiError {
+pub(crate) fn veto(action: &str, reason: String) -> AxiamApiError {
     AxiamApiError(AxiamError::AuthorizationDenied {
         reason: format!("refused by a reactor: {reason}"),
         action: Some(action.to_string()),
@@ -119,25 +119,26 @@ pub async fn user_pre_update(
     }
 }
 
-/// Run `grant.pre_assign` — the four-eyes hook. Veto only.
+/// Run `grant.pre_assign` — the four-eyes hook — about a role assignment. Veto
+/// only.
 pub async fn grant_pre_assign(
     gate: &SharedReactorGate,
     tenant_id: Uuid,
     payload: serde_json::Value,
 ) -> Result<(), AxiamApiError> {
-    match gate
-        .intercept(tenant_id, reactor_events::GRANT_PRE_ASSIGN, payload)
-        .await
-    {
-        ReactorOutcome::Allow => Ok(()),
-        ReactorOutcome::Deny { reason } => Err(veto("roles:assign", reason)),
-        // The registry marks this event `mutable: false` and carries no
-        // step-up notion; both are refused by the reply validator and again by
-        // the gate. Refusing here too means the assignment cannot proceed on an
-        // answer nobody can apply.
-        ReactorOutcome::Mutate { .. } => Err(impossible("roles:assign", "mutate")),
-        ReactorOutcome::RequireMfa => Err(impossible("roles:assign", "require_mfa")),
-    }
+    grant_question(gate, tenant_id, "roles:assign", payload).await
+}
+
+/// [`grant_pre_assign`] for another change, refused as `action`
+/// ([`crate::grant_approval`]).
+pub(crate) async fn grant_question(
+    gate: &SharedReactorGate,
+    tenant_id: Uuid,
+    action: &str,
+    payload: serde_json::Value,
+) -> Result<(), AxiamApiError> {
+    let event = reactor_events::GRANT_PRE_ASSIGN;
+    veto_only(gate, tenant_id, event, action, payload).await
 }
 
 /// Run `network.pre_profile_write` — the four-eyes hook on a RADIUS reply

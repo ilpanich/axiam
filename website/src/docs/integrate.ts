@@ -2523,7 +2523,7 @@ w.WriteHeader(http.StatusOK)`,
             "yes",
             "nothing — veto only",
             "`fail_closed`",
-            "Veto a role or permission assignment (four-eyes workflows). Veto-only.",
+            "Veto what widens access: a role or permission assignment, a membership of a group that holds a role, a role made global, the removal of a deny (four-eyes workflows). Veto-only.",
           ],
           [
             "network.pre_profile_write",
@@ -2552,6 +2552,10 @@ w.WriteHeader(http.StatusOK)`,
       {
         type: "note",
         text: "`login.post_auth` covers every interactive sign-in, not only password login: it fires on password authentication, on SAML ACS, on the OIDC callback and on usernameless passkey sign-in — in each case after the credentials verify and before any session or token is issued. It also fires on the external token exchange, where the partner's token is the credential, and on the certificate sign-in of a device (`sub_kind: \"service_account\"`). MFA completion and the username-bound WebAuthn ceremony are not separate firings; both continue a login already gated at its first step. `token.pre_issue` fires on every OAuth2 grant that mints an access token: authorization code, refresh token, client credentials, device code, CIBA, token exchange (same-domain and external), the UMA ticket grant and the native provider-ID-token grant. Since 1.8.0 it also fires on AXIAM's own tokens: every console sign-in, `POST /api/v1/auth/refresh` and a device's sign-in, with `client_id` set to `axiam:first-party`, so a reactor that allows only known clients must allow that one. `user.pre_create` runs before every new account, those of a first sign-in through a provider and those SCIM creates included, and a veto leaves nothing behind. The federated and usernameless paths have no step-up branch, so a `require_mfa` answer there fails the sign-in rather than being silently dropped — see [CONTRACT §22.5](https://github.com/ilpanich/axiam/blob/main/sdks/CONTRACT.md).",
+      },
+      {
+        type: "note",
+        text: "`grant.pre_assign` names the change in `grantee_kind`. Until 1.9.0 it was `user`, `service_account` or `group`, for a role assignment. Since 1.10.0 it is also `role` (a permission for a role), `group_members` (new members of a group that holds a role, through REST, SCIM or the directory), `role_scope` (`is_global` changes) and `deny_removal`. A reactor must refuse a value it does not know. A refusal in the directory mapping leaves out the membership, not the sign-in. The fields are listed in [the reactor guide](https://github.com/ilpanich/axiam/blob/main/docs/admin/reactors.md#what-grantpre_assign-asks-about).",
       },
       { type: "h", id: "modes", text: "Intercept and listen" },
       {

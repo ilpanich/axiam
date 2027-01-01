@@ -1296,7 +1296,9 @@ where
             axiam_db::SurrealGroupRepository::new(pool.handle_for_repo())
                 .with_provisioning_sink(provisioning_sink.clone()),
         )
-        .with_change_slot(directory_membership_slot.clone()),
+        .with_change_slot(directory_membership_slot.clone())
+        // TA-03: a group that holds a role passes it on.
+        .with_reactor_gate(Arc::clone(&reactor_gate)),
     );
     let directory_audit_sink = Arc::new(axiam_auth::service::RepositoryDirectoryAuditSink(
         SurrealAuditLogRepository::new(pool.handle_for_repo())

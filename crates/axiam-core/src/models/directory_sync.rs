@@ -44,6 +44,11 @@ pub const AUDIT_SYNC_USER_SKIPPED: &str = "directory.sync_user_skipped";
 /// Audit action: applying the group mapping changed a user's memberships. The
 /// same action the sign-in path writes (`metadata.source` tells them apart).
 pub const AUDIT_GROUPS_MAPPED: &str = "directory.groups_mapped";
+/// Audit action: a reactor on `grant.pre_assign` refused, or could not answer
+/// for, memberships the directory backs (TA-03). They were left out, and are
+/// asked about again later; everything else was applied. `metadata.source` is
+/// `directory` or `sync`, as for [`AUDIT_GROUPS_MAPPED`].
+pub const AUDIT_GROUPS_REFUSED: &str = "directory.groups_refused";
 /// Audit action: a full run would have deactivated more of the tenant's
 /// directory accounts than the safety valve allows and **applied nothing**
 /// (D-31).

@@ -811,6 +811,31 @@ impl<C: Connection> GroupRepository for SurrealGroupRepository<C> {
         Ok(groups)
     }
 
+    async fn get_held_role_ids(&self, tenant_id: Uuid, group_id: Uuid) -> AxiamResult<Vec<Uuid>> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT VALUE meta::id(out) FROM has_role \
+                 WHERE in = type::record('group', $group_id) \
+                 AND in.tenant_id = $tenant_id AND out.tenant_id = $tenant_id",
+            )
+            .bind(("group_id", group_id.to_string()))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(DbError::from)?;
+        let rows: Vec<String> = result.take(0).map_err(DbError::from)?;
+        // One edge per resource the role is assigned on.
+        let roles = rows
+            .iter()
+            .map(|id| Uuid::parse_str(id))
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()
+            .map_err(|e| DbError::Migration(format!("invalid UUID: {e}")))?;
+        Ok(roles.into_iter().collect())
+    }
+
     async fn add_directory_member(
         &self,
         tenant_id: Uuid,

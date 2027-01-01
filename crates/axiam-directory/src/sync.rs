@@ -106,8 +106,9 @@ use axiam_core::models::directory::{
 use axiam_core::models::directory_profile::CleanedAttributes;
 use axiam_core::models::directory_sync::{
     AUDIT_ACCOUNT_DEACTIVATED, AUDIT_ACCOUNT_LINKS_DELETED, AUDIT_ACCOUNT_REAPPEARED,
-    AUDIT_ACCOUNT_UPDATED, AUDIT_GROUPS_MAPPED, AUDIT_SYNC_ATTRIBUTE_SKIPPED, AUDIT_SYNC_RUN,
-    AUDIT_SYNC_SAFETY_VALVE, AUDIT_SYNC_USER_SKIPPED, DirectorySyncResult, DirectorySyncState,
+    AUDIT_ACCOUNT_UPDATED, AUDIT_GROUPS_MAPPED, AUDIT_GROUPS_REFUSED, AUDIT_SYNC_ATTRIBUTE_SKIPPED,
+    AUDIT_SYNC_RUN, AUDIT_SYNC_SAFETY_VALVE, AUDIT_SYNC_USER_SKIPPED, DirectorySyncResult,
+    DirectorySyncState,
 };
 use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::ssf::SsfSystemAccountSink;
@@ -1523,6 +1524,21 @@ where
                             "manual_memberships_left": outcome.left_manual.len(),
                             "directory_groups_resolved": outcome.directory_groups_resolved,
                             "directory_groups_mapped": outcome.directory_groups_mapped,
+                        }),
+                    )
+                    .await;
+                }
+                // Not a skipped account: the next run need not be a full one.
+                if !outcome.refused.is_empty() {
+                    self.record(
+                        tenant_id,
+                        AUDIT_GROUPS_REFUSED,
+                        Some(user.id),
+                        AuditOutcome::Denied,
+                        serde_json::json!({
+                            "source": "sync",
+                            "run": run.as_str(),
+                            "groups_refused": outcome.refused,
                         }),
                     )
                     .await;

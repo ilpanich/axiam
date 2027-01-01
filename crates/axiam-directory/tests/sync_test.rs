@@ -27,6 +27,9 @@
 
 mod support;
 
+#[path = "../../axiam-api-rest/tests/support/event_gate.rs"]
+mod event_gate;
+
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -54,7 +57,7 @@ use axiam_core::models::user::{
 use axiam_core::repository::{
     AccountLockReportRepository, AuditLogFilter, AuditLogRepository, DirectoryConfigRepository,
     DirectorySyncStateRepository, FederationLinkRepository, GroupRepository, Pagination,
-    RefreshTokenRepository, SessionRepository, UserRepository,
+    RefreshTokenRepository, RoleRepository, SessionRepository, UserRepository,
 };
 use axiam_db::repository::{
     SurrealAccountLockReportRepository, SurrealAuditLogRepository,
@@ -131,6 +134,7 @@ struct Harness {
     server: TestServer,
     users: SurrealUserRepository<Db>,
     groups: SurrealGroupRepository<Db>,
+    roles: axiam_db::repository::SurrealRoleRepository<Db>,
     audit: SurrealAuditLogRepository<Db>,
     sessions: SurrealSessionRepository<Db>,
     refresh: SurrealRefreshTokenRepository<Db>,
@@ -206,6 +210,8 @@ struct Setup {
     depth: u8,
     grace_days: u16,
     limits: SyncLimits,
+    /// Asked `grant.pre_assign` by the mapper (TA-03).
+    gate: axiam_core::models::reactor::SharedReactorGate,
 }
 
 impl Setup {
@@ -221,6 +227,7 @@ impl Setup {
             depth: 5,
             grace_days: 7,
             limits: SyncLimits::default(),
+            gate: axiam_core::models::reactor::noop_reactor_gate(),
         }
     }
 
@@ -326,7 +333,8 @@ async fn build(setup: Setup) -> Harness {
         }));
     }
     let mapper = RepositoryGroupMapper::new(Arc::clone(&authenticator), groups.clone())
-        .with_change_slot(slot.clone());
+        .with_change_slot(slot.clone())
+        .with_reactor_gate(setup.gate);
     let ssf = Arc::new(RecordingAccountSink::default());
     let changes = Arc::new(RecordingAddressSink::default());
     let sync = DirectorySync::new(
@@ -354,6 +362,7 @@ async fn build(setup: Setup) -> Harness {
         refresh,
         states,
         links: SurrealFederationLinkRepository::new(db.clone()),
+        roles: axiam_db::repository::SurrealRoleRepository::new(db.clone()),
         lock_reports: SurrealAccountLockReportRepository::new(db.clone()),
         config_repo,
         sync,
@@ -1433,6 +1442,63 @@ async fn the_group_mapping_follows_the_directory_on_every_run() {
     let report = h.run_one().await;
     assert_eq!(report.memberships_changed, 1);
     assert_eq!(h.group_ids(alice_id).await, BTreeSet::from([h.ops]));
+}
+
+/// TA-03 (F-04, M-4): a refused membership is left out. The account is synced,
+/// the run is complete, and the next runs neither ask nor write a row again.
+#[tokio::test]
+async fn a_refused_membership_is_skipped_and_the_run_goes_on() {
+    const GRANT: &str = "grant.pre_assign";
+    let (gate, seen) = event_gate::denying(&[GRANT]);
+    let mut setup = Setup::open_ldap(vec![
+        alice().with_values("displayName", &["Alice Changed"]),
+        Entry::group("staff", &[ALICE_DN]),
+    ]);
+    setup.mapped = true;
+    setup.gate = gate;
+    let h = build(setup).await;
+    let role = h
+        .roles
+        .create(axiam_core::models::role::CreateRole {
+            tenant_id: h.tenant_id,
+            name: "payroll".into(),
+            description: String::new(),
+            is_global: true,
+        })
+        .await
+        .unwrap()
+        .id;
+    h.roles
+        .assign_to_group(
+            h.tenant_id,
+            h.staff,
+            role,
+            axiam_core::models::role::AssignmentScope::global(),
+        )
+        .await
+        .unwrap();
+    let alice_id = h.account("alice", ALICE_UUID).await;
+
+    for _ in 0..3 {
+        let report = h.run_one().await;
+        assert_eq!(report.accounts_skipped, 0);
+        assert!(h.group_ids(alice_id).await.is_empty());
+        h.age().await;
+    }
+    assert_eq!(event_gate::events(&seen), [GRANT]);
+    assert_eq!(event_gate::calls(&seen, GRANT)[0]["door"], "directory");
+    let rows = h
+        .rows_for(
+            axiam_core::models::directory_sync::AUDIT_GROUPS_REFUSED,
+            alice_id,
+        )
+        .await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].metadata["source"], "sync");
+    assert_eq!(
+        rows[0].metadata["groups_refused"],
+        serde_json::json!([h.staff])
+    );
 }
 
 /// One user's mapping failing skips that user — and only that user: their

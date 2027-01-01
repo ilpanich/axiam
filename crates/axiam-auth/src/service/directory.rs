@@ -52,6 +52,8 @@ pub const AUDIT_ACCOUNT_LINKED: &str = "directory.account_linked";
 /// user's memberships. Identifiers and counts only: the AXIAM groups added and
 /// removed, and how many directory groups were resolved and mapped.
 pub const AUDIT_GROUPS_MAPPED: &str = axiam_core::models::directory_sync::AUDIT_GROUPS_MAPPED;
+/// Audit action (TA-03): memberships the directory backs that a reactor refused.
+pub const AUDIT_GROUPS_REFUSED: &str = axiam_core::models::directory_sync::AUDIT_GROUPS_REFUSED;
 /// Audit action (T23.3.4): a sign-in the directory vouched for was refused
 /// because the group mapping could not be applied — the directory could not be
 /// asked, or the user is in more groups than the cap allows. Nothing was
@@ -432,6 +434,9 @@ impl<
     /// account (the user did nothing wrong), with an audit row; memberships the
     /// directory may have revoked are never kept by letting the sign-in through.
     ///
+    /// A membership a reactor refuses is left out and audited
+    /// (`directory.groups_refused`); the sign-in goes on without it (TA-03).
+    ///
     /// A changed membership set is audited (`directory.groups_mapped`) with
     /// identifiers and counts only; an unchanged one writes nothing, so a
     /// sign-in that maps nothing new leaves no row.
@@ -465,6 +470,19 @@ impl<
                             "directory_groups_mapped": outcome.directory_groups_mapped,
                         }),
                         AuditOutcome::Success,
+                    )
+                    .await;
+                }
+                if !outcome.refused.is_empty() {
+                    self.audit_directory(
+                        input,
+                        AUDIT_GROUPS_REFUSED,
+                        user.id,
+                        serde_json::json!({
+                            "source": "directory",
+                            "groups_refused": outcome.refused,
+                        }),
+                        AuditOutcome::Denied,
                     )
                     .await;
                 }

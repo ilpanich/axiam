@@ -21,6 +21,7 @@ use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
 use crate::extractors::body::DeferredJson;
+use crate::grant_approval::{self, DenyRemoval};
 use crate::network_gate;
 use crate::read_or_return;
 use crate::state::AppState;
@@ -380,6 +381,10 @@ pub async fn update<C: Connection + Clone>(
     };
     let cleared =
         network_gate::authorize(&principal, authz.get_ref().as_ref(), &state, write).await?;
+    // N-002: a role made global reaches every resource at once.
+    if let Some(is_global) = update.is_global {
+        grant_approval::approve_role_scope(&state, (&principal).into(), role_id, is_global).await?;
+    }
     let role = match state
         .role_repo
         .update_claimed(principal.tenant_id, role_id, update, cleared.role_claim())
@@ -429,6 +434,8 @@ pub async fn delete<C: Connection + Clone>(
     let write = NetworkWrite::RoleDelete { role_id };
     let cleared =
         network_gate::authorize(&principal, authz.get_ref().as_ref(), &state, write).await?;
+    let removal = DenyRemoval::Role { role_id };
+    grant_approval::approve_role_removal(&state, (&principal).into(), removal).await?;
     let role_repo = state.role_repo.clone();
     let tenant_id = principal.tenant_id;
     let claim = cleared.role_claim();
@@ -829,6 +836,13 @@ pub async fn unassign_from_user<C: Connection + Clone>(
     };
     let cleared =
         network_gate::authorize(&principal, authz.get_ref().as_ref(), &state, write).await?;
+    let removal = DenyRemoval::Assignment {
+        role_id: p.role_id,
+        holder_kind: "user",
+        holder_id: p.user_id,
+        resource_id: query.resource_id,
+    };
+    grant_approval::approve_role_removal(&state, (&principal).into(), removal).await?;
     let repo = state.role_repo.clone();
     let tenant_id = principal.tenant_id;
     let user_id = p.user_id;
@@ -993,6 +1007,13 @@ pub async fn unassign_from_service_account<C: Connection + Clone>(
     };
     let cleared =
         network_gate::authorize(&principal, authz.get_ref().as_ref(), &state, write).await?;
+    let removal = DenyRemoval::Assignment {
+        role_id: p.role_id,
+        holder_kind: "service_account",
+        holder_id: p.service_account_id,
+        resource_id: query.resource_id,
+    };
+    grant_approval::approve_role_removal(&state, (&principal).into(), removal).await?;
     let repo = state.role_repo.clone();
     let tenant_id = principal.tenant_id;
     let service_account_id = p.service_account_id;
@@ -1225,6 +1246,13 @@ pub async fn unassign_from_group<C: Connection + Clone>(
     };
     let cleared =
         network_gate::authorize(&principal, authz.get_ref().as_ref(), &state, write).await?;
+    let removal = DenyRemoval::Assignment {
+        role_id: p.role_id,
+        holder_kind: "group",
+        holder_id: p.group_id,
+        resource_id: query.resource_id,
+    };
+    grant_approval::approve_role_removal(&state, (&principal).into(), removal).await?;
     let repo = state.role_repo.clone();
     let tenant_id = principal.tenant_id;
     let group_id = p.group_id;

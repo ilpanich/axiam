@@ -1,5 +1,7 @@
 //! Group management and membership endpoints (tenant-scoped via JWT).
 
+use std::collections::HashSet;
+
 use actix_web::{HttpResponse, web};
 use axiam_core::models::group::{CreateGroup, Group, UpdateGroup};
 use axiam_core::repository::{GroupRepository, PaginatedResult, Pagination};
@@ -11,6 +13,7 @@ use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
 use crate::extractors::body::DeferredJson;
+use crate::grant_approval::{self, MemberKind};
 use crate::handlers::service_accounts::ServiceAccountResponse;
 use crate::handlers::users::UserResponse;
 use crate::network_gate::CacheFlush;
@@ -236,9 +239,11 @@ pub async fn add_member<C: Connection + Clone>(
         .await?;
     let body = read_or_return!(body);
     let new_member = body.user_id;
+    let group_id = path.into_inner();
+    approve_member(&state, &principal, group_id, MemberKind::User, new_member).await?;
     let written = state
         .group_repo
-        .add_member(principal.tenant_id, body.user_id, path.into_inner())
+        .add_member(principal.tenant_id, new_member, group_id)
         .await;
     // D7: adding a member widens that one subject's inherited access (safe
     // direction) — targeted flush so it takes effect immediately.
@@ -246,6 +251,20 @@ pub async fn add_member<C: Connection + Clone>(
         .after(authz.get_ref().as_ref(), principal.tenant_id, written)
         .await?;
     Ok(HttpResponse::NoContent().finish())
+}
+
+/// Four eyes on a new member of a group that holds a role: they get it (TA-03).
+async fn approve_member<C: Connection + Clone>(
+    state: &AppState<C>,
+    principal: &AuthenticatedPrincipal,
+    group_id: Uuid,
+    kind: MemberKind,
+    member: Uuid,
+) -> Result<(), AxiamApiError> {
+    let wanted = HashSet::from([member]);
+    grant_approval::approve_members(state, principal.into(), group_id, kind, &wanted, "rest")
+        .await?;
+    Ok(())
 }
 
 /// `GET /api/v1/groups/{group_id}/members`
@@ -353,9 +372,12 @@ pub async fn add_service_account_member<C: Connection + Clone>(
         .await?;
     let body = read_or_return!(body);
     let new_member = body.service_account_id;
+    let group_id = path.into_inner();
+    let kind = MemberKind::ServiceAccount;
+    approve_member(&state, &principal, group_id, kind, new_member).await?;
     let written = state
         .group_repo
-        .add_service_account_member(principal.tenant_id, new_member, path.into_inner())
+        .add_service_account_member(principal.tenant_id, new_member, group_id)
         .await;
     // D7: adding a member widens that one subject's inherited access (the safe
     // direction) — targeted flush so it takes effect immediately.

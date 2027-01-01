@@ -40,8 +40,8 @@ use webauthn_rs::prelude::PublicKeyCredential;
 
 mod directory;
 pub use directory::{
-    AUDIT_ACCOUNT_LINKED, AUDIT_GROUP_MAPPING_REFUSED, AUDIT_GROUPS_MAPPED, AUDIT_JIT_PROVISIONED,
-    AUDIT_JIT_REFUSED, DirectoryLinkOutcome, RepositoryDirectoryAuditSink,
+    AUDIT_ACCOUNT_LINKED, AUDIT_GROUP_MAPPING_REFUSED, AUDIT_GROUPS_MAPPED, AUDIT_GROUPS_REFUSED,
+    AUDIT_JIT_PROVISIONED, AUDIT_JIT_REFUSED, DirectoryLinkOutcome, RepositoryDirectoryAuditSink,
 };
 
 // -----------------------------------------------------------------------

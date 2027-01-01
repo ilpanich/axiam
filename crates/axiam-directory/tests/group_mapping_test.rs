@@ -22,6 +22,9 @@
 
 mod support;
 
+#[path = "../../axiam-api-rest/tests/support/event_gate.rs"]
+mod event_gate;
+
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -29,8 +32,8 @@ use std::time::Duration;
 use axiam_auth::config::AuthConfig;
 use axiam_auth::error::AuthError;
 use axiam_auth::service::{
-    AUDIT_GROUP_MAPPING_REFUSED, AUDIT_GROUPS_MAPPED, AuthService, LoginInput, LoginResult,
-    RepositoryDirectoryAuditSink,
+    AUDIT_GROUP_MAPPING_REFUSED, AUDIT_GROUPS_MAPPED, AUDIT_GROUPS_REFUSED, AuthService,
+    LoginInput, LoginResult, RepositoryDirectoryAuditSink,
 };
 use axiam_authz::types::SubjectScope;
 use axiam_authz::{AccessDecision, AccessRequest, AuthorizationEngine};
@@ -42,6 +45,7 @@ use axiam_core::models::directory::{
 };
 use axiam_core::models::group::CreateGroup;
 use axiam_core::models::permission::CreatePermission;
+use axiam_core::models::reactor::SharedReactorGate;
 use axiam_core::models::resource::CreateResource;
 use axiam_core::models::role::{AssignmentScope, CreateRole};
 use axiam_core::repository::{
@@ -1031,4 +1035,169 @@ async fn apply_backed_groups_reports_what_it_did_and_leaves_manual_edges() {
     let removed: BTreeSet<Uuid> = outcome.removed.into_iter().collect();
     assert_eq!(removed, BTreeSet::from([h.eng, h.ops]));
     assert_eq!(group_names(&h).await, names(&["ax-staff", "admins"]));
+}
+
+// ---------------------------------------------------------------------------
+// The four-eyes hook (TA-03, F-04, M-4)
+// ---------------------------------------------------------------------------
+
+const GRANT: &str = "grant.pre_assign";
+
+/// Ask `gate` about memberships from now on, and ask again about a refused one
+/// after `retry`.
+fn with_gate(h: &mut Harness, gate: SharedReactorGate, retry: Duration) {
+    let authenticator = Arc::new(RepositoryDirectoryAuthenticator::with_client(
+        h.config_repo.clone(),
+        Arc::new(support::loopback_client(limits())),
+    ));
+    let mapper = RepositoryGroupMapper::new(authenticator, h.groups.clone())
+        .with_change_slot(h.slot.clone())
+        .with_reactor_gate(gate)
+        .with_refusal_retry(retry);
+    h.svc = h.svc.clone().with_directory_group_mapper(Arc::new(mapper));
+}
+
+/// Give `group` a role, so that its members hold something.
+async fn give_a_role(h: &Harness, group: Uuid) -> Uuid {
+    let roles = SurrealRoleRepository::new(h.db.clone());
+    let role = roles
+        .create(CreateRole {
+            tenant_id: h.tenant_id,
+            name: format!("role-{group}"),
+            description: String::new(),
+            is_global: true,
+        })
+        .await
+        .unwrap()
+        .id;
+    roles
+        .assign_to_group(h.tenant_id, group, role, AssignmentScope::global())
+        .await
+        .unwrap();
+    role
+}
+
+/// A refusal costs the membership, never the sign-in; it is on the record once,
+/// not at every sign-in, and the membership is tried again later.
+#[tokio::test]
+async fn a_refused_membership_is_skipped_audited_once_and_tried_again() {
+    let mut h = harness().await;
+    give_a_role(&h, h.staff).await;
+    give_a_role(&h, h.eng).await;
+    let (gate, seen) = event_gate::denying(&[GRANT]);
+    with_gate(&mut h, gate, Duration::from_secs(600));
+
+    for _ in 0..3 {
+        assert!(matches!(sign_in(&h).await, Ok(LoginResult::Success(_))));
+        // `ops` holds no role, so nobody is asked about it.
+        assert_eq!(group_names(&h).await, names(&["ax-ops"]));
+    }
+    let calls = event_gate::calls(&seen, GRANT);
+    assert_eq!(calls.len(), 2, "one question per group, and no second one");
+    let id = alice_id(&h).await;
+    for call in &calls {
+        assert_eq!(call["grantee_kind"], "group_members");
+        assert_eq!(call["member_kind"], "user");
+        assert_eq!(call["member_ids"], serde_json::json!([id]));
+        assert_eq!(call["door"], "directory");
+        assert_eq!(call["actor_type"], "directory");
+        assert!(call["actor_id"].is_null());
+    }
+    let rows = audit_rows(&h, AUDIT_GROUPS_REFUSED).await;
+    assert_eq!(rows.len(), 1, "one row per attempt");
+    let mut refused = vec![h.staff, h.eng];
+    refused.sort();
+    assert_eq!(
+        rows[0].metadata["groups_refused"],
+        serde_json::json!(refused)
+    );
+    assert!(audit_rows(&h, AUDIT_GROUP_MAPPING_REFUSED).await.is_empty());
+
+    // Later the approver agrees.
+    let (gate, seen) = event_gate::allowing();
+    with_gate(&mut h, gate, Duration::ZERO);
+    assert!(sign_in(&h).await.is_ok());
+    assert_eq!(event_gate::events(&seen), [GRANT, GRANT]);
+    assert_eq!(
+        group_names(&h).await,
+        names(&["ax-staff", "ax-eng", "ax-ops"])
+    );
+}
+
+/// After the waiting time the same mapper asks again, and a second refusal
+/// waits longer.
+#[tokio::test]
+async fn a_refused_membership_is_asked_about_again_after_the_waiting_time() {
+    let mut h = harness().await;
+    give_a_role(&h, h.ops).await;
+    let (gate, seen) = event_gate::denying(&[GRANT]);
+    with_gate(&mut h, gate, Duration::ZERO);
+    for asked in 1..=3 {
+        assert!(sign_in(&h).await.is_ok());
+        assert_eq!(event_gate::events(&seen).len(), asked);
+        assert_eq!(audit_rows(&h, AUDIT_GROUPS_REFUSED).await.len(), asked);
+    }
+}
+
+/// What the directory no longer backs goes at once, whatever the reactor says,
+/// and no cached decision survives while somebody thinks about the additions.
+#[tokio::test]
+async fn a_removal_is_neither_asked_about_nor_held_up_by_a_question() {
+    let mut h = harness().await;
+    for group in [h.staff, h.eng, h.ops] {
+        give_a_role(&h, group).await;
+    }
+    h.server.set_entries(directory(&["ops"]));
+    assert!(sign_in(&h).await.is_ok());
+    assert_eq!(group_names(&h).await, names(&["ax-ops"]));
+
+    let flushed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&flushed);
+    h.slot.set(Arc::new(move |_, _| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {})
+    }));
+    let (groups, tenant, ops) = (h.groups.clone(), h.tenant_id, h.ops);
+    let id = alice_id(&h).await;
+    let (gate, seen) = event_gate::meanwhile(GRANT, move || {
+        let (groups, flushed) = (groups.clone(), Arc::clone(&flushed));
+        async move {
+            let held = groups.get_user_groups(tenant, id).await.unwrap();
+            assert!(!held.iter().any(|g| g.id == ops), "still a member");
+            assert!(
+                flushed.load(std::sync::atomic::Ordering::SeqCst) > 0,
+                "not flushed"
+            );
+        }
+    });
+    with_gate(&mut h, gate, Duration::from_secs(600));
+    h.server.set_entries(directory(&["staff"]));
+    assert!(sign_in(&h).await.is_ok());
+    assert_eq!(event_gate::events(&seen), [GRANT, GRANT], "staff and eng");
+
+    let (gate, seen) = event_gate::denying(&[GRANT]);
+    with_gate(&mut h, gate, Duration::from_secs(600));
+    h.server.set_entries(directory(&[]));
+    assert!(sign_in(&h).await.is_ok());
+    assert!(group_names(&h).await.is_empty());
+    assert!(event_gate::events(&seen).is_empty());
+}
+
+/// A membership an administrator gave is there already.
+#[tokio::test]
+async fn a_manual_membership_is_not_asked_about() {
+    let mut h = harness().await;
+    h.server.set_entries(directory(&[]));
+    assert!(sign_in(&h).await.is_ok());
+    give_a_role(&h, h.ops).await;
+    h.groups
+        .add_member(h.tenant_id, alice_id(&h).await, h.ops)
+        .await
+        .unwrap();
+    let (gate, seen) = event_gate::denying(&[GRANT]);
+    with_gate(&mut h, gate, Duration::ZERO);
+    h.server.set_entries(directory(&["ops"]));
+    assert!(sign_in(&h).await.is_ok());
+    assert!(event_gate::events(&seen).is_empty());
+    assert_eq!(group_names(&h).await, names(&["ax-ops"]));
 }

@@ -13,6 +13,7 @@ use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
 use crate::extractors::body::DeferredJson;
+use crate::grant_approval;
 use crate::network_gate::{self, CacheFlush};
 use crate::read_or_return;
 use crate::state::AppState;
@@ -250,6 +251,8 @@ pub async fn delete<C: Connection + Clone>(
         NetworkWrite::PermissionDelete { permission_id },
     )
     .await?;
+    // A role may deny it, and the deny goes with it (TA-03, N-001).
+    grant_approval::approve_permission_removal(&state, (&principal).into(), permission_id).await?;
     let written = state
         .permission_repo
         .delete(principal.tenant_id, permission_id)
@@ -303,6 +306,17 @@ pub async fn grant_to_role<C: Connection + Clone>(
     };
     let cleared =
         network_gate::authorize(&principal, authz.get_ref().as_ref(), &state, write).await?;
+    // The grant reaches every holder of the role at once: four eyes, as for an
+    // assignment of it (TA-03).
+    grant_approval::approve_grant(
+        &state,
+        (&principal).into(),
+        role_id,
+        req.permission_id,
+        &scope_ids,
+        req.effect,
+    )
+    .await?;
     let repo = state.permission_repo.clone();
     let tenant_id = principal.tenant_id;
     let permission_id = req.permission_id;
@@ -517,7 +531,15 @@ pub async fn revoke_from_role<C: Connection + Clone>(
     let tenant_id = principal.tenant_id;
     let role_id = p.role_id;
     let permission_id = p.permission_id;
-    let claim = cleared.role_claim();
+    // Revoking a deny gives access (TA-03, N-001).
+    let claim = grant_approval::approve_revocation(
+        &state,
+        (&principal).into(),
+        role_id,
+        permission_id,
+        cleared.role_claim(),
+    )
+    .await?;
     // R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
     // task, which a client that goes away does not cancel.
     // D7 (REVOCATION — security critical): revoking a grant removes access for

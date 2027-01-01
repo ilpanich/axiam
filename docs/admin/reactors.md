@@ -198,6 +198,53 @@ address the calling backend named and nobody checked (H-149; in `token.pre_issue
 on both paths and in `login.post_auth` on the external one). A reactor may log it
 or refuse because of it. It must not allow something because of it.
 
+### What `grant.pre_assign` asks about
+
+The event is asked before each of the changes below is written, and the
+payload's `grantee_kind` says which one it is. A refusal answers `403` and
+nothing of the request is written.
+
+| `grantee_kind` | The change | Further fields |
+|---|---|---|
+| `user`, `service_account`, `group` | A role is assigned to one of these | `user_id`, `service_account_id` or `group_id`; `role_id`, `resource_id`, `tenant_scope`, `inherit` |
+| `role` | A permission is granted to, or denied for, a role (`POST /roles/{id}/permissions`) | `role_id`, `permission_id`, `scope_ids`, `effect` (`allow` or `deny`) |
+| `group_members` | Somebody joins a group that holds a role | `group_id`, `role_ids` (what the group holds), `member_kind` (`user` or `service_account`), `member_ids` (the new members only), `door` (`rest`, `scim` or `directory`) |
+| `role_scope` | `is_global` of a role changes: to `true`, or to `false` if the role denies something | `role_id`, `is_global` (the new value) |
+| `deny_removal` | A deny goes away | `removed`, `permission_ids` (what was denied) and, by `removed`: `grant` (revoked from the role) and `role` (deleted): `role_id`; `assignment` (the role is taken from a holder): `role_id`, `holder_kind`, `holder_id`, `resource_id`; `permission` (deleted): `role_ids` |
+
+Every payload also has `tenant_id`, `actor_id` and `actor_type` (`user` or
+`service_account`). In the directory mapping nobody asked for the change:
+`actor_id` is `null` and `actor_type` is `directory`.
+
+The rows below the first came with 1.10.0. **A reactor written before that must
+read `grantee_kind`** and refuse a value it does not know. Otherwise it may
+approve a change that it did not understand.
+
+- **One question per request.** A SCIM `PUT` or `PATCH` that adds 50 people to a
+  group sends one question with 50 `member_ids`. What was approved is what is
+  written: if the group or the role changes while the reactor decides, the
+  request answers `409` and can be sent again.
+- **The directory mapping** asks one question per user and group, at sign-in and
+  in a sync run. A refusal, or a `fail_closed` reactor that does not answer, leaves
+  out that membership and not the sign-in. It is recorded as
+  `directory.groups_refused`. The same membership is asked about again after 15
+  minutes at the earliest; the wait doubles with each refusal, up to 6 hours
+  (counted per server process). The questions of one sign-in may take about 5
+  seconds together, those of one tenant about 5 minutes in any 15. What is left
+  over waits for the next sign-in or sync run.
+- **A group that carries a deny.** If a membership is refused, the user also goes
+  without the group's denies. Give a deny that must always hold to the user, or
+  to a group that holds no other role, and approve that one in the reactor.
+
+**Not asked:**
+
+- removing somebody from a group and deleting a group, also where the group
+  carries a deny: offboarding must not wait for an approver;
+- taking away a role or a permission that denies nothing;
+- a SCIM group that is created with members: a new group holds no role;
+- what the server does itself: the first administrator, the seeded roles, and
+  the erasure of a deleted account.
+
 **What is deliberately absent:** `authz.check`, `authz.check_batch`, and
 `token.introspect`. These run at 1 000–12 000 req/s in the benchmark
 matrix; a reactor round trip is milliseconds. Hooking them would not

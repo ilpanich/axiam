@@ -389,6 +389,12 @@ const WRITERS: &[(&str, usize, usize, &str)] = &[
         0,
         "record of an account just created",
     ),
+    (
+        "axiam-core/src/redaction_tests.rs",
+        1,
+        0,
+        "a test: what `Debug` prints of the field",
+    ),
     // The repositories the writers above go through.
     (
         "axiam-db/src/repository/user.rs",

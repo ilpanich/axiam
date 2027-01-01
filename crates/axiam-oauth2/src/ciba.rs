@@ -424,7 +424,8 @@ pub struct BackchannelAuthenticationRequest {
     pub login_hint_token: Option<String>,
     /// An ID token AXIAM issued to this client.
     pub id_token_hint: Option<String>,
-    /// A username or e-mail address in the tenant.
+    /// An e-mail address if it contains an `@`, which names an account only
+    /// where the address is vouched for; a username in the tenant otherwise.
     pub login_hint: Option<String>,
     /// Shown to the user on both devices.
     pub binding_message: Option<String>,
@@ -846,7 +847,7 @@ const HINT_CAP_BUCKET: &str = "ciba_hint_cap";
 /// subject. Computed without looking anyone up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HintName {
-    /// A username or e-mail address.
+    /// An e-mail address if it contains an `@`, a username otherwise.
     Login(String),
     /// The subject of an ID token this deployment signed for this client.
     Subject(Uuid),
@@ -1327,6 +1328,13 @@ where
 
     /// Resolve what a hint names to a user who may be the grant's subject, or
     /// `None`.
+    ///
+    /// A `login_hint` with an `@` is an address and nothing else (T-605): it
+    /// names the account that has it, if somebody vouches for that. Usernames
+    /// are not asked, because their holders choose them: one that reads as an
+    /// address would receive what is meant for the person the address belongs
+    /// to. Where the username *is* the account's own vouched address, the
+    /// address finds it. Each hint costs one lookup, whatever it finds (T-422).
     async fn resolve_subject(
         &self,
         tenant_id: Uuid,
@@ -1334,22 +1342,21 @@ where
     ) -> Result<Option<User>, OAuth2Error> {
         use axiam_core::error::AxiamError;
         let found = match name {
-            HintName::Login(value) => match self.users.get_by_username(tenant_id, value).await {
-                Ok(user) => Some(user),
-                Err(AxiamError::NotFound { .. }) => {
-                    match self.users.get_by_email(tenant_id, value).await {
-                        Ok(user) => Some(user),
-                        Err(AxiamError::NotFound { .. }) => None,
-                        Err(e) => return Err(OAuth2Error::ServerError(e.to_string())),
-                    }
-                }
-                Err(e) => return Err(OAuth2Error::ServerError(e.to_string())),
-            },
-            HintName::Subject(sub) => match self.users.get_by_id(tenant_id, *sub).await {
-                Ok(user) => Some(user),
-                Err(AxiamError::NotFound { .. }) => None,
-                Err(e) => return Err(OAuth2Error::ServerError(e.to_string())),
-            },
+            HintName::Login(value) if value.contains('@') => self
+                .users
+                .get_by_email(tenant_id, value)
+                .await
+                .map(|user| Some(user).filter(User::email_is_vouched_for)),
+            HintName::Login(value) => {
+                let user = self.users.get_by_username(tenant_id, value).await;
+                user.map(Some)
+            }
+            HintName::Subject(sub) => self.users.get_by_id(tenant_id, *sub).await.map(Some),
+        };
+        let found = match found {
+            Ok(found) => found,
+            Err(AxiamError::NotFound { .. }) => None,
+            Err(e) => return Err(OAuth2Error::ServerError(e.to_string())),
         };
         // Defence in depth: the lookups are tenant-scoped in SQL.
         Ok(found.filter(|u| u.tenant_id == tenant_id && user_may_be_subject(u)))

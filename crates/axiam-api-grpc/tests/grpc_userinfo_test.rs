@@ -528,3 +528,42 @@ async fn userinfo_is_tenant_isolated() {
     assert_eq!(resp.email.as_deref(), Some("bob@example.com"));
     assert_eq!(resp.preferred_username.as_deref(), Some("bob"));
 }
+
+/// TA-59 (T-605): the address comes with its state, as the REST endpoint's
+/// `email_verified` gives it, and the state never without the address.
+#[tokio::test]
+async fn ta_59_userinfo_says_whether_the_address_is_verified() {
+    use axiam_core::models::user::UpdateUser;
+
+    let (db, seed) = setup().await;
+    let auth_config = test_auth_config();
+    let (endpoint, _shutdown) = start_test_server(&db, auth_config.clone()).await;
+    let ask = async |scopes: &[&str]| {
+        let token = mint_token(
+            seed.tenant_id,
+            seed.org_id,
+            seed.user_id,
+            scopes,
+            &auth_config,
+        );
+        let mut client = authed_client!(endpoint.clone(), token);
+        let answer = client.get_user_info(GetUserInfoRequest {}).await.unwrap();
+        answer.into_inner().email_verified
+    };
+
+    assert_eq!(ask(&["openid", "email"]).await, Some(false));
+    assert_eq!(ask(&["openid", "profile"]).await, None);
+
+    SurrealUserRepository::new(db.clone())
+        .update(
+            seed.tenant_id,
+            seed.user_id,
+            UpdateUser {
+                email_verified_at: Some(Some(chrono::Utc::now())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(ask(&["openid", "email"]).await, Some(true));
+}

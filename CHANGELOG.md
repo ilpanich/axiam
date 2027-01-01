@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Breaking.** A CIBA `login_hint` identifies a person by an email address only where somebody vouches for it. A
+  hint with an `@` is now looked up as an address and no longer as a username first, and names an account only if
+  the address is verified or was assigned by an administrator, SCIM or the directory. Until now a person who had
+  entered somebody else's address, or taken it as username, got the sign-in request meant for that person. Any
+  other address is answered like an unknown one. gRPC `GetUserInfo` and `GetUser` now return `email_verified`
+  beside `email`.
 - An Art. 17 erasure left identifiers of the erased person in the audit log: `metadata.user_id` and the
   provider's subject or address in federated sign-in, link and link-offer rows, the directory entry id, the
   account id in further rows others wrote, and the address of sign-in attempts nobody was signed in for. They

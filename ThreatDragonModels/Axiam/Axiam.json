@@ -7634,6 +7634,17 @@
                   "mitigation": "Built (T23.7.1, D-61). A `request` over 16 KiB is refused before it is parsed, and a `jti` over 256 bytes before it is recorded; only candidate keys of the registered algorithm are tried, and the `jti` is recorded only after the signature verified, so garbage cannot fill the replay table. Key sets come through the shared federation JWKS cache (TTL, stale-while-revalidate, SEC-054 guard) keyed per client, so verification does not fetch per request. The route's governor, the shared `bc_authorize_per_min` counter and the per-client bucket after authentication (T-428) all count signed requests like any other. Tests: `crates/axiam-oauth2/src/ciba_signed_request.rs` `an_oversized_or_non_jws_request_is_malformed`, `a_blank_or_oversized_jti_is_unusable`; `crates/axiam-api-rest/tests/ciba_test.rs` `the_limiter_counts_bc_authorize`.",
                   "modelType": "STRIDE",
                   "number": 443
+                },
+                {
+                  "id": "2c9f4b7e-6d15-5a83-9e0b-7f31c6a4d605",
+                  "title": "A sign-in request meant for one person reaches the account of another who entered that person's address",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "type": "Spoofing",
+                  "description": "A CIBA client names the person it wants to authenticate by `login_hint`. The hint was resolved as a username first and as an e-mail address second, and nobody asked who stands behind the address. Somebody who entered another person's address on the own account, or took it as username, received the request meant for that person, could approve it, and the client then held tokens of the wrong account for the person it had named. Over gRPC, `GetUserInfo` and `GetUser` returned an address without saying whether it is verified, so a service that recognises people by it could make the same mistake.",
+                  "mitigation": "Mitigated 2027-01-01 (third security audit, `claude_dev/security-audit-2026-12-31.md`, R-03, TA-59). **A hint that contains `@` is an address and is looked up only as one.** It names the account that has the address, and only where somebody vouches for it (`User::email_is_vouched_for`, the rule of T-313); a username never stands in for an address, and any other hint is looked up only as a username. Every other case is a hint that names nobody (T-422): one lookup either way, a request stored without a subject, the same response and audit row, and no notification. Both gRPC answers carry `email_verified`. Tests: `ta_59_an_unconfirmed_address_names_nobody` and `ta_59_a_username_does_not_stand_in_for_an_address` in `ciba_test`, `ta_59_userinfo_says_whether_the_address_is_verified` in `grpc_userinfo_test`, `ta_59_get_user_says_whether_the_address_is_verified` in `grpc_auth_test`. Residual: a gRPC client built from an older proto file does not see the new field.",
+                  "modelType": "STRIDE",
+                  "number": 605
                 }
               ]
             }

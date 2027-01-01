@@ -32,6 +32,10 @@ message UserResponse {
   // RFC 3339 timestamps.
   string created_at = 6;
   string updated_at = 7;
+  // Whether `email` is verified, as in the REST `UserResponse`. False, and
+  // absent (an older server), both mean that the address may be no more than
+  // what the account's holder entered: never identify a person by it then.
+  optional bool email_verified = 8;
 }
 
 message ValidateCredentialsRequest {

@@ -18,8 +18,9 @@ option php_namespace = "Axiam\\Sdk\\Grpc\\Gen";
 // including OIDC scope gating (see the field comments below).
 service UserInfoService {
   // Return the authenticated caller's identity claims. `sub`, `tenant_id`, and
-  // `org_id` are always populated; `email` and `preferred_username` are gated
-  // on the "email" and "profile" scopes respectively.
+  // `org_id` are always populated; `email` with `email_verified`, and
+  // `preferred_username`, are gated on the "email" and "profile" scopes
+  // respectively.
   rpc GetUserInfo(GetUserInfoRequest) returns (GetUserInfoResponse);
 }
 
@@ -38,4 +39,9 @@ message GetUserInfoResponse {
   optional string email = 4;
   // Preferred username. Present only when the token carries the "profile" scope.
   optional string preferred_username = 5;
+  // Whether `email` is verified: the `email_verified` claim of the REST
+  // endpoint. Present together with `email`. False, and absent (an older
+  // server), both mean that the address may be no more than what the account's
+  // holder entered: never identify a person by it then.
+  optional bool email_verified = 6;
 }

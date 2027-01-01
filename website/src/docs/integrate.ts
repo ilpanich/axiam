@@ -288,8 +288,8 @@ export const INTEGRATE_PAGES: DocPage[] = [
             "`IntrospectToken`",
             "Full RFC 7662 claims, plus `scope`, `client_id`, UMA `permissions` and `ext_exchange_iss`.",
           ],
-          ["UserInfoService", "`GetUserInfo`", "The OIDC identity read — the gRPC-only counterpart of REST's userinfo endpoint (§1.1)."],
-          ["UserService", "`GetUser`", "Lookup by id."],
+          ["UserInfoService", "`GetUserInfo`", "The OIDC identity read — the gRPC-only counterpart of REST's userinfo endpoint (§1.1). `email` comes with `email_verified`."],
+          ["UserService", "`GetUser`", "Lookup by id. `email_verified` says whether the address is verified."],
           [
             "UserService",
             "`ValidateCredentials`",
@@ -1928,7 +1928,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
         headers: ["Parameter", "Rule"],
         rows: [
           ["`scope`", "Required, must include `openid`, and every value must be registered for the client (`invalid_scope` otherwise)."],
-          ["`login_hint`", "A username, then an e-mail address, within the tenant. At most 256 bytes."],
+          ["`login_hint`", "A username, or an e-mail address, within the tenant. A value with an `@` is read as an address only, and names an account only when that address is verified or an administrator, SCIM or the directory assigned it. At most 256 bytes."],
           ["`id_token_hint`", "An ID token **this deployment issued to this client**. Its expiry is not checked: it only names the user. Send one of the two hints, never both."],
           ["`binding_message`", "Optional (required for a `fapi2` client). At most 64 printable characters; shown to the user as text. It is what lets a person tell the request they started from one an attacker did. `invalid_binding_message` when refused."],
           ["`requested_expiry`", "Optional, 30 to 600 seconds. `expires_in` is 300 without it."],

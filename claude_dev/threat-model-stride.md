@@ -1185,6 +1185,7 @@ The 1.0.0 release wave (model 2.38.0) closes **T-447** for the device grant (#54
 | T-573 | /oauth2/token (code, refresh, client credentials) <br/>*Process* | S | A spent proof is forgotten before it expires, or a replayed code revokes somebody else's tokens | Low | Mitigated |
 | T-584 | /oauth2/token (code, refresh, client credentials) <br/>*Process* | E | A grant approved before a logout still gives a refresh token after it | Low | Mitigated |
 | T-599 | /oauth2/token (code, refresh, client credentials) <br/>*Process* | E | An application whose consent was withdrawn keeps its access | Medium | Mitigated |
+| T-605 | CIBA: /oauth2/bc-authorize + approval service <br/>*Process* | S | A sign-in request meant for one person reaches the account of another who entered that person's address | Medium | Mitigated |
 
 <details>
 <summary>Threat detail and mitigations</summary>
@@ -2001,6 +2002,13 @@ A logout, an MFA reset and a revocation by an administrator end sessions and rev
 A client that registered itself (DCR, CIMD) may act for a user only because that user consented. The withdrawal deleted the consent record and nothing else, and the token endpoint did not look at the record. The client kept refreshing for as long as its refresh token was used, and an authorization code it still held could be redeemed after the withdrawal. The console said the consent could be withdrawn, but offered no place to do it.
 
 > Mitigated 2027-01-01 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; model 2.52.0, TA-19, F-07). **The grant lives as long as the consent.** A withdrawal deletes the record, then the codes, device grants and CIBA requests of that user and client, then revokes their refresh tokens; it does so whether or not a record was left, and answers a retryable error if a step fails. The code, refresh and native sign-in grants of such a client need a live record and look again, after the refresh token is written, for the one they saw: if it is still there the revocation comes later and finds the token, and if not the grant revokes what it wrote. The CIBA and device grants write no record; their redemption looks for its own request again instead. A datastore error refuses. Tests: the `f07_` tests in `dynamic_registration_test`, `ciba_test`, `device_flow_test`, `provider_id_token_test` and `token_service`, the `ta19_` tests in `oauth2_refresh_revoke_all`, `PrivacyPage.test.tsx`. Residual: an access token already issued works until it expires.
+
+**T-605 — A sign-in request meant for one person reaches the account of another who entered that person's address**  
+`CIBA: /oauth2/bc-authorize + approval service` (Process) · Spoofing · Medium · Mitigated
+
+A CIBA client names the person it wants to authenticate by `login_hint`. The hint was resolved as a username first and as an e-mail address second, and nobody asked who stands behind the address. Somebody who entered another person's address on the own account, or took it as username, received the request meant for that person, could approve it, and the client then held tokens of the wrong account for the person it had named. Over gRPC, `GetUserInfo` and `GetUser` returned an address without saying whether it is verified, so a service that recognises people by it could make the same mistake.
+
+> Mitigated 2027-01-01 (third security audit, `claude_dev/security-audit-2026-12-31.md`, R-03, TA-59). **A hint that contains `@` is an address and is looked up only as one.** It names the account that has the address, and only where somebody vouches for it (`User::email_is_vouched_for`, the rule of T-313); a username never stands in for an address, and any other hint is looked up only as a username. Every other case is a hint that names nobody (T-422): one lookup either way, a request stored without a subject, the same response and audit row, and no notification. Both gRPC answers carry `email_verified`. Tests: `ta_59_an_unconfirmed_address_names_nobody` and `ta_59_a_username_does_not_stand_in_for_an_address` in `ciba_test`, `ta_59_userinfo_says_whether_the_address_is_verified` in `grpc_userinfo_test`, `ta_59_get_user_says_whether_the_address_is_verified` in `grpc_auth_test`. Residual: a gRPC client built from an older proto file does not see the new field.
 
 </details>
 

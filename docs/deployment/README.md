@@ -2040,6 +2040,14 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   `reason=TenantKey` until the last 1.9.0 replica is gone. **Act** if that line goes on afterwards: a producer with
   publish rights on `axiam.authz.cache.invalidate` sends them, or the replicas have different
   `AXIAM__AMQP__SIGNING_KEY` values.
+- **CIBA hints that are addresses.** A `login_hint` with an `@` is looked up as an email address only, and finds an
+  account only if the address is verified or an administrator, SCIM or the directory assigned it
+  ([who vouches](#who-vouches-for-an-email-address)); otherwise the request expires like one for an unknown person.
+  **Act** if a CIBA client sends usernames that look like an address but are not the account's own one (a user
+  principal name, for example), or names people who signed up or came through an identity provider and never
+  verified their address: let it send the confirmed address, a username without an `@`, or an `id_token_hint`.
+  gRPC `GetUserInfo` and `GetUser` return the new field `email_verified`. **Act** if a service recognises people by
+  the address it gets there: accept it only when that field is true.
 
 ### Who vouches for an email address
 

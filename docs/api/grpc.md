@@ -31,6 +31,10 @@ whose account holds `users:validate_credentials` — a permission no default
 role carries — and records every answer as an `auth.credentials_validated`
 audit row. Any other caller gets `PERMISSION_DENIED`.
 
+`UserInfoService/GetUserInfo` and `UserService/GetUser` return `email_verified`
+beside `email` (from 1.10.0). Where it is `false` or absent, the address may be
+no more than what the account's holder entered: do not recognise a person by it.
+
 ## Server
 
 The gRPC server is started by `axiam-server` alongside the REST/AMQP

@@ -394,6 +394,7 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
             status: status_to_string(&user.status),
             created_at: user.created_at.to_rfc3339(),
             updated_at: user.updated_at.to_rfc3339(),
+            email_verified: Some(user.email_verified_at.is_some()),
         }))
     }
 

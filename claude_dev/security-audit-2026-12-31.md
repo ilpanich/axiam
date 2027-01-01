@@ -894,6 +894,20 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-59 — Identify people only by confirmed addresses
 
+> **EXECUTED 2027-01-01.** A CIBA `login_hint` with an `@` is looked up only as an address and names an account only
+> where `User::email_is_vouched_for` holds; any other hint is looked up only as a username. So a username never stands
+> in for an address, and one that is the account's own vouched address keeps working through the address. Each hint
+> costs one lookup, and the rest is the path of an unknown hint. gRPC `GetUserInfo` and, by the same gap, `GetUser`
+> return `email_verified` (additive proto fields).
+>
+> Failed before: `ta_59_an_unconfirmed_address_names_nobody` ("an unconfirmed address named an account"),
+> `ta_59_a_username_does_not_stand_in_for_an_address` ("a username won over the person whose address it is"),
+> `ta_59_userinfo_says_whether_the_address_is_verified` and `ta_59_get_user_says_whether_the_address_is_verified`
+> (field declared, server not setting it: `None`, not `Some(false)`).
+>
+> Not foreseen: a username that reads as an address but is not the account's own (a user principal name) no longer
+> works as a hint, because nothing records who chose a username; the upgrade notes name the alternatives.
+
 **Origin:** R-03 (medium), found in the reviews of wave 1. **Where:** axiam. **Size:** M. **Model:** Opus (account identity, same root as F-01).
 
 **Finding:** The CIBA `login_hint` finds a person by an address nobody confirmed, so a request meant for one person can reach the account of another who entered that address. gRPC `GetUserInfo` returns an address without saying whether it is confirmed.

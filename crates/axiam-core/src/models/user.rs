@@ -308,9 +308,9 @@ impl User {
 
     /// Whether somebody other than the account's holder stands behind the
     /// address (D-25 as amended by M-1). The one rule for everything that tells
-    /// a third party the address is this person's, or mails it on a third
-    /// party's word: the SAML `NameID` and attribute, the subject of a security
-    /// event, the CIBA mail.
+    /// a third party the address is this person's, or finds or mails the person
+    /// by it on a third party's word: the SAML `NameID` and attribute, the
+    /// subject of a security event, the CIBA `login_hint` and mail.
     ///
     /// Either the address is verified, or whoever wrote it vouches for it. The
     /// status says nothing in its favour, because the holder of an `Active`

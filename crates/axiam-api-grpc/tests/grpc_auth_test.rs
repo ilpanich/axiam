@@ -1092,6 +1092,42 @@ async fn grpc_get_user_of_another_user_with_users_get_is_allowed() {
     assert_eq!(resp.id, target_id.to_string());
 }
 
+/// TA-59 (T-605): the address comes with its state, as REST's user record
+/// gives it.
+#[tokio::test]
+async fn ta_59_get_user_says_whether_the_address_is_verified() {
+    let (db, tenant_id, user_id) = setup().await;
+    let auth_config = test_auth_config();
+    let token = mint_test_token(tenant_id, user_id, &auth_config);
+    let users = SurrealUserRepository::new(db.clone());
+    let (endpoint, _shutdown) =
+        start_test_server(&db, make_engine(&db), users.clone(), auth_config).await;
+    let mut client = user_client_with!(endpoint, token);
+
+    for verified in [false, true] {
+        users
+            .update(
+                tenant_id,
+                user_id,
+                UpdateUser {
+                    email_verified_at: Some(verified.then(chrono::Utc::now)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let answer = client
+            .get_user(GetUserRequest {
+                tenant_id: tenant_id.to_string(),
+                user_id: user_id.to_string(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(answer.email_verified, Some(verified));
+    }
+}
+
 /// **N4 / D-2** — `ValidateCredentials` is for machine principals. A user
 /// token is refused even when its subject holds
 /// `users:validate_credentials`: the grant is necessary, not sufficient.

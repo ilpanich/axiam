@@ -27,6 +27,7 @@ use axiam_core::models::ciba::{
     CIBA_GRANT_TYPE, CibaClientMetadata, CibaDeliveryMode, CibaNotifyFuture, CibaRequestSigningAlg,
     CibaRequestStatus, CibaUserNotification, CibaUserNotifier,
 };
+use axiam_core::models::email_address::EmailSource;
 use axiam_core::models::oauth2_client::{
     AuthnRequestParamsMode, ClientAuthMethod, ClientProfile, CreateOAuth2Client, ManagedBy,
 };
@@ -197,6 +198,8 @@ async fn tenant_with_user(db: &Surreal<TestDb>, slug: &str) -> (Uuid, Uuid, Uuid
             user.id,
             UpdateUser {
                 status: Some(UserStatus::Active),
+                // As an administrator who activates the account does.
+                email_vouched_by: Some(EmailSource::Administrator),
                 ..Default::default()
             },
         )
@@ -634,6 +637,156 @@ async fn bc_authorize_is_not_a_user_oracle() {
         1,
         "only the real, unlocked user was notified"
     );
+}
+
+/// An `Active` account called `username` whose holder entered `email` and has
+/// proved nothing.
+async fn account_with_entered_address(f: &Fixture, username: &str, email: &str) -> Uuid {
+    let users = SurrealUserRepository::new(f.db.clone());
+    let user = users
+        .create(CreateUser {
+            tenant_id: f.tenant_id,
+            username: username.into(),
+            email: format!("{}@before.example", Uuid::new_v4()),
+            password: axiam_test_support::test_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    for update in [
+        UpdateUser {
+            status: Some(UserStatus::Active),
+            ..Default::default()
+        },
+        UpdateUser {
+            email: Some(email.into()),
+            unverify_changed_email: true,
+            ..Default::default()
+        },
+    ] {
+        users.update(f.tenant_id, user.id, update).await.unwrap();
+    }
+    user.id
+}
+
+async fn verify_address(f: &Fixture, user_id: Uuid) {
+    SurrealUserRepository::new(f.db.clone())
+        .update(
+            f.tenant_id,
+            user_id,
+            UpdateUser {
+                email_verified_at: Some(Some(Utc::now())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// TA-59 (T-605): an address its holder merely entered names nobody, and is
+/// answered, stored and audited like one that no account has. Once somebody
+/// vouches for it, it names the account.
+#[actix_web::test]
+async fn ta_59_an_unconfirmed_address_names_nobody() {
+    let f = setup().await;
+    let app = app!(f, permissive());
+    let mallory = account_with_entered_address(&f, "mallory", "victim@example.com").await;
+
+    let (status, entered) = bc_authorize!(app, f, &f.ciba, "&login_hint=victim%40example.com");
+    let (ghost_status, ghost) = bc_authorize!(app, f, &f.ciba, "&login_hint=ghost%40example.com");
+    assert_eq!((status, ghost_status), (200, 200));
+    let entered_id = entered["auth_req_id"].as_str().unwrap();
+    let entered_row = stored(&f, entered_id).await;
+    assert_eq!(
+        entered_row.user_id, None,
+        "an unconfirmed address named an account"
+    );
+    let ghost_row = stored(&f, ghost["auth_req_id"].as_str().unwrap()).await;
+    for member in ["expires_in", "interval"] {
+        assert_eq!(entered[member], ghost[member]);
+    }
+    assert_eq!(
+        entered.as_object().unwrap().len(),
+        ghost.as_object().unwrap().len()
+    );
+    let (status, json) = token!(app, f, &f.ciba, entered_id);
+    assert_eq!(
+        (status, json["error"].as_str()),
+        (400, Some("authorization_pending"))
+    );
+    assert_eq!(settled_notifications(&f).await, 0, "nobody was notified");
+
+    let rows = f
+        .state
+        .audit_repo
+        .list(
+            f.tenant_id,
+            AuditLogFilter {
+                action: Some("oauth2.ciba_initiated".into()),
+                ..Default::default()
+            },
+            Pagination::default(),
+        )
+        .await
+        .unwrap()
+        .items;
+    let row_of = |id: Uuid| {
+        let row = rows
+            .iter()
+            .find(|r| r.resource_id == Some(id))
+            .expect("the request is audited");
+        let mut metadata = row.metadata.clone();
+        metadata.as_object_mut().unwrap().remove("expires_at");
+        (
+            row.actor_id,
+            row.actor_type.clone(),
+            row.outcome.clone(),
+            metadata,
+        )
+    };
+    assert_eq!(row_of(entered_row.id), row_of(ghost_row.id));
+
+    // Her own username still finds her, and so does the address once verified.
+    let (_, named) = bc_authorize!(app, f, &f.ciba, "&login_hint=mallory");
+    let row = stored(&f, named["auth_req_id"].as_str().unwrap()).await;
+    assert_eq!(row.user_id, Some(mallory));
+    verify_address(&f, mallory).await;
+    let (_, verified) = bc_authorize!(app, f, &f.ciba, "&login_hint=Victim%40Example.com");
+    let row = stored(&f, verified["auth_req_id"].as_str().unwrap()).await;
+    assert_eq!(row.user_id, Some(mallory));
+}
+
+/// TA-59 (T-605): a hint that reads as an address is read as one. A username
+/// does not stand in for another account's address, nor for one that nobody
+/// vouches for; where the username is the account's own confirmed address, it
+/// works.
+#[actix_web::test]
+async fn ta_59_a_username_does_not_stand_in_for_an_address() {
+    let f = setup().await;
+    let app = app!(f, permissive());
+    account_with_entered_address(&f, "alice@example.com", "m1@evil.example").await;
+    account_with_entered_address(&f, "ceo@example.com", "m2@evil.example").await;
+    let bob = account_with_entered_address(&f, "bob@example.com", "bob@example.com").await;
+
+    let (_, answer) = bc_authorize!(app, f, &f.ciba, "&login_hint=alice%40example.com");
+    let row = stored(&f, answer["auth_req_id"].as_str().unwrap()).await;
+    assert_eq!(
+        row.user_id,
+        Some(f.user_id),
+        "a username won over the person whose address it is"
+    );
+
+    let (_, answer) = bc_authorize!(app, f, &f.ciba, "&login_hint=ceo%40example.com");
+    let row = stored(&f, answer["auth_req_id"].as_str().unwrap()).await;
+    assert_eq!(row.user_id, None, "a username passed for an address");
+
+    let (_, answer) = bc_authorize!(app, f, &f.ciba, "&login_hint=bob%40example.com");
+    let row = stored(&f, answer["auth_req_id"].as_str().unwrap()).await;
+    assert_eq!(row.user_id, None, "not before somebody vouches for it");
+    verify_address(&f, bob).await;
+    let (_, answer) = bc_authorize!(app, f, &f.ciba, "&login_hint=bob%40example.com");
+    let row = stored(&f, answer["auth_req_id"].as_str().unwrap()).await;
+    assert_eq!(row.user_id, Some(bob));
 }
 
 #[actix_web::test]

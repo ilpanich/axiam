@@ -16,7 +16,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::crypto_gate::{HashGate, acquire_hash_permit};
+use crate::crypto_gate::HashGate;
 use crate::error::AuthError;
 use crate::password::{self, Peppers};
 use crate::policy::{PolicyCheckResult, evaluate_password};
@@ -166,16 +166,20 @@ where
         // elapses, simply skip the dummy hash and return normally — the
         // observable result is unaffected by load. Memory stays bounded because the permit *count*
         // still caps concurrent arenas even when this path skips hashing.
-        let acquired = tokio::time::timeout(
-            std::time::Duration::from_secs(self.hash_acquire_timeout_secs),
-            self.crypto_semaphore.acquire(),
-        )
-        .await;
-        if let Ok(Ok(_permit)) = acquired {
-            let peppers = peppers.clone();
-            let _ =
-                tokio::task::spawn_blocking(move || password::equalising_dummy_verify(&peppers))
-                    .await;
+        let peppers = peppers.clone();
+        let _ = self
+            .hash_gate()
+            .run(move || {
+                password::equalising_dummy_verify(&peppers);
+            })
+            .await;
+    }
+
+    /// The process-wide hash gate, with the configured wait.
+    fn hash_gate(&self) -> HashGate<'_> {
+        HashGate {
+            semaphore: &self.crypto_semaphore,
+            wait: std::time::Duration::from_secs(self.hash_acquire_timeout_secs),
         }
     }
 
@@ -356,10 +360,7 @@ where
             AxiamError::NotFound { .. } => AxiamError::from(AuthError::ResetTokenInvalid),
             other => other,
         };
-        let gate = HashGate {
-            semaphore: &self.crypto_semaphore,
-            wait: std::time::Duration::from_secs(self.hash_acquire_timeout_secs),
-        };
+        let gate = self.hash_gate();
 
         // R-01: hashed before the link is spent, so that a busy gate (503)
         // leaves it usable; and only for a live link, so that a caller without
@@ -421,29 +422,19 @@ where
         // `password_history` at check time (it's written further down),
         // so a user with zero prior history rows could otherwise reset
         // straight back to their own current password. CPU-bound Argon2,
-        // run under the crypto_semaphore-gated spawn_blocking path (A3)
+        // run through the hash gate (A3)
         // consistent with every other Argon2 call site in this codebase.
-        {
-            // B1: bounded acquire — 503 backpressure on timeout. Enumeration is
-            // not a concern here (the caller already holds a valid reset token),
-            // so surfacing the error is safe and correct.
-            let _permit = acquire_hash_permit(
-                &self.crypto_semaphore,
-                std::time::Duration::from_secs(self.hash_acquire_timeout_secs),
-            )
-            .await?;
-            let new_pw_owned = new_password.to_string();
-            let current_hash_owned = user.password_hash.clone();
-            let peppers = peppers.clone();
-            let same = tokio::task::spawn_blocking(move || {
-                peppers.verify(&new_pw_owned, &current_hash_owned)
-            })
-            .await
-            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+        // B1: bounded wait, 503 on timeout. Enumeration is not a concern here
+        // (the caller already holds a valid reset token).
+        let new_pw_owned = new_password.to_string();
+        let current_hash_owned = user.password_hash.clone();
+        let current_peppers = peppers.clone();
+        let same = gate
+            .run(move || current_peppers.verify(&new_pw_owned, &current_hash_owned))
+            .await?
             .map_err(|e| AxiamError::Crypto(e.to_string()))?;
-            if same.is_match() {
-                return Err(AuthError::PasswordReusedCurrent.into());
-            }
+        if same.is_match() {
+            return Err(AuthError::PasswordReusedCurrent.into());
         }
 
         // Evaluate password policy, including the password_history_count

@@ -2166,6 +2166,9 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   own: check the `notAfter` of each CA in it, and add a renewed certificate before the old one expires. A
   connection opened under the old one has to be opened again when that expires.
 - **Rate limits.** An IPv6 client is now counted by its /64, on REST and gRPC (an IPv4-mapped address as its IPv4 one); audit rows and logs keep the full address. `verify-email`, `resend-verification` and `reset/confirm` are limited at `PASSWORD_RESET_PER_MIN`, `/api/v1/admin/bootstrap` at `REGISTER_PER_MIN`, `/oauth2/userinfo` at `INTROSPECT_PER_MIN`, each per address, and the per-address limit of `/oauth2/par` now holds across replicas. With `AXIAM__RATE_LIMIT__KEY` set to `client_id` or `ip_client_id` (also by the `gateway` and `mesh` profiles), one address gets at most ten times the limit of `/oauth2/token`, `revoke`, `introspect` and `bc-authorize`. `/ready` and `/oauth2/revocations` answer from a value at most one second old. **Act** if many users or clients reach one of these routes from a single address (a proxy that is not counted by `AXIAM__RATE_LIMIT__TRUSTED_HOPS`, an application polling UserInfo, a gateway): raise the limit named above.
+- **Hash permits and hung-up clients.** A permit now stays taken until its password or key work has ended, also when
+  the client has gone, so a flood of aborted requests is answered `503` instead of running beyond the bound. **Act**
+  if you see more `503`s: review `AXIAM__AUTH__MAX_CONCURRENT_HASHES` and the memory limit.
 
 ### Who vouches for an email address
 

@@ -997,6 +997,14 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-62 — Hold the hash permit until Argon2 has ended
 
+> **EXECUTED (2027-01-01).** Every password verify and hash of a request takes its permit into the blocking closure
+> (`HashGate::run`; `HashGate::start` where the directory is asked beside the dummy verify; an owned `try_acquire` for the
+> sign-in upgrade, which now takes `&Arc<Semaphore>`). The PKI services do the same (`permit::run_under_permit`, and the CRL).
+> T-571 amended.
+> Failed before, each with the permit free while the work was still queued: the 8 tests of `hash_permit_abandoned_test`,
+> `a_dropped_credential_check_keeps_its_permit`, `a_dropped_ca_request_keeps_its_permit`, `a_dropped_pgp_key_generation_keeps_its_permit`.
+> **Not foreseen.** The same gap in the CA, certificate, CRL and OpenPGP work. The SAML doors already moved their permit.
+
 **Origin:** R-06 (low), found in the reviews of wave 1. **Where:** axiam. **Size:** S. **Model:** Sonnet (one existing helper at more call sites).
 
 **Finding:** The older places that verify a password hold their permit in the request. A client that hangs up frees the permit while the hash still runs, so aborted requests can exceed the limit on concurrent hashing.

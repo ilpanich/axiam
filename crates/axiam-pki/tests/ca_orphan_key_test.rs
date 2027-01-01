@@ -544,3 +544,93 @@ async fn no_permit_is_held_while_a_ca_row_is_written() {
         assert_eq!(permits.available_permits(), 1, "{door}");
     }
 }
+
+/// R-06: one blocking thread, occupied: the key work stays queued while the
+/// request is dropped, and the permit must stay with it.
+#[test]
+fn a_dropped_ca_request_keeps_its_permit() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (db, server) = (database().await, vault(204).await);
+        let organization_id = Uuid::new_v4();
+        let parent = service(&db, &server, CaKeyCustody::Database, Row::Written)
+            .generate(new_ca(organization_id))
+            .await
+            .unwrap();
+        let (tenant_id, parent_ca_id) = (Uuid::new_v4(), parent.certificate.id);
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        let mut csr = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        csr.distinguished_name
+            .push(rcgen::DnType::CommonName, "Own Key CA");
+        let csr_pem = csr.serialize_request(&key).unwrap().pem().unwrap();
+
+        for door in ["root", "intermediate", "csr"] {
+            let permits = Arc::new(tokio::sync::Semaphore::new(1));
+            let svc = service_with(
+                &db,
+                &server,
+                CaKeyCustody::Database,
+                Row::Written,
+                permits.clone(),
+                Arc::default(),
+            );
+            let request = async {
+                match door {
+                    "root" => svc.generate(new_ca(organization_id)).await.map(drop),
+                    "intermediate" => svc
+                        .generate_intermediate(CreateIntermediateCa {
+                            organization_id,
+                            tenant_id,
+                            parent_ca_id,
+                            subject: "Dropped Intermediate".into(),
+                            key_algorithm: KeyAlgorithm::Ed25519,
+                            validity_days: 30,
+                        })
+                        .await
+                        .map(drop),
+                    _ => svc
+                        .sign_intermediate_csr(
+                            SignIntermediateCsr {
+                                organization_id,
+                                tenant_id,
+                                parent_ca_id,
+                                csr_pem: csr_pem.clone(),
+                                validity_days: 30,
+                            },
+                            &Default::default(),
+                        )
+                        .await
+                        .map(drop),
+                }
+            };
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let blocker = tokio::task::spawn_blocking(move || {
+                let _ = held.recv();
+            });
+            {
+                let mut request = std::pin::pin!(request);
+                std::future::poll_fn(|cx| {
+                    let done = request.as_mut().poll(cx).is_ready();
+                    assert!(!done, "{door}: ended while its work was held back");
+                    if permits.available_permits() == 0 {
+                        std::task::Poll::Ready(())
+                    } else {
+                        std::task::Poll::Pending
+                    }
+                })
+                .await;
+            }
+            assert!(
+                permits.try_acquire().is_err(),
+                "{door}: the permit is free while the dropped work has not ended"
+            );
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            drop(permits.acquire().await.unwrap());
+        }
+    });
+}

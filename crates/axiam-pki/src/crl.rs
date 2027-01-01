@@ -796,9 +796,10 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CrlService<CA, CR> 
             .load(&key_ref, ca.encrypted_private_key.as_deref())
             .await?
             .to_string();
-        let _permit = self.crypto_permit(organization_id, ca_id).await?;
+        let permit = self.crypto_permit(organization_id, ca_id).await?;
         let ca_cert_pem = ca.public_cert_pem.clone();
         let der = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             sign_crl(
                 &ca_cert_pem,
                 ca_key_pem,
@@ -839,8 +840,9 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CrlService<CA, CR> 
         &self,
         organization_id: Uuid,
         ca_id: Uuid,
-    ) -> AxiamResult<tokio::sync::SemaphorePermit<'_>> {
-        match tokio::time::timeout(self.permit_wait, self.crypto_semaphore.acquire()).await {
+    ) -> AxiamResult<tokio::sync::OwnedSemaphorePermit> {
+        let acquire = Arc::clone(&self.crypto_semaphore).acquire_owned();
+        match tokio::time::timeout(self.permit_wait, acquire).await {
             Ok(Ok(permit)) => Ok(permit),
             Ok(Err(_closed)) => Err(AxiamError::Internal("crypto semaphore closed".into())),
             Err(_elapsed) => {

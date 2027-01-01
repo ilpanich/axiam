@@ -633,3 +633,63 @@ async fn no_permit_is_held_while_a_pgp_key_is_written() {
     }
     assert_eq!(permits.available_permits(), 1);
 }
+
+/// One blocking thread, occupied: the key generation stays queued while the
+/// request is dropped, and the permit must stay with it (R-06).
+fn abandoned_request_keeps_the_permit<F: std::future::Future>(
+    test: impl FnOnce(Arc<Semaphore>) -> F,
+) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let permits = Arc::new(Semaphore::new(1));
+        let request = test(permits.clone());
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = held.recv();
+        });
+        {
+            let mut request = std::pin::pin!(request);
+            std::future::poll_fn(|cx| {
+                let done = request.as_mut().poll(cx).is_ready();
+                assert!(!done, "the request ended while its work was held back");
+                if permits.available_permits() == 0 {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+        }
+        assert!(
+            permits.try_acquire().is_err(),
+            "the permit is free while the work of the dropped request has not ended"
+        );
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        drop(permits.acquire().await.unwrap());
+    });
+}
+
+#[test]
+fn a_dropped_pgp_key_generation_keeps_its_permit() {
+    abandoned_request_keeps_the_permit(|permits| async move {
+        let svc = PgpService::new(
+            StalledStore(Arc::new(Notify::new())),
+            test_pki_config(),
+            permits,
+        );
+        let _ = svc
+            .generate(CreatePgpKey {
+                tenant_id: Uuid::new_v4(),
+                name: "Signing Key".into(),
+                email: "signer@axiam.dev".into(),
+                algorithm: PgpKeyAlgorithm::Ed25519,
+                purpose: PgpKeyPurpose::AuditSigning,
+            })
+            .await;
+    });
+}

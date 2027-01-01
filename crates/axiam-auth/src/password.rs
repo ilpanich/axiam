@@ -23,7 +23,7 @@
 //! a wrong tag can neither refuse a right password nor accept a wrong one.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use axiam_core::repository::UserRepository;
@@ -430,20 +430,24 @@ pub fn verify_password(
 /// and the old hash still works, so what is missed here is done at the next one.
 pub async fn upgrade_after_sign_in<U: UserRepository>(
     users: &U,
-    crypto_semaphore: &Semaphore,
+    crypto_semaphore: &Arc<Semaphore>,
     peppers: Peppers,
     tenant_id: Uuid,
     user_id: Uuid,
     password: String,
     verified_hash: &str,
 ) {
-    let Ok(permit) = crypto_semaphore.try_acquire() else {
+    let Ok(permit) = Arc::clone(crypto_semaphore).try_acquire_owned() else {
         // Every attempt reaches this under load, so no account is named.
         tracing::debug!("password hash upgrade skipped: every hash permit is in use");
         return;
     };
-    let hashed = tokio::task::spawn_blocking(move || peppers.hash(&password)).await;
-    drop(permit);
+    // The permit goes with the work: a dropped request does not free it early.
+    let hashed = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        peppers.hash(&password)
+    })
+    .await;
     let upgraded = match hashed {
         Ok(Ok(hash)) => hash,
         Ok(Err(error)) => {

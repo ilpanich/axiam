@@ -29,7 +29,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 
 use crate::config::AuthConfig;
-use crate::crypto_gate::{HashGate, acquire_hash_permit};
+use crate::crypto_gate::HashGate;
 use crate::error::AuthError;
 use crate::open_questions::{OpenQuestions, Place, Purpose, TokenPlace, Turn};
 use crate::password::PasswordVerdict;
@@ -714,23 +714,18 @@ impl<
             return self.login_directory_account(user, input).await;
         }
 
-        // 3. Verify password — CPU-bound Argon2id runs in spawn_blocking behind semaphore (CQ-B02).
-        //    B1: bounded acquire — 503 backpressure on timeout instead of unbounded queueing.
-        let permit = acquire_hash_permit(
-            &self.crypto_semaphore,
-            std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
-        )
-        .await?;
+        // 3. Verify password — CPU-bound Argon2id on the blocking pool under a
+        //    hash permit (CQ-B02). B1: bounded wait, 503 on timeout. F-06: the
+        //    permit ends with the hash, never held across the datastore or a
+        //    tenant's reactor.
         let pw_owned = input.password.clone();
         let hash_owned = user.password_hash.clone();
         let peppers = self.config.peppers();
-        let verdict = tokio::task::spawn_blocking(move || peppers.verify(&pw_owned, &hash_owned))
-            .await
-            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+        let verdict = self
+            .hash_gate()
+            .run(move || peppers.verify(&pw_owned, &hash_owned))
+            .await?
             .map_err(|e| AxiamError::Crypto(e.to_string()))?;
-        // F-06: the permits are the whole process's. Never hold one across the
-        // datastore or a tenant's reactor.
-        drop(permit);
 
         if !verdict.is_match() {
             self.record_failed_login(input.tenant_id, &user, input.lockout_policy.as_ref())
@@ -805,8 +800,8 @@ impl<
     /// One Argon2id verify against the process-wide dummy hash ([`password::equalising_dummy_verify`]), to make a branch
     /// that verifies no real hash cost what one that does costs (SEC-026).
     ///
-    /// B1: the crypto permit is acquired with the SAME acquire-with-timeout the
-    /// real verify uses, so the branches stay indistinguishable in both regimes
+    /// B1: the crypto permit is waited for with the SAME timeout the real
+    /// verify uses, so the branches stay indistinguishable in both regimes
     /// — under normal load both run exactly one verify and answer `401`; under
     /// saturation both hit the same timeout and answer the same `503`
     /// backpressure error *before* hashing. Making only the real path shed
@@ -815,22 +810,30 @@ impl<
     /// and it also subjects these branches to the memory bound, so an attacker
     /// spamming unknown names is throttled too.
     async fn equalising_dummy_verify(&self) -> AxiamResult<()> {
-        let permit = acquire_hash_permit(
-            &self.crypto_semaphore,
-            std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
-        )
-        .await?;
-        self.dummy_verify_holding(permit).await;
+        // A verify that did not complete changes no answer.
+        let _ = self.start_dummy_verify().await?.await;
         Ok(())
     }
 
-    /// The dummy verify itself, under a permit the caller already holds; the
-    /// permit is released when the verify finishes.
-    async fn dummy_verify_holding(&self, permit: tokio::sync::SemaphorePermit<'_>) {
+    /// The dummy verify, under way once this returns: the permit is then held
+    /// and ends with the verify.
+    async fn start_dummy_verify(
+        &self,
+    ) -> AxiamResult<impl Future<Output = AxiamResult<()>> + Send> {
         let peppers = self.config.peppers();
-        let _ =
-            tokio::task::spawn_blocking(move || password::equalising_dummy_verify(&peppers)).await;
-        drop(permit);
+        self.hash_gate()
+            .start(move || {
+                password::equalising_dummy_verify(&peppers);
+            })
+            .await
+    }
+
+    /// The process-wide hash gate, with the configured wait.
+    fn hash_gate(&self) -> HashGate<'_> {
+        HashGate {
+            semaphore: &self.crypto_semaphore,
+            wait: std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
+        }
     }
 
     /// Sign-in for a directory account (G-3, T23.3.2).
@@ -904,13 +907,9 @@ impl<
         // The equalising verify runs beside the bind, holding a hash permit
         // acquired first — so saturation answers `503` exactly where the local
         // path would, and before the directory is contacted.
-        let permit = acquire_hash_permit(
-            &self.crypto_semaphore,
-            std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
-        )
-        .await?;
-        let ((), outcome) = tokio::join!(
-            self.dummy_verify_holding(permit),
+        let verify = self.start_dummy_verify().await?;
+        let (_, outcome) = tokio::join!(
+            verify,
             authenticator.authenticate(input.tenant_id, &user.username, &input.password),
         );
 
@@ -2692,21 +2691,16 @@ impl<
             return Err(AuthError::InvalidCredentials.into());
         }
 
-        // 1. Verify current password — CPU-bound, run in spawn_blocking behind semaphore (CQ-B02).
-        //    B1: bounded acquire. F-06: each permit here ends with its hash work.
-        let gate = HashGate {
-            semaphore: &self.crypto_semaphore,
-            wait: std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
-        };
-        let permit = gate.acquire().await?;
+        // 1. Verify current password — CPU-bound, on the blocking pool (CQ-B02).
+        //    B1: bounded wait. F-06: each permit here ends with its hash work.
+        let gate = self.hash_gate();
         let pw_owned = current_password.to_string();
         let hash_owned = user.password_hash.clone();
         let peppers = self.config.peppers();
-        let verdict = tokio::task::spawn_blocking(move || peppers.verify(&pw_owned, &hash_owned))
-            .await
-            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+        let verdict = gate
+            .run(move || peppers.verify(&pw_owned, &hash_owned))
+            .await?
             .map_err(|e| AxiamError::Crypto(e.to_string()))?;
-        drop(permit);
 
         if !verdict.is_match() {
             self.record_failed_login(tenant_id, &user, lockout_policy)
@@ -2727,19 +2721,16 @@ impl<
         }
 
         // 1b. SEC-028: Block reset to current password — reject if new password
-        //     matches the stored hash. Runs in spawn_blocking (CPU-bound Argon2).
+        //     matches the stored hash. Runs on the blocking pool (CPU-bound Argon2).
         //     After the admission above, so that a refused right guess costs no
         //     more hashing than a wrong one.
         let new_pw_owned = new_password.to_string();
         let current_hash_owned = user.password_hash.clone();
         let peppers = self.config.peppers();
-        let permit = gate.acquire().await?;
-        let same =
-            tokio::task::spawn_blocking(move || peppers.verify(&new_pw_owned, &current_hash_owned))
-                .await
-                .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
-                .map_err(|e| AxiamError::Crypto(e.to_string()))?;
-        drop(permit);
+        let same = gate
+            .run(move || peppers.verify(&new_pw_owned, &current_hash_owned))
+            .await?
+            .map_err(|e| AxiamError::Crypto(e.to_string()))?;
         if same.is_match() {
             return Err(AuthError::PasswordReusedCurrent.into());
         }
@@ -2854,19 +2845,14 @@ impl<
             return Err(AuthError::InvalidCredentials.into());
         }
 
-        let permit = acquire_hash_permit(
-            &self.crypto_semaphore,
-            std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
-        )
-        .await?;
         let pw_owned = current_password.to_string();
         let hash_owned = user.password_hash.clone();
         let peppers = self.config.peppers();
-        let verdict = tokio::task::spawn_blocking(move || peppers.verify(&pw_owned, &hash_owned))
-            .await
-            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+        let verdict = self
+            .hash_gate()
+            .run(move || peppers.verify(&pw_owned, &hash_owned))
+            .await?
             .map_err(|e| AxiamError::Crypto(e.to_string()))?;
-        drop(permit);
 
         if !verdict.is_match() {
             self.record_failed_login(tenant_id, &user, lockout_policy)

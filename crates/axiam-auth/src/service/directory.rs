@@ -34,7 +34,6 @@ use axiam_core::repository::{
 use uuid::Uuid;
 
 use super::{AuthService, LoginInput, LoginPostAuthExtra, LoginResult, login_post_auth_verdict};
-use crate::crypto_gate::acquire_hash_permit;
 use crate::error::AuthError;
 use crate::new_account::user_pre_create;
 
@@ -916,13 +915,9 @@ impl<
         // directory call side by side. A tenant with no directory (or without
         // `jit_provisioning`) is answered by the gate before any socket opens,
         // so for it the whole call costs one verify, as it always has.
-        let permit = acquire_hash_permit(
-            &self.crypto_semaphore,
-            std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
-        )
-        .await?;
-        let ((), outcome) = tokio::join!(
-            self.dummy_verify_holding(permit),
+        let verify = self.start_dummy_verify().await?;
+        let (_, outcome) = tokio::join!(
+            verify,
             authenticator.authenticate_for_provisioning(
                 input.tenant_id,
                 &input.username_or_email,

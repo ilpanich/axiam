@@ -524,10 +524,8 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
             .await?
             .to_string();
 
-        // CPU-bound: key generation + certificate signing run in spawn_blocking behind semaphore (CQ-B02).
-        let _permit =
-            crate::permit::bounded_permit(&self.crypto_semaphore, self.permit_wait).await?;
-
+        // CPU-bound: key generation and signing run on the blocking pool under a
+        // permit (CQ-B02).
         let ca_cert_pem = ca_cert.public_cert_pem.clone();
         let ee_subject = input.subject.clone();
         let key_algorithm = input.key_algorithm.clone();
@@ -538,8 +536,10 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
             .as_ref()
             .map(|d| d.point_for(&ca_cert));
 
-        let (private_key_pem, public_cert_pem, fingerprint) =
-            tokio::task::spawn_blocking(move || -> AxiamResult<(String, String, String)> {
+        let (private_key_pem, public_cert_pem, fingerprint) = crate::permit::run_under_permit(
+            &self.crypto_semaphore,
+            self.permit_wait,
+            move || -> AxiamResult<(String, String, String)> {
                 let ca_key_pair = KeyPair::from_pem(&ca_private_key_pem)
                     .map_err(|e| AxiamError::Certificate(format!("invalid CA private key: {e}")))?;
                 // Scrub the decrypted CA private-key PEM from memory as soon as
@@ -583,9 +583,9 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                 let public_cert_pem = cert.pem();
                 let fingerprint = compute_fingerprint(cert.der());
                 Ok((private_key_pem, public_cert_pem, fingerprint))
-            })
-            .await
-            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
+            },
+        )
+        .await?;
 
         Ok(LeafMaterial {
             private_key_pem,
@@ -613,46 +613,46 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         sans: Vec<RequestedName>,
         profile: LeafProfile,
     ) -> AxiamResult<LeafMaterial> {
-        // Only the keygen and CSR are CPU-bound. The permit is dropped before
+        // Only the keygen and CSR are CPU-bound. The permit ends before
         // the call to the custodian: holding it across a network round trip
         // would let one slow signer block every other issuance in the
         // deployment, which is the opposite of what the semaphore is for.
         let (private_key_pem, csr_pem) = {
-            let _permit =
-                crate::permit::bounded_permit(&self.crypto_semaphore, self.permit_wait).await?;
-
             let ee_subject = input.subject.clone();
             let key_algorithm = input.key_algorithm.clone();
-            tokio::task::spawn_blocking(move || -> AxiamResult<(String, String)> {
-                let ee_key_pair = generate_keypair(&key_algorithm)?;
-                let private_key_pem = private_key_pem(&ee_key_pair)?;
+            crate::permit::run_under_permit(
+                &self.crypto_semaphore,
+                self.permit_wait,
+                move || -> AxiamResult<(String, String)> {
+                    let ee_key_pair = generate_keypair(&key_algorithm)?;
+                    let private_key_pem = private_key_pem(&ee_key_pair)?;
 
-                let mut params = CertificateParams::new(Vec::<String>::new())
-                    .map_err(|e| AxiamError::Certificate(e.to_string()))?;
-                params
-                    .distinguished_name
-                    .push(DnType::CommonName, &ee_subject);
-                params.is_ca = IsCa::NoCa;
-                // S-7. The SANs go *in the CSR*, because that is the only place
-                // a verbatim signer reads them from: Vault's `sign-verbatim`
-                // ignores `alt_names` and `ip_sans` (measured on 1.18.3). This
-                // CSR is AXIAM's own, built from names the fence just admitted,
-                // so nothing a caller wrote reaches the list. The usages are
-                // not put here — they travel as `profile`, which the signer
-                // applies because this CSR requests none.
-                params.subject_alt_names = san_types(&sans)?;
-                // No validity window: a PKCS#10 request cannot carry one. The
-                // signer is told the lifetime out of band, as a TTL.
-                let csr = params.serialize_request(&ee_key_pair).map_err(|e| {
-                    AxiamError::Certificate(format!("certificate request failed: {e}"))
-                })?;
-                let csr_pem = csr
-                    .pem()
-                    .map_err(|e| AxiamError::Certificate(format!("CSR encoding failed: {e}")))?;
-                Ok((private_key_pem, csr_pem))
-            })
-            .await
-            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??
+                    let mut params = CertificateParams::new(Vec::<String>::new())
+                        .map_err(|e| AxiamError::Certificate(e.to_string()))?;
+                    params
+                        .distinguished_name
+                        .push(DnType::CommonName, &ee_subject);
+                    params.is_ca = IsCa::NoCa;
+                    // S-7. The SANs go *in the CSR*, because that is the only place
+                    // a verbatim signer reads them from: Vault's `sign-verbatim`
+                    // ignores `alt_names` and `ip_sans` (measured on 1.18.3). This
+                    // CSR is AXIAM's own, built from names the fence just admitted,
+                    // so nothing a caller wrote reaches the list. The usages are
+                    // not put here — they travel as `profile`, which the signer
+                    // applies because this CSR requests none.
+                    params.subject_alt_names = san_types(&sans)?;
+                    // No validity window: a PKCS#10 request cannot carry one. The
+                    // signer is told the lifetime out of band, as a TTL.
+                    let csr = params.serialize_request(&ee_key_pair).map_err(|e| {
+                        AxiamError::Certificate(format!("certificate request failed: {e}"))
+                    })?;
+                    let csr_pem = csr.pem().map_err(|e| {
+                        AxiamError::Certificate(format!("CSR encoding failed: {e}"))
+                    })?;
+                    Ok((private_key_pem, csr_pem))
+                },
+            )
+            .await?
         };
 
         let key_ref = CaService::<CA>::key_ref(ca_cert);
@@ -865,9 +865,6 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                 .await?
                 .to_string();
 
-            let _permit =
-                crate::permit::bounded_permit(&self.crypto_semaphore, self.permit_wait).await?;
-
             let ca_cert_pem = ca_cert.public_cert_pem.clone();
             let csr_pem = input.csr_pem.clone();
             let subject = facts.common_name.clone();
@@ -879,8 +876,10 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                 .as_ref()
                 .map(|d| d.point_for(&ca_cert));
 
-            let (pem, fingerprint) =
-                tokio::task::spawn_blocking(move || -> AxiamResult<(String, String)> {
+            let (pem, fingerprint) = crate::permit::run_under_permit(
+                &self.crypto_semaphore,
+                self.permit_wait,
+                move || -> AxiamResult<(String, String)> {
                     let ca_key_pair = KeyPair::from_pem(&ca_private_key_pem).map_err(|e| {
                         AxiamError::Certificate(format!("invalid CA private key: {e}"))
                     })?;
@@ -931,9 +930,9 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                     let pem = cert.pem();
                     let fingerprint = compute_fingerprint(cert.der());
                     Ok((pem, fingerprint))
-                })
-                .await
-                .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
+                },
+            )
+            .await?;
 
             // Signed in-process by a CA whose certificate the caller can fetch;
             // there is no chain here they cannot already assemble.

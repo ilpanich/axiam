@@ -567,7 +567,7 @@ async fn an_upgrade_never_restores_a_password_that_was_replaced() {
     w.store(&replacement).await;
     password::upgrade_after_sign_in(
         &w.users,
-        &Semaphore::new(1),
+        &Arc::new(Semaphore::new(1)),
         Peppers::new(Some(new_pepper().into()), Some(old_pepper().into())),
         w.tenant,
         w.alice,
@@ -589,7 +589,7 @@ async fn an_upgrade_skipped_for_want_of_a_permit_is_logged() {
     let watching = tracing::subscriber::set_default(log.clone());
     password::upgrade_after_sign_in(
         &w.users,
-        &Semaphore::new(0),
+        &Arc::new(Semaphore::new(0)),
         Peppers::new(Some(new_pepper().into()), Some(old_pepper().into())),
         w.tenant,
         w.alice,

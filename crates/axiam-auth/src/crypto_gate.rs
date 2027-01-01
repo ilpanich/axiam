@@ -33,6 +33,9 @@ use crate::password::Peppers;
 /// Acquire a permit from the crypto semaphore, bounded by `timeout`.
 ///
 /// * On success, returns the held [`SemaphorePermit`] (drop it to release).
+///   It lives in the calling future, so it must not guard work on the blocking
+///   pool: a dropped future frees it while the work still runs. Password work
+///   goes through [`HashGate`].
 /// * On timeout, returns [`AxiamError::ServiceUnavailable`], which the REST
 ///   layer maps to **HTTP 503** — the existing "service unavailable /
 ///   overloaded" variant, chosen because a saturated hash gate is a transient
@@ -60,8 +63,8 @@ async fn within<P>(
     }
 }
 
-/// The semaphore and its wait, for a callee that must take its own permit
-/// around the hash work alone and not around what it reads first.
+/// The semaphore and its wait. A permit taken here goes with the hash work onto
+/// the blocking pool and ends with it, also when the request is dropped first.
 #[derive(Clone, Copy)]
 pub struct HashGate<'a> {
     /// The process-wide hash semaphore.
@@ -70,25 +73,31 @@ pub struct HashGate<'a> {
     pub wait: Duration,
 }
 
-impl<'a> HashGate<'a> {
-    /// As [`acquire_hash_permit`].
-    pub async fn acquire(self) -> AxiamResult<SemaphorePermit<'a>> {
-        acquire_hash_permit(self.semaphore, self.wait).await
-    }
-
+impl HashGate<'_> {
     /// Run `work`, which costs a password hash, on the blocking pool under a
     /// permit. The permit goes with the work and ends with it.
     pub async fn run<T: Send + 'static>(
         self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> AxiamResult<T> {
+        self.start(work).await?.await
+    }
+
+    /// As [`Self::run`], in two steps: returns once the permit is held and the
+    /// work is under way, for a caller that does something else beside it.
+    pub async fn start<T: Send + 'static>(
+        self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> AxiamResult<impl Future<Output = AxiamResult<T>> + Send> {
         let permit = within(self.wait, Arc::clone(self.semaphore).acquire_owned()).await?;
-        tokio::task::spawn_blocking(move || {
+        let task = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             work()
+        });
+        Ok(async {
+            task.await
+                .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))
         })
-        .await
-        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))
     }
 
     /// The hash to store for `password` ([`Peppers::hash`]), as [`Self::run`].

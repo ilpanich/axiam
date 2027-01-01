@@ -174,10 +174,8 @@ impl<R: CaCertificateRepository> CaService<R> {
             return self.generate_in_custodian(ca_id, input).await;
         }
 
-        // CPU-bound: key generation + self-signing run in spawn_blocking behind semaphore (CQ-B02).
-        let _permit =
-            crate::permit::bounded_permit(&self.crypto_semaphore, self.permit_wait).await?;
-
+        // CPU-bound: key generation and self-signing run on the blocking pool
+        // under a permit (CQ-B02).
         let now = Utc::now();
         let not_before = now;
         let not_after = now
@@ -191,8 +189,10 @@ impl<R: CaCertificateRepository> CaService<R> {
         let not_before_ts = not_before.timestamp();
         let not_after_ts = not_after.timestamp();
 
-        let (private_key_pem, public_cert_pem, fingerprint) =
-            tokio::task::spawn_blocking(move || -> AxiamResult<(String, String, String)> {
+        let (private_key_pem, public_cert_pem, fingerprint) = crate::permit::run_under_permit(
+            &self.crypto_semaphore,
+            self.permit_wait,
+            move || -> AxiamResult<(String, String, String)> {
                 let key_pair = generate_keypair(&key_algorithm)?;
                 let private_key_pem = private_key_pem(&key_pair)?;
 
@@ -213,10 +213,9 @@ impl<R: CaCertificateRepository> CaService<R> {
                 let public_cert_pem = cert.pem();
                 let fingerprint = compute_fingerprint(cert.der());
                 Ok((private_key_pem, public_cert_pem, fingerprint))
-            })
-            .await
-            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
-        drop(_permit);
+            },
+        )
+        .await?;
 
         let stored = store
             .store(
@@ -595,9 +594,6 @@ impl<R: CaCertificateRepository> CaService<R> {
             .await?
             .to_string();
 
-        let _permit =
-            crate::permit::bounded_permit(&self.crypto_semaphore, self.permit_wait).await?;
-
         let parent_cert_pem = parent.public_cert_pem.clone();
         let subject = input.subject.clone();
         let key_algorithm = input.key_algorithm.clone();
@@ -605,8 +601,10 @@ impl<R: CaCertificateRepository> CaService<R> {
         let not_after_ts = not_after.timestamp();
         let crl_points = self.crl_points_under(&parent);
 
-        let (private_key_pem, public_cert_pem, fingerprint) =
-            tokio::task::spawn_blocking(move || -> AxiamResult<(String, String, String)> {
+        let (private_key_pem, public_cert_pem, fingerprint) = crate::permit::run_under_permit(
+            &self.crypto_semaphore,
+            self.permit_wait,
+            move || -> AxiamResult<(String, String, String)> {
                 let parent_key = KeyPair::from_pem(&parent_key_pem).map_err(|e| {
                     AxiamError::Certificate(format!("invalid parent CA private key: {e}"))
                 })?;
@@ -634,10 +632,9 @@ impl<R: CaCertificateRepository> CaService<R> {
                 let public_cert_pem = cert.pem();
                 let fingerprint = compute_fingerprint(cert.der());
                 Ok((private_key_pem, public_cert_pem, fingerprint))
-            })
-            .await
-            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
-        drop(_permit);
+            },
+        )
+        .await?;
 
         // `import_ca` rather than `store`, because the certificate and the key
         // are both in hand and a custodian that is itself a PKI takes them
@@ -785,9 +782,6 @@ impl<R: CaCertificateRepository> CaService<R> {
             .await?
             .to_string();
 
-        let _permit =
-            crate::permit::bounded_permit(&self.crypto_semaphore, self.permit_wait).await?;
-
         let parent_cert_pem = parent.public_cert_pem.clone();
         let csr_pem = input.csr_pem.clone();
         let subject = csr_subject.clone();
@@ -796,8 +790,10 @@ impl<R: CaCertificateRepository> CaService<R> {
         let not_after_ts = not_after.timestamp();
         let crl_points = self.crl_points_under(&parent);
 
-        let (public_cert_pem, fingerprint) =
-            tokio::task::spawn_blocking(move || -> AxiamResult<(String, String)> {
+        let (public_cert_pem, fingerprint) = crate::permit::run_under_permit(
+            &self.crypto_semaphore,
+            self.permit_wait,
+            move || -> AxiamResult<(String, String)> {
                 let parent_key = KeyPair::from_pem(&parent_key_pem).map_err(|e| {
                     AxiamError::Certificate(format!("invalid parent CA private key: {e}"))
                 })?;
@@ -827,10 +823,9 @@ impl<R: CaCertificateRepository> CaService<R> {
                 let public_cert_pem = cert.pem();
                 let fingerprint = compute_fingerprint(cert.der());
                 Ok((public_cert_pem, fingerprint))
-            })
-            .await
-            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
-        drop(_permit);
+            },
+        )
+        .await?;
 
         // Read back out of the certificate that was produced: the key algorithm
         // is the CSR's, not anything the caller stated, and the row must say

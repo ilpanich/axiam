@@ -97,6 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drop `externalId` or each other's keys. SCIM treats `userName` without letter case and refuses one that is
   another account's username or address; a federated sign-in takes a variant instead
   ([upgrade notes](docs/deployment/README.md#upgrading-from-190-to-1100)).
+- A client that hung up freed its password-hashing permit while the hash still ran, so aborted requests could run
+  more hashes at once than `AXIAM__AUTH__MAX_CONCURRENT_HASHES` allows. The permit now ends with the work, at every
+  password verify and hash and at CA, certificate, CRL and OpenPGP key work.
 - A password sign-in no longer holds one of the process-wide password-hashing permits while a tenant's reactor
   answers. A few sign-ins of one tenant with a slow or absent reactor took every permit, so password sign-ins,
   changes and resets of all tenants answered `503`. A password change or reset, gRPC `ValidateCredentials` and CA

@@ -14,9 +14,10 @@ use axiam_core::models::settings::PasswordPolicy;
 use axiam_core::repository::PasswordHistoryRepository;
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::crypto_gate::HashGate;
-use crate::password::{PasswordVerdict, Peppers};
+use crate::password::Peppers;
 
 // -----------------------------------------------------------------------
 // Violation types
@@ -265,42 +266,32 @@ pub async fn check_history<R: PasswordHistoryRepository>(
 
     let entries = repo.get_recent(tenant_id, user_id, history_count).await?;
 
-    let _permit = gate.acquire().await?;
-    let mut violations = Vec::new();
-    for (idx, entry) in entries.iter().enumerate() {
-        // CPU-bound Argon2 verify runs in spawn_blocking (CQ-B02).
-        let pw_owned = password.to_string();
-        let hash_owned = entry.password_hash.clone();
-        let peppers = peppers.clone();
-        let entry_id = entry.id;
-        let result = tokio::task::spawn_blocking(move || {
-            peppers
-                .verify(&pw_owned, &hash_owned)
-                .map(PasswordVerdict::is_match)
-        })
-        .await
-        .map_err(|e| {
-            AxiamError::Internal(format!("spawn_blocking join error in history check: {e}"))
-        })?;
-        match result {
-            Ok(true) => {
-                violations.push(PolicyViolation::ReusedPassword { position: idx + 1 });
-                // One match is enough — stop early.
-                break;
-            }
-            Ok(false) => continue,
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    %entry_id,
-                    "Error verifying password history entry; skipping"
-                );
-                continue;
+    // One permit for all the verifies, which run together on the blocking pool
+    // (CQ-B02).
+    let password = Zeroizing::new(password.to_owned());
+    let peppers = peppers.clone();
+    gate.run(move || {
+        let mut violations = Vec::new();
+        for (idx, entry) in entries.iter().enumerate() {
+            match peppers.verify(&password, &entry.password_hash) {
+                Ok(verdict) if verdict.is_match() => {
+                    violations.push(PolicyViolation::ReusedPassword { position: idx + 1 });
+                    // One match is enough — stop early.
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        entry_id = %entry.id,
+                        "Error verifying password history entry; skipping"
+                    );
+                }
             }
         }
-    }
-
-    Ok(violations)
+        violations
+    })
+    .await
 }
 
 // -----------------------------------------------------------------------

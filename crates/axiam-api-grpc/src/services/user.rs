@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axiam_auth::config::AuthConfig;
-use axiam_auth::crypto_gate::acquire_hash_permit;
+use axiam_auth::crypto_gate::HashGate;
 use axiam_auth::password::{self, PasswordVerdict};
 use axiam_auth::token::{AUD_M2M, SubjectKind, ValidatedClaims};
 use axiam_authz::AuthorizationEngine;
@@ -538,10 +538,24 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
         // costs what a wrong password costs, and under saturation answers the
         // same UNAVAILABLE — so neither the latency nor the status tells an
         // existing account, or its state, to a caller holding a tenant token.
-        let _permit = acquire_hash_permit(
-            &self.crypto_semaphore,
-            Duration::from_secs(self.auth_config.hash_acquire_timeout_secs),
-        )
+        //
+        // R-06: the permit goes with the work onto the blocking pool, so that a
+        // caller that hangs up does not free it while the hash still runs.
+        // F-06: it ends with the hash; nothing after it is hash work.
+        let peppers = self.auth_config.peppers();
+        let pw_owned = req.password.clone();
+        let hash_owned = user.as_ref().map(|user| user.password_hash.clone());
+        let verdict = HashGate {
+            semaphore: &self.crypto_semaphore,
+            wait: Duration::from_secs(self.auth_config.hash_acquire_timeout_secs),
+        }
+        .run(move || match hash_owned {
+            Some(hash) => peppers.verify(&pw_owned, &hash).map(Some),
+            None => {
+                password::equalising_dummy_verify(&peppers);
+                Ok(None)
+            }
+        })
         .await
         .map_err(|e| match e {
             // A saturated hash gate is transient server capacity, not a client
@@ -552,14 +566,9 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
             // too much" apart from "the server is at capacity".
             AxiamError::ServiceUnavailable(msg) => Status::unavailable(msg),
             other => Status::internal(other.to_string()),
-        })?;
-        let peppers = self.auth_config.peppers();
-        let Some(user) = user else {
-            tokio::task::spawn_blocking(move || password::equalising_dummy_verify(&peppers))
-                .await
-                .map_err(|e| Status::internal(format!("spawn_blocking join error: {e}")))?;
-            // F-06: nothing below is hash work.
-            drop(_permit);
+        })?
+        .map_err(|e| Status::internal(e.to_string()))?;
+        let (Some(user), Some(verdict)) = (user, verdict) else {
             // S2-R1: a locked account costs the write a wrong password costs
             // an unlocked one, so that an account that is never locked, having
             // no password of its own, does not stand out past the threshold.
@@ -580,18 +589,6 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
             .await;
             return Ok(invalid);
         };
-        let pw_owned = req.password.clone();
-        let hash_owned = user.password_hash.clone();
-        let verdict = tokio::task::spawn_blocking(move || peppers.verify(&pw_owned, &hash_owned))
-            .await
-            .map_err(|e| Status::internal(format!("spawn_blocking join error: {e}")))?
-            .map_err(|e| Status::internal(e.to_string()))?;
-        // Release the permit before the lockout write below: `record_failed_login`
-        // is a datastore round-trip, not an Argon2id operation, and holding a
-        // scarce hash permit across it would shrink effective verify concurrency
-        // to the datastore's latency.
-        drop(_permit);
-
         if verdict.is_match() {
             // Item 5 of the 1.1.0 atomicity audit: the lock was checked on the
             // read above, before the verify. Guesses sent together at

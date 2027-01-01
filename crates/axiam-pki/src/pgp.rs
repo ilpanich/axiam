@@ -71,13 +71,12 @@ impl<R: PgpKeyRepository> PgpService<R> {
     pub async fn generate(&self, input: CreatePgpKey) -> AxiamResult<GeneratedPgpKey> {
         let user_id = format!("{} <{}>", input.name, input.email);
 
-        // CPU-bound PGP keygen runs in spawn_blocking behind semaphore (CQ-B02).
-        let _permit =
-            crate::permit::bounded_permit(&self.crypto_semaphore, self.permit_wait).await?;
-
+        // CPU-bound PGP keygen runs on the blocking pool under a permit (CQ-B02).
         let algorithm = input.algorithm.clone();
         let (mut private_key_armored, public_key_armored, fingerprint) =
-            tokio::task::spawn_blocking(
+            crate::permit::run_under_permit(
+                &self.crypto_semaphore,
+                self.permit_wait,
                 move || -> AxiamResult<(Zeroizing<String>, String, String)> {
                     let secret_key = generate_keypair(&algorithm, &user_id)?;
                     let public_key = secret_key.to_public_key();
@@ -99,9 +98,7 @@ impl<R: PgpKeyRepository> PgpService<R> {
                     Ok((private_key_armored, public_key_armored, fingerprint))
                 },
             )
-            .await
-            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
-        drop(_permit);
+            .await?;
 
         // Encrypt private key for storage (only for AuditSigning).
         // Encryption key must be present for non-export keys (SEC-012).
@@ -173,36 +170,37 @@ impl<R: PgpKeyRepository> PgpService<R> {
         let at = Location::pgp_private_key(tenant_id, &signing_key.fingerprint);
         let private_key_armored = self.keyring()?.open(&at, encrypted_pk.as_slice())?;
 
-        // CPU-bound PGP signing runs in spawn_blocking behind semaphore (CQ-B02).
-        let _permit =
-            crate::permit::bounded_permit(&self.crypto_semaphore, self.permit_wait).await?;
-
+        // CPU-bound PGP signing runs on the blocking pool under a permit (CQ-B02).
         // Serialize entries to JSON
         let entry_ids: Vec<Uuid> = entries.iter().map(|e| e.id).collect();
         let entry_ids_clone = entry_ids.clone();
         let data = serde_json::to_vec(&entries)
             .map_err(|e| AxiamError::Crypto(format!("failed to serialize entries: {e}")))?;
 
-        let signed_msg = tokio::task::spawn_blocking(move || -> AxiamResult<String> {
-            let armored = std::str::from_utf8(&private_key_armored)
-                .map_err(|e| AxiamError::Crypto(format!("invalid UTF-8 in private key: {e}")))?;
-            let (secret_key, _) = SignedSecretKey::from_string(armored)
-                .map_err(|e| AxiamError::Crypto(format!("failed to parse private key: {e}")))?;
-            // The decrypted text is wiped as soon as it is parsed.
-            drop(private_key_armored);
+        let signed_msg = crate::permit::run_under_permit(
+            &self.crypto_semaphore,
+            self.permit_wait,
+            move || -> AxiamResult<String> {
+                let armored = std::str::from_utf8(&private_key_armored).map_err(|e| {
+                    AxiamError::Crypto(format!("invalid UTF-8 in private key: {e}"))
+                })?;
+                let (secret_key, _) = SignedSecretKey::from_string(armored)
+                    .map_err(|e| AxiamError::Crypto(format!("failed to parse private key: {e}")))?;
+                // The decrypted text is wiped as soon as it is parsed.
+                drop(private_key_armored);
 
-            let mut msg_builder = MessageBuilder::from_bytes("audit-batch", data);
-            msg_builder.sign(
-                &secret_key.primary_key,
-                Password::default(),
-                HashAlgorithm::Sha256,
-            );
-            msg_builder
-                .to_armored_string(&mut os_rng(), ArmorOptions::default())
-                .map_err(|e| AxiamError::Crypto(format!("failed to sign data: {e}")))
-        })
-        .await
-        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
+                let mut msg_builder = MessageBuilder::from_bytes("audit-batch", data);
+                msg_builder.sign(
+                    &secret_key.primary_key,
+                    Password::default(),
+                    HashAlgorithm::Sha256,
+                );
+                msg_builder
+                    .to_armored_string(&mut os_rng(), ArmorOptions::default())
+                    .map_err(|e| AxiamError::Crypto(format!("failed to sign data: {e}")))
+            },
+        )
+        .await?;
 
         Ok(SignedAuditBatch {
             batch_id: new_id(),

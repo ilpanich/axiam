@@ -2397,6 +2397,14 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   `/usr/share/licenses/axiam-frontend/`, and `axiam-server-<arch>-linux.tar.gz` now holds them beside the binary.
   The label `org.opencontainers.image.licenses` is an SPDX expression of everything in the image, no longer only
   `Apache-2.0`. **Act** if a script expects one file in the tarball or compares the label.
+- **A second factor for changes of sign-in factors.** An account that has an authenticator app, a passkey or a
+  security key proves it as well, beside the password, to add, replace or remove a factor and to link or unlink a
+  provider. A client that does not send `factor_proof` yet gets `403` `step_up_required` with `reason_code`
+  `second_factor` and a message it can show. A person who lost the only factor asks an administrator for a reset.
+  Each such change is mailed (new template kind `sign_in_factor_changed`, schema v170) and ends the account's other
+  sessions and refresh tokens; removing a provider link ends them too. **Act** if you have your own client for
+  these requests ([what to send](../api/federation-account-linking.md#a-second-factor-as-well)), and tell your help
+  desk who may reset MFA. A mail consumer of an earlier release does not know the new kind: upgrade every replica.
 
 ### Who vouches for an email address
 

@@ -53,6 +53,11 @@ pub enum MailType {
     /// make is noticed. Carries when and how it was changed and the display
     /// names of the linked providers; no password, token, link or IP address.
     PasswordChanged,
+    /// A second factor of the account was added or removed, or all of them
+    /// were reset (TA-30). Sent to the account's own address after every
+    /// change, so one its owner did not make is noticed. Carries what was
+    /// changed, when and by whom; no code, token, link or IP address.
+    SignInFactorChanged,
 }
 
 impl MailType {
@@ -75,6 +80,7 @@ impl MailType {
         Self::FederationLinkInvitation,
         Self::FederationUnlinked,
         Self::PasswordChanged,
+        Self::SignInFactorChanged,
     ];
 }
 

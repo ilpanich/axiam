@@ -1320,6 +1320,20 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-30 — Protect changes of sign-in factors
 
+> **EXECUTED (2027-01-01).** On an account with a second factor, adding, replacing or removing one and linking or
+> unlinking a provider takes a proof of a factor (`factor_proof`) beside the password or the sign-in at a provider;
+> without it `403 step_up_required`, `reason_code` `second_factor`. New `POST /api/v1/auth/webauthn/step-up/start`.
+> Each change is mailed (`sign_in_factor_changed`, schema v170) and ends the other sessions and refresh tokens, as
+> does the removal of a provider link, for the whole account: a session does not record its provider. The
+> administrator's reset is the way back. T-34, T-267, T-535 and T-567 amended; the console asks for the factor.
+> Failed before (`factor_change_test`, 10 of 12): `a_session_and_the_password_do_not_replace_totp` (200, not 403),
+> `a_passkey_is_added_…` (201), `a_provider_is_linked_…` (200), `a_factor_change_ends_…` and
+> `removing_a_provider_link_…` (two sessions left), `each_factor_change_is_mailed_…` (no mail),
+> `wrong_factor_codes_lock_…`, `a_directory_account_…`, `a_federated_account_…` (400), `the_proof_of_a_passkey_…` (404).
+> **Not foreseen.** The offer to link at a sign-in took a session of one factor. Federated
+> accounts could not change their factors and directory accounts not remove one; now they can. N-048 is open: a proof for `/account/delete` breaks clients
+> and could keep a person who cannot give it from an erasure, so it needs a decision.
+
 **Origin:** NIST SP 800-63B-4 §4, ASVS 6.3.7, 7.4.3, 7.5.1. **Where:** axiam. **Size:** M. **Model:** Opus (recovery and lock-out must be thought through).
 
 **Do:** Mail the account when a factor is added or removed. Require an existing factor, not only the password, to add or replace one, and to link a provider; keep the administrator's reset as the way out. End other sessions after a factor change or offer it, and end sessions and refresh tokens when a provider link is removed.

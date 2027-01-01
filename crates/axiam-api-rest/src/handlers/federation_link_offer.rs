@@ -54,6 +54,7 @@ use axiam_core::repository::{
     OrganizationRepository, SessionRepository, TenantRepository, UserRepository,
 };
 use axiam_federation::error::{FederationError, LinkCandidate};
+use axiam_oauth2::acr::{Acr, acr_for};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use surrealdb::Connection;
@@ -66,12 +67,12 @@ use crate::extractors::client_info::client_ip;
 use crate::read_or_return;
 use crate::state::AppState;
 
+use super::factor_proof::{self, FactorProof, SentProof, has_factor};
 use super::federation::random_base64url;
 use super::federation_account_links::{
     FederationLinkResultResponse, MANAGED_BY_PROVIDER, bind_identity, external_account,
     is_federated_only, is_managed, linked_response, managed_by_provider,
 };
-use super::federation_link_step_up::require_link_step_up;
 use super::federation_login::{
     EffectiveProvider, browser_binding_for_start, redirect_with_link_offer,
     require_browser_binding, require_deployment_spa_origin, resolve_config_for_login,
@@ -188,6 +189,10 @@ pub struct CompleteLinkOfferRequest {
     /// for an account without one.
     #[serde(default)]
     pub step_up_token: Option<String>,
+    /// Proof of a second factor of the account. Required with either proof when
+    /// it has one.
+    #[serde(default)]
+    pub factor_proof: Option<FactorProof>,
 }
 
 impl std::fmt::Debug for CompleteLinkOfferRequest {
@@ -544,7 +549,8 @@ async fn spend<C: Connection + Clone>(
 }
 
 /// Whether the caller's session comes from a complete sign-in made after the
-/// offer, with a credential of the account itself. A refresh keeps both values.
+/// offer, with a credential of the account itself. On an account with a second
+/// factor it must have proven two (TA-30). A refresh keeps all these values.
 async fn signed_in_since<C: Connection + Clone>(
     state: &AppState<C>,
     user: &AuthenticatedUser,
@@ -558,7 +564,8 @@ async fn signed_in_since<C: Connection + Clone>(
         Ok(session) => Ok(session.user_id == user.user_id
             && session.authenticated_at >= offer.created_at
             && !session.amr.is_empty()
-            && !session.amr.contains(&Amr::Fed)),
+            && !session.amr.contains(&Amr::Fed)
+            && (acr_for(&session.amr) == Acr::MultiFactor || !has_factor(state, user).await?)),
         Err(AxiamError::NotFound { .. }) => Ok(false),
         Err(e) => Err(e.into()),
     }
@@ -583,7 +590,8 @@ async fn signed_in_since<C: Connection + Clone>(
          is wrong"),
         (status = 403, description = "`step_up_required` with `reason_code` `current_password`: \
          send the current password. `step_up_required` without one: confirm by a new sign-in at \
-         a linked provider. `step_up_unavailable`: neither is possible, or, with `reason_code` \
+         a linked provider. `step_up_required` with `reason_code` `second_factor`: send \
+         `factor_proof` as well. `step_up_unavailable`: neither is possible, or, with `reason_code` \
          `managed_by_provider`, only an administrator changes the account's providers. The offer \
          stays"),
         (status = 409, description = "`reason_code` `signed_in_to_another_account`: the session is \
@@ -640,11 +648,14 @@ pub async fn complete_offer<C: Connection + Clone>(
             refused("step_up").await;
             return Ok(current_password_required());
         }
-        if let Err(e) = require_link_step_up(
+        if let Err(e) = factor_proof::require(
             &state,
             &user,
-            password,
-            step_up_token,
+            SentProof {
+                current_password: password,
+                step_up_token,
+                factor_proof: b.factor_proof.as_ref(),
+            },
             "link a sign-in provider",
         )
         .await

@@ -36,11 +36,14 @@ password: `reset_mail`, `verify_email_first` or `administrator`. `managed` is
   "redirect_uri": "https://console.example/auth/sso/callback",
   "current_password": "…",
   "step_up_token": "…",
+  "factor_proof": { "totp_code": "…" },
   "invitation_token": "…"
 }
 ```
 
-`current_password` or `step_up_token`, not both.
+`current_password` or `step_up_token`, not both. An account that has a second
+factor sends `factor_proof` beside it, see
+[below](#a-second-factor-as-well).
 
 - `current_password` is checked before anything is stored or any provider is
   contacted: `400` when missing, `401` when wrong. A directory account's is
@@ -86,8 +89,12 @@ A sign-in completion (`/api/v1/auth/federation/oidc/callback`,
 `/oauth2/callback`) refuses a link state, and `complete` refuses a sign-in state.
 
 `DELETE` takes `{ "current_password": "…" }` or `{ "step_up_token": "…" }` (the
-same step-up as `start`) and mails the account
-holder. It answers `404` for a link that is not the caller's and `409` when it
+same step-up as `start`, with `factor_proof` for an account that has a second
+factor) and mails the account holder. A session does not record the provider it
+came through, so the removal ends every other session of the account and its
+OAuth2 refresh tokens, and keeps the one that asked. An administrator's removal
+(`DELETE /api/v1/federation-links/{id}`) ends them all. `500` means that the
+link is gone but ending them failed. It answers `404` for a link that is not the caller's and `409` when it
 is the account's last way in (no chosen password, no other link, no directory
 binding, no passkey); both are checked before the password.
 
@@ -101,7 +108,8 @@ at a provider it is **already linked to**.
 `step-up/complete` takes `{ "state": "…", "code": "…" }` from the same browser
 and session and answers `{ "step_up_token": "…", "expires_in_secs": 300 }`. The
 token takes the place of `current_password` on **one** `start`, `native` or
-`DELETE`. It belongs to the session (a refresh keeps it) and to the link it was
+`DELETE`, or on one [change of a second factor](#changing-second-factors). It
+belongs to the session (a refresh keeps it) and to the link it was
 proven with; `401` when it is unknown, spent or expired.
 
 The provider must return the linked identity (`401` otherwise) and an
@@ -131,6 +139,67 @@ can confirm the change. The state of a step-up is refused by `complete` and by
 every sign-in, and the other way round. During a rolling upgrade, a server of
 release 1.7.1 refuses the state of a step-up and of a native start too: start
 again.
+
+### A second factor as well
+
+Since release 1.10.0 a session and the password (or the new sign-in at a
+provider) are not enough on an account that has an authenticator app, a passkey
+or a security key. `start`, `native`, `DELETE`, `offer/complete` and the older
+pairs below then need `factor_proof`, one of:
+
+```json
+{ "totp_code": "123456" }
+{ "state_token": "…", "response": { "id": "…", "type": "public-key", "response": {} } }
+```
+
+For a passkey or security key, `POST /api/v1/auth/webauthn/step-up/start`
+(console sign-in, no body) answers `{ "challenge": {…}, "state_token": "…" }`;
+run `navigator.credentials.get()` with the challenge and send the result as
+`response`. It opens no session.
+
+Without the proof the answer is
+
+```json
+{
+  "error": "step_up_required",
+  "reason_code": "second_factor",
+  "message": "This account has a second factor. Confirm this change with a code from your authenticator app, or with your passkey or security key. If you no longer have it, an administrator can reset it for you."
+}
+```
+
+with status `403`. It comes before the password is checked and before a
+`step_up_token` is spent, so send the same request again with the proof. A proof
+of both kinds, or half of one, is `400`. A wrong, used or expired one is `401`; wrong
+codes count towards the lockout as at sign-in. Every proof works once, also the
+code that the person signed in with: wait for the next. A `step_up_token` sent
+with a wrong proof is spent.
+
+An account without a second factor is asked for nothing more than before.
+
+### Changing second factors
+
+`POST /api/v1/auth/mfa/confirm`, `POST /api/v1/auth/webauthn/register/finish`,
+`DELETE /api/v1/users/{own id}/mfa-methods/{method_id}` and
+`POST /api/v1/users/{own id}/reset-mfa` take the same fields with the same
+answers: `current_password`, or `step_up_token` for an account without a
+password, and `factor_proof` when the account has a factor. In `mfa/confirm`,
+`totp_code` is the code of the **new** app and `factor_proof` is of a factor the
+account already has; a mistyped new code spends neither. Each change mails the
+account and ends its other sessions and OAuth2 refresh tokens.
+
+What an account can send as the first proof:
+
+| Account | First proof |
+|---|---|
+| with a password of its own | `current_password` |
+| of a directory | `current_password`, the directory one, checked by the directory |
+| without a password, linked to a provider with `can_step_up: true` | `step_up_token` |
+| without a password, other providers only (`step_up_unavailable`) | none: set a password with *Forgot password* where the [administrator guide](../admin/federation-account-linking.md#an-account-without-a-password-of-its-own) says that it works, or ask an administrator |
+| without a password, [managed](#managed-accounts) by its provider | none: an administrator |
+
+A person who lost the only factor asks an administrator for
+`POST /api/v1/users/{user_id}/reset-mfa` (`users:admin`), which needs no proof of
+it, and sets up a new one at or after the next sign-in.
 
 ### Managed accounts
 
@@ -199,7 +268,7 @@ is checked; new code should send it. Once every app does, an operator can set
 `AXIAM__AUTH__REQUIRE_NATIVE_LINK_STATE=true`, and a request without it is
 answered `400`.
 
-`step_up_token` in place of `current_password`, as above.
+`step_up_token` in place of `current_password`, and `factor_proof`, as above.
 
 For an app that signs in with Google, Apple or Facebook Limited Login: the ID
 token is verified exactly as for [native sign-in](native-sign-in.md) — the
@@ -269,8 +338,8 @@ scope. Show the person who is about to be linked.
 also when it is gone already.
 
 **`offer/complete`** (console sign-in) takes
-`{ "offer": "…", "current_password": "…", "step_up_token": "…" }`, normally the
-offer alone, and answers as `complete` of the browser link:
+`{ "offer": "…", "current_password": "…", "step_up_token": "…", "factor_proof": {…} }`,
+normally the offer alone, and answers as `complete` of the browser link:
 `{ "link": {...}, "already_linked": false }`. The session must be the account's
 own and come from a complete sign-in made after the offer: password, OPAQUE,
 directory or passkey, with the second factor where one is asked for. A `202` or
@@ -283,6 +352,7 @@ sign-in.
 | `409`, `reason_code` `signed_in_to_another_account` | the session is not the account's | stays |
 | `403` `step_up_required`, `reason_code` `current_password` | the session is older than the offer or comes from a provider: send `current_password` | stays |
 | `403` `step_up_required`, no `reason_code` | the same, for an account without a password: [step up](#step-up-at-a-linked-provider) and send `step_up_token` | stays |
+| `403` `step_up_required`, `reason_code` `second_factor` | one of these proofs was sent, and the account also has a [second factor](#a-second-factor-as-well): send the proof again with `factor_proof`. A sign-in that took no second factor, on an account that has one by now, is asked for a proof first too | stays |
 | `403` `step_up_unavailable` | the same, and no linked provider can prove a new sign-in | stays |
 | `403` `step_up_unavailable`, `reason_code` `managed_by_provider` | a [provider manages the account](#managed-accounts) | stays |
 | `400`, or `401` without `reason_code` | the proof is of the wrong kind, or wrong. Wrong passwords count towards the lockout | stays |
@@ -294,8 +364,8 @@ exchange make no offer.
 
 ## The legacy authenticated pair
 
-This pair and the SAML one below take a password only: an account without one
-gets the `403` above.
+This pair and the SAML one below take a password only, and `factor_proof` for an
+account with a second factor: an account without a password gets the `403` above.
 
 `POST /api/v1/federation/oidc/authorize` and `/callback` (authenticated) used to
 provision or link the **provider's** account regardless of who called them. They

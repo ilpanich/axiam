@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { StrictMode } from "react";
 import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { apiMock, res } from "@/test/apiMock";
 
 vi.mock("@/lib/api", () => ({ default: apiMock }));
@@ -13,7 +14,7 @@ vi.mock("react-router", async (importOriginal) => {
 
 import { SsoCallbackPage } from "./SsoCallbackPage";
 import { renderWithProviders } from "@/test/renderWithProviders";
-import { useAuthStore } from "@/stores/auth";
+import { useAuthStore, type AuthUser } from "@/stores/auth";
 import { rememberPendingSso } from "@/services/ssoLogin";
 import { rememberPendingStepUp } from "@/services/federationLinks";
 import { readLinkOffer, rememberLinkOffer } from "@/services/linkOffer";
@@ -176,6 +177,39 @@ describe("SsoCallbackPage — a link offer", () => {
     ]);
     expect(storedText()).not.toContain("proof-token");
     expect(readLinkOffer()).toBeNull();
+  });
+
+  it("asks for the second factor and repeats the link with the same token (TA-30)", async () => {
+    const answer = apiMock.get.getMockImplementation()!;
+    apiMock.get.mockImplementation((url: string) =>
+      url.endsWith("/mfa-methods")
+        ? Promise.resolve(res([{ method_id: "m1", method_type: "Totp" }]))
+        : answer(url),
+    );
+    useAuthStore.setState({ user: { id: "u1" } as AuthUser });
+    apiMock.post.mockImplementation((url: string, body?: { factor_proof?: unknown }) => {
+      if (url === STEP_UP) {
+        return Promise.resolve(res({ step_up_token: "proof-token", expires_in_secs: 300 }));
+      }
+      if (url === OFFER_URL) return Promise.resolve(res(offerInfo));
+      return body?.factor_proof
+        ? Promise.resolve(linked)
+        : Promise.reject(
+            refusal(403, { error: "step_up_required", reason_code: "second_factor", message: "x" }),
+          );
+    });
+    returnFromStepUp("code=c&state=step");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Confirm with your second factor to link GitHub to your account.",
+    );
+    await userEvent.type(await screen.findByLabelText("Code from your authenticator app"), "111222");
+    await userEvent.click(screen.getByRole("button", { name: "Link GitHub" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(HOP.returnTo));
+    expect(apiMock.post).toHaveBeenCalledWith(COMPLETE_URL, {
+      offer: OFFER,
+      step_up_token: "proof-token",
+      factor_proof: { totp_code: "111222" },
+    });
   });
 
   it.each([

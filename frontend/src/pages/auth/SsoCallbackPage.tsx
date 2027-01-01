@@ -9,6 +9,7 @@ import {
   withReachableTenantSelected,
 } from "@/lib/fetchCurrentUser";
 import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
+import { useSecondFactor } from "@/components/auth/useSecondFactor";
 import { useLinkOfferEnd } from "@/components/federation/useLinkOfferEnd";
 import {
   parseOfferToken,
@@ -33,7 +34,12 @@ import {
   takePendingStepUp,
   type StepUpAction,
 } from "@/services/federationLinks";
-import { finishStepUp, stepUpReasonMessage } from "@/services/federationStepUp";
+import {
+  finishStepUp,
+  stepUpReasonMessage,
+  type StepUpOutcome,
+} from "@/services/federationStepUp";
+import type { FactorProof } from "@/services/factorProof";
 
 /**
  * Where the browser lands after an identity provider is done with it.
@@ -100,6 +106,10 @@ export function SsoCallbackPage() {
   const [isStepUp, setIsStepUp] = useState(false);
   // A failed step-up worth another try: the action to offer again.
   const [retry, setRetry] = useState<StepUpAction | null>(null);
+  // TA-30: the change also needs a second factor; the token is not spent yet.
+  const [factorAsked, setFactorAsked] = useState<
+    ((proof: FactorProof) => Promise<void>) | null
+  >(null);
   // Focus moves to the failure, which is all the page then has to say.
   const errorRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -124,20 +134,28 @@ export function SsoCallbackPage() {
         window.history.replaceState(null, "", window.location.pathname);
         setIsLinkArrival(true);
         setIsStepUp(true);
-        const outcome = await finishStepUp(pendingStepUp, searchParams, configId);
-        if (outcome.kind === "offer") {
-          linkOfferEnd.settle(outcome.result, null);
-        } else if (outcome.kind === "link") {
-          window.location.assign(outcome.authorizeUrl);
-        } else if (outcome.kind === "unlinked") {
-          navigate("/profile", {
-            replace: true,
-            state: { unlinkedProvider: outcome.providerName },
-          });
-        } else {
-          setRetry(outcome.canRetry ? pendingStepUp.action : null);
-          setError(outcome.message);
-        }
+        const settle = (outcome: StepUpOutcome) => {
+          setFactorAsked(null);
+          if (outcome.kind === "offer") {
+            linkOfferEnd.settle(outcome.result, null);
+          } else if (outcome.kind === "link") {
+            window.location.assign(outcome.authorizeUrl);
+          } else if (outcome.kind === "factors") {
+            navigate("/profile/mfa", { replace: true });
+          } else if (outcome.kind === "second_factor") {
+            const { submit } = outcome;
+            setFactorAsked(() => async (proof: FactorProof) => settle(await submit(proof)));
+          } else if (outcome.kind === "unlinked") {
+            navigate("/profile", {
+              replace: true,
+              state: { unlinkedProvider: outcome.providerName },
+            });
+          } else {
+            setRetry(outcome.canRetry ? pendingStepUp.action : null);
+            setError(outcome.message);
+          }
+        };
+        settle(await finishStepUp(pendingStepUp, searchParams, configId));
       };
       void confirm();
       return;
@@ -288,6 +306,14 @@ export function SsoCallbackPage() {
 
   if (linkOfferEnd.view) return linkOfferEnd.view;
 
+  if (factorAsked) {
+    return (
+      <PublicLayout>
+        <SecondFactorForm onProof={factorAsked} />
+      </PublicLayout>
+    );
+  }
+
   if (!error) {
     return (
       <PublicLayout>
@@ -318,7 +344,10 @@ export function SsoCallbackPage() {
       </div>
       {retry && (
         <Button asChild className="mb-2 w-full">
-          <Link to="/profile" state={{ retryStepUp: retry }}>
+          <Link
+            to={retry.kind === "factors" ? "/profile/mfa" : "/profile"}
+            state={{ retryStepUp: retry }}
+          >
             Try again
           </Link>
         </Button>
@@ -331,6 +360,47 @@ export function SsoCallbackPage() {
         )}
       </Button>
     </PublicLayout>
+  );
+}
+
+/** Asks for the second factor a change of the linked providers needs (TA-30). */
+function SecondFactorForm({ onProof }: { onProof: (proof: FactorProof) => Promise<void> }) {
+  const factor = useSecondFactor({ id: "step_up_second_factor" });
+  const [failure, setFailure] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setFailure(null);
+        setSending(true);
+        try {
+          const proof = await factor.collect();
+          if (proof) await onProof(proof);
+        } catch (err) {
+          setFailure(factor.failure(err) ?? getApiErrorMessage(err));
+        } finally {
+          setSending(false);
+        }
+      }}
+    >
+      <p role="status" className="text-sm text-foreground">
+        Your account has a second factor. Confirm this change with it.
+      </p>
+      {factor.field}
+      {failure && (
+        <p role="alert" className="text-sm text-destructive">
+          {failure}
+        </p>
+      )}
+      <Button type="submit" className="w-full" disabled={sending || !factor.needed}>
+        Confirm
+      </Button>
+      <Button asChild className="w-full" variant="outline">
+        <Link to="/profile">Back to your profile</Link>
+      </Button>
+    </form>
   );
 }
 

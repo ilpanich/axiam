@@ -6,6 +6,7 @@ import type {
   AuthenticationResponseJSON,
 } from "@simplewebauthn/browser";
 import api from "@/lib/api";
+import type { AccountProof, FactorProof } from "@/services/factorProof";
 
 /**
  * WebAuthn (passkey / security key) API client — C1/C2.
@@ -195,10 +196,10 @@ export const webauthnService = {
     name: string,
     kind: AuthenticatorKind,
     /**
-     * Step-up (SB-08): required by the server when the account already holds
-     * a confirmed factor, so a session alone cannot add a passkey beside it.
+     * Step-up (SB-08, TA-30): a session alone cannot add a passkey, and beside
+     * another factor the password alone cannot either.
      */
-    currentPassword?: string,
+    proof?: AccountProof,
   ): Promise<void> {
     const { data } = await api.post<StartRegistrationDto>(
       "/api/v1/auth/webauthn/register/start",
@@ -220,8 +221,20 @@ export const webauthnService = {
       state_token: data.state_token,
       credential_name: name,
       response,
-      ...(currentPassword ? { current_password: currentPassword } : {}),
+      ...proof,
     });
+  },
+
+  /**
+   * Prove a passkey or security key of the signed-in account, for a request
+   * that changes how the account is signed into (TA-30). Opens no session.
+   */
+  async proveFactor(): Promise<FactorProof> {
+    const { data } = await api.post<StartAuthenticationDto>(
+      "/api/v1/auth/webauthn/step-up/start",
+    );
+    const response = await startAuthentication({ optionsJSON: data.challenge.publicKey });
+    return { state_token: data.state_token, response };
   },
 
   /**

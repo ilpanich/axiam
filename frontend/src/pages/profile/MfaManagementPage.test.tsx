@@ -11,6 +11,7 @@ vi.mock("@/lib/api", () => ({ default: apiMock }));
 // gets tested. The ceremony's *contract* with the server is covered by
 // services/webauthn.test.ts.
 const registerMock = vi.fn();
+const proveMock = vi.fn();
 let webauthnSupported = true;
 vi.mock("@/services/webauthn", async () => {
   const actual = await vi.importActual<typeof import("@/services/webauthn")>(
@@ -19,12 +20,16 @@ vi.mock("@/services/webauthn", async () => {
   return {
     ...actual,
     isWebauthnSupported: () => webauthnSupported,
-    webauthnService: { register: (...a: unknown[]) => registerMock(...a) },
+    webauthnService: {
+      register: (...a: unknown[]) => registerMock(...a),
+      proveFactor: () => proveMock(),
+    },
   };
 });
 
 import { MfaManagementPage } from "./MfaManagementPage";
 import { renderWithProviders } from "@/test/renderWithProviders";
+import { dropStepUpToken, heldStepUpToken, holdStepUpToken } from "@/services/factorProof";
 import { useAuthStore, type AuthUser } from "@/stores/auth";
 
 const user: AuthUser = {
@@ -36,6 +41,20 @@ const user: AuthUser = {
   tenantSlug: "acme",
   orgSlug: "acme-org",
 };
+
+const CODE = "Code from your authenticator app";
+/** Most answers are for the MFA methods; the linked providers are `linked`. */
+const answerGet = (found: unknown, linked: unknown = { links: [], providers: [] }) =>
+  apiMock.get.mockImplementation((url: string) =>
+    Promise.resolve(res(url.endsWith("/federation-links") ? linked : found)),
+  );
+const refused = (status: number, data: object) =>
+  Object.assign(new Error(String(status)), { isAxiosError: true, response: { status, data } });
+const SECOND_FACTOR = refused(403, {
+  error: "step_up_required",
+  reason_code: "second_factor",
+  message: "This account has a second factor.",
+});
 
 const methods = [
   { method_id: "m1", method_type: "Totp", name: "Phone authenticator", created_at: "2026-01-01T00:00:00Z" },
@@ -75,8 +94,7 @@ afterEach(() => {
 
 describe("MfaManagementPage", () => {
   it("shows the signature algorithm of a passkey that records one", async () => {
-    apiMock.get.mockResolvedValue(
-      res([
+    answerGet([
         ...methods,
         {
           method_id: "m2",
@@ -85,14 +103,13 @@ describe("MfaManagementPage", () => {
           created_at: "2026-01-01T00:00:00Z",
           algorithm: "ES256",
         },
-      ]),
-    );
+      ]);
     renderWithProviders(<MfaManagementPage />);
     expect(await screen.findByText("ES256")).toBeInTheDocument();
   });
 
   it("renders registered MFA methods", async () => {
-    apiMock.get.mockResolvedValue(res(methods));
+    answerGet(methods);
     renderWithProviders(<MfaManagementPage />);
     expect(await screen.findByText("Phone authenticator")).toBeInTheDocument();
     expect(screen.getByText("TOTP")).toBeInTheDocument();
@@ -100,7 +117,7 @@ describe("MfaManagementPage", () => {
   });
 
   it("shows the empty state when there are no methods", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     renderWithProviders(<MfaManagementPage />);
     expect(
       await screen.findByText(/No MFA methods registered/)
@@ -108,7 +125,7 @@ describe("MfaManagementPage", () => {
   });
 
   it("starts TOTP setup, opens the dialog, and confirms with a valid code", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     apiMock.post.mockImplementation((url: string) => {
       if (url === "/api/v1/auth/mfa/enroll") {
         return Promise.resolve(
@@ -144,7 +161,7 @@ describe("MfaManagementPage", () => {
   });
 
   it("shows an error alert when starting TOTP setup fails", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     apiMock.post.mockRejectedValue(new Error("network down"));
     renderWithProviders(<MfaManagementPage />);
     await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
@@ -157,7 +174,7 @@ describe("MfaManagementPage", () => {
   });
 
   it("surfaces a confirm error inside the dialog and keeps it open", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     apiMock.post.mockImplementation((url: string) => {
       if (url === "/api/v1/auth/mfa/enroll") {
         return Promise.resolve(
@@ -165,7 +182,10 @@ describe("MfaManagementPage", () => {
         );
       }
       if (url === "/api/v1/auth/mfa/confirm") {
-        return Promise.reject({ response: { data: { message: "Invalid code." } } });
+        return Promise.reject({
+          isAxiosError: true,
+          response: { data: { message: "Invalid code." } },
+        });
       }
       return Promise.reject(new Error("unexpected " + url));
     });
@@ -187,7 +207,7 @@ describe("MfaManagementPage", () => {
   // redaction. The TOTP enrolment dialog carries a shared secret, so a body
   // echoing it would have put that secret on screen.
   it("redacts a credential echoed in the confirm error", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     apiMock.post.mockImplementation((url: string) => {
       if (url === "/api/v1/auth/mfa/enroll") {
         return Promise.resolve(
@@ -196,6 +216,7 @@ describe("MfaManagementPage", () => {
       }
       if (url === "/api/v1/auth/mfa/confirm") {
         return Promise.reject({
+          isAxiosError: true,
           response: { data: { message: 'rejected {"secret":"SECRETXYZ"}' } },
         });
       }
@@ -216,7 +237,7 @@ describe("MfaManagementPage", () => {
   });
 
   it("closes the TOTP dialog via Cancel and clears state", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     apiMock.post.mockResolvedValue(
       res({ secret_base32: "SECRET2", totp_uri: "otpauth://totp/test3" })
     );
@@ -232,23 +253,34 @@ describe("MfaManagementPage", () => {
 
   // SB-08: removing a factor from one's own account carries the step-up.
   it("deletes an MFA method after confirmation, with the current password", async () => {
-    apiMock.get.mockResolvedValue(res(methods));
+    answerGet(methods);
     apiMock.delete.mockResolvedValue(res(undefined));
     renderWithProviders(<MfaManagementPage />);
     await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(await screen.findByRole("button", { name: "Remove Phone authenticator" }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/Remove "Phone authenticator"/)).toBeInTheDocument();
+    // TA-30: not without the factor the account has; the field is on the page.
     await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    expect(
+      await within(dialog).findByText("Enter a code from your authenticator app."),
+    ).toBeInTheDocument();
+    expect(apiMock.delete).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await userEvent.type(screen.getByLabelText(CODE), "111222");
+    await userEvent.click(screen.getByRole("button", { name: "Remove Phone authenticator" }));
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }),
+    );
     await waitFor(() =>
       expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/users/u1/mfa-methods/m1", {
-        data: { current_password: "pw-123" },
+        data: { current_password: "pw-123", factor_proof: { totp_code: "111222" } },
       })
     );
   });
 
   it("does not send a delete without the current password (SB-08)", async () => {
-    apiMock.get.mockResolvedValue(res(methods));
+    answerGet(methods);
     renderWithProviders(<MfaManagementPage />);
     await userEvent.click(await screen.findByRole("button", { name: "Remove Phone authenticator" }));
     const dialog = screen.getByRole("dialog");
@@ -263,7 +295,7 @@ describe("MfaManagementPage", () => {
   // shown before any factor exists (rewritten from "asks for no password
   // while the account has no factor", which pinned the old behaviour).
   it("asks for the current password for the first factor too (H1)", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     apiMock.post.mockImplementation((url: string) => {
       if (url === "/api/v1/auth/mfa/enroll") {
         return Promise.resolve(
@@ -290,7 +322,7 @@ describe("MfaManagementPage", () => {
   });
 
   it("clears the current password when the server refuses the change (H1)", async () => {
-    apiMock.get.mockResolvedValue(res(methods));
+    answerGet(methods);
     apiMock.delete.mockRejectedValue(
       Object.assign(new Error("401"), {
         isAxiosError: true,
@@ -300,6 +332,7 @@ describe("MfaManagementPage", () => {
     renderWithProviders(<MfaManagementPage />);
     const field = await screen.findByLabelText("Current password");
     await userEvent.type(field, "wrong-pw");
+    await userEvent.type(await screen.findByLabelText(CODE), "111222");
     await userEvent.click(screen.getByRole("button", { name: "Remove Phone authenticator" }));
     const dialog = screen.getByRole("dialog");
     await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
@@ -307,8 +340,8 @@ describe("MfaManagementPage", () => {
     await waitFor(() => expect(screen.getByLabelText("Current password")).toHaveValue(""));
   });
 
-  it("replaces the authenticator only with the current password (SB-08)", async () => {
-    apiMock.get.mockResolvedValue(res(methods));
+  it("replaces the authenticator only with the password and the present one (SB-08, TA-30)", async () => {
+    answerGet(methods);
     apiMock.post.mockImplementation((url: string) => {
       if (url === "/api/v1/auth/mfa/enroll") {
         return Promise.resolve(
@@ -332,18 +365,85 @@ describe("MfaManagementPage", () => {
     await userEvent.type(screen.getByLabelText("Current password"), "pw-123");
     await userEvent.click(screen.getByRole("button", { name: "Set up TOTP Authenticator" }));
     const dialog = await screen.findByRole("dialog");
+    // The dialog moves the focus to the new code as it opens.
+    await waitFor(() => expect(within(dialog).getByLabelText("Verification Code")).toHaveFocus());
     await userEvent.type(within(dialog).getByLabelText("Verification Code"), "123456");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    expect(
+      await within(dialog).findByText("Enter a code from your authenticator app."),
+    ).toBeInTheDocument();
+    expect(apiMock.post).not.toHaveBeenCalledWith("/api/v1/auth/mfa/confirm", expect.anything());
+    await userEvent.type(within(dialog).getByLabelText(CODE), "111222");
     await userEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
     await waitFor(() =>
       expect(apiMock.post).toHaveBeenCalledWith("/api/v1/auth/mfa/confirm", {
         totp_code: "123456",
         current_password: "pw-123",
+        factor_proof: { totp_code: "111222" },
       })
     );
   });
 
+  it("keeps the password and asks for the factor when the server wants it (TA-30)", async () => {
+    // The factor was added elsewhere: this page did not know of it.
+    answerGet([]);
+    registerMock.mockRejectedValue(SECOND_FACTOR);
+    renderWithProviders(<MfaManagementPage />);
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
+    expect(screen.queryByLabelText(CODE)).toBeNull();
+    answerGet(methods);
+    await userEvent.click(await screen.findByRole("button", { name: /add a passkey/i }));
+    expect(await screen.findByLabelText(CODE)).toBeInTheDocument();
+    expect(screen.getByText("This account has a second factor.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Current password")).toHaveValue("pw-123");
+  });
+
+  describe("an account without a password (TA-30)", () => {
+    const linked = {
+      links: [{ id: "l1", provider_name: "Okta", can_step_up: true }],
+      providers: [],
+      step_up: "provider",
+    };
+    afterEach(dropStepUpToken);
+
+    it("offers a new sign-in at the provider in place of the password", async () => {
+      answerGet(methods, linked);
+      renderWithProviders(<MfaManagementPage />);
+      expect(await screen.findByRole("button", { name: /Okta/ })).toBeInTheDocument();
+      expect(screen.queryByLabelText("Current password")).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: /add a passkey/i }));
+      expect(await screen.findByText(/Confirm that it is you before/)).toBeInTheDocument();
+      expect(registerMock).not.toHaveBeenCalled();
+    });
+
+    it("sends the held token once, with the factor", async () => {
+      answerGet(methods, linked);
+      holdStepUpToken("step-up", 300);
+      registerMock.mockResolvedValue(undefined);
+      renderWithProviders(<MfaManagementPage />);
+      expect(await screen.findByText(/You signed in again/)).toBeInTheDocument();
+      await userEvent.type(await screen.findByLabelText(CODE), "111222");
+      await userEvent.click(screen.getByRole("button", { name: /add a passkey/i }));
+      await waitFor(() =>
+        expect(registerMock).toHaveBeenCalledWith("Passkey", "platform", {
+          step_up_token: "step-up",
+          factor_proof: { totp_code: "111222" },
+        }),
+      );
+      await waitFor(() => expect(heldStepUpToken()).toBeNull());
+      expect(await screen.findByRole("button", { name: /Okta/ })).toBeInTheDocument();
+    });
+
+    it("says what to do when no provider can confirm", async () => {
+      answerGet(methods, { ...linked, step_up: "unavailable", first_password: "administrator" });
+      renderWithProviders(<MfaManagementPage />);
+      expect(await screen.findByText(/administrator/i, { selector: "[role=status]" })).toBeInTheDocument();
+      expect(screen.queryByLabelText("Current password")).toBeNull();
+    });
+  });
+
   it("closes the delete confirm dialog on cancel without deleting", async () => {
-    apiMock.get.mockResolvedValue(res(methods));
+    answerGet(methods);
     renderWithProviders(<MfaManagementPage />);
     await userEvent.click(await screen.findByRole("button", { name: "Remove Phone authenticator" }));
     const dialog = screen.getByRole("dialog");
@@ -353,7 +453,7 @@ describe("MfaManagementPage", () => {
   });
 
   it("no longer advertises passkeys as unavailable (C1)", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     renderWithProviders(<MfaManagementPage />);
 
     await screen.findByText("Passkeys & security keys");
@@ -370,7 +470,7 @@ describe("MfaManagementPage", () => {
 
 describe("MfaManagementPage — passkeys (C1)", () => {
   it("offers both enrolment flows when the browser supports WebAuthn", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     renderWithProviders(<MfaManagementPage />);
 
     expect(
@@ -383,7 +483,7 @@ describe("MfaManagementPage — passkeys (C1)", () => {
 
   it("hides the buttons and explains why on an unsupported browser", async () => {
     webauthnSupported = false;
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     renderWithProviders(<MfaManagementPage />);
 
     expect(
@@ -395,7 +495,7 @@ describe("MfaManagementPage — passkeys (C1)", () => {
   });
 
   it("registers a platform authenticator when 'Add a passkey' is used", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     registerMock.mockResolvedValue(undefined);
     renderWithProviders(<MfaManagementPage />);
 
@@ -406,14 +506,14 @@ describe("MfaManagementPage — passkeys (C1)", () => {
     );
 
     await waitFor(() =>
-      expect(registerMock).toHaveBeenCalledWith("Passkey", "platform", "pw-123"),
+      expect(registerMock).toHaveBeenCalledWith("Passkey", "platform", { current_password: "pw-123" }),
     );
   });
 
   // F-03: every account has a password to type here, a directory account its
   // directory one, so an empty field is never sent.
   it("does not register a first passkey without the current password", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     renderWithProviders(<MfaManagementPage />);
 
     await userEvent.click(
@@ -425,7 +525,7 @@ describe("MfaManagementPage — passkeys (C1)", () => {
   });
 
   it("registers a cross-platform authenticator for a security key", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     registerMock.mockResolvedValue(undefined);
     renderWithProviders(<MfaManagementPage />);
 
@@ -435,22 +535,24 @@ describe("MfaManagementPage — passkeys (C1)", () => {
     );
 
     await waitFor(() =>
-      expect(registerMock).toHaveBeenCalledWith("Security key", "cross-platform", "pw-123"),
+      expect(registerMock).toHaveBeenCalledWith("Security key", "cross-platform", {
+        current_password: "pw-123",
+      }),
     );
   });
 
   it("numbers additional credentials so they can be told apart later", async () => {
-    apiMock.get.mockResolvedValue(
-      res([
+    answerGet([
         { method_id: "m1", method_type: "Totp", name: "Phone", created_at: "2026-01-01T00:00:00Z" },
         { method_id: "m2", method_type: "Passkey", name: "Passkey", created_at: "2026-01-01T00:00:00Z" },
-      ]),
-    );
+      ]);
     registerMock.mockResolvedValue(undefined);
     renderWithProviders(<MfaManagementPage />);
 
-    // SB-08: the account already holds factors, so the step-up goes with it.
+    // SB-08: the account already holds factors, so the step-up goes with it,
+    // and TA-30: a proof of one of them.
     await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
+    await userEvent.type(await screen.findByLabelText(CODE), "111222");
     await userEvent.click(
       await screen.findByRole("button", { name: /add a passkey/i }),
     );
@@ -458,12 +560,15 @@ describe("MfaManagementPage — passkeys (C1)", () => {
     // One existing WebAuthn credential (the TOTP row does not count), so the
     // next one is #2 — "Passkey" twice in the list would be useless.
     await waitFor(() =>
-      expect(registerMock).toHaveBeenCalledWith("Passkey 2", "platform", "pw-123"),
+      expect(registerMock).toHaveBeenCalledWith("Passkey 2", "platform", {
+        current_password: "pw-123",
+        factor_proof: { totp_code: "111222" },
+      }),
     );
   });
 
   it("shows actionable copy when the user cancels the ceremony", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     const err = new Error("nope");
     err.name = "NotAllowedError";
     registerMock.mockRejectedValue(err);
@@ -479,7 +584,7 @@ describe("MfaManagementPage — passkeys (C1)", () => {
   });
 
   it("explains a duplicate credential rather than showing a generic error", async () => {
-    apiMock.get.mockResolvedValue(res([]));
+    answerGet([]);
     const err = new Error("dup");
     err.name = "InvalidStateError";
     registerMock.mockRejectedValue(err);
@@ -497,30 +602,41 @@ describe("MfaManagementPage — passkeys (C1)", () => {
     // Regression: the page read `id`, which the server never sends — the wire
     // field is `method_id` — so every DELETE went to `.../mfa-methods/undefined`.
     const credentialId = "5b1c8f0e-6a0e-4c2b-9d7f-2f1e7c3a9b10";
-    apiMock.get.mockResolvedValue(
-      res([
+    answerGet([
         { method_id: credentialId, method_type: "Passkey", name: "MacBook", created_at: "2026-01-01T00:00:00Z", last_used_at: null },
-      ]),
-    );
+      ]);
     apiMock.delete.mockResolvedValue(res(undefined));
     renderWithProviders(<MfaManagementPage />);
     await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(await screen.findByRole("button", { name: "Remove MacBook" }));
+    // TA-30: the only factor is a key, so the ceremony runs at the submit.
+    const proof = { state_token: "s", response: { id: "cred" } };
+    proveMock.mockResolvedValue(proof);
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
     await waitFor(() =>
       expect(apiMock.delete).toHaveBeenCalledWith(`/api/v1/users/u1/mfa-methods/${credentialId}`, {
-        data: { current_password: "pw-123" },
+        data: { current_password: "pw-123", factor_proof: proof },
       })
     );
   });
 
+  it("removes nothing when the ceremony is cancelled (TA-30)", async () => {
+    answerGet([{ method_id: "m2", method_type: "Passkey", name: "MacBook", created_at: "2026-01-01T00:00:00Z" }]);
+    proveMock.mockRejectedValue(Object.assign(new Error("nope"), { name: "NotAllowedError" }));
+    renderWithProviders(<MfaManagementPage />);
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
+    await userEvent.click(await screen.findByRole("button", { name: "Remove MacBook" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    expect(await within(dialog).findByText(/cancelled or timed out/i)).toBeInTheDocument();
+    expect(apiMock.delete).not.toHaveBeenCalled();
+  });
+
   it("distinguishes passkeys from security keys in the list", async () => {
-    apiMock.get.mockResolvedValue(
-      res([
+    answerGet([
         { method_id: "m1", method_type: "Passkey", name: "MacBook", created_at: "2026-01-01T00:00:00Z" },
         { method_id: "m2", method_type: "SecurityKey", name: "YubiKey", created_at: "2026-01-01T00:00:00Z" },
-      ]),
-    );
+      ]);
     renderWithProviders(<MfaManagementPage />);
 
     // A user deciding what to remove needs to tell the rows apart; one

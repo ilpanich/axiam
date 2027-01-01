@@ -449,6 +449,29 @@ set a new password, and tell your administrator.</p>
              If you did NOT, use \"Forgot password\" on the sign-in page to set a new \
              password, and tell your administrator.",
         ),
+        // TA-30: a second factor was added or removed. Without a link, as the
+        // password notice is.
+        TemplateKind::SignInFactorChanged => (
+            "The second factor of your {{tenant_name}} account was changed",
+            r#"<!DOCTYPE html>
+<html><body>
+<h1>Your second factor was changed</h1>
+<p>Hi {{username}},</p>
+<p>On your <strong>{{tenant_name}}</strong> account, {{change}} at {{changed_at}}
+{{changed_by}}.</p>
+<p>If you expected this change, you do not need to do anything.</p>
+<p>If you did <strong>not</strong>, change your password, remove any method you do not
+recognise under <em>Profile &rarr; MFA Methods</em>, and tell your administrator. If you
+can no longer sign in, your administrator can reset your second factor.</p>
+</body></html>"#,
+            "Hi {{username}},\n\n\
+             On your {{tenant_name}} account, {{change}} at {{changed_at}} \
+             {{changed_by}}.\n\n\
+             If you expected this change, you do not need to do anything.\n\n\
+             If you did NOT, change your password, remove any method you do not \
+             recognise under Profile > MFA Methods, and tell your administrator. If \
+             you can no longer sign in, your administrator can reset your second factor.",
+        ),
     };
 
     EmailTemplate {
@@ -781,6 +804,31 @@ mod tests {
         let used = resolve_template(TemplateKind::PasswordChanged, None, Some(&own));
         let mail = render_email(&used, "alice@example.com", &ctx);
         assert_eq!(mail.subject, "Passwort: 2026-12-26 10:00:00 UTC");
+    }
+
+    /// TA-30: what was changed, when and by whom; no link and no placeholder.
+    #[test]
+    fn builtin_sign_in_factor_changed_says_what_when_and_by_whom() {
+        let t = builtin_template(TemplateKind::SignInFactorChanged);
+        let mut ctx = full_context();
+        ctx.insert(
+            "change".into(),
+            "a passkey or security key was added".into(),
+        );
+        ctx.insert("changed_at".into(), "2027-01-01 10:00:00 UTC".into());
+        ctx.insert("changed_by".into(), "by an administrator".into());
+        let text = render(&t.text_body, &ctx);
+        assert!(text.contains(
+            "a passkey or security key was added at 2027-01-01 10:00:00 UTC by an administrator."
+        ));
+        for part in [
+            text,
+            render_html(&t.html_body, &ctx),
+            render(&t.subject, &ctx),
+        ] {
+            assert!(!part.contains("{{"), "{part}");
+            assert!(!part.contains("https://example.com/act"), "no link");
+        }
     }
 
     // --- render_html / escape_html ---

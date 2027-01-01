@@ -297,7 +297,7 @@ struct SetupTokenIds {
 /// the pending secret it was checked against (`None` for an enrolment started
 /// before the pending column existed), what that opens to, and the time step
 /// the code used.
-struct VerifiedEnrolment {
+pub struct VerifiedEnrolment {
     pending: Option<String>,
     secret: Zeroizing<Vec<u8>>,
     used_step: u64,
@@ -1524,67 +1524,11 @@ impl<
                 )
                 .await);
         }
-        // SA-43: an account serving a lockout is refused before the code is
-        // looked at — a correct code during the lockout neither succeeds nor
-        // shows — with the answer a wrong code gets.
-        if crate::lockout::is_locked_out(&user) {
-            return Err(AuthError::MfaInvalidCode.into());
-        }
-
-        let encrypted_secret = user
-            .mfa_secret
-            .as_deref()
-            .ok_or(AuthError::MfaNotEnrolled)?;
-        let keyring = self.mfa_keyring()?;
-
-        let secret_bytes = keyring
-            .open(&Location::mfa_secret(tenant_id, user_id), encrypted_secret)
-            .map_err(AuthError::from)?;
-        let (valid, used_step) = totp::verify_code_with_replay_check(
-            &secret_bytes,
-            &input.totp_code,
-            &self.config.totp_issuer,
-            &user.email,
-            user.totp_last_used_step,
-        )?;
-
-        if !valid {
-            // SA-43: a wrong code accrues on the account, toward the same
-            // lockout a wrong password does, so guessing one account's TOTP is
-            // bounded per account and not only per source IP.
-            self.record_failed_login(tenant_id, &user, input.lockout_policy.as_ref())
-                .await?;
-            return Err(AuthError::MfaInvalidCode.into());
-        }
-
-        // Persist the used step to prevent replay within this window
-        // (SEC-008/SECHRD-01). `update_totp_step` is an atomic
-        // compare-and-set: `Ok(false)` means the CAS was lost — either this
-        // exact step was already consumed (replay) or a concurrent
-        // submission of the same code already won. Either way, surface the
-        // SAME rejection as an invalid code so a replay/CAS-miss is
-        // indistinguishable from a wrong code.
-        let advanced = self
-            .user_repo
-            .update_totp_step(tenant_id, user_id, used_step)
+        // The reset of the failed-attempt counter belongs here: the sign-in is
+        // complete, and the password step no longer resets it for an account
+        // with MFA on.
+        self.claim_totp_code(&user, &input.totp_code, input.lockout_policy.as_ref(), true)
             .await?;
-        if !advanced {
-            return Err(AuthError::MfaInvalidCode.into());
-        }
-
-        // SA-43: a wrong code sent alongside this one may have locked the
-        // account after the check above; a lock committed first stands. The
-        // sign-in is complete, so this is also where the failed-attempt
-        // counter resets — the password step no longer resets it for an
-        // account with MFA on. The reset is conditional on the lock, inside
-        // the write, as `login`'s is.
-        if !self
-            .user_repo
-            .admit_unless_locked(tenant_id, user_id, true)
-            .await?
-        {
-            return Err(AuthError::MfaInvalidCode.into());
-        }
 
         // 3. Create session and issue tokens.
         self.create_session_and_tokens(
@@ -1711,6 +1655,139 @@ impl<
         .await
     }
 
+    /// Accept one code of the account's confirmed authenticator and spend its
+    /// time step: the one way a code proves the factor, at sign-in and for a
+    /// change of the account's factors (TA-30). Returns the step.
+    async fn claim_totp_code(
+        &self,
+        user: &User,
+        code: &str,
+        lockout_policy: Option<&LockoutPolicy>,
+        clear_failures: bool,
+    ) -> AxiamResult<u64> {
+        // SA-43: an account serving a lockout is refused before the code is
+        // looked at — a correct code during the lockout neither succeeds nor
+        // shows — with the answer a wrong code gets.
+        if crate::lockout::is_locked_out(user) {
+            return Err(AuthError::MfaInvalidCode.into());
+        }
+
+        let encrypted_secret = user
+            .mfa_secret
+            .as_deref()
+            .ok_or(AuthError::MfaNotEnrolled)?;
+        let keyring = self.mfa_keyring()?;
+
+        let secret_bytes = keyring
+            .open(
+                &Location::mfa_secret(user.tenant_id, user.id),
+                encrypted_secret,
+            )
+            .map_err(AuthError::from)?;
+        let (valid, used_step) = totp::verify_code_with_replay_check(
+            &secret_bytes,
+            code,
+            &self.config.totp_issuer,
+            &user.email,
+            user.totp_last_used_step,
+        )?;
+
+        if !valid {
+            // SA-43: a wrong code accrues on the account, toward the same
+            // lockout a wrong password does, so guessing one account's TOTP is
+            // bounded per account and not only per source IP.
+            self.record_failed_login(user.tenant_id, user, lockout_policy)
+                .await?;
+            return Err(AuthError::MfaInvalidCode.into());
+        }
+
+        // Persist the used step to prevent replay within this window
+        // (SEC-008/SECHRD-01). `update_totp_step` is an atomic
+        // compare-and-set: `Ok(false)` means the CAS was lost — either this
+        // exact step was already consumed (replay) or a concurrent
+        // submission of the same code already won. Either way, surface the
+        // SAME rejection as an invalid code so a replay/CAS-miss is
+        // indistinguishable from a wrong code.
+        let advanced = self
+            .user_repo
+            .update_totp_step(user.tenant_id, user.id, used_step)
+            .await?;
+        if !advanced {
+            return Err(AuthError::MfaInvalidCode.into());
+        }
+
+        // SA-43: a wrong code sent alongside this one may have locked the
+        // account after the check above; a lock committed first stands. The
+        // reset is conditional on the lock, inside the write, as `login`'s is.
+        if !self
+            .user_repo
+            .admit_unless_locked(user.tenant_id, user.id, clear_failures)
+            .await?
+        {
+            return Err(AuthError::MfaInvalidCode.into());
+        }
+
+        Ok(used_step)
+    }
+
+    /// Prove the account's authenticator app with a code, to confirm a change
+    /// of how the account is signed into (TA-30). The code counts, locks and is
+    /// spent as at sign-in; as with the password of a step-up, a right one does
+    /// not reset the failed attempts. Returns the step it spent, for
+    /// [`Self::confirm_enrolment`].
+    pub async fn verify_totp_factor(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        code: &str,
+        lockout_policy: Option<&LockoutPolicy>,
+    ) -> AxiamResult<u64> {
+        let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
+        // A secret under a false flag was never confirmed: it is no factor.
+        if !user.mfa_enabled || user.mfa_secret.is_none() {
+            return Err(AuthError::MfaInvalidCode.into());
+        }
+        self.claim_totp_code(&user, code, lockout_policy, false)
+            .await
+    }
+
+    /// Prove one of the account's passkeys or security keys, to confirm a
+    /// change of how the account is signed into (TA-30), with the ceremony
+    /// [`WebauthnService::start_step_up`] began. The ceremony must be this
+    /// account's and not predate a change of its credential, and it is accepted
+    /// once.
+    pub async fn verify_webauthn_factor<W: WebauthnCredentialRepository>(
+        &self,
+        webauthn: &WebauthnService<W>,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        state_token: &str,
+        response: &PublicKeyCredential,
+    ) -> AxiamResult<()> {
+        let (state_user, state_tenant, issued) = webauthn.step_up_state_issue(state_token)?;
+        if state_user != user_id || state_tenant != tenant_id {
+            return Err(AuthError::WebauthnStateInvalid.into());
+        }
+        let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
+        if user.credential_superseded(issued.iat, issued.iat_ns, issued.credential_version) {
+            return Err(AuthError::WebauthnStateInvalid.into());
+        }
+        if crate::lockout::is_locked_out(&user) {
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        webauthn
+            .finish_step_up(tenant_id, state_token, response)
+            .await?;
+        if !self
+            .user_repo
+            .admit_unless_locked(tenant_id, user_id, false)
+            .await?
+        {
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        Ok(())
+    }
+
     /// The WebAuthn second-factor finish: refuse a ceremony whose challenge
     /// predates the user's last credential change, then verify the assertion
     /// ([`WebauthnService::finish_authentication`]). Returns the
@@ -1831,16 +1908,18 @@ impl<
         let verified = self
             .verify_enrolment_code(tenant_id, user_id, totp_code)
             .await?;
-        self.activate_enrolment(tenant_id, user_id, verified).await
+        self.confirm_enrolment(tenant_id, user_id, verified, None)
+            .await
     }
 
     /// The read-only half of [`Self::confirm_mfa`] (SR1-2): check `totp_code`
     /// against the enrolment in progress and write nothing.
     ///
     /// Split out so the setup-token confirmation can spend its token between
-    /// this check and [`Self::activate_enrolment`]: a mistyped code still does
-    /// not cost the token, and a token that cannot be spent stores nothing.
-    async fn verify_enrolment_code(
+    /// this check and [`Self::confirm_enrolment`]: a mistyped code still does
+    /// not cost the token, and a token that cannot be spent stores nothing. A
+    /// session's confirmation proves the old factor at the same place (TA-30).
+    pub async fn verify_enrolment_code(
         &self,
         tenant_id: Uuid,
         user_id: Uuid,
@@ -1895,11 +1974,17 @@ impl<
 
     /// The writing half of [`Self::confirm_mfa`]: record the step the code
     /// used and promote the secret it was verified against.
-    async fn activate_enrolment(
+    ///
+    /// `proven_step` is the step a code of the old authenticator spent for this
+    /// change ([`Self::verify_totp_factor`]). The account has one step counter,
+    /// so a new code of that step, or of the one before, finds its step spent:
+    /// it was checked before the old code was, and cannot be used again.
+    pub async fn confirm_enrolment(
         &self,
         tenant_id: Uuid,
         user_id: Uuid,
         verified: VerifiedEnrolment,
+        proven_step: Option<u64>,
     ) -> AxiamResult<()> {
         let VerifiedEnrolment {
             pending,
@@ -1911,11 +1996,12 @@ impl<
         // enrollment code was already consumed (e.g. a concurrent duplicate
         // submission) — reject with the same enrollment-failure error rather
         // than introduce a new response shape.
-        let advanced = self
-            .user_repo
-            .update_totp_step(tenant_id, user_id, used_step)
-            .await?;
-        if !advanced {
+        if proven_step.is_none_or(|proven| used_step > proven)
+            && !self
+                .user_repo
+                .update_totp_step(tenant_id, user_id, used_step)
+                .await?
+        {
             return Err(AuthError::MfaInvalidCode.into());
         }
 
@@ -2544,7 +2630,8 @@ impl<
     /// Revoke all sessions for a user EXCEPT the current one, AND revoke all
     /// OAuth2 refresh tokens.
     ///
-    /// Used on password change — the caller's current session (identified by
+    /// Used on password change, and when a factor is added or removed or a
+    /// provider unlinked (TA-30) — the caller's current session (identified by
     /// `current_session_id` = JWT `jti` = `session.id`) is preserved so the
     /// caller can continue using the application after changing their password
     /// (D-14, D-15).
@@ -2575,7 +2662,7 @@ impl<
         tracing::debug!(
             %tenant_id, %user_id, %sessions_deleted, %oauth2_revoked,
             event_type = "sessions_revoked_except_current",
-            "password change: other sessions and all OAuth2 tokens revoked; current session preserved"
+            "other sessions and all OAuth2 tokens revoked; current session preserved"
         );
 
         Ok(())
@@ -3081,7 +3168,7 @@ impl<
             .verify_enrolment_code(tenant_id, user_id, totp_code)
             .await?;
         let spent = self.spend_decoded_setup_token(ids).await?;
-        self.activate_enrolment(tenant_id, user_id, verified)
+        self.confirm_enrolment(tenant_id, user_id, verified, None)
             .await?;
         Ok(spent)
     }

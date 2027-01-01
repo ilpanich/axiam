@@ -545,7 +545,7 @@ await client.confirmPasswordReset({
           ["Who starts it", "A signed-in user adding a factor", "Anyone whose tenant requires MFA on an account that has none"],
           ["Credential", "The existing session", "A `setup_token` the failed login handed back — there is no session yet"],
           ["Endpoints", "`/auth/mfa/enroll` then `/auth/mfa/confirm`", "`/auth/mfa/setup/enroll` then `/auth/mfa/setup/confirm`"],
-          ["What confirming does", "Arms the factor; the current session is untouched", "**Completes the interrupted login** — the response is a normal login success"],
+          ["What confirming does", "Arms the factor and mails the account; its other sessions end, the current one stays", "**Completes the interrupted login** — the response is a normal login success"],
         ],
       },
       { type: "h", id: "voluntary", text: "Voluntary enrolment" },
@@ -562,9 +562,18 @@ await client.confirmPasswordReset({
           },
           {
             title: "Confirm",
-            body: "`POST /api/v1/auth/mfa/confirm` with a code generated from it. **The factor is not active until this succeeds** — a client that reports MFA as enabled after the first call is reporting a factor nobody can use.",
+            body: "`POST /api/v1/auth/mfa/confirm` with a code generated from it. **The factor is not active until this succeeds** — a client that reports MFA as enabled after the first call is reporting a factor nobody can use. Send `current_password` as well, and on an account that already has a factor a [proof of it](#change-factor).",
           },
         ],
+      },
+      { type: "h", id: "change-factor", text: "Changing a factor needs a factor" },
+      {
+        type: "p",
+        text: "On an account that has a second factor, a session and the password do not add, replace or remove one, nor link or unlink a provider. The request also carries `factor_proof`: `{ \"totp_code\": \"…\" }`, or `{ \"state_token\": \"…\", \"response\": {…} }` from a passkey ceremony begun at `POST /api/v1/auth/webauthn/step-up/start`. Without it the answer is `403 step_up_required` with `reason_code` `second_factor`, and nothing was spent. Each code and each assertion works once. A directory account sends its directory password, and an account without a password confirms with a new sign-in at a linked provider.",
+      },
+      {
+        type: "p",
+        text: "The account is mailed when a factor is added or removed, and its other sessions and refresh tokens end. **Somebody who lost the only factor asks an administrator for a reset**, which needs no proof of it. The full answers are in `docs/api/federation-account-linking.md`.",
       },
       { type: "h", id: "forced", text: "Forced enrolment during login" },
       {
@@ -679,7 +688,7 @@ elif result.mfa_setup_required:
       },
       {
         type: "p",
-        text: "A user can reset their own account, but not below their tenant's MFA floor: where the caller's own tenant enforces MFA, `POST /users/{own id}/reset-mfa` is refused with `403` and the error code `mfa_enforced`, and an administrator resets it for them. The administrative form of the same endpoint, under `users:admin`, is unaffected, and where the tenant does not enforce MFA the self-service reset still works — such a user was free to run at one factor anyway.",
+        text: "A user can reset their own account, but not below their tenant's MFA floor: where the caller's own tenant enforces MFA, `POST /users/{own id}/reset-mfa` is refused with `403` and the error code `mfa_enforced`, and an administrator resets it for them. The administrative form of the same endpoint, under `users:admin`, is unaffected, and where the tenant does not enforce MFA the self-service reset still works, with the password and a proof of a factor — such a user was free to run at one factor anyway.",
       },
       {
         type: "note",
@@ -746,7 +755,7 @@ elif result.mfa_setup_required:
           },
           {
             title: "Post the attestation back",
-            body: "`POST /api/v1/auth/webauthn/register/finish` with the state token and the authenticator's response verbatim. A `201` returns the stored credential. A `403` is the tenant's attestation policy refusing *this authenticator* rather than a permission problem — surface its message, because it is how the person holding the key learns that this one will never work and a different one might.",
+            body: "`POST /api/v1/auth/webauthn/register/finish` with the state token, the authenticator's response verbatim, `current_password` and, beside another factor, a [proof of it](#/docs/mfa). A `201` returns the stored credential. A `403` is the tenant's attestation policy refusing *this authenticator* rather than a permission problem — surface its message, because it is how the person holding the key learns that this one will never work and a different one might.",
           },
           {
             title: "Have the user name it, and enrol a second",

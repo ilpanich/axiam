@@ -53,6 +53,10 @@ const EXEMPT = new Set<string>([
   // the admin UI calls is narrower than committing a second spec — and the
   // route is covered on the server side by `federation_test.rs`.
   "/api/v1/auth/federation/saml/login",
+  // New in 1.10.0 (TA-30). The committed document is regenerated once, at the
+  // contract freeze of that release: remove this entry with it. Until then
+  // `route_openapi_parity_test` in axiam-api-rest covers the route.
+  "/api/v1/auth/webauthn/step-up/start",
 ]);
 
 function sourceFiles(dir: string): string[] {

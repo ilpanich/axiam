@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
@@ -8,6 +8,7 @@ import { apiMock, res } from "@/test/apiMock";
 vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { LinkedProvidersSection } from "./LinkedProvidersSection";
+import { useAuthStore, type AuthUser } from "@/stores/auth";
 import { makeClient, renderWithProviders } from "@/test/renderWithProviders";
 import {
   peekInvitation,
@@ -20,6 +21,7 @@ import {
 const OKTA = "11111111-2222-4333-8444-555555555555";
 const GITHUB = "66666666-2222-4333-8444-555555555555";
 const TOKEN = "c".repeat(64);
+const CODE = "Code from your authenticator app";
 
 const listing = {
   links: [
@@ -125,6 +127,56 @@ describe("LinkedProvidersSection", () => {
         data: { current_password: "pw-9" },
       }),
     );
+  });
+
+  // TA-30: an account with a second factor proves it as well.
+  describe("with a second factor", () => {
+    beforeEach(() => {
+      useAuthStore.setState({ user: { id: "u1" } as AuthUser });
+      apiMock.get.mockImplementation((url: string) =>
+        Promise.resolve(
+          res(url.endsWith("/mfa-methods") ? [{ method_id: "m1", method_type: "Totp" }] : listing),
+        ),
+      );
+    });
+    afterEach(() => useAuthStore.setState({ user: null }));
+
+    it("sends a code with the link, and nothing without one", async () => {
+      apiMock.post.mockResolvedValue(
+        res({ authorize_url: "https://idp.example/auth", state: "st", expires_in_secs: 600 }),
+      );
+      renderWithProviders(<LinkedProvidersSection />);
+      await userEvent.click(await screen.findByRole("button", { name: "Link Okta" }));
+      await screen.findByLabelText(CODE);
+      await userEvent.type(screen.getByLabelText("Current password"), "pw");
+      await userEvent.click(screen.getByRole("button", { name: "Continue to Okta" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/Enter a code/);
+      expect(apiMock.post).not.toHaveBeenCalled();
+      await userEvent.type(screen.getByLabelText(CODE), "111222");
+      await userEvent.click(screen.getByRole("button", { name: "Continue to Okta" }));
+      await vi.waitFor(() =>
+        expect(apiMock.post).toHaveBeenCalledWith(
+          "/api/v1/users/me/federation-links/start",
+          expect.objectContaining({
+            current_password: "pw",
+            factor_proof: { totp_code: "111222" },
+          }),
+        ),
+      );
+    });
+
+    it("sends a code with the unlink and words a refusal for both proofs", async () => {
+      apiMock.delete.mockRejectedValue({ isAxiosError: true, response: { status: 401, data: {} } });
+      renderWithProviders(<LinkedProvidersSection />);
+      await userEvent.click(await screen.findByRole("button", { name: "Unlink GitHub" }));
+      await userEvent.type(screen.getByLabelText("Current password to unlink"), "pw");
+      await userEvent.type(await screen.findByLabelText(CODE), "111222");
+      await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/or your second factor/);
+      expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/users/me/federation-links/l1", {
+        data: { current_password: "pw", factor_proof: { totp_code: "111222" } },
+      });
+    });
   });
 
   it("explains a refused unlink of the last way in", async () => {

@@ -266,6 +266,11 @@ sign-in: a first provider sign-in whose address already has an account carries a
 codes and the changed legacy `/api/v1/federation/oidc/authorize` pair:
 [`federation-account-linking.md`](federation-account-linking.md).
 
+An account that has a second factor proves it as well, in `factor_proof`, for a
+change of its links and of its factors. A request without it is answered `403`
+`step_up_required` with `reason_code` `second_factor`
+([details](federation-account-linking.md#a-second-factor-as-well)).
+
 ## Signature algorithms of AXIAM's tokens
 
 AXIAM signs with `EdDSA` (an Ed25519 key) unless the operator configured a P-384

@@ -28,6 +28,8 @@ use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::extractors::body::DeferredJson;
 use crate::extractors::cert_auth::CertificateAuthenticated;
 use crate::extractors::client_info::{client_ip, user_agent};
+use crate::handlers::factor_notice::{FactorChange, FactorChangedBy, mail_factor_changed};
+use crate::handlers::factor_proof::{self, FactorProof, SentProof};
 use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use crate::middleware::csrf::{
     COOKIE_ACCESS, COOKIE_CSRF, HEADER_CSRF, access_cookie, clear_access_cookie, clear_csrf_cookie,
@@ -213,6 +215,14 @@ pub struct MfaConfirmRequest {
     /// one (SB-08). A directory account sends its directory password.
     #[serde(default)]
     pub current_password: Option<String>,
+    /// The token of a new sign-in at a linked provider
+    /// (`/api/v1/users/me/federation-links/step-up/start`), in place of the
+    /// password, for an account without one.
+    #[serde(default)]
+    pub step_up_token: Option<String>,
+    /// Proof of a second factor of the account. Required when it has one.
+    #[serde(default)]
+    pub factor_proof: Option<FactorProof>,
 }
 
 impl std::fmt::Debug for MfaConfirmRequest {
@@ -223,7 +233,7 @@ impl std::fmt::Debug for MfaConfirmRequest {
                 "current_password",
                 &self.current_password.as_ref().map(|_| "[REDACTED]"),
             )
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -231,18 +241,36 @@ impl std::fmt::Debug for MfaConfirmRequest {
 /// `POST /api/v1/users/{user_id}/reset-mfa` when the caller acts on their OWN
 /// account (SB-08): the step-up those two take. An administrator acting on
 /// another user sends no body.
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Default, Deserialize, utoipa::ToSchema)]
 pub struct StepUpRequest {
     /// The caller's current password, re-verified as
-    /// `POST /api/v1/auth/password/change` re-verifies it.
-    pub current_password: String,
+    /// `POST /api/v1/auth/password/change` re-verifies it; a directory account
+    /// sends its directory password. Required, or `step_up_token`.
+    #[serde(default)]
+    pub current_password: Option<String>,
+    /// The token of a new sign-in at a linked provider
+    /// (`/api/v1/users/me/federation-links/step-up/start`), in place of the
+    /// password, for an account without one.
+    #[serde(default)]
+    pub step_up_token: Option<String>,
+    /// Proof of a second factor of the account. Required when it has one.
+    #[serde(default)]
+    pub factor_proof: Option<FactorProof>,
+}
+
+impl StepUpRequest {
+    pub(crate) fn proof(&self) -> SentProof<'_> {
+        SentProof {
+            current_password: self.current_password.as_deref(),
+            step_up_token: self.step_up_token.as_deref(),
+            factor_proof: self.factor_proof.as_ref(),
+        }
+    }
 }
 
 impl std::fmt::Debug for StepUpRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StepUpRequest")
-            .field("current_password", &"[REDACTED]")
-            .finish()
+        f.debug_struct("StepUpRequest").finish_non_exhaustive()
     }
 }
 
@@ -251,8 +279,8 @@ impl std::fmt::Debug for StepUpRequest {
 ///
 /// `change_password` re-verifies the current password so that a hijacked
 /// session cannot become a durable credential (T-04-21). The paths beside it
-/// — changing the email a reset is mailed to, adding or replacing a factor,
-/// removing one — are held to the same rule here, with the same check
+/// — changing the email a reset is mailed to, adding, replacing or removing a
+/// factor ([`super::factor_proof`]) — are held to the same rule, with the same check
 /// ([`AuthService::verify_current_password`]). Missing: `400
 /// validation_error`, naming `current_password`. Wrong: `401`, counted
 /// against the tenant's lockout policy.
@@ -280,7 +308,7 @@ pub(crate) async fn require_step_up<C: Connection + Clone>(
 }
 
 /// The `current_password` of a step-up, present and of a bounded length.
-fn supplied_password<'a>(
+pub(crate) fn supplied_password<'a>(
     current_password: Option<&'a str>,
     action: &str,
 ) -> Result<&'a str, AxiamApiError> {
@@ -300,7 +328,7 @@ fn supplied_password<'a>(
     Ok(current_password)
 }
 
-async fn lockout_policy<C: Connection + Clone>(
+pub(crate) async fn lockout_policy<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
 ) -> Result<LockoutPolicy, AxiamApiError> {
@@ -316,9 +344,10 @@ async fn lockout_policy<C: Connection + Clone>(
 /// lives: a directory account's by a bind to its directory (F-03), any other
 /// against its local hash. A directory that cannot answer refuses.
 ///
-/// For enrolling a factor on the caller's OWN account from a console session
-/// (`POST /auth/mfa/confirm`, `POST /auth/webauthn/register/finish`) and for
-/// changes to its provider links.
+/// For changes to the caller's OWN account from a console session: its second
+/// factors and its provider links, through [`super::federation_link_step_up`],
+/// which asks an account without a password for a new sign-in at its provider
+/// instead.
 ///
 /// Required for **every** factor, the first included. A passkey is a way into
 /// the account on its own — a discoverable credential signs in with a full
@@ -332,11 +361,6 @@ async fn lockout_policy<C: Connection + Clone>(
 /// `/auth/webauthn/setup/register/*`). They take no session; their only
 /// credential is the single-use setup token that sign-in mints after the
 /// primary credential was verified, and they add a first factor only.
-///
-/// An account provisioned by federation (OIDC/SAML JIT) carries an unguessable
-/// random local hash and no marker the caller cannot write, so it is held to
-/// the local check, fails closed, and enrols through the forced-enrolment path,
-/// an administrator, or after setting a password through a reset.
 pub(crate) async fn require_password_step_up<C: Connection + Clone>(
     state: &AppState<C>,
     user: &AuthenticatedUser,
@@ -1072,6 +1096,11 @@ pub async fn enroll_mfa<C: Connection + Clone>(
 }
 
 /// `POST /api/v1/auth/mfa/confirm`
+///
+/// Make the enrolled authenticator app the account's. Takes the current
+/// password, and on an account that already has a second factor a proof of it
+/// (`factor_proof`). Ends the account's other sessions and OAuth2 refresh
+/// tokens, and mails the account.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/mfa/confirm",
@@ -1080,8 +1109,9 @@ pub async fn enroll_mfa<C: Connection + Clone>(
     responses(
         (status = 200, description = "MFA confirmed", body = MfaConfirmResponse),
         (status = 400, description = "`validation_error`: `current_password` is missing (required for every factor, the first included; a directory account sends its directory password)"),
-        (status = 401, description = "Unauthorized, a wrong TOTP code, or a wrong `current_password`"),
-        (status = 403, description = "`authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"),
+        (status = 401, description = "Unauthorized, a wrong TOTP code, a wrong `current_password`, or a `factor_proof` that is wrong, used or expired"),
+        (status = 403, description = "`step_up_required` with `reason_code` `second_factor`: the account has a second factor and `factor_proof` is missing. `step_up_required` without one, or `step_up_unavailable`: the account has no password and confirms with a `step_up_token`, or cannot. `authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"),
+        (status = 500, description = "The authenticator is active, but ending the other sessions or revoking the refresh tokens failed"),
     ),
     security(("bearer" = []))
 )]
@@ -1093,32 +1123,55 @@ pub async fn confirm_mfa<C: Connection + Clone>(
     let body = read_or_return!(body);
     // SB-08 (audit lead N1) and its wave-3 review (H1): confirming adds a
     // factor, or replaces the confirmed one, so it needs the current password,
-    // as a password change does — the FIRST factor included. Checked before
-    // the code, so a refused request consumes no TOTP step.
-    require_password_step_up(
-        &state,
-        &user,
-        body.current_password.as_deref(),
-        "enrol or replace an authenticator on your own account",
-    )
-    .await?;
-    state
+    // as a password change does — the FIRST factor included — and on an account
+    // that has a factor, that one too (TA-30). The new code is looked at
+    // between the two: a mistyped one spends neither the old factor's code nor
+    // an attempt.
+    let action = "enrol or replace an authenticator on your own account";
+    let sent = SentProof {
+        current_password: body.current_password.as_deref(),
+        step_up_token: body.step_up_token.as_deref(),
+        factor_proof: body.factor_proof.as_ref(),
+    };
+    let tenant_id = user.principal_tenant_id;
+    let confirmation = factor_proof::present(&state, &user, sent, action).await?;
+    confirmation.check_proof(&state, &user, action).await?;
+    let enrolment = state
         .auth_service
-        .confirm_mfa(user.principal_tenant_id, user.user_id, &body.totp_code)
+        .verify_enrolment_code(tenant_id, user.user_id, &body.totp_code)
         .await?;
-    // G-5 (D-52): a TOTP authenticator was enrolled and confirmed.
-    state
-        .ssf
-        .emitter
-        .credential_changed(
-            user.principal_tenant_id,
+    let proven_step = confirmation.check_factor(&state, &user).await?;
+    // G-5 (D-52): the new factor and the sessions that end with it are one
+    // cause.
+    with_cause(Some(InitiatingEntity::User), async {
+        state
+            .auth_service
+            .confirm_enrolment(tenant_id, user.user_id, enrolment, proven_step)
+            .await?;
+        // G-5 (D-52): a TOTP authenticator was enrolled and confirmed.
+        state
+            .ssf
+            .emitter
+            .credential_changed(
+                tenant_id,
+                user.user_id,
+                CredentialType::App,
+                ChangeType::Create,
+                InitiatingEntity::User,
+                CredentialDetail::default(),
+            )
+            .await;
+        mail_factor_changed(
+            &state,
+            tenant_id,
             user.user_id,
-            CredentialType::App,
-            ChangeType::Create,
-            InitiatingEntity::User,
-            CredentialDetail::default(),
+            FactorChange::AuthenticatorAdded,
+            FactorChangedBy::Owner,
         )
         .await;
+        factor_proof::end_other_sessions(&state, &user, tenant_id, user.user_id).await
+    })
+    .await?;
     Ok(HttpResponse::Ok().json(MfaConfirmResponse { mfa_enabled: true }))
 }
 
@@ -1518,6 +1571,14 @@ pub async fn setup_confirm_mfa<C: Connection + Clone>(
             CredentialDetail::default(),
         )
         .await;
+    mail_factor_changed(
+        &state,
+        spent.tenant_id(),
+        spent.user_id(),
+        FactorChange::AuthenticatorAdded,
+        FactorChangedBy::AtSignIn,
+    )
+    .await;
     let out = state
         .auth_service
         .complete_totp_setup_login(spent, client_ip(&req), user_agent(&req))
@@ -1780,6 +1841,9 @@ pub async fn me<C: Connection + Clone>(
 /// **The person's own act (SR4-1).** On the caller's own account a token AXIAM
 /// minted for an OAuth2 client is refused `403`; an administrator acting on
 /// another user keeps accepting one.
+///
+/// The way back for a person who lost the only factor: an administrator needs
+/// no proof of it, the person does. The account is mailed.
 #[utoipa::path(
     post,
     path = "/api/v1/users/{user_id}/reset-mfa",
@@ -1789,16 +1853,20 @@ pub async fn me<C: Connection + Clone>(
     ),
     request_body(
         content = Option<StepUpRequest>,
-        description = "On the caller's OWN account: the current password (SB-08). \
-                       An administrator resetting another user sends no body."
+        description = "On the caller's OWN account: the current password (SB-08) and a \
+                       proof of a second factor. An administrator resetting another \
+                       user sends no body."
     ),
     responses(
         (status = 204, description = "MFA reset successful"),
         (status = 400, description = "`validation_error`: the caller is resetting their own account and `current_password` is missing"),
-        (status = 401, description = "Unauthorized, or a wrong `current_password` on the caller's own account"),
+        (status = 401, description = "Unauthorized, or a wrong `current_password` or `factor_proof` on the caller's own account"),
         (
             status = 403,
-            description = "Forbidden — cross-tenant access, `mfa_enforced`: \
+            description = "Forbidden — cross-tenant access, \
+                           `step_up_required` with `reason_code` `second_factor`: \
+                           the caller is resetting their own account without a \
+                           `factor_proof`, `mfa_enforced`: \
                            the caller is resetting their own account and their \
                            tenant enforces MFA, so only an administrator may \
                            reset it, or `authorization_denied`: the caller is \
@@ -1857,13 +1925,15 @@ pub async fn reset_mfa<C: Connection + Clone>(
         }
         // SB-08 (audit lead N1): removing every factor at once is the
         // strongest change a session can make to how the account is signed
-        // into, so it needs the current password, as a password change does.
-        require_step_up(
+        // into, so it needs the current password, as a password change does,
+        // and a factor (TA-30). Whoever lost theirs asks an administrator.
+        let body = read_optional_or_return!(body)
+            .map(web::Json::into_inner)
+            .unwrap_or_default();
+        factor_proof::require(
             &state,
             &caller,
-            read_optional_or_return!(body)
-                .as_ref()
-                .map(|b| b.current_password.as_str()),
+            body.proof(),
             "reset the MFA methods of your own account",
         )
         .await?;
@@ -1931,6 +2001,19 @@ pub async fn reset_mfa<C: Connection + Clone>(
                 )
                 .await;
         }
+        let by = if initiator == InitiatingEntity::User {
+            FactorChangedBy::Owner
+        } else {
+            FactorChangedBy::Administrator
+        };
+        mail_factor_changed(
+            &state,
+            tenant_id,
+            target_user_id,
+            FactorChange::AllRemoved,
+            by,
+        )
+        .await;
         Ok::<(), AxiamApiError>(())
     })
     .await?;

@@ -200,6 +200,12 @@ const en = {
   linkOfferYourProvider: "your provider",
   linkOfferPasswordPrompt: "Confirm with your password to link {provider} to your account.",
   linkOfferPasswordSubmit: "Link {provider}",
+  linkOfferFactorPrompt: "Confirm with your second factor to link {provider} to your account.",
+  linkOfferFactorFailed: "Your second factor could not be read. Please try again.",
+  secondFactorCodeLabel: "Code from your authenticator app",
+  secondFactorCodeHelp: "Each code works once. If you have just used one, wait for the next.",
+  secondFactorOrKey: "Leave the code empty to use your passkey or security key.",
+  secondFactorKeyOnly: "You will be asked for your passkey or security key.",
   linkOfferUnreachable: "{provider} could not be linked just now. Try again, or continue without linking.",
   linkOfferOtherAccountUnnamed: "You are signed in as {username}, which is not the account {provider} is to be linked to.",
   linkOfferAnotherIdentity: "You signed in at {provider} with another account than the one linked here, so nothing was linked. Try again with the linked account.",
@@ -352,6 +358,14 @@ const it: Bundle = {
   linkOfferYourProvider: "il tuo provider",
   linkOfferPasswordPrompt: "Conferma con la tua password per collegare {provider} al tuo account.",
   linkOfferPasswordSubmit: "Collega {provider}",
+  linkOfferFactorPrompt:
+    "Conferma con il tuo secondo fattore per collegare {provider} al tuo account.",
+  linkOfferFactorFailed: "Non è stato possibile leggere il secondo fattore. Riprova.",
+  secondFactorCodeLabel: "Codice della tua app di autenticazione",
+  secondFactorCodeHelp:
+    "Ogni codice vale una sola volta. Se ne hai appena usato uno, attendi il successivo.",
+  secondFactorOrKey: "Lascia vuoto il codice per usare la passkey o la chiave di sicurezza.",
+  secondFactorKeyOnly: "Ti verrà chiesta la passkey o la chiave di sicurezza.",
   linkOfferUnreachable: "Al momento non è stato possibile collegare {provider}. Riprova oppure continua senza collegare.",
   linkOfferOtherAccountUnnamed: "Hai effettuato l'accesso come {username}, che non è l'account a cui collegare {provider}.",
   linkOfferAnotherIdentity: "Hai effettuato l'accesso a {provider} con un account diverso da quello collegato qui, quindi nulla è stato collegato. Riprova con l'account collegato.",
@@ -504,6 +518,15 @@ const fr: Bundle = {
   linkOfferYourProvider: "votre fournisseur",
   linkOfferPasswordPrompt: "Confirmez avec votre mot de passe pour associer {provider} à votre compte.",
   linkOfferPasswordSubmit: "Associer {provider}",
+  linkOfferFactorPrompt:
+    "Confirmez avec votre second facteur pour associer {provider} à votre compte.",
+  linkOfferFactorFailed: "Votre second facteur n'a pas pu être lu. Veuillez réessayer.",
+  secondFactorCodeLabel: "Code de votre application d'authentification",
+  secondFactorCodeHelp:
+    "Chaque code ne sert qu'une fois. Si vous venez d'en utiliser un, attendez le suivant.",
+  secondFactorOrKey:
+    "Laissez le code vide pour utiliser votre clé d'accès ou votre clé de sécurité.",
+  secondFactorKeyOnly: "Votre clé d'accès ou votre clé de sécurité vous sera demandée.",
   linkOfferUnreachable: "{provider} n’a pas pu être associé pour le moment. Réessayez ou continuez sans associer.",
   linkOfferOtherAccountUnnamed: "Vous êtes connecté en tant que {username}, qui n’est pas le compte auquel {provider} doit être associé.",
   linkOfferAnotherIdentity: "Vous vous êtes connecté à {provider} avec un autre compte que celui associé ici, rien n’a donc été associé. Réessayez avec le compte associé.",
@@ -659,6 +682,16 @@ const de: Bundle = {
   linkOfferYourProvider: "Ihrem Anbieter",
   linkOfferPasswordPrompt: "Bestätigen Sie mit Ihrem Passwort, um {provider} mit Ihrem Konto zu verknüpfen.",
   linkOfferPasswordSubmit: "{provider} verknüpfen",
+  linkOfferFactorPrompt:
+    "Bestätigen Sie mit Ihrem zweiten Faktor, um {provider} mit Ihrem Konto zu verknüpfen.",
+  linkOfferFactorFailed:
+    "Ihr zweiter Faktor konnte nicht gelesen werden. Bitte versuchen Sie es erneut.",
+  secondFactorCodeLabel: "Code aus Ihrer Authentifizierungs-App",
+  secondFactorCodeHelp:
+    "Jeder Code gilt nur einmal. Haben Sie gerade einen verwendet, warten Sie auf den nächsten.",
+  secondFactorOrKey:
+    "Lassen Sie den Code leer, um Ihren Passkey oder Sicherheitsschlüssel zu verwenden.",
+  secondFactorKeyOnly: "Sie werden nach Ihrem Passkey oder Sicherheitsschlüssel gefragt.",
   linkOfferUnreachable: "{provider} konnte gerade nicht verknüpft werden. Versuchen Sie es erneut oder fahren Sie ohne Verknüpfung fort.",
   linkOfferOtherAccountUnnamed: "Sie sind als {username} angemeldet. Das ist nicht das Konto, mit dem {provider} verknüpft werden soll.",
   linkOfferAnotherIdentity: "Sie haben sich bei {provider} mit einem anderen Konto als dem hier verknüpften angemeldet, daher wurde nichts verknüpft. Versuchen Sie es mit dem verknüpften Konto erneut.",
@@ -810,6 +843,13 @@ const es: Bundle = {
   linkOfferYourProvider: "su proveedor",
   linkOfferPasswordPrompt: "Confirme con su contraseña para vincular {provider} a su cuenta.",
   linkOfferPasswordSubmit: "Vincular {provider}",
+  linkOfferFactorPrompt: "Confirme con su segundo factor para vincular {provider} a su cuenta.",
+  linkOfferFactorFailed: "No se pudo leer su segundo factor. Inténtelo de nuevo.",
+  secondFactorCodeLabel: "Código de su aplicación de autenticación",
+  secondFactorCodeHelp:
+    "Cada código sirve una sola vez. Si acaba de usar uno, espere al siguiente.",
+  secondFactorOrKey: "Deje el código vacío para usar su clave de acceso o llave de seguridad.",
+  secondFactorKeyOnly: "Se le pedirá su clave de acceso o llave de seguridad.",
   linkOfferUnreachable: "No se ha podido vincular {provider} en este momento. Inténtelo de nuevo o continúe sin vincular.",
   linkOfferOtherAccountUnnamed: "Ha iniciado sesión como {username}, que no es la cuenta a la que se va a vincular {provider}.",
   linkOfferAnotherIdentity: "Ha iniciado sesión en {provider} con una cuenta distinta de la vinculada aquí, así que no se vinculó nada. Inténtelo de nuevo con la cuenta vinculada.",

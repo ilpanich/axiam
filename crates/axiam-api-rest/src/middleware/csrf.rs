@@ -781,6 +781,7 @@ mod tests {
         for path in [
             "/api/v1/auth/webauthn/register/start",
             "/api/v1/auth/webauthn/register/finish",
+            "/api/v1/auth/webauthn/step-up/start",
         ] {
             assert!(
                 !is_csrf_exempt(path),

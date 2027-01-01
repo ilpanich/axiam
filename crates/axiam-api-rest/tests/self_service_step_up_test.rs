@@ -315,20 +315,31 @@ where
     test::call_service(app, req).await
 }
 
-/// Enrol a TOTP factor with `session` (`current_password` is sent when
-/// `Some`), confirming with the code `step_offset` steps from now. Returns the
+/// The proof fields of a request: none, the password, or the password and a
+/// code of the authenticator app the account has (TA-30).
+fn no_proof() -> Value {
+    json!({})
+}
+
+fn password(password: &str) -> Value {
+    json!({ "current_password": password })
+}
+
+fn password_and_code(password: &str, secret: &str, step_offset: i64) -> Value {
+    json!({
+        "current_password": password,
+        "factor_proof": { "totp_code": totp_code(secret, step_offset) },
+    })
+}
+
+/// Enrol a TOTP factor with `session` and the fields of `proof`, confirming with the code `step_offset` steps from now. Returns the
 /// confirm status and the secret that was staged.
 ///
 /// The server refuses a code from a step at or before the last one the
 /// account used (SECHRD-01), whichever secret it came from; the offsets keep
 /// one test's codes on distinct, increasing steps, as 30 seconds between the
 /// victim's and the attacker's actions would.
-async fn enroll_totp<S>(
-    app: &S,
-    session: &Session,
-    current_password: Option<&str>,
-    step_offset: i64,
-) -> (u16, String)
+async fn enroll_totp<S>(app: &S, session: &Session, proof: Value, step_offset: i64) -> (u16, String)
 where
     S: actix_web::dev::Service<
             actix_http::Request,
@@ -346,10 +357,8 @@ where
     assert_eq!(resp.status().as_u16(), 200, "TOTP enrol stages a secret");
     let body: Value = test::read_body_json(resp).await;
     let secret = body["secret_base32"].as_str().unwrap().to_owned();
-    let mut confirm = json!({ "totp_code": totp_code(&secret, step_offset) });
-    if let Some(pw) = current_password {
-        confirm["current_password"] = json!(pw);
-    }
+    let mut confirm = proof;
+    confirm["totp_code"] = json!(totp_code(&secret, step_offset));
     let resp = test::call_service(
         app,
         session
@@ -374,7 +383,7 @@ where
     let resp = login(app, f, VICTIM_PASSWORD).await;
     assert_eq!(resp.status().as_u16(), 200, "victim signs in");
     let session = Session::from_response(&resp);
-    let (status, secret) = enroll_totp(app, &session, Some(VICTIM_PASSWORD), -1).await;
+    let (status, secret) = enroll_totp(app, &session, password(VICTIM_PASSWORD), -1).await;
     assert_eq!(
         status, 200,
         "the victim enrols the FIRST factor, with the current password (H1)"
@@ -416,7 +425,7 @@ async fn n1_chain_a_session_alone_cannot_take_the_account_over() {
     let email_change = resp.status().as_u16();
 
     // 2. Replace the confirmed TOTP factor with the attacker's.
-    let (totp_replace, attacker_secret) = enroll_totp(&app, &session, None, 0).await;
+    let (totp_replace, attacker_secret) = enroll_totp(&app, &session, no_proof(), 0).await;
 
     // 3. Ask for a reset to the attacker's address.
     let resp = test::call_service(
@@ -738,25 +747,36 @@ async fn password_reset_is_not_mailed_to_an_unverified_address() {
 // ---------------------------------------------------------------------------
 
 #[actix_rt::test]
-async fn totp_replacement_requires_the_current_password() {
+async fn totp_replacement_requires_the_current_password_and_the_factor() {
     let f = setup(true).await;
     let auth = test_auth_config();
     let recorder = RecordingPublisher::default();
     let app = test_app!(f.db, auth, recorder);
-    let (session, victim_secret) = victim_with_totp(&app, &f).await;
+    let (session, secret) = victim_with_totp(&app, &f).await;
     let user_repo = SurrealUserRepository::new(f.db.clone());
     let stored = |u: &axiam_core::models::user::User| u.mfa_secret.clone();
     let before = stored(&user_repo.get_by_id(f.tenant_id, f.user_id).await.unwrap());
 
-    let (status, _) = enroll_totp(&app, &session, None, 0).await;
+    let (status, _) = enroll_totp(&app, &session, no_proof(), 0).await;
     assert_eq!(
         status, 400,
         "no current_password: the confirmed factor stays"
     );
-    let (status, _) = enroll_totp(&app, &session, Some("wrong-password"), 0).await;
+    let (status, _) = enroll_totp(
+        &app,
+        &session,
+        password_and_code("wrong-password", &secret, 0),
+        0,
+    )
+    .await;
     assert_eq!(
         status, 401,
         "wrong current_password: the confirmed factor stays"
+    );
+    let (status, _) = enroll_totp(&app, &session, password(VICTIM_PASSWORD), 0).await;
+    assert_eq!(
+        status, 403,
+        "the password without the confirmed factor: it stays (TA-30)"
     );
     let after = user_repo.get_by_id(f.tenant_id, f.user_id).await.unwrap();
     assert_eq!(
@@ -765,32 +785,47 @@ async fn totp_replacement_requires_the_current_password() {
         "the victim's secret was not replaced"
     );
     assert!(after.mfa_enabled);
-    let _ = victim_secret;
 
-    let (status, _) = enroll_totp(&app, &session, Some(VICTIM_PASSWORD), 0).await;
+    let (status, _) = enroll_totp(
+        &app,
+        &session,
+        password_and_code(VICTIM_PASSWORD, &secret, 0),
+        0,
+    )
+    .await;
     assert_eq!(
         status, 200,
-        "with the current password the factor is replaced"
+        "with the current password and the factor it is replaced"
     );
 }
 
 #[actix_rt::test]
-async fn passkey_registration_beside_a_confirmed_factor_requires_the_current_password() {
+async fn passkey_registration_beside_a_confirmed_factor_requires_both_proofs() {
     let f = setup(true).await;
     let auth = test_auth_config();
     let recorder = RecordingPublisher::default();
     let app = test_app!(f.db, auth, recorder);
-    let (session, _) = victim_with_totp(&app, &f).await;
+    let (session, secret) = victim_with_totp(&app, &f).await;
     let credentials = SurrealWebauthnCredentialRepository::new(f.db.clone());
 
     assert_eq!(
-        register_passkey(&app, &session, None).await,
+        register_passkey(&app, &session, no_proof()).await,
         400,
         "no current_password: refused"
     );
     assert_eq!(
-        register_passkey(&app, &session, Some("wrong-password")).await,
+        register_passkey(
+            &app,
+            &session,
+            password_and_code("wrong-password", &secret, 0)
+        )
+        .await,
         401
+    );
+    assert_eq!(
+        register_passkey(&app, &session, password(VICTIM_PASSWORD)).await,
+        403,
+        "the password without the confirmed factor: refused (TA-30)"
     );
     assert!(
         credentials
@@ -801,7 +836,12 @@ async fn passkey_registration_beside_a_confirmed_factor_requires_the_current_pas
         "no passkey was registered"
     );
     assert_eq!(
-        register_passkey(&app, &session, Some(VICTIM_PASSWORD)).await,
+        register_passkey(
+            &app,
+            &session,
+            password_and_code(VICTIM_PASSWORD, &secret, 0)
+        )
+        .await,
         201
     );
     assert_eq!(
@@ -832,12 +872,12 @@ async fn first_passkey_requires_the_current_password() {
     let credentials = SurrealWebauthnCredentialRepository::new(f.db.clone());
 
     assert_eq!(
-        register_passkey(&app, &session, None).await,
+        register_passkey(&app, &session, no_proof()).await,
         400,
         "no current_password: a session alone cannot plant the first passkey"
     );
     assert_eq!(
-        register_passkey(&app, &session, Some("wrong-password")).await,
+        register_passkey(&app, &session, password("wrong-password")).await,
         401
     );
     assert!(
@@ -849,7 +889,7 @@ async fn first_passkey_requires_the_current_password() {
         "no passkey was registered"
     );
     assert_eq!(
-        register_passkey(&app, &session, Some(VICTIM_PASSWORD)).await,
+        register_passkey(&app, &session, password(VICTIM_PASSWORD)).await,
         201,
         "with the current password the first passkey is registered"
     );
@@ -868,9 +908,9 @@ async fn first_totp_requires_the_current_password() {
     let session = Session::from_response(&resp);
     let user_repo = SurrealUserRepository::new(f.db.clone());
 
-    let (status, _) = enroll_totp(&app, &session, None, -1).await;
+    let (status, _) = enroll_totp(&app, &session, no_proof(), -1).await;
     assert_eq!(status, 400, "no current_password: no first TOTP factor");
-    let (status, _) = enroll_totp(&app, &session, Some("wrong-password"), -1).await;
+    let (status, _) = enroll_totp(&app, &session, password("wrong-password"), -1).await;
     assert_eq!(status, 401);
     assert!(
         !user_repo
@@ -880,7 +920,7 @@ async fn first_totp_requires_the_current_password() {
             .mfa_enabled,
         "no factor was enrolled"
     );
-    let (status, _) = enroll_totp(&app, &session, Some(VICTIM_PASSWORD), 0).await;
+    let (status, _) = enroll_totp(&app, &session, password(VICTIM_PASSWORD), 0).await;
     assert_eq!(status, 200);
 }
 
@@ -933,35 +973,34 @@ async fn directory_account_passkeys_need_the_directory_password() {
     let session = directory_session(&app, &f).await;
 
     assert_eq!(
-        register_passkey(&app, &session, None).await,
+        register_passkey(&app, &session, no_proof()).await,
         400,
         "no current_password: a session alone cannot plant a passkey"
     );
     assert_eq!(failed_attempts(&f).await, 0);
     assert_eq!(
-        register_passkey(&app, &session, Some("wrong-password")).await,
+        register_passkey(&app, &session, password("wrong-password")).await,
         401
     );
     assert_eq!(failed_attempts(&f).await, 1, "the refused bind is counted");
     assert_eq!(
-        register_passkey(&app, &session, Some(VICTIM_PASSWORD)).await,
+        register_passkey(&app, &session, password(VICTIM_PASSWORD)).await,
         401,
         "the local hash is not a credential of a directory account"
     );
     assert_eq!(passkeys(&f).await, 0);
 
     assert_eq!(
-        register_passkey(&app, &session, Some(DIRECTORY_PASSWORD)).await,
+        register_passkey(&app, &session, password(DIRECTORY_PASSWORD)).await,
         201
     );
-    // A later factor is held to the same proof.
-    assert_eq!(register_passkey(&app, &session, None).await, 400);
-    assert_eq!(passkeys(&f).await, 1);
+    // A later factor is held to the same proof, and to the first one (TA-30).
+    assert_eq!(register_passkey(&app, &session, no_proof()).await, 400);
     assert_eq!(
-        register_passkey(&app, &session, Some(DIRECTORY_PASSWORD)).await,
-        201
+        register_passkey(&app, &session, password(DIRECTORY_PASSWORD)).await,
+        403
     );
-    assert_eq!(passkeys(&f).await, 2);
+    assert_eq!(passkeys(&f).await, 1);
 }
 
 #[actix_rt::test]
@@ -972,9 +1011,9 @@ async fn directory_account_totp_needs_the_directory_password() {
     let app = test_app!(f.db, auth, recorder);
     let session = directory_session(&app, &f).await;
 
-    let (status, _) = enroll_totp(&app, &session, None, -1).await;
+    let (status, _) = enroll_totp(&app, &session, no_proof(), -1).await;
     assert_eq!(status, 400, "no current_password: no first TOTP factor");
-    let (status, _) = enroll_totp(&app, &session, Some("wrong-password"), -1).await;
+    let (status, _) = enroll_totp(&app, &session, password("wrong-password"), -1).await;
     assert_eq!(status, 401);
     assert_eq!(failed_attempts(&f).await, 1, "the refused bind is counted");
     assert!(
@@ -985,12 +1024,17 @@ async fn directory_account_totp_needs_the_directory_password() {
             .mfa_enabled
     );
 
-    let (status, _) = enroll_totp(&app, &session, Some(DIRECTORY_PASSWORD), 0).await;
+    let (status, secret) = enroll_totp(&app, &session, password(DIRECTORY_PASSWORD), 0).await;
     assert_eq!(status, 200);
-    // Replacing it is held to the same proof.
-    let (status, _) = enroll_totp(&app, &session, None, 1).await;
+    // Replacing it is held to the same proof, and to the factor (TA-30).
+    // A new app, because enrolments are rate limited.
+    let app = test_app!(f.db, auth, recorder);
+    let (status, _) = enroll_totp(&app, &session, no_proof(), 1).await;
     assert_eq!(status, 400);
-    let (status, _) = enroll_totp(&app, &session, Some(DIRECTORY_PASSWORD), 1).await;
+    let (status, _) = enroll_totp(&app, &session, password(DIRECTORY_PASSWORD), 1).await;
+    assert_eq!(status, 403);
+    let proof = password_and_code(DIRECTORY_PASSWORD, &secret, 1);
+    let (status, _) = enroll_totp(&app, &session, proof, 1).await;
     assert_eq!(status, 200);
 }
 
@@ -1005,10 +1049,10 @@ async fn a_directory_that_is_down_refuses_the_enrolment() {
     let session = directory_session(&app, &f).await;
 
     assert_eq!(
-        register_passkey(&app, &session, Some(DIRECTORY_PASSWORD)).await,
+        register_passkey(&app, &session, password(DIRECTORY_PASSWORD)).await,
         401
     );
-    let (status, _) = enroll_totp(&app, &session, Some(DIRECTORY_PASSWORD), -1).await;
+    let (status, _) = enroll_totp(&app, &session, password(DIRECTORY_PASSWORD), -1).await;
     assert_eq!(status, 401);
     assert_eq!(passkeys(&f).await, 0);
     assert_eq!(failed_attempts(&f).await, 0);
@@ -1047,18 +1091,23 @@ async fn a_directory_account_cannot_change_its_own_email() {
 }
 
 #[actix_rt::test]
-async fn self_mfa_reset_and_method_delete_require_the_current_password() {
+async fn self_mfa_reset_and_method_delete_require_both_proofs() {
     let f = setup(true).await;
     let auth = test_auth_config();
     let recorder = RecordingPublisher::default();
     let app = test_app!(f.db, auth, recorder);
-    let (session, _) = victim_with_totp(&app, &f).await;
+    let (session, secret) = victim_with_totp(&app, &f).await;
     let user_repo = SurrealUserRepository::new(f.db.clone());
 
     // Delete the TOTP method: the account holds a passkey too, so it is not
     // the last method and only the step-up decides. Add the passkey directly.
     assert_eq!(
-        register_passkey(&app, &session, Some(VICTIM_PASSWORD)).await,
+        register_passkey(
+            &app,
+            &session,
+            password_and_code(VICTIM_PASSWORD, &secret, 0)
+        )
+        .await,
         201
     );
     let delete = |body: Option<Value>| {
@@ -1079,11 +1128,19 @@ async fn self_mfa_reset_and_method_delete_require_the_current_password() {
         400
     );
     assert_eq!(
-        test::call_service(&app, delete(Some(json!({ "current_password": "nope" }))))
+        test::call_service(&app, delete(Some(password_and_code("nope", &secret, 1))))
             .await
             .status()
             .as_u16(),
         401
+    );
+    assert_eq!(
+        test::call_service(&app, delete(Some(password(VICTIM_PASSWORD))))
+            .await
+            .status()
+            .as_u16(),
+        403,
+        "the password without the factor (TA-30)"
     );
     assert!(
         user_repo
@@ -1111,11 +1168,19 @@ async fn self_mfa_reset_and_method_delete_require_the_current_password() {
         400
     );
     assert_eq!(
-        test::call_service(&app, reset(Some(json!({ "current_password": "nope" }))))
+        test::call_service(&app, reset(Some(password_and_code("nope", &secret, 1))))
             .await
             .status()
             .as_u16(),
         401
+    );
+    assert_eq!(
+        test::call_service(&app, reset(Some(password(VICTIM_PASSWORD))))
+            .await
+            .status()
+            .as_u16(),
+        403,
+        "the password without the factor (TA-30)"
     );
     assert!(
         user_repo
@@ -1128,7 +1193,7 @@ async fn self_mfa_reset_and_method_delete_require_the_current_password() {
     assert_eq!(
         test::call_service(
             &app,
-            reset(Some(json!({ "current_password": VICTIM_PASSWORD })))
+            reset(Some(password_and_code(VICTIM_PASSWORD, &secret, 1)))
         )
         .await
         .status()
@@ -1147,7 +1212,7 @@ async fn self_mfa_reset_and_method_delete_require_the_current_password() {
 /// Register a passkey on `session`'s account through the real ceremony
 /// (`none` attestation); `current_password` is sent when `Some`. Returns the
 /// status of `register/finish`.
-async fn register_passkey<S>(app: &S, session: &Session, current_password: Option<&str>) -> u16
+async fn register_passkey<S>(app: &S, session: &Session, proof: Value) -> u16
 where
     S: actix_web::dev::Service<
             actix_http::Request,
@@ -1168,14 +1233,10 @@ where
         .as_str()
         .unwrap()
         .to_owned();
-    let mut finish = json!({
-        "state_token": body["state_token"],
-        "credential_name": "key",
-        "response": none_registration(&challenge),
-    });
-    if let Some(pw) = current_password {
-        finish["current_password"] = json!(pw);
-    }
+    let mut finish = proof;
+    finish["state_token"] = body["state_token"].clone();
+    finish["credential_name"] = json!("key");
+    finish["response"] = none_registration(&challenge);
     test::call_service(
         app,
         session

@@ -933,6 +933,7 @@ components:
             - federation_link_invitation
             - federation_unlinked
             - password_changed
+            - sign_in_factor_changed
         tenant_id:
           type: string
           format: uuid

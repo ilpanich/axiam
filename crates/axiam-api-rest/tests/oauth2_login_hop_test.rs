@@ -2608,6 +2608,7 @@ fn sr4_1_routes() -> Vec<(&'static str, &'static str, serde_json::Value)> {
     vec![
         ("POST", "/api/v1/auth/webauthn/register/start", json!({})),
         ("POST", "/api/v1/auth/webauthn/register/finish", json!({})),
+        ("POST", "/api/v1/auth/webauthn/step-up/start", json!({})),
         ("POST", "/api/v1/auth/mfa/enroll", json!({})),
         (
             "POST",

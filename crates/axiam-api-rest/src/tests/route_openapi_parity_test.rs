@@ -38,6 +38,8 @@ const AUTHENTICATED_SELF_SERVICE_PATHS: &[&str] = &[
     "/api/v1/auth/mfa/enroll",
     "/api/v1/auth/mfa/confirm",
     "/api/v1/auth/password/change",
+    // TA-30: proves a passkey of the caller's own account; opens no session.
+    "/api/v1/auth/webauthn/step-up/start",
     // Resend the *caller's own* verification email. Deliberately not
     // permission-gated: it acts on the caller's own record and reads the
     // address off it, so there is nothing here an operator could sensibly

@@ -14,6 +14,7 @@ import {
   rememberPendingLink,
   type MyFederationLinks,
   type PendingStepUp,
+  type StepUpAction,
 } from "@/services/federationLinks";
 import {
   clearLinkOffer,
@@ -21,6 +22,12 @@ import {
   readLinkOffer,
   type LinkOfferResult,
 } from "@/services/linkOffer";
+import {
+  asksForSecondFactor,
+  holdStepUpToken,
+  type AccountProof,
+  type FactorProof,
+} from "@/services/factorProof";
 import { messagesFor, format, resolveLocale } from "@/i18n";
 import { providerAnswer, ssoCallbackUrl, type ProviderAnswer } from "@/services/ssoLogin";
 
@@ -34,6 +41,10 @@ export type StepUpOutcome =
   | { kind: "link"; authorizeUrl: string }
   | { kind: "unlinked"; providerName: string }
   | { kind: "offer"; result: LinkOfferResult }
+  /** The token is held for the MFA page, which makes the change (TA-30). */
+  | { kind: "factors" }
+  /** The account has a second factor: `submit` repeats the change with it. */
+  | { kind: "second_factor"; submit: (proof: FactorProof) => Promise<StepUpOutcome> }
   | { kind: "failed"; message: string; canRetry: boolean };
 
 /** The `reason_code`s of a refused step-up, in our words. */
@@ -71,9 +82,12 @@ function returnErrorMessage(code: string, providerName: string): string {
 }
 
 /** The server's sentence, or ours for a spent or foreign confirmation. */
-function failureMessage(err: unknown): string {
+function failureMessage(err: unknown, withFactor = false): string {
   if (isManagedRefusal(err)) return MANAGED_ACCOUNT_MESSAGE;
   if (getApiErrorCode(err) === "authentication_failed") {
+    if (withFactor) {
+      return "Your second factor was not accepted, or this confirmation has expired. Nothing was changed. Start again from your profile, and use a new code.";
+    }
     return "This confirmation has expired or was already used, or you signed in with another account at the provider. Start again from your profile.";
   }
   return getApiErrorMessage(err, "The change could not be made. Start again from your profile.");
@@ -161,8 +175,9 @@ export async function finishStepUp(
   }
 
   let step_up_token: string;
+  let expires_in_secs: number;
   try {
-    ({ step_up_token } = await federationLinksService.completeStepUp(state, code, answer));
+    ({ step_up_token, expires_in_secs } = await federationLinksService.completeStepUp(state, code, answer));
   } catch (err) {
     // The server says which of the reasons it was (another account, another
     // session, a spent code): show its sentence.
@@ -175,10 +190,24 @@ export async function finishStepUp(
     };
   }
 
+  if (action.kind === "factors") {
+    holdStepUpToken(step_up_token, expires_in_secs);
+    return { kind: "factors" };
+  }
+  return changeLink(action, { step_up_token }, listing);
+}
+
+/** Make the change the person confirmed, with the token and, if asked, a factor. */
+async function changeLink(
+  action: Extract<StepUpAction, { kind: "link" | "unlink" }>,
+  proof: AccountProof,
+  listing: MyFederationLinks,
+): Promise<StepUpOutcome> {
   try {
     if (action.kind === "unlink") {
-      const providerName = linkName(action.linkId) ?? "The provider";
-      await federationLinksService.unlink(action.linkId, { step_up_token });
+      const providerName =
+        listing.links.find((l) => l.id === action.linkId)?.provider_name ?? "The provider";
+      await federationLinksService.unlink(action.linkId, proof);
       return { kind: "unlinked", providerName };
     }
     const invitation = peekInvitation();
@@ -187,7 +216,7 @@ export async function finishStepUp(
     const started = await federationLinksService.start({
       federation_config_id: action.federationConfigId,
       redirect_uri: ssoCallbackUrl(),
-      step_up_token,
+      ...proof,
       ...(invited ? { invitation_token: invited.token } : {}),
     });
     if (invited) clearInvitation();
@@ -199,6 +228,13 @@ export async function finishStepUp(
     });
     return { kind: "link", authorizeUrl: started.authorize_url };
   } catch (err) {
+    // Refused before the token was spent: ask, and send both.
+    if (asksForSecondFactor(err)) {
+      return {
+        kind: "second_factor",
+        submit: (factor_proof) => changeLink(action, { ...proof, factor_proof }, listing),
+      };
+    }
     // The start refused the invitation (or nothing but one would have done):
     // the profile must not offer it again.
     if (action.kind === "link" && (isManagedRefusal(err) || getApiErrorStatus(err) === 400)) {
@@ -206,7 +242,7 @@ export async function finishStepUp(
     }
     return {
       kind: "failed",
-      message: failureMessage(err),
+      message: failureMessage(err, proof.factor_proof !== undefined),
       // Of the refusals, only a too-old sign-in is worth another try.
       canRetry: getApiErrorReasonCode(err) === "sign_in_too_old",
     };

@@ -1710,7 +1710,8 @@ fn totp_code(secret_b32: &str, step_offset: i64) -> String {
     totp.generate((step.max(0) as u64) * 30).to_string()
 }
 
-/// Enrol (or replace) the TOTP factor with `session` and the current password.
+/// Enrol the account's first TOTP factor with `session` and the current
+/// password, on the previous step, so that the present code is still free.
 /// Returns the staged secret.
 async fn enroll_totp<S>(app: &S, session: &Session) -> String
 where
@@ -1735,7 +1736,7 @@ where
         session
             .request(test::TestRequest::post().uri("/api/v1/auth/mfa/confirm"))
             .set_json(json!({
-                "totp_code": totp_code(&secret, 0),
+                "totp_code": totp_code(&secret, -1),
                 "current_password": VICTIM_PASSWORD,
             }))
             .to_request(),
@@ -1752,8 +1753,9 @@ struct SoftPasskey {
 }
 
 /// Register a discoverable passkey on `session`'s account through the real
-/// ceremony (`none` attestation, the current password as step-up).
-async fn register_passkey<S>(app: &S, session: &Session) -> SoftPasskey
+/// ceremony (`none` attestation, the current password as step-up, and a code of
+/// the authenticator app with secret `totp` if the account has one).
+async fn register_passkey<S>(app: &S, session: &Session, totp: Option<&str>) -> SoftPasskey
 where
     S: actix_web::dev::Service<
             actix_http::Request,
@@ -1820,6 +1822,7 @@ where
                 "state_token": body["state_token"],
                 "credential_name": "thief's key",
                 "current_password": VICTIM_PASSWORD,
+                "factor_proof": totp.map(|secret| json!({ "totp_code": totp_code(secret, 0) })),
                 "response": {
                     "id": URL_SAFE_NO_PAD.encode(&cred_id),
                     "rawId": URL_SAFE_NO_PAD.encode(&cred_id),
@@ -1926,7 +1929,7 @@ async fn a_passkey_sign_in_asks_the_reactors_about_its_token() {
     let recorder = RecordingPublisher::default();
     let app = test_app!(f.db, auth, recorder);
     let session = Session::from_response(&login(&app, &f, VICTIM_PASSWORD).await);
-    let passkey = register_passkey(&app, &session).await;
+    let passkey = register_passkey(&app, &session, None).await;
     let sessions = async || count_rows(&f.db, SESSIONS_OF, f.user_id).await;
     let before = sessions().await;
 
@@ -1958,13 +1961,13 @@ async fn h1_the_thiefs_passkey_and_totp_do_not_survive_the_lock_and_unlock() {
     let resp = login(&app, &f, VICTIM_PASSWORD).await;
     assert_eq!(resp.status().as_u16(), 200);
     let thief = Session::from_response(&resp);
-    let passkey = register_passkey(&app, &thief).await;
+    let thiefs_totp = enroll_totp(&app, &thief).await;
+    let passkey = register_passkey(&app, &thief, Some(&thiefs_totp)).await;
     assert_eq!(
         discoverable_sign_in(&app, &f, &passkey).await,
         200,
         "control: the thief's passkey signs in on its own"
     );
-    let thiefs_totp = enroll_totp(&app, &thief).await;
     let resp = test::call_service(
         &app,
         thief
@@ -2043,8 +2046,8 @@ async fn d_a_the_lock_wipes_credentials_and_the_legacy_unlocks_refuse() {
     let app = test_app!(f.db, auth, recorder);
     let resp = login(&app, &f, VICTIM_PASSWORD).await;
     let thief = Session::from_response(&resp);
-    register_passkey(&app, &thief).await;
-    enroll_totp(&app, &thief).await;
+    let thiefs_totp = enroll_totp(&app, &thief).await;
+    register_passkey(&app, &thief, Some(&thiefs_totp)).await;
     f.db.query(
         "CREATE opaque_credential CONTENT { tenant_id: $t, user_id: $u, \
          credential_identifier: 'cid', suite: 'ristretto255_sha512', ksf: 'argon2id', \

@@ -107,9 +107,7 @@ export function useLinkOfferEnd({
         }}
         onSwitch={() => void switchAccount()}
         onRetry={async () => settle(await finishWithLinkOffer(), pending.target)}
-        onPassword={async (password) =>
-          settle(await finishWithLinkOffer({ current_password: password }), pending.target)
-        }
+        onProof={async (proof) => settle(await finishWithLinkOffer(proof), pending.target)}
       />
     </PublicLayout>
   ) : null;

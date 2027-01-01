@@ -15,6 +15,8 @@ pub mod directory;
 pub mod email_config;
 pub mod email_templates;
 pub mod email_verification;
+pub mod factor_notice;
+pub mod factor_proof;
 pub mod federation;
 pub mod federation_account_links;
 pub mod federation_callback;

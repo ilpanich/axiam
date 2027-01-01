@@ -80,6 +80,7 @@ use axiam_core::repository::{
     LOGIN_STATE_INVITED_LINK, LOGIN_STATE_LINK_STEP_UP, LOGIN_STATE_NATIVE_LINK, TenantRepository,
     UserRepository, WebauthnCredentialRepository,
 };
+use axiam_oauth2::ssf::InitiatingEntity;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use surrealdb::Connection;
@@ -90,14 +91,16 @@ use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
+use crate::ssf_emitter::with_cause;
 use crate::state::AppState;
 use crate::{read_optional_or_return, read_or_return};
 
+use super::factor_proof::{self, FactorProof, SentProof};
 use super::federation::{random_base64url, validate_redirect_uri, validation_err};
 use super::federation_callback::{ProviderAnswer, check_provider_answer};
 use super::federation_link_step_up::{
     FirstPassword, LinkStepUpKind, can_step_up, config_of, first_password, lineage_of_caller,
-    require_link_step_up, step_up_of,
+    step_up_of,
 };
 use super::federation_login::{
     EffectiveProvider, browser_binding_for_start, effective_providers, idp_redirect_uri_for,
@@ -335,6 +338,9 @@ pub struct StartFederationLinkRequest {
     /// password, for an account without one.
     #[serde(default)]
     pub step_up_token: Option<String>,
+    /// Proof of a second factor of the account. Required when it has one.
+    #[serde(default)]
+    pub factor_proof: Option<FactorProof>,
     /// The secret of an administrator's invitation for this provider, when
     /// the flow was opened from one. Spent by this call. A caller whose account
     /// is managed by its provider links another one only with it.
@@ -419,6 +425,9 @@ pub struct NativeFederationLinkRequest {
     /// password, for an account without one.
     #[serde(default)]
     pub step_up_token: Option<String>,
+    /// Proof of a second factor of the account. Required when it has one.
+    #[serde(default)]
+    pub factor_proof: Option<FactorProof>,
 }
 
 impl std::fmt::Debug for NativeFederationLinkRequest {
@@ -468,6 +477,9 @@ pub struct UnlinkFederationLinkRequest {
     /// password, for an account without one.
     #[serde(default)]
     pub step_up_token: Option<String>,
+    /// Proof of a second factor of the account. Required when it has one.
+    #[serde(default)]
+    pub factor_proof: Option<FactorProof>,
 }
 
 impl std::fmt::Debug for UnlinkFederationLinkRequest {
@@ -1203,7 +1215,9 @@ pub async fn list_my_links<C: Connection + Clone>(
          `step_up_required` (confirm at a linked provider, `/step-up/start`) or \
          `step_up_unavailable` (with `reason_code`; `message` says what to do instead). \
          `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it \
-         is linked to a provider that manages its accounts"),
+         is linked to a provider that manages its accounts. `step_up_required` with \
+         `reason_code` `second_factor`: the account has a second factor and `factor_proof` is \
+         missing"),
         (status = 404, description = "No such provider for the caller's tenant"),
     ),
     security(("bearer" = []))
@@ -1225,11 +1239,14 @@ pub async fn start_link<C: Connection + Clone>(
     if managed && b.invitation_token.as_deref().is_none_or(str::is_empty) {
         refuse_if_managed(&state, &http_req, &user).await?;
     }
-    require_link_step_up(
+    factor_proof::require(
         &state,
         &user,
-        b.current_password.as_deref(),
-        b.step_up_token.as_deref(),
+        SentProof {
+            current_password: b.current_password.as_deref(),
+            step_up_token: b.step_up_token.as_deref(),
+            factor_proof: b.factor_proof.as_ref(),
+        },
         "link a sign-in provider",
     )
     .await?;
@@ -1571,7 +1588,9 @@ fn native_answer_is_new(
          `step_up_required` (confirm at a linked provider, `/step-up/start`) or \
          `step_up_unavailable` (with `reason_code`; `message` says what to do instead). \
          `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it \
-         is linked to a provider that manages its accounts"),
+         is linked to a provider that manages its accounts. `step_up_required` with \
+         `reason_code` `second_factor`: the account has a second factor and `factor_proof` is \
+         missing"),
         (status = 409, description = "The provider identity is linked to another account"),
     ),
     security(("bearer" = []))
@@ -1594,11 +1613,14 @@ pub async fn native_link<C: Connection + Clone>(
             "state is required: call /native/start and send its state with the ID token",
         ));
     }
-    require_link_step_up(
+    factor_proof::require(
         &state,
         &user,
-        b.current_password.as_deref(),
-        b.step_up_token.as_deref(),
+        SentProof {
+            current_password: b.current_password.as_deref(),
+            step_up_token: b.step_up_token.as_deref(),
+            factor_proof: b.factor_proof.as_ref(),
+        },
         "link a sign-in provider",
     )
     .await?;
@@ -1666,6 +1688,8 @@ pub async fn native_link<C: Connection + Clone>(
 /// Remove one of the caller's own provider links. Requires the caller's
 /// current password or a step-up token, as a link does (U-bundle review L3), and mails the
 /// account. Refused with `409` when it is the account's last way to sign in.
+/// Ends the account's other sessions and its OAuth2 refresh tokens: a session
+/// does not say which provider it came through (TA-30).
 #[utoipa::path(
     delete,
     path = "/api/v1/users/me/federation-links/{link_id}",
@@ -1681,9 +1705,13 @@ pub async fn native_link<C: Connection + Clone>(
          `step_up_required` (confirm at a linked provider, `/step-up/start`) or \
          `step_up_unavailable` (with `reason_code`; `message` says what to do instead). \
          `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it \
-         is linked to a provider that manages its accounts"),
+         is linked to a provider that manages its accounts. `step_up_required` with \
+         `reason_code` `second_factor`: the account has a second factor and `factor_proof` is \
+         missing"),
         (status = 404, description = "No such link on the caller's account"),
         (status = 409, description = "It is the account's last way to sign in"),
+        (status = 500, description = "Unlinked, but ending the other sessions or revoking the \
+         refresh tokens failed"),
     ),
     security(("bearer" = []))
 )]
@@ -1722,11 +1750,14 @@ pub async fn unlink<C: Connection + Clone>(
         }
         .into());
     }
-    require_link_step_up(
+    factor_proof::require(
         &state,
         &user,
-        body.current_password.as_deref(),
-        body.step_up_token.as_deref(),
+        SentProof {
+            current_password: body.current_password.as_deref(),
+            step_up_token: body.step_up_token.as_deref(),
+            factor_proof: body.factor_proof.as_ref(),
+        },
         "unlink a sign-in provider",
     )
     .await?;
@@ -1761,6 +1792,11 @@ pub async fn unlink<C: Connection + Clone>(
         .map(|c| c.provider)
         .unwrap_or_else(|_| "A sign-in provider".into());
     mail_unlinked(&state, &account, &provider_name).await;
+    with_cause(
+        Some(InitiatingEntity::User),
+        factor_proof::end_other_sessions(&state, &user, tenant_id, user.user_id),
+    )
+    .await?;
     Ok(HttpResponse::NoContent().finish())
 }
 

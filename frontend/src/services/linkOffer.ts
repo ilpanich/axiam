@@ -12,6 +12,7 @@ import {
   type LinkProof,
   type LinkResult,
 } from "@/services/federationLinks";
+import { asksForSecondFactor } from "@/services/factorProof";
 import { revalidateHop, type SsoLoginHop } from "@/services/ssoLogin";
 
 /**
@@ -133,6 +134,8 @@ export type LinkOfferResult = { hop?: SsoLoginHop } & (
   /** `email` is missing when the offer could not be described. */
   | { kind: "other_account"; providerName?: string; email?: string }
   | { kind: "step_up_required"; message: string; proofLinks: LinkedProvider[] }
+  /** The step-up token is still good, and the second factor is missing (TA-30). */
+  | { kind: "factor_required"; providerName?: string; proof: LinkProof }
   /** `error` is the server's sentence about the last password tried. */
   | { kind: "password_required"; providerName?: string; error?: string }
   | { kind: "refused"; message: string; unavailable: boolean; offer: string }
@@ -149,6 +152,7 @@ export function declines(result: LinkOfferResult): boolean {
   return (
     result.kind === "step_up_required" ||
     result.kind === "password_required" ||
+    result.kind === "factor_required" ||
     result.kind === "retry" ||
     (result.kind === "refused" && result.unavailable)
   );
@@ -226,6 +230,12 @@ export async function finishWithLinkOffer(proof?: LinkProof): Promise<LinkOfferR
     if (status === 403 && getApiErrorCode(err) === "step_up_required") {
       if (getApiErrorReasonCode(err) === "current_password") {
         return { kind: "password_required", providerName, hop };
+      }
+      // Nothing was spent. A password is typed again, beside the factor.
+      if (asksForSecondFactor(err) && proof) {
+        return passwordSent
+          ? { kind: "password_required", providerName, error: message, hop }
+          : { kind: "factor_required", providerName, proof, hop };
       }
       const listing = await federationLinksService.listMine().catch(() => ({ links: [] }));
       return { kind: "step_up_required", message, proofLinks: listing.links, hop };

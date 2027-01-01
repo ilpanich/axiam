@@ -126,10 +126,16 @@ describe("registration", () => {
     });
     startRegistrationMock.mockResolvedValue({ id: "cred-1" });
 
-    await webauthnService.register("Key", "cross-platform", "pw-123");
+    await webauthnService.register("Key", "cross-platform", {
+      current_password: "pw-123",
+      factor_proof: { totp_code: "654321" },
+    });
     expect(apiMock.post).toHaveBeenCalledWith(
       "/api/v1/auth/webauthn/register/finish",
-      expect.objectContaining({ current_password: "pw-123" }),
+      expect.objectContaining({
+        current_password: "pw-123",
+        factor_proof: { totp_code: "654321" },
+      }),
     );
 
     apiMock.post.mockClear();
@@ -138,6 +144,23 @@ describe("registration", () => {
       String(url).endsWith("/register/finish"),
     );
     expect(finish?.[1]).not.toHaveProperty("current_password");
+  });
+
+  // TA-30: proves a key of the signed-in account; no session is opened.
+  it("proves a passkey for a change of the account", async () => {
+    apiMock.post.mockResolvedValue(
+      res({ challenge: { publicKey: { challenge: "cHJvdmU" } }, state_token: "step-up-state" }),
+    );
+    startAuthenticationMock.mockResolvedValue({ id: "cred-1" });
+
+    await expect(webauthnService.proveFactor()).resolves.toEqual({
+      state_token: "step-up-state",
+      response: { id: "cred-1" },
+    });
+    expect(apiMock.post).toHaveBeenCalledExactlyOnceWith("/api/v1/auth/webauthn/step-up/start");
+    expect(startAuthenticationMock).toHaveBeenCalledWith({
+      optionsJSON: { challenge: "cHJvdmU" },
+    });
   });
 
   it("hints platform attachment for a passkey", async () => {

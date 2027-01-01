@@ -1,4 +1,7 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, type ReactNode } from "react";
+import { useSecondFactor } from "@/components/auth/useSecondFactor";
+import { unavailableText } from "@/components/federation/unavailableText";
+import { useStepUpConfirm } from "@/components/federation/useStepUpConfirm";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Shield,
@@ -17,6 +20,14 @@ import {
   type AuthenticatorKind,
 } from "@/services/webauthn";
 import { authService } from "@/services/auth";
+import {
+  asksForSecondFactor,
+  dropStepUpToken,
+  heldStepUpToken,
+  type AccountProof,
+  type FactorProof,
+} from "@/services/factorProof";
+import { federationLinksService, MANAGED_ACCOUNT_MESSAGE } from "@/services/federationLinks";
 import { useAuthStore } from "@/stores/auth";
 import { PageHeader } from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -99,6 +110,8 @@ interface TotpSetupDialogProps {
   onConfirm: (code: string) => Promise<void>;
   isConfirming: boolean;
   confirmError: string | null;
+  /** The field for the account's present second factor, if it has one. */
+  factorField: ReactNode;
 }
 
 function TotpSetupDialog({
@@ -108,6 +121,7 @@ function TotpSetupDialog({
   onConfirm,
   isConfirming,
   confirmError,
+  factorField,
 }: TotpSetupDialogProps) {
   const [code, setCode] = useState("");
 
@@ -154,6 +168,16 @@ function TotpSetupDialog({
           </p>
         </div>
 
+        {factorField && (
+          <div className="space-y-2">
+            <p className="text-sm text-foreground">
+              Your account already has a second factor. Confirm with it first, then with the new
+              code.
+            </p>
+            {factorField}
+          </div>
+        )}
+
         <TotpSetupPanel
           setupData={setupData}
           code={code}
@@ -192,6 +216,24 @@ export function MfaManagementPage() {
   // types that one (F-03), so an empty field is never sent.
   const [currentPassword, setCurrentPassword] = useState("");
   const [stepUpError, setStepUpError] = useState<string | null>(null);
+  // TA-30: an account with a factor proves one as well, with each change.
+  const factor = useSecondFactor({ id: "mfa-second-factor" });
+  const setupFactor = useSecondFactor({ id: "mfa-setup-second-factor" });
+
+  // An account without a password confirms by a new sign-in at a linked
+  // provider; the token comes back here through the callback page's memory.
+  const { data: linked } = useQuery({
+    queryKey: ["my-federation-links"],
+    queryFn: federationLinksService.listMine,
+  });
+  const byProvider = linked?.step_up === "provider";
+  const cannotConfirm = linked?.step_up === "unavailable" || (byProvider && linked?.managed);
+  const [confirmed, setConfirmed] = useState(() => heldStepUpToken() !== null);
+  const confirmation = useStepUpConfirm({
+    links: linked?.links ?? [],
+    onStart: () => setStepUpError(null),
+    onError: (message) => setStepUpError(message),
+  });
 
   const { data: methods = [], isLoading } = useQuery({
     queryKey: ["mfaMethods", userId],
@@ -200,28 +242,59 @@ export function MfaManagementPage() {
   });
 
   /**
-   * The step-up to send: the typed password, or `null` (with the reason shown)
-   * when the field is empty — the request is then not sent at all.
+   * The first proof to send: the typed password, or the token of a new sign-in
+   * at a provider. `null` (with the reason shown) when there is neither: the
+   * request is then not sent at all.
    */
-  const stepUp = (): string | null => {
-    if (currentPassword !== "") {
+  const stepUp = (): AccountProof | null => {
+    const token = byProvider ? heldStepUpToken() : null;
+    if (token) {
       setStepUpError(null);
-      return currentPassword;
+      return { step_up_token: token };
     }
-    setStepUpError("Enter your current password to change your MFA methods.");
+    if (!byProvider && currentPassword !== "") {
+      setStepUpError(null);
+      return { current_password: currentPassword };
+    }
+    setConfirmed(false);
+    setStepUpError(
+      byProvider || cannotConfirm
+        ? "Confirm that it is you before you change your MFA methods."
+        : "Enter your current password to change your MFA methods.",
+    );
     return null;
   };
 
+  /** A used proof is not kept around for the next attempt. */
+  const forgetProof = () => {
+    setCurrentPassword("");
+    dropStepUpToken();
+    setConfirmed(false);
+  };
+
+  /** After a refusal. Where only the factor was missing, nothing was spent. */
+  const onRefused = (err: unknown) => {
+    if (asksForSecondFactor(err)) {
+      queryClient.invalidateQueries({ queryKey: ["mfaMethods"] });
+    } else {
+      forgetProof();
+    }
+  };
+
+  const withFactor = (proof: AccountProof, factor_proof?: FactorProof): AccountProof =>
+    factor_proof ? { ...proof, factor_proof } : proof;
+
   const deleteMutation = useMutation({
-    mutationFn: ({ id, password }: { id: string; password: string }) =>
-      userService.deleteMfaMethod(userId!, id, password),
+    mutationFn: async ({ id, proof }: { id: string; proof: AccountProof }) =>
+      userService.deleteMfaMethod(userId!, id, withFactor(proof, await factor.collect())),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["mfaMethods"] });
       setDeleteTarget(null);
-      setCurrentPassword("");
+      forgetProof();
     },
-    // A refused password is not kept around for the next attempt.
-    onError: () => setCurrentPassword(""),
+    onError: (err) => {
+      if (!factor.failure(err)) onRefused(err);
+    },
   });
 
   const setupMutation = useMutation({
@@ -229,21 +302,27 @@ export function MfaManagementPage() {
     onSuccess: (data) => {
       setTotpSetupData(data);
       setTotpConfirmError(null);
+      setupFactor.clear();
       setTotpDialogOpen(true);
     },
   });
 
   const confirmMutation = useMutation({
-    mutationFn: ({ code, password }: { code: string; password: string }) =>
-      authService.confirmMfa(code, password),
+    mutationFn: async ({ code, proof }: { code: string; proof: AccountProof }) =>
+      authService.confirmMfa(code, withFactor(proof, await setupFactor.collect())),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["mfaMethods"] });
       setTotpDialogOpen(false);
       setTotpSetupData(null);
-      setCurrentPassword("");
+      forgetProof();
     },
     onError: (err) => {
-      setCurrentPassword("");
+      const notProven = setupFactor.failure(err);
+      if (notProven) {
+        setTotpConfirmError(notProven);
+        return;
+      }
+      onRefused(err);
       setTotpConfirmError(
         getApiErrorMessage(err, "Invalid or expired code. Please try again.")
       );
@@ -251,26 +330,27 @@ export function MfaManagementPage() {
   });
 
   const enrolMutation = useMutation({
-    mutationFn: ({
+    // The present factor first: the new key is made only when it was proven.
+    mutationFn: async ({
       name,
       kind,
-      password,
+      proof,
     }: {
       name: string;
       kind: AuthenticatorKind;
-      password: string;
-    }) => webauthnService.register(name, kind, password),
+      proof: AccountProof;
+    }) => webauthnService.register(name, kind, withFactor(proof, await factor.collect())),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["mfaMethods"] });
       setWebauthnError(null);
       setPendingKind(null);
-      setCurrentPassword("");
+      forgetProof();
     },
     onError: (err) => {
-      setCurrentPassword("");
       // A refusal from the server (a missing or wrong current password) is an
       // HTTP error with a body, not a ceremony failure: show what it says.
       if (getApiErrorStatus(err) !== undefined) {
+        onRefused(err);
         setWebauthnError(getApiErrorMessage(err));
         setPendingKind(null);
         return;
@@ -279,15 +359,17 @@ export function MfaManagementPage() {
       // only machine-readable part; the service classifies it so this page
       // does not have to know that "NotAllowedError" means "cancelled or
       // timed out, and the spec will not tell you which".
-      setWebauthnError(webauthnErrorMessage(classifyWebauthnError(err)));
+      setWebauthnError(
+        factor.failure(err) ?? webauthnErrorMessage(classifyWebauthnError(err)),
+      );
       setPendingKind(null);
     },
   });
 
   const startEnrolment = (kind: AuthenticatorKind) => {
     setWebauthnError(null);
-    const password = stepUp();
-    if (password === null) return;
+    const proof = stepUp();
+    if (proof === null) return;
     setPendingKind(kind);
     // A default name the user can recognise later. Both kinds land in the same
     // credential list, so the name is what tells "my laptop" from "my YubiKey".
@@ -298,18 +380,22 @@ export function MfaManagementPage() {
     enrolMutation.mutate({
       name: existing > 0 ? `${label} ${existing + 1}` : label,
       kind,
-      password,
+      proof,
     });
   };
 
   const handleConfirmTotp = async (code: string) => {
     setTotpConfirmError(null);
-    const password = stepUp();
-    if (password === null) {
-      setTotpConfirmError("Enter your current password on the page to set up your authenticator.");
+    const proof = stepUp();
+    if (proof === null) {
+      setTotpConfirmError(
+        byProvider
+          ? "Close this and confirm with your provider again to set up your authenticator."
+          : "Enter your current password on the page to set up your authenticator.",
+      );
       return;
     }
-    confirmMutation.mutate({ code, password });
+    confirmMutation.mutate({ code, proof });
   };
 
   const columns: Column<MfaMethod>[] = [
@@ -366,7 +452,8 @@ export function MfaManagementPage() {
         title="MFA Methods"
         description="Manage your multi-factor authentication methods. Registering any
           one of them — an authenticator app, a passkey or a security key — makes a
-          second factor required every time you sign in."
+          second factor required every time you sign in. A change signs you out everywhere
+          else, and we send you a mail about it."
       />
 
       {/* ------------------------------------------------------------------ */}
@@ -392,24 +479,55 @@ export function MfaManagementPage() {
       {/* Step-up (SB-08)                                                     */}
       {/* ------------------------------------------------------------------ */}
       <section className="glass-card p-5" aria-label="Confirm it's you">
-        <div className="space-y-2">
-          <Label htmlFor="mfa-current-password">Current password</Label>
-          <p className="text-sm text-muted-foreground">
-            Adding, replacing or removing a method needs your current password, so
-            that a signed-in session alone cannot change how this account is
-            protected. If your organization's directory manages your password,
-            enter your directory password to add a method.
-          </p>
-          <Input
-            id="mfa-current-password"
-            type="password"
-            autoComplete="current-password"
-            value={currentPassword}
-            onChange={(e) => {
-              setCurrentPassword(e.target.value);
-              setStepUpError(null);
-            }}
-          />
+        <div className="space-y-4">
+          {cannotConfirm ? (
+            <p role="status" className="text-sm text-foreground">
+              {linked?.managed
+                ? `${MANAGED_ACCOUNT_MESSAGE} An administrator can also reset your MFA methods.`
+                : unavailableText(linked?.first_password)}
+            </p>
+          ) : byProvider ? (
+            <div className="space-y-2">
+              <p className="text-sm text-muted-foreground">
+                {confirmed
+                  ? "You signed in again. That confirms one change, within five minutes."
+                  : "Adding, replacing or removing a method needs a new sign-in at a provider linked to your account, so that a signed-in session alone cannot change how this account is protected."}
+              </p>
+              {!confirmed && (
+                <div className="flex flex-wrap gap-2">
+                  {confirmation.buttons({ kind: "factors" })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <Label htmlFor="mfa-current-password">Current password</Label>
+              <p className="text-sm text-muted-foreground">
+                Adding, replacing or removing a method needs your current password, so that a
+                signed-in session alone cannot change how this account is protected. If your
+                organization's directory manages your password, enter your directory password.
+              </p>
+              <Input
+                id="mfa-current-password"
+                type="password"
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => {
+                  setCurrentPassword(e.target.value);
+                  setStepUpError(null);
+                }}
+              />
+            </div>
+          )}
+          {factor.needed && !cannotConfirm && (
+            <div className="space-y-2">
+              <p className="text-sm text-muted-foreground">
+                Your account has a second factor, so a change needs that as well. If you no longer
+                have it, ask your administrator to reset your MFA methods.
+              </p>
+              {factor.field}
+            </div>
+          )}
           {stepUpError && (
             <p role="alert" className="text-sm text-destructive">
               {stepUpError}
@@ -554,9 +672,9 @@ export function MfaManagementPage() {
         }}
         onConfirm={() => {
           if (!deleteTarget) return;
-          const password = stepUp();
-          if (password === null) return;
-          deleteMutation.mutate({ id: deleteTarget.method_id, password });
+          const proof = stepUp();
+          if (proof === null) return;
+          deleteMutation.mutate({ id: deleteTarget.method_id, proof });
         }}
         title="Remove MFA Method"
         description={`Remove "${deleteTarget?.name ?? "this method"}"? You can re-add it later.`}
@@ -564,7 +682,9 @@ export function MfaManagementPage() {
         confirmLabel="Remove"
         error={
           stepUpError ??
-          (deleteMutation.isError ? getApiErrorMessage(deleteMutation.error) : null)
+          (deleteMutation.isError
+            ? (factor.failure(deleteMutation.error) ?? getApiErrorMessage(deleteMutation.error))
+            : null)
         }
       />
 
@@ -580,6 +700,7 @@ export function MfaManagementPage() {
         onConfirm={handleConfirmTotp}
         isConfirming={confirmMutation.isPending}
         confirmError={totpConfirmError}
+        factorField={setupFactor.field}
       />
     </div>
   );

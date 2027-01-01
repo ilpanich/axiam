@@ -636,6 +636,9 @@ pub struct OidcAuthorizeRequest {
     /// provider adds a way to sign in to the caller's account.
     #[serde(default)]
     pub current_password: Option<String>,
+    /// Proof of a second factor of the account. Required when it has one.
+    #[serde(default)]
+    pub factor_proof: Option<super::factor_proof::FactorProof>,
 }
 
 impl std::fmt::Debug for OidcAuthorizeRequest {
@@ -2073,7 +2076,9 @@ pub async fn delete<C: Connection + Clone>(
         (status = 401, description = "Wrong current password, or provider not available"),
         (status = 403, description = "Not a console sign-in, or the account has no password \
          of its own (`step_up_required` or `step_up_unavailable`): this operation takes no \
-         step-up token, `/api/v1/users/me/federation-links/start` does"),
+         step-up token, `/api/v1/users/me/federation-links/start` does; or \
+         `step_up_required` with `reason_code` `second_factor`: the account has a second \
+         factor and `factor_proof` is missing"),
     ),
     security(("bearer" = []))
 )]
@@ -2097,11 +2102,14 @@ pub async fn oidc_authorize<C: Connection + Clone>(
     super::federation_login::require_deployment_spa_origin(&state, &req.redirect_uri)?;
     // Linking adds a way into the account: the current password first, before
     // anything is stored or any provider is contacted (U-2b, H1).
-    super::federation_link_step_up::require_link_step_up(
+    super::factor_proof::require(
         &state,
         &user,
-        req.current_password.as_deref(),
-        None,
+        super::factor_proof::SentProof {
+            current_password: req.current_password.as_deref(),
+            step_up_token: None,
+            factor_proof: req.factor_proof.as_ref(),
+        },
         "link a sign-in provider",
     )
     .await?;
@@ -2265,7 +2273,9 @@ pub async fn list_user_links<C: Connection + Clone>(
 /// may remove an account's only sign-in method, for instance to cut off a
 /// compromised provider account — and its audit row
 /// (`federation.identity_unlinked`, `by_administrator: true`) records that the
-/// rule was not applied (U-bundle review L3).
+/// rule was not applied (U-bundle review L3). Ends the sessions and OAuth2
+/// refresh tokens of the account, so that the provider account cut off keeps
+/// none (TA-30).
 #[utoipa::path(
     delete,
     path = "/api/v1/federation-links/{id}",
@@ -2274,6 +2284,8 @@ pub async fn list_user_links<C: Connection + Clone>(
     responses(
         (status = 204, description = "Federation link deleted"),
         (status = 404, description = "Federation link not found"),
+        (status = 500, description = "Link deleted, but ending the account's sessions or \
+         revoking its refresh tokens failed"),
     ),
     security(("bearer" = []))
 )]
@@ -2316,6 +2328,11 @@ pub async fn delete_link<C: Connection + Clone>(
     {
         tracing::error!(%error, "administrator unlink: audit row not written");
     }
+    crate::ssf_emitter::with_cause(
+        Some(axiam_oauth2::ssf::InitiatingEntity::Admin),
+        super::factor_proof::end_other_sessions(&state, &user, user.tenant_id, removed.user_id),
+    )
+    .await?;
     Ok(HttpResponse::NoContent().finish())
 }
 
@@ -2339,6 +2356,9 @@ pub struct SamlAuthnRequestRequest {
     /// asserted identity to the caller.
     #[serde(default)]
     pub current_password: Option<String>,
+    /// Proof of a second factor of the account. Required when it has one.
+    #[serde(default)]
+    pub factor_proof: Option<super::factor_proof::FactorProof>,
 }
 
 #[cfg(feature = "saml")]
@@ -2515,7 +2535,9 @@ fn require_admitted_acs_url<C: Connection + Clone>(
         (status = 401, description = "Wrong current password"),
         (status = 403, description = "Not a console sign-in, or the account has no password \
          of its own (`step_up_required` or `step_up_unavailable`): this operation takes no \
-         step-up token, `/api/v1/users/me/federation-links/start` does"),
+         step-up token, `/api/v1/users/me/federation-links/start` does; or \
+         `step_up_required` with `reason_code` `second_factor`: the account has a second \
+         factor and `factor_proof` is missing"),
         (status = 404, description = "No such provider is available to the caller's tenant, \
          its own or inherited from the organization"),
     ),
@@ -2544,11 +2566,14 @@ pub async fn saml_authn_request<C: Connection + Clone>(
     if let Ok(resolved) = &resolved {
         require_admitted_acs_url(&state, &resolved.config, &req.acs_url)?;
     }
-    super::federation_link_step_up::require_link_step_up(
+    super::factor_proof::require(
         &state,
         &user,
-        req.current_password.as_deref(),
-        None,
+        super::factor_proof::SentProof {
+            current_password: req.current_password.as_deref(),
+            step_up_token: None,
+            factor_proof: req.factor_proof.as_ref(),
+        },
         "link a sign-in provider",
     )
     .await?;

@@ -1,5 +1,6 @@
 import api from "@/lib/api";
 import { unwrapList } from "@/services/_pagination";
+import type { AccountProof } from "@/services/factorProof";
 import type { OpaqueEnrollment } from "@/services/opaque";
 import type { ServiceAccount } from "@/services/serviceAccounts";
 
@@ -225,22 +226,20 @@ export const userService = {
       .then((r) => unwrapList(r.data)),
 
   /**
-   * `currentPassword` is the step-up (SB-08) the server requires when the
-   * caller removes a factor from their OWN account; an administrator acting on
+   * `proof` is the step-up (SB-08, TA-30) the server requires when the caller
+   * removes a factor from their OWN account; an administrator acting on
    * another user sends none.
    */
-  deleteMfaMethod: (userId: string, methodId: string, currentPassword?: string): Promise<void> =>
-    (currentPassword
-      ? api.delete(`/api/v1/users/${userId}/mfa-methods/${methodId}`, {
-          data: { current_password: currentPassword },
-        })
+  deleteMfaMethod: (userId: string, methodId: string, proof?: AccountProof): Promise<void> =>
+    (proof
+      ? api.delete(`/api/v1/users/${userId}/mfa-methods/${methodId}`, { data: proof })
       : api.delete(`/api/v1/users/${userId}/mfa-methods/${methodId}`)
     ).then(() => undefined),
 
-  /** `currentPassword`: as for {@link userService.deleteMfaMethod}. */
-  resetMfa: (userId: string, currentPassword?: string): Promise<void> =>
-    (currentPassword
-      ? api.post(`/api/v1/users/${userId}/reset-mfa`, { current_password: currentPassword })
+  /** `proof`: as for {@link userService.deleteMfaMethod}. */
+  resetMfa: (userId: string, proof?: AccountProof): Promise<void> =>
+    (proof
+      ? api.post(`/api/v1/users/${userId}/reset-mfa`, proof)
       : api.post(`/api/v1/users/${userId}/reset-mfa`)
     ).then(() => undefined),
 

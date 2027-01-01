@@ -408,6 +408,7 @@ header.
 | `GET /users/{id}` and `PUT /users/{id}`, **for the caller's own id** | the principal's own — this is "open my profile" and "save my profile" |
 | `GET /users/{id}/mfa-methods`, `DELETE …/mfa-methods/{m}`, `POST /users/{id}/reset-mfa`, for the caller's own id | the principal's own |
 | `POST /auth/mfa/enroll`, `POST /auth/mfa/confirm` | the principal's own |
+| `POST /auth/webauthn/step-up/start` | the principal's own |
 | `POST /auth/webauthn/register/start` and `/finish` | the principal's own — including the attestation policy applied, which is the policy of the tenant the credential is stored in |
 | `POST /users/me/resend-verification` | the principal's own |
 | `POST /account/export`, `POST /account/delete`, `GET /account/export/{token}`, for the caller's own id | the principal's own |

@@ -224,11 +224,19 @@ Refusals: `404` for a user or provider outside the acting tenant (or a deleted /
 anonymized user); `400` for a disabled provider or one that cannot be linked in
 a browser; `409` when the user already has that provider linked.
 
+**A second factor as well.** A person whose account has an authenticator app, a
+passkey or a security key proves that too when they link or unlink a provider and
+when they add, replace or remove a factor. Somebody who lost the only factor
+cannot: reset it under **Users → a user → Reset MFA** (`users:admin`), after you
+made sure who is asking. The account is mailed when a factor is added or removed
+and when you reset it.
+
 ## Reviewing links
 
 - The user detail page's *Federated Identities* panel (`federation:list`) shows
-  every link; `federation:delete` removes one administratively (no last-way-in
-  check — the administrator is responsible for leaving the user a way in; the
+  every link; `federation:delete` removes one administratively and ends all
+  sessions and refresh tokens of the account (no last-way-in check — the
+  administrator is responsible for leaving the user a way in; the
   audit row records `by_administrator: true` and
   `last_way_in_rule: "not_applied"`).
 - The audit log records each step:

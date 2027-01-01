@@ -116,6 +116,16 @@ pub enum AxiamError {
     )]
     StepUpRequired,
 
+    /// The account has a second factor, and this change needs a proof of it
+    /// beside the password (TA-30). `403`, `step_up_required` on the wire with
+    /// `reason_code` `second_factor`: the caller can send it and try again.
+    #[error(
+        "This account has a second factor. Confirm this change with a code from your \
+         authenticator app, or with your passkey or security key. If you no longer have it, \
+         an administrator can reset it for you."
+    )]
+    SecondFactorRequired,
+
     /// The confirmation [`Self::StepUpRequired`] asks for is not to be had:
     /// the provider cannot prove a new sign-in, or did not (H-134). `403`,
     /// `step_up_unavailable` on the wire, with `reason_code` beside it;

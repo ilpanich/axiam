@@ -45,6 +45,10 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use uuid::Uuid;
 
+#[path = "support/soft_passkey.rs"]
+mod soft_passkey;
+use soft_passkey::SoftPasskey;
+
 #[derive(Default)]
 struct Sink(Mutex<Vec<Row>>);
 
@@ -523,46 +527,6 @@ async fn another_spelling_of_a_route_or_id_raises_the_same_event() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// A `none`-attestation registration response over `challenge`, for a fresh
-/// P-256 credential (`webauthn_test.rs` writes it the same way).
-fn registration(challenge: &str) -> serde_json::Value {
-    use base64::Engine;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-    let point = key.public_key_raw();
-    let cred_id = Uuid::new_v4().as_bytes().to_vec();
-    let mut cose = vec![0xA5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20];
-    cose.extend_from_slice(&point[1..33]);
-    cose.extend_from_slice(&[0x22, 0x58, 0x20]);
-    cose.extend_from_slice(&point[33..65]);
-    let mut auth_data = Sha256::digest(b"localhost").to_vec();
-    auth_data.push(0x45); // UP | UV | AT
-    auth_data.extend_from_slice(&0u32.to_be_bytes());
-    auth_data.extend_from_slice(&[0u8; 16]); // AAGUID
-    auth_data.extend_from_slice(&u16::try_from(cred_id.len()).unwrap().to_be_bytes());
-    auth_data.extend_from_slice(&cred_id);
-    auth_data.extend_from_slice(&cose);
-    let mut att = b"\xA3\x63fmt\x64none\x67attStmt\xA0\x68authData\x58".to_vec();
-    att.push(u8::try_from(auth_data.len()).unwrap());
-    att.extend_from_slice(&auth_data);
-    let client_data = serde_json::to_vec(&json!({
-        "type": "webauthn.create", "challenge": challenge,
-        "origin": "http://localhost:8090", "crossOrigin": false,
-    }))
-    .unwrap();
-    json!({
-        "id": URL_SAFE_NO_PAD.encode(&cred_id),
-        "rawId": URL_SAFE_NO_PAD.encode(&cred_id),
-        "type": "public-key",
-        "response": {
-            "attestationObject": URL_SAFE_NO_PAD.encode(&att),
-            "clientDataJSON": URL_SAFE_NO_PAD.encode(&client_data),
-        },
-        "extensions": {}
-    })
-}
-
 /// TA-66 (R-11): a factor added to or removed from an account that exists is
 /// `mfa_enrollment_changed`.
 #[actix_web::test]
@@ -588,29 +552,49 @@ async fn every_factor_change_raises_mfa_enrollment_changed() {
         }};
     }
     macro_rules! ceremony {
-        ($start:expr, $finish:expr, $extra:expr) => {{
+        ($key:expr, $start:expr, $finish:expr, $extra:expr) => {{
             let resp = send!(test::TestRequest::post(), $start, $extra);
             let started: serde_json::Value = test::read_body_json(resp).await;
-            let challenge = started["challenge"]["publicKey"]["challenge"]
-                .as_str()
-                .unwrap();
             let mut body = $extra;
             body["state_token"] = started["state_token"].clone();
             body["credential_name"] = json!("key");
-            body["response"] = registration(challenge);
+            body["response"] = $key.register(&started);
             let resp = send!(test::TestRequest::post(), $finish, body);
             let finished: serde_json::Value = test::read_body_json(resp).await;
             finished
         }};
     }
 
-    // Two passkeys on the caller's own account, then one removed again.
+    // Two passkeys on the caller's own account, then one removed again. Beside
+    // the first, each change takes a proof of it (TA-30).
+    let key = SoftPasskey::new();
+    macro_rules! confirmed_with_key {
+        () => {{
+            let uri = "/api/v1/auth/webauthn/step-up/start";
+            let resp = send!(test::TestRequest::post(), uri, json!({}));
+            let started: serde_json::Value = test::read_body_json(resp).await;
+            json!({
+                "current_password": fx.password,
+                "factor_proof": {
+                    "state_token": started["state_token"],
+                    "response": key.assert(&started, fx.users[0]),
+                },
+            })
+        }};
+    }
+    let second = SoftPasskey::new();
     let mut ids = Vec::new();
-    for _ in 0..2 {
+    for new in [&key, &second] {
+        let proof = if ids.is_empty() {
+            json!({ "current_password": fx.password })
+        } else {
+            confirmed_with_key!()
+        };
         let created = ceremony!(
+            new,
             "/api/v1/auth/webauthn/register/start",
             "/api/v1/auth/webauthn/register/finish",
-            json!({ "current_password": fx.password })
+            proof.clone()
         );
         ids.push(created["id"].as_str().unwrap().to_owned());
         fx.expect("register", &[Event::MfaEnrollmentChanged], &mut failures)
@@ -619,7 +603,7 @@ async fn every_factor_change_raises_mfa_enrollment_changed() {
     send!(
         test::TestRequest::delete(),
         &format!("/api/v1/users/{}/mfa-methods/{}", fx.users[0], ids[0]),
-        json!({ "current_password": fx.password })
+        confirmed_with_key!()
     );
     fx.expect("delete", &[Event::MfaEnrollmentChanged], &mut failures)
         .await;
@@ -649,6 +633,7 @@ async fn every_factor_change_raises_mfa_enrollment_changed() {
     assert_eq!(resp.status().as_u16(), 403);
     let setup: serde_json::Value = test::read_body_json(resp).await;
     ceremony!(
+        SoftPasskey::new(),
         "/api/v1/auth/webauthn/setup/register/start",
         "/api/v1/auth/webauthn/setup/register/finish",
         json!({ "setup_token": setup["setup_token"] })

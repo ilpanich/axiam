@@ -384,7 +384,7 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                 ))
                 .route(web::post().to(handlers::auth::device_auth::<C>)),
         )
-        // All six WebAuthn ceremony routes take their limit from
+        // All WebAuthn ceremony routes take their limit from
         // `webauthn_per_min`, the way the five MFA routes above take theirs
         // from `mfa_per_min`. Each route still gets its OWN bucket —
         // `RateLimitShared` keys `"{endpoint}:{ip}"` — so the value is the
@@ -443,6 +443,17 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                     rate_limit_cfg.webauthn_per_min,
                 ))
                 .route(web::post().to(handlers::webauthn::setup_finish_registration::<C>)),
+        )
+        // TA-30: the assertion of a signed-in person who changes a factor or a
+        // provider. Its answer goes into that request, so there is no finish.
+        .service(
+            web::resource("/webauthn/step-up/start")
+                .wrap(build_governor(rate_limit_cfg.webauthn_per_min))
+                .wrap(RateLimitShared::<C>::new(
+                    "webauthn_step_up_start",
+                    rate_limit_cfg.webauthn_per_min,
+                ))
+                .route(web::post().to(handlers::factor_proof::start_factor_step_up::<C>)),
         )
         .service(
             web::resource("/webauthn/authenticate/start")

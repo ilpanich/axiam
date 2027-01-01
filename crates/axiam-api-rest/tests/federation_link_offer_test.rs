@@ -951,6 +951,41 @@ async fn of_two_requests_at_once_one_links() {
     }
 }
 
+/// TA-30: a session from before the account had its second factor proves one
+/// factor. It does not link a provider, with the password either.
+#[actix_rt::test]
+async fn a_session_of_one_factor_links_only_with_the_second() {
+    let mut w = world().await;
+    w.auth.mfa_encryption_key = Some(rand::random::<[u8; 32]>());
+    w.auth.totp_issuer = "AXIAM-Test".into();
+    set_up!(@rest w, idp, app, okta, alice, app!(w));
+    let (offer, jar) = offered(&app, &w, &idp, &okta).await;
+    let jar = format!("{jar}{}", session(&w, alice, vec![Amr::Pwd], -1).await);
+    let enrolled = post(&app, "/api/v1/auth/mfa/enroll", &jar, json!({})).await;
+    let secret = enrolled.body["secret_base32"].as_str().unwrap().to_owned();
+    let body = json!({
+        "totp_code": totp_code(&secret, 0),
+        "current_password": fixture_password(),
+    });
+    let confirmed = post(&app, "/api/v1/auth/mfa/confirm", &jar, body).await;
+    assert_eq!(confirmed.status, 200);
+
+    let answer = complete(&app, &jar, &offer, json!({})).await;
+    assert_eq!(answer.status, 403);
+    assert_eq!(answer.body["reason_code"], "current_password");
+    let mut proof = json!({ "current_password": fixture_password() });
+    let answer = complete(&app, &jar, &offer, proof.clone()).await;
+    assert_eq!(answer.status, 403);
+    assert_eq!(answer.body["error"], "step_up_required");
+    assert_eq!(answer.body["reason_code"], "second_factor");
+    assert_eq!(w.links_of(alice).await, 0);
+
+    proof["factor_proof"] = json!({ "totp_code": totp_code(&secret, 1) });
+    let answer = complete(&app, &jar, &offer, proof).await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(w.links_of(alice).await, 1);
+}
+
 /// What a session proves: any complete sign-in to the account made after the
 /// offer, and nothing older and nothing a provider vouched for.
 #[actix_rt::test]

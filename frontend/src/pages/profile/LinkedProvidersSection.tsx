@@ -3,6 +3,8 @@ import { useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Link2, Loader2, Unlink } from "lucide-react";
 
+import { useSecondFactor } from "@/components/auth/useSecondFactor";
+import { unavailableText } from "@/components/federation/unavailableText";
 import { useStepUpConfirm } from "@/components/federation/useStepUpConfirm";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,10 +20,10 @@ import {
   parseStepUpAction,
   peekInvitation,
   rememberPendingLink,
-  type FirstPassword,
   type LinkableProvider,
   type LinkedProvider,
 } from "@/services/federationLinks";
+import { asksForSecondFactor } from "@/services/factorProof";
 import { ssoCallbackUrl } from "@/services/ssoLogin";
 import { useResendVerification } from "./useResendVerification";
 
@@ -70,6 +72,10 @@ export function LinkedProvidersSection() {
   const [unlinkPassword, setUnlinkPassword] = useState("");
   const [unlinkError, setUnlinkError] = useState<string | null>(null);
   const [stepUpError, setStepUpError] = useState<string | null>(null);
+  // TA-30: an account with a second factor proves it as well. One form is open
+  // at a time as far as the field is concerned: each has its own.
+  const linkFactor = useSecondFactor({ id: "link_second_factor" });
+  const unlinkFactor = useSecondFactor({ id: "unlink_second_factor" });
   const verification = useResendVerification();
   // A change was refused as managed, whatever the listing said before.
   const [refusedAsManaged, setRefusedAsManaged] = useState(false);
@@ -116,6 +122,8 @@ export function LinkedProvidersSection() {
     if (isManagedRefusal(err)) setRefusedAsManaged(true);
     if (isManagedRefusal(err) || getApiErrorCode(err)?.startsWith("step_up_")) {
       invalidateEntity(queryClient, "my-federation-links");
+      // A factor added elsewhere is why the field was not there.
+      if (asksForSecondFactor(err)) invalidateEntity(queryClient, "mfaMethods");
     }
   };
 
@@ -132,7 +140,8 @@ export function LinkedProvidersSection() {
   const confirmButtons = confirmation.buttons;
 
   const startMutation = useMutation({
-    mutationFn: (provider: LinkableProvider) => {
+    mutationFn: async (provider: LinkableProvider) => {
+      const factor_proof = await linkFactor.collect();
       const useInvitation =
         invitation && invitation.federationConfigId === provider.id
           ? invitation.token
@@ -141,6 +150,7 @@ export function LinkedProvidersSection() {
         federation_config_id: provider.id,
         redirect_uri: ssoCallbackUrl(),
         current_password: password,
+        ...(factor_proof ? { factor_proof } : {}),
         ...(useInvitation ? { invitation_token: useInvitation } : {}),
       });
     },
@@ -151,6 +161,11 @@ export function LinkedProvidersSection() {
       window.location.assign(started.authorize_url);
     },
     onError: (err: unknown, provider) => {
+      const notProven = linkFactor.failure(err);
+      if (notProven) {
+        setStartError(notProven);
+        return;
+      }
       refreshOnRefusal(err);
       const status = getApiErrorStatus(err);
       const refusedOutright = isManagedRefusal(err);
@@ -166,15 +181,20 @@ export function LinkedProvidersSection() {
       if (refusedOutright) return;
       setStartError(
         status === 401
-          ? "Your current password was not accepted."
+          ? notAccepted(linkFactor.needed)
           : getApiErrorMessage(err, `Could not start linking ${provider.provider_name}.`),
       );
     },
   });
 
   const unlinkMutation = useMutation({
-    mutationFn: (link: LinkedProvider) =>
-      federationLinksService.unlink(link.id, { current_password: unlinkPassword }),
+    mutationFn: async (link: LinkedProvider) => {
+      const factor_proof = await unlinkFactor.collect();
+      return federationLinksService.unlink(link.id, {
+        current_password: unlinkPassword,
+        ...(factor_proof ? { factor_proof } : {}),
+      });
+    },
     onSuccess: () => {
       setUnlinkId(null);
       setUnlinkPassword("");
@@ -182,6 +202,11 @@ export function LinkedProvidersSection() {
       invalidateEntity(queryClient, "my-federation-links");
     },
     onError: (err: unknown) => {
+      const notProven = unlinkFactor.failure(err);
+      if (notProven) {
+        setUnlinkError(notProven);
+        return;
+      }
       refreshOnRefusal(err);
       const status = getApiErrorStatus(err);
       setUnlinkError(
@@ -190,7 +215,7 @@ export function LinkedProvidersSection() {
         status === 409
           ? getApiErrorMessage(err, "This is your only way to sign in.")
           : status === 401
-            ? "Your current password was not accepted."
+            ? notAccepted(unlinkFactor.needed)
             : getApiErrorMessage(err, "Could not remove this link."),
       );
     },
@@ -198,6 +223,7 @@ export function LinkedProvidersSection() {
 
   const beginLink = (provider: LinkableProvider) => {
     setLinkingId(provider.id);
+    linkFactor.clear();
     setUnlinkId(null);
     setPassword("");
     setStartError(null);
@@ -206,6 +232,7 @@ export function LinkedProvidersSection() {
 
   const beginUnlink = (link: LinkedProvider) => {
     setUnlinkId(link.id);
+    unlinkFactor.clear();
     if (stepUp === "provider") setLinkingId(null);
     setUnlinkPassword("");
     setUnlinkError(null);
@@ -347,7 +374,7 @@ export function LinkedProvidersSection() {
                     </div>
                   ) : (
                     <form
-                      className="flex items-end gap-2"
+                      className="flex flex-wrap items-end gap-2"
                       onSubmit={(e) => {
                         e.preventDefault();
                         if (unlinkPassword) unlinkMutation.mutate(link);
@@ -366,6 +393,7 @@ export function LinkedProvidersSection() {
                           autoFocus
                         />
                       </div>
+                      {unlinkFactor.field}
                       <Button
                         type="submit"
                         size="sm"
@@ -451,6 +479,7 @@ export function LinkedProvidersSection() {
                   autoFocus
                 />
               </div>
+              {linkFactor.field}
               {startError && (
                 <p role="alert" className="text-sm text-destructive">
                   {startError}
@@ -490,22 +519,11 @@ export function LinkedProvidersSection() {
   );
 }
 
-/**
- * Why this account cannot change its links, and the way to a password (the
- * server design's texts, H-134). An unknown hint gets the one that promises
- * nothing.
- */
-function unavailableText(firstPassword: FirstPassword | undefined): string {
-  const common =
-    "None of the providers linked to this account can confirm that you signed in just now, so this change needs a password, and this account has none.";
-  switch (firstPassword) {
-    case "reset_mail":
-      return `${common} To set one, sign out and use 'Forgot password' on the sign-in page. We will send a mail to your address.`;
-    case "verify_email_first":
-      return `${common} First verify your email address in your profile. Then sign out and use 'Forgot password' on the sign-in page.`;
-    default:
-      return `${common} You cannot set one yourself while these providers are linked. Please ask your administrator.`;
-  }
+/** A `401` does not say which of the proofs was wrong. */
+function notAccepted(withFactor: boolean): string {
+  return withFactor
+    ? "Your current password or your second factor was not accepted. A code from your authenticator app works only once."
+    : "Your current password was not accepted.";
 }
 
 /**

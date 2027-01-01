@@ -510,6 +510,7 @@ mod tests {
             MailType::FederationLinkInvitation,
             MailType::FederationUnlinked,
             MailType::PasswordChanged,
+            MailType::SignInFactorChanged,
         ];
 
         for variant in variants {

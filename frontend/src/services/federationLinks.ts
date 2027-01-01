@@ -1,5 +1,6 @@
 import api from "@/lib/api";
 import { getApiErrorReasonCode, getApiErrorStatus } from "@/lib/apiError";
+import type { AccountProof } from "@/services/factorProof";
 import type { ProviderAnswer } from "@/services/ssoLogin";
 
 /**
@@ -58,8 +59,8 @@ export type StepUpMethod = "password" | "provider" | "unavailable";
 /** With `unavailable`: how the person can get a password. */
 export type FirstPassword = "reset_mail" | "verify_email_first" | "administrator";
 
-/** One proof per request, chosen by what the account has. */
-export type LinkProof = { current_password: string } | { step_up_token: string };
+/** One proof per request, chosen by what the account has, and its second factor. */
+export type LinkProof = AccountProof;
 
 export interface MyFederationLinks {
   links: LinkedProvider[];
@@ -257,7 +258,9 @@ export type StepUpAction =
   | { kind: "link"; federationConfigId: string }
   | { kind: "unlink"; linkId: string }
   /** Linking at sign-in (LINK-AT-SIGN-IN): the offer is stored on its own. */
-  | { kind: "offer" };
+  | { kind: "offer" }
+  /** A change of the account's second factors, made back on that page (TA-30). */
+  | { kind: "factors" };
 
 export interface PendingStepUp {
   state: string;
@@ -277,7 +280,7 @@ export function parseStepUpAction(raw: unknown): StepUpAction | null {
   if (a.kind === "link" && isId(a.federationConfigId)) {
     return { kind: "link", federationConfigId: a.federationConfigId };
   }
-  if (a.kind === "offer") return { kind: "offer" };
+  if (a.kind === "offer" || a.kind === "factors") return { kind: a.kind };
   if (a.kind === "unlink" && isId(a.linkId)) {
     return { kind: "unlink", linkId: a.linkId };
   }

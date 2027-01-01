@@ -346,6 +346,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Linking an account to the directory switches MFA off when a deleted passkey or security key was its only second
   factor. MFA stayed on, and the person could not sign in until an administrator reset it. Linking such an account
   again repairs it. A tenant that requires MFA asks for a new factor at the next sign-in.
+- **Breaking.** A session and the password no longer add, replace or remove a second factor, or link or unlink a
+  provider, on an account that has one: the request also proves that factor (`factor_proof`: a code of the
+  authenticator app, or a passkey through the new `POST /api/v1/auth/webauthn/step-up/start`). Without it the answer
+  is `403` `step_up_required` with `reason_code` `second_factor`. First factors and the administrator's reset are
+  unchanged. Accounts without a password confirm with a new sign-in at their provider, and directory accounts with
+  the directory password; both can now manage their factors themselves. The account is mailed when a factor is added
+  or removed (`sign_in_factor_changed`, schema v170), and its other sessions and refresh tokens end. They also end
+  when a provider link is removed, by the person or by an administrator.
 
 ## [1.9.0] - 2026-12-31
 

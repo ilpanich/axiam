@@ -6,6 +6,7 @@ use axiam_core::models::webauthn_credential::WebauthnCredentialType;
 use axiam_core::repository::{
     MdsRepository, SettingsRepository, WebauthnAttestationPolicyRepository,
 };
+use axiam_oauth2::ssf::InitiatingEntity;
 use serde::{Deserialize, Serialize};
 use surrealdb::Connection;
 use uuid::Uuid;
@@ -22,7 +23,11 @@ use crate::middleware::csrf::{
     HEADER_CSRF, access_cookie, csrf_cookie, generate_csrf_token, refresh_cookie,
 };
 use crate::read_or_return;
+use crate::ssf_emitter::with_cause;
 use crate::state::AppState;
+
+use super::factor_notice::{FactorChange, FactorChangedBy, mail_factor_changed};
+use super::factor_proof::{self, FactorProof, SentProof};
 
 // -------------------------------------------------------------------
 // Request / response types
@@ -46,6 +51,14 @@ pub struct FinishRegistrationRequest {
     /// plant one (SB-08). A directory account sends its directory password.
     #[serde(default)]
     pub current_password: Option<String>,
+    /// The token of a new sign-in at a linked provider
+    /// (`/api/v1/users/me/federation-links/step-up/start`), in place of the
+    /// password, for an account without one.
+    #[serde(default)]
+    pub step_up_token: Option<String>,
+    /// Proof of a second factor of the account. Required when it has one.
+    #[serde(default)]
+    pub factor_proof: Option<FactorProof>,
 }
 
 impl std::fmt::Debug for FinishRegistrationRequest {
@@ -58,7 +71,7 @@ impl std::fmt::Debug for FinishRegistrationRequest {
                 "current_password",
                 &self.current_password.as_ref().map(|_| "[REDACTED]"),
             )
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -450,6 +463,9 @@ async fn enforce_mds_freshness<C: Connection + Clone>(
 /// which ceremony the state token was minted for and re-checks it against
 /// the policy **currently** in force (see that method's docs for why a
 /// policy tightened mid-ceremony still denies).
+///
+/// Ends the account's other sessions and OAuth2 refresh tokens, and mails the
+/// account (TA-30).
 #[utoipa::path(
     post,
     path = "/api/v1/auth/webauthn/register/finish",
@@ -459,11 +475,17 @@ async fn enforce_mds_freshness<C: Connection + Clone>(
         (status = 201, description = "Credential registered",
          body = CredentialResponse),
         (status = 400, description = "`validation_error`: `current_password` is missing (required for every factor, the first included; a directory account sends its directory password)"),
-        (status = 401, description = "Unauthorized, or a wrong `current_password`"),
+        (status = 401, description = "Unauthorized, a wrong `current_password`, or a `factor_proof` that is wrong, used or expired"),
         (status = 403, description = "Denied by the tenant's attestation policy \
-            (this security key model is not permitted by your organization), or \
+            (this security key model is not permitted by your organization); \
+            `step_up_required` with `reason_code` `second_factor`: the account has a second \
+            factor and `factor_proof` is missing; `step_up_required` without one, or \
+            `step_up_unavailable`: the account has no password and confirms with a \
+            `step_up_token`, or cannot; or \
             `authorization_denied`: a console sign-in is required and this token was \
             minted for an OAuth2 client"),
+        (status = 500, description = "The credential is registered, but ending the other \
+            sessions or revoking the refresh tokens failed"),
     ),
     security(("bearer" = []))
 )]
@@ -478,12 +500,17 @@ pub async fn finish_registration<C: Connection + Clone>(
     // SB-08 (audit lead N1) and its wave-3 review (H1): a passkey is a way
     // into the account on its own — a discoverable one signs in without the
     // password and survives a reset — so registering one needs the current
-    // password, the FIRST one included. Checked before the ceremony, so a
-    // refused request writes nothing.
-    crate::handlers::auth::require_password_step_up(
+    // password, the FIRST one included, and one beside another factor needs a
+    // proof of that (TA-30). Checked before the ceremony, so a refused request
+    // writes nothing.
+    factor_proof::require(
         &state,
         &user,
-        b.current_password.as_deref(),
+        SentProof {
+            current_password: b.current_password.as_deref(),
+            step_up_token: b.step_up_token.as_deref(),
+            factor_proof: b.factor_proof.as_ref(),
+        },
         "register a passkey or security key on your own account",
     )
     .await?;
@@ -542,8 +569,21 @@ pub async fn finish_registration<C: Connection + Clone>(
         );
     }
 
-    // G-5 (D-52): a WebAuthn credential was registered.
-    emit_registered(&state, scope, user.user_id, &cred).await;
+    // G-5 (D-52): a WebAuthn credential was registered; the sessions that end
+    // with it are one cause.
+    with_cause(Some(InitiatingEntity::User), async {
+        emit_registered(&state, scope, user.user_id, &cred).await;
+        mail_factor_changed(
+            &state,
+            scope,
+            user.user_id,
+            FactorChange::PasskeyAdded,
+            FactorChangedBy::Owner,
+        )
+        .await;
+        factor_proof::end_other_sessions(&state, &user, scope, user.user_id).await
+    })
+    .await?;
 
     Ok(HttpResponse::Created().json(CredentialResponse {
         id: cred.id,
@@ -777,6 +817,14 @@ pub async fn setup_finish_registration<C: Connection + Clone>(
     // G-5 (D-52): the first factor of a forced enrolment. Announced now that it
     // is stored: what follows may still fail (#1122).
     emit_registered(&state, tenant_id, user_id, &cred).await;
+    mail_factor_changed(
+        &state,
+        tenant_id,
+        user_id,
+        FactorChange::PasskeyAdded,
+        FactorChangedBy::AtSignIn,
+    )
+    .await;
 
     // Unlike `finish_registration`, a failure here **is** the request's
     // failure. There, the credential is registered from a profile page the user

@@ -189,6 +189,7 @@ const EXCEPTIONS: &[(&str, &[&str])] = &[
     ("account self-service and recovery; no sign-in, no grant", &[
         "POST /api/v1/auth/opaque/register/start",
         "POST /api/v1/auth/webauthn/register/start",
+        "POST /api/v1/auth/webauthn/step-up/start",
         "POST /api/v1/auth/verify-email",
         "POST /api/v1/auth/resend-verification",
         "GET /api/v1/auth/reset/context",

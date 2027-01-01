@@ -53,6 +53,8 @@ const providers = [
   { id: "p2", provider_kind: "generic", display_name: "Okta", protocol: "OidcConnect" },
 ];
 
+let mfaMethods: unknown[] = [];
+
 /** Answers by URL; `overrides` replaces one endpoint's answer. */
 function server(overrides: Record<string, () => Promise<unknown>> = {}) {
   apiMock.post.mockImplementation((url: string) => {
@@ -68,6 +70,7 @@ function server(overrides: Record<string, () => Promise<unknown>> = {}) {
   apiMock.get.mockImplementation((url: string) => {
     if (overrides[url]) return overrides[url]();
     if (url === "/api/v1/auth/me") return Promise.resolve(me);
+    if (url === "/api/v1/users/u1/mfa-methods") return Promise.resolve(res(mfaMethods));
     if (url === "/api/v1/auth/federation/providers") return Promise.resolve(res({ providers }));
     return Promise.reject(refusal(500));
   });
@@ -77,6 +80,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
   conditionalAvailable = false;
+  mfaMethods = [];
   useAuthStore.getState().clearAuth();
   server();
   Object.defineProperty(window, "location", {
@@ -435,6 +439,23 @@ describe("LoginPage with a stored link offer", () => {
     expect(completions()[1][1]).toEqual({ offer: OFFER, current_password: PASSWORD });
     expect(storedText()).not.toContain(PASSWORD);
     expect(readLinkOffer()).toBeNull();
+  });
+
+  // TA-30: the account has a second factor, which the password does not replace.
+  it("sends the second factor of the account with its password", async () => {
+    mfaMethods = [{ method_id: "m1", method_type: "Totp" }];
+    await reachPassword(() => Promise.resolve(linked));
+    const code = await screen.findByLabelText("Code from your authenticator app");
+    await confirmWith(PASSWORD);
+    expect(completions()).toHaveLength(1);
+    await userEvent.type(code, "111222");
+    await confirmWith(PASSWORD);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(HOP.returnTo));
+    expect(completions()[1][1]).toEqual({
+      offer: OFFER,
+      current_password: PASSWORD,
+      factor_proof: { totp_code: "111222" },
+    });
   });
 
   it("shows the server's message for a wrong password and keeps the offer and field", async () => {

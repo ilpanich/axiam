@@ -43,8 +43,43 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
         jwt_public_key_pem: public_key.into(),
         access_token_lifetime_secs: 900,
         jwt_issuer: "axiam-test".into(),
+        mfa_encryption_key: Some([42u8; 32]),
+        totp_issuer: "AXIAM-Test".into(),
         ..AuthConfig::default()
     }
+}
+
+/// The code of `secret` at `offset` steps from now.
+fn totp_code(secret: &str, offset: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    totp_rs::Builder::new()
+        .with_algorithm(totp_rs::Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(1)
+        .with_step_duration(30)
+        .with_secret(
+            totp_rs::Secret::try_from_base32(secret)
+                .unwrap()
+                .as_bytes()
+                .to_vec(),
+        )
+        .with_issuer(Some("AXIAM-Test"))
+        .with_account_name("mfa-admin")
+        .build()
+        .unwrap()
+        .generate(now.saturating_add_signed(offset * 30))
+        .to_string()
+}
+
+/// What a person resetting their own factors sends: the password and a factor.
+fn own_reset(secret: &str) -> Value {
+    serde_json::json!({
+        "current_password": TEST_PASSWORD,
+        "factor_proof": { "totp_code": totp_code(secret, 0) },
+    })
 }
 
 async fn setup() -> (Surreal<TestDb>, Uuid, Uuid, Uuid) {
@@ -115,6 +150,42 @@ macro_rules! test_app {
         )
         .await
     };
+}
+
+/// Enrol an authenticator app on the caller's own account, as the caller does.
+/// Evaluates to its secret; the codes from the present step on are unused.
+macro_rules! enrol_totp {
+    ($app:expr, $token:expr) => {{
+        let mut secret = String::new();
+        for uri in ["/api/v1/auth/mfa/enroll", "/api/v1/auth/mfa/confirm"] {
+            let body = if secret.is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::json!({
+                    "totp_code": totp_code(&secret, -1),
+                    "current_password": TEST_PASSWORD,
+                })
+            };
+            let req = test::TestRequest::post()
+                .uri(uri)
+                .peer_addr(std::net::SocketAddr::from(([127, 0, 0, 1], 4000)))
+                .insert_header(("Authorization", format!("Bearer {}", $token)))
+                .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                    "axiam_csrf",
+                    CSRF_TOKEN,
+                ))
+                .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+                .set_json(body)
+                .to_request();
+            let resp = test::call_service(&$app, req).await;
+            assert_eq!(resp.status().as_u16(), 200, "{uri}");
+            let body: Value = test::read_body_json(resp).await;
+            if let Some(staged) = body["secret_base32"].as_str() {
+                secret = staged.to_owned();
+            }
+        }
+        secret
+    }};
 }
 
 #[actix_web::test]
@@ -248,7 +319,6 @@ async fn mfa_methods_require_authentication() {
 
 #[actix_web::test]
 async fn reset_mfa_removes_passkeys_as_well_as_totp() {
-    use axiam_core::models::user::UpdateUser;
     use axiam_core::models::webauthn_credential::{
         CreateWebauthnCredential, WebauthnCredentialType,
     };
@@ -260,19 +330,8 @@ async fn reset_mfa_removes_passkeys_as_well_as_totp() {
     let token = mint_token(&auth, user_id, tenant_id, org_id);
 
     // A user with both kinds of factor: a confirmed TOTP secret and a passkey.
-    let user_repo = SurrealUserRepository::new(db.clone());
-    user_repo
-        .update(
-            tenant_id,
-            user_id,
-            UpdateUser {
-                mfa_enabled: Some(true),
-                mfa_secret: Some(Some("encrypted-secret-placeholder".into())),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+    let app = test_app!(db, auth);
+    let secret = enrol_totp!(app, token);
     let cred_repo = SurrealWebauthnCredentialRepository::new(db.clone());
     cred_repo
         .create(CreateWebauthnCredential {
@@ -290,8 +349,6 @@ async fn reset_mfa_removes_passkeys_as_well_as_totp() {
         })
         .await
         .unwrap();
-
-    let app = test_app!(db, auth);
 
     // Both factors are listed before the reset.
     let req = test::TestRequest::get()
@@ -314,8 +371,8 @@ async fn reset_mfa_removes_passkeys_as_well_as_totp() {
             CSRF_TOKEN,
         ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
-        // SB-08: a change to one's own factors carries the step-up.
-        .set_json(serde_json::json!({ "current_password": TEST_PASSWORD }))
+        // SB-08, TA-30: a change to one's own factors carries the step-up.
+        .set_json(own_reset(&secret))
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 204);
 
@@ -430,11 +487,10 @@ async fn self_reset_still_works_where_mfa_is_optional() {
     // D-1's other half: a user of a non-enforcing tenant was free to run at
     // one factor anyway, so nothing is protected by refusing them.
     let (db, org_id, tenant_id, user_id) = setup().await;
-    give_totp(&db, tenant_id, user_id).await;
-
     let auth = test_auth_config();
     let token = mint_token(&auth, user_id, tenant_id, org_id);
     let app = test_app!(db, auth);
+    let secret = enrol_totp!(app, token);
 
     let req = test::TestRequest::post()
         .uri(&format!("/api/v1/users/{user_id}/reset-mfa"))
@@ -444,8 +500,8 @@ async fn self_reset_still_works_where_mfa_is_optional() {
             CSRF_TOKEN,
         ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
-        // SB-08: a change to one's own factors carries the step-up.
-        .set_json(serde_json::json!({ "current_password": TEST_PASSWORD }))
+        // SB-08, TA-30: a change to one's own factors carries the step-up.
+        .set_json(own_reset(&secret))
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 204);
 }

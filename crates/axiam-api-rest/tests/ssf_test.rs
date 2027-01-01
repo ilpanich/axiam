@@ -3573,6 +3573,59 @@ async fn a_password_change_reports_the_credential_change_and_the_revoked_session
     assert_eq!(pending.txn, revoked[0].1.txn, "one operation, one txn");
 }
 
+/// The code of `secret` at `offset` steps from now; each step works once.
+fn totp_code(secret: &str, offset: i64) -> String {
+    let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+    totp_rs::Builder::new()
+        .with_algorithm(totp_rs::Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(1)
+        .with_step_duration(30)
+        .with_secret(
+            totp_rs::Secret::try_from_base32(secret)
+                .unwrap()
+                .as_bytes()
+                .to_vec(),
+        )
+        .with_issuer(Some("AXIAM-Test"))
+        .with_account_name("alice@example.com")
+        .build()
+        .unwrap()
+        .generate(now.saturating_add_signed(offset * 30))
+        .to_string()
+}
+
+/// Enrol and confirm a TOTP authenticator on the previous step. Returns its
+/// secret.
+async fn enrol_totp<S>(app: &S, token: &str) -> String
+where
+    S: actix_web::dev::Service<
+            actix_http::Request,
+            Response = actix_web::dev::ServiceResponse,
+            Error = actix_web::Error,
+        >,
+{
+    let (status, text) = send(
+        app,
+        request(Method::POST, "/api/v1/auth/mfa/enroll", Some(token)),
+    )
+    .await;
+    assert_eq!(status, 200, "the TOTP enrolment");
+    let secret = json_of(&text)["secret_base32"].as_str().unwrap().to_owned();
+    let (status, text) = send(
+        app,
+        request(Method::POST, "/api/v1/auth/mfa/confirm", Some(token))
+            // SB-08 / wave-3 H1: every self enrolment carries the step-up.
+            .set_json(json!({
+                "totp_code": totp_code(&secret, -1),
+                "current_password": test_password(),
+            })),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    secret
+}
+
 #[actix_rt::test]
 async fn totp_enrolment_and_an_mfa_reset_are_credential_changes() {
     let w = world().await;
@@ -3583,38 +3636,7 @@ async fn totp_enrolment_and_an_mfa_reset_are_credential_changes() {
     let token = w.token_in_session(user, session.id);
 
     // Enrol and confirm a TOTP authenticator.
-    let (status, text) = send(
-        &app,
-        request(Method::POST, "/api/v1/auth/mfa/enroll", Some(&token)),
-    )
-    .await;
-    assert_eq!(status, 200, "the TOTP enrolment");
-    let secret =
-        totp_rs::Secret::try_from_base32(json_of(&text)["secret_base32"].as_str().unwrap())
-            .unwrap()
-            .as_bytes()
-            .to_vec();
-    let totp = totp_rs::Builder::new()
-        .with_algorithm(totp_rs::Algorithm::SHA1)
-        .with_digits(6)
-        .with_skew(1)
-        .with_step_duration(30)
-        .with_secret(secret)
-        .with_issuer(Some("AXIAM-Test"))
-        .with_account_name("alice@example.com")
-        .build()
-        .unwrap();
-    let (status, text) = send(
-        &app,
-        request(Method::POST, "/api/v1/auth/mfa/confirm", Some(&token))
-            // SB-08 / wave-3 H1: every self enrolment carries the step-up.
-            .set_json(json!({
-                "totp_code": totp.generate_current().to_string(),
-                "current_password": test_password(),
-            })),
-    )
-    .await;
-    assert_eq!(status, 200, "{text}");
+    enrol_totp(&app, &token).await;
     let created = w.submitted_of(SsfEventType::CredentialChange);
     assert_eq!(created.len(), 1);
     assert_eq!(created[0].1.event["credential_type"], "app");
@@ -3652,6 +3674,10 @@ async fn deleting_a_passkey_reports_a_fido2_credential_change_with_its_aaguid() 
     all_events_stream(&w, SsfDeliveryMethod::Push, SsfSubjectFormat::IssSub).await;
     let user = active_user(&w.db, w.tenant_id, "alice").await;
     let session = session_row(&w, user).await;
+    let app = app!(w.state(), w);
+    let token = w.token_in_session(user, session.id);
+    // The factor the deletes are confirmed with (TA-30).
+    let secret = enrol_totp(&app, &token).await;
     let aaguid = Uuid::new_v4();
     let credentials = SurrealWebauthnCredentialRepository::new(w.db.clone());
     let create = |kind: WebauthnCredentialType, aaguid: Option<Uuid>| CreateWebauthnCredential {
@@ -3675,30 +3701,6 @@ async fn deleting_a_passkey_reports_a_fido2_credential_change_with_its_aaguid() 
         .create(create(WebauthnCredentialType::SecurityKey, None))
         .await
         .unwrap();
-    let app = app!(w.state(), w);
-    let token = w.token_in_session(user, session.id);
-
-    for id in [passkey.id, security_key.id] {
-        let (status, _) = send(
-            &app,
-            request(
-                Method::DELETE,
-                &format!("/api/v1/users/{user}/mfa-methods/{id}"),
-                Some(&token),
-            )
-            // A self-service delete carries the step-up (SB-08).
-            .set_json(json!({ "current_password": test_password() })),
-        )
-        .await;
-        assert_eq!(status, 204);
-    }
-    let changes = w.submitted_of(SsfEventType::CredentialChange);
-    assert_eq!(changes.len(), 2);
-    assert_eq!(changes[0].1.event["credential_type"], "fido2-platform");
-    assert_eq!(changes[0].1.event["change_type"], "delete");
-    assert_eq!(changes[0].1.event["fido2_aaguid"], aaguid.to_string());
-    assert_eq!(changes[1].1.event["credential_type"], "fido2-roaming");
-    assert!(changes[1].1.event.get("fido2_aaguid").is_none());
 
     // A method the user does not hold is a 404 and reports nothing.
     let (status, _) = send(
@@ -3706,13 +3708,38 @@ async fn deleting_a_passkey_reports_a_fido2_credential_change_with_its_aaguid() 
         request(
             Method::DELETE,
             &format!("/api/v1/users/{user}/mfa-methods/{}", Uuid::new_v4()),
-            Some(&token),
-        )
-        .set_json(json!({ "current_password": test_password() })),
+            Some(&w.admin_token()),
+        ),
     )
     .await;
     assert_eq!(status, 404);
-    assert_eq!(w.submitted_of(SsfEventType::CredentialChange).len(), 2);
+    assert_eq!(w.submitted_of(SsfEventType::CredentialChange).len(), 1);
+
+    for (step, id) in [(0, passkey.id), (1, security_key.id)] {
+        let (status, _) = send(
+            &app,
+            request(
+                Method::DELETE,
+                &format!("/api/v1/users/{user}/mfa-methods/{id}"),
+                Some(&token),
+            )
+            // A self-service delete carries the step-up (SB-08, TA-30).
+            .set_json(json!({
+                "current_password": test_password(),
+                "factor_proof": { "totp_code": totp_code(&secret, step) },
+            })),
+        )
+        .await;
+        assert_eq!(status, 204);
+    }
+    let changes = w.submitted_of(SsfEventType::CredentialChange);
+    // The first is the enrolment.
+    assert_eq!(changes.len(), 3);
+    assert_eq!(changes[1].1.event["credential_type"], "fido2-platform");
+    assert_eq!(changes[1].1.event["change_type"], "delete");
+    assert_eq!(changes[1].1.event["fido2_aaguid"], aaguid.to_string());
+    assert_eq!(changes[2].1.event["credential_type"], "fido2-roaming");
+    assert!(changes[2].1.event.get("fido2_aaguid").is_none());
 }
 
 #[actix_rt::test]

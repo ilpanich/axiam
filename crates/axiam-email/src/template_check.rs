@@ -150,6 +150,7 @@ pub fn placeholders(kind: TemplateKind) -> Vec<&'static str> {
         TemplateKind::FederationLinkInvitation => &["provider_name", ACTION_URL, "expiry_time"],
         TemplateKind::FederationUnlinked => &["provider_name", "unlinked_at"],
         TemplateKind::PasswordChanged => &["changed_at", "changed_by", "linked_providers"],
+        TemplateKind::SignInFactorChanged => &["change", "changed_at", "changed_by"],
     };
     ["username", "email", "tenant_name", "org_name"]
         .iter()

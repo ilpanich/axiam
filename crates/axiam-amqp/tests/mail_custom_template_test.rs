@@ -33,12 +33,13 @@ use uuid::Uuid;
 use wiremock::matchers::method;
 use wiremock::{Mock, ResponseTemplate};
 
-const TYPES: [MailType; 5] = [
+const TYPES: [MailType; 6] = [
     MailType::EmailChangeNotice,
     MailType::FederationLinked,
     MailType::FederationLinkInvitation,
     MailType::FederationUnlinked,
     MailType::PasswordChanged,
+    MailType::SignInFactorChanged,
 ];
 
 struct Setup {

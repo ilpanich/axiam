@@ -2,6 +2,7 @@
 
 use actix_web::{HttpResponse, web};
 use axiam_core::models::mfa_method::{MfaMethod, MfaMethodType};
+use axiam_oauth2::ssf::InitiatingEntity;
 use serde::Serialize;
 use surrealdb::Connection;
 use uuid::Uuid;
@@ -11,7 +12,11 @@ use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
 use crate::extractors::body::DeferredJson;
 use crate::read_optional_or_return;
+use crate::ssf_emitter::with_cause;
 use crate::state::AppState;
+
+use super::factor_notice::{FactorChange, FactorChangedBy, mail_factor_changed};
+use super::factor_proof;
 
 // -------------------------------------------------------------------
 // Response types
@@ -96,7 +101,8 @@ pub async fn list_mfa_methods<C: Connection + Clone>(
 /// `DELETE /api/v1/users/{user_id}/mfa-methods/{method_id}`
 ///
 /// Remove a specific MFA method. Returns 400 if it is the last
-/// method and MFA is enabled.
+/// method and MFA is enabled. Mails the account and ends its sessions and
+/// OAuth2 refresh tokens, except the session of a caller who owns it.
 ///
 /// **The person's own act (SR4-1).** On the caller's OWN account a token AXIAM
 /// minted for an OAuth2 client is refused `403` (a console sign-in is required);
@@ -112,15 +118,17 @@ pub async fn list_mfa_methods<C: Connection + Clone>(
     ),
     request_body(
         content = Option<crate::handlers::auth::StepUpRequest>,
-        description = "On the caller's OWN account: the current password (SB-08). \
-                       An administrator removing another user's method sends no body."
+        description = "On the caller's OWN account: the current password (SB-08) and a \
+                       proof of a second factor, the removed one or another. An \
+                       administrator removing another user's method sends no body."
     ),
     responses(
         (status = 204, description = "Method removed"),
-        (status = 401, description = "Unauthorized, or a wrong `current_password` on the caller's own account"),
+        (status = 401, description = "Unauthorized, or a wrong `current_password` or `factor_proof` on the caller's own account"),
         (status = 404, description = "Method not found"),
         (status = 400, description = "Cannot remove last MFA method, or `validation_error`: the caller is removing a method from their own account and `current_password` is missing"),
-        (status = 403, description = "Cannot delete another user's MFA methods, or `authorization_denied`: a console sign-in is required and the caller is acting on their own account with a token minted for an OAuth2 client"),
+        (status = 403, description = "Cannot delete another user's MFA methods, `step_up_required` with `reason_code` `second_factor`: the caller is removing a method from their own account without a `factor_proof`, or `authorization_denied`: a console sign-in is required and the caller is acting on their own account with a token minted for an OAuth2 client"),
+        (status = 500, description = "The method is removed, but ending the sessions or revoking the refresh tokens failed"),
     ),
     security(("bearer" = []))
 )]
@@ -137,14 +145,16 @@ pub async fn delete_mfa_method<C: Connection + Clone>(
         caller.require_console_sign_in()?;
         // SB-08 (audit lead N1): removing a factor from one's own account is a
         // change to how it is signed into, so it needs the current password,
-        // as a password change does. An administrator (the `else` arm) is the
-        // way out for a user who has lost a factor, and needs none.
-        crate::handlers::auth::require_step_up(
+        // as a password change does, and a proof of one of the factors (TA-30).
+        // An administrator (the `else` arm) is the way out for a user who has
+        // lost a factor, and needs neither.
+        let body = read_optional_or_return!(body)
+            .map(web::Json::into_inner)
+            .unwrap_or_default();
+        factor_proof::require(
             &state,
             &caller,
-            read_optional_or_return!(body)
-                .as_ref()
-                .map(|b| b.current_password.as_str()),
+            body.proof(),
             "remove an MFA method from your own account",
         )
         .await?;
@@ -155,32 +165,43 @@ pub async fn delete_mfa_method<C: Connection + Clone>(
     }
 
     let tenant_id = user_scope_tenant(&caller, user_id);
-    let initiator = if is_own_resource(&caller, user_id) {
-        axiam_oauth2::ssf::InitiatingEntity::User
+    let (initiator, by) = if is_own_resource(&caller, user_id) {
+        (InitiatingEntity::User, FactorChangedBy::Owner)
     } else {
-        axiam_oauth2::ssf::InitiatingEntity::Admin
+        (InitiatingEntity::Admin, FactorChangedBy::Administrator)
     };
     // G-5 (D-52): what is about to be removed, read before it goes — a
     // WebAuthn credential's kind and AAGUID are not recoverable afterwards.
     let removed = removed_method(&state, tenant_id, user_id, &method_id).await;
-    state
-        .mfa_method_service
-        .delete_method(tenant_id, user_id, &method_id)
-        .await?;
-    if let Some((credential_type, detail)) = removed {
+    // The factor and the sessions that end with it are one cause.
+    with_cause(Some(initiator), async {
         state
-            .ssf
-            .emitter
-            .credential_changed(
-                tenant_id,
-                user_id,
-                credential_type,
-                axiam_oauth2::ssf::ChangeType::Delete,
-                initiator,
-                detail,
-            )
-            .await;
-    }
+            .mfa_method_service
+            .delete_method(tenant_id, user_id, &method_id)
+            .await?;
+        if let Some((credential_type, detail)) = removed {
+            state
+                .ssf
+                .emitter
+                .credential_changed(
+                    tenant_id,
+                    user_id,
+                    credential_type,
+                    axiam_oauth2::ssf::ChangeType::Delete,
+                    initiator,
+                    detail,
+                )
+                .await;
+        }
+        let change = if method_id == "totp" {
+            FactorChange::AuthenticatorRemoved
+        } else {
+            FactorChange::PasskeyRemoved
+        };
+        mail_factor_changed(&state, tenant_id, user_id, change, by).await;
+        factor_proof::end_other_sessions(&state, &caller, tenant_id, user_id).await
+    })
+    .await?;
     Ok(HttpResponse::NoContent().finish())
 }
 

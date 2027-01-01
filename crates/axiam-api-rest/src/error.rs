@@ -26,6 +26,10 @@ impl From<AxiamError> for AxiamApiError {
     }
 }
 
+/// `reason_code` beside `step_up_required`: the request has to carry a proof of
+/// a second factor of the account, `factor_proof` (TA-30).
+pub const SECOND_FACTOR: &str = "second_factor";
+
 #[derive(Serialize)]
 struct ErrorBody {
     error: String,
@@ -43,7 +47,8 @@ struct ErrorBody {
     /// A closed, machine-readable sub-code beside `error`, for the routes
     /// that document one: today the network routes' `409`
     /// (`sdks/CONTRACT.md` §36.4; `handlers::network::NetworkConflictReason`)
-    /// the `403` `step_up_unavailable` of the provider links, and the link
+    /// the `403` `step_up_unavailable` of the provider links, the `403`
+    /// `step_up_required` that asks for [`SECOND_FACTOR`], and the link
     /// offers of a sign-in (`handlers::federation_link_offer`).
     /// `message` stays for a human and is never the thing to branch on.
     /// Omitted from the JSON body otherwise.
@@ -109,6 +114,7 @@ impl actix_web::ResponseError for AxiamApiError {
             | AxiamError::OpaqueRequired
             | AxiamError::MfaEnforced
             | AxiamError::StepUpRequired
+            | AxiamError::SecondFactorRequired
             | AxiamError::StepUpUnavailable { .. }
             | AxiamError::TenantSuspended => StatusCode::FORBIDDEN,
             AxiamError::Validation { .. } | AxiamError::TenantContext => StatusCode::BAD_REQUEST,
@@ -160,7 +166,8 @@ impl AxiamApiError {
             AxiamError::MfaEnforced => "mfa_enforced",
             // H-134: confirm the change by a new sign-in at a linked provider,
             // or learn that this cannot be done and what else can.
-            AxiamError::StepUpRequired => "step_up_required",
+            // TA-30: or by a second factor, which its `reason_code` says.
+            AxiamError::StepUpRequired | AxiamError::SecondFactorRequired => "step_up_required",
             AxiamError::StepUpUnavailable { .. } => "step_up_unavailable",
             // SA-13 (N16, D-3): the caller's credential is genuine and its
             // tenant is suspended. Distinct from `authentication_failed` (a
@@ -200,6 +207,7 @@ impl AxiamApiError {
             | AxiamError::OpaqueRequired
             | AxiamError::MfaEnforced
             | AxiamError::StepUpRequired
+            | AxiamError::SecondFactorRequired
             | AxiamError::StepUpUnavailable { .. }
             | AxiamError::TenantSuspended
             | AxiamError::OrganizationTenantNotSuspendable
@@ -238,6 +246,7 @@ impl AxiamApiError {
 
         let reason_code = match &self.0 {
             AxiamError::StepUpUnavailable { reason_code, .. } => Some(*reason_code),
+            AxiamError::SecondFactorRequired => Some(SECOND_FACTOR),
             _ => reason_code,
         };
 

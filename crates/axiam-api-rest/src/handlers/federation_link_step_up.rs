@@ -1,7 +1,8 @@
-//! How an account confirms a change to its provider links (H-134).
+//! How an account confirms a change to its provider links (H-134), and to its
+//! second factors (TA-30).
 //!
-//! Adding or removing a link adds or removes a way into the account, so the
-//! person proves first that it is them ([`require_link_step_up`]):
+//! Adding or removing one adds or removes a way into the account, so the
+//! person proves first that it is them ([`present_proof`], [`verify_proof`]):
 //!
 //! * a local account: its current password, as every other self-service change;
 //! * a directory account: its password **verified by a bind to its directory**
@@ -169,8 +170,8 @@ impl std::fmt::Debug for CompleteLinkStepUpRequest {
 /// A confirmed new sign-in.
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct LinkStepUpResponse {
-    /// Takes the place of `current_password` on one start, native link or
-    /// unlink of this session.
+    /// Takes the place of `current_password` on one start, native link, unlink
+    /// or change of a second factor of this session.
     pub step_up_token: String,
     /// Seconds until the token expires.
     pub expires_in_secs: i64,
@@ -281,7 +282,16 @@ pub(crate) async fn lineage_of_caller<C: Connection + Clone>(
         .map_or(user.session_id, |l| l.lineage_id))
 }
 
-/// The step-up every link and unlink takes; see the module docs.
+/// The proof a request carries, of the kind its account confirms with.
+pub(crate) enum PresentedProof<'a> {
+    Password(&'a str),
+    StepUpToken(&'a str),
+}
+
+/// The step-up every link and unlink takes, and every change of the account's
+/// second factors; see the module docs. Here whether the right proof is there;
+/// [`verify_proof`] checks it. Between the two comes the question for a second
+/// factor ([`super::factor_proof`]).
 ///
 /// | Account | Sends | Answer |
 /// |---|---|---|
@@ -291,13 +301,13 @@ pub(crate) async fn lineage_of_caller<C: Connection + Clone>(
 /// | without a password | valid token | passes; the token is spent |
 /// | | invalid token | `401` |
 /// | | no token | `403` `step_up_required` or `step_up_unavailable` |
-pub(crate) async fn require_link_step_up<C: Connection + Clone>(
+pub(crate) async fn present_proof<'a, C: Connection + Clone>(
     state: &AppState<C>,
     user: &AuthenticatedUser,
-    current_password: Option<&str>,
-    step_up_token: Option<&str>,
+    current_password: Option<&'a str>,
+    step_up_token: Option<&'a str>,
     action: &str,
-) -> Result<(), AxiamApiError> {
+) -> Result<PresentedProof<'a>, AxiamApiError> {
     let current_password = current_password.filter(|p| !p.is_empty());
     let step_up_token = step_up_token.filter(|t| !t.is_empty());
     if current_password.is_some() && step_up_token.is_some() {
@@ -324,28 +334,49 @@ pub(crate) async fn require_link_step_up<C: Connection + Clone>(
                 .into(),
             );
         };
-        let spent = state
-            .federation
-            .federation_link_step_up_repo
-            .spend(
-                tenant_id,
-                user.user_id,
-                lineage_of_caller(state, user).await?,
-                &super::gdpr::sha256_hex(token),
-            )
-            .await?;
-        if spent {
-            return Ok(());
-        }
-        return Err(AxiamError::AuthenticationFailed {
-            reason: "this confirmation has expired or was already used; start it again".into(),
-        }
-        .into());
+        return Ok(PresentedProof::StepUpToken(token));
     }
     if step_up_token.is_some() {
         return Err(use_your_password());
     }
-    super::auth::require_password_step_up(state, user, current_password, action).await
+    Ok(PresentedProof::Password(super::auth::supplied_password(
+        current_password,
+        action,
+    )?))
+}
+
+/// Check what [`present_proof`] found: the password where the account's is
+/// kept, or the token, which is spent.
+pub(crate) async fn verify_proof<C: Connection + Clone>(
+    state: &AppState<C>,
+    user: &AuthenticatedUser,
+    proof: &PresentedProof<'_>,
+    action: &str,
+) -> Result<(), AxiamApiError> {
+    let token = match proof {
+        PresentedProof::Password(password) => {
+            return super::auth::require_password_step_up(state, user, Some(password), action)
+                .await;
+        }
+        PresentedProof::StepUpToken(token) => token,
+    };
+    let spent = state
+        .federation
+        .federation_link_step_up_repo
+        .spend(
+            user.principal_tenant_id,
+            user.user_id,
+            lineage_of_caller(state, user).await?,
+            &super::gdpr::sha256_hex(token),
+        )
+        .await?;
+    if spent {
+        return Ok(());
+    }
+    Err(AxiamError::AuthenticationFailed {
+        reason: "this confirmation has expired or was already used; start it again".into(),
+    }
+    .into())
 }
 
 fn use_your_password() -> AxiamApiError {
@@ -385,8 +416,8 @@ async fn audit_step_up<C: Connection + Clone>(
 
 /// `POST /api/v1/users/me/federation-links/step-up/start`
 ///
-/// Confirm a change to the caller's links by signing in again at a provider
-/// that is already linked. For an account without a password of its own; any
+/// Confirm a change to the caller's links or second factors by signing in
+/// again at a provider that is already linked. For an account without a password of its own; any
 /// other uses its password. Sets the browser-binding cookie; the browser comes
 /// back to `redirect_uri` with `code` and `state`, for `/step-up/complete`.
 #[utoipa::path(

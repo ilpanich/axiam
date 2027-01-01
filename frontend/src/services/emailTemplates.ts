@@ -14,7 +14,8 @@ export type TemplateKind =
   | "federation_linked"
   | "federation_link_invitation"
   | "federation_unlinked"
-  | "password_changed";
+  | "password_changed"
+  | "sign_in_factor_changed";
 
 export const TEMPLATE_KIND_LABELS: Record<TemplateKind, string> = {
   activation: "Account activation",
@@ -29,6 +30,7 @@ export const TEMPLATE_KIND_LABELS: Record<TemplateKind, string> = {
   federation_link_invitation: "Invitation to link a provider",
   federation_unlinked: "Sign-in provider unlinked",
   password_changed: "Password changed",
+  sign_in_factor_changed: "Second factor added or removed",
 };
 
 export type TemplateSource = "tenant" | "organization" | "builtin";

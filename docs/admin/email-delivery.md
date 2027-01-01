@@ -149,6 +149,7 @@ read is rendered as `unknown`. For an administrator notification, `username` and
 | `federation_link_invitation` | `provider_name`, `action_url`, `expiry_time` | yes |
 | `federation_unlinked` | `provider_name`, `unlinked_at` | no |
 | `password_changed` | `changed_at`, `changed_by`, `linked_providers` | no |
+| `sign_in_factor_changed` | `change`, `changed_at`, `changed_by` | no |
 
 Values are HTML-escaped in the HTML body. The raw `token` is not a placeholder: use `action_url`.
 

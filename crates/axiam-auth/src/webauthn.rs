@@ -128,6 +128,15 @@ const PURPOSE_REGISTER_ATTESTED: &str = "webauthn_register_attested";
 /// replayed there would authenticate the nil user.
 const PURPOSE_AUTHENTICATE_DISCOVERABLE: &str = "webauthn_authenticate_discoverable";
 
+/// State-token `purpose` of the second factor of a sign-in.
+const PURPOSE_AUTHENTICATE: &str = "webauthn_authenticate";
+
+/// State-token `purpose` of an assertion that confirms a change of the
+/// signed-in account's factors (TA-30). Its own, so that neither ceremony is
+/// accepted for the other: this one opens no session, and a sign-in's confirms
+/// no change.
+const PURPOSE_STEP_UP: &str = "webauthn_step_up";
+
 // -------------------------------------------------------------------
 // State-token JWT claims (wraps encrypted ceremony state)
 // -------------------------------------------------------------------
@@ -498,6 +507,53 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         challenge_issued_at: Option<chrono::DateTime<chrono::Utc>>,
         credential_version: Option<i64>,
     ) -> AxiamResult<(RequestChallengeResponse, String)> {
+        self.start_for_user(
+            tenant_id,
+            org_id,
+            user_id,
+            user_verification,
+            PURPOSE_AUTHENTICATE,
+            challenge_issued_at,
+            credential_version,
+        )
+        .await
+    }
+
+    /// Start the ceremony that proves a passkey or security key of the
+    /// signed-in account, for a change of its factors (TA-30). Bound to the
+    /// account's `credential_version`, as the second factor of a sign-in is;
+    /// `AuthService::verify_webauthn_factor` finishes it.
+    pub async fn start_step_up(
+        &self,
+        tenant_id: Uuid,
+        org_id: Uuid,
+        user_id: Uuid,
+        user_verification: WebauthnUserVerification,
+        credential_version: i64,
+    ) -> AxiamResult<(RequestChallengeResponse, String)> {
+        self.start_for_user(
+            tenant_id,
+            org_id,
+            user_id,
+            user_verification,
+            PURPOSE_STEP_UP,
+            None,
+            Some(credential_version),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_for_user(
+        &self,
+        tenant_id: Uuid,
+        org_id: Uuid,
+        user_id: Uuid,
+        user_verification: WebauthnUserVerification,
+        purpose: &'static str,
+        challenge_issued_at: Option<chrono::DateTime<chrono::Utc>>,
+        credential_version: Option<i64>,
+    ) -> AxiamResult<(RequestChallengeResponse, String)> {
         let existing = self
             .credential_repo
             .list_by_user(tenant_id, user_id)
@@ -528,7 +584,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             user_id,
             tenant_id,
             org_id,
-            "webauthn_authenticate",
+            purpose,
             state_json,
             challenge_issued_at,
             credential_version,
@@ -671,8 +727,33 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         state_token: &str,
         response: &PublicKeyCredential,
     ) -> AxiamResult<(Uuid, Uuid, WebauthnCredentialType)> {
+        self.finish_for_user(tenant_id, state_token, response, PURPOSE_AUTHENTICATE)
+            .await
+    }
+
+    /// Complete the ceremony [`Self::start_step_up`] began. Call it only
+    /// through `AuthService::verify_webauthn_factor`, which checks whose
+    /// ceremony it is and when it was started.
+    pub(crate) async fn finish_step_up(
+        &self,
+        tenant_id: Uuid,
+        state_token: &str,
+        response: &PublicKeyCredential,
+    ) -> AxiamResult<()> {
+        self.finish_for_user(tenant_id, state_token, response, PURPOSE_STEP_UP)
+            .await?;
+        Ok(())
+    }
+
+    async fn finish_for_user(
+        &self,
+        tenant_id: Uuid,
+        state_token: &str,
+        response: &PublicKeyCredential,
+        purpose: &str,
+    ) -> AxiamResult<(Uuid, Uuid, WebauthnCredentialType)> {
         let (user_id, decoded_tenant_id, org_id, auth_state) =
-            self.decode_state_token::<PasskeyAuthentication>(state_token, "webauthn_authenticate")?;
+            self.decode_state_token::<PasskeyAuthentication>(state_token, purpose)?;
 
         if decoded_tenant_id != tenant_id {
             return Err(AuthError::WebauthnStateInvalid.into());
@@ -691,7 +772,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             tenant_id,
             user_id,
             state_token,
-            "webauthn_authenticate",
+            purpose,
             &credentials,
             &auth_result,
         )
@@ -1025,8 +1106,25 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         &self,
         token: &str,
     ) -> Result<(Uuid, Uuid, StateIssue), AuthError> {
+        self.state_issue(token, PURPOSE_AUTHENTICATE)
+    }
+
+    /// [`Self::authentication_state_issue`] of a ceremony
+    /// [`Self::start_step_up`] began.
+    pub(crate) fn step_up_state_issue(
+        &self,
+        token: &str,
+    ) -> Result<(Uuid, Uuid, StateIssue), AuthError> {
+        self.state_issue(token, PURPOSE_STEP_UP)
+    }
+
+    fn state_issue(
+        &self,
+        token: &str,
+        purpose: &str,
+    ) -> Result<(Uuid, Uuid, StateIssue), AuthError> {
         let claims = self.verified_state(token)?;
-        if claims.purpose != "webauthn_authenticate" {
+        if claims.purpose != purpose {
             return Err(AuthError::WebauthnStateInvalid);
         }
         let user_id: Uuid = claims
@@ -1947,6 +2045,27 @@ mod tests {
     }
 
     // -- the four refusals -------------------------------------------------
+
+    /// TA-30: the assertion of a sign-in confirms no change of the account, and
+    /// the one that confirms a change opens no session.
+    #[test]
+    fn a_step_up_and_a_sign_in_do_not_take_each_others_state() {
+        let svc = service();
+        let (u, t, o) = ids();
+        let token = |purpose| {
+            svc.encode_state_token_json(u, t, o, purpose, json!({}), 300)
+                .unwrap()
+        };
+        let (sign_in, step_up) = (token(PURPOSE_AUTHENTICATE), token(PURPOSE_STEP_UP));
+        assert!(svc.authentication_state_issue(&sign_in).is_ok());
+        assert!(svc.step_up_state_issue(&step_up).is_ok());
+        for refused in [
+            svc.authentication_state_issue(&step_up),
+            svc.step_up_state_issue(&sign_in),
+        ] {
+            assert!(matches!(refused, Err(AuthError::WebauthnStateInvalid)));
+        }
+    }
 
     #[test]
     fn a_registration_state_cannot_be_redeemed_as_an_authentication_state() {

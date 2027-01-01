@@ -879,6 +879,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "single_use_claims",
         sql: SCHEMA_V169,
     },
+    Migration {
+        version: 170,
+        name: "email_template_kind_sign_in_factor_changed",
+        sql: SCHEMA_V170,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -2984,7 +2989,7 @@ impl Default for MigrationLease {
 /// version, rather than apply a non-additive migration below the highest
 /// recorded one; an operator resolves that gap by hand. A released build
 /// never leaves such a gap — every migration added since 1.1.0 is additive but
-/// v122, v131, v132, v147, v152, v163, v164 and v168, which a unit test over [`MIGRATIONS`] holds — so the
+/// v122, v131, v132, v147, v152, v163, v164, v168 and v170, which a unit test over [`MIGRATIONS`] holds — so the
 /// refusal is reached only by a datastore that ran a branch build. Each pending
 /// migration is applied atomically: the schema DDL and the version-record
 /// `CREATE` are wrapped in a single `BEGIN TRANSACTION … COMMIT TRANSACTION`
@@ -7234,6 +7239,21 @@ DEFINE FIELD IF NOT EXISTS redemption_id ON TABLE oauth2_registration_token TYPE
 DEFINE FIELD IF NOT EXISTS audited ON TABLE amqp_nonce_replay TYPE option<bool>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v170 — TA-30: the template kind of the factor-changed mail
+// -----------------------------------------------------------------------
+//
+// v152's list and one kind more; `OVERWRITE` for v152's reason, so not
+// additive either. Every stored row satisfies the wider list.
+const SCHEMA_V170: &str = "\
+DEFINE FIELD OVERWRITE kind ON TABLE email_template TYPE string
+    ASSERT $value IN ['activation', 'password_reset', 'mfa_setup_reminder',
+                      'admin_notification', 'deletion_scheduled', 'export_ready',
+                      'ciba_approval', 'email_change_notice', 'federation_linked',
+                      'federation_link_invitation', 'federation_unlinked',
+                      'password_changed', 'sign_in_factor_changed'];
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7304,16 +7324,16 @@ mod tests {
         assert_eq!(SCHEMA_V155.matches(';').count(), 3);
     }
 
-    /// #1110 — v152 restates the template-kind assertion with every kind, and
-    /// does nothing else.
+    /// #1110, TA-30 — v170, like v152 before it, restates the template-kind
+    /// assertion with every kind, and does nothing else.
     #[test]
-    fn v152_admits_every_template_kind_and_does_nothing_else() {
+    fn v170_admits_every_template_kind_and_does_nothing_else() {
         use axiam_core::models::email_template::TemplateKind;
         for kind in TemplateKind::ALL {
-            assert!(SCHEMA_V152.contains(&format!("'{kind}'")), "{kind}");
+            assert!(SCHEMA_V170.contains(&format!("'{kind}'")), "{kind}");
         }
-        assert_eq!(SCHEMA_V152.matches(';').count(), 1);
-        assert!(SCHEMA_V152.starts_with("DEFINE FIELD OVERWRITE kind ON TABLE email_template "));
+        assert_eq!(SCHEMA_V170.matches(';').count(), 1);
+        assert!(SCHEMA_V170.starts_with("DEFINE FIELD OVERWRITE kind ON TABLE email_template "));
     }
 
     /// F-17 — v159 is the record of a data step; its statement changes nothing
@@ -10029,8 +10049,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&169),
-            "v169 is the newest migration (TA-27: the optional \
+            Some(&170),
+            "v170 is the newest migration (TA-30: the template kind \
+              `sign_in_factor_changed`, an `OVERWRITE`, no row changes); \
+             v169 was (TA-27: the optional \
               `oauth2_registration_token.redemption_id` and \
               `amqp_nonce_replay.audited`, additive, no backfill); \
              v168 was (TA-67: organization settings rows never changed \
@@ -10482,11 +10504,12 @@ mod tests {
         // the server did, which a late run would undo for an administrator.
         // v168 is the eighth (TA-67): it marks the rows that exist at the
         // upgrade, and a late run would mark rows saved since.
+        // v170 is the ninth (TA-30): it widens v152's assertion by one kind.
         let newer: Vec<&Migration> = MIGRATIONS
             .iter()
             .filter(|m| {
                 m.version > NEWEST_RELEASED_BEFORE_1_1_1
-                    && ![122, 131, 132, 147, 152, 163, 164, 168].contains(&m.version)
+                    && ![122, 131, 132, 147, 152, 163, 164, 168, 170].contains(&m.version)
             })
             .collect();
         assert!(
@@ -10509,7 +10532,7 @@ mod tests {
     /// 82, 102, 122) — the twice-overwritten fields among them — RS-1's v131,
     /// an `UPDATE` and a `REMOVE`, H-137's v132, an `UPDATE`, #1105's v147,
     /// `UPDATE`s, #1110's v152 and #1109's v163, an `OVERWRITE` each, #1166's v164, an `UPDATE`,
-    /// and TA-67's v168, an `UPDATE`.
+    /// TA-67's v168, an `UPDATE`, and TA-30's v170, an `OVERWRITE`.
     /// Old migrations do not change, so this set does not either.
     #[test]
     fn the_additive_rule_refuses_exactly_the_reviewed_migrations() {
@@ -10522,7 +10545,7 @@ mod tests {
             refused,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 35, 41, 42, 43, 44,
-                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132, 147, 152, 163, 164, 168
+                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132, 147, 152, 163, 164, 168, 170
             ]
         );
         // The #704 case stays applicable late.

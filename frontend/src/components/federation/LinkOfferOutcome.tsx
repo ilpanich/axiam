@@ -1,12 +1,23 @@
 import { useRef, useState, useLayoutEffect } from "react";
 
+import { useSecondFactor } from "@/components/auth/useSecondFactor";
 import { useStepUpConfirm } from "@/components/federation/useStepUpConfirm";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { format, messagesFor, type Locale } from "@/i18n";
-import { isManagedRefusal } from "@/services/federationLinks";
+import { format, messagesFor, type Locale, type MessageKey } from "@/i18n";
+import { isManagedRefusal, type LinkProof } from "@/services/federationLinks";
 import { declines, type LinkOfferResult } from "@/services/linkOffer";
+import type { WebauthnFailure } from "@/services/webauthn";
+
+const CEREMONY_MESSAGE: Record<WebauthnFailure, MessageKey> = {
+  cancelled: "webauthnCancelled",
+  // A registration's failure only; an assertion does not end in it.
+  "already-registered": "webauthnCancelled",
+  timeout: "webauthnTimeout",
+  unsupported: "webauthnUnsupported",
+  unknown: "webauthnCancelled",
+};
 
 /** The results a person has to act on after a completed sign-in. */
 export type PendingLinkOfferResult = Exclude<LinkOfferResult, { kind: "none" | "linked" }>;
@@ -21,7 +32,7 @@ export function LinkOfferOutcome({
   username,
   onContinue,
   onSwitch,
-  onPassword,
+  onProof,
   onRetry,
   onManaged,
 }: {
@@ -30,7 +41,7 @@ export function LinkOfferOutcome({
   username: string;
   onContinue: () => void;
   onSwitch: () => void;
-  onPassword: (password: string) => Promise<void>;
+  onProof: (proof: LinkProof) => Promise<void>;
   onRetry: () => Promise<void>;
   /** The confirmation was refused because a provider manages the account. */
   onManaged: () => void;
@@ -40,6 +51,32 @@ export function LinkOfferOutcome({
   // Component state only, and cleared as soon as it is sent.
   const [password, setPassword] = useState("");
   const [sending, setSending] = useState(false);
+  const [factorError, setFactorError] = useState<string | null>(null);
+  const factor = useSecondFactor({
+    id: "link_offer_second_factor",
+    texts: {
+      codeLabel: m.secondFactorCodeLabel,
+      codeHelp: m.secondFactorCodeHelp,
+      orKey: m.secondFactorOrKey,
+      keyOnly: m.secondFactorKeyOnly,
+      missing: m.totpLengthRequired,
+      keyUnsupported: m.webauthnUnsupported,
+      ceremony: (failure) => m[CEREMONY_MESSAGE[failure]],
+    },
+  });
+  const sendProof = async (proof: LinkProof) => {
+    setFactorError(null);
+    setSending(true);
+    try {
+      const factor_proof = await factor.collect();
+      await onProof(factor_proof ? { ...proof, factor_proof } : proof);
+    } catch (err) {
+      // Only the factor can fail here: `onProof` never throws.
+      setFactorError(factor.failure(err) ?? m.linkOfferFactorFailed);
+    } finally {
+      setSending(false);
+    }
+  };
   const alertRef = useRef<HTMLDivElement>(null);
   const passwordErrorRef = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => (passwordErrorRef.current ?? alertRef.current)?.focus(), [result]);
@@ -72,6 +109,10 @@ export function LinkOfferOutcome({
     });
   } else if (result.kind === "password_required") {
     message = format(m.linkOfferPasswordPrompt, {
+      provider: result.providerName ?? m.linkOfferYourProvider,
+    });
+  } else if (result.kind === "factor_required") {
+    message = format(m.linkOfferFactorPrompt, {
       provider: result.providerName ?? m.linkOfferYourProvider,
     });
   } else if (result.kind === "sign_in_again") {
@@ -108,8 +149,7 @@ export function LinkOfferOutcome({
             const sent = password;
             if (!sent) return;
             setPassword("");
-            setSending(true);
-            void onPassword(sent).finally(() => setSending(false));
+            void sendProof({ current_password: sent });
           }}
         >
           {result.error && !sending && (
@@ -130,12 +170,34 @@ export function LinkOfferOutcome({
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
+          {factor.field}
           <Button type="submit" size="sm" disabled={sending || !password}>
             {format(m.linkOfferPasswordSubmit, {
               provider: result.providerName ?? m.linkOfferYourProvider,
             })}
           </Button>
         </form>
+      )}
+      {result.kind === "factor_required" && (
+        <form
+          className="space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendProof(result.proof);
+          }}
+        >
+          {factor.field}
+          <Button type="submit" size="sm" disabled={sending}>
+            {format(m.linkOfferPasswordSubmit, {
+              provider: result.providerName ?? m.linkOfferYourProvider,
+            })}
+          </Button>
+        </form>
+      )}
+      {factorError && (
+        <p role="alert" className="text-sm text-destructive">
+          {factorError}
+        </p>
       )}
       {startError && (
         <p role="alert" className="text-sm text-destructive">

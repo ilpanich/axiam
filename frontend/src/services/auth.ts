@@ -1,4 +1,5 @@
 import api from "@/lib/api";
+import type { AccountProof } from "@/services/factorProof";
 import type { OpaqueEnrollment } from "@/services/opaque";
 
 // ─── Request payloads ─────────────────────────────────────────────────────────
@@ -179,18 +180,14 @@ export const authService = {
 
   /**
    * Confirm TOTP MFA enrollment with a 6-digit code.
-   * POST /api/v1/auth/mfa/confirm  (body: { totp_code, current_password? })
+   * POST /api/v1/auth/mfa/confirm
    *
-   * `currentPassword` is the step-up (SB-08): the server requires it once the
-   * account already holds a confirmed factor, so a session alone cannot
-   * replace the authenticator. Enrolling the first factor needs none.
+   * `proof` is the step-up (SB-08, TA-30): the password or a step-up token, and
+   * a proof of the factor the account already has, if it has one.
    */
-  confirmMfa: (code: string, currentPassword?: string): Promise<void> =>
+  confirmMfa: (code: string, proof?: AccountProof): Promise<void> =>
     api
-      .post<void>("/api/v1/auth/mfa/confirm", {
-        totp_code: code,
-        ...(currentPassword ? { current_password: currentPassword } : {}),
-      })
+      .post<void>("/api/v1/auth/mfa/confirm", { totp_code: code, ...proof })
       .then(() => undefined),
 
   /**

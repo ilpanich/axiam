@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { StrictMode } from "react";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -21,7 +21,8 @@ import {
   takePendingLink,
   type StepUpAction,
 } from "@/services/federationLinks";
-import { useAuthStore } from "@/stores/auth";
+import { dropStepUpToken, heldStepUpToken } from "@/services/factorProof";
+import { useAuthStore, type AuthUser } from "@/stores/auth";
 
 // H-134: the return of a new sign-in at a linked provider, started to confirm a
 // change to the linked providers.
@@ -123,6 +124,67 @@ describe("SsoCallbackPage — step-up return", () => {
     expect(storedText()).not.toContain(PROOF);
     expect(takePendingLink("link-state")).toEqual({ state: "link-state", providerName: "Okta" });
     expect(storedText()).toBe("");
+  });
+
+  it("holds the token for the MFA page and goes back to it (TA-30)", async () => {
+    pend({ kind: "factors" });
+    arrive();
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/profile/mfa", { replace: true }));
+    expect(heldStepUpToken()).toBe(PROOF);
+    expect(storedText()).not.toContain(PROOF);
+    dropStepUpToken();
+  });
+
+  describe("with a second factor (TA-30)", () => {
+    const wanted = refusal(403, {
+      error: "step_up_required",
+      reason_code: "second_factor",
+      message: "This account has a second factor.",
+    });
+    beforeEach(() => {
+      useAuthStore.setState({ isAuthenticated: true, user: { id: "u1" } as AuthUser });
+      apiMock.get.mockImplementation((url: string) =>
+        Promise.resolve(
+          res(url.endsWith("/mfa-methods") ? [{ method_id: "m1", method_type: "Totp" }] : listing),
+        ),
+      );
+    });
+    afterEach(() => useAuthStore.setState({ user: null }));
+
+    const confirmWithCode = async () => {
+      await userEvent.type(await screen.findByLabelText("Code from your authenticator app"), "111222");
+      await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    };
+
+    it("asks for the factor and repeats the change with the same token", async () => {
+      apiMock.delete.mockRejectedValueOnce(wanted);
+      pend(UNLINK);
+      arrive();
+      await confirmWithCode();
+      await vi.waitFor(() =>
+        expect(navigate).toHaveBeenCalledWith("/profile", {
+          replace: true,
+          state: { unlinkedProvider: "GitHub" },
+        }),
+      );
+      expect(apiMock.delete).toHaveBeenLastCalledWith(`${BASE}/l1`, {
+        data: { step_up_token: PROOF, factor_proof: { totp_code: "111222" } },
+      });
+      expect(apiMock.post).toHaveBeenCalledOnce();
+    });
+
+    it("explains a wrong code", async () => {
+      apiMock.delete.mockRejectedValueOnce(wanted);
+      apiMock.delete.mockRejectedValueOnce(
+        refusal(401, { error: "authentication_failed", message: "x" }),
+      );
+      pend(UNLINK);
+      arrive();
+      await confirmWithCode();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        /second factor was not accepted/,
+      );
+    });
   });
 
   it("does not run the action again when the return page is loaded again", async () => {

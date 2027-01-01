@@ -732,12 +732,21 @@ as the client spelled it.
   SCIM user writes; a SCIM deactivation (`active: false`) is `user_updated`, as
   over REST.
 - **`mfa_enrollment_changed`** covers a TOTP enrolment, a passkey or security key
-  registered, a factor removed and an MFA reset.
+  registered, a factor removed and an MFA reset. It also covers the two acts that
+  take the factors of a person away with something else: the "this wasn't me" link
+  after an address change, and linking an account to the directory, which deletes
+  its passkeys. Both raise it only if there was a factor to remove, and the unlock
+  after such a report raises it only if it still finds a factor.
 - **`audit_signing_failed`** is not an act: the server tells of it when the
   [audit log](../deployment/README.md#signed-audit-log) has not been signed for
   30 minutes, and once a day while that lasts.
 - Writes that do not pass through REST or SCIM (directory synchronization,
   federation group mapping) raise no event.
+- **Known gaps.** Three changes of accounts raise no event. Read the audit log for
+  them, or the directory and the identity provider they come from:
+  - an account created at the first federated or directory sign-in (no `user_created`);
+  - an account created or disabled by directory synchronization;
+  - the final deletion at the end of an erasure (no `user_deleted`).
 - A row the audit store refused is still offered to the rules (it goes to the
   dead-letter file), so a mail can name an event the audit log does not hold.
 

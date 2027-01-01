@@ -17,6 +17,7 @@ use axiam_audit::AuditMiddleware;
 use axiam_audit::middleware::{AuditEvent, AuditEventSink};
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{AUD_USER, issue_access_token};
+use axiam_core::models::account_lock_report::{AccountLockReportStatus, CreateEmailChangeNotice};
 use axiam_core::models::group::CreateGroup;
 use axiam_core::models::notification_rule::NotificationEventType as Event;
 use axiam_core::models::opaque::{OpaqueKsf, OpaqueMode, OpaqueSuite};
@@ -26,16 +27,20 @@ use axiam_core::models::service_account::CreateServiceAccount;
 use axiam_core::models::settings::system_defaults;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
+use axiam_core::models::webauthn_credential::{CreateWebauthnCredential, WebauthnCredentialType};
 use axiam_core::repository::{
-    GroupRepository, OrganizationRepository, RoleRepository, ServiceAccountRepository,
-    SettingsRepository, SsoHandoffCode, SsoHandoffCodeRepository, TenantRepository, UserRepository,
+    AccountLockReportRepository, GroupRepository, OrganizationRepository, Pagination,
+    RoleRepository, ServiceAccountRepository, SettingsRepository, SsoHandoffCode,
+    SsoHandoffCodeRepository, TenantRepository, UserRepository, WebauthnCredentialRepository,
 };
 use axiam_db::{
-    SurrealAuditLogRepository, SurrealGroupRepository, SurrealOrganizationRepository,
-    SurrealRoleRepository, SurrealServiceAccountRepository, SurrealSettingsRepository,
-    SurrealSsoHandoffCodeRepository, SurrealTenantRepository, SurrealUserRepository,
+    SurrealAccountLockReportRepository, SurrealAuditLogRepository, SurrealGroupRepository,
+    SurrealOrganizationRepository, SurrealRoleRepository, SurrealServiceAccountRepository,
+    SurrealSettingsRepository, SurrealSsoHandoffCodeRepository, SurrealTenantRepository,
+    SurrealUserRepository, SurrealWebauthnCredentialRepository,
 };
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use uuid::Uuid;
@@ -523,7 +528,6 @@ async fn another_spelling_of_a_route_or_id_raises_the_same_event() {
 fn registration(challenge: &str) -> serde_json::Value {
     use base64::Engine;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use sha2::{Digest, Sha256};
 
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let point = key.public_key_raw();
@@ -652,5 +656,111 @@ async fn every_factor_change_raises_mfa_enrollment_changed() {
     fx.expect("setup", &[Event::MfaEnrollmentChanged], &mut failures)
         .await;
 
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Give `user` a passkey that no browser holds.
+async fn add_passkey(db: &Surreal<Db>, tenant_id: Uuid, user_id: Uuid) {
+    SurrealWebauthnCredentialRepository::new(db.clone())
+        .create(CreateWebauthnCredential {
+            tenant_id,
+            user_id,
+            credential_id: Uuid::new_v4().to_string(),
+            name: "key".into(),
+            credential_type: WebauthnCredentialType::Passkey,
+            passkey_json: "{}".into(),
+            aaguid: None,
+            attestation_format: None,
+            attested: false,
+            authenticator_name: None,
+            algorithm: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// TA-72 (R-15): the "this wasn't me" link takes a person's factors away. That
+/// is `mfa_enrollment_changed` in the person's tenant, once: neither a repeated
+/// use of the link nor the unlock, which repeats the wipe, raises it again. An
+/// unlock that removes a factor added since is an act of its own.
+#[actix_web::test]
+async fn the_reported_address_change_raises_mfa_enrollment_changed_once() {
+    let fx = Fx::new().await;
+    let app = app!(fx);
+    let mut failures = Vec::new();
+    let token = fx.token();
+    let secret = "a".repeat(64);
+
+    // `d1` has a passkey, `d2` a passkey and one added after the lock, and
+    // `d3` no factor at all.
+    for (user, name, held, added, at_lock, at_unlock) in [
+        (fx.users[1], "d1", true, false, true, false),
+        (fx.users[2], "d2", true, true, true, true),
+        (fx.users[3], "d3", false, false, false, false),
+    ] {
+        if held {
+            add_passkey(&fx.db, fx.tenant_id, user).await;
+        }
+        let events = |raised: bool| -> &[Event] {
+            if raised {
+                &[Event::MfaEnrollmentChanged]
+            } else {
+                &[]
+            }
+        };
+        let notice = SurrealAccountLockReportRepository::new(fx.db.clone())
+            .create_notice(CreateEmailChangeNotice {
+                tenant_id: fx.tenant_id,
+                user_id: user,
+                old_email: format!("{name}@example.com"),
+                new_email: format!("{name}-new@example.com"),
+                token_hash: hex::encode(Sha256::digest(secret.as_bytes())),
+                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            })
+            .await
+            .unwrap();
+        let body = json!({ "tenant_id": fx.tenant_id, "change_id": notice.id, "token": secret });
+        let uri = "/api/v1/auth/email-change/report";
+        assert_eq!(post!(app, uri, body.clone()).status().as_u16(), 200);
+        fx.expect(&format!("{name}: link"), events(at_lock), &mut failures)
+            .await;
+        assert_eq!(post!(app, uri, body).status().as_u16(), 200);
+        let repeated = fx.rows().await.pop().unwrap();
+        if !repeated.events.is_empty() {
+            failures.push(format!("{name}: link again: {:?}", repeated.events));
+        }
+
+        if added {
+            add_passkey(&fx.db, fx.tenant_id, user).await;
+        }
+        let report = SurrealAccountLockReportRepository::new(fx.db.clone())
+            .list_reports(
+                fx.tenant_id,
+                Some(AccountLockReportStatus::Open),
+                Pagination::default(),
+            )
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|report| report.user_id == user)
+            .expect("an open report");
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri(&format!(
+                    "/api/v1/account-lock-reports/{}/unlock",
+                    report.id
+                ))
+                .peer_addr(peer())
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .set_json(json!({ "outcome": "restore_previous" }))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        fx.expect(&format!("{name}: unlock"), events(at_unlock), &mut failures)
+            .await;
+    }
     assert!(failures.is_empty(), "{failures:#?}");
 }

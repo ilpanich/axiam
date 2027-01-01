@@ -53,9 +53,11 @@ use axiam_core::models::directory::{
     CONNECTION_MOVED_WITHOUT_SECRET, DirectoryConfig, DirectoryKind, GroupMapping,
     LINK_DELETION_GRACE_DAYS_DEFAULT, NewDirectoryConfig, UserAttributeMap,
 };
+use axiam_core::models::notification_rule::NotificationEventType;
 use axiam_core::models::opaque::OpaqueMode;
 use axiam_core::repository::{
     DirectoryConfigRepository, DirectorySyncStateRepository, SettingsRepository, UserRepository,
+    WebauthnCredentialRepository,
 };
 use axiam_directory::GuardError;
 use axiam_directory::config::{
@@ -1098,6 +1100,8 @@ pub async fn link_account<C: Connection + Clone>(
     require_own_tenant(&user, tenant_id, "link an account")?;
 
     let body = read_or_return!(body);
+    let passkeys = &state.webauthn.webauthn_credential_repo;
+    let held = passkeys.count_by_user(tenant_id, body.user_id).await?;
     let outcome = state
         .auth_service
         .link_local_account_to_directory(
@@ -1105,10 +1109,21 @@ pub async fn link_account<C: Connection + Clone>(
             body.user_id,
             user.user_id,
             client_ip(&http_req),
-            &state.webauthn.webauthn_credential_repo,
+            passkeys,
             &state.pki.cert_repo,
         )
-        .await?;
+        .await;
+    // TA-72: a link that failed after it deleted the passkeys raises it too. The
+    // repeat finds none left.
+    if held > 0
+        && matches!(
+            passkeys.count_by_user(tenant_id, body.user_id).await,
+            Ok(0) | Err(_)
+        )
+    {
+        axiam_audit::raise_notification(&http_req, NotificationEventType::MfaEnrollmentChanged);
+    }
+    let outcome = outcome?;
     Ok(HttpResponse::Ok().json(DirectoryLinkResult {
         user_id: outcome.user.id,
         directory_external_id: outcome.user.directory_external_id.unwrap_or_default(),

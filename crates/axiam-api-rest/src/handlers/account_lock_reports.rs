@@ -33,7 +33,8 @@
 //! 4. clears `lock_incomplete` only when 2 and 3 all succeeded; otherwise the
 //!    failure is logged and audited (`account.lock_incomplete`) and the flag
 //!    stays, so the unlock completes the wipe first (fail closed);
-//! 5. writes the audit trail.
+//! 5. writes the audit trail, and raises `mfa_enrollment_changed` for the
+//!    notification rules if the account had a factor to lose (TA-72).
 //!
 //! Whatever happened, the POST answers the same `200 {"received": true}`.
 //!
@@ -64,12 +65,13 @@ use axiam_core::models::account_lock_report::{
 };
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
+use axiam_core::models::notification_rule::NotificationEventType;
 use axiam_core::models::user::{
     LockReportResolution, ReplacedAddress, UpdateUser, User, UserStatus,
 };
 use axiam_core::repository::{
     AccountLockReportRepository, AuditLogRepository, PaginatedResult, Pagination, TenantRepository,
-    UserRepository,
+    UserRepository, WebauthnCredentialRepository,
 };
 use axiam_oauth2::ssf::InitiatingEntity;
 use chrono::Utc;
@@ -500,6 +502,8 @@ async fn redeem_and_lock<C: Connection + Clone>(
         NoticeRedemption::Filed { notice, report } => (notice, report),
         NoticeRedemption::NotRedeemed => return Ok(()),
     };
+    // The link proved the tenant: its rules are to see the request's row.
+    crate::handlers::auth::attribute_sign_in_tenant(state, http_req, notice.tenant_id).await;
     let ip = client_ip(http_req);
     append_audit(
         state,
@@ -517,7 +521,7 @@ async fn redeem_and_lock<C: Connection + Clone>(
     )
     .await;
 
-    complete_lock(state, authz, &notice, &report, scramble, ip).await
+    complete_lock(state, authz, http_req, &notice, &report, scramble).await
 }
 
 /// The rest of the lock, after the redemption's transaction locked the account
@@ -526,11 +530,12 @@ async fn redeem_and_lock<C: Connection + Clone>(
 async fn complete_lock<C: Connection + Clone>(
     state: &AppState<C>,
     authz: &AuthzData,
+    http_req: &HttpRequest,
     notice: &EmailChangeNotice,
     report: &AccountLockReport,
     scramble: String,
-    ip: Option<String>,
 ) -> Result<(), AxiamError> {
+    let ip = client_ip(http_req);
     let (tenant_id, user_id) = (notice.tenant_id, notice.user_id);
     let repo = &state.mail.account_lock_report_repo;
     let account = match state.user_repo.get_by_id(tenant_id, user_id).await {
@@ -550,7 +555,7 @@ async fn complete_lock<C: Connection + Clone>(
         return Ok(());
     }
 
-    let failed = wipe_credentials(state, authz, tenant_id, user_id, Some(scramble)).await;
+    let failed = wipe_credentials(state, authz, http_req, tenant_id, user_id, Some(scramble)).await;
     if !failed.contains(&"password") {
         mail_password_changed(state, tenant_id, user_id, PasswordChangedBy::MailedLink).await;
     }
@@ -644,12 +649,15 @@ async fn record_lock_incomplete<C: Connection + Clone>(
 /// * Every TOTP secret (confirmed or pending) and every WebAuthn credential,
 ///   through `MfaMethodService::reset_mfa`, the code behind
 ///   `POST /users/{id}/reset-mfa`. A tenant that enforces MFA makes the owner
-///   enrol again at the next sign-in.
+///   enrol again at the next sign-in. If the account had a factor and has
+///   none now, the request raises `mfa_enrollment_changed`: an unlock after a
+///   complete lock finds none and raises nothing.
 /// * Every session, session refresh token and OAuth2 refresh token, and the
 ///   subject's cached authorization decisions.
 async fn wipe_credentials<C: Connection + Clone>(
     state: &AppState<C>,
     authz: &AuthzData,
+    http_req: &HttpRequest,
     tenant_id: Uuid,
     user_id: Uuid,
     scramble: Option<String>,
@@ -682,7 +690,13 @@ async fn wipe_credentials<C: Connection + Clone>(
             }
         }
     }
-    if let Err(error) = state.mfa_method_service.reset_mfa(tenant_id, user_id).await {
+    let had_factor = has_factor(state, tenant_id, user_id).await;
+    let reset = state.mfa_method_service.reset_mfa(tenant_id, user_id).await;
+    // A reset that failed may have removed the factors before it did.
+    if had_factor && (reset.is_ok() || !has_factor(state, tenant_id, user_id).await) {
+        axiam_audit::raise_notification(http_req, NotificationEventType::MfaEnrollmentChanged);
+    }
+    if let Err(error) = reset {
         tracing::error!(%tenant_id, %user_id, %error, "O-7b: MFA factors not removed");
         failed.push("mfa_factors");
     }
@@ -699,6 +713,21 @@ async fn wipe_credentials<C: Connection + Clone>(
         failed.push("authz_cache");
     }
     failed
+}
+
+/// Whether the account has a confirmed factor. One that cannot be read counts
+/// as one that has: a notice too many rather than a removal nobody hears of.
+async fn has_factor<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> bool {
+    let totp = state.user_repo.get_by_id(tenant_id, user_id).await;
+    if !matches!(totp, Ok(ref account) if !account.mfa_enabled) {
+        return true;
+    }
+    let keys = &state.webauthn.webauthn_credential_repo;
+    !matches!(keys.count_by_user(tenant_id, user_id).await, Ok(0))
 }
 
 // ---------------------------------------------------------------------------
@@ -894,7 +923,7 @@ pub async fn unlock<C: Connection + Clone>(
         )
     };
 
-    let failed = wipe_credentials(&state, &authz, tenant_id, report.user_id, None).await;
+    let failed = wipe_credentials(&state, &authz, &http_req, tenant_id, report.user_id, None).await;
     if !failed.is_empty() {
         return Err(AxiamError::Internal(format!(
             "the unlock could not complete the lock ({}); the report stays open, retry",

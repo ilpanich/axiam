@@ -85,6 +85,21 @@ const RAISED_BY_HANDLER: &[(&str, &str, &str)] = &[
         "AuditSignInAttempt",
     ),
     (
+        "POST /api/v1/auth/email-change/report",
+        include_str!("../src/handlers/account_lock_reports.rs"),
+        "NotificationEventType::MfaEnrollmentChanged",
+    ),
+    (
+        "POST /api/v1/account-lock-reports/{report_id}/unlock",
+        include_str!("../src/handlers/account_lock_reports.rs"),
+        "NotificationEventType::MfaEnrollmentChanged",
+    ),
+    (
+        "POST /api/v1/tenants/{tenant_id}/directory/links",
+        include_str!("../src/handlers/directory.rs"),
+        "NotificationEventType::MfaEnrollmentChanged",
+    ),
+    (
         "POST /scim/v2/Groups",
         include_str!("../../axiam-scim/src/groups.rs"),
         "membership_added(",
@@ -178,7 +193,6 @@ const EXCEPTIONS: &[(&str, &[&str])] = &[
         "POST /api/v1/auth/resend-verification",
         "GET /api/v1/auth/reset/context",
         "GET /api/v1/auth/account/delete/cancel",
-        "POST /api/v1/auth/email-change/report",
         "POST /api/v1/auth/federation/link-offer",
         "POST /api/v1/auth/federation/link-offer/decline",
         "GET /api/v1/auth/federation/providers",
@@ -236,7 +250,6 @@ const EXCEPTIONS: &[(&str, &[&str])] = &[
     ("user lifecycle and credentials: not a sign-in or a grant", &[
         "POST /api/v1/users/{user_id}/unlock",
         "POST /api/v1/users/{user_id}/federation-link-invitations",
-        "POST /api/v1/account-lock-reports/{report_id}/unlock",
         "DELETE /api/v1/federation-links/{id}",
         "POST /api/v1/service-accounts/{sa_id}/rotate-secret",
         "POST /api/v1/service-accounts/{sa_id}/bind-certificate",
@@ -294,7 +307,6 @@ const EXCEPTIONS: &[(&str, &[&str])] = &[
         "PUT /api/v1/tenants/{tenant_id}/directory",
         "PATCH /api/v1/tenants/{tenant_id}/directory",
         "DELETE /api/v1/tenants/{tenant_id}/directory",
-        "POST /api/v1/tenants/{tenant_id}/directory/links",
         "POST /api/v1/tenants/{tenant_id}/saml/service-providers",
         "PUT /api/v1/tenants/{tenant_id}/saml/service-providers/{sp_id}",
         "DELETE /api/v1/tenants/{tenant_id}/saml/service-providers/{sp_id}",

@@ -47,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `end_session` answers `400` for an ID token of another tenant, and `private_key_jwt` cannot be registered
   without a usable issuer. Two new options, off by default: `AXIAM__AUTH__PRIVATE_KEY_JWT_ISSUER_AUDIENCE_ONLY`
   and `AXIAM__AUTH__REQUIRE_NATIVE_LINK_STATE`.
+- Two more acts raise `mfa_enrollment_changed` if they take a factor from an account: the "this wasn't me" link
+  after an address change, and linking an account to the directory, which deletes its passkeys. The administrator
+  guide names three changes of accounts that still raise no event.
 - **Breaking.** A CIBA `login_hint` identifies a person by an email address only where somebody vouches for it. A
   hint with an `@` is now looked up as an address and no longer as a username first, and names an account only if
   the address is verified or was assigned by an administrator, SCIM or the directory. Until now a person who had

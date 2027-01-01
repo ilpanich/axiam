@@ -1244,6 +1244,15 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-72 — Events for two account acts still missing
 
+> **EXECUTED 2027-01-01.** Both acts raise `mfa_enrollment_changed` from the handler, if the account had a factor and
+> has none afterwards, also if a later step fails. The link's request is unauthenticated, so an accepted link now names
+> its tenant on the audit row; without that no rule could match. The three gaps are in `docs/admin/README.md`. T-594
+> amended.
+> Failed before: `the_reported_address_change_raises_mfa_enrollment_changed_once` (no event, tenant nil),
+> `linking_an_account_that_has_a_passkey_raises_mfa_enrollment_changed` (no event).
+> Not foreseen: the unlock repeats the wipe. After a complete lock it finds nothing and raises nothing; if it still
+> finds a factor (the lock was incomplete, or one was added since), its removal is an act of its own and is raised.
+
 **Origin:** R-15 (low), found in the review of TA-66. **Where:** axiam. **Size:** S. **Model:** Opus (done together with TA-71).
 
 **Finding:** Five acts on accounts raise no notification event.

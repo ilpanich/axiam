@@ -42,6 +42,7 @@ use axiam_api_rest::permissions::PERMISSION_REGISTRY;
 use axiam_api_rest::state::AppState;
 use axiam_api_rest::state::bundles::DirectoryState;
 use axiam_api_rest::{RateLimitConfig, register_api_v1_routes};
+use axiam_audit::middleware::{AuditEvent, AuditEventSink};
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{AUD_USER, issue_access_token, issue_service_account_token};
 use axiam_authz::AuthorizationEngine;
@@ -50,6 +51,7 @@ use axiam_core::models::directory::{
 };
 use axiam_core::models::directory_sync::{DirectorySyncResult, DirectorySyncState};
 use axiam_core::models::group::CreateGroup;
+use axiam_core::models::notification_rule::NotificationEventType;
 use axiam_core::models::opaque::OpaqueMode;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::role::{AssignmentScope, CreateRole};
@@ -57,17 +59,19 @@ use axiam_core::models::service_account::CreateServiceAccount;
 use axiam_core::models::settings::system_defaults;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
+use axiam_core::models::webauthn_credential::{CreateWebauthnCredential, WebauthnCredentialType};
 use axiam_core::repository::{
     AuditLogFilter, AuditLogRepository, DirectoryConfigRepository, DirectorySyncStateRepository,
     GroupRepository, OrganizationRepository, Pagination, PermissionRepository, RoleRepository,
     ServiceAccountRepository, SettingsRepository, TenantRepository, UserRepository,
+    WebauthnCredentialRepository,
 };
 use axiam_db::repository::{
     SurrealAuditLogRepository, SurrealDirectoryConfigRepository,
     SurrealDirectorySyncStateRepository, SurrealGroupRepository, SurrealOrganizationRepository,
     SurrealPermissionRepository, SurrealResourceRepository, SurrealRoleRepository,
     SurrealScopeRepository, SurrealServiceAccountRepository, SurrealSettingsRepository,
-    SurrealTenantRepository, SurrealUserRepository,
+    SurrealTenantRepository, SurrealUserRepository, SurrealWebauthnCredentialRepository,
 };
 use axiam_db::{seed_default_roles, seed_permissions};
 use axiam_directory::DirectoryClient;
@@ -2103,6 +2107,92 @@ where
     )
     .await;
     (status, json_of(&text))
+}
+
+/// The tenant and the events of every request row.
+#[derive(Default)]
+struct Raised(Mutex<Vec<(Uuid, Vec<NotificationEventType>)>>);
+
+impl AuditEventSink for Raised {
+    fn on_event<'a>(
+        &'a self,
+        event: &'a AuditEvent,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        let row = (event.entry.tenant_id, event.notification_events());
+        self.0.lock().unwrap().push(row);
+        Box::pin(async {})
+    }
+}
+
+/// TA-72 (R-15): linking an account deletes its passkeys, which is
+/// `mfa_enrollment_changed`, also if a later step of the link fails: the repeat
+/// finds no passkey left. Linking an account without one raises nothing.
+#[actix_rt::test]
+async fn linking_an_account_that_has_a_passkey_raises_mfa_enrollment_changed() {
+    let w = world().await;
+    let raised = Arc::new(Raised::default());
+    let audit = axiam_audit::AuditMiddleware::spawn_with_sink(
+        SurrealAuditLogRepository::new(w.db.clone()),
+        Some(raised.clone() as Arc<dyn AuditEventSink>),
+    );
+    let app = test::init_service(
+        App::new()
+            .wrap(audit.clone())
+            .app_data(web::Data::new(w.auth.clone()))
+            .app_data(web::Data::new(w.authz.clone()))
+            .app_data(web::Data::new(w.state_with_directory()))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &permissive_limits())),
+    )
+    .await;
+    let changed = || vec![NotificationEventType::MfaEnrollmentChanged];
+    let passkey = async |user_id: Uuid| {
+        SurrealWebauthnCredentialRepository::new(w.db.clone())
+            .create(CreateWebauthnCredential {
+                tenant_id: w.tenant_id,
+                user_id,
+                credential_id: Uuid::new_v4().to_string(),
+                name: "key".into(),
+                credential_type: WebauthnCredentialType::Passkey,
+                passkey_json: "{}".into(),
+                aaguid: None,
+                attestation_format: None,
+                attested: false,
+                authenticator_name: None,
+                algorithm: None,
+            })
+            .await
+            .unwrap();
+    };
+    let last = async || {
+        assert!(audit.drain(std::time::Duration::from_secs(10)).await);
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        raised.0.lock().unwrap().last().cloned().unwrap()
+    };
+
+    let alice = active_user(&w.db, w.tenant_id, "alice").await;
+    passkey(alice).await;
+    w.entries.answer("alice", Ok(identity(ENTRY, "alice")));
+    let (status, body) = link(&app, &w, alice).await;
+    assert_eq!(
+        (status, &body["webauthn_credentials_deleted"]),
+        (200, &1.into())
+    );
+    assert_eq!(last().await, (w.tenant_id, changed()), "a passkey deleted");
+    assert_eq!(link(&app, &w, alice).await.0, 200);
+    assert_eq!(last().await, (w.tenant_id, vec![]), "nothing left");
+
+    // The step after the passkeys, the federation links, fails.
+    let bob = active_user(&w.db, w.tenant_id, "bob").await;
+    passkey(bob).await;
+    w.entries.answer("bob", Ok(identity(OTHER_ENTRY, "bob")));
+    let removed = w.db.query("REMOVE TABLE federation_link").await.unwrap();
+    removed.check().unwrap();
+    assert!(link(&app, &w, bob).await.0 >= 500);
+    assert_eq!(
+        last().await,
+        (w.tenant_id, changed()),
+        "a later step failed"
+    );
 }
 
 #[actix_rt::test]

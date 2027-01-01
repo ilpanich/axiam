@@ -124,7 +124,8 @@ impl NotificationEventType {
     ///
     /// Events that a route cannot decide on its own are raised by the handler
     /// (`axiam_audit::raise_notification`): SCIM users and group membership,
-    /// and a refused sign-in answered by a redirect.
+    /// factors removed by an account lock or a directory link, and a refused
+    /// sign-in answered by a redirect.
     pub fn from_audit_action(action: &str, outcome: &str) -> Vec<Self> {
         // Not requests.
         match (action, outcome) {

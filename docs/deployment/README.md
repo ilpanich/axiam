@@ -2328,6 +2328,10 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   (`grantee_kind` `deny_removal`, `removed` `scope`). **Act** if you have such a reactor and UMA resource servers: a
   server that drops such a scope from its resource set, or deletes the set, can now get a `403` or a `409`, and the
   question names it in `client_id`, with no `actor_id`.
+- **Factors removed with something else.** `mfa_enrollment_changed` is also raised when the "this wasn't me" link
+  after an address change, or linking an account to the directory, takes a factor from an account. The audit row of
+  a link that was accepted moves from the system log to the tenant's log. **Act** if you look for
+  `POST /api/v1/auth/email-change/report` in the system log.
 
 ### Who vouches for an email address
 

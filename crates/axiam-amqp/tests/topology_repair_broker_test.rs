@@ -205,27 +205,39 @@ async fn an_unroutable_publish_is_an_error() {
     );
     let side_by_side = lone.clone().with_topology_repair(Arc::clone(&limited));
 
-    for (publisher, count) in [(lone, 10_000), (side_by_side, 2_000)] {
-        let mut tasks = Vec::new();
-        for i in 0..count {
-            let publisher = publisher.clone();
-            tasks.push(tokio::spawn(async move {
-                let msg = message(kind);
-                let routable = i % 10 != 0;
-                let result = if routable {
-                    publisher.publish(&msg).await
-                } else {
-                    publisher.publish_retry(&msg, 60_000).await
-                };
-                (routable, result.is_ok())
-            }));
+    // In groups: a publish may take 10 s, and on the one channel the last waits
+    // for all before it.
+    const GROUP: usize = 1_000;
+    for (publisher, groups) in [(lone, 10), (side_by_side, 2)] {
+        let mut wrong = Vec::new();
+        for _ in 0..groups {
+            let mut tasks = Vec::new();
+            for i in 0..GROUP {
+                let publisher = publisher.clone();
+                tasks.push(tokio::spawn(async move {
+                    let msg = message(kind);
+                    let routable = i % 10 != 0;
+                    let result = if routable {
+                        publisher.publish(&msg).await
+                    } else {
+                        publisher.publish_retry(&msg, 60_000).await
+                    };
+                    (routable, result.map_err(|e| e.to_string()))
+                }));
+            }
+            for task in tasks {
+                let (routable, result) = task.await.expect("task");
+                if routable != result.is_ok() {
+                    wrong.push(result);
+                }
+            }
         }
-        let mut wrong = 0;
-        for task in tasks {
-            let (routable, ok) = task.await.expect("task");
-            wrong += u32::from(routable != ok);
-        }
-        assert_eq!(wrong, 0, "publishes reported wrongly");
+        assert!(
+            wrong.is_empty(),
+            "{} publishes reported wrongly, the first: {:?}",
+            wrong.len(),
+            wrong[0]
+        );
     }
     account.remove().await;
 

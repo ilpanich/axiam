@@ -1569,6 +1569,10 @@ export const OPERATE_PAGES: DocPage[] = [
       },
       {
         type: "p",
+        text: `An entry is in the log of the tenant the request was about. What an organization administrator does in a tenant is in that tenant's log and raises that tenant's notification rules; \`metadata.actor_tenant_id\` says where the administrator lives. Requests about its own account or the organization stay in the organization tenant's log ([details](${GH_BLOB}/docs/admin/organization-scope.md#what-an-organization-principals-own-account-does)).`,
+      },
+      {
+        type: "p",
         text: `The system log is read per organization, by an organization-level principal only: it returns the entries whose recorded organization is the caller's, and an entry whose organization the server could not resolve — every entry written before that rule existed among them — is returned to nobody. Which entries record which organization is in the [admin guide](${GH_BLOB}/docs/admin/README.md#who-reads-the-system-audit-log).`,
       },
       { type: "h", id: "gdpr", text: "Audit and the right to erasure" },

@@ -464,6 +464,19 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-12 — File audit rows under the tenant acted on
 
+> **EXECUTED (2027-01-01).** An `AuditAttribution` wins over the token. The token's subject is the actor only if the
+> session extractor admitted it in the same organization; otherwise there is no actor and `metadata.unrelated_token`
+> records the token. `act_on_requested_tenant` attributes the acting tenant once it accepted the header, for users and
+> service accounts, with `metadata.actor_tenant_id`. Requests about the caller's own account or the organization stay
+> in the home tenant. New threat T-587.
+> Failed before: in `audit_acting_tenant_test` all but the control `a_refused_acting_tenant_attributes_nothing`;
+> `an_attribution_wins_over_an_unrelated_token` and `an_admitted_principal_acts_in_the_attributed_tenant` (`axiam-audit`);
+> `pseudonymize_actor_clears_the_subject_of_an_unrelated_token`; `the_export_covers_the_tenants_an_organization_principal_acted_in`.
+> **Not foreseen.** The console sends the header on every request, so the routes that ignore it had to be listed. The
+> Art. 17 scrub did not know the new metadata, and the Art. 15 export read the home tenant's log only; both are extended.
+> The machine branch of the extractor did not leave the `Admitted` verdict. The subject of a token of another
+> organization is not recorded, because an erasure there would not reach it.
+
 **Origin:** F-05, M-11. **Where:** axiam. **Size:** M. **Model:** Opus (changes the evidence for every request; ordering matters).
 
 **Do:** Let the handler's attribution win over an unrelated token, and keep that token's subject only as metadata. Insert an attribution for the acting tenant once `X-Axiam-Tenant` was accepted, with the home tenant in the metadata.

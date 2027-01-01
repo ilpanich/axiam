@@ -33,8 +33,8 @@ use crate::loss::RequestAuditLoss;
 /// Paths that should not generate audit entries.
 const SKIP_PATHS: &[&str] = &["/health", "/ready"];
 
-/// Which tenant and organization a request concerns, for a request that carries
-/// no usable access token.
+/// Which tenant and organization a request concerns, where the access token
+/// does not say: it has none, or it is about something else.
 ///
 /// The middleware normally learns this from the verified JWT. The requests that
 /// matter most to a security notification rule — a failed login, a
@@ -49,7 +49,17 @@ const SKIP_PATHS: &[&str] = &["/health", "/ready"];
 /// handler's own verified lookup, never from the request body, so it is not a
 /// client-supplied tenant id being trusted.
 ///
-/// The verified token still wins where both are present.
+/// It wins over a verified token (F-05). A browser sends its cookie with a
+/// sign-in to another tenant, so the token can be about somebody else:
+///
+/// * where the session extractor admitted the token, its subject acted in this
+///   tenant (`X-Axiam-Tenant`, M-11). The row names it as the actor, and
+///   `metadata.actor_tenant_id` is its home tenant where that is another one;
+/// * otherwise nobody is known to have acted: no actor, `authenticated: false`,
+///   and `metadata.unrelated_token` says a token came along.
+///
+/// So insert one only for a tenant the server has proven or accepted, never
+/// for one a request merely names.
 ///
 /// # Examples
 ///
@@ -83,8 +93,8 @@ pub struct AuditRequestMetadata(pub serde_json::Map<String, serde_json::Value>);
 /// or change that stored the new credential and then failed to revoke the
 /// account's sessions answers 500, so the request row is a `Failure`, yet the
 /// credential change is real and a `password_changed` notification rule must
-/// see it. The row is attributed exactly as the request row is (the verified
-/// token's tenant, else the [`AuditAttribution`]) and goes through the same
+/// see it. The row is attributed exactly as the request row is (the
+/// [`AuditAttribution`], else the verified token's tenant) and goes through the same
 /// worker, so it is appended and offered to the notification sink the way every
 /// request row is. Ignored on a row the middleware could not place in a tenant.
 #[derive(Debug, Clone)]
@@ -811,9 +821,6 @@ where
                 AuditOutcome::Failure
             };
 
-            // The verified token first: it is proof, where an attribution is a
-            // handler's assertion. They agree in practice; where they cannot
-            // both exist, whichever is present is used.
             // `authenticated` is the session extractor's verdict where it ran
             // (D-12, #758 (c)): a token whose signature verified but which the
             // extractor refused (`403` at the device-verification page for a
@@ -821,9 +828,21 @@ where
             // outcome in `http_status` and `outcome`. On a route that never
             // ran the extractor there is no verdict and it stays what it was:
             // whether the middleware itself verified a token's signature and
-            // expiry. The actor is still the token's subject either way.
-            let authenticated =
-                user_info.is_some() && verdict != Some(axiam_auth::carrier::AuthVerdict::Refused);
+            // expiry. The actor is still the token's subject either way,
+            // except for a token unrelated to an attributed request.
+            //
+            // The attribution wins (F-05, see [`AuditAttribution`]). The token
+            // is related only if the extractor admitted its subject, which a
+            // public route never asks, and in the attributed organization.
+            let unrelated = match (&user_info, attribution) {
+                (Some((_, _, oid, _)), Some(a)) => {
+                    verdict != Some(axiam_auth::carrier::AuthVerdict::Admitted) || *oid != a.org_id
+                }
+                _ => false,
+            };
+            let authenticated = user_info.is_some()
+                && !unrelated
+                && verdict != Some(axiam_auth::carrier::AuthVerdict::Refused);
             // The organization of a system-partition row (SA-02, N1): only a
             // row neither the token nor an attribution places in a tenant's
             // log records one, and only as `AuditOrganization` resolved it —
@@ -840,18 +859,14 @@ where
                         tokio::time::Instant::now() + PENDING_ORGANIZATION_WAIT,
                     )
                 });
-            let (actor_id, tenant_id, org_id, actor_type, organization_id) = match user_info {
-                Some((uid, tid, oid, kind)) => (uid, tid, oid, kind, None),
-                None => match attribution {
-                    Some(a) => (Uuid::nil(), a.tenant_id, a.org_id, ActorType::System, None),
-                    None => (
-                        Uuid::nil(),
-                        Uuid::nil(),
-                        Uuid::nil(),
-                        ActorType::System,
-                        system_org.map(|o| o.org_id),
-                    ),
-                },
+            let (actor_id, actor_type) = match &user_info {
+                Some((uid, _, _, kind)) if !unrelated => (*uid, kind.clone()),
+                _ => (Uuid::nil(), ActorType::System),
+            };
+            let (tenant_id, org_id, organization_id) = match (attribution, &user_info) {
+                (Some(a), _) => (a.tenant_id, a.org_id, None),
+                (None, Some((_, tid, oid, _))) => (*tid, *oid, None),
+                (None, None) => (Uuid::nil(), Uuid::nil(), system_org.map(|o| o.org_id)),
             };
 
             // When the event happened: the response is complete. Carried to the
@@ -863,6 +878,29 @@ where
             });
             if let Some(claimed) = claimed {
                 metadata["forwarded_for_claimed"] = serde_json::Value::String(claimed);
+            }
+            if let (Some((uid, tid, oid, _)), Some(a)) = (user_info, attribution) {
+                if !unrelated {
+                    if tid != a.tenant_id {
+                        metadata["actor_tenant_id"] = tid.to_string().into();
+                    }
+                } else if oid == a.org_id {
+                    metadata["unrelated_token"] = serde_json::json!({
+                        "same_organization": true,
+                        "subject_id": uid.to_string(),
+                    });
+                } else {
+                    // No id of another organization in this tenant's log: its
+                    // readers have no business with it, and an erasure there
+                    // does not reach here. The operator's log has it.
+                    metadata["unrelated_token"] = serde_json::json!({ "same_organization": false });
+                    tracing::info!(
+                        tenant_id = %a.tenant_id,
+                        token_subject = %uid,
+                        token_tenant_id = %tid,
+                        "a request for this tenant carried a token of another organization"
+                    );
+                }
             }
             if let (Some(AuditRequestMetadata(members)), Some(map)) =
                 (handler_metadata, metadata.as_object_mut())

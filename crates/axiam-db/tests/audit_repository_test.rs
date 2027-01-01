@@ -538,6 +538,63 @@ async fn pseudonymize_actor_clears_the_account_of_reactor_rows() {
     }
 }
 
+/// F-05: a request row may name, in `metadata.unrelated_token`, the subject of
+/// a token that had no part in the request. An erasure clears that id, in every
+/// tenant of the organization, and nobody else's.
+#[tokio::test]
+async fn pseudonymize_actor_clears_the_subject_of_an_unrelated_token() {
+    let (db, tenant_id) = setup().await;
+    let org_id = SurrealTenantRepository::new(db.clone())
+        .get_by_id(tenant_id)
+        .await
+        .unwrap()
+        .organization_id;
+    let sibling = SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: org_id,
+            kind: TenantKind::Standard,
+            name: "Sibling".into(),
+            slug: "sibling".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let repo = SurrealAuditLogRepository::new(db);
+    let (user_id, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let action = "POST /api/v1/auth/login";
+    let mut ids = Vec::new();
+    for tenant in [tenant_id, sibling] {
+        for subject in [user_id, other] {
+            let mut e = entry(tenant, Uuid::nil(), action, AuditOutcome::Failure, None);
+            e.metadata = Some(serde_json::json!({
+                "http_status": 401,
+                "unrelated_token": { "same_organization": true, "subject_id": subject },
+            }));
+            ids.push((tenant, subject, repo.append(e).await.unwrap().id));
+        }
+    }
+
+    repo.pseudonymize_actor(tenant_id, user_id, "DELETED_USER_deadbeef")
+        .await
+        .unwrap();
+    for (tenant, subject, id) in ids {
+        let row = &repo.get_by_ids(tenant, &[id]).await.unwrap()[0];
+        let left = if subject == user_id {
+            Uuid::nil()
+        } else {
+            other
+        };
+        assert_eq!(
+            row.metadata,
+            serde_json::json!({
+                "http_status": 401,
+                "unrelated_token": { "same_organization": true, "subject_id": left },
+            })
+        );
+    }
+}
+
 /// #758 (e): the grantee of a `network_role.assigned` / `.unassigned` row is
 /// the erased subject whoever wrote the row; its id is cleared, a stranger's
 /// is not, and a second run changes nothing.

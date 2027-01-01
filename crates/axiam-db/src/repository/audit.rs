@@ -41,7 +41,8 @@ use crate::helpers::{CountRow, paginate, take_first_or_not_found};
 // ---------------------------------------------------------------------------
 
 /// Query 2b of `pseudonymize_actor` (#808): one `SELECT` over the four
-/// network-role actions and the rows about a reactor's question (S5g-L3), then
+/// network-role actions, the rows about a reactor's question (S5g-L3) and the
+/// request rows that came with the subject's unrelated token (F-05), then
 /// one `UPDATE` that clears, per row, the field its action names. The `IF` per
 /// field leaves every other field as it was.
 ///
@@ -51,13 +52,15 @@ const ERASE_GRANTEE_SQL: &str = "\
         WHERE {scope} \
         AND (action IN ['network_role.assigned', 'network_role.unassigned', \
                         'network_role.assign_refused', 'network_role.unassign_refused'] \
-             OR string::starts_with(action, 'reactor.')) \
+             OR string::starts_with(action, 'reactor.') \
+             OR actor_id = $nil_uuid) \
         AND ((action IN ['network_role.assigned', 'network_role.unassigned'] \
               AND metadata.grantee.kind = 'user' AND metadata.grantee.id = $user_id) \
              OR (action IN ['network_role.assign_refused', 'network_role.unassign_refused'] \
                  AND (metadata.after.user = $user_id OR metadata.before.user = $user_id)) \
              OR (string::starts_with(action, 'reactor.') \
-                 AND metadata.account_id = $user_id))); \
+                 AND metadata.account_id = $user_id) \
+             OR (actor_id = $nil_uuid AND metadata.unrelated_token.subject_id = $user_id))); \
     UPDATE $rows SET \
         metadata.grantee.id = IF action IN ['network_role.assigned', 'network_role.unassigned'] \
             AND metadata.grantee.kind = 'user' AND metadata.grantee.id = $user_id \
@@ -70,7 +73,9 @@ const ERASE_GRANTEE_SQL: &str = "\
             THEN $nil_uuid ELSE metadata.before.user END, \
         metadata.account_id = IF string::starts_with(action, 'reactor.') \
                 AND metadata.account_id = $user_id \
-            THEN $nil_uuid ELSE metadata.account_id END";
+            THEN $nil_uuid ELSE metadata.account_id END, \
+        metadata.unrelated_token.subject_id = IF metadata.unrelated_token.subject_id = $user_id \
+            THEN $nil_uuid ELSE metadata.unrelated_token.subject_id END";
 
 #[derive(Debug, SurrealValue)]
 struct AuditLogRow {
@@ -800,7 +805,11 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         // The rows about a reactor's question (`reactor.*`) name the account
         // it was about in `metadata.account_id`, with the system as actor.
         //
-        // One `SELECT` reads the trail for all these actions (#808, R112-15:
+        // A request row about another tenant that came with the account's token
+        // names it in `metadata.unrelated_token.subject_id`, without an actor
+        // (F-05).
+        //
+        // One `SELECT` reads the trail for all these rows (#808, R112-15:
         // three of them read the tenant's whole prefix three times), and one
         // `UPDATE` clears each field only where its own action and predicate
         // hold, so a row is changed exactly as the three statements did.

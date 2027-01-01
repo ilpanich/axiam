@@ -4960,6 +4960,43 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         Ok(())
     }
 
+    /// The tenants a principal of `tenant_id` can have acted in: its own and,
+    /// for an organization principal, every other tenant of the organization.
+    async fn acting_tenants(&self, tenant_id: Uuid) -> Result<Vec<Uuid>, AxiamError> {
+        const TENANT_PAGE_SIZE: u64 = 500;
+        let home = match self.tenant_repo.get_by_id(tenant_id).await {
+            Ok(home) if home.is_organization_scope() => home,
+            Ok(_) | Err(AxiamError::NotFound { .. }) => return Ok(vec![tenant_id]),
+            Err(e) => return Err(e),
+        };
+        let mut tenants = vec![tenant_id];
+        let mut offset = 0;
+        loop {
+            let page = self
+                .tenant_repo
+                .list_by_organization(
+                    home.organization_id,
+                    Pagination {
+                        offset,
+                        limit: TENANT_PAGE_SIZE,
+                        search: None,
+                    },
+                )
+                .await?;
+            let fetched = page.items.len() as u64;
+            tenants.extend(
+                page.items
+                    .iter()
+                    .map(|t| t.id)
+                    .filter(|id| *id != tenant_id),
+            );
+            offset += fetched;
+            if fetched < TENANT_PAGE_SIZE {
+                return Ok(tenants);
+            }
+        }
+    }
+
     /// Aggregate Art. 15 personal-data inventory for a user.
     ///
     /// EXCLUDED (D-10): `password_hash`, `mfa_secret`, any token_hash values.
@@ -4989,35 +5026,34 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             .collect();
 
         // Audit entries where this user was the actor — paginated to collect ALL
-        // entries regardless of volume (CQ-B38 / REQ-14 AC-5).
+        // entries regardless of volume (CQ-B38 / REQ-14 AC-5), in every tenant
+        // whose log can hold them (F-05).
         const AUDIT_PAGE_SIZE: u64 = 1_000;
         let mut audit_items = Vec::new();
-        let mut offset: u64 = 0;
-        loop {
-            let page = self
-                .audit_repo
-                .list(
-                    tenant_id,
-                    AuditLogFilter {
-                        actor_id: Some(user_id),
-                        action: None,
-                        outcome: None,
-                        resource_id: None,
-                        from: None,
-                        to: None,
-                    },
-                    Pagination {
-                        offset,
-                        limit: AUDIT_PAGE_SIZE,
-                        search: None,
-                    },
-                )
-                .await?;
-            let fetched = page.items.len() as u64;
-            audit_items.extend(page.items);
-            offset += fetched;
-            if fetched < AUDIT_PAGE_SIZE {
-                break;
+        for log_tenant in self.acting_tenants(tenant_id).await? {
+            let mut offset: u64 = 0;
+            loop {
+                let page = self
+                    .audit_repo
+                    .list(
+                        log_tenant,
+                        AuditLogFilter {
+                            actor_id: Some(user_id),
+                            ..Default::default()
+                        },
+                        Pagination {
+                            offset,
+                            limit: AUDIT_PAGE_SIZE,
+                            search: None,
+                        },
+                    )
+                    .await?;
+                let fetched = page.items.len() as u64;
+                audit_items.extend(page.items);
+                offset += fetched;
+                if fetched < AUDIT_PAGE_SIZE {
+                    break;
+                }
             }
         }
         let audit_json: Vec<_> = audit_items
@@ -5904,6 +5940,79 @@ mod w1_failure_arm_tests {
             0,
             "nothing is left due"
         );
+    }
+
+    /// F-05 (M-11): an organization principal's acts are in the logs of the
+    /// tenants it acted on, and its Art. 15 export shows them all.
+    #[tokio::test]
+    async fn the_export_covers_the_tenants_an_organization_principal_acted_in() {
+        use axiam_core::models::organization::CreateOrganization;
+        use axiam_core::models::tenant::CreateTenant;
+
+        let db = migrated_db().await;
+        let orgs = axiam_db::SurrealOrganizationRepository::new(db.clone());
+        let tenants = SurrealTenantRepository::new(db.clone());
+        let mut made = Vec::new();
+        for slug in ["ours", "theirs"] {
+            let org = orgs
+                .create(CreateOrganization {
+                    name: slug.into(),
+                    slug: slug.into(),
+                    metadata: None,
+                })
+                .await
+                .expect("an organization");
+            let home = match tenants.get_organization_tenant(org.id).await {
+                Ok(home) => home,
+                Err(_) => tenants
+                    .create(CreateTenant::organization_scope(org.id))
+                    .await
+                    .expect("the organization scope"),
+            };
+            let child = tenants
+                .create(CreateTenant {
+                    organization_id: org.id,
+                    kind: Default::default(),
+                    name: slug.into(),
+                    slug: format!("{slug}-child"),
+                    metadata: None,
+                })
+                .await
+                .expect("a tenant");
+            made.push((home.id, child.id));
+        }
+        let (home, child) = made[0];
+        let user = due_user(&db, home, "organization_admin").await;
+        let audit = SurrealAuditLogRepository::new(db.clone());
+        for (tenant_id, action) in [(home, "home"), (child, "child"), (made[1].1, "stranger")] {
+            audit
+                .append(CreateAuditLogEntry {
+                    tenant_id,
+                    actor_id: user.id,
+                    actor_type: ActorType::User,
+                    action: action.into(),
+                    resource_id: None,
+                    outcome: AuditOutcome::Success,
+                    ip_address: None,
+                    metadata: None,
+                    organization_id: None,
+                })
+                .await
+                .expect("a row");
+        }
+
+        let export = task(&db, None)
+            .aggregate_export_data(home, user.id)
+            .await
+            .expect("the export");
+        let mut actions: Vec<_> = export["audit_entries"]
+            .as_array()
+            .expect("the section")
+            .iter()
+            .map(|e| e["action"].as_str().unwrap_or_default().to_string())
+            .collect();
+        actions.sort();
+        assert_eq!(actions, ["child", "home"]);
     }
 
     /// N13 (SB-14): the Art. 17 sweep certifies an erasure only once every

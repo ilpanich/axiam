@@ -298,6 +298,17 @@ async fn dead_letter_audit(
 // Handlers
 // ---------------------------------------------------------------------------
 
+/// Record the request in the acting tenant's audit log: it is about somebody
+/// else's account there. The session extractor keeps `/account/*` in the
+/// caller's home tenant, because only the body (or the job) names the subject.
+fn audit_in_acting_tenant(req: &actix_web::HttpRequest, caller: &AuthenticatedUser) {
+    use actix_web::HttpMessage as _;
+    req.extensions_mut().insert(axiam_audit::AuditAttribution {
+        tenant_id: caller.tenant_id,
+        org_id: caller.org_id,
+    });
+}
+
 /// `POST /api/v1/account/export`
 ///
 /// Enqueues an async GDPR Art. 15 data-export job.  Returns immediately with
@@ -325,6 +336,7 @@ async fn dead_letter_audit(
 #[allow(clippy::too_many_arguments)]
 pub async fn request_account_export<C: Connection + Clone>(
     ConsoleSignIn(auth_user): ConsoleSignIn,
+    http_req: actix_web::HttpRequest,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     body: DeferredJson<ExportRequest>,
@@ -334,6 +346,7 @@ pub async fn request_account_export<C: Connection + Clone>(
 
     // Ownership check: self OR gdpr:export permission.
     if !is_own_resource(&auth_user, target_id) {
+        audit_in_acting_tenant(&http_req, &auth_user);
         RequirePermission::new("gdpr:export", Uuid::nil())
             .check(&auth_user, authz.get_ref().as_ref())
             .await?;
@@ -419,6 +432,7 @@ pub struct AccountExportFile(pub Vec<u8>);
 #[allow(clippy::too_many_arguments)]
 pub async fn download_account_export<C: Connection + Clone>(
     ConsoleSignIn(auth_user): ConsoleSignIn,
+    http_req: actix_web::HttpRequest,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<DownloadPath>,
@@ -441,11 +455,15 @@ pub async fn download_account_export<C: Connection + Clone>(
     {
         Some(job) => Some(job),
         None if auth_user.tenant_id != auth_user.principal_tenant_id => {
-            state
+            let job = state
                 .gdpr
                 .export_job_repo
                 .find_by_download_token_hash(auth_user.tenant_id, &token_hash)
-                .await?
+                .await?;
+            if job.is_some() {
+                audit_in_acting_tenant(&http_req, &auth_user);
+            }
+            job
         }
         None => None,
     };
@@ -554,6 +572,7 @@ pub async fn download_account_export<C: Connection + Clone>(
 #[allow(clippy::too_many_arguments)]
 pub async fn request_account_delete<C: Connection + Clone>(
     ConsoleSignIn(auth_user): ConsoleSignIn,
+    http_req: actix_web::HttpRequest,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     body: DeferredJson<DeleteRequest>,
@@ -563,6 +582,7 @@ pub async fn request_account_delete<C: Connection + Clone>(
 
     // Ownership check: self OR users:erase permission.
     if !is_own_resource(&auth_user, target_id) {
+        audit_in_acting_tenant(&http_req, &auth_user);
         RequirePermission::new("users:erase", Uuid::nil())
             .check(&auth_user, authz.get_ref().as_ref())
             .await?;

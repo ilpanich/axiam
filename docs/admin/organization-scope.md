@@ -426,6 +426,15 @@ rather than repeated per handler — the endpoints above whose target is only
 *sometimes* the caller call it, and the ones whose target is always the caller
 read `principal_tenant_id` directly.
 
+**The audit log follows the same rule.** A request that the header moved to a
+tenant is in that tenant's audit log, and raises that tenant's notification
+rules. The administrator is the actor, and `metadata.actor_tenant_id` is the
+tenant it lives in. A request about the caller's own account, and every request
+under `/organizations/…`, `GET /audit-logs/system` and `POST /mds/refresh`, is in
+the organization tenant's log. A request whose header was refused is there too:
+the tenant it named learns nothing of it. Up to 1.9.0 all of these rows were in
+the organization tenant's log.
+
 `GET /auth/me` therefore returns both, and a client that switches tenants should
 use them accordingly:
 

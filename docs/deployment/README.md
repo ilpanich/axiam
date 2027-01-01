@@ -2012,6 +2012,26 @@ building a new gRPC channel.
   unchanged. Factors enrolled before the upgrade stay: **check** the passkeys of
   directory accounts if you suspect a session was stolen.
 
+### Audit rows are in the log of the tenant acted on
+
+Two kinds of request used to be recorded in the wrong tenant's audit log:
+
+- What an organization administrator or service account does in a tenant with
+  `X-Axiam-Tenant` is now in **that tenant's** log, no longer in the
+  organization tenant's. `metadata.actor_tenant_id` names the organization
+  tenant.
+- A sign-in or a password reset for one tenant is in that tenant's log, also when
+  the browser still sends the token of another one. Such a row has no actor and
+  `authenticated: false`, and `metadata.unrelated_token` says that a token came
+  along, with its subject if that is in the same organization.
+
+**Act** if you export or watch only the organization tenant's audit log: read
+the logs of the tenants too. **Check** the notification rules: a rule in a
+tenant now fires for what organization administrators do there, and the
+organization tenant's rules no longer do. Create the rule in each tenant where
+you need it. Rows written before the upgrade stay where they are. While both
+versions run side by side, each replica writes by its own rule.
+
 ## Upgrading from 1.8.0 to 1.9.0
 
 1.9.0 migrates the schema (v146 to v152) at its first start, adds optional

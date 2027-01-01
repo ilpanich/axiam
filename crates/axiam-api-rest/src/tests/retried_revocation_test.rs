@@ -507,6 +507,7 @@ async fn an_erasure_request_and_its_cancellation_flush_the_account() {
     w.checker.outage.store(1, Ordering::SeqCst);
     let requested = gdpr::request_account_delete(
         ConsoleSignIn(make_admin(w.tenant)),
+        actix_web::test::TestRequest::default().to_http_request(),
         w.authz(),
         w.state.clone(),
         deferred_json(json!({ "user_id": w.user })),

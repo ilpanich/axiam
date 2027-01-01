@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   factor included. Until now its first factor was enrolled on the session alone, so whoever held a hijacked
   session could plant a passkey that signs in by itself. A wrong password counts toward the lockout, and an
   unreachable directory refuses the enrolment.
+- An audit row is in the log of the tenant the request was about. A failed sign-in to tenant B that still carried
+  a browser token of tenant A was recorded in A's log, with A's user as the actor, and B's `login_failure` rule
+  did not fire. What an organization administrator did in a tenant with `X-Axiam-Tenant` was in the
+  organization tenant's log only, so the tenant saw neither the row nor its notification. Such rows are now in the
+  tenant's own log, with the administrator's home tenant as `metadata.actor_tenant_id`; an unrelated token
+  is mentioned in `metadata.unrelated_token` and is never the actor. An Art. 15 export of an organization-level user
+  reads the logs of all the organization's tenants. **Check** your notification rules and log exports: see the
+  upgrade notes in the deployment guide.
 - A password sign-in no longer holds one of the process-wide password-hashing permits while a tenant's reactor
   answers. A few sign-ins of one tenant with a slow or absent reactor took every permit, so password sign-ins,
   changes and resets of all tenants answered `503`. A password change or reset, gRPC `ValidateCredentials` and CA

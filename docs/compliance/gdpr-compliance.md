@@ -66,7 +66,7 @@ single sectioned JSON "Art. 15 personal-data inventory" for a user, covering:
 | `federation_identities` | `FederationLinkRepository::get_by_user_id` | federation_config_id, external_subject, created_at |
 | `assignments` | `RoleRepository::get_user_role_assignments` | direct + group-inherited role grants, incl. resource scope |
 | `group_memberships` | `GroupRepository::get_user_groups` | group id, name, description |
-| `audit_entries` | `AuditLogRepository::list` (paginated, 1,000-row pages, looped to completion) | action, outcome, timestamp, resource_id for every entry where the user was the actor |
+| `audit_entries` | `AuditLogRepository::list` (paginated, 1,000-row pages, looped to completion) | action, outcome, timestamp, resource_id for every entry where the user was the actor; for an organization-level user in every tenant of the organization, because its acts are in the log of the tenant it acted on |
 | `webauthn_credentials` | `WebauthnCredentialRepository::list_by_user` | id, credential_id, name, credential_type, timestamps — **excludes** the encrypted `passkey_json` secret material |
 
 **A new column is not exported for free (W7) — and can no longer be added
@@ -209,7 +209,10 @@ invoked as a deliberate additional step rather than an always-on default.
   (`before.user` / `after.user`), has that id set to the nil UUID too (#758,
   #802). So has a `reactor.*` row about a question to a reactor whose sign-in or
   token was the erased user's: its actor is the system, and the account in
-  `metadata.account_id` becomes the nil UUID. The one row that names the erased account by id is the erasure's
+  `metadata.account_id` becomes the nil UUID. So has a request to one tenant
+  that came with the erased user's token for another tenant of the organization:
+  the row has no actor, and `metadata.unrelated_token.subject_id` becomes the nil
+  UUID. For a token of another organization no id is recorded. The one row that names the erased account by id is the erasure's
   own record, `gdpr.user_pseudonymized`, written after the scrub with the
   anonymized row's id as its actor and only the pseudonym and a certificate
   count in its metadata; the scrub never rewrites it, so a unit that runs late

@@ -800,6 +800,7 @@ impl RequestScopeHandles {
         }
 
         if let Some(target) = act_on_requested_tenant(
+            &request,
             user.principal_tenant_id,
             user.user_id,
             requested_tenant,
@@ -905,7 +906,11 @@ async fn admit_credential(
 /// a service account in the organization scope is an organization-level
 /// principal on exactly the terms a user there is, and a second copy of this
 /// check is a second place for the two to disagree.
+///
+/// Once accepted, the target is also where the request is audited (M-11),
+/// unless [`concerns_the_home_tenant`].
 async fn act_on_requested_tenant(
+    request: &HttpRequest,
     home_tenant_id: Uuid,
     subject_id: Uuid,
     requested_tenant: Option<Uuid>,
@@ -940,7 +945,80 @@ async fn act_on_requested_tenant(
     }
     // Reached only when the resolution above confirmed the caller's own tenant
     // is the organization scope — it refuses otherwise.
+    if !concerns_the_home_tenant(request, subject_id) {
+        request
+            .extensions_mut()
+            .insert(axiam_audit::AuditAttribution {
+                tenant_id: target,
+                org_id: scope.organization_id,
+            });
+    }
     Ok(Some(target))
+}
+
+/// Routes, with everything below them, whose handlers ignore
+/// [`ACTIVE_TENANT_HEADER`]: the caller's own account, or the organization
+/// (`docs/admin/organization-scope.md`). The console sends the header on every
+/// request, so their audit rows stay in the caller's home tenant. Matched on
+/// the route pattern without its mount.
+///
+/// `/account/*` is here for the caller's own requests; the GDPR handlers
+/// attribute one about somebody else themselves.
+const HOME_TENANT_ROUTES: &[&str] = &[
+    "/auth",
+    "/account",
+    "/ciba/requests",
+    "/organizations",
+    "/audit-logs/system",
+    "/mds/refresh",
+    "/users/me",
+    "/federation/saml/authn-request",
+    "/oauth2/userinfo",
+];
+
+/// Routes that answer from the home tenant when `{user_id}` is the caller, and
+/// from the acting tenant otherwise. `/users/{user_id}` does so for a read and
+/// an update, not for a `DELETE`.
+const OWN_USER_ROUTES: &[&str] = &[
+    "/users/{user_id}",
+    "/users/{user_id}/mfa-methods",
+    "/users/{user_id}/mfa-methods/{method_id}",
+    "/users/{user_id}/reset-mfa",
+    "/users/{user_id}/sessions",
+];
+
+/// Whether the request is about the caller's own account or the organization
+/// rather than the tenant it asked to act on ([`HOME_TENANT_ROUTES`],
+/// [`OWN_USER_ROUTES`]).
+fn concerns_the_home_tenant(req: &HttpRequest, subject_id: Uuid) -> bool {
+    let Some(pattern) = req.match_pattern() else {
+        return false;
+    };
+    let route = ["/api/v1", "/t/{tenant_id}"]
+        .iter()
+        .find_map(|mount| pattern.strip_prefix(mount))
+        .unwrap_or(&pattern);
+    if HOME_TENANT_ROUTES.iter().any(|home| {
+        route
+            .strip_prefix(home)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }) {
+        return true;
+    }
+    if !OWN_USER_ROUTES.contains(&route)
+        || (route == OWN_USER_ROUTES[0] && *req.method() == actix_web::http::Method::DELETE)
+    {
+        return false;
+    }
+    #[derive(serde::Deserialize)]
+    struct Target {
+        user_id: Uuid,
+    }
+    // Decoded as the handler's own extractor decodes it, so that no spelling
+    // of the caller's id moves the row.
+    <web::Path<Target> as actix_web::FromRequest>::extract(req)
+        .into_inner()
+        .is_ok_and(|target| target.user_id == subject_id)
 }
 
 /// [`AuthenticatedUser`], or the 401 that would have been returned instead
@@ -2092,7 +2170,11 @@ impl actix_web::FromRequest for AuthenticatedPrincipal {
                     )
                     .await
                     .map_err(|e| mark_refused(&request, e))?;
+                    request
+                        .extensions_mut()
+                        .insert(axiam_auth::carrier::AuthVerdict::Admitted);
                     if let Some(target) = act_on_requested_tenant(
+                        &request,
                         principal.principal_tenant_id,
                         principal.subject_id,
                         handles.requested_tenant,
@@ -2918,6 +3000,23 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
                 Some(axiam_auth::carrier::AuthVerdict::Refused),
                 "{family}"
             );
+        }
+    }
+
+    /// F-05 (M-11): a route renamed in `server.rs` without the lists here would
+    /// put its rows into the acting tenant's log without notice.
+    #[test]
+    fn the_home_tenant_routes_are_served() {
+        let server = include_str!("../server.rs");
+        for route in HOME_TENANT_ROUTES.iter().chain(OWN_USER_ROUTES) {
+            let served = match *route {
+                "/auth" => "web::scope(\"/api/v1/auth\")".to_string(),
+                "/users/me" => "web::resource(\"/users/me/federation-links\")".into(),
+                "/account" => "web::resource(\"/account/consents\")".into(),
+                "/oauth2/userinfo" => "web::resource(\"/userinfo\")".into(),
+                other => format!("web::resource(\"{other}\")"),
+            };
+            assert!(server.contains(&served), "{route} is not served");
         }
     }
 

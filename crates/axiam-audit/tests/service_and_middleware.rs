@@ -1345,6 +1345,125 @@ async fn a_handler_can_attribute_an_unauthenticated_request_to_a_tenant() {
     );
 }
 
+/// Serves one sign-in the handler attributes to `place`, with `token` beside it
+/// and `verdict` left by an extractor, and returns its row, its supplemental
+/// row's tenant and the organization the sink saw.
+async fn attributed_with_token(
+    cfg: &AuthConfig,
+    token: &str,
+    place: axiam_audit::AuditAttribution,
+    verdict: Option<axiam_auth::carrier::AuthVerdict>,
+) -> (CreateAuditLogEntry, Uuid, Uuid) {
+    let repo = RecordingRepo::new();
+    let sink = RecordingSink::default();
+    let mw = AuditMiddleware::spawn_with_sink(repo.clone(), Some(Arc::new(sink.clone())));
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(cfg.clone()))
+            .wrap(mw)
+            .route(
+                "/api/v1/auth/login",
+                web::post().to(move |req: actix_web::HttpRequest| async move {
+                    let mut ext = req.extensions_mut();
+                    ext.insert(place);
+                    if let Some(verdict) = verdict {
+                        ext.insert(verdict);
+                    }
+                    ext.insert(axiam_audit::AuditSupplementalRow {
+                        action: "second".into(),
+                        actor_id: Uuid::nil(),
+                        actor_type: ActorType::System,
+                        outcome: AuditOutcome::Success,
+                        metadata: serde_json::json!({}),
+                    });
+                    HttpResponse::Unauthorized().finish()
+                }),
+            ),
+    )
+    .await;
+    let req = test::TestRequest::post()
+        .uri("/api/v1/auth/login")
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .to_request();
+    test::call_service(&app, req).await;
+    wait_for_entries(&repo, 2).await;
+    wait_for_events(&sink, 1).await;
+    let rows = repo.snapshot();
+    let org = sink.snapshot()[0].org_id;
+    (rows[0].clone(), rows[1].tenant_id, org)
+}
+
+/// F-05: the tenant a handler proved wins over a token the request merely
+/// carried, and that token's subject is not the actor. Also for a token of the
+/// same tenant, and for one an extractor refused.
+#[actix_web::test]
+async fn an_attribution_wins_over_an_unrelated_token() {
+    use axiam_auth::carrier::AuthVerdict;
+    let cfg = test_auth_config();
+    let (subject, org_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let place = axiam_audit::AuditAttribution {
+        tenant_id: b,
+        org_id,
+    };
+    for (token_tenant, verdict) in [(a, None), (b, None), (a, Some(AuthVerdict::Refused))] {
+        let token = mint_token(subject, token_tenant, org_id, &cfg);
+        let (row, second, org) = attributed_with_token(&cfg, &token, place, verdict).await;
+        assert_eq!((row.tenant_id, second, org), (b, b, org_id));
+        assert_eq!(row.actor_id, Uuid::nil());
+        assert_eq!(row.actor_type, ActorType::System);
+        let metadata = row.metadata.unwrap();
+        assert_eq!(metadata["authenticated"], false);
+        assert_eq!(
+            metadata["unrelated_token"]["subject_id"],
+            subject.to_string()
+        );
+        assert!(metadata.get("actor_tenant_id").is_none());
+    }
+}
+
+/// M-11: a principal an extractor admitted stays the actor in the tenant it
+/// acted on, with its home tenant beside it; never in another organization's.
+#[actix_web::test]
+async fn an_admitted_principal_acts_in_the_attributed_tenant() {
+    use axiam_auth::carrier::AuthVerdict;
+    let cfg = test_auth_config();
+    let (subject, org_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let (home, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let token = mint_token(subject, home, org_id, &cfg);
+
+    for (tenant_id, home_named) in [(b, true), (home, false)] {
+        let place = axiam_audit::AuditAttribution { tenant_id, org_id };
+        let (row, second, _) =
+            attributed_with_token(&cfg, &token, place, Some(AuthVerdict::Admitted)).await;
+        assert_eq!((row.tenant_id, second), (tenant_id, tenant_id));
+        assert_eq!(row.actor_id, subject);
+        assert_eq!(row.actor_type, ActorType::User);
+        let metadata = row.metadata.unwrap();
+        assert_eq!(metadata["authenticated"], true);
+        assert!(metadata.get("unrelated_token").is_none());
+        assert_eq!(
+            metadata.get("actor_tenant_id"),
+            home_named
+                .then(|| serde_json::json!(home.to_string()))
+                .as_ref()
+        );
+    }
+
+    let elsewhere = axiam_audit::AuditAttribution {
+        tenant_id: b,
+        org_id: Uuid::new_v4(),
+    };
+    let (row, _, _) =
+        attributed_with_token(&cfg, &token, elsewhere, Some(AuthVerdict::Admitted)).await;
+    assert_eq!(row.tenant_id, b);
+    assert_eq!(row.actor_id, Uuid::nil());
+    assert_eq!(
+        row.metadata.unwrap()["unrelated_token"],
+        serde_json::json!({ "same_organization": false })
+    );
+}
+
 #[actix_web::test]
 async fn a_request_with_no_attribution_is_still_recorded_with_a_nil_tenant() {
     // The complement: attribution is something a handler opts into, and its

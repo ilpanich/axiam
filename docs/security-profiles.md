@@ -345,11 +345,8 @@ before a token is issued, and a proof whose `jti` cannot be recorded is refused
 rather than accepted. That is not optional and not
 per-client. FAPI 2.0 does not mandate DPoP nonces.
 
-**Known residual**, unchanged by this: the resource-server path in
-`axiam-api-rest`'s extractor is synchronous and does not record `jti`, so
-within the 60-second freshness window a proof for that exact method, URI and
-access token could be presented twice there. Documented in the extractor and in
-contract §21.7.2.
+The resource-server path records the `jti` too, since 1.0.0-beta13: a proof is
+spent once on either path, whichever tenant the request names.
 
 ## Outbound SSRF guard — the operator override (SEC-107)
 

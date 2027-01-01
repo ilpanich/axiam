@@ -296,7 +296,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-37 | Threat model, compliance and operator guides | all tasks | axiam | M | – | **Sonnet** |
 | TA-50 | Integration review and release 1.10.0 | M-9 | all 12 | M | yes | **Opus** |
 
-69 tasks: **39 for Sonnet, 30 for Opus**.
+70 tasks: **39 for Sonnet, 31 for Opus**.
 
 ### 6.2 Order and dependencies
 
@@ -1112,7 +1112,8 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 > (201), `saml_idp::tests`, `oauth2_userinfo_post_test`, `oauth2_flow_test`,
 > `grpc_userinfo_test`, `outbound_scim_test` (name passed on).
 > Not foreseen: there is no anonymous self-registration of users; nothing records that an administrator set a username,
-> so such a name with `@` is held to the same rule as a self-chosen one.
+> so such a name with `@` is held to the same rule as a self-chosen one. The maintainer confirmed this strict rule on
+> 2027-01-01; it replaces "or an administrator" under *Do*.
 
 **Origin:** R-09 (low to medium), found in the reviews of wave 1; R-13 (low to medium), found in the review of TA-59. **Where:** axiam. **Size:** S. **Model:** Sonnet (an existing collision check at more doors).
 

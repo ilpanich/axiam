@@ -13,7 +13,7 @@
 mod broker;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use axiam_amqp::audit_consumer::start_audit_consumer;
@@ -63,6 +63,7 @@ use axiam_db::{
 };
 use axiam_test_support::MockServer;
 use chrono::Utc;
+use futures_lite::StreamExt;
 use lapin::options::{
     BasicGetOptions, BasicNackOptions, BasicPublishOptions, ExchangeDeclareOptions,
     ExchangeDeleteOptions, QueueBindOptions, QueueDeclareOptions,
@@ -77,8 +78,8 @@ use wiremock::matchers::method;
 use wiremock::{Mock, ResponseTemplate};
 
 use broker::{
-    Account, Outage, PATIENCE, Replica, connect, connect_as, delete, eventually, exists,
-    master_key, messages, next_on, setup_db, wait_for_consumers, wait_for_queue,
+    Account, Outage, PATIENCE, Replica, connect, connect_as, connect_with, delete, eventually,
+    exists, master_key, messages, next_on, setup_db, wait_for_consumers, wait_for_queue,
 };
 
 // ---------------------------------------------------------------------------
@@ -1451,9 +1452,89 @@ async fn reply(admin: &AmqpManager, reactor: &Reactor, correlation_id: Uuid, rep
     send(admin, reply_to, &serde_json::to_vec(&reply).unwrap()).await;
 }
 
-/// The reply queue has a name only the broker may give, so lapin is refused when
-/// it declares the queue again after an outage. It then connects once more,
-/// without that queue: the consumers on the connection come back.
+/// Residual 2.3: lapin was refused when it declared the reactors' reply queue
+/// again after an outage, because only the broker may give a name like that, and
+/// then made the whole connection once more.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn an_outage_costs_the_reactors_one_connection_and_a_new_reply_queue() {
+    let admin = connect().await;
+    let outage = Outage::proxy().await;
+    let amqp = connect_as(None, Some(outage.port)).await;
+    let transport = LapinReactorTransport::start(Arc::clone(&amqp), master_key());
+    let reactor = reactor(Uuid::new_v4(), ReactorMode::Intercept);
+    let queue = queue_name(reactor.tenant_id, reactor.id);
+    let round_trip = async || {
+        eventually("a reactor session", async || transport.is_connected()).await;
+        let correlation_id = Uuid::new_v4();
+        let waiting = dispatch(&transport, &reactor, correlation_id);
+        let reply_to = event_received(&admin, &queue).await;
+        reply(&admin, &reactor, correlation_id, &reply_to).await;
+        assert!(waiting.await.expect("no panic"), "the round trip failed");
+        reply_to
+    };
+    let before = round_trip().await;
+    let connected = Arc::new(AtomicU32::new(0));
+    let counter = tokio::spawn({
+        let mut events = Box::pin(amqp.connection().events_listener());
+        let connected = Arc::clone(&connected);
+        async move {
+            while let Some(event) = events.next().await {
+                if matches!(event, lapin::Event::Connected) {
+                    connected.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    });
+    // A new listener is told of the connection there is.
+    eventually("the listener listens", async || {
+        connected.swap(0, Ordering::Relaxed) == 1
+    })
+    .await;
+
+    outage.down();
+    eventually("the session ends with its connection", async || {
+        !transport.is_connected()
+    })
+    .await;
+    outage.up();
+    let after = round_trip().await;
+    // A second connection would follow within lapin's wait.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    assert_eq!(connected.load(Ordering::Relaxed), 1, "connections made");
+    assert_ne!(before, after);
+    assert!(transport.is_connected());
+    counter.abort();
+    delete(&admin, &queue).await;
+}
+
+/// Residual 2.3: an account that lacks a right is told which, by the errors the
+/// server logs.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_missing_right_is_named() {
+    let admin = connect().await;
+    fresh_queues(&admin).await;
+    for (configure, write, read, lacks) in [
+        ("^$", ".*", ".*", "`configure` on queue 'axiam."),
+        // Dead-lettering needs `write` on the exchange and `read` on the queue.
+        ("^axiam\\..*", "^$", ".*", "`write` on exchange 'axiam."),
+        ("^axiam\\..*", ".*", "^$", "`read` on queue 'axiam."),
+    ] {
+        // The broker looks at the last two only when it makes the queue.
+        delete(&admin, queues::AUDIT_EVENTS).await;
+        let account = Account::create(configure, write, read).await;
+        let amqp = connect_as(Some(&account), None).await;
+        let error = amqp.declare_queues().await.expect_err("a right is missing");
+        let said = error.to_string();
+        let named = format!("the broker account lacks the right {lacks}");
+        assert!(said.contains(&named), "{said}");
+        account.remove().await;
+    }
+    fresh_queues(&admin).await;
+}
+
 #[tokio::test]
 #[ignore = "needs a live RabbitMQ broker"]
 async fn reactors_and_consumers_survive_outages_together() {
@@ -1554,6 +1635,123 @@ async fn reactors_and_consumers_survive_outages_together() {
     delete(&admin, &queue).await;
 }
 
+/// How often [`a_silent_partition_ends_in_recovery_or_a_restart`] repeats it.
+/// `AXIAM_TEST_PARTITION_ROUNDS` sets another number.
+const PARTITION_ROUNDS: usize = 1;
+
+/// #1167: the network goes silent for 14 s while the server opens channels, and
+/// comes back. Either the consumers work again, or they end or the watchdog
+/// fires, for which the server stops to be started again. Nothing in between:
+/// lapin locks up if a channel was being opened when it notices.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_silent_partition_ends_in_recovery_or_a_restart() {
+    const SILENCE: Duration = Duration::from_secs(14);
+    // The watchdog waits 68 s at this heartbeat, from when lapin has connected
+    // again, which can be some dials after the silence.
+    const COMES_BACK: Duration = Duration::from_secs(150);
+    let rounds = std::env::var("AXIAM_TEST_PARTITION_ROUNDS")
+        .map_or(PARTITION_ROUNDS, |n| n.parse().expect("a number of rounds"));
+
+    let admin = connect().await;
+    let db = setup_db().await;
+    let mut stuck = 0;
+    for round in 1..=rounds {
+        fresh_queues(&admin).await;
+        let outage = Outage::proxy().await;
+        let port = outage.port;
+        // The server's own runtime: lapin locks up the threads that touch it.
+        let server = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let dead = Arc::new(AtomicBool::new(false));
+        let noticed = Arc::clone(&dead);
+        let db = db.clone();
+        let started = server.spawn(async move {
+            // The broker proposes 60 s, with which 14 s go unnoticed.
+            let amqp = connect_with(None, Some(port), "?heartbeat=4").await;
+            amqp.watch_library(move || noticed.store(true, Ordering::Release))
+                .expect("the watchdog starts");
+            let transport = LapinReactorTransport::start(Arc::clone(&amqp), master_key());
+            let channel = amqp.create_channel().await.expect("channel");
+            let consumer = authz_consumer(&amqp, channel, &db);
+            // What publishers do all the time, so that one is under way when
+            // the connection is lost.
+            let opening = Arc::clone(&amqp);
+            tokio::spawn(async move {
+                loop {
+                    let amqp = Arc::clone(&opening);
+                    tokio::spawn(async move { amqp.create_channel().await.map(drop) });
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            });
+            (amqp, transport, consumer)
+        });
+        let (amqp, transport, consumer) = started.await.expect("no panic");
+        wait_for_consumers(&admin, queues::AUTHZ_REQUEST).await;
+
+        outage.silence(true);
+        tokio::time::sleep(SILENCE).await;
+        outage.silence(false);
+
+        let back = std::time::Instant::now();
+        let end = loop {
+            let (request, _) = authz_request(Uuid::new_v4());
+            send(&admin, queues::AUTHZ_REQUEST, &request).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if messages(&admin, queues::AUTHZ_RESPONSE).await > 0 && transport.is_connected() {
+                let amqp = Arc::clone(&amqp);
+                let opened = server.spawn(async move { amqp.create_channel().await.map(drop) });
+                if let Ok(Ok(Ok(()))) = tokio::time::timeout(PATIENCE, opened).await {
+                    break "recovered";
+                }
+            }
+            if consumer.is_finished() {
+                break "restart (the consumer ended)";
+            }
+            if dead.load(Ordering::Acquire) {
+                break "restart (the watchdog fired)";
+            }
+            if back.elapsed() > COMES_BACK {
+                stuck += 1;
+                break "STUCK";
+            }
+        };
+        eprintln!("round {round}: {end} after {:?}", back.elapsed());
+        // To drop a channel of a locked-up connection waits for ever.
+        std::mem::forget((amqp, transport));
+        server.shutdown_background();
+    }
+    assert_eq!(stuck, 0, "of {rounds} partitions ended in a silent process");
+}
+
+/// The other side of it: a broker that is only away for longer than the watchdog
+/// waits for a connected library is left to lapin.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn the_watchdog_leaves_an_unreachable_broker_to_lapin() {
+    let outage = Outage::proxy().await;
+    let amqp = connect_with(None, Some(outage.port), "?heartbeat=4").await;
+    let dead = Arc::new(AtomicBool::new(false));
+    let noticed = Arc::clone(&dead);
+    amqp.watch_library(move || noticed.store(true, Ordering::Release))
+        .expect("the watchdog starts");
+
+    outage.down();
+    tokio::time::sleep(Duration::from_secs(75)).await;
+    assert!(!dead.load(Ordering::Acquire), "fired during the outage");
+    outage.up();
+    // lapin's next dial can be a minute away.
+    let back = std::time::Instant::now();
+    while amqp.create_channel().await.is_err() {
+        assert!(back.elapsed() < Duration::from_secs(90), "not reconnected");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(!dead.load(Ordering::Acquire), "fired after the outage");
+}
+
 /// A queue the server may not declare fails the dispatches to that reactor, not
 /// the ones other tenants are waiting for.
 #[tokio::test]
@@ -1563,7 +1761,8 @@ async fn a_refused_reactor_queue_does_not_fail_other_tenants() {
     let served = reactor(Uuid::new_v4(), ReactorMode::Intercept);
     let refused = reactor(Uuid::new_v4(), ReactorMode::Listen);
     let queue = queue_name(served.tenant_id, served.id);
-    let configure = format!("^(amq\\.gen.*|{REACTOR_EXCHANGE}|{queue})$").replace(".r", "\\.r");
+    let configure =
+        format!("^({REACTOR_EXCHANGE}|axiam.reactor.replies.*|{queue})$").replace(".r", "\\.r");
     let account = Account::create(&configure, ".*", ".*").await;
     let amqp = connect_as(Some(&account), None).await;
     let transport = LapinReactorTransport::start(Arc::clone(&amqp), master_key());

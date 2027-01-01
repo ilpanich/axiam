@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axiam_amqp::authz_consumer::start_authz_consumer;
+use axiam_amqp::cache_invalidation::ConnectionWatch;
 use axiam_amqp::connection::queues;
 use axiam_amqp::messages::{
     AuthzRequest, AuthzResponse, CURRENT_KEY_VERSION, derive_tenant_key, sign_payload,
@@ -204,8 +205,9 @@ async fn an_exclusive_queue_the_broker_named_gets_the_answer() {
 }
 
 /// Direct reply-to: the broker rewrites the name the requester sent. A name of
-/// that shape that names nobody is dropped by the broker and does not stop the
-/// consumer.
+/// that shape that names nobody is dropped by the broker: it neither stops the
+/// consumer nor costs the connection everything else shares, also if its token
+/// cannot be decoded (N-007).
 #[tokio::test]
 #[ignore = "requires a live RabbitMQ broker (just dev-up)"]
 async fn direct_reply_to_gets_the_answer() {
@@ -225,7 +227,17 @@ async fn direct_reply_to_gets_the_answer() {
         .await
         .expect("consume from direct reply-to");
 
-    for unknown in ["amq.rabbitmq.reply-to.not-a-token", "amq.gen-unknown"] {
+    let mut connection = ConnectionWatch::new(amqp.connection());
+    for unknown in [
+        "amq.rabbitmq.reply-to.not-a-token",
+        // A node part and a key part, neither of them right.
+        "amq.rabbitmq.reply-to.not.token",
+        "amq.rabbitmq.reply-to.g1h2AA==.Zm9v",
+        "amq.rabbitmq.reply-to.g1h2AAA.%%%",
+        "amq.rabbitmq.reply-to.AAAA.AAAA",
+        "amq.rabbitmq.reply-to..",
+        "amq.gen-unknown",
+    ] {
         request(&channel, unknown).await;
     }
     let id = request(&requester, DIRECT_REPLY_TO).await;
@@ -236,6 +248,7 @@ async fn direct_reply_to_gets_the_answer() {
         .expect("no channel error");
     let response: AuthzResponse = serde_json::from_slice(&reply.data).expect("an AuthzResponse");
     assert_eq!(response.correlation_id, id);
+    assert!(!connection.lost(), "the broker closed the connection");
     stop(consumer).await;
 }
 

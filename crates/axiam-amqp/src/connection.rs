@@ -8,6 +8,7 @@ use lapin::options::{
 };
 use lapin::tcp::{OwnedIdentity, OwnedTLSConfig};
 use lapin::types::FieldTable;
+use lapin::uri::AMQPUri;
 use lapin::{Channel, Connection, ConnectionProperties, ExchangeKind};
 use tracing::{error, info, warn};
 
@@ -408,6 +409,8 @@ pub struct AmqpManager {
     connection: Connection,
     channel: Channel,
     prefetch_count: u16,
+    /// How long one dial of lapin may take.
+    dial_timeout: std::time::Duration,
 }
 
 impl AmqpManager {
@@ -442,16 +445,18 @@ impl AmqpManager {
         // the same default runtime `Connection::connect` would have picked
         // rather than introducing a second runtime story.
         let runtime = lapin::runtime::default_runtime().map_err(AmqpError::Connection)?;
+        let mut uri: AMQPUri = (config.url.parse())
+            .map_err(|e: String| AmqpError::Connection(std::io::Error::other(e).into()))?;
+        // lapin's own dials after a lost connection are bounded by this only.
+        let dial_timeout_ms = *uri
+            .query
+            .connection_timeout
+            .get_or_insert(config.connect_timeout_ms);
         // Bounded, because lapin's is not: see `AmqpConfig::connect_timeout_ms`
         // for what an unbounded dial costs.
         let connection = tokio::time::timeout(
             std::time::Duration::from_millis(config.connect_timeout_ms),
-            Connection::connect_with_config(
-                &config.url,
-                connection_properties(),
-                tls_config,
-                runtime,
-            ),
+            Connection::connect_uri_with_config(uri, connection_properties(), tls_config, runtime),
         )
         .await
         .map_err(|_| AmqpError::ConnectTimeout {
@@ -476,7 +481,18 @@ impl AmqpManager {
             connection,
             channel,
             prefetch_count: config.prefetch_count,
+            dial_timeout: std::time::Duration::from_millis(dial_timeout_ms),
         })
+    }
+
+    /// Calls `dead`, once and on a thread of its own, when the AMQP client
+    /// library no longer answers: nothing reports that, and nothing but a new
+    /// process repairs it. See [`crate::watchdog`].
+    pub fn watch_library(
+        self: &Arc<Self>,
+        dead: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<()> {
+        crate::watchdog::spawn(self, self.dial_timeout, dead)
     }
 
     /// Connect with automatic retry on failure.

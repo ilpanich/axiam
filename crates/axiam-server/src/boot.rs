@@ -796,6 +796,29 @@ impl Default for ServeOptions {
     }
 }
 
+/// Connect to RabbitMQ and declare the queues of every consumer and publisher.
+async fn connect_broker(config: &AmqpConfig) -> Result<AmqpManager, axiam_amqp::AmqpError> {
+    let amqp = AmqpManager::connect_with_retry(config).await?;
+    amqp.declare_queues().await?;
+    // CORR-03/D-06/D-07: primary/retry/DLQ webhook delivery topology (26-03).
+    amqp.declare_webhook_topology().await?;
+    // G-5 / T23.5.3: the SSF push kind of the shared dispatcher (D-36) gets its
+    // own sibling queues (`axiam.ssf_push`, `.retry`, `.dlq`); declaring them
+    // changes nothing for the webhook queues above.
+    amqp.declare_outbound_topology(OutboundKind::SsfPush)
+        .await?;
+    // G-6 / T23.6.2: the outbound SCIM kind (D-57) — `axiam.scim_push`,
+    // `.retry`, `.dlq` (the DLQ with the seven-day TTL: it holds user ids).
+    amqp.declare_outbound_topology(OutboundKind::ScimPush)
+        .await?;
+    // G-7 / T23.7.2: the CIBA ping kind (D-65) — `axiam.ciba_ping`, `.retry`,
+    // `.dlq` (the DLQ with the seven-day TTL: a record id names a person's
+    // sign-in attempt).
+    amqp.declare_outbound_topology(OutboundKind::CibaPing)
+        .await?;
+    Ok(amqp)
+}
+
 /// Compose and run the server until the REST listener stops.
 ///
 /// Everything `main` does after secrets are resolved and the datastore is
@@ -868,36 +891,23 @@ where
     // recreate their channel on a transient broker blip (CQ-B53) instead of
     // taking the whole process down.
     let amqp: Option<Arc<AmqpManager>> = if config.amqp.enabled {
-        let amqp = Arc::new(
-            AmqpManager::connect_with_retry(&config.amqp)
-                .await
-                .expect("Failed to connect to RabbitMQ"),
-        );
-        amqp.declare_queues()
-            .await
-            .expect("Failed to declare AMQP queues");
-        // CORR-03/D-06/D-07: primary/retry/DLQ webhook delivery topology (26-03).
-        amqp.declare_webhook_topology()
-            .await
-            .expect("Failed to declare webhook AMQP topology");
-        // G-5 / T23.5.3: the SSF push kind of the shared dispatcher (D-36) gets its
-        // own sibling queues (`axiam.ssf_push`, `.retry`, `.dlq`); declaring them
-        // changes nothing for the webhook queues above.
-        amqp.declare_outbound_topology(OutboundKind::SsfPush)
-            .await
-            .expect("Failed to declare SSF push AMQP topology");
-        // G-6 / T23.6.2: the outbound SCIM kind (D-57) — `axiam.scim_push`,
-        // `.retry`, `.dlq` (the DLQ with the seven-day TTL: it holds user ids).
-        amqp.declare_outbound_topology(OutboundKind::ScimPush)
-            .await
-            .expect("Failed to declare SCIM push AMQP topology");
-        // G-7 / T23.7.2: the CIBA ping kind (D-65) — `axiam.ciba_ping`, `.retry`,
-        // `.dlq` (the DLQ with the seven-day TTL: a record id names a person's
-        // sign-in attempt).
-        amqp.declare_outbound_topology(OutboundKind::CibaPing)
-            .await
-            .expect("Failed to declare CIBA ping AMQP topology");
+        let amqp = connect_broker(&config.amqp).await.map_err(|e| {
+            // Names the right the account lacks, if that is why.
+            tracing::error!(error = %e, "the broker cannot be used; the server does not start");
+            std::io::Error::other(e)
+        })?;
         tracing::info!("RabbitMQ connected and queues declared");
+        let amqp = Arc::new(amqp);
+        let fatal = fatal_stop.clone();
+        let backstop = Arc::clone(&opts.lease_lost_backstop);
+        amqp.watch_library(move || {
+            fatal.raise("AMQP client library");
+            // Also after an orderly stop that got through: locked up, the
+            // library blocks threads of the async runtime, perhaps all of them,
+            // and the process cannot end before they do.
+            std::thread::sleep(FATAL_STOP_BACKSTOP);
+            backstop();
+        })?;
         Some(amqp)
     } else {
         tracing::warn!(
@@ -1227,13 +1237,20 @@ where
             (Some(amqp), Some(signing_key)) => Arc::new(axiam_amqp::DispatchingReactorGate::new(
                 Arc::clone(&reactor_routing),
                 // R2.4: the real lapin RPC transport (§22.1's scope note is
-                // closed). `start` is infallible and supervises its own broker
-                // session — a broker that is slow at boot or restarts later must
+                // closed). `prepare` is infallible and its task supervises its own
+                // broker session — a broker that is slow at boot or restarts later must
                 // not stop the server from serving logins. While it has no
                 // session every dispatch fails fast as a transport error and the
                 // registration's `failure_policy` decides, which is the same
                 // closed set §22.8 puts a timeout in.
-                axiam_amqp::LapinReactorTransport::start(Arc::clone(amqp), signing_key.clone()),
+                {
+                    let (transport, replies) = axiam_amqp::LapinReactorTransport::prepare(
+                        Arc::clone(amqp),
+                        signing_key.clone(),
+                    );
+                    fatal_stop.spawn_consumer("AMQP reactor reply consumer", replies, None);
+                    transport
+                },
                 reactor_audit_sink,
                 signing_key.clone(),
                 axiam_amqp::ReactorGateConfig::default(),
@@ -1708,9 +1725,12 @@ where
     }
     // The transport of the four outbound kinds, chosen with the profile.
     let mut outbound = match (&amqp, &internal_queues) {
-        (Some(amqp), Some((signer, gate))) => {
-            OutboundTransport::amqp(Arc::clone(amqp), signer.clone(), gate.clone())
-        }
+        (Some(amqp), Some((signer, gate))) => OutboundTransport::amqp(
+            Arc::clone(amqp),
+            signer.clone(),
+            gate.clone(),
+            fatal_stop.clone(),
+        ),
         (Some(_), None) => unreachable!("the broker profile resolves the AMQP signing key"),
         (None, _) => OutboundTransport::in_process(),
     };
@@ -2508,13 +2528,14 @@ where
                 replica_id,
             ),
         ));
-        tokio::spawn(axiam_amqp::keep_trust_anchor_reload_consumer(
+        let consumer = axiam_amqp::keep_trust_anchor_reload_consumer(
             Arc::clone(amqp) as Arc<dyn axiam_amqp::PublisherChannelFactory>,
             trust_anchor_reload.wake(),
             signing_key.clone(),
             replica_id,
             config.amqp.replay_skew(),
-        ));
+        );
+        fatal_stop.spawn_consumer("AMQP trust-anchor reload consumer", consumer, None);
     }
     let trust_anchor_reload = Arc::new(trust_anchor_reload);
     let trust_anchor_reloader: Option<Arc<dyn axiam_api_rest::TrustAnchorReloader>> =
@@ -2669,27 +2690,29 @@ where
 
             // The consumer grants the cache its trust, and takes it back on every
             // exit; this keeps it running.
-            tokio::spawn(axiam_amqp::keep_cache_invalidation_consumer(
+            let consumer = axiam_amqp::keep_cache_invalidation_consumer(
                 Arc::clone(amqp),
                 Arc::clone(cache),
                 amqp_signing_key.clone(),
                 replica_id,
                 broadcast_skew,
                 Some(Arc::clone(&liveness)),
-            ));
+            );
+            fatal_stop.spawn_consumer("AMQP cache-invalidation consumer", consumer, None);
 
             // §13.4 observation 1 — the liveness watchdog. It can take the
             // cache's trust and have the consumer subscribe again, never
             // give trust.
             if let Some(interval) = config.authz.decision_cache_broadcast_heartbeat() {
-                tokio::spawn(axiam_amqp::keep_cache_invalidation_heartbeat(
+                let heartbeat = axiam_amqp::keep_cache_invalidation_heartbeat(
                     Arc::clone(&publisher),
                     Arc::clone(cache),
                     Arc::clone(&liveness),
                     interval
                         .to_std()
                         .expect("heartbeat interval is a small positive duration"),
-                ));
+                );
+                fatal_stop.spawn_consumer("AMQP cache-invalidation heartbeat", heartbeat, None);
             }
             // No `else`: `decision_cache_broadcast_heartbeat()` returns `Some`
             // whenever broadcast is on (§15.2). Heartbeats are not disableable —
@@ -2797,21 +2820,17 @@ where
         let authz_nonce_repo = amqp_nonce_repo.clone();
         // SA-13 (N16): a suspended tenant's authz requests are denied.
         let authz_tenant_repo = tenant_repo.clone();
-        let died = fatal_stop.clone();
-        tokio::spawn(async move {
-            axiam_amqp::authz_consumer::start_authz_consumer(
-                authz_amqp,
-                amqp_channel,
-                amqp_engine,
-                amqp_signing_key_clone,
-                authz_nonce_repo,
-                authz_tenant_repo,
-                amqp_replay_skew,
-                authz_reply_queues,
-            )
-            .await;
-            died.raise("AMQP authz consumer");
-        });
+        let authz_consumer = axiam_amqp::authz_consumer::start_authz_consumer(
+            authz_amqp,
+            amqp_channel,
+            amqp_engine,
+            amqp_signing_key_clone,
+            authz_nonce_repo,
+            authz_tenant_repo,
+            amqp_replay_skew,
+            authz_reply_queues,
+        );
+        fatal_stop.spawn_consumer("AMQP authz consumer", authz_consumer, None);
 
         // Create notification publisher (available for services to emit events).
         // CQ-B29: publisher created but not yet wired into app_data — see comment at
@@ -2832,19 +2851,15 @@ where
         let audit_signing_key = amqp_signing_key.clone();
         // A suspended or deleted tenant's audit events are refused.
         let audit_tenant_repo = tenant_repo.clone();
-        let died = fatal_stop.clone();
-        tokio::spawn(async move {
-            axiam_amqp::audit_consumer::start_audit_consumer(
-                audit_channel,
-                amqp_audit_repo,
-                audit_signing_key,
-                audit_nonce_repo,
-                audit_tenant_repo,
-                amqp_replay_skew,
-            )
-            .await;
-            died.raise("AMQP audit consumer");
-        });
+        let audit_consumer = axiam_amqp::audit_consumer::start_audit_consumer(
+            audit_channel,
+            amqp_audit_repo,
+            audit_signing_key,
+            audit_nonce_repo,
+            audit_tenant_repo,
+            amqp_replay_skew,
+        );
+        fatal_stop.spawn_consumer("AMQP audit consumer", audit_consumer, None);
     }
 
     // Outbound mail (password-reset, email-verify, notification rules, GDPR
@@ -3121,35 +3136,36 @@ where
                 .await
                 .expect("Failed to create AMQP mail consumer channel");
             let mail_amqp = Arc::clone(amqp);
-            let died = fatal_stop.clone();
             let (mail_signer, mail_gate) = internal_queues
                 .clone()
                 .expect("the broker profile resolves the AMQP signing key");
-            let mut stop = mail_stop_rx.clone();
-            mail_consumer_task = Some(tokio::spawn(async move {
-                axiam_amqp::start_mail_consumer_until(
-                    async move {
-                        let _ = stop.wait_for(|stop| *stop).await;
-                    },
-                    mail_amqp,
-                    mail_channel,
-                    mail_gate,
-                    mail_signer,
-                    mail_egress,
-                    mail_email_config_repo,
-                    mail_audit_repo,
-                    mail_user_repo,
-                    mail_template_repo,
-                    mail_tenant_repo,
-                    mail_org_repo,
-                    mail_notice_repo,
-                )
-                .await;
-                // Asked to stop, it did not die.
-                if !*mail_stop_rx.borrow() {
-                    died.raise("AMQP mail consumer");
-                }
-            }));
+            let mut stop = mail_stop_rx;
+            // Asked to stop, it did not die.
+            let stop_asked = Arc::new(AtomicBool::new(false));
+            let asked = Arc::clone(&stop_asked);
+            let mail_consumer = axiam_amqp::start_mail_consumer_until(
+                async move {
+                    let _ = stop.wait_for(|stop| *stop).await;
+                    asked.store(true, Ordering::Release);
+                },
+                mail_amqp,
+                mail_channel,
+                mail_gate,
+                mail_signer,
+                mail_egress,
+                mail_email_config_repo,
+                mail_audit_repo,
+                mail_user_repo,
+                mail_template_repo,
+                mail_tenant_repo,
+                mail_org_repo,
+                mail_notice_repo,
+            );
+            mail_consumer_task = Some(fatal_stop.spawn_consumer(
+                "AMQP mail consumer",
+                mail_consumer,
+                Some(stop_asked),
+            ));
         } else if let Some(queue) = mail_queue {
             axiam_amqp::spawn_in_process_mail_worker_default(
                 queue,

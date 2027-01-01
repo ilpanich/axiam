@@ -17,7 +17,7 @@
 
 use crate::confirm::{self, PublishChannels, Published};
 use crate::connection::{AmqpManager, mail_queues, queues};
-use crate::error::AmqpError;
+use crate::error::{AmqpError, Explained};
 use crate::internal_envelope::{
     InternalQueueGate, InternalSigner, MAIL_PURPOSE, Rejection, rejection_audit_entry,
 };
@@ -886,7 +886,7 @@ pub async fn start_mail_consumer_until<E, A, U, T, N, O, L>(
         .basic_qos(MAIL_PREFETCH, BasicQosOptions::default())
         .await
     {
-        error!(error = %e, "Failed to start mail consumer");
+        error!(error = %Explained(&e), "Failed to start mail consumer");
         return;
     }
     let mut consumer = match channel
@@ -900,7 +900,7 @@ pub async fn start_mail_consumer_until<E, A, U, T, N, O, L>(
     {
         Ok(c) => c,
         Err(e) => {
-            error!(error = %e, "Failed to start mail consumer");
+            error!(error = %Explained(&e), "Failed to start mail consumer");
             return;
         }
     };

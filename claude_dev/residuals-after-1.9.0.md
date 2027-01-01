@@ -113,10 +113,10 @@ that changes an answer, a default or a public type and therefore needs the maint
 - The passkey algorithm fill scans at each start; what a 1.8 replica registers is filled at the next.
 - SCIM groups above 64 members are not covered by a test of the batching rule.
 
-- When the broker connection recovers, the reactor's server-named reply queue is declared again by name
-  and refused; the connection is made once more and works. Found in the trials with real services.
-- A broker account without a right that is needed at start ends the server with a panic (`boot.rs`), not
-  with an error line that names the right.
+- **Closed by TA-22.** When the broker connection recovers, the reactor's server-named reply queue is declared again by
+  name and refused; the connection is made once more and works. Found in the trials with real services.
+- **Closed by TA-22.** A broker account without a right that is needed at start ends the server with a panic (`boot.rs`),
+  not with an error line that names the right.
 
 ### 2.4 SDKs
 
@@ -150,7 +150,7 @@ that changes an answer, a default or a public type and therefore needs the maint
   `userinfo` in `src/oidc.cpp`. C#: unused local function in `examples/AccountLifecycle`.
 - A reverse proxy that refuses `%2F` breaks `withdraw_scope_consent` for a client named by a URL.
 
-- lapin 4.13.0 can deadlock when the broker connection breaks while a channel is being opened, for example
+- **Closed by TA-22 with a watchdog; lapin 4.13.1 still does it.** lapin 4.13.0 can deadlock when the broker connection breaks while a channel is being opened, for example
   in a silent network partition: all AMQP work stops until AXIAM restarts, and the process does not end
   by itself. Older than 1.9.0. Options: a fix in lapin, or a watchdog that ends the process. The ignored
   test `the_shared_connection_recovers_from_a_broker_restart` hung once, probably for this reason.

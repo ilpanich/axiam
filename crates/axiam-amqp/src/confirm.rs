@@ -19,7 +19,7 @@ use lapin::{BasicProperties, Channel, Confirmation};
 use tokio::sync::Semaphore;
 
 use crate::connection::{AmqpManager, TemporaryChannel, to_the_end};
-use crate::error::AmqpError;
+use crate::error::{AmqpError, Explained};
 
 /// What the broker did with a publish it answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +37,10 @@ fn failed(e: impl std::fmt::Display) -> AmqpError {
     AmqpError::Publish(e.to_string())
 }
 
+fn not_published(e: lapin::Error) -> AmqpError {
+    failed(Explained(&e))
+}
+
 /// Publish through the default exchange and wait for the confirm.
 async fn publish_and_confirm(
     channel: &Channel,
@@ -52,9 +56,9 @@ async fn publish_and_confirm(
     let confirm = channel
         .basic_publish("".into(), queue.into(), options, payload, properties)
         .await
-        .map_err(failed)?;
+        .map_err(not_published)?;
     // The returned message carries the payload: never log it.
-    match confirm.await.map_err(failed)? {
+    match confirm.await.map_err(not_published)? {
         Confirmation::Ack(None) => Ok(Published::Queued),
         Confirmation::Ack(Some(_)) => Ok(Published::Unroutable),
         Confirmation::Nack(_) => Ok(Published::Nacked),

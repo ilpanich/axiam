@@ -4,19 +4,19 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AmqpError {
-    #[error("AMQP connection failed: {0}")]
+    #[error("AMQP connection failed: {}", Explained(.0))]
     Connection(lapin::Error),
 
-    #[error("AMQP channel creation failed: {0}")]
+    #[error("AMQP channel creation failed: {}", Explained(.0))]
     Channel(lapin::Error),
 
-    #[error("AMQP queue/exchange declaration failed: {0}")]
+    #[error("AMQP queue/exchange declaration failed: {}", Explained(.0))]
     Declaration(lapin::Error),
 
     #[error("AMQP publish failed: {0}")]
     Publish(String),
 
-    #[error("AMQP connection failed after exhausting all retries: {0}")]
+    #[error("AMQP connection failed after exhausting all retries: {}", Explained(.0))]
     MaxRetriesExhausted(#[source] lapin::Error),
 
     /// A6: the connection was refused before a socket was opened, because the
@@ -74,9 +74,47 @@ impl AmqpError {
     }
 }
 
+/// What lapin reports, and which right the broker account lacks if the broker
+/// refused for that.
+pub(crate) struct Explained<'a>(pub(crate) &'a lapin::Error);
+
+impl std::fmt::Display for Explained<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)?;
+        if let Some((right, resource)) = missing_right(self.0) {
+            write!(
+                f,
+                " (the broker account lacks the right `{right}` on {resource})"
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// The right and the resource of RabbitMQ's `configure access to queue 'x' in
+/// vhost '/' refused for user 'y'`, whose end the broker cuts off if it is long.
+fn missing_right(error: &lapin::Error) -> Option<(&'static str, &str)> {
+    let lapin::ErrorKind::ProtocolError(refusal) = error.kind() else {
+        return None;
+    };
+    let text = refusal.get_message().as_str();
+    let (right, rest) = [
+        ("configure", "configure access to "),
+        ("write", "write access to "),
+        ("read", "read access to "),
+    ]
+    .into_iter()
+    .find_map(|(right, said)| Some((right, text.split_once(said)?.1)))?;
+    let resource = rest
+        .split_once(" refused for user")
+        .map_or(rest, |(name, _)| name);
+    Some((right, resource))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lapin::protocol::{AMQPError, AMQPSoftError};
 
     fn lapin_error() -> lapin::Error {
         lapin::ErrorKind::InvalidChannel(7).into()
@@ -120,6 +158,37 @@ mod tests {
             ),
             "{timeout}"
         );
+    }
+
+    fn refused(text: &str) -> lapin::Error {
+        let refusal = AMQPError::new(AMQPSoftError::ACCESSREFUSED.into(), text.into());
+        lapin::ErrorKind::ProtocolError(refusal).into()
+    }
+
+    /// Residual 2.3: which right is missing must be in the log line.
+    #[test]
+    fn a_refusal_names_the_missing_right_and_the_resource() {
+        for (right, resource) in [
+            ("configure", "queue 'axiam.webhook' in vhost '/'"),
+            ("write", "exchange 'amq.default' in vhost 'axiam'"),
+            ("read", "queue 'axiam.authz.request' in vhost '/'"),
+        ] {
+            let text =
+                format!("ACCESS_REFUSED - {right} access to {resource} refused for user 'server'");
+            let said = AmqpError::Declaration(refused(&text)).to_string();
+            let named = format!("the broker account lacks the right `{right}` on {resource}");
+            assert!(said.contains(&named), "{said}");
+        }
+    }
+
+    #[test]
+    fn another_refusal_names_no_right() {
+        for text in [
+            "NOT_FOUND - no queue 'axiam.webhook' in vhost '/'",
+            "ACCESS_REFUSED - Login was refused using authentication mechanism PLAIN",
+        ] {
+            assert!(missing_right(&refused(text)).is_none(), "{text}");
+        }
     }
 
     #[test]

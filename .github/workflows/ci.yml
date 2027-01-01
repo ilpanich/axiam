@@ -875,7 +875,7 @@ jobs:
             -- --ignored --test-threads=1 --nocapture
       - name: Build the broker failure test
         run: cargo test -p axiam-amqp --test broker_failure_test --no-run
-      - timeout-minutes: 10
+      - timeout-minutes: 15
         env:
           RUST_BACKTRACE: "1"
         run: |

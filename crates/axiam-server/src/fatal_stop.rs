@@ -14,6 +14,7 @@
 //! does not finish in time. The deadline is the caller's: it covers the whole
 //! stop, which is longer than the lease's.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -66,6 +67,25 @@ impl FatalStop {
             Err(e) => error!(error = %e, "{component} failed"),
         }
         self.raise(component);
+    }
+
+    /// Runs `consumer` in a task of its own, under [`Self::watch`]. Without
+    /// `stop_asked` it is never asked to stop, so any end is a death.
+    pub fn spawn_consumer(
+        &self,
+        component: &'static str,
+        consumer: impl Future<Output = ()> + Send + 'static,
+        stop_asked: Option<Arc<AtomicBool>>,
+    ) -> JoinHandle<()> {
+        let fatal = self.clone();
+        let stop_asked = stop_asked.unwrap_or_default();
+        tokio::spawn(async move {
+            let served = async {
+                consumer.await;
+                Ok::<(), Infallible>(())
+            };
+            fatal.watch(component, served, &stop_asked).await;
+        })
     }
 }
 
@@ -210,6 +230,35 @@ mod tests {
             raised(async { panic!("the server") }, false).await,
             Some("gRPC server")
         );
+    }
+
+    /// Runs `consumer` as `boot` does and says what was raised.
+    async fn raised_by_consumer(
+        consumer: impl Future<Output = ()> + Send + 'static,
+        stop_asked: Option<bool>,
+    ) -> Option<&'static str> {
+        let (fatal, rx) = FatalStop::new();
+        let stop_asked = stop_asked.map(|asked| Arc::new(AtomicBool::new(asked)));
+        let _ = fatal.spawn_consumer("consumer", consumer, stop_asked).await;
+        *rx.borrow()
+    }
+
+    /// N-006: the signal used to be raised after the consumer returned, which a
+    /// panic skips.
+    #[tokio::test]
+    async fn a_consumer_that_panics_is_dead() {
+        let panics = || async { panic!("the consumer") };
+        assert_eq!(raised_by_consumer(panics(), None).await, Some("consumer"));
+        let stopping = raised_by_consumer(panics(), Some(true)).await;
+        assert_eq!(stopping, Some("consumer"));
+    }
+
+    #[tokio::test]
+    async fn a_consumer_that_returns_is_dead_unless_it_was_asked_to_stop() {
+        assert_eq!(raised_by_consumer(async {}, None).await, Some("consumer"));
+        let unasked = raised_by_consumer(async {}, Some(false)).await;
+        assert_eq!(unasked, Some("consumer"));
+        assert_eq!(raised_by_consumer(async {}, Some(true)).await, None);
     }
 
     #[tokio::test]

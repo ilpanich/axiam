@@ -1238,7 +1238,7 @@ impl Drop for TrustGuard {
 }
 
 /// How often a running consumer looks whether its subscription still counts.
-const LOOK_EVERY: Duration = Duration::from_millis(250);
+pub(crate) const LOOK_EVERY: Duration = Duration::from_millis(250);
 
 /// Notices that the broker connection was lost, also when lapin has restored it
 /// in the meantime.

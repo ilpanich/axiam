@@ -19,6 +19,7 @@ pub mod reactor;
 mod reconnect;
 pub mod reply_queue;
 pub mod trust_anchor_reload;
+mod watchdog;
 pub mod webhook_publisher;
 
 pub use cache_invalidation::{

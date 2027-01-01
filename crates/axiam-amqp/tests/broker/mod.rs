@@ -164,8 +164,17 @@ fn url_with(url: &str, account: Option<&Account>, port: Option<u16>) -> String {
 }
 
 pub async fn connect_as(account: Option<&Account>, port: Option<u16>) -> Arc<AmqpManager> {
+    connect_with(account, port, "").await
+}
+
+/// [`connect_as`], with parameters of the AMQP URL (`?heartbeat=4`).
+pub async fn connect_with(
+    account: Option<&Account>,
+    port: Option<u16>,
+    parameters: &str,
+) -> Arc<AmqpManager> {
     let mut config = test_amqp_config();
-    config.url = url_with(&config.url, account, port);
+    config.url = url_with(&config.url, account, port) + parameters;
     Arc::new(
         AmqpManager::connect_with_retry(&config)
             .await
@@ -284,11 +293,12 @@ impl Account {
 }
 
 /// A TCP proxy in front of the broker, to cut the connection at a chosen
-/// moment and to keep the broker's answers back.
+/// moment, to keep the broker's answers back, and to go silent.
 pub struct Outage {
     pub port: u16,
     down: watch::Sender<bool>,
     held: watch::Sender<bool>,
+    silent: watch::Sender<bool>,
 }
 
 impl Outage {
@@ -297,6 +307,7 @@ impl Outage {
         let port = listener.local_addr().expect("address").port();
         let (down, is_down) = watch::channel(false);
         let (held, is_held) = watch::channel(false);
+        let (silent, is_silent) = watch::channel(false);
         let broker = test_amqp_config().url;
         let broker = broker.rsplit_once('@').expect("credentials").1;
         let broker = broker.split('/').next().expect("host").to_owned();
@@ -307,10 +318,16 @@ impl Outage {
                 }
                 let server = TcpStream::connect(&broker).await.expect("the broker");
                 let (is_down, is_held) = (is_down.clone(), is_held.clone());
-                tokio::spawn(relay(client, server, is_down, is_held));
+                let is_silent = is_silent.clone();
+                tokio::spawn(relay(client, server, is_down, is_held, is_silent));
             }
         });
-        Self { port, down, held }
+        Self {
+            port,
+            down,
+            held,
+            silent,
+        }
     }
 
     /// Cut the connection, and refuse new ones until [`Self::up`].
@@ -320,6 +337,12 @@ impl Outage {
 
     pub fn up(&self) {
         self.down.send_replace(false);
+    }
+
+    /// Pass nothing on in either direction, or go on where it stopped. Nobody is
+    /// told: no connection is reset or refused, as if the packets were dropped.
+    pub fn silence(&self, silent: bool) {
+        self.silent.send_replace(silent);
     }
 
     /// Keep back what the broker sends, or let it through again.
@@ -337,23 +360,37 @@ async fn relay(
     server: TcpStream,
     mut is_down: watch::Receiver<bool>,
     mut is_held: watch::Receiver<bool>,
+    mut is_silent: watch::Receiver<bool>,
 ) {
     let (mut from_client, mut to_client) = client.into_split();
     let (mut from_server, mut to_server) = server.into_split();
-    let requests = tokio::io::copy(&mut from_client, &mut to_server);
+    let mut no_requests = is_silent.clone();
+    let requests = async {
+        let mut buffer = [0u8; 16 * 1024];
+        while let Ok(n @ 1..) = from_client.read(&mut buffer).await {
+            let _ = no_requests.wait_for(|silent| !silent).await;
+            if to_server.write_all(&buffer[..n]).await.is_err() {
+                break;
+            }
+        }
+        // Nor does either side learn that the other has closed.
+        let _ = no_requests.wait_for(|silent| !silent).await;
+    };
     let answers = async {
         let mut buffer = [0u8; 16 * 1024];
         while let Ok(n @ 1..) = from_server.read(&mut buffer).await {
             let _ = is_held.wait_for(|held| !held).await;
+            let _ = is_silent.wait_for(|silent| !silent).await;
             if to_client.write_all(&buffer[..n]).await.is_err() {
                 break;
             }
         }
+        let _ = is_silent.wait_for(|silent| !silent).await;
     };
     tokio::select! {
         biased; // nothing gets through once the connection is cut
         _ = is_down.wait_for(|down| *down) => {}
-        _ = requests => {}
+        () = requests => {}
         () = answers => {}
     }
 }

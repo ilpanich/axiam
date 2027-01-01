@@ -23,6 +23,8 @@ use axiam_core::models::mail::OutboundMailMessage;
 use axiam_core::outbound::{OutboundKind, OutboundPublisher};
 use axiam_core::repository::{AuditLogRepository, MailPublisher};
 
+use crate::fatal_stop::FatalStop;
+
 /// The transport behind the four outbound kinds.
 pub enum OutboundTransport {
     /// Durable AMQP queues: one publisher channel per kind, a supervised
@@ -37,6 +39,8 @@ pub enum OutboundTransport {
         signer: InternalSigner,
         /// Verifies every message the consumers read (SA-14).
         gate: InternalQueueGate,
+        /// Raised if a consumer's task ends.
+        fatal: FatalStop,
     },
     /// The minimal profile: bounded in-process queues, lost on restart.
     InProcess(InProcessOutbound),
@@ -44,17 +48,20 @@ pub enum OutboundTransport {
 
 impl OutboundTransport {
     /// The broker-backed transport. `signer` seals what its publishers write
-    /// and `gate` verifies what its consumers read (SA-14, N3).
+    /// and `gate` verifies what its consumers read (SA-14, N3). `fatal` is raised
+    /// if the task of one of its consumers ends.
     pub fn amqp(
         manager: Arc<AmqpManager>,
         signer: InternalSigner,
         gate: InternalQueueGate,
+        fatal: FatalStop,
     ) -> Self {
         Self::Amqp {
             manager,
             publishers: HashMap::new(),
             signer,
             gate,
+            fatal,
         }
     }
 
@@ -126,6 +133,7 @@ impl OutboundTransport {
                 manager,
                 publishers,
                 gate,
+                fatal,
                 ..
             } => {
                 let publisher = publishers
@@ -133,8 +141,9 @@ impl OutboundTransport {
                     .unwrap_or_else(|| panic!("no AMQP publisher was created for kind {kind}"))
                     .clone();
                 // CQ-B53: the supervisor never exits the process; see
-                // `spawn_outbound_consumer` for the reconnect backoff.
-                spawn_outbound_consumer(
+                // `spawn_outbound_consumer` for the reconnect backoff. Its task
+                // only ends with a panic.
+                let consumer = spawn_outbound_consumer(
                     Arc::clone(manager),
                     kind,
                     deliverers,
@@ -143,6 +152,12 @@ impl OutboundTransport {
                     cfg,
                     gate.clone(),
                 );
+                let ended = async move {
+                    if let Err(e) = consumer.await {
+                        tracing::error!(%kind, error = %e, "the task of an outbound consumer ended");
+                    }
+                };
+                fatal.spawn_consumer("AMQP outbound consumer", ended, None);
             }
             Self::InProcess(hub) => {
                 let end = hub

@@ -21,7 +21,7 @@ use tracing::{error, info, warn};
 
 use crate::confirm::{CHANNELS, PUBLISH_TIMEOUT, PublishChannels, Published};
 use crate::connection::{AmqpManager, queues, response_queue, to_the_end};
-use crate::error::AmqpError;
+use crate::error::{AmqpError, Explained};
 use crate::messages::{
     AuthzRequest, AuthzResponse, MAX_INBOUND_BODY_BYTES, MIN_ACCEPTED_KEY_VERSION, is_fresh,
     verify_tenant_signature,
@@ -544,7 +544,7 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
     {
         Ok(c) => c,
         Err(e) => {
-            error!(error = %e, "Failed to start authz consumer");
+            error!(error = %Explained(&e), "Failed to start authz consumer");
             return;
         }
     };

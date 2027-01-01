@@ -226,6 +226,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ends a session that the console refreshed since, and tells its relying parties and SSF streams; it missed that
   one. A device code presented again after it was redeemed is written to the tenant's audit log
   (`oauth2.device_code_replayed`), once per device code and without it. Schema migration v165.
+- A silent cut of the connection to RabbitMQ no longer stops all AMQP work for good. The client library (lapin, up to
+  and including 4.13.1, which is now used) can lock up while it restores the connection: authorization over AMQP, audit
+  ingestion, mail, webhooks and reactors stood still, and the process stayed up and looked healthy (#1167). A watchdog
+  now ends the process in that case, so that it is started again; an unreachable or blocked broker does not set it
+  off. A panic inside an AMQP consumer stops the server too. The reactors' reply queue has a name of the server's
+  own, `axiam.reactor.replies.<uuid>`, so an outage costs one reconnect instead of two, and a broker account that
+  lacks a right is told which one. **Check** the rights of a narrowed broker account.
 
 ## [1.9.0] - 2026-12-31
 

@@ -828,6 +828,19 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-22 — Survive a broken broker connection
 
+> **EXECUTED** 2027-01-01 (T-606). lapin 4.13.1 fixes two of the ways in which a recovery hangs, not this one: a channel being opened when the
+> connection is lost still locks up the IO thread (`ChannelStatus::finalize_connection` drops the last handle of a channel under that channel's
+> lock). So both: 4.13.1, and a watchdog (`axiam-amqp/src/watchdog.rs`) on threads of its own, which raises `FatalStop` and exits after its deadline.
+> Every AMQP consumer runs in `FatalStop::spawn_consumer`; the reactor reply queue is `axiam.reactor.replies.<uuid>`, new for each session; errors
+> name the missing right; `boot.rs` returns an error instead of a panic. lapin's own dials are bounded by `AXIAM__AMQP__CONNECT_TIMEOUT_MS`.
+> - **Ten rounds of a silent 14 s partition** (one channel opened every 20 ms, heartbeat 4 s): all ten ended in a restart by the watchdog, 70 s
+>   after the network came back. Without a working watchdog the rounds tried were silent: one with 4.13.0, four with 4.13.1.
+> - **Failed before:** `a_silent_partition_ends_in_recovery_or_a_restart` (STUCK), `an_outage_costs_the_reactors_one_connection_and_a_new_reply_queue`,
+>   `a_missing_right_is_named`, `a_refusal_names_the_missing_right_and_the_resource`, `a_consumer_that_panics_is_dead` (`None`, not raised).
+> - **Not foreseen:** the locked-up library also blocks the threads of the async runtime, so the orderly stop alone does not end the process. An
+>   error from lapin is no sign of life: it refuses by itself what is asked on a channel it never restores. While it dials it is `Connecting`, which
+>   set the first watchdog off in a plain outage (`the_watchdog_leaves_an_unreachable_broker_to_lapin`). N-007 holds without a change.
+
 **Origin:** #1167, residuals 2.3. **Where:** axiam. **Size:** M. **Model:** Opus (deadlock in a dependency).
 
 **Do:** Prefer a lapin release that fixes the deadlock; otherwise add a watchdog that ends the process when the AMQP runtime does not answer. Raise `FatalStop` from a drop guard, so that a panic counts too. Declare the reactor reply queue under a new name after recovery. Name the missing right when a broker account lacks one.

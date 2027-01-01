@@ -44,8 +44,8 @@
 //!
 //! # Reply correlation
 //!
-//! One **exclusive, broker-named reply queue per process**, one consumer task,
-//! and a `correlation_id → oneshot::Sender` map. A round trip costs one publish
+//! One **exclusive reply queue per session**, one consumer task, and a
+//! `correlation_id → oneshot::Sender` map. A round trip costs one publish
 //! and one map insert; it does not declare a queue. (A reply queue per round
 //! trip — what `tests/reactor_containerized_test.rs`'s test-only transport did
 //! before this module existed — is fine for five ignored tests and is a queue
@@ -68,6 +68,12 @@
 //! timeout in. A supervisor task re-establishes the session with backoff in the
 //! background.
 //!
+//! A session ends with its broker connection, although lapin restores both: the
+//! reply queue went with the old connection, and the next session declares one
+//! under a new name. The name is this server's, not the broker's `amq.gen-…`:
+//! lapin declares the old one again first, and a broker refuses names that start
+//! with `amq.`, which used to cost the restored connection as well.
+//!
 //! [`ReactorTransport::can_dispatch`] stays `true` throughout, including while
 //! disconnected. It reports the transport's *capability*, not its health; a
 //! `false` on a broker blip would refuse reactor registrations for the duration
@@ -89,6 +95,7 @@ use uuid::Uuid;
 
 use axiam_core::models::reactor::Reactor;
 
+use crate::cache_invalidation::{ConnectionWatch, LOOK_EVERY};
 use crate::confirm::{self, PublishChannels, Published};
 use crate::connection::{AmqpManager, TemporaryChannel, to_the_end};
 use crate::error::AmqpError;
@@ -124,6 +131,9 @@ const REACTOR_QUEUE_UNUSED_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 /// to lose: a listener that has fallen 10 000 events behind is not going to
 /// catch up, and the newest events are the ones with any remaining value.
 const REACTOR_QUEUE_MAX_LENGTH: i64 = 10_000;
+
+/// The reply queues' names, before the session's own part.
+const REPLY_QUEUE_PREFIX: &str = "axiam.reactor.replies.";
 
 /// Backoff bounds for the reply-consumer supervisor.
 const RECONNECT_BACKOFF_START: Duration = Duration::from_secs(1);
@@ -252,12 +262,23 @@ impl LapinReactorTransport {
     /// broker outage. A tenant with no registered reactor is unaffected either
     /// way: the gate never reaches a transport for it.
     pub fn start(amqp: Arc<AmqpManager>, signing_key: Vec<u8>) -> Self {
+        let (transport, supervisor) = Self::prepare(amqp, signing_key);
+        tokio::spawn(supervisor);
+        transport
+    }
+
+    /// As [`Self::start`], for a caller that runs the supervisor itself, to
+    /// notice if it panics. It never returns.
+    pub fn prepare(
+        amqp: Arc<AmqpManager>,
+        signing_key: Vec<u8>,
+    ) -> (Self, impl Future<Output = ()> + Send + 'static) {
         let shared = Arc::new(Shared::new());
-        tokio::spawn(supervise(Arc::clone(&amqp), Arc::clone(&shared)));
-        Self {
-            shared,
+        let transport = Self {
+            shared: Arc::clone(&shared),
             signing_key: Arc::new(signing_key),
-        }
+        };
+        (transport, supervise(amqp, shared))
     }
 
     /// Whether a broker session is currently established.
@@ -649,19 +670,21 @@ async fn declare_exchange(channel: &Channel) -> Result<(), AmqpError> {
 /// Establish one session and pump replies until it dies.
 ///
 /// Returns `Ok(())` when the reply stream ended cleanly (the broker closed the
-/// consumer) and `Err` when it could not be established at all — the caller
-/// treats both as "reconnect", and only distinguishes them in the log.
+/// consumer, or the connection was lost) and `Err` when it could not be
+/// established at all — the caller treats both as "reconnect", and only
+/// distinguishes them in the log.
 async fn run_reply_session(amqp: &Arc<AmqpManager>, shared: &Shared) -> Result<(), AmqpError> {
+    let mut watch = ConnectionWatch::new(amqp.connection());
     let channel = TemporaryChannel::from(amqp.create_channel().await?);
     declare_exchange(&channel).await?;
 
-    // Broker-named, exclusive, auto-delete: one reply queue for this process,
-    // gone the moment this connection is. Exclusive is also what keeps a
-    // transient declare legal on RabbitMQ 4, which refuses transient
-    // non-exclusive queues.
-    let reply_queue = channel
+    // Exclusive, auto-delete: one reply queue for this session, gone the moment
+    // its connection is. Exclusive is also what keeps a transient declare legal
+    // on RabbitMQ 4, which refuses transient non-exclusive queues.
+    let reply_queue_name = format!("{REPLY_QUEUE_PREFIX}{}", Uuid::new_v4());
+    channel
         .queue_declare(
-            "".into(),
+            reply_queue_name.clone().into(),
             QueueDeclareOptions {
                 exclusive: true,
                 auto_delete: true,
@@ -671,7 +694,6 @@ async fn run_reply_session(amqp: &Arc<AmqpManager>, shared: &Shared) -> Result<(
         )
         .await
         .map_err(AmqpError::Declaration)?;
-    let reply_queue_name = reply_queue.name().as_str().to_string();
 
     let mut consumer = channel
         .basic_consume(
@@ -700,11 +722,21 @@ async fn run_reply_session(amqp: &Arc<AmqpManager>, shared: &Shared) -> Result<(
         "X1 reactor transport connected"
     );
 
-    while let Some(delivery) = consumer.next().await {
-        let delivery = delivery.map_err(AmqpError::Channel)?;
-        route_reply(shared, delivery.data);
+    let mut look = tokio::time::interval(LOOK_EVERY);
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            delivery = consumer.next() => match delivery {
+                Some(delivery) => {
+                    route_reply(shared, delivery.map_err(AmqpError::Channel)?.data);
+                }
+                None => return Ok(()),
+            },
+            _ = look.tick() => if watch.lost() {
+                return Ok(());
+            },
+        }
     }
-    Ok(())
 }
 
 /// Hand one reply body to the round trip waiting on its `correlation_id`.
@@ -753,6 +785,10 @@ fn route_reply(shared: &Shared, body: Vec<u8>) {
 async fn supervise(amqp: Arc<AmqpManager>, shared: Arc<Shared>) {
     let mut backoff = RECONNECT_BACKOFF_START;
     loop {
+        // A channel opened now would only be opened again with the connection.
+        while amqp.connection().status().reconnecting() {
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
         match run_reply_session(&amqp, &shared).await {
             Ok(()) => tracing::error!(
                 target: "axiam::reactor",

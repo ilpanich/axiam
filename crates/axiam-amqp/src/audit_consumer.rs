@@ -14,6 +14,7 @@ use lapin::types::FieldTable;
 use tracing::{error, info, warn};
 
 use crate::connection::queues;
+use crate::error::Explained;
 use crate::messages::{
     AuditEventMessage, MAX_INBOUND_BODY_BYTES, MIN_ACCEPTED_KEY_VERSION, is_fresh,
     verify_tenant_signature,
@@ -396,7 +397,7 @@ pub async fn start_audit_consumer<A, N, T>(
     {
         Ok(c) => c,
         Err(e) => {
-            error!(error = %e, "Failed to start audit event consumer");
+            error!(error = %Explained(&e), "Failed to start audit event consumer");
             return;
         }
     };

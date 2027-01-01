@@ -112,7 +112,9 @@ tonic-build = "0.14"
 tonic-prost-build = "0.14"
 
 # AMQP
-lapin = "4"
+# From 4.13.1 on fewer lost connections hang its recovery; for the rest see
+# axiam-amqp's watchdog (#1167).
+lapin = "4.13.1"
 futures-lite = "2"
 
 # Database

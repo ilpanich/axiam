@@ -2169,6 +2169,11 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 - **Hash permits and hung-up clients.** A permit now stays taken until its password or key work has ended, also when
   the client has gone, so a flood of aborted requests is answered `503` instead of running beyond the bound. **Act**
   if you see more `503`s: review `AXIAM__AUTH__MAX_CONCURRENT_HASHES` and the memory limit.
+- **Broker connection.** The reactors' reply queue is named `axiam.reactor.replies.<uuid>` instead of `amq.gen-…`.
+  The server now ends with exit code 1 when its AMQP client library has locked up after a silent network cut; until now
+  it kept running with all AMQP work stopped. **Act** if the broker account has narrower rights than the
+  [documented ones](#the-rights-of-the-broker-account): it needs `configure`, `write` and `read` on
+  `^axiam\.reactor\.replies\..*`. **Act** if nothing restarts the process when it ends.
 
 ### Who vouches for an email address
 
@@ -4819,8 +4824,14 @@ rabbitmqctl set_permissions -p axiam <user> '^(axiam\..*|amq\.gen-.*)$' '^(axiam
 
 `axiam` is the vhost of the Kubernetes manifests; name yours. Without write on
 `amq.default`, the default exchange through which every queue is reached, the
-server does not start. Without configure and read on `amq.gen-.*`, the queues
-the broker names, the reactor transport fails again and again.
+server does not start. Without configure and read on `axiam.reactor.replies.*`,
+the reactor transport fails again and again. Since 1.10.0 the server itself no
+longer uses `amq.gen-.*`, the queues the broker names; the pattern is needed by a
+1.9.0 replica during a rolling upgrade.
+
+If a right is missing, the log names it: ``the broker account lacks the right
+`configure` on queue 'axiam.webhook' in vhost 'axiam'``. At start that line is
+followed by the end of the process.
 
 ### A queue deleted while the server runs
 
@@ -4920,9 +4931,20 @@ queue are not sent; with eight such queues, none to any requester's queue are.
 The requesters time out. Answers on `axiam.authz.response` are not affected. The
 log says `not confirmed in time` or `Authz answer not sent`, with the queue.
 
-If the broker stays away for longer than the reconnect attempts last, or closes
-the channel of the authorization, audit or mail consumer, the server stops so
-that it is started again.
+If the broker stays away for longer than the reconnect attempts last (16 waits,
+11 minutes together, and the attempts themselves, each bounded by
+`AXIAM__AMQP__CONNECT_TIMEOUT_MS`), or closes the channel of the authorization,
+audit or mail consumer, the server stops so that it is started again.
+
+It also stops, with `the AMQP client library no longer answers` in the log, when
+the client library itself has locked up, which a silent network cut can cause. A
+watchdog asks it for an answer every 10 seconds and takes it for dead after two
+broker heartbeats and a minute without one, three minutes with the broker's
+default heartbeat of 60 s. Time in which the broker has blocked the connection (an
+alarm), in which the server reconnects, or in which the process itself was
+suspended does not count. The process ends within 40 seconds after that line, with
+exit code 1; it needs a restart policy, as in the shipped Compose files and
+manifests.
 
 ### Configuration reference
 
@@ -4933,7 +4955,7 @@ that it is started again.
 | `AXIAM__AMQP__TLS__CA_CERT_PATH` | *(unset)* | PEM bundle for the broker's issuing CA, **added to** the platform roots (not substituted — see above). Unset = platform roots only. |
 | `AXIAM__AMQP__TLS__CLIENT_CERT_PATH` | *(unset)* | PEM client certificate, for mutual TLS. Requires the key. |
 | `AXIAM__AMQP__TLS__CLIENT_KEY_PATH` | *(unset)* | PEM client key. Requires the certificate. |
-| `AXIAM__AMQP__CONNECT_TIMEOUT_MS` | `30000` | Budget for one connection attempt. lapin has none of its own, so without this a broker whose port is published but whose TLS listener never answers leaves the connect pending forever — no error, no retry, no log line. Raise it for a broker behind a slow link; do not disable it. |
+| `AXIAM__AMQP__CONNECT_TIMEOUT_MS` | `30000` | Budget for one connection attempt. lapin has none of its own, so without this a broker whose port is published but whose TLS listener never answers leaves the connect pending forever — no error, no retry, no log line. Raise it for a broker behind a slow link; do not disable it. It bounds the attempts after a lost connection too, unless the URL sets `connection_timeout`. |
 | `AXIAM__AMQP__INTERNAL_QUEUES__REQUIRE_SIGNATURE` | `true` | Whether the mail and outbound consumers refuse a message without the signed envelope ([SA-14](#the-server-internal-queues-are-signed-too-sa-14)). Set `false` for **one** rolling deployment only. A failing envelope is refused either way. |
 | `AXIAM__AMQP__INTERNAL_QUEUES__MAX_AGE_SECS` | `86400` | How long a signed message may wait in the mail and outbound queues before it is refused as stale, and how long its nonce is kept ([SA-14](#the-server-internal-queues-are-signed-too-sa-14)). Covers the longest retry schedule and a day-long consumer outage; raised to `AXIAM__AMQP__REPLAY_SKEW_SECS` if set lower. A future-dated `issued_at` is still bounded by the replay skew. |
 | `AXIAM__AMQP__AUTHZ_REPLY_QUEUES` | *(empty)* | Named queues that an authorization request may ask its answer on, beside those the broker names: comma-separated, each exact or a prefix ending in `*` ([Reply queues of authorization requests](#reply-queues-of-authorization-requests-h-034)). |

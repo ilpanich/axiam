@@ -145,6 +145,7 @@ The 1.0.0 release wave (model 2.38.0) enters **T-472**, Mitigated (#523, P23W2-0
 | T-11 | REST API (Actix-Web) <br/>*Process* | E | Missing tenant scoping exposes another tenant's data | Critical | Mitigated |
 | T-12 | gRPC API (Tonic) <br/>*Process* | I | Cross-tenant token introspection | Medium | Mitigated |
 | T-13 | AMQP consumer (Lapin) <br/>*Process* | S | Forged authorization request on the broker | High | Mitigated |
+| T-606 | AMQP consumer (Lapin) <br/>*Process* | D | All AMQP work stops for good after a silent network cut, and nothing notices | Medium | Mitigated |
 | T-14 | Security middleware (authn, CSRF, rate limit, CORS, audit) <br/>*Process* | D | Rate limits multiplied by replica count | Medium | Mitigated |
 | T-15 | Security middleware (authn, CSRF, rate limit, CORS, audit) <br/>*Process* | S | X-Forwarded-For spoofing bypasses per-IP limits | Medium | Mitigated |
 | T-16 | Core service layer (AuthN, AuthZ, User, PKI, Federation) <br/>*Process* | E | No deny-override in the RBAC cascade | Medium | Mitigated |
@@ -284,6 +285,13 @@ A service account in tenant A introspects a token issued to tenant B and learns 
 Anyone able to publish to axiam.authz.request can request decisions for arbitrary subjects, and anyone able to publish to axiam.audit.events can inject fabricated audit records.
 
 > SEC-022 / SEC-055: messages carry an HMAC-SHA256 signature over the canonical JSON body, verified with constant-time comparison before the message is processed; a failed check is nacked without requeue and logged as a security event. SDK CONTRACT §8 makes this mandatory for every SDK that consumes AXIAM queues.
+
+**T-606 — All AMQP work stops for good after a silent network cut, and nothing notices**  
+`AMQP consumer (Lapin)` (Process) · Denial of service · Medium · Mitigated
+
+A silent network cut can lock up the AMQP client library (lapin, up to and including 4.13.1) while it restores the connection: its IO thread waits for a lock it holds itself. Authorization over AMQP, audit ingestion, mail, webhooks, reactors and cache invalidation stop; no consumer ends, nothing is logged, and the process looks healthy until somebody restarts it. A panic inside a consumer task likewise left the server running without that consumer.
+
+> Mitigated 2027-01-01 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; TA-22, #1167, N-006). **Ends in recovery or in a restart.** A watchdog on threads of its own asks the broker something harmless every 10 seconds. Without any answer for two heartbeats and a minute while connected, or for longer than all reconnect attempts take while reconnecting, it raises the fatal stop, and it ends the process with exit code 1 when the time for that stop is up, also if the async runtime is blocked. It counts its own turns and not the clock, so a suspended machine does not set it off, nor does a broker that is unreachable or has blocked the connection. Every AMQP consumer runs under the fatal stop's guard, so a panic counts as its death. Each dial after a lost connection is bounded. Residual: the lock-up itself is in the library; AMQP work stands still for about three minutes with the default heartbeat, and the restart needs a restart policy of the platform.
 
 **T-14 — Rate limits multiplied by replica count**  
 `Security middleware (authn, CSRF, rate limit, CORS, audit)` (Process) · Denial of service · Medium · Mitigated

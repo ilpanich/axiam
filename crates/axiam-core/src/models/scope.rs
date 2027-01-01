@@ -32,6 +32,22 @@ pub struct UpdateScope {
     pub description: Option<String>,
 }
 
+/// A deny grant that names a scope.
+///
+/// Without the scope the deny no longer covers it: a check for its name finds
+/// the scope of that name further up, which the deny does not name, and a
+/// resource below no longer inherits the deny. So the four-eyes hook is asked
+/// before the scope is deleted (TA-71).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeDeny {
+    /// The record id of the grant.
+    pub grant_id: String,
+    pub role_id: Uuid,
+    pub permission_id: Uuid,
+    /// Every scope the grant names.
+    pub scope_ids: Vec<Uuid>,
+}
+
 /// The name of the scope every new resource is given.
 ///
 /// A resource with no scopes at all is a resource whose permission grants can

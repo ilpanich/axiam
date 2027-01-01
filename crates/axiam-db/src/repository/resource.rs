@@ -15,6 +15,7 @@ use crate::helpers::{
     CountRow, TxFail, changed_since_read, classify_write_error, paginate, retry_on_write_conflict,
     search_bind, search_filter, take_first_or_not_found,
 };
+use crate::repository::scope::{approved_denies_guard, denied_since_read};
 
 #[derive(Debug, SurrealValue)]
 struct ResourceRow {
@@ -498,6 +499,139 @@ impl<C: Connection> SurrealResourceRepository<C> {
             .map_err(AxiamError::from)
     }
 
+    /// One attempt at the delete transaction.
+    async fn delete_once(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        approved: Option<Vec<String>>,
+    ) -> Result<(), TxFail> {
+        let id_str = id.to_string();
+        let tenant_id_str = tenant_id.to_string();
+
+        // D-13/CQ-B46: fold the child-count guard into the SAME
+        // transaction as the deletes via a LET-capture (mirroring
+        // federation_login_state.rs's `LET $row = (...)` idiom). Before
+        // this fix, the guard ran as a separate `.query()` round-trip
+        // BEFORE the deletes — a classic TOCTOU: a concurrent child-create
+        // could commit in the gap between the count-check and the delete,
+        // leaving both a successful parent delete AND an orphaned child.
+        // Now the read-then-decide-then-delete happens atomically: either
+        // the transaction observes children and aborts before any DELETE
+        // runs, or it observes none and every DELETE below commits
+        // together.
+        //
+        // D-13/CQ-B07/SEC-058: child_of/on_resource edge tables carry no
+        // tenant_id field of their own (schema v19 defines
+        // idx_child_of_unique / idx_on_resource_unique on (in, out) only),
+        // so tenant scoping on those two DELETEs is expressed as a
+        // node-tenant subquery guard on the edge's in/out endpoint
+        // (in.tenant_id / out.tenant_id via graph-traversal dereference),
+        // not a flat WHERE clause. `scope` and the resource record itself
+        // DO carry their own tenant_id field, so those two keep their
+        // pre-existing flat predicates.
+        //
+        // TA-71: a scope goes with its resource, so `approved_denies_guard` runs
+        // after the existence and child guards and before the deletes.
+        //
+        // delete() returns Ok(()) — no row data to extract, no statement error
+        // proves the transaction committed.
+        // SEC-104: the existence guard runs before the child-count guard, so a
+        // delete against a foreign or unknown id answers `NotFound` rather
+        // than "no children, deleted nothing, 204".
+        let guard = crate::helpers::delete_existence_guard("resource");
+        let denies = approved_denies_guard(approved.as_deref());
+        let query = format!(
+            "BEGIN TRANSACTION; \
+             {guard} \
+             LET $children = (SELECT VALUE id FROM child_of WHERE out = $node); \
+             IF array::len($children) > 0 {{ \
+                 THROW 'cannot delete resource with children'; \
+             }}; \
+             LET $scope_ids = (SELECT VALUE meta::id(id) FROM scope \
+                 WHERE resource_id = $resource_id AND tenant_id = $tenant_id); \
+             {denies} \
+             DELETE child_of WHERE \
+                 (in = $node AND in.tenant_id = $tenant_id) OR \
+                 (out = $node AND out.tenant_id = $tenant_id); \
+             DELETE on_resource WHERE out = $node AND out.tenant_id = $tenant_id; \
+             DELETE scope WHERE resource_id = $resource_id AND tenant_id = $tenant_id; \
+             DELETE type::record('resource', $id) WHERE tenant_id = $tenant_id; \
+             COMMIT TRANSACTION"
+        );
+
+        let id_str_for_error = id_str.clone();
+        let mut result = self
+            .db
+            .current()
+            .query(query)
+            .bind(("id", id_str.clone()))
+            // The node the edges hang off, bound as a record id.
+            .bind(("node", RecordId::new("resource", id_str.clone())))
+            .bind(("resource_id", id_str))
+            .bind(("tenant_id", tenant_id_str))
+            .bind(("approved_denies", approved.unwrap_or_default()))
+            .await
+            .map_err(DbError::from)?;
+
+        // The child-guard THROW fires on its own statement slot, but the
+        // trailing DELETE/COMMIT slots report the generic "not executed due
+        // to a failed transaction" error, and Response::check() can surface
+        // one of those instead of the THROW text — which silently downgraded
+        // the child-guard rejection to an opaque Migration error
+        // (req14_tenant_isolation_test::resource_delete_with_children_rejected
+        // regressed when 29-02 moved the guard from a Rust pre-check into the
+        // transaction). Scan every statement error so the THROW message is
+        // reliably detected regardless of which slot check() would return.
+        let errors = result.take_errors();
+        if !errors.is_empty() {
+            let combined = errors
+                .into_values()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join("; ");
+            if combined.contains("cannot delete resource with children") {
+                return Err(TxFail::Refused(AxiamError::Validation {
+                    message: "cannot delete resource with children".into(),
+                }));
+            }
+            if let Some(refusal) = denied_since_read(&combined) {
+                return Err(TxFail::Refused(refusal));
+            }
+            // SEC-104: checked after the child guard, because a resource that
+            // both exists and has children must keep answering with the more
+            // specific refusal.
+            if combined.contains(crate::helpers::DELETE_TARGET_MISSING) {
+                let missing = DbError::NotFound {
+                    entity: "resource".into(),
+                    id: id_str_for_error,
+                };
+                return Err(TxFail::Refused(missing.into()));
+            }
+            return Err(DbError::Migration(combined).into());
+        }
+
+        Ok(())
+    }
+
+    /// [`ResourceRepository::delete`]. With `approved`, the record ids of the
+    /// deny grants the four-eyes hook was asked about, only if no other deny
+    /// names a scope that goes with the resource (TA-71).
+    ///
+    /// # Errors
+    ///
+    /// As the trait method, plus `Conflict` when another deny does.
+    pub async fn delete_claimed(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        approved: Option<Vec<String>>,
+    ) -> AxiamResult<()> {
+        retry_on_write_conflict(|| self.delete_once(tenant_id, id, approved.clone()))
+            .await
+            .map_err(AxiamError::from)
+    }
+
     /// Create a resource and stamp the UMA client that registered it (X2).
     ///
     /// # Why this is an inherent method and not on `ResourceRepository`
@@ -699,104 +833,7 @@ impl<C: Connection> ResourceRepository for SurrealResourceRepository<C> {
     }
 
     async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {
-        let id_str = id.to_string();
-        let tenant_id_str = tenant_id.to_string();
-
-        // D-13/CQ-B46: fold the child-count guard into the SAME
-        // transaction as the deletes via a LET-capture (mirroring
-        // federation_login_state.rs's `LET $row = (...)` idiom). Before
-        // this fix, the guard ran as a separate `.query()` round-trip
-        // BEFORE the deletes — a classic TOCTOU: a concurrent child-create
-        // could commit in the gap between the count-check and the delete,
-        // leaving both a successful parent delete AND an orphaned child.
-        // Now the read-then-decide-then-delete happens atomically: either
-        // the transaction observes children and aborts before any DELETE
-        // runs, or it observes none and every DELETE below commits
-        // together.
-        //
-        // D-13/CQ-B07/SEC-058: child_of/on_resource edge tables carry no
-        // tenant_id field of their own (schema v19 defines
-        // idx_child_of_unique / idx_on_resource_unique on (in, out) only),
-        // so tenant scoping on those two DELETEs is expressed as a
-        // node-tenant subquery guard on the edge's in/out endpoint
-        // (in.tenant_id / out.tenant_id via graph-traversal dereference),
-        // not a flat WHERE clause. `scope` and the resource record itself
-        // DO carry their own tenant_id field, so those two keep their
-        // pre-existing flat predicates.
-        //
-        // Result slots: BEGIN=0, LET children=1, IF/THROW=2,
-        // DELETE child_of=3, DELETE on_resource=4, DELETE scope=5,
-        // DELETE resource=6, COMMIT=7. delete() returns Ok(()) — no row
-        // data to extract, .check() alone proves the transaction
-        // committed (or surfaces the child-guard THROW).
-        // SEC-104: the existence guard runs before the child-count guard, so a
-        // delete against a foreign or unknown id answers `NotFound` rather
-        // than "no children, deleted nothing, 204".
-        let guard = crate::helpers::delete_existence_guard("resource");
-        let query = format!(
-            "BEGIN TRANSACTION; \
-             {guard} \
-             LET $children = (SELECT VALUE id FROM child_of WHERE out = $node); \
-             IF array::len($children) > 0 {{ \
-                 THROW 'cannot delete resource with children'; \
-             }}; \
-             DELETE child_of WHERE \
-                 (in = $node AND in.tenant_id = $tenant_id) OR \
-                 (out = $node AND out.tenant_id = $tenant_id); \
-             DELETE on_resource WHERE out = $node AND out.tenant_id = $tenant_id; \
-             DELETE scope WHERE resource_id = $resource_id AND tenant_id = $tenant_id; \
-             DELETE type::record('resource', $id) WHERE tenant_id = $tenant_id; \
-             COMMIT TRANSACTION"
-        );
-
-        let id_str_for_error = id_str.clone();
-        let mut result = self
-            .db
-            .current()
-            .query(query)
-            .bind(("id", id_str.clone()))
-            // The node the edges hang off, bound as a record id.
-            .bind(("node", RecordId::new("resource", id_str.clone())))
-            .bind(("resource_id", id_str))
-            .bind(("tenant_id", tenant_id_str))
-            .await
-            .map_err(DbError::from)?;
-
-        // The child-guard THROW fires on its own statement slot, but the
-        // trailing DELETE/COMMIT slots report the generic "not executed due
-        // to a failed transaction" error, and Response::check() can surface
-        // one of those instead of the THROW text — which silently downgraded
-        // the child-guard rejection to an opaque Migration error
-        // (req14_tenant_isolation_test::resource_delete_with_children_rejected
-        // regressed when 29-02 moved the guard from a Rust pre-check into the
-        // transaction). Scan every statement error so the THROW message is
-        // reliably detected regardless of which slot check() would return.
-        let errors = result.take_errors();
-        if !errors.is_empty() {
-            let combined = errors
-                .into_values()
-                .map(|e| e.to_string())
-                .collect::<Vec<_>>()
-                .join("; ");
-            if combined.contains("cannot delete resource with children") {
-                return Err(AxiamError::Validation {
-                    message: "cannot delete resource with children".into(),
-                });
-            }
-            // SEC-104: checked after the child guard, because a resource that
-            // both exists and has children must keep answering with the more
-            // specific refusal.
-            if combined.contains(crate::helpers::DELETE_TARGET_MISSING) {
-                return Err(DbError::NotFound {
-                    entity: "resource".into(),
-                    id: id_str_for_error,
-                }
-                .into());
-            }
-            return Err(DbError::Migration(combined).into());
-        }
-
-        Ok(())
+        self.delete_claimed(tenant_id, id, None).await
     }
 
     async fn list(

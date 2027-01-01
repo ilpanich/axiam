@@ -130,6 +130,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `grantee_kind` are `permission_action`, `resource_parent` and `scope_name`, each with the old and the new
   value; a value that changed while the reactor decided makes the request a `409`. Without a reactor on the
   event nothing changes.
+- The four-eyes hook `grant.pre_assign` is also asked before a scope is deleted that a role denies something for:
+  on its own, with its resource or network segment, or by a UMA resource server that leaves it out of its resource
+  set or deletes the set. Without the scope the deny no longer held, and a scope of the same name on a resource
+  further up, or an allow on a resource below, could grant what was denied. The question is a `deny_removal` with
+  `removed: "scope"`. The resource server gets a `403` if the approver refuses, and its set stays as it was; a deny
+  written meanwhile makes the request a `409`. Without a reactor on the event nothing changes.
 - **Breaking.** What one request can cost is bounded. An authorization check with an action or scope longer
   than 256 bytes, and a batch check of more than 100 items, is refused (REST `400`, gRPC `INVALID_ARGUMENT`,
   AMQP a signed refusal). Permissions and scopes can no longer be created or renamed with a longer name; the

@@ -83,6 +83,7 @@ const GUARDED_WRITES: &[&str] = &[
     "resource_repo.update(",
     "resource_repo.update_claimed(",
     "resource_repo.delete(",
+    "resource_repo.delete_claimed(",
     // Segment and reply-profile writes (the W6.3 routes). These also cannot
     // compile without a `NetworkWriteClearance`; naming them here pins the
     // other half, that the handler asked the gate *before* it reached the
@@ -90,6 +91,7 @@ const GUARDED_WRITES: &[&str] = &[
     "segment_repo.create(",
     "segment_repo.update(",
     "segment_repo.delete(",
+    "segment_repo.delete_claimed(",
     "profile_repo.create(",
     "profile_repo.replace(",
     "profile_repo.delete(",

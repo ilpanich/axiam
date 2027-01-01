@@ -12,7 +12,7 @@ use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
 use crate::extractors::body::DeferredJson;
-use crate::grant_approval;
+use crate::grant_approval::{self, ScopeRemover};
 use crate::network_gate::CacheFlush;
 use crate::read_or_return;
 use crate::state::AppState;
@@ -244,10 +244,18 @@ pub async fn delete<C: Connection + Clone>(
         .check(&principal, authz.get_ref().as_ref())
         .await?;
     let written = match scope_of_path(state.get_ref(), principal.tenant_id, &path).await {
-        Ok(_) => {
+        Ok(scope) => {
+            // A deny that names the scope goes with it.
+            let claim = grant_approval::approve_scope_removal(
+                &state,
+                ScopeRemover::Principal((&principal).into()),
+                scope.resource_id,
+                &[scope.id],
+            )
+            .await?;
             state
                 .scope_repo
-                .delete(principal.tenant_id, path.scope_id)
+                .delete_claimed(principal.tenant_id, &[scope.id], claim)
                 .await
         }
         Err(error) => Err(error),

@@ -213,14 +213,16 @@ nothing of the request is written.
 | `role` | A permission is granted to, or denied for, a role (`POST /roles/{id}/permissions`) | `role_id`, `permission_id`, `scope_ids`, `effect` (`allow` or `deny`) |
 | `group_members` | Somebody joins a group that holds a role | `group_id`, `role_ids` (what the group holds), `member_kind` (`user` or `service_account`), `member_ids` (the new members only), `door` (`rest`, `scim` or `directory`) |
 | `role_scope` | `is_global` of a role changes: to `true`, or to `false` if the role denies something | `role_id`, `is_global` (the new value) |
-| `deny_removal` | A deny goes away | `removed`, `permission_ids` (what was denied) and, by `removed`: `grant` (revoked from the role) and `role` (deleted): `role_id`; `assignment` (the role is taken from a holder): `role_id`, `holder_kind`, `holder_id`, `resource_id`; `permission` (deleted): `role_ids` |
+| `deny_removal` | A deny goes away | `removed`, `permission_ids` (what was denied) and, by `removed`: `grant` (revoked from the role) and `role` (deleted): `role_id`; `assignment` (the role is taken from a holder): `role_id`, `holder_kind`, `holder_id`, `resource_id`; `permission` (deleted): `role_ids`; `scope` (deleted, on its own, with its resource, or by a UMA resource server that leaves it out of its resource set): `role_ids`, `resource_id`, `scope_ids` (only those a role denies something for) |
 | `permission_action` | The `action` of a permission changes (`PUT /permissions/{id}`) | `permission_id`, `old_action`, `new_action` |
 | `resource_parent` | A resource gets another parent (`PUT /resources/{id}`) | `resource_id`, `old_parent_id`, `new_parent_id` (`null`: no parent) |
 | `scope_name` | A scope is renamed (`PUT /resources/{id}/scopes/{scope_id}`) | `scope_id`, `resource_id`, `old_name`, `new_name` |
 
 Every payload also has `tenant_id`, `actor_id` and `actor_type` (`user` or
 `service_account`). In the directory mapping nobody asked for the change:
-`actor_id` is `null` and `actor_type` is `directory`.
+`actor_id` is `null` and `actor_type` is `directory`. A UMA resource server is
+an OAuth2 client: `actor_id` is `null`, `actor_type` is `oauth2_client` and
+`client_id` names it.
 
 The rows below the first came with 1.10.0. **A reactor written before that must
 read `grantee_kind`** and refuse a value it does not know. Otherwise it may
@@ -238,6 +240,10 @@ approve a change that it did not understand.
   (counted per server process). The questions of one sign-in may take about 5
   seconds together, those of one tenant about 5 minutes in any 15. What is left
   over waits for the next sign-in or sync run.
+- **A UMA resource server** (`PUT` and `DELETE /uma2/rreg/resource_set/{id}`) is
+  answered as an administrator is: a refusal, or a `fail_closed` reactor that does
+  not answer, is a `403`, and its resource set stays as it was, the name included.
+  It can send the update again with the denied scope in it.
 - **A group that carries a deny.** If a membership is refused, the user also goes
   without the group's denies. Give a deny that must always hold to the user, or
   to a group that holds no other role, and approve that one in the reactor.
@@ -246,7 +252,8 @@ approve a change that it did not understand.
 
 - removing somebody from a group and deleting a group, also where the group
   carries a deny: offboarding must not wait for an approver;
-- taking away a role or a permission that denies nothing;
+- taking away a role or a permission that denies nothing, and deleting a scope or
+  a resource for whose scopes no role denies anything;
 - a new description of a permission or scope, and a new name, type or metadata
   of a resource: no access check reads them;
 - a SCIM group that is created with members: a new group holds no role;

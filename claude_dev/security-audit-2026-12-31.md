@@ -1222,6 +1222,18 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-71 — Ask four eyes before a denied scope is deleted
 
+> **EXECUTED 2027-01-01.** `grant.pre_assign` (`deny_removal`, `removed` `scope`) is asked before a scope goes that a
+> role denies something for: on its own, with its resource or network segment, and by `PUT` and `DELETE` of a UMA
+> resource set (`403` if refused, nothing changed). The deletion holds only over the denies asked about (`409`); a deny
+> writes the scopes it names, so the two conflict. No migration. T-593 amended.
+> Failed before: `deleting_a_denied_scope_lifts_the_deny_only_with_consent` (the real engine allows after a `204`),
+> `a_refusing_reactor_stops_each_door_and_nothing_is_written`, `an_answer_the_event_does_not_have_refuses_too`,
+> `an_approved_change_is_written` (2 new doors each: `204`, not asked),
+> `a_resource_server_cannot_drop_a_denied_scope_without_consent` (`200`),
+> `a_deny_written_during_the_question_keeps_the_resource_set_as_it_was` (`200`, not `409`).
+> Not foreseen: the resources below inherit the deny too, so the question does not depend on a scope of that name
+> further up. `PUT` of a resource set renamed the resource before it touched the scopes; the scopes now go first.
+
 **Origin:** R-16 (low), found in the review of TA-63. **Where:** axiam. **Size:** S. **Model:** Opus (authorization semantics).
 
 **Finding:** A deny grant names a scope, and a resource further up has a scope of the same name. Once the denied scope is deleted, a request for that name resolves to the scope further up, which the deny does not name, and an allow without a scope grants it. Deleting a scope asks no approver, in the management API or through a UMA client's update of its resource.

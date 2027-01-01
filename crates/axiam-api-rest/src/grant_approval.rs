@@ -5,8 +5,9 @@
 //! (`handlers::roles`) is one way of several: a permission granted to a role
 //! reaches every holder of it, a group passes its roles on to a new member, a
 //! role made global reaches the whole tenant, under deny-override a deny taken
-//! away is access given, and a renamed action or scope or a moved resource
-//! changes what the existing grants reach. Each function here is called after the caller's
+//! away is access given, also by deleting the scope it names, and a renamed
+//! action or scope or a moved resource changes what the existing grants reach.
+//! Each function here is called after the caller's
 //! permission check and the network gate and **before the first write** of the
 //! request, and asks once.
 //!
@@ -21,7 +22,7 @@
 //! allowed, a membership or a group; and a change of a description, of a
 //! resource's name, type or metadata, which no check reads.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::limits::check_name_len;
@@ -29,9 +30,9 @@ use axiam_core::membership_approval::{MembershipQuestion, ask, roles_to_approve}
 use axiam_core::models::permission::PermissionEffect;
 use axiam_core::models::reactor::{ReactorGate, events::GRANT_PRE_ASSIGN};
 use axiam_core::models::role::{RoleClaim, RoleEpochs};
-use axiam_core::models::scope::Scope;
+use axiam_core::models::scope::{Scope, ScopeDeny};
 use axiam_core::repository::{
-    GroupRepository, PermissionRepository, ResourceRepository, RoleRepository,
+    GroupRepository, PermissionRepository, ResourceRepository, RoleRepository, ScopeRepository,
 };
 use serde_json::{Value, json};
 use surrealdb::Connection;
@@ -250,6 +251,85 @@ pub async fn approve_permission_removal<C: Connection + Clone>(
         "permission_ids": [permission_id],
     });
     question(state, actor, "permissions:delete", change).await
+}
+
+/// Who is about to delete a scope.
+#[derive(Debug, Clone, Copy)]
+pub enum ScopeRemover<'a> {
+    Principal(Actor),
+    /// A resource server, on its own resource set. It is an OAuth2 client and
+    /// has no id among the users and service accounts.
+    Client {
+        tenant_id: Uuid,
+        client_id: &'a str,
+    },
+}
+
+/// `scope_ids`, all of `resource_id`, are about to be deleted. Asked only if a
+/// role denies something for one of them, and then whatever the scopes of the
+/// resources above are called: the resources below inherit the deny, for every
+/// scope they have, and a scope of that name can be added above later.
+///
+/// Returns the claim for the write: the denies that were asked about.
+pub async fn approve_scope_removal<C: Connection + Clone>(
+    state: &AppState<C>,
+    remover: ScopeRemover<'_>,
+    resource_id: Uuid,
+    scope_ids: &[Uuid],
+) -> Result<Option<Vec<String>>, AxiamApiError> {
+    let tenant_id = match remover {
+        ScopeRemover::Principal(actor) => actor.tenant_id,
+        ScopeRemover::Client { tenant_id, .. } => tenant_id,
+    };
+    let gate = &state.events.reactor_gate;
+    if !gate.has_interceptors(tenant_id, GRANT_PRE_ASSIGN).await {
+        return Ok(None);
+    }
+    let denies = state.scope_repo.denies_naming(tenant_id, scope_ids).await?;
+    if !denies.is_empty() {
+        let denied = |id: &Uuid| denies.iter().any(|deny| deny.scope_ids.contains(id));
+        let ids = |of: fn(&ScopeDeny) -> Uuid| denies.iter().map(of).collect::<BTreeSet<_>>();
+        let mut change = json!({
+            "grantee_kind": "deny_removal",
+            "removed": "scope",
+            "resource_id": resource_id,
+            "scope_ids": scope_ids.iter().filter(|id| denied(id)).collect::<Vec<_>>(),
+            "role_ids": ids(|deny| deny.role_id),
+            "permission_ids": ids(|deny| deny.permission_id),
+        });
+        let action = "scopes:delete";
+        match remover {
+            ScopeRemover::Principal(actor) => question(state, actor, action, change).await?,
+            ScopeRemover::Client { client_id, .. } => {
+                change["tenant_id"] = json!(tenant_id);
+                change["actor_id"] = Value::Null;
+                change["actor_type"] = json!("oauth2_client");
+                change["client_id"] = json!(client_id);
+                grant_question(gate, tenant_id, action, change).await?;
+            }
+        }
+    }
+    Ok(Some(denies.into_iter().map(|deny| deny.grant_id).collect()))
+}
+
+/// A resource is about to be deleted, and with it its scopes:
+/// [`approve_scope_removal`] of all of them.
+pub async fn approve_resource_removal<C: Connection + Clone>(
+    state: &AppState<C>,
+    remover: ScopeRemover<'_>,
+    tenant_id: Uuid,
+    resource_id: Uuid,
+) -> Result<Option<Vec<String>>, AxiamApiError> {
+    let gate = &state.events.reactor_gate;
+    if !gate.has_interceptors(tenant_id, GRANT_PRE_ASSIGN).await {
+        return Ok(None);
+    }
+    let scopes = state
+        .scope_repo
+        .list_by_resource(tenant_id, resource_id)
+        .await?;
+    let scope_ids: Vec<Uuid> = scopes.iter().map(|scope| scope.id).collect();
+    approve_scope_removal(state, remover, resource_id, &scope_ids).await
 }
 
 // A grant names a permission, an assignment a resource and a scoped grant a

@@ -80,6 +80,7 @@ use crate::helpers::{
     CountRow, TxFail, classify_write_error, paginate, parse_uuid, retry_on_write_conflict,
     search_bind, search_filter, take_first_or_not_found, thrown,
 };
+use crate::repository::scope::{approved_denies_guard, denied_since_read};
 
 const SEGMENT_ENTITY: &str = "network_segment";
 const PROFILE_ENTITY: &str = "reply_profile";
@@ -430,7 +431,9 @@ impl<C: Connection> SurrealNetworkSegmentRepository<C> {
         id: Uuid,
         expected_version: u64,
         profiled_placement_frozen: bool,
+        approved: Option<Vec<String>>,
     ) -> Result<(), TxFail> {
+        let denies = approved_denies_guard(approved.as_deref());
         // Edges are matched by the exact record id: the segment was shown to be
         // this tenant's by `$current`, in the same transaction. The profile is
         // read here for the decision of 2026-10-16: a delete the gate cleared
@@ -447,6 +450,9 @@ impl<C: Connection> SurrealNetworkSegmentRepository<C> {
              IF $frozen AND $profiled {{ THROW '{PLACEMENT_RACED}'; }}; \
              LET $children = (SELECT VALUE id FROM child_of WHERE out = resource:`{id}`); \
              IF array::len($children) > 0 {{ THROW '{HAS_CHILDREN}'; }}; \
+             LET $scope_ids = (SELECT VALUE meta::id(id) FROM scope \
+                 WHERE resource_id = $id AND tenant_id = $tenant_id); \
+             {denies} \
              DELETE reply_profile WHERE segment_id = $id AND tenant_id = $tenant_id; \
              DELETE child_of WHERE in = resource:`{id}`; \
              DELETE on_resource WHERE out = resource:`{id}`; \
@@ -467,8 +473,46 @@ impl<C: Connection> SurrealNetworkSegmentRepository<C> {
                 i64::try_from(expected_version).unwrap_or(i64::MAX),
             ))
             .bind(("frozen", profiled_placement_frozen))
+            .bind(("approved_denies", approved.unwrap_or_default()))
             .await?;
-        tx_outcome(result.take_errors(), SEGMENT_ENTITY)
+        let errors = result.take_errors();
+        if let Some(refusal) = errors
+            .values()
+            .find_map(|error| denied_since_read(&error.to_string()))
+        {
+            return Err(TxFail::Refused(refusal));
+        }
+        tx_outcome(errors, SEGMENT_ENTITY)
+    }
+
+    /// [`NetworkSegmentRepository::delete`]. With `approved`, the record ids of
+    /// the deny grants the four-eyes hook was asked about, only if no other deny
+    /// names a scope that goes with the segment (TA-71).
+    ///
+    /// # Errors
+    ///
+    /// As the trait method, plus `Conflict` when another deny does.
+    pub async fn delete_claimed(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        expected_version: u64,
+        clearance: &NetworkWriteClearance,
+        approved: Option<Vec<String>>,
+    ) -> AxiamResult<()> {
+        // A delete names no actor of its own: the clearance's is the writer.
+        clearance.check(
+            tenant_id,
+            clearance.actor(),
+            &NetworkWriteTarget::SegmentDelete { segment_id: id },
+        )?;
+        self.fetch(tenant_id, id).await?;
+        let frozen = clearance.profiled_placement_frozen();
+        retry_on_write_conflict(|| {
+            self.delete_tx(tenant_id, id, expected_version, frozen, approved.clone())
+        })
+        .await
+        .map_err(AxiamError::from)
     }
 }
 
@@ -648,17 +692,8 @@ impl<C: Connection> NetworkSegmentRepository for SurrealNetworkSegmentRepository
         expected_version: u64,
         clearance: &NetworkWriteClearance,
     ) -> AxiamResult<()> {
-        // A delete names no actor of its own: the clearance's is the writer.
-        clearance.check(
-            tenant_id,
-            clearance.actor(),
-            &NetworkWriteTarget::SegmentDelete { segment_id: id },
-        )?;
-        self.fetch(tenant_id, id).await?;
-        let frozen = clearance.profiled_placement_frozen();
-        retry_on_write_conflict(|| self.delete_tx(tenant_id, id, expected_version, frozen))
+        self.delete_claimed(tenant_id, id, expected_version, clearance, None)
             .await
-            .map_err(AxiamError::from)
     }
 }
 

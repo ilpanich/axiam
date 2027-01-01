@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::authz::AuthzData;
 use crate::error::AxiamApiError;
 use crate::extractors::body::DeferredJson;
+use crate::grant_approval::{self, ScopeRemover};
 use crate::network_gate::CacheFlush;
 use crate::read_or_return;
 use crate::state::AppState;
@@ -361,7 +362,14 @@ pub async fn register_resource_set<C: Connection + Clone>(
         )
         .await?;
 
-    let scopes = sync_scopes(&state, pat.tenant_id, resource.id, &body.resource_scopes).await?;
+    add_scopes(
+        &state,
+        pat.tenant_id,
+        resource.id,
+        &body.resource_scopes,
+        &[],
+    )
+    .await?;
 
     tracing::info!(
         target: "axiam::audit",
@@ -376,7 +384,7 @@ pub async fn register_resource_set<C: Connection + Clone>(
         id: Some(resource.id),
         name: resource.name,
         resource_type: resource.resource_type,
-        resource_scopes: scopes,
+        resource_scopes: body.resource_scopes,
     }))
 }
 
@@ -415,6 +423,9 @@ pub async fn read_resource_set<C: Connection + Clone>(
 /// putting the resource set's new state, and a merge would make it impossible
 /// to remove a scope. Removing a scope narrows what tickets may be requested,
 /// so a silent merge would keep an authority the resource server tried to drop.
+/// Where the tenant approves grants (`grant.pre_assign`), dropping a scope that a
+/// role denies something for needs the approver's consent: otherwise the answer
+/// is a `403` and the set stays as it was.
 #[utoipa::path(
     put,
     path = "/uma2/rreg/resource_set/{id}",
@@ -423,7 +434,9 @@ pub async fn read_resource_set<C: Connection + Clone>(
     request_body = ResourceSet,
     responses(
         (status = 200, description = "Resource set updated", body = ResourceSet),
+        (status = 403, description = "Token lacks the uma_protection scope, or a scope left out is one a role denies something for and the tenant's approver did not consent"),
         (status = 404, description = "No such resource set"),
+        (status = 409, description = "What the roles deny for a scope left out changed while the approver decided; send the request again"),
     ),
     security(("bearer_auth" = []))
 )]
@@ -455,42 +468,62 @@ pub async fn update_resource_set<C: Connection + Clone>(
     )
     .await?;
 
-    let declared = declared_scope_names(&state, pat.tenant_id, id).await?;
+    let existing = state.scope_repo.list_by_resource(pat.tenant_id, id).await?;
+    let declared: Vec<String> = existing.iter().map(|s| s.name.clone()).collect();
     check_new_scope_names(&body.resource_scopes, &declared)?;
 
-    let resource = state
-        .resource_repo
-        .update(
-            pat.tenant_id,
-            id,
-            UpdateResource {
-                name: Some(body.name),
-                resource_type: if body.resource_type.is_empty() {
-                    None
-                } else {
-                    Some(body.resource_type)
-                },
-                ..Default::default()
-            },
-        )
-        .await?;
+    // A deny that names a scope goes with the scope. The resource server holds
+    // no right over roles, so what an approver refuses, or a `fail_closed`
+    // reactor does not answer, is a 403 for it as for an administrator.
+    let removed: Vec<Uuid> = existing
+        .iter()
+        .filter(|scope| !body.resource_scopes.contains(&scope.name))
+        .map(|scope| scope.id)
+        .collect();
+    let claim = grant_approval::approve_scope_removal(&state, remover(&pat), id, &removed).await?;
 
-    let scopes = sync_scopes(&state, pat.tenant_id, id, &body.resource_scopes).await;
+    let written = async {
+        // First, and together: if a deny was written since the question, nothing
+        // of the update is.
+        state
+            .scope_repo
+            .delete_claimed(pat.tenant_id, &removed, claim)
+            .await?;
+        let resource = state
+            .resource_repo
+            .update(
+                pat.tenant_id,
+                id,
+                UpdateResource {
+                    name: Some(body.name),
+                    resource_type: if body.resource_type.is_empty() {
+                        None
+                    } else {
+                        Some(body.resource_type)
+                    },
+                    ..Default::default()
+                },
+            )
+            .await?;
+        add_scopes(&state, pat.tenant_id, id, &body.resource_scopes, &declared).await?;
+        Ok::<_, AxiamApiError>(resource)
+    }
+    .await;
     // D7 (REVOCATION): a removed scope leaves the grants that named it. On
     // every update, since a retry finds nothing left to remove (S2 review N1),
-    // and before a failure is answered: some scopes may have gone by then.
+    // and before a failure is answered: the scopes may have gone by then.
     authz
         .get_ref()
         .as_ref()
         .invalidate_tenant(pat.tenant_id)
         .await?;
-    let scopes = scopes?;
+    let resource = written?;
 
     Ok(HttpResponse::Ok().json(ResourceSet {
         id: Some(resource.id),
         name: resource.name,
         resource_type: resource.resource_type,
-        resource_scopes: scopes,
+        resource_scopes: body.resource_scopes,
     }))
 }
 
@@ -502,7 +535,9 @@ pub async fn update_resource_set<C: Connection + Clone>(
     params(("id" = Uuid, Path, description = "Resource set id")),
     responses(
         (status = 204, description = "Resource set deleted"),
+        (status = 403, description = "Token lacks the uma_protection scope, or a role denies something for a scope of the set and the tenant's approver did not consent"),
         (status = 404, description = "No such resource set"),
+        (status = 409, description = "What the roles deny for a scope of the set changed while the approver decided; send the request again"),
     ),
     security(("bearer_auth" = []))
 )]
@@ -530,7 +565,13 @@ pub async fn delete_resource_set<C: Connection + Clone>(
         axiam_authz::network_gate::NetworkWrite::ResourceDelete { resource_id: id },
     )
     .await?;
-    let written = state.resource_repo.delete(pat.tenant_id, id).await;
+    // Its scopes go with it, and the denies that name them.
+    let claim =
+        grant_approval::approve_resource_removal(&state, remover(&pat), pat.tenant_id, id).await?;
+    let written = state
+        .resource_repo
+        .delete_claimed(pat.tenant_id, id, claim)
+        .await;
     flush
         .after(authz.get_ref().as_ref(), pat.tenant_id, written)
         .await?;
@@ -609,31 +650,28 @@ fn check_new_scope_names(wanted: &[String], declared: &[String]) -> Result<(), A
     Ok(())
 }
 
-/// Replace a resource's declared scopes with `wanted`, returning the result.
+/// The resource server, to [`grant_approval`].
+fn remover(pat: &ProtectionApiToken) -> ScopeRemover<'_> {
+    ScopeRemover::Client {
+        tenant_id: pat.tenant_id,
+        client_id: &pat.client_id,
+    }
+}
+
+/// Declare the scopes of `wanted` that are not in `declared`.
 ///
-/// Adds what is missing and removes what is no longer named. Scopes that are
-/// already correct are left alone rather than deleted and recreated, because
-/// their ids are referenced by permission grants — recreating a scope would
-/// silently detach every grant that named it.
-async fn sync_scopes<C: Connection + Clone>(
+/// Scopes that are already correct are left alone rather than deleted and
+/// recreated, because their ids are referenced by permission grants —
+/// recreating a scope would silently detach every grant that named it.
+async fn add_scopes<C: Connection + Clone>(
     state: &web::Data<AppState<C>>,
     tenant_id: Uuid,
     resource_id: Uuid,
     wanted: &[String],
-) -> Result<Vec<String>, AxiamApiError> {
-    let existing = state
-        .scope_repo
-        .list_by_resource(tenant_id, resource_id)
-        .await?;
-
-    for scope in &existing {
-        if !wanted.contains(&scope.name) {
-            state.scope_repo.delete(tenant_id, scope.id).await?;
-        }
-    }
-
+    declared: &[String],
+) -> Result<(), AxiamApiError> {
     for name in wanted {
-        if existing.iter().any(|s| &s.name == name) {
+        if declared.contains(name) {
             continue;
         }
         state
@@ -646,8 +684,7 @@ async fn sync_scopes<C: Connection + Clone>(
             })
             .await?;
     }
-
-    Ok(wanted.to_vec())
+    Ok(())
 }
 
 async fn declared_scope_names<C: Connection + Clone>(

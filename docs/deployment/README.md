@@ -2323,6 +2323,11 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   the request's `resource` with it, or the authorization is refused). Optional, off by default:
   `AXIAM__AUTH__PRIVATE_KEY_JWT_ISSUER_AUDIENCE_ONLY` (client assertions name the issuer only, RFC 7523bis) and
   `AXIAM__AUTH__REQUIRE_NATIVE_LINK_STATE` (the native federation link requires `state`).
+- **Four-eyes approval before a denied scope goes.** Where a reactor intercepts `grant.pre_assign`, it is now also
+  asked before a scope is deleted that a role denies something for, also together with its resource
+  (`grantee_kind` `deny_removal`, `removed` `scope`). **Act** if you have such a reactor and UMA resource servers: a
+  server that drops such a scope from its resource set, or deletes the set, can now get a `403` or a `409`, and the
+  question names it in `client_id`, with no `actor_id`.
 
 ### Who vouches for an email address
 

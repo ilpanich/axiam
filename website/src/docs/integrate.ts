@@ -2555,7 +2555,7 @@ w.WriteHeader(http.StatusOK)`,
       },
       {
         type: "note",
-        text: "`grant.pre_assign` names the change in `grantee_kind`. Until 1.9.0 it was `user`, `service_account` or `group`, for a role assignment. Since 1.10.0 it is also `role` (a permission for a role), `group_members` (new members of a group that holds a role, through REST, SCIM or the directory), `role_scope` (`is_global` changes), `deny_removal`, `permission_action` (a permission's action changes), `resource_parent` (a resource moves) and `scope_name` (a scope is renamed). A reactor must refuse a value it does not know. A refusal in the directory mapping leaves out the membership, not the sign-in. The fields are listed in [the reactor guide](https://github.com/ilpanich/axiam/blob/main/docs/admin/reactors.md#what-grantpre_assign-asks-about).",
+        text: "`grant.pre_assign` names the change in `grantee_kind`. Until 1.9.0 it was `user`, `service_account` or `group`, for a role assignment. Since 1.10.0 it is also `role` (a permission for a role), `group_members` (new members of a group that holds a role, through REST, SCIM or the directory), `role_scope` (`is_global` changes), `deny_removal` (a deny goes away, also with the scope it names), `permission_action` (a permission's action changes), `resource_parent` (a resource moves) and `scope_name` (a scope is renamed). A reactor must refuse a value it does not know. A refusal in the directory mapping leaves out the membership, not the sign-in. The fields are listed in [the reactor guide](https://github.com/ilpanich/axiam/blob/main/docs/admin/reactors.md#what-grantpre_assign-asks-about).",
       },
       { type: "h", id: "modes", text: "Intercept and listen" },
       {

@@ -1,15 +1,19 @@
 //! Integration tests for Resource and Scope repositories using in-memory SurrealDB.
 
+use axiam_core::error::AxiamError;
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::permission::{CreatePermission, PermissionEffect};
 use axiam_core::models::resource::CreateResource;
+use axiam_core::models::role::CreateRole;
 use axiam_core::models::scope::CreateScope;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::repository::{
-    OrganizationRepository, Pagination, ResourceRepository, ScopeRepository, TenantRepository,
+    OrganizationRepository, Pagination, PermissionRepository, ResourceRepository, RoleRepository,
+    ScopeRepository, TenantRepository,
 };
 use axiam_db::repository::{
-    SurrealOrganizationRepository, SurrealResourceRepository, SurrealScopeRepository,
-    SurrealTenantRepository,
+    SurrealOrganizationRepository, SurrealPermissionRepository, SurrealResourceRepository,
+    SurrealRoleRepository, SurrealScopeRepository, SurrealTenantRepository,
 };
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
@@ -837,4 +841,173 @@ async fn duplicate_scope_name_rejected() {
         .await;
 
     assert!(result.is_err(), "duplicate scope name should be rejected");
+}
+
+/// A tenant's role and permission, for a deny.
+async fn role_and_permission(
+    db: &Surreal<surrealdb::engine::local::Db>,
+    tenant_id: uuid::Uuid,
+    name: &str,
+) -> (uuid::Uuid, uuid::Uuid) {
+    let role = SurrealRoleRepository::new(db.clone())
+        .create(CreateRole {
+            tenant_id,
+            name: name.into(),
+            description: String::new(),
+            is_global: false,
+        })
+        .await
+        .unwrap();
+    let permission = SurrealPermissionRepository::new(db.clone())
+        .create(CreatePermission {
+            tenant_id,
+            action: format!("do:{name}"),
+            description: String::new(),
+        })
+        .await
+        .unwrap();
+    (role.id, permission.id)
+}
+
+/// TA-71: only the deny grants of this tenant that name one of the scopes are
+/// found; an allow, a deny without scopes and a deny of another scope are not.
+#[tokio::test]
+async fn denies_naming_finds_the_denies_of_the_scopes_only() {
+    let (db, tenant_id) = setup().await;
+    let scopes = SurrealScopeRepository::new(db.clone());
+    let permissions = SurrealPermissionRepository::new(db.clone());
+    let mut ids = Vec::new();
+    for name in ["a", "b", "c"] {
+        let input = CreateScope {
+            tenant_id,
+            resource_id: uuid::Uuid::new_v4(),
+            name: name.into(),
+            description: String::new(),
+        };
+        ids.push(scopes.create(input).await.unwrap().id);
+    }
+    let mut expected = Vec::new();
+    for (name, scope_ids, effect, found) in [
+        ("both", vec![ids[0], ids[1]], PermissionEffect::Deny, true),
+        ("other", vec![ids[2]], PermissionEffect::Deny, false),
+        ("all", vec![], PermissionEffect::Deny, false),
+        ("allow", vec![ids[0]], PermissionEffect::Allow, false),
+    ] {
+        let (role, permission) = role_and_permission(&db, tenant_id, name).await;
+        permissions
+            .grant_to_role_with_effect(tenant_id, role, permission, scope_ids.clone(), effect)
+            .await
+            .unwrap();
+        if found {
+            expected.push((role, permission, scope_ids));
+        }
+    }
+    let found = async |tenant_id, scope_ids: &[uuid::Uuid]| {
+        let denies = scopes.denies_naming(tenant_id, scope_ids).await.unwrap();
+        denies
+            .into_iter()
+            .map(|deny| (deny.role_id, deny.permission_id, deny.scope_ids))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found(tenant_id, &[ids[0]]).await, expected);
+    assert_eq!(found(tenant_id, &[ids[0], ids[1]]).await, expected);
+    assert_eq!(found(uuid::Uuid::new_v4(), &[ids[0]]).await, []);
+
+    // Without consent none of the scopes goes, also not the one nobody denies.
+    let extra = scopes
+        .create(CreateScope {
+            tenant_id,
+            resource_id: uuid::Uuid::new_v4(),
+            name: "d".into(),
+            description: String::new(),
+        })
+        .await
+        .unwrap()
+        .id;
+    let refused = scopes
+        .delete_claimed(tenant_id, &[extra, ids[0]], Some(vec![]))
+        .await;
+    assert!(matches!(refused, Err(AxiamError::Conflict { .. })));
+    scopes.get_by_id(tenant_id, extra).await.unwrap();
+    let approved = scopes.denies_naming(tenant_id, &[ids[0]]).await.unwrap();
+    let approved = approved.into_iter().map(|deny| deny.grant_id).collect();
+    scopes
+        .delete_claimed(tenant_id, &[extra, ids[0]], Some(approved))
+        .await
+        .unwrap();
+    assert!(scopes.get_by_id(tenant_id, extra).await.is_err());
+    assert!(scopes.get_by_id(tenant_id, ids[0]).await.is_err());
+}
+
+/// TA-71: the deletion of a scope that found no deny, and a deny that found the
+/// scope, never both commit. Alone, or with its resource.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deny_and_the_deletion_of_its_scope_do_not_both_commit() {
+    let (db, tenant_id) = serialising_setup().await;
+    let scopes = SurrealScopeRepository::new(db.handle());
+    let resources = SurrealResourceRepository::new(db.handle());
+    let permissions = SurrealPermissionRepository::new(db.handle());
+    for round in 0..16 {
+        let (role, permission) =
+            role_and_permission(&db.handle(), tenant_id, &format!("r{round}")).await;
+        let resource_id = resources
+            .create(CreateResource {
+                tenant_id,
+                name: format!("r{round}"),
+                resource_type: "folder".into(),
+                parent_id: None,
+                metadata: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        let scope = scopes
+            .create(CreateScope {
+                tenant_id,
+                resource_id,
+                name: "view".into(),
+                description: String::new(),
+            })
+            .await
+            .unwrap()
+            .id;
+        let start = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let (ours, theirs) = (start.clone(), start);
+        let (scopes, resources, permissions) =
+            (scopes.clone(), resources.clone(), permissions.clone());
+        let deletion = tokio::spawn(async move {
+            ours.wait().await;
+            if round % 2 == 0 {
+                let none = Some(vec![]);
+                scopes.delete_claimed(tenant_id, &[scope], none).await
+            } else {
+                let none = Some(vec![]);
+                resources.delete_claimed(tenant_id, resource_id, none).await
+            }
+        });
+        let deny = tokio::spawn(async move {
+            theirs.wait().await;
+            permissions
+                .grant_to_role_with_effect(
+                    tenant_id,
+                    role,
+                    permission,
+                    vec![scope],
+                    PermissionEffect::Deny,
+                )
+                .await
+        });
+        let (deletion, deny) = (deletion.await.unwrap(), deny.await.unwrap());
+        assert_ne!(
+            deletion.is_ok(),
+            deny.is_ok(),
+            "round {round}: deletion {deletion:?}, deny {deny:?}"
+        );
+        if let Err(error) = deletion {
+            assert!(
+                matches!(error, AxiamError::Conflict { .. }),
+                "round {round}: {error:?}"
+            );
+        }
+    }
 }

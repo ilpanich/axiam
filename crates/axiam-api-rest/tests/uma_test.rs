@@ -2222,3 +2222,195 @@ async fn narrowing_or_deregistering_a_resource_set_flushes_the_decision_cache() 
         assert_eq!(cache.tenant_len(f.tenant_id), 0, "{what}: flushed");
     }
 }
+
+// ---------------------------------------------------------------------------
+// TA-71 (R-16) — `grant.pre_assign` before a denied scope goes
+// ---------------------------------------------------------------------------
+
+/// What `/uma2/rreg` writes of the fixture's set: its name, and the id and name
+/// of each scope.
+async fn set_as_stored(f: &Fixture) -> Option<(String, Vec<(Uuid, String)>)> {
+    let resource = SurrealResourceRepository::new(f.db.clone())
+        .get_by_id(f.tenant_id, f.resource_id)
+        .await
+        .ok()?;
+    let scopes = SurrealScopeRepository::new(f.db.clone())
+        .list_by_resource(f.tenant_id, f.resource_id)
+        .await
+        .unwrap();
+    let scopes = scopes.into_iter().map(|s| (s.id, s.name)).collect();
+    Some((resource.name, scopes))
+}
+
+/// A role that denies an action for the scope `name` of the fixture's set.
+/// Returns the scope, the role and the permission.
+async fn deny_scope(f: &Fixture, name: &str) -> (Uuid, Uuid, Uuid) {
+    deny_scope_in(&f.db, f.tenant_id, f.resource_id, name).await
+}
+
+async fn deny_scope_in(
+    db: &Surreal<TestDb>,
+    tenant_id: Uuid,
+    resource_id: Uuid,
+    name: &str,
+) -> (Uuid, Uuid, Uuid) {
+    let scope = SurrealScopeRepository::new(db.clone())
+        .list_by_resource(tenant_id, resource_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap()
+        .id;
+    let role = SurrealRoleRepository::new(db.clone())
+        .create(CreateRole {
+            tenant_id,
+            name: format!("no-{name}"),
+            description: String::new(),
+            is_global: false,
+        })
+        .await
+        .unwrap()
+        .id;
+    let permissions = SurrealPermissionRepository::new(db.clone());
+    let permission = permissions
+        .create(CreatePermission {
+            tenant_id,
+            action: format!("do-{name}"),
+            description: String::new(),
+        })
+        .await
+        .unwrap()
+        .id;
+    permissions
+        .grant_to_role_with_effect(
+            tenant_id,
+            role,
+            permission,
+            vec![scope],
+            PermissionEffect::Deny,
+        )
+        .await
+        .unwrap();
+    (scope, role, permission)
+}
+
+/// One request of the resource server on the fixture's set, `gate` in place.
+async fn rreg_with_gate(
+    f: &Fixture,
+    gate: axiam_core::models::reactor::SharedReactorGate,
+    method: test::TestRequest,
+    body: Option<Value>,
+) -> (u16, String) {
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(f.auth.clone()))
+            .app_data(web::Data::new(machine_admission(&f.db)))
+            .app_data(web::Data::new(uma_state_with_gate(f, gate)))
+            .app_data(web::Data::new(make_authz(&f.db)))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+    let token = pat(f, &f.rs_client_id);
+    let (status, body) = rreg_call(&app, method, f.resource_id, token, body).await;
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+fn renamed_to(name: &str, scopes: &[&str]) -> Option<Value> {
+    Some(json!({ "name": name, "type": "document", "resource_scopes": scopes }))
+}
+
+/// A resource server cannot take a deny away by leaving the scope out of its
+/// set, or by deleting the set: without the approver's consent it gets a `403`
+/// and the set is as it was, its name included.
+#[actix_web::test]
+async fn a_resource_server_cannot_drop_a_denied_scope_without_consent() {
+    let f = setup().await;
+    let (view, no_view, do_view) = deny_scope(&f, "view").await;
+    let before = set_as_stored(&f).await;
+    for (method, body) in [
+        (
+            test::TestRequest::put(),
+            renamed_to("renamed", &["redact", "print"]),
+        ),
+        (test::TestRequest::delete(), None),
+    ] {
+        let (gate, seen) = event_gate::denying(&["grant.pre_assign"]);
+        let (status, text) = rreg_with_gate(&f, gate, method, body).await;
+        assert_eq!(set_as_stored(&f).await, before, "written, and {status}");
+        assert_eq!(status, 403, "{text}");
+        assert!(text.contains("refused by a reactor"), "{text}");
+        let calls = event_gate::calls(&seen, "grant.pre_assign");
+        assert_eq!(
+            calls,
+            [json!({
+                "grantee_kind": "deny_removal", "removed": "scope",
+                "resource_id": f.resource_id, "scope_ids": [view],
+                "role_ids": [no_view], "permission_ids": [do_view],
+                "tenant_id": f.tenant_id,
+                "actor_id": null, "actor_type": "oauth2_client", "client_id": f.rs_client_id,
+            })]
+        );
+    }
+}
+
+/// With consent the set is updated, and a scope that no role denies goes
+/// without a question.
+#[actix_web::test]
+async fn a_resource_server_drops_a_scope_with_consent_or_if_nobody_denies_it() {
+    let f = setup().await;
+    deny_scope(&f, "view").await;
+    let names = async || -> Vec<String> {
+        let (_, scopes) = set_as_stored(&f).await.unwrap();
+        scopes.into_iter().map(|(_, name)| name).collect()
+    };
+
+    let (gate, seen) = event_gate::denying(&["grant.pre_assign"]);
+    let body = renamed_to("one", &["view", "redact", "print"]);
+    let (status, text) = rreg_with_gate(&f, gate, test::TestRequest::put(), body).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        event_gate::events(&seen).is_empty(),
+        "`export` is in no deny"
+    );
+    assert_eq!(names().await, ["view", "redact", "print"]);
+
+    let (gate, _) = event_gate::allowing();
+    let body = renamed_to("two", &["print"]);
+    let (status, text) = rreg_with_gate(&f, gate, test::TestRequest::put(), body).await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(names().await, ["print"]);
+    assert_eq!(set_as_stored(&f).await.unwrap().0, "two");
+
+    let (gate, seen) = event_gate::denying(&["grant.pre_assign"]);
+    let (status, text) = rreg_with_gate(&f, gate, test::TestRequest::delete(), None).await;
+    assert_eq!(status, 204, "{text}");
+    assert!(event_gate::events(&seen).is_empty());
+    assert!(set_as_stored(&f).await.is_none());
+}
+
+/// A deny written while the approver decides is not taken away unasked, and the
+/// set is not left half updated.
+#[actix_web::test]
+async fn a_deny_written_during_the_question_keeps_the_resource_set_as_it_was() {
+    for deleting in [false, true] {
+        let f = setup().await;
+        deny_scope(&f, "view").await;
+        let before = set_as_stored(&f).await;
+        let (db, tenant_id, resource_id) = (f.db.clone(), f.tenant_id, f.resource_id);
+        let (gate, _) = event_gate::meanwhile("grant.pre_assign", move || {
+            let db = db.clone();
+            async move {
+                deny_scope_in(&db, tenant_id, resource_id, "export").await;
+            }
+        });
+        let (method, body) = if deleting {
+            (test::TestRequest::delete(), None)
+        } else {
+            (test::TestRequest::put(), renamed_to("renamed", &["print"]))
+        };
+        let (status, text) = rreg_with_gate(&f, gate, method, body).await;
+        assert_eq!(status, 409, "{text}");
+        assert_eq!(set_as_stored(&f).await, before);
+    }
+}

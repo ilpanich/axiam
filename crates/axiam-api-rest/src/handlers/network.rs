@@ -133,6 +133,7 @@ use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedPrincipal, AuthenticatedUser};
 use crate::extractors::body::DeferredJson;
 use crate::extractors::client_info::client_ip;
+use crate::grant_approval::{self, ScopeRemover};
 use crate::network_gate;
 use crate::reactor_hooks;
 use crate::read_or_return;
@@ -1357,10 +1358,24 @@ pub async fn delete_segment<C: Connection + Clone>(
     )
     .await?;
     let segment_repo = segments(&state);
+    // Its scopes go with it, and the denies that name them.
+    let claim = or_refuse!(
+        grant_approval::approve_resource_removal(
+            &state,
+            ScopeRemover::Principal((&principal).into()),
+            principal.tenant_id,
+            id,
+        )
+        .await,
+        &state,
+        &http_req,
+        &principal,
+        refusal(before.clone())
+    );
 
     or_refuse!(
         segment_repo
-            .delete(principal.tenant_id, id, expected_version, &clearance)
+            .delete_claimed(principal.tenant_id, id, expected_version, &clearance, claim)
             .await,
         &state,
         &http_req,

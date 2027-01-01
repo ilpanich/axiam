@@ -298,7 +298,16 @@ impl<C: Connection> SurrealPermissionRepository<C> {
             ("", "", "NONE")
         } else {
             (
-                "LET $sc = (SELECT id FROM scope WHERE tenant_id = $tid AND meta::id(id) IN $scope_ids); ",
+                // A deny writes the scopes it names: a deletion of one of them
+                // that has looked for denies must conflict with this one
+                // (`scope::approved_denies_guard`), and only two writes of one
+                // row do. The value has to differ for the write to happen.
+                if effect.is_deny() {
+                    "LET $sc = (UPDATE scope SET updated_at = time::now() \
+                         WHERE tenant_id = $tid AND meta::id(id) IN $scope_ids RETURN id); "
+                } else {
+                    "LET $sc = (SELECT id FROM scope WHERE tenant_id = $tid AND meta::id(id) IN $scope_ids); "
+                },
                 " OR array::len($sc) != array::len($scope_ids)",
                 "$scope_ids",
             )

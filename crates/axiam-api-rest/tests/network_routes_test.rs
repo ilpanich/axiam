@@ -31,16 +31,18 @@ use axiam_core::models::network::{
     NetworkSegmentKind, network_root_id, site_node_id,
 };
 use axiam_core::models::organization::CreateOrganization;
-use axiam_core::models::permission::PermissionEffect;
+use axiam_core::models::permission::{CreatePermission, PermissionEffect};
 use axiam_core::models::reactor::{DynReactorGate, ReactorOutcome};
 use axiam_core::models::resource::CreateResource;
 use axiam_core::models::role::{AssignmentScope, CreateRole};
+use axiam_core::models::scope::CreateScope;
 use axiam_core::models::service_account::CreateServiceAccount;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     AuditLogFilter, AuditLogRepository, OrganizationRepository, Pagination, PermissionRepository,
-    ResourceRepository, RoleRepository, ServiceAccountRepository, TenantRepository, UserRepository,
+    ResourceRepository, RoleRepository, ScopeRepository, ServiceAccountRepository,
+    TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
     SurrealAuditLogRepository, SurrealGroupRepository, SurrealOrganizationRepository,
@@ -725,6 +727,71 @@ async fn deleting_a_segment_deletes_its_profile() {
     assert_eq!(status, 204);
     let (_, list) = call(&app, &token, "GET", PROFILES, None).await;
     assert_eq!(list["total"], 0);
+}
+
+/// TA-71: a segment's scopes go with it, so a deny that names one of them goes
+/// only with the consent of `grant.pre_assign`.
+#[actix_rt::test]
+async fn deleting_a_segment_with_a_denied_scope_needs_the_approver() {
+    let w = World::new().await;
+    let token = w.netadmin(w.tenant).await;
+    let app = app!(w);
+    let segment = make_segment(&app, &token, "corp", 10, &[]).await;
+    let id: Uuid = segment["id"].as_str().unwrap().parse().unwrap();
+    let scope = SurrealScopeRepository::new(w.db.clone())
+        .create(CreateScope {
+            tenant_id: w.tenant,
+            resource_id: id,
+            name: "guest".into(),
+            description: String::new(),
+        })
+        .await
+        .unwrap();
+    let role = SurrealRoleRepository::new(w.db.clone())
+        .create(CreateRole {
+            tenant_id: w.tenant,
+            name: "no guests".into(),
+            description: String::new(),
+            is_global: false,
+        })
+        .await
+        .unwrap();
+    let permission = SurrealPermissionRepository::new(w.db.clone())
+        .create(CreatePermission {
+            tenant_id: w.tenant,
+            action: "segment:enter".into(),
+            description: String::new(),
+        })
+        .await
+        .unwrap();
+    SurrealPermissionRepository::new(w.db.clone())
+        .grant_to_role_with_effect(
+            w.tenant,
+            role.id,
+            permission.id,
+            vec![scope.id],
+            PermissionEffect::Deny,
+        )
+        .await
+        .unwrap();
+
+    let uri = format!("{SEGMENTS}/{id}?version=1");
+    for (deny, status, left) in [(&["grant.pre_assign"][..], 403, 200), (&[][..], 204, 404)] {
+        let gate = Gate::new(deny);
+        let gated = app!(w, RateLimitConfig::default(), Some(gate.clone()));
+        let (answer, body) = call(&gated, &token, "DELETE", &uri, None).await;
+        assert_eq!(answer, status, "{body}");
+        let asked: Vec<Value> = gate
+            .seen()
+            .into_iter()
+            .filter_map(|(event, payload)| (event == "grant.pre_assign").then_some(payload))
+            .collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["removed"], "scope");
+        assert_eq!(asked[0]["scope_ids"], json!([scope.id]));
+        let (read, _) = call(&app, &token, "GET", &format!("{SEGMENTS}/{id}"), None).await;
+        assert_eq!(read, left);
+    }
 }
 
 // ---------------------------------------------------------------------------

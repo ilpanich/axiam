@@ -10,6 +10,8 @@ use axiam_api_rest::state::AppState;
 use axiam_api_rest::{RateLimitConfig, register_api_v1_routes};
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{AUD_USER, issue_access_token};
+use axiam_authz::AuthorizationEngine;
+use axiam_authz::types::{AccessRequest, SubjectScope};
 use axiam_core::models::group::CreateGroup;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::permission::{CreatePermission, PermissionEffect, UpdatePermission};
@@ -83,6 +85,10 @@ struct World {
     /// Another root resource.
     other: Uuid,
     scope: Uuid,
+    /// Denies `viewed` for the scope `view` of `leaf`, and nothing else.
+    blind: Uuid,
+    viewed: Uuid,
+    leaf_scope: Uuid,
 }
 
 impl World {
@@ -188,20 +194,35 @@ impl World {
             leaf: Uuid::nil(),
             other: Self::resource(&db, tenant, "other", None).await,
             scope: Uuid::nil(),
+            blind: Uuid::nil(),
+            viewed: Uuid::nil(),
+            leaf_scope: Uuid::nil(),
             db,
         };
         let mut world = world;
         world.leaf = Self::resource(&world.db, tenant, "leaf", Some(world.top)).await;
-        world.scope = SurrealScopeRepository::new(world.db.clone())
-            .create(CreateScope {
+        world.scope = Self::scope(&world.db, tenant, world.top, "view").await;
+        world.leaf_scope = Self::scope(&world.db, tenant, world.leaf, "view").await;
+        world.viewed = permissions
+            .create(CreatePermission {
                 tenant_id: tenant,
-                resource_id: world.top,
-                name: "view".into(),
+                action: "reports:view".into(),
                 description: String::new(),
             })
             .await
             .unwrap()
             .id;
+        world.blind = roles
+            .create(CreateRole {
+                tenant_id: tenant,
+                name: "blind".into(),
+                description: String::new(),
+                is_global: false,
+            })
+            .await
+            .unwrap()
+            .id;
+        world.deny_scope(&world.db, world.leaf_scope).await;
         let everywhere = AssignmentScope::global;
         for role in [world.plain, world.deny] {
             roles
@@ -218,6 +239,33 @@ impl World {
             .await
             .unwrap();
         world
+    }
+
+    /// Deny `viewed` for `scope` in the role `blind`.
+    async fn deny_scope(&self, db: &Surreal<Db>, scope: Uuid) {
+        SurrealPermissionRepository::new(db.clone())
+            .grant_to_role_with_effect(
+                self.tenant,
+                self.blind,
+                self.viewed,
+                vec![scope],
+                PermissionEffect::Deny,
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn scope(db: &Surreal<Db>, tenant: Uuid, resource: Uuid, name: &str) -> Uuid {
+        SurrealScopeRepository::new(db.clone())
+            .create(CreateScope {
+                tenant_id: tenant,
+                resource_id: resource,
+                name: name.into(),
+                description: String::new(),
+            })
+            .await
+            .unwrap()
+            .id
     }
 
     async fn resource(db: &Surreal<Db>, tenant: Uuid, name: &str, parent: Option<Uuid>) -> Uuid {
@@ -459,6 +507,26 @@ fn doors(w: &World) -> Vec<Door> {
                 "old_name": "view", "new_name": "purge",
             }),
         ),
+        (
+            "a denied scope deleted",
+            "DELETE",
+            format!("/resources/{}/scopes/{}", w.leaf, w.leaf_scope),
+            None,
+            json!({
+                "grantee_kind": "deny_removal", "removed": "scope", "resource_id": w.leaf,
+                "scope_ids": [w.leaf_scope], "role_ids": [w.blind], "permission_ids": [w.viewed],
+            }),
+        ),
+        (
+            "a resource with a denied scope deleted",
+            "DELETE",
+            format!("/resources/{}", w.leaf),
+            None,
+            json!({
+                "grantee_kind": "deny_removal", "removed": "scope", "resource_id": w.leaf,
+                "scope_ids": [w.leaf_scope], "role_ids": [w.blind], "permission_ids": [w.viewed],
+            }),
+        ),
     ]
 }
 
@@ -518,7 +586,7 @@ async fn an_answer_the_event_does_not_have_refuses_too() {
 
 #[actix_web::test]
 async fn an_approved_change_is_written() {
-    for door in 0..13 {
+    for door in 0..15 {
         let w = World::new().await;
         let before = w.graph().await;
         let (name, method, path, body, expected) = doors(&w).swap_remove(door);
@@ -540,6 +608,10 @@ async fn what_widens_nothing_is_not_asked() {
     groups.add_member(w.tenant, w.admin, w.group).await.unwrap();
     w.roles()
         .assign_to_user(w.tenant, w.user, w.plain, AssignmentScope::global())
+        .await
+        .unwrap();
+    SurrealPermissionRepository::new(w.db.clone())
+        .grant_to_role_with_scopes(w.tenant, w.plain, w.viewed, vec![w.scope])
         .await
         .unwrap();
     let (group, plain, deny) = (w.group, w.plain, w.deny);
@@ -636,6 +708,20 @@ async fn what_widens_nothing_is_not_asked() {
             200,
         ),
         (
+            "a scope only an allow names, or nobody",
+            "DELETE",
+            format!("/resources/{}/scopes/{}", w.top, w.scope),
+            None,
+            204,
+        ),
+        (
+            "a resource without a denied scope",
+            "DELETE",
+            format!("/resources/{}", w.other),
+            None,
+            204,
+        ),
+        (
             "an unused permission deleted",
             "DELETE",
             format!("/permissions/{}", w.unused),
@@ -726,7 +812,7 @@ async fn without_a_reactor_a_change_of_meaning_is_written() {
     for (name, method, path, body, _) in doors(&w).split_off(10) {
         let before = w.graph().await;
         let (status, text) = w.send(&gate, method, &path, body).await;
-        assert_eq!(status, 200, "{name}: {text}");
+        assert!((200..300).contains(&status), "{name}: {status} {text}");
         assert_ne!(w.graph().await, before, "{name}");
     }
 }
@@ -800,4 +886,60 @@ async fn an_approved_move_of_a_root_resource_is_written() {
     let resources = SurrealResourceRepository::new(w.db.clone());
     let moved = resources.get_by_id(w.tenant, w.other).await.unwrap();
     assert_eq!(moved.parent_id, Some(w.top));
+}
+
+/// TA-71 (R-16). Somebody is denied the scope of a resource and allowed the
+/// permission everywhere. Without the scope the same request finds the scope of
+/// that name further up, which the deny does not name, and the resources below
+/// lose the deny they inherited.
+#[actix_web::test]
+async fn deleting_a_denied_scope_lifts_the_deny_only_with_consent() {
+    let w = World::new().await;
+    let below = World::resource(&w.db, w.tenant, "below", Some(w.leaf)).await;
+    World::scope(&w.db, w.tenant, below, "edit").await;
+    SurrealPermissionRepository::new(w.db.clone())
+        .grant_to_role(w.tenant, w.plain, w.viewed)
+        .await
+        .unwrap();
+    for role in [w.plain, w.blind] {
+        w.roles()
+            .assign_to_user(w.tenant, w.user, role, AssignmentScope::resource(w.top))
+            .await
+            .unwrap();
+    }
+    let allowed = async |resource_id: Uuid, scope: &str| {
+        AuthorizationEngine::new(
+            SurrealRoleRepository::new(w.db.clone()),
+            SurrealPermissionRepository::new(w.db.clone()),
+            SurrealResourceRepository::new(w.db.clone()),
+            SurrealScopeRepository::new(w.db.clone()),
+            SurrealGroupRepository::new(w.db.clone()),
+        )
+        .check_access(&AccessRequest {
+            tenant_id: w.tenant,
+            subject_scope: SubjectScope::Tenant,
+            subject_id: w.user,
+            action: "reports:view".into(),
+            resource_id,
+            scope: Some(scope.into()),
+        })
+        .await
+        .unwrap()
+        .is_allowed()
+    };
+    assert!(allowed(w.top, "view").await);
+    assert!(!allowed(w.leaf, "view").await);
+    assert!(!allowed(below, "edit").await);
+
+    let path = format!("/resources/{}/scopes/{}", w.leaf, w.leaf_scope);
+    let (gate, _) = event_gate::denying(&[GRANT]);
+    let (status, _) = w.send(&gate, "DELETE", &path, None).await;
+    assert!(!allowed(w.leaf, "view").await, "allowed after {status}");
+    assert!(!allowed(below, "edit").await, "allowed after {status}");
+    assert_eq!(status, 403);
+
+    let (gate, _) = event_gate::allowing();
+    assert_eq!(w.send(&gate, "DELETE", &path, None).await.0, 204);
+    assert!(allowed(w.leaf, "view").await, "the deny is gone");
+    assert!(allowed(below, "edit").await, "the deny is gone");
 }

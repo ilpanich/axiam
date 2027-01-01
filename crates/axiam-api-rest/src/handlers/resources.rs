@@ -11,7 +11,7 @@ use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
 use crate::extractors::body::DeferredJson;
-use crate::grant_approval;
+use crate::grant_approval::{self, ScopeRemover};
 use crate::network_gate::{self, CacheFlush};
 use crate::read_or_return;
 use crate::state::AppState;
@@ -278,9 +278,17 @@ pub async fn delete<C: Connection + Clone>(
         NetworkWrite::ResourceDelete { resource_id },
     )
     .await?;
+    // Its scopes go with it, and the denies that name them.
+    let claim = grant_approval::approve_resource_removal(
+        &state,
+        ScopeRemover::Principal((&principal).into()),
+        principal.tenant_id,
+        resource_id,
+    )
+    .await?;
     let written = state
         .resource_repo
-        .delete(principal.tenant_id, resource_id)
+        .delete_claimed(principal.tenant_id, resource_id, claim)
         .await;
     // D7 (REVOCATION — security critical): deleting a resource removes it (and
     // its subtree scoping) from the hierarchy, narrowing access. Flush tenant.

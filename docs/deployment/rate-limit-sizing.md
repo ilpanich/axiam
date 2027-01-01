@@ -188,7 +188,7 @@ like every other grant.
 
 `BC_AUTHORIZE_PER_HINT` (#599, #639) is not a per-minute rate: it is how many
 `bc-authorize` calls one client may have **admitted for one hint** (one
-`login_hint` as sent, or one `id_token_hint`'s subject) in any **ten-minute**
+`login_hint`, an address whatever its letter case, or one `id_token_hint`'s subject) in any **ten-minute**
 stretch — the longest a CIBA request may live, so it is also the most open
 requests one client can hold for one person. A call past it is refused
 `429 slow_down` before the hint is looked up, whoever the hint names; a refused

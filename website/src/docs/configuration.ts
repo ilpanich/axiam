@@ -559,7 +559,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__RATE_LIMIT__BC_AUTHORIZE_PER_HINT",
-            "Max CIBA backchannel authentication requests one client may have admitted for one hint (a login_hint as sent, or an id_token_hint's subject) in any ten-minute stretch \u2014 the longest a request may live, so also the most open requests one client can hold for one person. Not a per-minute rate. A call past it is refused 429 slow_down before the hint is looked up, whoever it names; a refused call is not counted. Shared by every replica through the rate-limit table (set them alike); no profile preset moves it. Raise it only for a conformance or SDK integration run, which drives many flows for one test user from one client (docs/conformance/README.md). Must be at least 1.",
+            "Max CIBA backchannel authentication requests one client may have admitted for one hint (a login_hint, an address whatever its letter case, or an id_token_hint's subject) in any ten-minute stretch \u2014 the longest a request may live, so also the most open requests one client can hold for one person. Not a per-minute rate. A call past it is refused 429 slow_down before the hint is looked up, whoever it names; a refused call is not counted. Shared by every replica through the rate-limit table (set them alike); no profile preset moves it. Raise it only for a conformance or SDK integration run, which drives many flows for one test user from one client (docs/conformance/README.md). Must be at least 1.",
             "3",
           ],
           [

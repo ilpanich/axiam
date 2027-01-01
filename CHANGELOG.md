@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entered somebody else's address, or taken it as username, got the sign-in request meant for that person. Any
   other address is answered like an unknown one. gRPC `GetUserInfo` and `GetUser` now return `email_verified`
   beside `email`.
+- The CIBA limit on requests for one hint now counts an email address in `login_hint` without regard to letter
+  case, as it is looked up. Until now `a@x` and `A@x` had an allowance each, though both reached one person.
 - **Breaking.** The organization and tenant settings that were stored and never read now apply (#1166):
   `access_token_lifetime_secs`, `refresh_token_lifetime_secs`, `mfa_challenge_lifetime_secs` and the email
   verification grace period can shorten the deployment's values (never lengthen them);

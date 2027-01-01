@@ -1116,6 +1116,13 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-69 — Count CIBA requests per person, not per spelling
 
+> **EXECUTED (2027-01-01).** The per-hint cap counts an address (`login_hint` with an `@`) through `fold_email`, the
+> form `get_by_email` matches (surrounding whitespace, already trimmed, and Unicode lower case). Usernames are matched
+> exactly and stay counted exactly. T-605 amended.
+> Failed before: `ta_69_spellings_of_one_address_share_one_allowance` ("a fourth spelling of one address got past the cap").
+> Not foreseen: a username, an address and an ID token of one person stay three hints (the cap runs before the lookup);
+> two old accounts whose addresses differ only in case now share an allowance.
+
 **Origin:** R-12 (low), found in the review of TA-59. **Where:** axiam. **Size:** S. **Model:** Sonnet.
 
 **Finding:** The limit on CIBA requests for one hint counts `a@x` and `A@x` apart, though both reach the same person.

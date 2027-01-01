@@ -49,10 +49,10 @@
 //! tenant's usernames and e-mail addresses at the endpoint's rate limit.
 //!
 //! The per-(client, hint) cap (#599, T-424, [`DEFAULT_REQUESTS_PER_CLIENT_HINT`])
-//! keeps to this. It counts the client's `bc-authorize` calls for the hint as
-//! the request carried it — a `login_hint` as sent, a verified
-//! `id_token_hint`'s subject — in a shared counter, before the hint is looked
-//! up, so a hint that names nobody is refused at exactly the call a real
+//! keeps to this. It counts the client's `bc-authorize` calls for the hint in
+//! the form it is looked up by — a `login_hint` (an address without regard to
+//! letter case), a verified `id_token_hint`'s subject — in a shared counter,
+//! before the hint is looked up, so a hint that names nobody is refused at exactly the call a real
 //! user's would be. (From 2026-10-13 until its correction the same day the cap
 //! counted the resolved user's open requests, and a request for nobody was
 //! never refused: the fourth call told the client whether the hint named a
@@ -64,6 +64,7 @@ use axiam_core::models::ciba::{
     CibaPingCredentials, CibaRequest, CibaRequestSigningAlg, CibaRequestStatus,
     CibaUserNotification, CreateCibaRequest,
 };
+use axiam_core::models::email_address::fold_email;
 use axiam_core::models::oauth2_client::{ClientAuthMethod, ClientProfile, OAuth2Client};
 use axiam_core::models::session::Amr;
 use axiam_core::models::user::User;
@@ -812,10 +813,11 @@ pub const MAX_PENDING_LIST: u32 = 50;
 /// call does not count (#639; until 1.1.0 it did, so a client that kept
 /// retrying stayed refused): a client that stops for the rest of the window
 /// after the one in which it used its allowance is admitted again. The hint is
-/// the one the request carried, as hint resolution normalises it (a
-/// `login_hint` trimmed and otherwise exact, as the username and e-mail lookups
-/// match it; an `id_token_hint` reduced to its verified subject), so one user
-/// named by username, by e-mail address and by ID token is three hints — three
+/// the one the request carried, in the form it is looked up by (a `login_hint`
+/// trimmed; one with an `@` is an address and is counted without regard to
+/// letter case, as it is matched; a username is matched exactly and counted so;
+/// an `id_token_hint` is reduced to its verified subject), so one user named by
+/// username, by e-mail address and by ID token is three hints — three
 /// allowances a window from one client.
 ///
 /// Admission requires the admitted calls in this window and the one before it,
@@ -842,9 +844,9 @@ pub const HINT_CAP_WINDOW_SECS: u64 = MAX_REQUESTED_EXPIRY_SECS;
 /// middleware bucket name (#735).
 const HINT_CAP_BUCKET: &str = "ciba_hint_cap";
 
-/// What a hint names, as the cap counts it and the lookup reads it: a
-/// `login_hint` as sent (already trimmed), or a verified `id_token_hint`'s
-/// subject. Computed without looking anyone up.
+/// What a hint names: a `login_hint` as sent (already trimmed), which the
+/// lookup reads and the cap counts folded where it is an address, or a verified
+/// `id_token_hint`'s subject. Computed without looking anyone up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HintName {
     /// An e-mail address if it contains an `@`, a username otherwise.
@@ -1004,6 +1006,9 @@ impl CibaHintCap {
     fn bucket(&self, tenant_id: Uuid, client_id: &str, hint: &HintName) -> String {
         let tenant = tenant_id.to_string();
         let (kind, value): (&[u8], String) = match hint {
+            // Counted as looked up: every spelling that reaches an address
+            // shares its allowance; usernames match exactly (R-12).
+            HintName::Login(v) if v.contains('@') => (b"login", fold_email(v)),
             HintName::Login(v) => (b"login", v.clone()),
             HintName::Subject(sub) => (b"sub", sub.to_string()),
         };
@@ -2387,6 +2392,36 @@ mod tests {
     /// A window's start, `offset` seconds into window `index`.
     fn at(index: i64, offset: i64) -> DateTime<Utc> {
         DateTime::<Utc>::from_timestamp(index * HINT_CAP_WINDOW_SECS as i64 + offset, 0).unwrap()
+    }
+
+    /// R-12: every spelling that reaches an address shares its allowance.
+    #[tokio::test]
+    async fn ta_69_spellings_of_one_address_share_one_allowance() {
+        let (cap, _store) = cap();
+        let (tenant, now) = (Uuid::new_v4(), at(100, 1));
+        let spellings = ["pat@example.com", "Pat@example.com", "PAT@EXAMPLE.COM"];
+        for spelling in spellings {
+            let hint = HintName::Login(spelling.into());
+            assert!(cap.admit(tenant, "c", &hint, now).await.unwrap());
+        }
+        let another = HintName::Login("pat@Example.com".into());
+        assert!(
+            !cap.admit(tenant, "c", &another, now).await.unwrap(),
+            "a fourth spelling of one address got past the cap"
+        );
+    }
+
+    /// The username lookup compares exactly, so two spellings may be two people.
+    #[tokio::test]
+    async fn ta_69_usernames_that_differ_in_case_are_counted_apart() {
+        let (cap, _store) = cap();
+        let (tenant, now) = (Uuid::new_v4(), at(100, 1));
+        let hint = HintName::Login("pat".into());
+        for _ in 0..DEFAULT_REQUESTS_PER_CLIENT_HINT {
+            assert!(cap.admit(tenant, "c", &hint, now).await.unwrap());
+        }
+        let other = HintName::Login("Pat".into());
+        assert!(cap.admit(tenant, "c", &other, now).await.unwrap());
     }
 
     /// #599: the cap counts calls per (tenant, client, hint), whatever the

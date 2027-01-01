@@ -231,12 +231,21 @@ invoked as a deliberate additional step rather than an always-on default.
   anonymized row's id as its actor and only the pseudonym and a certificate
   count in its metadata; the scrub never rewrites it, so a unit that runs late
   cannot strip the record of the account it is about (#784, 1.1.2).
+  The `action` of a request row holds the path, and with it the id of the account
+  the request was about (`GET /api/v1/users/{id}`). A path segment that is the
+  erased account's id, in any spelling, becomes the nil UUID (TA-65), in the same
+  tenants and system rows; nothing else of the action changes. A system row that
+  records no organization (an unauthenticated request whose organization was not
+  resolved) is not reached, and a request made *after* the erasure that names the
+  anonymized account is recorded as it was sent.
   The signatures over the audit log (`audit_signature`, TA-25) hold the ids, times
   and digests of rows. The digests leave out every field named above, so a
   signature keeps nothing that identifies the person and still verifies after the
   erasure; `audit_erasure_identifiers_test` compares both.
   Accounts erased by an earlier release are cleaned up once, by the first start
-  of 1.10.0 (schema migration v159, under the startup lease).
+  of 1.10.0 (schema migration v159, under the startup lease; their ids in the
+  actions by v167, which reads the log once, page by page, and goes on where a
+  cut start stopped).
 - Before any of that, every credential of the account ends, through
   `axiam_core::subject_credentials::end_subject_credentials` — the one routine
   the administrator's delete and SCIM `DELETE /Users/{id}` also run (SB-14,

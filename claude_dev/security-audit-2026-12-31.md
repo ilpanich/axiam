@@ -1067,6 +1067,14 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-65 — Take the erased account id out of audit actions
 
+> **EXECUTED** 2027-01-01 (T-598 amended). A path segment that is the erased id (any spelling) becomes the nil UUID,
+> in the erasure and once for earlier ones (schema v167, cursor in `_migration_lock:erased_action_ids`). Signatures hold.
+> - **Failed before:** `audit_erasure_identifiers_test` (`an_erasure_takes_the_persons_id_out_of_the_actions`,
+>   `…_reaches_every_page_of_the_log`, `the_upgrade_takes_erased_ids_out_of_the_actions`: ids left);
+>   `audit_evidence_test::an_id_taken_out_of_a_signed_action_is_not_reported` (id left).
+> - **Not foreseen:** no predicate finds every spelling, so each erasure reads the whole log in pages of 1000
+>   (about 2.3 s per 100,000 rows). Rows recording no organization and later requests about the account keep the id.
+
 **Origin:** R-10 (low), found in the reviews of wave 1. **Where:** axiam. **Size:** S. **Model:** Sonnet (extends the clean-up of TA-14).
 
 **Finding:** The `action` of a request row holds the path, and with it the id of the account it was about. After an erasure that id still links the rows to each other and to the person's pseudonym.

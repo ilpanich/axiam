@@ -207,18 +207,37 @@ fn is_empty(value: &Value) -> bool {
 }
 
 /// `action` with every path segment that is a UUID, in any spelling a path can
-/// carry, replaced: the id may be a person's, and a later scrub may clear it.
-fn masked_action(action: &str) -> String {
+/// carry, replaced by what `replacement` answers for it.
+fn replace_path_ids(action: &str, replacement: impl Fn(Uuid) -> Option<String>) -> String {
     action
         .split_inclusive(['/', ' ', '?', '&', '=', ';'])
         .map(|part| {
             let segment = part.trim_end_matches(['/', ' ', '?', '&', '=', ';']);
-            match Uuid::parse_str(&percent_decoded(segment)) {
-                Ok(_) => format!("{{id}}{}", &part[segment.len()..]),
-                Err(_) => part.to_owned(),
+            match Uuid::parse_str(&percent_decoded(segment))
+                .ok()
+                .and_then(&replacement)
+            {
+                Some(new) => format!("{new}{}", &part[segment.len()..]),
+                None => part.to_owned(),
             }
         })
         .collect()
+}
+
+/// Every id in `action` masked: it may be a person's, and a later scrub may
+/// clear it.
+fn masked_action(action: &str) -> String {
+    replace_path_ids(action, |_| Some("{id}".to_owned()))
+}
+
+/// `action` with the path segments that are an erased account's id made the nil
+/// UUID, which leaves [`row_digest`] as it was. `None` when it names none.
+#[must_use]
+pub fn action_without_ids(action: &str, erased: impl Fn(Uuid) -> bool) -> Option<String> {
+    let out = replace_path_ids(action, |id| {
+        (!id.is_nil() && erased(id)).then(|| Uuid::nil().to_string())
+    });
+    (out != action).then_some(out)
 }
 
 fn percent_decoded(segment: &str) -> String {

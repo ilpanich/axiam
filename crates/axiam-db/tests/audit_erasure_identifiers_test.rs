@@ -441,3 +441,245 @@ async fn the_upgrade_cleans_up_after_accounts_erased_before_it() {
     check(&w, &cases, &ids).await;
     assert_eq!(digests(&w, &cases, &ids).await, signed);
 }
+
+// TA-65 (R-10): the path in a request row's action names accounts by id.
+
+/// A request row: where it is, what was requested and, where the erasure must
+/// change it, what is left of the action.
+struct PathRow {
+    tenant: Uuid,
+    organization: Option<Uuid>,
+    action: String,
+    erased: Option<String>,
+}
+
+fn path_rows(w: &World, org: Uuid, foreign_org: Uuid) -> Vec<PathRow> {
+    let (s, o, nil) = (w.subject, w.other, Uuid::nil());
+    let row = |tenant, organization, action: String, erased: Option<String>| PathRow {
+        tenant,
+        organization,
+        action,
+        erased,
+    };
+    let path = |id: &str| format!("GET /api/v1/users/{id}/roles");
+    let mut rows: Vec<_> = [
+        s.to_string(),
+        s.simple().to_string(),
+        s.urn().to_string(),
+        s.braced().to_string(),
+        s.to_string().to_uppercase(),
+        s.to_string().replace('-', "%2D"),
+        format!(
+            "%{:02x}{}",
+            s.to_string().as_bytes()[0],
+            &s.to_string()[1..]
+        ),
+    ]
+    .iter()
+    .map(|spelling| row(w.home, None, path(spelling), Some(path(&nil.to_string()))))
+    .collect();
+    rows.extend([
+        row(
+            w.sibling,
+            None,
+            format!("DELETE /api/v1/groups/{o}/members/{s}"),
+            Some(format!("DELETE /api/v1/groups/{o}/members/{nil}")),
+        ),
+        row(
+            nil,
+            Some(org),
+            path(&s.to_string()),
+            Some(path(&nil.to_string())),
+        ),
+        // Nobody else's id, no id of another organization's log, and nothing
+        // but whole path segments.
+        row(w.home, None, path(&o.to_string()), None),
+        row(
+            w.home,
+            None,
+            format!("GET /api/v1/resources/{}", Uuid::new_v4()),
+            None,
+        ),
+        row(w.home, None, format!("GET /api/v1/users/x{s}"), None),
+        row(w.foreign, None, path(&s.to_string()), None),
+        row(nil, Some(foreign_org), path(&s.to_string()), None),
+    ]);
+    rows
+}
+
+async fn append_paths(w: &World, rows: &[PathRow]) -> Vec<Uuid> {
+    let repo = SurrealAuditLogRepository::new(w.db.clone());
+    let mut ids = Vec::new();
+    for row in rows {
+        let written = repo
+            .append(CreateAuditLogEntry {
+                tenant_id: row.tenant,
+                actor_id: w.admin,
+                actor_type: ActorType::User,
+                action: row.action.clone(),
+                resource_id: None,
+                outcome: AuditOutcome::Success,
+                ip_address: None,
+                metadata: None,
+                organization_id: row.organization,
+            })
+            .await
+            .unwrap();
+        ids.push(written.id);
+    }
+    ids
+}
+
+#[derive(surrealdb_types::SurrealValue)]
+struct ActionRow {
+    action: String,
+}
+
+async fn action(db: &Db, id: Uuid) -> String {
+    let mut result = db
+        .query("SELECT action FROM type::record('audit_log', $id)")
+        .bind(("id", id.to_string()))
+        .await
+        .unwrap();
+    let rows: Vec<ActionRow> = result.take(0).unwrap();
+    rows.into_iter().next().unwrap().action
+}
+
+async fn check_paths(w: &World, rows: &[PathRow], ids: &[Uuid]) {
+    let mut wrong = Vec::new();
+    for (row, id) in rows.iter().zip(ids) {
+        let got = action(&w.db, *id).await;
+        if got != *row.erased.as_ref().unwrap_or(&row.action) {
+            wrong.push(format!("{} became {got}", row.action));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+async fn organizations(w: &World) -> (Uuid, Uuid) {
+    let repo = SurrealTenantRepository::new(w.db.clone());
+    (
+        repo.get_by_id(w.home).await.unwrap().organization_id,
+        repo.get_by_id(w.foreign).await.unwrap().organization_id,
+    )
+}
+
+#[tokio::test]
+async fn an_erasure_takes_the_persons_id_out_of_the_actions() {
+    let w = world().await;
+    let (org, foreign_org) = organizations(&w).await;
+    let rows = path_rows(&w, org, foreign_org);
+    let ids = append_paths(&w, &rows).await;
+    let repo = SurrealAuditLogRepository::new(w.db.clone());
+    repo.pseudonymize_actor(w.home, w.subject, PSEUDONYM)
+        .await
+        .unwrap();
+    repo.pseudonymize_actor(w.home, w.subject, PSEUDONYM)
+        .await
+        .unwrap();
+    check_paths(&w, &rows, &ids).await;
+}
+
+/// More rows than one page of the pass.
+#[tokio::test]
+async fn an_erasure_reaches_every_page_of_the_log() {
+    let w = world().await;
+    let repo = SurrealAuditLogRepository::new(w.db.clone());
+    let entry = CreateAuditLogEntry {
+        tenant_id: w.home,
+        actor_id: w.admin,
+        actor_type: ActorType::User,
+        action: format!("GET /api/v1/users/{}", w.subject),
+        resource_id: None,
+        outcome: AuditOutcome::Success,
+        ip_address: None,
+        metadata: None,
+        organization_id: None,
+    };
+    for written in repo.append_many(vec![entry; 2500]).await {
+        written.unwrap();
+    }
+    repo.pseudonymize_actor(w.home, w.subject, PSEUDONYM)
+        .await
+        .unwrap();
+    let mut result =
+        w.db.query("SELECT VALUE action FROM audit_log WHERE string::contains(action, $id)")
+            .bind(("id", w.subject.to_string()))
+            .await
+            .unwrap();
+    let left: Vec<String> = result.take(0).unwrap();
+    assert_eq!(left.len(), 0);
+}
+
+/// The one-time step for accounts erased earlier, with the proof written or
+/// still owed, and run again.
+#[tokio::test]
+async fn the_upgrade_takes_erased_ids_out_of_the_actions() {
+    let w = world().await;
+    let (org, foreign_org) = organizations(&w).await;
+    let rows = path_rows(&w, org, foreign_org);
+    let ids = append_paths(&w, &rows).await;
+    SurrealErasureProofRepository::new(w.db.clone())
+        .create(CreateErasureProof {
+            pseudonym: PSEUDONYM.into(),
+            tenant_id: w.home,
+            user_id: w.subject,
+            erased_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        w.db.query("DELETE _migration WHERE version >= 167")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        axiam_db::run_migrations(&w.db).await.unwrap();
+        check_paths(&w, &rows, &ids).await;
+    }
+}
+
+/// A start that was cut goes on after the last page it finished, and forgets
+/// the mark once the step is recorded.
+#[tokio::test]
+async fn the_upgrade_goes_on_where_a_cut_start_stopped() {
+    let w = world().await;
+    let row = PathRow {
+        tenant: w.home,
+        organization: None,
+        action: format!("GET /api/v1/users/{}", w.subject),
+        erased: Some(format!("GET /api/v1/users/{}", Uuid::nil())),
+    };
+    let rows = [row];
+    let done = append_paths(&w, &rows).await[0];
+    let open = append_paths(&w, &rows).await;
+    SurrealErasureProofRepository::new(w.db.clone())
+        .create(CreateErasureProof {
+            pseudonym: PSEUDONYM.into(),
+            tenant_id: w.home,
+            user_id: w.subject,
+            erased_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+    w.db.query(
+        "DELETE _migration WHERE version >= 167; \
+         CREATE _migration_lock:erased_action_ids SET resume_after = $id",
+    )
+    .bind(("id", done.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    axiam_db::run_migrations(&w.db).await.unwrap();
+
+    check_paths(&w, &rows, &open).await;
+    assert_eq!(action(&w.db, done).await, rows[0].action);
+    let mut result =
+        w.db.query("SELECT VALUE resume_after FROM _migration_lock:erased_action_ids")
+            .await
+            .unwrap();
+    let mark: Vec<String> = result.take(0).unwrap();
+    assert_eq!(mark, Vec::<String>::new());
+}

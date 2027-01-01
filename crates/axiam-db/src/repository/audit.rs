@@ -27,7 +27,7 @@
 //! Adding a third is a security decision, not a refactor.
 
 use axiam_core::audit_evidence::{
-    ERASED_EXTERNAL_KEYS, ERASED_ID_KEYS, ERASED_PII_KEYS, ERASED_SINGLE_KEYS,
+    ERASED_EXTERNAL_KEYS, ERASED_ID_KEYS, ERASED_PII_KEYS, ERASED_SINGLE_KEYS, action_without_ids,
 };
 use axiam_core::audit_minimisation::AuditMinimisation;
 use axiam_core::error::AxiamResult;
@@ -35,7 +35,8 @@ use axiam_core::id::new_id;
 use axiam_core::models::audit::{ActorType, AuditLogEntry, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::repository::{AuditLogFilter, AuditLogRepository, PaginatedResult, Pagination};
 use chrono::{DateTime, Utc};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use surrealdb::Connection;
 use surrealdb_types::{RecordId, SurrealValue};
 use uuid::Uuid;
@@ -149,19 +150,13 @@ struct ErasedRow {
     user_id: String,
 }
 
-/// The one-time clean-up for accounts erased before 1.10.0 (TA-14), run by the
-/// schema migration under the startup lease.
-///
-/// Reads the erasures [`ERASED_PAGE`] at a time, from the proofs and from the
-/// accounts whose erasure still owes its record, and clears one statement per
-/// tenant of a page; no audit row is read into the server. Running it again
-/// matches nothing new.
-pub(crate) async fn clear_identifiers_of_erased<C: Connection>(
+/// Every account erased so far: from the proofs, read [`ERASED_PAGE`] at a
+/// time, and from the accounts whose erasure still owes its record.
+async fn erased_accounts<C: Connection>(
     db: &surrealdb::Surreal<C>,
-) -> Result<(), DbError> {
-    let repo = SurrealAuditLogRepository::new(db.clone());
+) -> Result<Vec<ErasedRow>, DbError> {
+    let mut erased: Vec<ErasedRow> = Vec::new();
     let mut after = String::new();
-    let mut erasures = 0usize;
     loop {
         // The id is one this table returned; it is part of the range, which
         // takes no parameter.
@@ -180,8 +175,7 @@ pub(crate) async fn clear_identifiers_of_erased<C: Connection>(
         let page: Vec<ErasedRow> = result.take(0)?;
         let Some(last) = page.last() else { break };
         after.clone_from(&last.record_id);
-        erasures += page.len();
-        repo.clear_page(&page).await?;
+        erased.extend(page);
     }
     // Anonymized, but cut before the proof was written.
     let mut result = db
@@ -192,15 +186,118 @@ pub(crate) async fn clear_identifiers_of_erased<C: Connection>(
         .await?
         .check()?;
     let pending: Vec<ErasedRow> = result.take(0)?;
-    erasures += pending.len();
-    repo.clear_page(&pending).await?;
-    if erasures > 0 {
+    erased.extend(pending);
+    Ok(erased)
+}
+
+/// The one-time clean-up for accounts erased before 1.10.0 (TA-14), run by the
+/// schema migration under the startup lease.
+///
+/// Clears one statement per tenant of a page; no audit row is read into the
+/// server. Running it again matches nothing new.
+pub(crate) async fn clear_identifiers_of_erased<C: Connection>(
+    db: &surrealdb::Surreal<C>,
+) -> Result<(), DbError> {
+    let repo = SurrealAuditLogRepository::new(db.clone());
+    let erased = erased_accounts(db).await?;
+    for page in erased.chunks(ERASED_PAGE) {
+        repo.clear_page(page).await?;
+    }
+    if !erased.is_empty() {
         tracing::info!(
-            erasures,
+            erasures = erased.len(),
             "cleared the audit log's remaining identifiers of accounts erased before"
         );
     }
     Ok(())
+}
+
+/// The one-time step of TA-65, run by the schema migration: the ids of accounts
+/// erased earlier leave the actions, in one pass over the log for all of them.
+/// A start that is cut goes on after the last page it finished.
+pub(crate) async fn clear_action_ids_of_erased<C: Connection>(
+    db: &surrealdb::Surreal<C>,
+) -> Result<(), DbError> {
+    let repo = SurrealAuditLogRepository::new(db.clone());
+    let mut scopes: BTreeMap<String, Arc<ErasureScope>> = BTreeMap::new();
+    let mut erased: HashMap<Uuid, Arc<ErasureScope>> = HashMap::new();
+    for row in erased_accounts(db).await? {
+        let scope = match scopes.get(&row.tenant_id) {
+            Some(scope) => scope.clone(),
+            None => {
+                let tenant_id = Uuid::parse_str(&row.tenant_id).map_err(|e| {
+                    DbError::Migration(format!("erasure of a malformed tenant: {e}"))
+                })?;
+                let scope = Arc::new(
+                    repo.organization_tenant_ids(tenant_id)
+                        .await
+                        .map_err(|e| DbError::Migration(e.to_string()))?
+                        .into(),
+                );
+                scopes.insert(row.tenant_id.clone(), Arc::clone(&scope));
+                scope
+            }
+        };
+        let user_id = Uuid::parse_str(&row.user_id)
+            .map_err(|e| DbError::Migration(format!("erasure of a malformed account: {e}")))?;
+        erased.insert(user_id, scope);
+    }
+    if erased.is_empty() {
+        return Ok(());
+    }
+    let rows = repo.erase_action_ids(&erased, Some(ACTION_RESUME)).await?;
+    tracing::info!(
+        rows,
+        "took the ids of accounts erased before out of the audit log's actions"
+    );
+    Ok(())
+}
+
+/// Where the erasure of one account reaches: [`erasure_scope_clause`], for rows
+/// that are already read.
+struct ErasureScope {
+    organization: Option<String>,
+    tenant_ids: HashSet<String>,
+}
+
+impl From<(Option<String>, Vec<String>)> for ErasureScope {
+    fn from((organization, tenant_ids): (Option<String>, Vec<String>)) -> Self {
+        Self {
+            organization,
+            tenant_ids: tenant_ids.into_iter().collect(),
+        }
+    }
+}
+
+impl ErasureScope {
+    fn holds(&self, row: &ActionRow) -> bool {
+        self.tenant_ids.contains(&row.tenant_id)
+            || (self.organization.is_some()
+                && self.organization == row.organization_id
+                && row.tenant_id == Uuid::nil().to_string())
+    }
+}
+
+/// Where the one-time step keeps how far it came, beside the startup lease.
+const ACTION_RESUME: &str = "_migration_lock:erased_action_ids";
+
+/// How many rows [`SurrealAuditLogRepository::erase_action_ids`] reads at a
+/// time.
+const ACTION_PAGE: usize = 1000;
+
+#[derive(Debug, SurrealValue)]
+struct ActionRow {
+    record_id: String,
+    tenant_id: String,
+    #[surreal(default)]
+    organization_id: Option<String>,
+    action: String,
+}
+
+#[derive(Debug, SurrealValue)]
+struct ActionChange {
+    record_id: String,
+    action: String,
 }
 
 /// Query 2b of `pseudonymize_actor` (#808): one `SELECT` over the four
@@ -648,6 +745,108 @@ impl<C: Connection> SurrealAuditLogRepository<C> {
         Ok(())
     }
 
+    /// Make the id of an erased account the nil UUID wherever the path in an
+    /// `action` names it, in rows its erasure reaches. No signature covers
+    /// such an id (`audit_evidence`).
+    ///
+    /// A path can spell an id in ways no datastore predicate finds all of, and
+    /// no index serves `action`: the whole log is read, [`ACTION_PAGE`] rows
+    /// at a time in id order, so that no statement is long and none holds up a
+    /// write. With `resume`, a record id, the pass starts where that record
+    /// says and keeps it up to date. Returns the number of rows changed.
+    async fn erase_action_ids(
+        &self,
+        erased: &HashMap<Uuid, Arc<ErasureScope>>,
+        resume: Option<&str>,
+    ) -> Result<usize, DbError> {
+        let mut after = String::new();
+        if let Some(record) = resume {
+            let mut result = self
+                .db
+                .current()
+                .query(format!("SELECT VALUE resume_after FROM {record}"))
+                .await?
+                .check()?;
+            let saved: Vec<Option<String>> = result.take(0)?;
+            after = saved.into_iter().flatten().next().unwrap_or_default();
+        }
+        let mut changed = 0;
+        loop {
+            // The id is one this table returned, as in [`erased_accounts`].
+            let from = if after.is_empty() {
+                "audit_log".to_owned()
+            } else {
+                format!("audit_log:⟨{after}⟩>..")
+            };
+            let mut result = self
+                .db
+                .current()
+                .query(format!(
+                    "LET $page = (SELECT meta::id(id) AS record_id, tenant_id, \
+                         organization_id, action FROM {from} LIMIT {ACTION_PAGE}); \
+                     RETURN array::last($page).record_id; \
+                     RETURN $page[WHERE string::contains(action, '/')]"
+                ))
+                .await?
+                .check()?;
+            let Some(last) = result.take::<Option<String>>(1)? else {
+                break;
+            };
+            after = last;
+            let changes: Vec<ActionChange> = result
+                .take::<Vec<ActionRow>>(2)?
+                .into_iter()
+                .filter_map(|row| {
+                    action_without_ids(&row.action, |id| {
+                        erased.get(&id).is_some_and(|scope| scope.holds(&row))
+                    })
+                    .map(|action| ActionChange {
+                        record_id: row.record_id,
+                        action,
+                    })
+                })
+                .collect();
+            changed += changes.len();
+            let changes: Vec<surrealdb_types::Value> =
+                changes.into_iter().map(SurrealValue::into_value).collect();
+            if !changes.is_empty() {
+                retry_on_write_conflict(|| async {
+                    self.db
+                        .current()
+                        .query(
+                            "FOR $change IN $changes { \
+                                 UPDATE type::record('audit_log', $change.record_id) \
+                                     SET action = $change.action RETURN NONE; \
+                             }",
+                        )
+                        .bind(("changes", changes.clone()))
+                        .await?
+                        .check()
+                })
+                .await?;
+            }
+            if let Some(record) = resume {
+                self.db
+                    .current()
+                    .query(format!(
+                        "UPSERT {record} SET resume_after = $after RETURN NONE"
+                    ))
+                    .bind(("after", after.clone()))
+                    .await?
+                    .check()?;
+            }
+        }
+        // Done: a later run, if one is ever forced, reads the whole log again.
+        if let Some(record) = resume {
+            self.db
+                .current()
+                .query(format!("DELETE {record}"))
+                .await?
+                .check()?;
+        }
+        Ok(changed)
+    }
+
     /// The clean-up for one page of earlier erasures, tenant by tenant.
     async fn clear_page(&self, page: &[ErasedRow]) -> Result<(), DbError> {
         let mut by_tenant: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -915,6 +1114,8 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         //     `.unassigned` rows naming the user as grantee (#758 (e))
         // (g) metadata.account_id → nil UUID in `reactor.*` rows about a
         //     question whose sign-in or token was the user's (S5g-L3)
+        // (i) the user's id in the path a request row's action holds → nil UUID
+        //     (TA-65, [`SurrealAuditLogRepository::erase_action_ids`])
         //
         // NOTE: In SurrealDB in-memory engine (used by tests) the $auth context is not
         // set, so the permission check may be bypassed. The application-layer guard
@@ -1039,12 +1240,18 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
             .query(ERASE_GRANTEE_SQL.replace("{scope}", scope))
             .bind(("nil_uuid", nil_uuid.clone()))
             .bind(("tenant_ids", scope_tenant_ids.clone()))
-            .bind(("org_id", organization))
+            .bind(("org_id", organization.clone()))
             .bind(("user_id", user_id_str.clone()))
             .await
             .map_err(DbError::from)?
             .check()
             .map_err(|e| DbError::Migration(e.to_string()))?;
+
+        // The actions, over the same rows. Before the anonymization, like all
+        // of the above: a cut leaves the account due, and it all runs again.
+        let scope = Arc::new(ErasureScope::from((organization, scope_tenant_ids)));
+        self.erase_action_ids(&HashMap::from([(user_id, scope)]), None)
+            .await?;
 
         // Query 3: count entries that now have nil actor_id (as a proxy for rows updated).
         let mut count_result = self

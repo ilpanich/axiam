@@ -44,6 +44,7 @@ DEFINE FIELD IF NOT EXISTS locked_at ON TABLE _migration_lock TYPE datetime \
     DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS holder ON TABLE _migration_lock TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS expires ON TABLE _migration_lock TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS resume_after ON TABLE _migration_lock TYPE option<string>;
 ";
 
 struct Migration {
@@ -863,6 +864,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "audit_signature_chain",
         sql: SCHEMA_V166,
     },
+    Migration {
+        version: ERASED_ACTION_VERSION,
+        name: "erased_accounts_audit_actions",
+        sql: SCHEMA_V167,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -871,6 +877,9 @@ const EMAIL_KEY_VERSION: u32 = 154;
 /// The migration that records that the audit log's rows about accounts erased
 /// earlier have been cleaned up (TA-14).
 const ERASED_AUDIT_VERSION: u32 = 159;
+
+/// The migration that records that their ids have left the actions (TA-65).
+const ERASED_ACTION_VERSION: u32 = 167;
 
 // -----------------------------------------------------------------------
 // Schema v1 — initial table definitions
@@ -3253,6 +3262,9 @@ async fn apply_pending_migrations<C: Connection>(db: &Surreal<C>) -> Result<(), 
             }
             if migration.version == ERASED_AUDIT_VERSION {
                 crate::repository::clear_identifiers_of_erased(db).await?;
+            }
+            if migration.version == ERASED_ACTION_VERSION {
+                crate::repository::clear_action_ids_of_erased(db).await?;
             }
 
             // Wrap the schema DDL and the version-record CREATE in a single
@@ -7166,9 +7178,26 @@ DEFINE INDEX IF NOT EXISTS idx_audit_sig_chain_time ON TABLE audit_signature FIE
 DEFINE INDEX IF NOT EXISTS idx_audit_sig_scanned ON TABLE audit_signature FIELDS scanned_through;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v167 — TA-65: erased ids in the audit log's actions
+// -----------------------------------------------------------------------
+//
+// A data step like v159 (`repository::audit::clear_action_ids_of_erased`), run
+// before this is recorded. The statement changes nothing.
+const SCHEMA_V167: &str = "\
+DEFINE TABLE IF NOT EXISTS erasure_proof SCHEMAFULL;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TA-65 — v167 is the record of a data step and applies late.
+    #[test]
+    fn v167_is_additive() {
+        assert!(is_additive(SCHEMA_V167));
+        assert_eq!(SCHEMA_V167.matches(';').count(), 1);
+    }
 
     /// TA-25 — v166 adds optional fields and indexes only.
     #[test]
@@ -9947,8 +9976,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&166),
-            "v166 is the newest migration (TA-25: the optional fields of a signed batch in \
+            Some(&167),
+            "v167 is the newest migration (TA-65: the data step that takes erased account ids \
+             out of the audit log's actions; its statement is a no-op); \
+             v166 was (TA-25: the optional fields of a signed batch in \
              `audit_signature`, additive, no backfill); \
              v165 was (TA-61: the optional \
               `device_grant.replay_recorded_at`, additive, no backfill); \

@@ -2272,6 +2272,13 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
 - **CIBA hint limit.** An email address in `login_hint` is counted without regard to letter case, so `a@x` and `A@x`
   share one `AXIAM__RATE_LIMIT__BC_AUTHORIZE_PER_HINT` allowance. **Act** if a client or a test suite relied on the
   spellings being counted apart.
+- **Erased ids in audit actions.** An erasure now also replaces the person's id in the path that a request row's
+  `action` holds by the nil UUID, and the first start of 1.10.0 does so once for accounts erased before (schema
+  v167; signatures stay valid). That start reads the whole audit log once, if anyone was ever erased: measured
+  about 3 s per 100,000 rows (15 s for 500,000) against SurrealDB 4.1.5 on RocksDB, so some five minutes for ten
+  million. A start that is cut goes on where it stopped. Each later erasure reads the log once as well.
+  **Act** on a log of several million rows: allow for it in your startup probe (the shipped one allows ten
+  minutes), and stop 1.9.0 replicas first. Copies exported or forwarded earlier keep the ids.
 
 ### Who vouches for an email address
 

@@ -587,3 +587,33 @@ fn signatures_are_append_only_for_the_application() {
     }
     assert!(found.is_empty(), "{found:?}");
 }
+
+/// TA-65: the erasure takes the person's id out of a signed row's action, and
+/// the signature holds.
+#[tokio::test]
+async fn an_id_taken_out_of_a_signed_action_is_not_reported() {
+    let w = world().await;
+    let (chain, user) = (tenant(), Uuid::new_v4());
+    let id = w.row(chain, Utc::now() - Duration::hours(1)).await;
+    w.db.query("UPDATE audit_log SET action = $action")
+        .bind(("action", format!("GET /api/v1/users/{user}/roles")))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    assert_eq!(w.sign_at(Utc::now()).await, 1);
+
+    let audit = SurrealAuditLogRepository::new(w.db.clone());
+    audit
+        .pseudonymize_actor(chain.tenant_id, user, "p")
+        .await
+        .unwrap();
+
+    let after = audit.get_by_ids(chain.tenant_id, &[id]).await.unwrap();
+    assert_eq!(
+        after[0].action,
+        format!("GET /api/v1/users/{}/roles", Uuid::nil())
+    );
+    let out = w.verify(chain).await;
+    assert_eq!((named(&out), out.rows_verified), (vec![], 1));
+}

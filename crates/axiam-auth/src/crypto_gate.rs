@@ -49,6 +49,23 @@ pub async fn acquire_hash_permit(
     }
 }
 
+/// The semaphore and its wait, for a callee that must take its own permit
+/// around the hash work alone and not around what it reads first.
+#[derive(Clone, Copy)]
+pub struct HashGate<'a> {
+    /// The process-wide hash semaphore.
+    pub semaphore: &'a Semaphore,
+    /// How long to wait for a permit.
+    pub wait: Duration,
+}
+
+impl<'a> HashGate<'a> {
+    /// As [`acquire_hash_permit`].
+    pub async fn acquire(self) -> AxiamResult<SemaphorePermit<'a>> {
+        acquire_hash_permit(self.semaphore, self.wait).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

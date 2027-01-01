@@ -6,14 +6,22 @@
 
 mod support;
 
+use std::sync::Arc;
+
+use axiam_core::error::AxiamResult;
 use axiam_core::models::audit::{ActorType, AuditLogEntry, AuditOutcome};
-use axiam_core::models::pgp_key::{CreatePgpKey, PgpKeyAlgorithm, PgpKeyPurpose};
+use axiam_core::models::pgp_key::{
+    CreatePgpKey, PgpKey, PgpKeyAlgorithm, PgpKeyPurpose, StorePgpKey,
+};
+use axiam_core::repository::{PaginatedResult, Pagination, PgpKeyRepository};
 use axiam_db::repository::SurrealPgpKeyRepository;
 use axiam_pki::ca::PkiConfig;
 use axiam_pki::pgp::PgpService;
 use chrono::Utc;
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
+use tokio::sync::{Notify, Semaphore};
+use uuid::Uuid;
 
 type TestDb = surrealdb::engine::local::Db;
 
@@ -573,4 +581,55 @@ async fn the_registry_names_the_encryption_of_an_export() {
         other => panic!("{other:?} is not in the registry"),
     };
     assert_eq!(find("pgp-encryption").unwrap().allowed, [content]);
+}
+
+/// A PGP key store whose write is never answered.
+struct StalledStore(Arc<Notify>);
+
+impl PgpKeyRepository for StalledStore {
+    async fn create(&self, _input: StorePgpKey) -> AxiamResult<PgpKey> {
+        self.0.notify_one();
+        std::future::pending().await
+    }
+    async fn get_by_id(&self, _tenant_id: Uuid, _id: Uuid) -> AxiamResult<PgpKey> {
+        unimplemented!()
+    }
+    async fn get_signing_key(&self, _tenant_id: Uuid) -> AxiamResult<PgpKey> {
+        unimplemented!()
+    }
+    async fn revoke(&self, _tenant_id: Uuid, _id: Uuid) -> AxiamResult<()> {
+        unimplemented!()
+    }
+    async fn list(
+        &self,
+        _tenant_id: Uuid,
+        _pagination: Pagination,
+    ) -> AxiamResult<PaginatedResult<PgpKey>> {
+        unimplemented!()
+    }
+}
+
+/// F-06: the permit is for the key generation, not for the write after it.
+#[tokio::test]
+async fn no_permit_is_held_while_a_pgp_key_is_written() {
+    let permits = Arc::new(Semaphore::new(1));
+    let reached = Arc::new(Notify::new());
+    let svc = PgpService::new(
+        StalledStore(reached.clone()),
+        test_pki_config(),
+        permits.clone(),
+    );
+    let call = svc.generate(CreatePgpKey {
+        tenant_id: Uuid::new_v4(),
+        name: "Signing Key".into(),
+        email: "signer@axiam.dev".into(),
+        algorithm: PgpKeyAlgorithm::Ed25519,
+        purpose: PgpKeyPurpose::AuditSigning,
+    });
+    tokio::pin!(call);
+    tokio::select! {
+        answer = &mut call => panic!("{}", answer.is_ok()),
+        () = reached.notified() => {}
+    }
+    assert_eq!(permits.available_permits(), 1);
 }

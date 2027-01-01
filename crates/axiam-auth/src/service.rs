@@ -26,7 +26,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 
 use crate::config::AuthConfig;
-use crate::crypto_gate::acquire_hash_permit;
+use crate::crypto_gate::{HashGate, acquire_hash_permit};
 use crate::error::AuthError;
 use crate::open_questions::{OpenQuestions, Place, Purpose, TokenPlace, Turn};
 use crate::password::PasswordVerdict;
@@ -680,6 +680,9 @@ impl<
             .await
             .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
             .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        // F-06: the permits are the whole process's. Never hold one across the
+        // datastore or a tenant's reactor.
+        drop(permit);
 
         if !verdict.is_match() {
             self.record_failed_login(input.tenant_id, &user, input.lockout_policy.as_ref())
@@ -700,7 +703,6 @@ impl<
             .await?;
         // CA-02: after everything that may refuse the sign-in, see
         // `upgrade_after_sign_in`.
-        drop(permit);
         if verdict == PasswordVerdict::MatchNeedsUpgrade {
             password::upgrade_after_sign_in(
                 &self.user_repo,
@@ -2576,13 +2578,12 @@ impl<
         }
 
         // 1. Verify current password — CPU-bound, run in spawn_blocking behind semaphore (CQ-B02).
-        //    B1: bounded acquire — held for the whole change_password call so the SEC-028
-        //    same-password check and the history verify reuse this single permit.
-        let _permit = acquire_hash_permit(
-            &self.crypto_semaphore,
-            std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
-        )
-        .await?;
+        //    B1: bounded acquire. F-06: each permit here ends with its hash work.
+        let gate = HashGate {
+            semaphore: &self.crypto_semaphore,
+            wait: std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
+        };
+        let permit = gate.acquire().await?;
         let pw_owned = current_password.to_string();
         let hash_owned = user.password_hash.clone();
         let peppers = self.config.peppers();
@@ -2590,6 +2591,7 @@ impl<
             .await
             .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
             .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        drop(permit);
 
         if !verdict.is_match() {
             self.record_failed_login(tenant_id, &user, lockout_policy)
@@ -2611,14 +2613,18 @@ impl<
 
         // 1b. SEC-028: Block reset to current password — reject if new password
         //     matches the stored hash. Runs in spawn_blocking (CPU-bound Argon2).
+        //     After the admission above, so that a refused right guess costs no
+        //     more hashing than a wrong one.
         let new_pw_owned = new_password.to_string();
         let current_hash_owned = user.password_hash.clone();
         let peppers = self.config.peppers();
+        let permit = gate.acquire().await?;
         let same =
             tokio::task::spawn_blocking(move || peppers.verify(&new_pw_owned, &current_hash_owned))
                 .await
                 .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
                 .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        drop(permit);
         if same.is_match() {
             return Err(AuthError::PasswordReusedCurrent.into());
         }
@@ -2632,6 +2638,7 @@ impl<
             user_id,
             history_repo,
             http_client,
+            gate,
         )
         .await?;
 
@@ -2642,7 +2649,9 @@ impl<
         }
 
         // 3. Hash new password.
+        let permit = gate.acquire().await?;
         let new_hash = self.config.peppers().hash(new_password)?;
+        drop(permit);
 
         // 4. Store old password in history before overwriting.
         history_repo

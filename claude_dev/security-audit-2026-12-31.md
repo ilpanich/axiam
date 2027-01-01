@@ -376,6 +376,10 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-04 — Do not hold the Argon2 permit while waiting
 
+> **EXECUTED** 2026-12-31. The permit now ends with the hash work: password sign-in (before the lockout write and both reactor hooks), password change (also before the breached-password request), `confirm_reset` (`check_history` takes its own permit, through `HashGate`, after it has read the history), gRPC `ValidateCredentials` for a refused name, and CA (root, intermediate, signed CSR) and OpenPGP key generation (before the custodian and the row).
+> Failed before, each with 0 free permits instead of 1: `no_hash_permit_is_held_while_a_reactor_is_asked`; `a_password_change_holds_no_permit_during_the_breach_check`; `a_password_reset_holds_no_permit_during_the_breach_check`; `no_hash_permit_is_held_while_an_unknown_name_is_audited`; `no_permit_is_held_while_a_ca_row_is_written`; `no_permit_is_held_while_a_pgp_key_is_written`.
+> Not foreseen: the gRPC refusal and the four PKI holders; the history read inside the policy evaluation; a password change now takes up to four permits in turn, so it can answer 503 at a later step, still before the password is written.
+
 **Origin:** F-06. **Where:** axiam. **Size:** S. **Model:** Sonnet (one statement moves; the test is described).
 
 **Do:** Drop the permit directly after the hash work, before the reactor hooks and the datastore. Release it around the breached-password request in `change_password_reporting_revocation` and `confirm_reset`. Amend T-571.

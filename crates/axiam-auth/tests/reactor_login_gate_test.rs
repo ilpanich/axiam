@@ -131,6 +131,14 @@ struct Fixture {
 }
 
 async fn fixture(gate: SharedReactorGate, mfa_enabled: bool) -> Fixture {
+    fixture_with_permits(gate, mfa_enabled, Arc::new(tokio::sync::Semaphore::new(4))).await
+}
+
+async fn fixture_with_permits(
+    gate: SharedReactorGate,
+    mfa_enabled: bool,
+    permits: Arc<tokio::sync::Semaphore>,
+) -> Fixture {
     let db = Surreal::new::<Mem>(()).await.unwrap();
     db.use_ns("test").use_db("test").await.unwrap();
     axiam_db::run_migrations(&db).await.unwrap();
@@ -184,7 +192,7 @@ async fn fixture(gate: SharedReactorGate, mfa_enabled: bool) -> Fixture {
         SurrealFederationLinkRepository::new(db.clone()),
         SurrealRefreshTokenRepository::new(db.clone()),
         test_config(),
-        Arc::new(tokio::sync::Semaphore::new(4)),
+        permits,
     )
     .with_reactor_gate(gate);
 
@@ -391,4 +399,57 @@ async fn an_allowing_reactor_does_not_waive_the_tenant_mfa_policy() {
         f.svc.login(input).await.unwrap(),
         LoginResult::MfaSetupRequired(_)
     ));
+}
+
+// ---------------------------------------------------------------------------
+// F-06 — the hash permit is not held while a reactor is asked
+// ---------------------------------------------------------------------------
+
+/// A gate that does not answer `login.post_auth` until it is released.
+struct HeldGate {
+    asked: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl DynReactorGate for HeldGate {
+    fn intercept_dyn<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        event: &'static str,
+        _payload: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ReactorOutcome> + Send + 'a>> {
+        Box::pin(async move {
+            if event == "login.post_auth" {
+                self.asked.notify_one();
+                self.release.notified().await;
+            }
+            ReactorOutcome::Allow
+        })
+    }
+
+    fn can_dispatch_dyn(&self) -> bool {
+        true
+    }
+}
+
+/// The permits are the whole process's: one tenant's slow reactor must not
+/// hold one, or it denies every other tenant's sign-in.
+#[tokio::test]
+async fn no_hash_permit_is_held_while_a_reactor_is_asked() {
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let permits = Arc::new(tokio::sync::Semaphore::new(1));
+    let gate = Arc::new(HeldGate {
+        asked: asked.clone(),
+        release: release.clone(),
+    });
+    let f = fixture_with_permits(gate, false, permits.clone()).await;
+
+    let (result, ()) = tokio::join!(f.svc.login(login(&f)), async {
+        asked.notified().await;
+        let free = permits.available_permits();
+        release.notify_one();
+        assert_eq!(free, 1, "the permit is still held while the reactor waits");
+    });
+    assert!(matches!(result, Ok(LoginResult::Success(_))));
 }

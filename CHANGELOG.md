@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A password sign-in no longer holds one of the process-wide password-hashing permits while a tenant's reactor
+  answers. A few sign-ins of one tenant with a slow or absent reactor took every permit, so password sign-ins,
+  changes and resets of all tenants answered `503`. A password change or reset, gRPC `ValidateCredentials` and CA
+  and OpenPGP key generation likewise release the permit before they wait for the database, the key store or the
+  breached-password service.
 - The gRPC listener no longer collects the body of a refused call in memory. It read that body to its end, for
   callers without a token and over their rate limit too, so whoever reached the port could fill the server's
   memory. It now discards at most 64 KiB of it, for at most one second, answers and resets the stream. A client

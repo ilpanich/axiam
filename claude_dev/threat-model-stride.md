@@ -997,6 +997,8 @@ Since T-551 a reactor is asked about each console sign-in and refresh, and the r
 
 > Mitigated 2026-12-27 (hardening round after the audit of 2026-12-16, `claude_dev/security-next-round-plan.md`; model 2.50.0, ilpanich/axiam#1094, H-152, S5g). **Few questions per account.** At most four about sign-ins and four about refreshes are open per account and process; more are refused, under `fail_open` too. A second refresh with the same token does not ask: it waits for the first, six seconds at most, with four waiting at most. Tests: `first_party_pre_issue_test`, `refresh_roundtrip_budget_test`. Residual: the bounds are per process, so they multiply with the replicas.
 
+> **Amended 2026-12-31 (third security audit, `claude_dev/security-audit-2026-12-31.md`, F-06).** **Waiting for an answer holds no hash permit.** A password sign-in kept one of the process-wide Argon2 permits while the tenant's `login.post_auth` and `token.pre_issue` reactors answered, so a few sign-ins of one tenant with a slow or absent reactor made every other tenant's password work answer 503. The permit now covers the hash work alone: it is released before the reactor and the datastore at sign-in, password change, password reset, gRPC `ValidateCredentials` and CA and OpenPGP key generation, and before the breached-password lookup. Tests: `no_hash_permit_is_held_while_a_reactor_is_asked`, `hash_permit_breach_check_test`, `grpc_hash_permit_test`, `no_permit_is_held_while_a_ca_row_is_written`, `no_permit_is_held_while_a_pgp_key_is_written`.
+
 </details>
 
 ### 5.3 OAuth2 / OIDC authorization server

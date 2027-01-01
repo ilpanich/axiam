@@ -15,6 +15,7 @@ use axiam_core::repository::PasswordHistoryRepository;
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
+use crate::crypto_gate::HashGate;
 use crate::password::{PasswordVerdict, Peppers};
 
 // -----------------------------------------------------------------------
@@ -247,7 +248,8 @@ pub async fn check_hibp(
 /// history.
 ///
 /// For each stored historical hash, we use Argon2id verification.
-/// If `history_count` is 0, no check is performed.
+/// If `history_count` is 0, no check is performed. The permit of `gate` is
+/// taken once the history has been read, for the verifies alone.
 pub async fn check_history<R: PasswordHistoryRepository>(
     password: &str,
     peppers: &Peppers,
@@ -255,6 +257,7 @@ pub async fn check_history<R: PasswordHistoryRepository>(
     user_id: Uuid,
     history_count: u32,
     repo: &R,
+    gate: HashGate<'_>,
 ) -> AxiamResult<Vec<PolicyViolation>> {
     if history_count == 0 {
         return Ok(Vec::new());
@@ -262,6 +265,7 @@ pub async fn check_history<R: PasswordHistoryRepository>(
 
     let entries = repo.get_recent(tenant_id, user_id, history_count).await?;
 
+    let _permit = gate.acquire().await?;
     let mut violations = Vec::new();
     for (idx, entry) in entries.iter().enumerate() {
         // CPU-bound Argon2 verify runs in spawn_blocking (CQ-B02).
@@ -307,7 +311,9 @@ pub async fn check_history<R: PasswordHistoryRepository>(
 ///
 /// Runs complexity checks (sync), then history + HIBP checks (async).
 /// The `http_client` is `Option` so that callers can skip HIBP
-/// (e.g., in unit tests or when the feature is disabled).
+/// (e.g., in unit tests or when the feature is disabled). Takes its own hash
+/// permit: the caller must not hold one.
+#[allow(clippy::too_many_arguments)]
 pub async fn evaluate_password<R: PasswordHistoryRepository>(
     password: &str,
     peppers: &Peppers,
@@ -316,6 +322,7 @@ pub async fn evaluate_password<R: PasswordHistoryRepository>(
     user_id: Uuid,
     history_repo: &R,
     http_client: Option<&reqwest::Client>,
+    gate: HashGate<'_>,
 ) -> AxiamResult<PolicyCheckResult> {
     let mut violations = check_complexity(password, policy);
 
@@ -335,6 +342,7 @@ pub async fn evaluate_password<R: PasswordHistoryRepository>(
             user_id,
             policy.password_history_count,
             history_repo,
+            gate,
         )
         .await?;
         violations.extend(history_violations);
@@ -620,6 +628,14 @@ mod tests {
         use axiam_db::SurrealPasswordHistoryRepository;
         use axiam_db::run_migrations;
 
+        fn free_gate() -> HashGate<'static> {
+            static PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            HashGate {
+                semaphore: &PERMITS,
+                wait: std::time::Duration::from_secs(5),
+            }
+        }
+
         async fn setup_db() -> SurrealPasswordHistoryRepository<surrealdb::engine::local::Db> {
             let db = surrealdb::Surreal::new::<surrealdb::engine::local::Mem>(())
                 .await
@@ -660,6 +676,7 @@ mod tests {
                 user_id,
                 5,
                 &repo,
+                free_gate(),
             )
             .await
             .unwrap();
@@ -692,6 +709,7 @@ mod tests {
                 user_id,
                 5,
                 &repo,
+                free_gate(),
             )
             .await
             .unwrap();
@@ -723,6 +741,7 @@ mod tests {
                 user_id,
                 5,
                 &repo,
+                free_gate(),
             )
             .await
             .unwrap();
@@ -756,6 +775,7 @@ mod tests {
                 user_id,
                 0,
                 &repo,
+                free_gate(),
             )
             .await
             .unwrap();
@@ -792,6 +812,7 @@ mod tests {
                 user_id,
                 &repo,
                 None,
+                free_gate(),
             )
             .await
             .unwrap();
@@ -835,6 +856,7 @@ mod tests {
                 user_id,
                 &repo,
                 None,
+                free_gate(),
             )
             .await
             .unwrap();
@@ -876,6 +898,7 @@ mod tests {
                 user_id,
                 &repo,
                 Some(&client),
+                free_gate(),
             )
             .await
             .unwrap();

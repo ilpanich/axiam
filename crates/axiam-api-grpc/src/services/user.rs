@@ -557,6 +557,8 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
             tokio::task::spawn_blocking(move || password::equalising_dummy_verify(&peppers))
                 .await
                 .map_err(|e| Status::internal(format!("spawn_blocking join error: {e}")))?;
+            // F-06: nothing below is hash work.
+            drop(_permit);
             // S2-R1: a locked account costs the write a wrong password costs
             // an unlocked one, so that an account that is never locked, having
             // no password of its own, does not stand out past the threshold.

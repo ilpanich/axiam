@@ -16,7 +16,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::crypto_gate::acquire_hash_permit;
+use crate::crypto_gate::{HashGate, acquire_hash_permit};
 use crate::error::AuthError;
 use crate::password::{self, Peppers};
 use crate::policy::{PolicyCheckResult, evaluate_password};
@@ -433,33 +433,23 @@ where
         }
 
         // Evaluate password policy, including the password_history_count
-        // check (which performs its own CPU-bound Argon2 verifies against
-        // recent history entries) and the HIBP breach check when the
-        // policy has it enabled and a client is provided. Held under the
-        // crypto_semaphore for the duration of the call so the history
-        // check's Argon2 work is CPU-isolated like every other crypto
-        // call site (A3) — `confirm_reset` previously performed this work
-        // fully ungated.
-        let check: PolicyCheckResult = {
-            // B1: bounded acquire — held for the duration of the policy
-            // evaluation so the history check's Argon2 verifies run under one
-            // permit; 503 backpressure on timeout.
-            let _permit = acquire_hash_permit(
-                &self.crypto_semaphore,
-                std::time::Duration::from_secs(self.hash_acquire_timeout_secs),
-            )
-            .await?;
-            evaluate_password(
-                new_password,
-                peppers,
-                policy,
-                tenant_id,
-                user.id,
-                &self.history_repo,
-                http_client,
-            )
-            .await?
-        };
+        // check and the HIBP breach check when the policy has it enabled and a
+        // client is provided. The evaluation takes a hash permit for the
+        // history verifies alone (F-06).
+        let check: PolicyCheckResult = evaluate_password(
+            new_password,
+            peppers,
+            policy,
+            tenant_id,
+            user.id,
+            &self.history_repo,
+            http_client,
+            HashGate {
+                semaphore: &self.crypto_semaphore,
+                wait: std::time::Duration::from_secs(self.hash_acquire_timeout_secs),
+            },
+        )
+        .await?;
 
         if !check.is_ok() {
             return Err(AxiamError::Validation {

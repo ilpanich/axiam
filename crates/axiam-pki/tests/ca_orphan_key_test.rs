@@ -10,7 +10,8 @@ use axiam_core::ca_keys::CaKeyCustody;
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::certificate::{
     CaCertificate, CaKeyMove, CaVaultForwardCandidate, CreateCaCertificate, CreateIntermediateCa,
-    ImportCaCertificate, KeyAlgorithm, RevocationStamp, RevokedCertificate, StoreCaCertificate,
+    ImportCaCertificate, KeyAlgorithm, RevocationStamp, RevokedCertificate, SignIntermediateCsr,
+    StoreCaCertificate,
 };
 use axiam_core::repository::{CaCertificateRepository, PaginatedResult, Pagination};
 use axiam_db::repository::SurrealCaCertificateRepository;
@@ -41,12 +42,15 @@ enum Row {
     /// Written; a later move to another custodian is reported as failed and
     /// arrives after all, just before the lease is given back.
     MovedLate,
+    /// The write is never answered.
+    Stalled,
 }
 
 struct Repo {
     inner: SurrealCaCertificateRepository<Db>,
     row: Row,
     late_move: std::sync::Mutex<Option<CaKeyMove>>,
+    stalled: Arc<tokio::sync::Notify>,
 }
 
 impl CaCertificateRepository for Repo {
@@ -61,6 +65,10 @@ impl CaCertificateRepository for Repo {
             Row::WrittenThenRefused => {
                 self.inner.create(input).await?;
                 Err(refused())
+            }
+            Row::Stalled => {
+                self.stalled.notify_one();
+                std::future::pending().await
             }
         }
     }
@@ -281,6 +289,18 @@ fn service(
     default: CaKeyCustody,
     row: Row,
 ) -> CaService<Repo> {
+    let permits = Arc::new(tokio::sync::Semaphore::new(2));
+    service_with(db, server, default, row, permits, Arc::default())
+}
+
+fn service_with(
+    db: &Surreal<Db>,
+    server: &MockServer,
+    default: CaKeyCustody,
+    row: Row,
+    permits: Arc<tokio::sync::Semaphore>,
+    stalled: Arc<tokio::sync::Notify>,
+) -> CaService<Repo> {
     let vault = VaultCaKeyStore::new(VaultCaKeyConfig {
         address: server.uri(),
         token: Uuid::new_v4().to_string(),
@@ -301,12 +321,13 @@ fn service(
             inner: SurrealCaCertificateRepository::new(db.clone()),
             row,
             late_move: std::sync::Mutex::new(None),
+            stalled,
         },
         PkiConfig {
             encryption_key: Some(support::test_key()),
             ..Default::default()
         },
-        Arc::new(tokio::sync::Semaphore::new(2)),
+        permits,
         Arc::new(custodians),
     )
 }
@@ -456,4 +477,70 @@ async fn a_migrated_key_stays_while_its_row_may_still_move() {
     let (written, deleted) = written_and_deleted(&server).await;
     assert_eq!(written.len(), 1);
     assert!(deleted.is_empty(), "the row names this copy");
+}
+
+/// F-06: the permit is for the key generation and signing, not for the wait
+/// until the row is written.
+#[tokio::test]
+async fn no_permit_is_held_while_a_ca_row_is_written() {
+    let (db, server) = (database().await, vault(204).await);
+    let organization_id = Uuid::new_v4();
+    let parent = service(&db, &server, CaKeyCustody::Database, Row::Written)
+        .generate(new_ca(organization_id))
+        .await
+        .unwrap();
+    let (tenant_id, parent_ca_id) = (Uuid::new_v4(), parent.certificate.id);
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let mut csr = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    csr.distinguished_name
+        .push(rcgen::DnType::CommonName, "Own Key CA");
+    let csr_pem = csr.serialize_request(&key).unwrap().pem().unwrap();
+
+    for door in ["root", "intermediate", "csr"] {
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let stalled = Arc::new(tokio::sync::Notify::new());
+        let svc = service_with(
+            &db,
+            &server,
+            CaKeyCustody::Database,
+            Row::Stalled,
+            permits.clone(),
+            stalled.clone(),
+        );
+        let call = async {
+            match door {
+                "root" => svc.generate(new_ca(organization_id)).await.map(drop),
+                "intermediate" => svc
+                    .generate_intermediate(CreateIntermediateCa {
+                        organization_id,
+                        tenant_id,
+                        parent_ca_id,
+                        subject: "Stalled Intermediate".into(),
+                        key_algorithm: KeyAlgorithm::Ed25519,
+                        validity_days: 30,
+                    })
+                    .await
+                    .map(drop),
+                _ => svc
+                    .sign_intermediate_csr(
+                        SignIntermediateCsr {
+                            organization_id,
+                            tenant_id,
+                            parent_ca_id,
+                            csr_pem: csr_pem.clone(),
+                            validity_days: 30,
+                        },
+                        &Default::default(),
+                    )
+                    .await
+                    .map(drop),
+            }
+        };
+        tokio::pin!(call);
+        tokio::select! {
+            answer = &mut call => panic!("{door}: {answer:?}"),
+            () = stalled.notified() => {}
+        }
+        assert_eq!(permits.available_permits(), 1, "{door}");
+    }
 }

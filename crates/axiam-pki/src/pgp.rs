@@ -101,6 +101,7 @@ impl<R: PgpKeyRepository> PgpService<R> {
             )
             .await
             .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
+        drop(_permit);
 
         // Encrypt private key for storage (only for AuditSigning).
         // Encryption key must be present for non-export keys (SEC-012).

@@ -216,6 +216,7 @@ impl<R: CaCertificateRepository> CaService<R> {
             })
             .await
             .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
+        drop(_permit);
 
         let stored = store
             .store(
@@ -636,6 +637,7 @@ impl<R: CaCertificateRepository> CaService<R> {
             })
             .await
             .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
+        drop(_permit);
 
         // `import_ca` rather than `store`, because the certificate and the key
         // are both in hand and a custodian that is itself a PKI takes them
@@ -828,6 +830,7 @@ impl<R: CaCertificateRepository> CaService<R> {
             })
             .await
             .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))??;
+        drop(_permit);
 
         // Read back out of the certificate that was produced: the key algorithm
         // is the CSR's, not anything the caller stated, and the row must say

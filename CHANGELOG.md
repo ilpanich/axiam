@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Mail templates and address classes (TA-35).** A save of a mail template that carries a link now
+  refuses event handler attributes, links other than `https`, `http` and `mailto`, and `{{action_url}}`
+  in text that a comment or an inline tag joins to something else; stored templates are still sent.
+  `5f00::/16` is no longer treated as a global address, and a webhook URL is checked at the save by the
+  delivery guard's own address rule, which also lets a host in `AXIAM__PKI__SSRF_ALLOWED_HOSTS` be saved.
 - An Art. 17 erasure left the erased account's id in the `action` of request rows, where the path names it, so the
   rows stayed linked to each other and to the pseudonym. Such a path segment is now made the nil UUID, and the
   upgrade does so once for accounts erased before (schema v167). Signatures over the audit log stay valid.

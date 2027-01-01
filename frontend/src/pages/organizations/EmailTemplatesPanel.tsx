@@ -177,9 +177,10 @@ function TemplateEditor({
             ))}
             In the HTML body it must be the whole address of a link:{" "}
             <code>{'<a href="{{action_url}}">'}</code>. As text it needs a space, a
-            tag or a line break on both sides. Forms, and styles that load something
-            (<code>url()</code>, <code>@font-face</code>), are refused; an{" "}
-            <code>{"<img>"}</code> is not.
+            line break or a block element on both sides. Forms, event handlers, links
+            other than <code>https</code>, <code>http</code> and <code>mailto</code>, and
+            styles that load something (<code>url()</code>, <code>@font-face</code>), are
+            refused; an <code>{"<img>"}</code> is not.
           </p>
         )}
       </div>

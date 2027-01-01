@@ -2342,6 +2342,7 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   that loses five times in a row to other updates of it answers `503`; send it again. At `/oauth2/token` a wrong client
   credential is now answered before a replayed DPoP proof. Adds schema v169. **Act** if something of yours removes
   second factors in parallel: the last one is always refused, and MFA is switched off only by `reset-mfa`.
+- **Mail templates, webhook URLs and `5f00::/16`.** A save of a mail template that carries a link refuses event handler attributes, links other than `https`, `http` and `mailto`, and `{{action_url}}` in text with only a comment or an inline tag between it and other text. Templates stored before the upgrade are still sent and are refused only at their next save. A webhook URL that is an address literal is now checked by the delivery guard's rule, so more special-purpose addresses are refused, and `5f00::/16` counts as not global for every outbound connection. **Act** if you keep templates in automation (re-save them to see that they pass), or if a receiver is reached at a `5f00::/16` address (list its host in `AXIAM__PKI__SSRF_ALLOWED_HOSTS`).
 
 ### Who vouches for an email address
 

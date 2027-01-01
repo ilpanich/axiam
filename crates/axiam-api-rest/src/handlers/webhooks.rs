@@ -8,6 +8,7 @@ use axiam_core::error::AxiamError;
 use axiam_core::id::new_id;
 use axiam_core::models::webhook::{CreateWebhook, RetryPolicy, UpdateWebhook, Webhook};
 use axiam_core::repository::{PaginatedResult, Pagination, WebhookRepository};
+use axiam_federation::ssrf;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use surrealdb::Connection;
@@ -431,7 +432,10 @@ fn validation_err(msg: impl Into<String>) -> AxiamApiError {
     .into()
 }
 
-/// Validate a webhook URL: must be a valid HTTPS URL pointing to a public host.
+/// Validate a webhook URL: must be a valid HTTPS URL that delivery could reach.
+///
+/// An address literal is judged by the delivery guard's own rule. A name is not
+/// resolved here; the guard does that at every delivery.
 fn validate_webhook_url(url: &str) -> Result<(), AxiamApiError> {
     let parsed: url::Url = url
         .parse()
@@ -441,28 +445,29 @@ fn validate_webhook_url(url: &str) -> Result<(), AxiamApiError> {
         return Err(validation_err("url must use the https scheme"));
     }
 
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| validation_err("url must contain a host"))?;
+    let (Some(host), Some(host_str)) = (parsed.host(), parsed.host_str()) else {
+        return Err(validation_err("url must contain a host"));
+    };
+    let port = parsed.port_or_known_default().unwrap_or(443);
 
-    // Block private/internal IP ranges (SSRF protection).
-    if let Ok(ip) = host.parse::<IpAddr>()
-        && !is_global_ip(ip)
-    {
-        return Err(validation_err(
-            "url must not point to a private or loopback address",
-        ));
-    }
-
-    // Block common internal hostnames.
-    let lower = host.to_lowercase();
-    if lower == "localhost" || lower.ends_with(".local") || lower.ends_with(".internal") {
-        return Err(validation_err(
-            "url must not point to a local or internal host",
-        ));
-    }
-
-    Ok(())
+    let ip = match host {
+        url::Host::Ipv4(ip) => IpAddr::V4(ip),
+        url::Host::Ipv6(ip) => IpAddr::V6(ip),
+        url::Host::Domain(name) => {
+            // Block common internal hostnames, unless the operator named this one.
+            let lower = name.to_ascii_lowercase();
+            let local =
+                lower == "localhost" || lower.ends_with(".local") || lower.ends_with(".internal");
+            if local && !ssrf::is_allowlisted(name, port) {
+                return Err(validation_err(
+                    "url must not point to a local or internal host",
+                ));
+            }
+            return Ok(());
+        }
+    };
+    ssrf::check_literal(host_str, port, ip)
+        .map_err(|_| validation_err("url must not point to a private or loopback address"))
 }
 
 /// Validate that the events list is non-empty.
@@ -491,30 +496,61 @@ fn validate_retry_policy(rp: &RetryPolicy) -> Result<(), AxiamApiError> {
     Ok(())
 }
 
-/// Returns `true` if the IP address is globally routable (not private,
-/// loopback, link-local, or other reserved range).
-fn is_global_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            !(v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                // 100.64.0.0/10 (Carrier-grade NAT)
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // One list for the whole process: it can be installed only once.
+    fn list_hosts() {
+        ssrf::set_allowed_hosts(
+            [
+                "listed.internal",
+                "10.9.8.7",
+                "198.18.0.9:8443",
+                "169.254.169.254",
+            ]
+            .map(str::to_owned),
+        );
+    }
+
+    /// Nothing an operator's `AXIAM__PKI__SSRF_ALLOWED_HOSTS` lets delivery
+    /// reach is refused at the save.
+    #[test]
+    fn a_webhook_url_delivery_could_reach_is_accepted() {
+        list_hosts();
+        for ok in [
+            "https://example.com/hook",
+            "https://93.184.215.14/hook",
+            "https://[2606:4700::1111]/hook",
+            "https://listed.internal/hook",
+            "https://10.9.8.7/hook",
+            "https://198.18.0.9:8443/hook",
+        ] {
+            assert!(validate_webhook_url(ok).is_ok(), "{ok}");
         }
-        IpAddr::V6(v6) => {
-            // Check IPv4-mapped IPv6 addresses (::ffff:x.x.x.x)
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_global_ip(IpAddr::V4(mapped));
-            }
-            !v6.is_loopback()
-                && !v6.is_unspecified()
-                // Unique local (fc00::/7)
-                && (v6.segments()[0] & 0xFE00) != 0xFC00
-                // Link-local (fe80::/10)
-                && (v6.segments()[0] & 0xFFC0) != 0xFE80
+    }
+
+    /// A literal is held to the delivery guard's own address rule.
+    #[test]
+    fn a_webhook_url_delivery_would_refuse_is_refused() {
+        list_hosts();
+        for bad in [
+            "https://192.0.2.1/hook",
+            "https://224.0.0.1/hook",
+            "https://240.0.0.1/hook",
+            "https://0.1.2.3/hook",
+            "https://168.63.129.16/hook",
+            "https://[::1]/hook",
+            "https://[fd00::1]/hook",
+            "https://[2001:db8::1]/hook",
+            "https://[5f00::1]/hook",
+            "https://10.9.8.6/hook",
+            "https://198.18.0.9/hook",
+            "https://169.254.169.254/hook",
+            "https://other.internal/hook",
+            "https://localhost/hook",
+        ] {
+            assert!(validate_webhook_url(bad).is_err(), "{bad}");
         }
     }
 }

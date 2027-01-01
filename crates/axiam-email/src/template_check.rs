@@ -8,7 +8,8 @@
 //! * a mail whose built-in text carries a link still carries it;
 //! * the link, which holds a single-use secret, is followed only when the
 //!   reader chooses to: nowhere in the HTML can opening the mail send it
-//!   anywhere else.
+//!   anywhere else. Such a mail also carries no event handler and no link of
+//!   another scheme than `https`, `http` or `mailto`.
 //!
 //! The HTML check is not an HTML parser. It reads a small, strict subset and
 //! refuses whatever it cannot classify, so that no difference between its
@@ -61,6 +62,56 @@ const REFUSED_ELEMENTS: &[&str] = &[
     "textarea",
     "xmp",
 ];
+
+/// Elements that separate the text before them from the text after them in every
+/// client. Any other tag, like a comment, may leave the two joined.
+const BLOCK_ELEMENTS: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "body",
+    "br",
+    "caption",
+    "center",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hr",
+    "html",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "ul",
+];
+
+/// The schemes a link written in the template may use.
+const LINK_SCHEMES: &[&str] = &["https", "http", "mailto"];
 
 /// The placeholders a mail of `kind` is really given: the recipient's
 /// identity, which the mail consumer adds to every mail, and the keys the
@@ -325,19 +376,49 @@ const STYLE_RULE: &str = "a <style> block or style attribute must not load anyth
                           backslash or, in a block, an attribute selector; in an attribute only \
                           quotes and & may be written as character references";
 
-/// Walks the HTML of a mail that carries a link. `Ok(true)` when some `<a>`
+/// Whether the `href` as written has an allowed scheme, or none.
+///
+/// Nothing is decoded: a character reference where the scheme would be is
+/// refused, as is a placeholder there, whose value could name any scheme. A
+/// control character or blank inside the scheme makes it none of the allowed.
+fn has_allowed_scheme(href: &str) -> bool {
+    let href = href.trim_ascii();
+    let end = href.find([':', '/', '?', '#', '&']).unwrap_or(href.len());
+    let (head, tail) = href.split_at(end);
+    match tail.chars().next() {
+        Some(':') => LINK_SCHEMES.iter().any(|s| head.eq_ignore_ascii_case(s)),
+        Some('&') => false,
+        _ => !head.contains("{{"),
+    }
+}
+
+/// Checks the HTML of a mail that carries a link. `Ok(true)` when some `<a>`
 /// has `{{action_url}}` as its whole `href`.
+///
+/// The text is judged as it reads once comments and inline tags are gone, twice:
+/// without and with what a conditional comment shows to Outlook.
 fn scan_html(html: &str) -> Result<bool, &'static str> {
+    let mut linked = false;
+    for outlook in [false, true] {
+        let mut text = String::new();
+        linked = walk_html(html, outlook, &mut text)?;
+        if !stands_alone(&text, false) {
+            return Err(
+                "{{action_url}} in text must stand on its own, with a space, a line break or \
+                 a block element before and after it, not inside a longer address",
+            );
+        }
+    }
+    Ok(linked)
+}
+
+/// Walks `html`, appending what it shows as text to `text`.
+fn walk_html(html: &str, outlook: bool, text: &mut String) -> Result<bool, &'static str> {
     let mut rest = html;
     let mut linked = false;
     loop {
-        let (text, markup) = rest.split_at(rest.find('<').unwrap_or(rest.len()));
-        if !stands_alone(text, false) {
-            return Err(
-                "{{action_url}} in text must stand on its own, with a space or a tag before \
-                 and after it, not inside a longer address",
-            );
-        }
+        let (run, markup) = rest.split_at(rest.find('<').unwrap_or(rest.len()));
+        text.push_str(run);
         if markup.is_empty() {
             return Ok(linked);
         }
@@ -353,7 +434,9 @@ fn scan_html(html: &str) -> Result<bool, &'static str> {
                 return Err("{{action_url}} must not be inside a comment");
             }
             if let Some(markup) = conditional_markup(body)? {
-                scan_html(markup)?;
+                let mut unseen = String::new();
+                let shown = if outlook { &mut *text } else { &mut unseen };
+                walk_html(markup, outlook, shown)?;
             }
             rest = &comment[end + 3..];
         } else if let Some(declaration) = markup.strip_prefix("<!") {
@@ -367,7 +450,10 @@ fn scan_html(html: &str) -> Result<bool, &'static str> {
             }
             rest = &declaration[end + 1..];
         } else if let Some(closing) = markup.strip_prefix("</") {
-            let (_, tail) = take_name(closing).ok_or(UNREADABLE)?;
+            let (name, tail) = take_name(closing).ok_or(UNREADABLE)?;
+            if BLOCK_ELEMENTS.contains(&name.as_str()) {
+                text.push('\n');
+            }
             rest = tail
                 .trim_ascii_start()
                 .strip_prefix('>')
@@ -380,6 +466,9 @@ fn scan_html(html: &str) -> Result<bool, &'static str> {
                      base, form, input, button, select, option, textarea or similar elements",
                 );
             }
+            if BLOCK_ELEMENTS.contains(&name.as_str()) {
+                text.push('\n');
+            }
             let (attributes, tail) = take_attributes(tail)?;
             let mut seen = HashSet::new();
             for (attribute, value) in &attributes {
@@ -388,6 +477,9 @@ fn scan_html(html: &str) -> Result<bool, &'static str> {
                 }
                 if attribute == "ping" {
                     return Err("must not use the ping attribute");
+                }
+                if attribute.starts_with("on") {
+                    return Err("must not use event handler attributes (on…)");
                 }
                 // Compared as written: a spelling with spaces or character
                 // references is refused with everything else.
@@ -403,6 +495,13 @@ fn scan_html(html: &str) -> Result<bool, &'static str> {
                                     of an <a>");
                     }
                     linked = true;
+                } else if matches!(attribute.as_str(), "href" | "xlink:href")
+                    && !has_allowed_scheme(value)
+                {
+                    return Err(
+                        "a link must be an https, http or mailto address, written out \
+                                up to its : with no placeholder or character reference",
+                    );
                 }
             }
             rest = tail;
@@ -495,6 +594,94 @@ fn find_closing(input: &str, name: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An event handler is refused however it is spelt.
+    #[test]
+    fn an_event_handler_attribute_is_refused() {
+        for bad in [
+            "<a href=\"https://x.test/\" onclick=\"go()\">x</a>",
+            "<img src=\"https://x.test/a.png\" ONERROR='go()'>",
+            "<body onload=\"go()\">x</body>",
+            "<!--[if mso]><p onmouseover=\"go()\">x</p><![endif]-->",
+        ] {
+            refused(html(&format!("{LINK}{bad}")), "html_body");
+        }
+    }
+
+    #[test]
+    fn a_link_may_use_only_https_http_or_mailto() {
+        for ok in [
+            "https://x.test/a?b=1&amp;c=2",
+            "HTTP://x.test/",
+            " https://x.test/ ",
+            "mailto:help@x.test",
+            "mailto:{{email}}",
+            "https://x.test/{{tenant_name}}",
+            "/help",
+            "help/page",
+            "#top",
+            "?a=1",
+            "",
+        ] {
+            let body = format!("{LINK}<a href=\"{ok}\">x</a>");
+            assert_eq!(html(&body), Ok(()), "{ok}");
+        }
+        for bad in [
+            "javascript:go()",
+            "JavaScript:go()",
+            "  javascript:go()",
+            "\njavascript:go()",
+            "java\nscript:go()",
+            "java\tscript:go()",
+            "&#106;avascript:go()",
+            "&#x6A;avascript:go()",
+            "java&#x09;script:go()",
+            "java&Tab;script:go()",
+            "javascript&colon;go()",
+            "&#1;javascript:go()",
+            "&#32;javascript:go()",
+            "data:text/html,x",
+            "vbscript:x",
+            "file:///etc/passwd",
+            "ftp://x.test/",
+            "{{username}}",
+            "{{username}}:go()",
+            "java{{username}}script:go()",
+            "{{username}}#a",
+        ] {
+            for tag in ["a", "area"] {
+                let body = format!("{LINK}<{tag} href=\"{bad}\">x</{tag}>");
+                refused(html(&body), "html_body");
+            }
+        }
+    }
+
+    /// A client may drop comments and inline tags before it turns an address in
+    /// the text into a link, so the text is judged as it reads without them.
+    #[test]
+    fn the_link_in_text_is_judged_across_comments_and_inline_tags() {
+        for bad in [
+            "<p>https://x.test/?u=<!-- -->{{action_url}}</p>",
+            "<p>https://x.test/?u=<span>{{action_url}}</span></p>",
+            "<p>https://x.test/?u=<b></b><!-- a -->{{action_url}}</p>",
+            "<p>https://x.test/?u=<style>p {}</style>{{action_url}}</p>",
+            "<p>{{action_url}}<!-- -->.x.test</p>",
+            "<p><span>{{action_url}}</span>.x.test</p>",
+            "<p><!--[if mso]>https://x.test/?u=<![endif]-->{{action_url}}</p>",
+            "<p>https://x.test/?u=<!--[if mso]> <![endif]-->{{action_url}}</p>",
+        ] {
+            refused(html(&format!("{LINK}{bad}")), "html_body");
+        }
+        for ok in [
+            "<p>Paste <span>this:</span> <b>{{action_url}}</b></p>",
+            "<p>Paste this:</p><span>{{action_url}}</span>",
+            "Paste this:<br><!-- link -->{{action_url}}<br/>Thanks",
+            "<table><tr><td>Link:</td><td>{{action_url}}</td></tr></table>",
+            "<!--[if mso]><p>Outlook</p><![endif]-->{{action_url}}",
+        ] {
+            assert_eq!(html(&format!("{LINK}{ok}")), Ok(()), "{ok}");
+        }
+    }
 
     const LINK: &str = "<p><a href=\"{{action_url}}\">Open</a></p>";
     const TEXT: &str = "Open: {{action_url}}";

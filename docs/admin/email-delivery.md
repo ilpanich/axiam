@@ -166,7 +166,9 @@ The link carries a single-use secret, so nothing in the mail may send it elsewhe
 opened. For a kind with a link:
 
 - `{{action_url}}` may be the whole `href` of an `<a>`, or text standing on its own: white space, a tag or the
-  end of the text on both sides, so no full stop directly after it. The text body follows the same rule and
+  end of the text on both sides, so no full stop directly after it. A comment or an inline tag (`span`, `b`,
+  `a`, …) does not count: the text is judged as it reads without them, so put white space or a block element
+  (`p`, `div`, `br`, `td`, …) around it. The text body follows the same rule and
   also accepts `<{{action_url}}>`. It may not be inside another attribute, a longer address, a comment,
   `<style>` or `<title>`.
 - The HTML must be simple enough to check without a full parser: attribute values quoted, comments and tags
@@ -175,6 +177,10 @@ opened. For a kind with a link:
   elements, the `ping` attribute and a repeated attribute are refused. So are forms and what belongs to them:
   `form`, `input`, `button`, `select`, `option`, `optgroup`, `datalist`, `textarea`, `keygen`, `isindex`.
   `<meta http-equiv>` is accepted for `Content-Type` only, so not for `refresh`.
+- Event handler attributes (every attribute whose name starts with `on`) are refused.
+- A link you write may be an `https`, `http` or `mailto` address, or one without a scheme (`#top`, `/help`).
+  Everything up to its `:` must be written out: no placeholder and no character reference there
+  (`mailto:{{email}}` is accepted, `href="{{email}}"` is not).
 - A `<style>` block or a `style` attribute may not load anything, because what it loads can depend on what the
   mail shows: `url()`, `image-set()`, `src`, `@font-face` and `@import` are refused, and so are placeholders and
   backslashes. A block may not use attribute selectors. In an attribute only quotes and `&` may be written as
@@ -186,7 +192,8 @@ opened. For a kind with a link:
 What is **not** checked: the wording, other links you add, and images that load from your own servers. Such an
 image can tell that server who opened the mail. The check proves that the link is in the mail, not that the
 reader can see it: CSS can hide it. A template written straight into the database is used as it
-is.
+is. So is one saved before a rule was added: the check runs at the save, never at sending, and such a
+template is refused only when it is next saved.
 
 ---
 

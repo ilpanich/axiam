@@ -751,7 +751,7 @@ export const OPERATE_PAGES: DocPage[] = [
       { type: "h", id: "mail-templates", text: "Mail templates" },
       {
         type: "p",
-        text: "Since 1.9.0 an organization and a tenant can read, replace and reset each mail template, in the admin console or under `/api/v1/organizations/{org_id}/email-templates` and `/api/v1/tenants/{tenant_id}/email-templates` (`email_config:read`, `email_config:write`). A save is refused when it uses a placeholder its mail is not given, or drops or misplaces the link its mail needs.",
+        text: "Since 1.9.0 an organization and a tenant can read, replace and reset each mail template, in the admin console or under `/api/v1/organizations/{org_id}/email-templates` and `/api/v1/tenants/{tenant_id}/email-templates` (`email_config:read`, `email_config:write`). A save is refused when it uses a placeholder its mail is not given, or drops or misplaces the link its mail needs. In a mail with a link, event handlers and links other than https, http and mailto are refused too; a template saved earlier is still sent.",
       },
       {
         type: "links",

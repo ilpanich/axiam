@@ -51,7 +51,7 @@ pub enum IpClass {
     /// Every other non-global block: documentation, benchmarking, reserved and
     /// broadcast, IETF protocol assignments, the deprecated 6to4 relay anycast
     /// and IPv6 site-local, discard-only, Teredo / ORCHID, local-use NAT64, the
-    /// deprecated IPv4-compatible `::/96`, and any 6to4 or NAT64 address that
+    /// deprecated IPv4-compatible `::/96`, SRv6 SIDs, and any 6to4 or NAT64 address that
     /// embeds a non-global IPv4 address. Nothing legitimate is reached there.
     SpecialPurpose,
 }
@@ -195,8 +195,9 @@ fn classify_v6(v6: Ipv6Addr) -> IpClass {
         // a server and an (obfuscated) client IPv4 address.
         || (s[0] == 0x2001 && (s[1] & 0xfe00) == 0x0000)
         || (s[0] == 0x2001 && s[1] == 0x0db8) // 2001:db8::/32 documentation
-        || (s[0] == 0x3fff && (s[1] & 0xf000) == 0)
-    // 3fff::/20 documentation (RFC 9637)
+        || (s[0] == 0x3fff && (s[1] & 0xf000) == 0) // 3fff::/20 documentation (RFC 9637)
+        || s[0] == 0x5f00
+    // 5f00::/16 SRv6 SIDs (RFC 9602), not globally reachable
     {
         IpClass::SpecialPurpose
     } else {
@@ -424,6 +425,19 @@ impl std::fmt::Display for IpNetwork {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `5f00::/16` (RFC 9602, SRv6 SIDs) is not globally reachable.
+    #[test]
+    fn srv6_sids_are_special_purpose() {
+        for literal in ["5f00::", "5f00:1234::1", "5f00:ffff:ffff::"] {
+            let address: std::net::IpAddr = literal.parse().expect("literal parses");
+            assert_eq!(classify(address), IpClass::SpecialPurpose, "{literal}");
+        }
+        for literal in ["5eff::1", "5f01::1"] {
+            let address: std::net::IpAddr = literal.parse().expect("literal parses");
+            assert_eq!(classify(address), IpClass::Global, "{literal}");
+        }
+    }
 
     /// SA-42 — `::ffff:0:0/96` (RFC 2765 IPv4-translated) is special-purpose.
     #[test]

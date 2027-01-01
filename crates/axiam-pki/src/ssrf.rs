@@ -201,7 +201,7 @@ pub fn allowed_hosts() -> &'static BTreeSet<String> {
 
 /// Whether `host:port` is one the operator explicitly named (SEC-107): the host
 /// on its own, or the host with this port (H-100).
-fn is_allowlisted(host: &str, port: u16) -> bool {
+pub fn is_allowlisted(host: &str, port: u16) -> bool {
     let set = allowed_hosts();
     if set.is_empty() {
         return false;
@@ -250,6 +250,13 @@ pub async fn resolve_and_pick(
     }
 
     pick_address(host, port, &addrs, allow_private)
+}
+
+/// What the guard would say to a URL whose host is the address `ip` itself,
+/// written `host` there. For a check at the time a URL is saved, so that it
+/// refuses nothing a later fetch would admit.
+pub fn check_literal(host: &str, port: u16, ip: IpAddr) -> Result<(), SsrfError> {
+    pick_address(host, port, &[ip], false).map(drop)
 }
 
 /// Decide which of `addrs` (a resolver's non-empty answer for `host`) may be

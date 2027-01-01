@@ -1359,6 +1359,16 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-35 — Mail templates and address classes
 
+> **EXECUTED.** N-057 to N-060 held and are fixed. A mail with a link refuses `on*` attributes and hrefs other
+> than https, http, mailto or none; its text is judged without comments and inline tags, with and without
+> conditional content. `5f00::/16` is special-purpose. Webhook literals use `ssrf::check_literal`.
+> Failed before: `an_event_handler_attribute_is_refused`, `a_link_may_use_only_https_http_or_mailto`,
+> `the_link_in_text_is_judged_across_comments_and_inline_tags` ("must be refused"), `srv6_sids_are_special_purpose`
+> (Global), `a_webhook_url_delivery_would_refuse_is_refused` (192.0.2.1 accepted),
+> `a_webhook_url_delivery_could_reach_is_accepted` (listed.internal refused).
+> Not foreseen: the old early check refused allow-listed hosts that delivery admits; templates are checked at
+> the save only, so stored ones keep being sent; mail kinds without a link are not parsed and unchanged.
+
 **Origin:** ASVS 1.2. **Where:** axiam. **Size:** S. **Model:** Sonnet (local checks).
 
 **Do:** Refuse `on*` attributes and any link scheme but https, http and mailto. Judge text across comments and inline tags. Class `5f00::/16` as not global. Use the shared address check for webhooks.

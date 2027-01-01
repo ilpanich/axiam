@@ -262,9 +262,13 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-61 | Close the last gaps in ending grants | R-05, R-08 (low) | axiam | M | – | **Opus** |
 | TA-62 | Hold the hash permit until Argon2 has ended | R-06 (low) | axiam | S | – | **Sonnet** |
 | TA-63 | Ask the four-eyes hook when a permission or resource changes meaning | R-07 (low to medium) | axiam | M | – | **Sonnet** |
-| TA-64 | Keep usernames apart from other people's addresses | R-09 (low to medium) | axiam | S | – | **Sonnet** |
+| TA-64 | Keep usernames apart from other people's addresses | R-09, R-13 (low to medium) | axiam | S | – | **Sonnet** |
 | TA-65 | Take the erased account id out of audit actions | R-10 (low) | axiam | S | – | **Sonnet** |
 | TA-66 | Raise events for the acts still missing | R-11 (low) | axiam | S | – | **Sonnet** |
+| TA-67 | Keep the server's lifetimes where nothing was saved | review of TA-23 | axiam | S | yes | **Sonnet** |
+| TA-68 | Ignore an algorithm AXIAM does not sign at registration | review of TA-26 | axiam | S | yes | **Sonnet** |
+| TA-69 | Count CIBA requests per person, not per spelling | R-12 (low) | axiam | S | – | **Sonnet** |
+| TA-70 | Bound the namespace declarations in scope | R-14 (low to medium) | axiam | S | – | **Opus** |
 | | **Wave 3: server hardening** | | | | | |
 | TA-30 | Protect changes of sign-in factors | NIST SP 800-63B-4 §4, ASVS 6.3.7, 7.4.3, 7.5.1 | axiam | M | yes | **Opus** |
 | TA-31 | Password rules | M-14, NIST SP 800-63B-4 §3.1.1.2, §3.2.2 | axiam | M | yes | **Sonnet** |
@@ -289,7 +293,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-37 | Threat model, compliance and operator guides | all tasks | axiam | M | – | **Sonnet** |
 | TA-50 | Integration review and release 1.10.0 | M-9 | all 12 | M | yes | **Opus** |
 
-63 tasks: **36 for Sonnet, 27 for Opus**.
+67 tasks: **39 for Sonnet, 28 for Opus**.
 
 ### 6.2 Order and dependencies
 
@@ -1013,13 +1017,13 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-64 — Keep usernames apart from other people's addresses
 
-**Origin:** R-09 (low to medium), found in the reviews of wave 1. **Where:** axiam. **Size:** S. **Model:** Sonnet (an existing collision check at more doors).
+**Origin:** R-09 (low to medium), found in the reviews of wave 1; R-13 (low to medium), found in the review of TA-59. **Where:** axiam. **Size:** S. **Model:** Sonnet (an existing collision check at more doors).
 
-**Finding:** In a tenant without SCIM or a directory a person can take another account's email address as username. That person can then no longer sign in with the address. No account is taken over.
+**Finding:** In a tenant without SCIM or a directory a person can take another account's email address as username. That person can then no longer sign in with the address. No account is taken over. R-13: a username its owner chose and that reads as somebody else's address, also one outside AXIAM, is passed on to connected services: as SAML attribute source `username`, as SCIM `userName` and as OIDC and gRPC `preferred_username`.
 
-**Do:** Use the collision check of TA-02 for a rename, for self-registration and for accounts an administrator creates, and the same the other way round when an address is written.
+**Do:** Use the collision check of TA-02 for a rename, for self-registration and for accounts an administrator creates, and the same the other way round when an address is written. Pass a username with `@` on only if it is the person's own confirmed address or is managed by the directory, SCIM or an administrator.
 
-**Done when:** Each of these doors answers 409 for a name that is another account's address, without telling an anonymous caller more than today.
+**Done when:** Each of these doors answers 409 for a name that is another account's address, without telling an anonymous caller more than today. No connected service receives a self-chosen name that reads as an address its owner has not confirmed.
 
 ##### TA-65 — Take the erased account id out of audit actions
 
@@ -1040,6 +1044,46 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 **Do:** Raise `login_failure`, `user_created`, `user_deleted` and `mfa_enrollment_changed` there. A failed `client_credentials` request is a client, not a person: document that it raises none.
 
 **Done when:** One test per door sees its event in the right tenant.
+
+##### TA-67 — Keep the server's lifetimes where nothing was saved
+
+**Origin:** review of TA-23, decided by the maintainer on 2027-01-01. **Where:** axiam. **Size:** S. **Model:** Sonnet (one source of default values).
+
+**Finding:** Since TA-23 an organization without saved settings gets the built-in defaults. An operator who raised a lifetime in the server configuration would lose that value at the upgrade.
+
+**Do:** Where an organization has saved no settings, use the values of the server configuration in place of the built-in defaults, for what takes effect and for what the API and the console show. Saved settings still apply and can only shorten.
+
+**Done when:** Without a saved row, a raised server value holds for tokens, refresh tokens and the grace period; with one, the saved value does.
+
+##### TA-68 — Ignore an algorithm AXIAM does not sign at registration
+
+**Origin:** review of TA-26, decided by the maintainer on 2027-01-01. **Where:** axiam. **Size:** S. **Model:** Sonnet.
+
+**Finding:** Since TA-26 a client that registers itself with an `id_token_signed_response_alg` such as `RS256` is refused. Before, the field was ignored, so existing clients would break.
+
+**Do:** For DCR and client metadata documents, drop a value AXIAM does not sign with and answer without the field (RFC 7591 §3.2.1). The admin API keeps refusing it, and `none` is never honoured.
+
+**Done when:** Such a client registers, its registration does not carry the field, and its ID tokens are signed with the default key.
+
+##### TA-69 — Count CIBA requests per person, not per spelling
+
+**Origin:** R-12 (low), found in the review of TA-59. **Where:** axiam. **Size:** S. **Model:** Sonnet.
+
+**Finding:** The limit on CIBA requests for one hint counts `a@x` and `A@x` apart, though both reach the same person.
+
+**Do:** Count a hint under the form it is looked up by.
+
+**Done when:** Requests that differ only in upper and lower case share one allowance.
+
+##### TA-70 — Bound the namespace declarations in scope
+
+**Origin:** R-14 (low to medium), found in the review of TA-58. **Where:** axiam. **Size:** S. **Model:** Opus (the same pre-check in front of a parser).
+
+**Finding:** TA-58 bounds the attributes of one element. 512 KiB of nested elements with 250 namespace declarations each stay below that bound and take libxml2 6 to 7 s per parse.
+
+**Do:** In the same scan, bound the namespace declarations of all open elements together.
+
+**Done when:** Such a document is refused before it is parsed, and the metadata and responses of common identity providers still pass.
 
 #### Wave 3: server hardening
 

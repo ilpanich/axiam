@@ -256,6 +256,15 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-27 | Single use and check-then-write | H-018, H-021, H-062, residual on #1123 | axiam | M | – | **Opus** |
 | TA-28 | Low entries: sessions and OAuth2 | H-005, H-006, H-011, H-012, H-017, H-124, residuals 2.1, P-5 | axiam | M | yes | **Sonnet** |
 | TA-29 | Low entries: authorization, directory, runtime | H-037, H-064, H-082, H-086, H-100, H-103, H-114, H-128, H-129, H-130 | axiam | M | yes | **Sonnet** |
+| TA-58 | Bound the attributes of one XML element | R-02 (medium) | axiam | M | – | **Opus** |
+| TA-59 | Identify people only by confirmed addresses | R-03 (medium) | axiam | M | – | **Opus** |
+| TA-60 | Re-check the whole client certificate chain on resumption | R-04 (low) | axiam | S | – | **Opus** |
+| TA-61 | Close the last gaps in ending grants | R-05, R-08 (low) | axiam | M | – | **Opus** |
+| TA-62 | Hold the hash permit until Argon2 has ended | R-06 (low) | axiam | S | – | **Sonnet** |
+| TA-63 | Ask the four-eyes hook when a permission or resource changes meaning | R-07 (low to medium) | axiam | M | – | **Sonnet** |
+| TA-64 | Keep usernames apart from other people's addresses | R-09 (low to medium) | axiam | S | – | **Sonnet** |
+| TA-65 | Take the erased account id out of audit actions | R-10 (low) | axiam | S | – | **Sonnet** |
+| TA-66 | Raise events for the acts still missing | R-11 (low) | axiam | S | – | **Sonnet** |
 | | **Wave 3: server hardening** | | | | | |
 | TA-30 | Protect changes of sign-in factors | NIST SP 800-63B-4 §4, ASVS 6.3.7, 7.4.3, 7.5.1 | axiam | M | yes | **Opus** |
 | TA-31 | Password rules | M-14, NIST SP 800-63B-4 §3.1.1.2, §3.2.2 | axiam | M | yes | **Sonnet** |
@@ -280,7 +289,7 @@ Smaller choices, made here so that no task stalls. Object to any of them before 
 | TA-37 | Threat model, compliance and operator guides | all tasks | axiam | M | – | **Sonnet** |
 | TA-50 | Integration review and release 1.10.0 | M-9 | all 12 | M | yes | **Opus** |
 
-54 tasks: **31 for Sonnet, 23 for Opus**.
+63 tasks: **36 for Sonnet, 27 for Opus**.
 
 ### 6.2 Order and dependencies
 
@@ -860,6 +869,96 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 **Do:** Work through these rows as described in `residuals-after-1.9.0.md` §1.
 
 **Done when:** One test per item; #1165 can close.
+
+##### TA-58 — Bound the attributes of one XML element
+
+**Origin:** R-02 (medium), found in the reviews of wave 1. **Where:** axiam. **Size:** M. **Model:** Opus (a pre-check in front of a parser must read the text as the parser does).
+
+**Finding:** libxml2 compares every attribute of an element with the others, so the time grows with the square of their number. A metadata document under the 512 KiB cap can hold a CPU for tens of seconds; the import needs an administrator's permission, but the effect reaches other tenants. Routes without a sign-in accept at most 64 KiB, which takes about 0.14 s.
+
+**Do:** Refuse a document with more than 256 attributes, namespace declarations included, on one element before libxml2 reads it, at every door that takes XML from outside. Check what quick-xml does with the same document.
+
+**Done when:** A full-size document of one element with many attributes is refused within milliseconds at each door, in every encoding the parser accepts, and real metadata still imports.
+
+##### TA-59 — Identify people only by confirmed addresses
+
+**Origin:** R-03 (medium), found in the reviews of wave 1. **Where:** axiam. **Size:** M. **Model:** Opus (account identity, same root as F-01).
+
+**Finding:** The CIBA `login_hint` finds a person by an address nobody confirmed, so a request meant for one person can reach the account of another who entered that address. gRPC `GetUserInfo` returns an address without saying whether it is confirmed.
+
+**Do:** Resolve an address in `login_hint` only where somebody vouches for it, by the rule TA-01 introduced, and let no username stand in for another account's address. Return an address over gRPC with its `email_verified` state, as the REST userinfo does. Look for other places that find or name a person by address.
+
+**Done when:** A hint with an unconfirmed address reaches nobody and answers like an unknown one; a gRPC caller can tell a confirmed address from another.
+
+##### TA-60 — Re-check the whole client certificate chain on resumption
+
+**Origin:** R-04 (low), found in the reviews of wave 1. **Where:** axiam. **Size:** S. **Model:** Opus (TLS internals, continues TA-17).
+
+**Finding:** A resumed TLS session is refused when the client's own certificate has expired, but not when an intermediate or the trust anchor has expired since the full handshake.
+
+**Do:** Extend the check of TA-17 to what the full handshake would refuse for age, as far as the resumed session still knows the chain; tie it to the validity of the anchors in use where it does not.
+
+**Done when:** A resumed connection whose intermediate or anchor has expired is refused by the REST and the gRPC listener.
+
+##### TA-61 — Close the last gaps in ending grants
+
+**Origin:** R-05, R-08 (low), found in the reviews of wave 1. **Where:** axiam. **Size:** M. **Model:** Opus (races in the token code, continues TA-07 and TA-08).
+
+**Finding:** (a) Native sign-in writes its refresh token without looking at its new session again. (b) A device approval under way while the person's sessions are revoked can land after the revocation. (c) The replay of an authorization code ends the session by its row id and misses one the console refreshed since. (d) A redeemed `device_code` presented again leaves no trace in the audit log.
+
+**Do:** Use the same check after the write as the other grants; make the approval conditional on a live session; find the session of a replayed code by its lineage; record the repeated `device_code`.
+
+**Done when:** One test per item with the interleaving fixed, not timed.
+
+##### TA-62 — Hold the hash permit until Argon2 has ended
+
+**Origin:** R-06 (low), found in the reviews of wave 1. **Where:** axiam. **Size:** S. **Model:** Sonnet (one existing helper at more call sites).
+
+**Finding:** The older places that verify a password hold their permit in the request. A client that hangs up frees the permit while the hash still runs, so aborted requests can exceed the limit on concurrent hashing.
+
+**Do:** Run these places through `HashGate::run`, which keeps the permit with the work.
+
+**Done when:** With one permit, a cancelled verification blocks the next one until its hash has ended.
+
+##### TA-63 — Ask the four-eyes hook when a permission or resource changes meaning
+
+**Origin:** R-07 (low to medium), found in the reviews of wave 1. **Where:** axiam. **Size:** M. **Model:** Sonnet (two more doors of TA-03's hook).
+
+**Finding:** Renaming the action of a permission, or moving a resource to another parent, changes who may do what, and neither asks `grant.pre_assign`.
+
+**Do:** Ask it before both writes, with new values of `grantee_kind`. Renaming only the description asks nothing.
+
+**Done when:** With a reactor that refuses, both writes change nothing; without one, nothing changes for anybody.
+
+##### TA-64 — Keep usernames apart from other people's addresses
+
+**Origin:** R-09 (low to medium), found in the reviews of wave 1. **Where:** axiam. **Size:** S. **Model:** Sonnet (an existing collision check at more doors).
+
+**Finding:** In a tenant without SCIM or a directory a person can take another account's email address as username. That person can then no longer sign in with the address. No account is taken over.
+
+**Do:** Use the collision check of TA-02 for a rename, for self-registration and for accounts an administrator creates, and the same the other way round when an address is written.
+
+**Done when:** Each of these doors answers 409 for a name that is another account's address, without telling an anonymous caller more than today.
+
+##### TA-65 — Take the erased account id out of audit actions
+
+**Origin:** R-10 (low), found in the reviews of wave 1. **Where:** axiam. **Size:** S. **Model:** Sonnet (extends the clean-up of TA-14).
+
+**Finding:** The `action` of a request row holds the path, and with it the id of the account it was about. After an erasure that id still links the rows to each other and to the person's pseudonym.
+
+**Do:** Replace the erased id in `action` during the erasure and once for earlier ones; correct `gdpr-compliance.md`.
+
+**Done when:** After an erasure no audit row of the organization holds the id.
+
+##### TA-66 — Raise events for the acts still missing
+
+**Origin:** R-11 (low), found in the reviews of wave 1. **Where:** axiam. **Size:** S. **Model:** Sonnet (continues TA-13).
+
+**Finding:** No notification is raised for a password refused over gRPC `ValidateCredentials`, for users created or deleted over SCIM, and for a passkey added to an existing account.
+
+**Do:** Raise `login_failure`, `user_created`, `user_deleted` and `mfa_enrollment_changed` there. A failed `client_credentials` request is a client, not a person: document that it raises none.
+
+**Done when:** One test per door sees its event in the right tenant.
 
 #### Wave 3: server hardening
 

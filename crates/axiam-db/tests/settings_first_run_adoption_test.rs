@@ -34,13 +34,23 @@ fn deployment(factor: u64) -> SetOrgSettings {
     }
 }
 
+/// The schema history as the old release left it: this step and every later one
+/// are still to come.
+async fn before_the_step(db: &Surreal<Db>) {
+    db.query(
+        "LET $step = (SELECT VALUE version FROM _migration \
+             WHERE name = 'first_run_lifetimes_marked')[0]; \
+         DELETE _migration WHERE version >= $step",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+}
+
 /// What the upgrade and the start after it do to the rows already there.
 async fn upgrade(db: &Surreal<Db>, defaults: SetOrgSettings) {
-    db.query("DELETE _migration WHERE name = 'first_run_lifetimes_marked'")
-        .await
-        .unwrap()
-        .check()
-        .unwrap();
+    before_the_step(db).await;
     start(db, defaults).await;
 }
 
@@ -143,11 +153,7 @@ async fn the_step_runs_once() {
     // Saved by a replica of the old release between the migration and the
     // step, as after a crash in between.
     save(&db, saved_meanwhile, |_| {}).await;
-    db.query("DELETE _migration WHERE name = 'first_run_lifetimes_marked'")
-        .await
-        .unwrap()
-        .check()
-        .unwrap();
+    before_the_step(&db).await;
     axiam_db::run_migrations(&db).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     save(&db, saved_meanwhile, |_| {}).await;

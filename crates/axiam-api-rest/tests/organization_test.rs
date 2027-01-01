@@ -392,26 +392,23 @@ async fn update_organization_returns_200() {
 
 #[actix_rt::test]
 async fn delete_organization_returns_204() {
-    let (db, org_id, _tenant_id) = setup_db().await;
-    // Organization *lifecycle* is an organization-level action: the caller must
-    // live in the organization's own reserved tenant, not merely hold the
-    // permission. See `handlers::org_scope`.
-    let tenant_id = organization_scope_tenant(&db, org_id).await;
+    let (db, _org_id, _tenant_id) = setup_db().await;
     let auth = test_auth_config();
-    let user_id = create_user_with_role(&db, tenant_id, "admin", "admin@example.com", None).await;
 
-    // The delete guard only allows deleting your own org_id, so create a second org
-    // and mint a token claiming that second org to delete it.
-    let org_repo = SurrealOrganizationRepository::new(db.clone());
-    let second_org = org_repo
+    // The guard allows only the caller's own organization, and the token has to
+    // name the organization the account belongs to (H-103): the caller lives in
+    // the scope of the one that is deleted.
+    let delete_id = SurrealOrganizationRepository::new(db.clone())
         .create(CreateOrganization {
             name: "To Delete".into(),
             slug: "to-delete".into(),
             metadata: None,
         })
         .await
-        .unwrap();
-    let delete_id = second_org.id;
+        .unwrap()
+        .id;
+    let tenant_id = organization_scope_tenant(&db, delete_id).await;
+    let user_id = create_user_with_role(&db, tenant_id, "admin", "admin@example.com", None).await;
 
     let delete_token = mint_token(&auth, user_id, tenant_id, delete_id);
     let app = test_app!(db, auth);
@@ -431,21 +428,32 @@ async fn delete_organization_returns_204() {
 /// silently 204.
 #[actix_rt::test]
 async fn delete_nonexistent_organization_returns_404() {
-    let (db, org_id, _tenant_id) = setup_db().await;
-    // Organization *lifecycle* is an organization-level action: the caller must
-    // live in the organization's own reserved tenant, not merely hold the
-    // permission. See `handlers::org_scope`.
-    let tenant_id = organization_scope_tenant(&db, org_id).await;
+    let (db, _org_id, _tenant_id) = setup_db().await;
     let auth = test_auth_config();
+    // The caller's organization vanished, its scope and the caller did not: the
+    // ownership guard lets the delete through to the lookup, which must 404.
+    let gone_id = SurrealOrganizationRepository::new(db.clone())
+        .create(CreateOrganization {
+            name: "Gone".into(),
+            slug: "gone".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let tenant_id = organization_scope_tenant(&db, gone_id).await;
     let user_id = create_user_with_role(&db, tenant_id, "admin", "admin@example.com", None).await;
-    let fake_id = Uuid::new_v4();
-    // Mint a token that claims org = fake_id so the ownership guard allows
-    // the delete attempt through to the repository, which must then 404.
-    let token = mint_token(&auth, user_id, tenant_id, fake_id);
+    db.query("DELETE type::record('organization', $id)")
+        .bind(("id", gone_id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let token = mint_token(&auth, user_id, tenant_id, gone_id);
     let app = test_app!(db, auth);
 
     let req = test::TestRequest::delete()
-        .uri(&format!("/api/v1/organizations/{fake_id}"))
+        .uri(&format!("/api/v1/organizations/{gone_id}"))
         .insert_header(("Authorization", format!("Bearer {token}")))
         .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))

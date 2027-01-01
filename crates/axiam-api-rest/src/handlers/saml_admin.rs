@@ -48,6 +48,7 @@ use axiam_core::models::saml_idp_credential::{
     SamlIdpCredential as StoredCredential, SamlIdpCredentialStatus as StoredStatus,
 };
 use axiam_core::models::saml_sp::{SamlServiceProvider, SamlServiceProviderInput};
+use axiam_core::models::tenant_settings::bounded_validity_days;
 use axiam_core::repository::{
     PaginatedResult, Pagination, SamlServiceProviderRepository, SettingsRepository,
     TenantRepository,
@@ -83,8 +84,7 @@ pub const AUDIT_CREDENTIAL_PROMOTED: &str = "saml_idp.credential_promoted";
 /// Audit action: an IdP signing credential was retired.
 pub const AUDIT_CREDENTIAL_RETIRED: &str = "saml_idp.credential_retired";
 
-/// The default and the largest `validity_days` of an issued credential.
-const DEFAULT_VALIDITY_DAYS: i64 = 365;
+/// The largest `validity_days` of an issued credential.
 const MAX_VALIDITY_DAYS: i64 = axiam_pki::MAX_SAML_IDP_CREDENTIAL_VALIDITY_DAYS as i64;
 
 // ---------------------------------------------------------------------------
@@ -222,7 +222,8 @@ pub struct IssueSamlIdpCredential {
     pub issuer_ca_id: Uuid,
     /// The slot to fill; it must be empty.
     pub slot: SamlIdpSlot,
-    /// 1 to 730, default 365; never beyond the CA's own expiry.
+    /// 1 to 730, default 365, both lowered by the tenant's certificate settings;
+    /// never beyond the CA's own expiry.
     #[serde(default)]
     #[schema(minimum = 1, maximum = 730, default = 365)]
     pub validity_days: Option<i64>,
@@ -1050,10 +1051,19 @@ pub async fn issue_idp_credential<C: Connection + Clone>(
     require_own_tenant(&user, tenant_id, "issue an IdP credential")?;
 
     let request = read_or_return!(body).into_inner();
-    let validity_days = request.validity_days.unwrap_or(DEFAULT_VALIDITY_DAYS);
-    if !(1..=MAX_VALIDITY_DAYS).contains(&validity_days) {
+    // #1166: the tenant's certificate settings lower the ceiling and set the
+    // default.
+    let certificate = state
+        .settings_repo
+        .get_effective_settings(user.org_id, tenant_id)
+        .await?
+        .certificate;
+    let cap = bounded_validity_days(certificate.max_cert_validity_days, MAX_VALIDITY_DAYS as u32);
+    let default = bounded_validity_days(certificate.default_cert_validity_days, cap);
+    let validity_days = request.validity_days.unwrap_or(i64::from(default));
+    if !(1..=i64::from(cap)).contains(&validity_days) {
         return Err(validation(format!(
-            "validity_days must be between 1 and {MAX_VALIDITY_DAYS}"
+            "validity_days must be between 1 and {cap}"
         )));
     }
     let status = match request.slot {

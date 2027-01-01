@@ -2937,6 +2937,17 @@
                   "mitigation": "Mitigated 2027-01-01 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; TA-20, N-019, N-104, N-105, N-107). **What is read is kept only if nothing was revoked meanwhile.** The session-validation cache and both maps of the reactor routing table count what they drop, as the decision cache does (T-88): a reader takes the count before it reads the database and the insert is refused when the count moved. The answer itself is still given, since the question was asked before the revocation. The attestation roots are bound to the serial number of the stored BLOB, which every lookup reads first, so an ingestion takes effect on every replica at its next use, with no message that could be lost. The session cache's eviction queue is compacted; it kept a slot for every dropped entry, so sign-in churn grew it without bound and evicted live entries early. Tests hold a read, revoke, then release it: `repository::session::tests::a_read_overtaken_by_a_revocation_does_not_refill_the_cache`, `reactor::gate::tests::a_load_overtaken_by_an_invalidation_does_not_refill_the_table`, `attestation::tests::a_blob_ingested_on_one_replica_takes_effect_on_the_others`, `a_build_overtaken_by_an_ingestion_does_not_refill_the_cache`. Residual: session and reactor invalidations stay in the process, so another replica serves a revoked session or a deleted reactor for up to the cache lifetime, as documented.",
                   "modelType": "STRIDE",
                   "number": 600
+                },
+                {
+                  "id": "6e8fa6ea-4ae5-57d9-898e-562b3d0fb4c4",
+                  "title": "A tenant's stricter lifetime, sign-in or certificate setting is accepted and not enforced",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "type": "Elevation of privilege",
+                  "description": "An organization or tenant could set shorter access, refresh and MFA challenge lifetimes, a shorter email verification grace period and shorter certificate validities. The settings API stored and returned them, and nothing read them: tokens, sessions, challenges and certificates kept the deployment's values.",
+                  "mitigation": "Mitigated 2027-01-01 (security audit of 2026-12-31, `claude_dev/security-audit-2026-12-31.md`; model 2.52.0, TA-23, #1166). **The effective settings are read wherever something is minted.** Every sign-in, refresh, OAuth2 grant, token exchange, UMA ticket, MFA and WebAuthn challenge and leaf or SAML IdP certificate takes the tenant's value, which can only shorten the deployment's. The two switches are set to the previous behaviour once at upgrade (v164), so nothing is relaxed without an administrator saving it. Tests: `effective_settings_enforced_test`, `certificate_validity_settings_set_the_default_and_lower_the_cap`, `the_certificate_settings_bound_an_idp_credential`, `admin_notifications_enabled_decides_whether_rules_mail`, `lifetimes_are_bounded_and_fall_back_to_the_deployment`. Residual: tokens already issued keep their lifetime; a replica uses the last value read for up to the record cache TTL, and longer while the datastore cannot be read.",
+                  "modelType": "STRIDE",
+                  "number": 602
                 }
               ]
             }

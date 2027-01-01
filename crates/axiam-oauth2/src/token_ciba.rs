@@ -275,7 +275,7 @@ where
                 &redeemed.scopes,
             )
             .await?;
-        let minting = self.minting_config(ctx.issuer.as_deref());
+        let minting = self.minting_config(tenant_id, ctx.issuer.as_deref()).await;
         let access_token = axiam_auth::token::AccessTokenSpec::user(
             user_id,
             tenant_id,
@@ -315,7 +315,7 @@ where
                     // assumed, so the rule has one implementation.
                     dpop_jkt: refresh_jkt.clone(),
                     expires_at: Utc::now()
-                        + chrono::Duration::seconds(self.refresh_token_lifetime_secs),
+                        + chrono::Duration::seconds(self.refresh_lifetime_secs(&minting)),
                     lineage_id: Some(lineage_id),
                     family_id: None,
                     approved_singly: true,
@@ -411,7 +411,7 @@ where
         Ok(TokenResponse {
             access_token,
             token_type,
-            expires_in: self.auth_config.access_token_lifetime_secs,
+            expires_in: minting.access_token_lifetime_secs,
             refresh_token,
             scope: Some(redeemed.scopes.join(" ")),
             id_token,

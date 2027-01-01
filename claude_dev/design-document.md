@@ -611,11 +611,10 @@ Examples:
 | `max_certificate_validity_days` | u32 | Org/Tenant | 365 |
 | `admin_notifications_enabled` | bool | Org/Tenant | false |
 
-Not in effect yet: `email_verification_required`, the grace period
-(`email_verification_grace_period_hours` in the code), `admin_notifications_enabled` and the
-access token, refresh token and MFA challenge lifetimes are stored, merged and returned, but the
-server does not read them. The deployment's `AXIAM__AUTH__*` settings apply; notification mail
-follows the tenant's notification rules.
+The token and MFA challenge lifetimes and the grace period shorten the deployment's
+`AXIAM__AUTH__*` values and never lengthen them. `email_verification_required = false` stops the
+password sign-in refusal of unverified accounts, `admin_notifications_enabled = false` stops
+notification-rule mail, and the certificate validities set the default and lower the cap.
 
 ### 8a.3 Password Policy
 
@@ -653,7 +652,7 @@ Provider configuration is set at org level; tenants inherit but can override wit
 
 ### 8b.3 Mail Verification Flow
 
-The following flow applies to an account pending email verification. The grace period is the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`; the org/tenant settings are not read yet (8a.2):
+The following flow applies to an account pending email verification while `email_verification_required` is on. The grace period is the shorter of the settings' and the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` (8a.2):
 
 ```
 User Registration
@@ -745,7 +744,7 @@ Organizations and tenant admins can subscribe to email notifications for critica
 | **Compliance** | Certificate expiry warnings, audit log signing failures (planned with ilpanich/axiam#1142; not built) |
 | **User Lifecycle** | User creation/deletion, MFA enrollment/reset, password changes |
 
-Notification rules are configurable per org/tenant. Notifications are delivered via the email service (Section 8b). The rules alone decide what is mailed: the `admin_notifications_enabled` setting is not read yet.
+Notification rules are configurable per org/tenant. Notifications are delivered via the email service (Section 8b). The rules decide what is mailed; `admin_notifications_enabled = false` stops it all.
 
 **One mail per rule, event and window** (`1.0.0`, #551, T-117). Each rule has a window, `window_minutes` (1 to 1440, 15 by default; the API refuses a value outside the bounds). `NotificationDispatcher` claims the window of (tenant, rule, event) before it publishes: the first event of a window mails each of the rule's recipients, every later one inside it is counted and not mailed, and the first mail after the window carries the count (`suppressed_count`, with a sentence in `window_note`, both rendered by the built-in template). The claim is one conditional `UPSERT` on `notification_window` (schema v85; one row per triple, deleted with its rule), so every replica sees the same window; a claim that fails mails nobody. It is not written once per event (R1W2-01): a replica that learns a window is open counts the events inside it in memory and adds the count with one write (`add_uncounted`) at its next claim and every ten seconds, and a claim that loses a write conflict four times writes nothing and is counted the same way, since a conflict means the window was just written. The rules run on a task and bounded queue of their own beside the audit middleware's worker (`AuditEventSink`, `SINK_FLUSH_INTERVAL`), which appends a row and offers it without waiting: a full queue drops the notification, counted and logged, never the audit row. A background process's event — today `scim_delivery_failed` — keeps the `NotificationGate` its producer applies (one per target per hour, D-73) and is not windowed again. The count of a burst is reported when that event next occurs; the audit log keeps every row.
 

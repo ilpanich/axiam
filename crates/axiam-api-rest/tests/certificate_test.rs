@@ -1570,3 +1570,109 @@ async fn h056_sign_csr_keeps_the_organization_and_tenant_names() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// #1166: the certificate validity settings
+// ---------------------------------------------------------------------------
+
+/// The organization baseline: the system defaults with these two validities.
+async fn cert_settings(db: &Surreal<TestDb>, org_id: Uuid, default: u32, max: u32) {
+    let mut input = axiam_core::models::settings::system_defaults();
+    input.default_cert_validity_days = default;
+    input.max_cert_validity_days = max;
+    axiam_core::repository::SettingsRepository::set_org_settings(
+        &axiam_db::repository::SurrealSettingsRepository::new(db.clone()),
+        org_id,
+        input,
+    )
+    .await
+    .unwrap();
+}
+
+/// Days between `not_before` and `not_after` of an issued certificate.
+fn issued_days(body: &serde_json::Value) -> i64 {
+    let at = |k: &str| {
+        body[k]
+            .as_str()
+            .unwrap_or_else(|| panic!("no {k} in {body}"))
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap()
+    };
+    (at("not_after") - at("not_before")).num_days()
+}
+
+#[actix_rt::test]
+async fn certificate_validity_settings_set_the_default_and_lower_the_cap() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let ca_token = organization_ca_token(&db, &auth, org_id).await;
+    let app = test_app!(db, auth);
+    let org_ca_id = generate_ca!(app, org_id, ca_token);
+    let ca_id = tenant_signing_ca!(app, org_id, tenant_id, ca_token, org_ca_id);
+
+    macro_rules! issue {
+        ($name:expr, $days:expr) => {{
+            let mut body = serde_json::json!({
+                "issuer_ca_id": ca_id,
+                "subject": $name,
+                "cert_type": "Device",
+                "key_algorithm": "Ed25519",
+            });
+            let days: Option<u32> = $days;
+            if let Some(days) = days {
+                body["validity_days"] = days.into();
+            }
+            post_json(
+                &app,
+                "/api/v1/certificates",
+                &token,
+                body,
+            )
+            .await
+        }};
+    }
+
+    // Nothing stored: the system default (365 days) is longer than the CA has
+    // left, so name one.
+    let (status, body) = issue!("d-0", Some(200));
+    assert_eq!(status, 201, "{body}");
+
+    cert_settings(&db, org_id, 30, 90).await;
+    let (status, body) = issue!("d-1", None);
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(issued_days(&body), 30, "the default setting");
+    let (status, body) = issue!("d-2", Some(90));
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = issue!("d-3", Some(91));
+    assert_eq!(status, 400, "the max setting: {body}");
+    let (status, body) = post_json(
+        &app,
+        "/api/v1/certificates/sign-csr",
+        &token,
+        serde_json::json!({
+            "issuer_ca_id": ca_id,
+            "csr_pem": plain_csr("d-csr"),
+            "cert_type": "Device",
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(issued_days(&body), 30, "the default setting, CSR path");
+
+    // The deployment's cap for this tenant is 100 days: a setting above it
+    // changes nothing.
+    db.query("UPDATE type::record('tenant', $id) SET metadata.max_certificate_validity_days = 100")
+        .bind(("id", tenant_id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    cert_settings(&db, org_id, 800, 800).await;
+    let (status, body) = issue!("d-4", Some(101));
+    assert_eq!(status, 400, "never longer: {body}");
+    let (status, body) = issue!("d-5", None);
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(issued_days(&body), 100);
+}

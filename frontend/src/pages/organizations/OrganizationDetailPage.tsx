@@ -30,7 +30,7 @@ import {
 } from "@/pages/settings/serverNamesPolicy";
 import { CimdPolicyFields } from "@/pages/settings/cimdPolicy";
 import { SurfaceSwitches } from "@/pages/settings/surfaceSwitches";
-import { NOT_IN_EFFECT } from "@/pages/settings/policyText";
+import { SETTING_EFFECT } from "@/pages/settings/policyText";
 import { DcrPolicyFields } from "@/pages/settings/dcrPolicy";
 import { OpaquePolicyFields } from "@/components/OpaquePolicyFields";
 import type { WebauthnUserVerification } from "@/services/organizations";
@@ -1289,7 +1289,7 @@ function SettingsTab({
               }
             />
             <p id="mfa-challenge-note" className="text-xs text-muted-foreground">
-              {NOT_IN_EFFECT.mfaChallengeLifetime}
+              {SETTING_EFFECT.mfaChallengeLifetime}
             </p>
           </div>
         </div>
@@ -1382,7 +1382,7 @@ function SettingsTab({
               }
             />
             <p id="access-token-lifetime-note" className="text-xs text-muted-foreground">
-              {NOT_IN_EFFECT.accessTokenLifetime}
+              {SETTING_EFFECT.accessTokenLifetime}
             </p>
           </div>
 
@@ -1404,7 +1404,7 @@ function SettingsTab({
               }
             />
             <p id="refresh-token-lifetime-note" className="text-xs text-muted-foreground">
-              {NOT_IN_EFFECT.refreshTokenLifetime}
+              {SETTING_EFFECT.refreshTokenLifetime}
             </p>
           </div>
         </div>
@@ -1434,7 +1434,7 @@ function SettingsTab({
             </span>
           </label>
           <p id="email-verif-required-note" className="text-xs text-muted-foreground">
-            {NOT_IN_EFFECT.emailVerificationRequired}
+            {SETTING_EFFECT.emailVerificationRequired}
           </p>
 
           <div className="space-y-2">
@@ -1455,7 +1455,7 @@ function SettingsTab({
               }
             />
             <p id="email-grace-note" className="text-xs text-muted-foreground">
-              {NOT_IN_EFFECT.emailVerificationGracePeriod}
+              {SETTING_EFFECT.emailVerificationGracePeriod}
             </p>
           </div>
         </div>
@@ -1570,7 +1570,7 @@ function SettingsTab({
             </span>
           </label>
           <p id="admin-notifications-note" className="text-xs text-muted-foreground">
-            {NOT_IN_EFFECT.adminNotifications}
+            {SETTING_EFFECT.adminNotifications}
           </p>
         </div>
 

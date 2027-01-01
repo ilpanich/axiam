@@ -549,6 +549,7 @@ where
             )
             .await?;
 
+        let minting = self.minting_config(tenant_id, ctx.issuer.as_deref()).await;
         // The session the federated browser sign-in would have created, with
         // the same evidence: the provider's `auth_time` clamped to now (D-10)
         // and `fed` alone (X7.2).
@@ -566,7 +567,7 @@ where
                 token_hash: hash_refresh_token(&generate_refresh_token()),
                 ip_address: origin.ip_address,
                 user_agent: origin.user_agent,
-                expires_at: now + chrono::Duration::seconds(self.refresh_token_lifetime_secs),
+                expires_at: now + chrono::Duration::seconds(self.refresh_lifetime_secs(&minting)),
                 authenticated_at: evidence.authenticated_at,
                 amr: evidence.amr.clone(),
                 // No browser, so no `axiam_op_session` cookie to match.
@@ -615,7 +616,6 @@ where
                 &grant.scopes,
             )
             .await?;
-        let minting = self.minting_config(ctx.issuer.as_deref());
         let access_token = axiam_auth::token::AccessTokenSpec::user(
             user_id,
             tenant_id,
@@ -652,7 +652,8 @@ where
                     acr: acr.clone(),
                     amr: evidence.amr.clone(),
                     dpop_jkt: refresh_jkt,
-                    expires_at: now + chrono::Duration::seconds(self.refresh_token_lifetime_secs),
+                    expires_at: now
+                        + chrono::Duration::seconds(self.refresh_lifetime_secs(&minting)),
                     lineage_id: None,
                     family_id: None,
                     approved_singly: false,
@@ -714,7 +715,7 @@ where
             response: TokenResponse {
                 access_token,
                 token_type,
-                expires_in: self.auth_config.access_token_lifetime_secs,
+                expires_in: minting.access_token_lifetime_secs,
                 refresh_token,
                 scope: (!grant.scopes.is_empty()).then(|| grant.scopes.join(" ")),
                 id_token,

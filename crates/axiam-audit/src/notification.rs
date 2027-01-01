@@ -18,6 +18,7 @@
 use axiam_core::error::AxiamResult;
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::models::notification_rule::{NotificationEventType, NotificationWindowClaim};
+use axiam_core::models::tenant_settings::SharedTenantSettings;
 use axiam_core::repository::{
     MailPublisher, NotificationRuleRepository, NotificationWindowRepository,
 };
@@ -49,6 +50,9 @@ pub struct NotificationDispatcher<N: NotificationRuleRepository, W: Notification
     /// Emptied by every [`Self::flush_local_counts`], so it holds at most the
     /// windows claimed since the last one.
     local: Mutex<HashMap<WindowKey, LocalWindow>>,
+    /// #1166 — the tenant's `admin_notifications_enabled`. Without one (a
+    /// harness) the rules alone decide.
+    tenant_settings: Option<SharedTenantSettings>,
 }
 
 impl<N: NotificationRuleRepository, W: NotificationWindowRepository> NotificationDispatcher<N, W> {
@@ -61,6 +65,34 @@ impl<N: NotificationRuleRepository, W: NotificationWindowRepository> Notificatio
             rule_repo,
             windows,
             local: Mutex::new(HashMap::new()),
+            tenant_settings: None,
+        }
+    }
+
+    /// Send no rule mail for a tenant whose `admin_notifications_enabled` is
+    /// off (#1166).
+    #[must_use]
+    pub fn with_tenant_settings(mut self, source: SharedTenantSettings) -> Self {
+        self.tenant_settings = Some(source);
+        self
+    }
+
+    /// `false` only where the settings say so: one that cannot be read leaves
+    /// the rules to decide, as before.
+    async fn mail_enabled(&self, tenant_id: Uuid) -> bool {
+        let Some(source) = &self.tenant_settings else {
+            return true;
+        };
+        match source.settings(tenant_id).await {
+            Ok(settings) => settings.notification.admin_notifications_enabled,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    %tenant_id,
+                    "the tenant's settings could not be read; its notification rules apply"
+                );
+                true
+            }
         }
     }
 
@@ -290,6 +322,10 @@ impl<N: NotificationRuleRepository, W: NotificationWindowRepository> Notificatio
             .rule_repo
             .get_by_events(tenant_id, &event_strings)
             .await?;
+        // Asked only once a rule matches, and before any window is claimed.
+        if rules.is_empty() || !self.mail_enabled(tenant_id).await {
+            return Ok(0);
+        }
 
         // Built once for the whole dispatch: it is the same for every rule and
         // every recipient, and it is the one place `username` is decided.
@@ -461,6 +497,13 @@ impl<N: NotificationRuleRepository, W: NotificationWindowRepository, P: MailPubl
             dispatcher: NotificationDispatcher::new(rule_repo, windows),
             mail_publisher,
         }
+    }
+
+    /// See [`NotificationDispatcher::with_tenant_settings`].
+    #[must_use]
+    pub fn with_tenant_settings(mut self, source: SharedTenantSettings) -> Self {
+        self.dispatcher = self.dispatcher.with_tenant_settings(source);
+        self
     }
 }
 
@@ -1701,5 +1744,68 @@ mod tests {
                 .ends_with("Not mailed in the previous window: 99 login_failure events.")
         );
         assert!(window_note("login_failure", 1, 0).contains("at most once every minute"));
+    }
+
+    // -----------------------------------------------------------------------
+    // `admin_notifications_enabled` (#1166)
+    // -----------------------------------------------------------------------
+
+    /// The tenant's switch: `None` stands for settings that cannot be read.
+    struct Switch(Option<bool>);
+
+    impl axiam_core::models::tenant_settings::TenantSettingsSource for Switch {
+        fn settings(
+            &self,
+            _tenant_id: Uuid,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = AxiamResult<Arc<axiam_core::models::settings::SecuritySettings>>,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async move {
+                let enabled = self.0.ok_or_else(|| {
+                    axiam_core::error::AxiamError::Internal("datastore unavailable".into())
+                })?;
+                let mut input = axiam_core::models::settings::system_defaults();
+                input.admin_notifications_enabled = enabled;
+                Ok(Arc::new(
+                    axiam_core::models::settings::settings_from_org_input(
+                        Uuid::nil(),
+                        Uuid::nil(),
+                        &input,
+                    ),
+                ))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn admin_notifications_enabled_decides_whether_rules_mail() {
+        // Off: nothing is sent. Unreadable: the rules decide.
+        for (switch, expected) in [(Some(true), 1), (Some(false), 0), (None, 1)] {
+            let repo = MockRuleRepo::new(vec![make_rule(vec!["admin@example.com"])]);
+            let dispatcher = NotificationDispatcher::new(repo, MemWindows::default())
+                .with_tenant_settings(Arc::new(Switch(switch)));
+            let publisher = RecordingPublisher::new();
+
+            let count = dispatcher
+                .dispatch(
+                    Uuid::new_v4(),
+                    Uuid::new_v4(),
+                    "POST /api/v1/auth/login",
+                    "Failure",
+                    None,
+                    "details",
+                    &publisher,
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(count, expected, "{switch:?}");
+            assert_eq!(publisher.count(), expected, "{switch:?}");
+        }
     }
 }

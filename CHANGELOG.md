@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entered somebody else's address, or taken it as username, got the sign-in request meant for that person. Any
   other address is answered like an unknown one. gRPC `GetUserInfo` and `GetUser` now return `email_verified`
   beside `email`.
+- **Breaking.** The organization and tenant settings that were stored and never read now apply (#1166):
+  `access_token_lifetime_secs`, `refresh_token_lifetime_secs`, `mfa_challenge_lifetime_secs` and the email
+  verification grace period can shorten the deployment's values (never lengthen them);
+  `email_verification_required = false` and `admin_notifications_enabled = false` take effect (both are set to
+  `true` once at upgrade, schema migration v164); `default_cert_validity_days` and `max_cert_validity_days`
+  apply to leaf certificates and SAML IdP credentials, and `validity_days` is now optional when a certificate
+  is requested.
 - An Art. 17 erasure left identifiers of the erased person in the audit log: `metadata.user_id` and the
   provider's subject or address in federated sign-in, link and link-offer rows, the directory entry id, the
   account id in further rows others wrote, and the address of sign-in attempts nobody was signed in for. They

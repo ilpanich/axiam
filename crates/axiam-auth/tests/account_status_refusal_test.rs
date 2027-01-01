@@ -280,7 +280,7 @@ async fn the_webauthn_gate_refuses_every_status_as_invalid_credentials() {
         let fx = fixture().await;
         fx.set_status(status.clone()).await;
         let user = fx.users.get_by_id(fx.tenant_id, fx.victim).await.unwrap();
-        let err = fx.svc.ensure_can_sign_in(&user).unwrap_err();
+        let err = fx.svc.ensure_can_sign_in(&user).await.unwrap_err();
         assert_eq!(format!("{:?}", AxiamError::from(err)), wrong, "{status:?}");
     }
 }

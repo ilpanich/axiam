@@ -199,7 +199,7 @@ fn webauthn_session_response(
     // session's own tenant — the tenant the ceremony authenticated in.
     for cookie in crate::middleware::csrf::op_session_cookies(
         &out.browser_session_token,
-        config.refresh_token_lifetime_secs,
+        out.refresh_expires_in,
         tenant_id,
         config,
     ) {
@@ -208,19 +208,19 @@ fn webauthn_session_response(
     response
         .cookie_0_18(access_cookie(
             &out.access_token,
-            config.access_token_lifetime_secs,
+            out.expires_in,
             config.cookie_secure,
         ))
         .cookie_0_18(refresh_cookie(
             &out.refresh_token,
-            config.refresh_token_lifetime_secs,
+            out.refresh_expires_in,
             config.cookie_secure,
         ))
         .cookie_0_18(csrf_cookie(
             &csrf_token,
             // Session lifetime, not access-token lifetime — see the note in
             // `handlers::auth`'s login response.
-            config.refresh_token_lifetime_secs,
+            out.refresh_expires_in,
             config.cookie_secure,
         ))
         // CONTRACT.md §3 "Non-browser SDKs" — same reason as the password
@@ -1418,6 +1418,7 @@ mod tests {
             refresh_token: "refresh-token-value".into(),
             session_id: Uuid::nil(),
             expires_in: 900,
+            refresh_expires_in: 2_592_000,
             browser_session_token: "op-session-value".into(),
         }
     }

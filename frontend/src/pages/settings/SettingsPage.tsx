@@ -61,7 +61,7 @@ import { DcrPolicyFields, DcrPolicySummary } from "./dcrPolicy";
 import { CimdPolicyFields, CimdPolicySummary } from "./cimdPolicy";
 import { ServerNamesFields, ServerNamesSummary } from "./serverNamesPolicy";
 import { SurfaceSwitches } from "./surfaceSwitches";
-import { NOT_IN_EFFECT, SURFACE_LABELS } from "./policyText";
+import { SETTING_EFFECT, SURFACE_LABELS } from "./policyText";
 import { useAuthStore } from "@/stores/auth";
 
 // ─── Flat editable view-model (minutes where presented as minutes) ────────────
@@ -774,7 +774,7 @@ export function SettingsPage() {
                   }
                 />
                 <p id="access_token_lifetime_min-note" className="text-xs text-muted-foreground">
-                  {NOT_IN_EFFECT.accessTokenLifetime}
+                  {SETTING_EFFECT.accessTokenLifetime}
                 </p>
               </div>
 
@@ -797,7 +797,7 @@ export function SettingsPage() {
                   }
                 />
                 <p id="refresh_token_lifetime_days-note" className="text-xs text-muted-foreground">
-                  {NOT_IN_EFFECT.refreshTokenLifetime}
+                  {SETTING_EFFECT.refreshTokenLifetime}
                 </p>
               </div>
             </div>
@@ -820,7 +820,7 @@ export function SettingsPage() {
                   unit="minutes"
                 />
                 <p className="text-xs text-muted-foreground">
-                  {NOT_IN_EFFECT.accessTokenLifetime}
+                  {SETTING_EFFECT.accessTokenLifetime}
                 </p>
               </div>
               <div>
@@ -830,7 +830,7 @@ export function SettingsPage() {
                   unit="days"
                 />
                 <p className="text-xs text-muted-foreground">
-                  {NOT_IN_EFFECT.refreshTokenLifetime}
+                  {SETTING_EFFECT.refreshTokenLifetime}
                 </p>
               </div>
             </div>
@@ -875,7 +875,7 @@ export function SettingsPage() {
                   }
                 />
                 <p id="mfa_challenge_lifetime_min-note" className="text-xs text-muted-foreground">
-                  {NOT_IN_EFFECT.mfaChallengeLifetime}
+                  {SETTING_EFFECT.mfaChallengeLifetime}
                 </p>
               </div>
             </div>
@@ -889,7 +889,7 @@ export function SettingsPage() {
                   unit="minutes"
                 />
                 <p className="text-xs text-muted-foreground">
-                  {NOT_IN_EFFECT.mfaChallengeLifetime}
+                  {SETTING_EFFECT.mfaChallengeLifetime}
                 </p>
               </div>
             </div>
@@ -1016,7 +1016,7 @@ export function SettingsPage() {
               <ToggleField
                 id="email_verification_required"
                 label="Require email verification"
-                description={NOT_IN_EFFECT.emailVerificationRequired}
+                description={SETTING_EFFECT.emailVerificationRequired}
                 descriptionId="email_verification_required-note"
                 checked={data.email_verification_required}
                 onChange={(v) => setField("email_verification_required", v)}
@@ -1042,7 +1042,7 @@ export function SettingsPage() {
               <ToggleField
                 id="admin_notifications_enabled"
                 label="Admin notifications"
-                description={NOT_IN_EFFECT.adminNotifications}
+                description={SETTING_EFFECT.adminNotifications}
                 descriptionId="admin_notifications_enabled-note"
                 checked={data.admin_notifications_enabled}
                 onChange={(v) => setField("admin_notifications_enabled", v)}
@@ -1056,7 +1056,7 @@ export function SettingsPage() {
                   enabled={data.email_verification_required}
                 />
                 <p className="text-xs text-muted-foreground">
-                  {NOT_IN_EFFECT.emailVerificationRequired}
+                  {SETTING_EFFECT.emailVerificationRequired}
                 </p>
               </div>
               <NumberDisplay
@@ -1070,7 +1070,7 @@ export function SettingsPage() {
                   enabled={data.admin_notifications_enabled}
                 />
                 <p className="text-xs text-muted-foreground">
-                  {NOT_IN_EFFECT.adminNotifications}
+                  {SETTING_EFFECT.adminNotifications}
                 </p>
               </div>
             </div>

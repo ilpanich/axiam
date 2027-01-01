@@ -29,6 +29,7 @@ use axiam_auth::token::{
 use axiam_core::models::federation::SubjectTokenUse;
 use axiam_core::models::oauth2_client::OAuth2Client;
 use axiam_core::models::sign_in_refusal::{SharedSignInRefusalSink, SignInRefusal};
+use axiam_core::models::tenant_settings::SharedTenantSettings;
 use axiam_core::repository::TenantRepository;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -663,6 +664,8 @@ pub struct TokenExchangeService<TR> {
     /// Independent ceiling on an exchanged token's lifetime, applied on top of
     /// "never outlives its subject".
     max_lifetime_secs: i64,
+    /// #1166 — the tenant's access token lifetime, a second ceiling.
+    tenant_settings: Option<SharedTenantSettings>,
     /// X4 — resolves external subject tokens. `None` disables the external
     /// path entirely: a deployment that never wires this in cannot accept a
     /// foreign token no matter how a provider row is configured, which is the
@@ -706,6 +709,7 @@ where
             tenant_repo,
             auth_config,
             max_lifetime_secs,
+            tenant_settings: None,
             external_resolver: None,
             scope_authority: None,
             role_source: crate::roles_claim::unwired(),
@@ -714,6 +718,23 @@ where
             sign_in_refusal: None,
             audit_minimisation: Default::default(),
         }
+    }
+
+    /// Cap each tenant's exchanged tokens at its access token lifetime (#1166).
+    pub fn with_tenant_settings(mut self, source: SharedTenantSettings) -> Self {
+        self.tenant_settings = Some(source);
+        self
+    }
+
+    async fn lifetime_ceiling(&self, tenant_id: Uuid) -> i64 {
+        let config = axiam_auth::tenant_config::config_for_tenant(
+            self.tenant_settings.as_ref(),
+            &self.auth_config,
+            tenant_id,
+        )
+        .await;
+        self.max_lifetime_secs
+            .min(i64::try_from(config.access_token_lifetime_secs).unwrap_or(i64::MAX))
     }
 
     /// Install the record of refused accounts. The answer is the same with and
@@ -1291,7 +1312,7 @@ where
         // Never outlives its subject. Without this an exchange launders
         // lifetime: hold a token for thirty seconds, exchange it, hold the
         // result for the full access-token lifetime.
-        let lifetime = subject_remaining.min(self.max_lifetime_secs);
+        let lifetime = subject_remaining.min(self.lifetime_ceiling(tenant_id).await);
         let expires_at = now + lifetime;
 
         // --- issue --------------------------------------------------------------
@@ -1603,7 +1624,7 @@ where
                 "subject token has expired".into(),
             ));
         }
-        let mut lifetime = subject_remaining.min(self.max_lifetime_secs);
+        let mut lifetime = subject_remaining.min(self.lifetime_ceiling(tenant_id).await);
         if let Some(provider_max) = external.max_lifetime_secs {
             lifetime = lifetime.min(provider_max);
         }

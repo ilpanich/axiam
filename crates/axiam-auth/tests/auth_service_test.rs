@@ -2836,6 +2836,7 @@ async fn ensure_can_sign_in_admits_an_active_user() {
     );
 
     svc.ensure_can_sign_in(&user)
+        .await
         .expect("an active user may sign in");
 }
 
@@ -2880,7 +2881,7 @@ async fn ensure_can_sign_in_refuses_a_deactivated_user() {
         );
 
         assert!(
-            svc.ensure_can_sign_in(&user).is_err(),
+            svc.ensure_can_sign_in(&user).await.is_err(),
             "a {status:?} user must not be able to sign in with a passkey alone"
         );
     }
@@ -2917,7 +2918,7 @@ async fn ensure_can_sign_in_refuses_a_user_inside_a_lockout_window() {
     // button, and the refusal is the generic one `login` gives so that which
     // of the two reasons applies is not disclosed.
     assert!(matches!(
-        svc.ensure_can_sign_in(&user),
+        svc.ensure_can_sign_in(&user).await,
         Err(AuthError::InvalidCredentials)
     ));
 }
@@ -2950,6 +2951,7 @@ async fn ensure_can_sign_in_admits_a_user_whose_lockout_has_expired() {
     );
 
     svc.ensure_can_sign_in(&user)
+        .await
         .expect("an elapsed lockout must not keep locking the account out");
 }
 

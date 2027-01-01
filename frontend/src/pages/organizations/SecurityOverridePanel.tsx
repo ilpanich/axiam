@@ -20,7 +20,7 @@ import {
 } from "@/pages/settings/serverNamesPolicy";
 import { DcrPolicyFields } from "@/pages/settings/dcrPolicy";
 import { SurfaceSwitches } from "@/pages/settings/surfaceSwitches";
-import { NOT_IN_EFFECT } from "@/pages/settings/policyText";
+import { SETTING_EFFECT } from "@/pages/settings/policyText";
 import {
   MAX_DELETION_GRACE_PERIOD_DAYS,
   type SecuritySettings,
@@ -626,7 +626,7 @@ export function TenantSecurityOverridePanel({
               />
               <NumField
                 id="tso-mfa-lifetime"
-                note={NOT_IN_EFFECT.mfaChallengeLifetime}
+                note={SETTING_EFFECT.mfaChallengeLifetime}
                 label="Challenge lifetime (seconds)"
                 hint="May be shortened, not lengthened."
                 min={1}
@@ -690,7 +690,7 @@ export function TenantSecurityOverridePanel({
             <div className="ml-6 space-y-3">
               <NumField
                 id="tso-access-lifetime"
-                note={NOT_IN_EFFECT.accessTokenLifetime}
+                note={SETTING_EFFECT.accessTokenLifetime}
                 label="Access token lifetime (seconds)"
                 hint="May be shortened, not lengthened."
                 min={1}
@@ -699,7 +699,7 @@ export function TenantSecurityOverridePanel({
               />
               <NumField
                 id="tso-refresh-lifetime"
-                note={NOT_IN_EFFECT.refreshTokenLifetime}
+                note={SETTING_EFFECT.refreshTokenLifetime}
                 label="Refresh token lifetime (seconds)"
                 hint="May be shortened, not lengthened."
                 min={1}
@@ -721,14 +721,14 @@ export function TenantSecurityOverridePanel({
             <div className="ml-6 space-y-3">
               <BoolField
                 id="tso-email-required"
-                note={NOT_IN_EFFECT.emailVerificationRequired}
+                note={SETTING_EFFECT.emailVerificationRequired}
                 label="Require a verified email address"
                 checked={form.email_verification_required}
                 onChange={(v) => setField("email_verification_required", v)}
               />
               <NumField
                 id="tso-email-grace"
-                note={NOT_IN_EFFECT.emailVerificationGracePeriod}
+                note={SETTING_EFFECT.emailVerificationGracePeriod}
                 label="Verification grace period (hours)"
                 hint="May be shortened, not lengthened."
                 min={0}
@@ -777,7 +777,7 @@ export function TenantSecurityOverridePanel({
             <div className="ml-6">
               <BoolField
                 id="tso-admin-notifications"
-                note={NOT_IN_EFFECT.adminNotifications}
+                note={SETTING_EFFECT.adminNotifications}
                 label="Send admin notifications for this tenant"
                 checked={form.admin_notifications_enabled}
                 onChange={(v) => setField("admin_notifications_enabled", v)}

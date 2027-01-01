@@ -330,12 +330,10 @@ impl<
         // may since have been deactivated (the sync job) or suspended; such an
         // account is refused here — the same answer `complete_authenticated_login`
         // gives — before the mapping could re-add directory memberships to it.
-        if Self::check_user_status(
-            &created.status,
-            created.created_at,
-            self.config.email_verification_grace_period_hours,
-        )
-        .is_err()
+        if self
+            .check_user_status(created.tenant_id, &created.status, created.created_at)
+            .await
+            .is_err()
         {
             // U-5: the generic answer, with the real status recorded.
             return Err(self

@@ -5385,12 +5385,25 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         }
     };
 
+    // #1166 — an RPT is an access token, so the tenant's access lifetime
+    // bounds it too.
+    let issuer_config = uma_issuer_config(ctx, state);
+    let tenant_config = axiam_auth::tenant_config::config_for_tenant(
+        Some(&state.tenant_settings),
+        &issuer_config,
+        tenant_id,
+    )
+    .await;
+    let rpt_lifetime_secs = granted
+        .lifetime_secs
+        .min(i64::try_from(tenant_config.access_token_lifetime_secs).unwrap_or(i64::MAX));
+
     let rpt = match axiam_auth::token::rpt_spec(
         subject_id,
         tenant_id,
         org_id,
         granted.permissions.clone(),
-        granted.lifetime_secs,
+        rpt_lifetime_secs,
         // N3 — the RPT names the session it rests on, so introspection's
         // session gate ends it with that session instead of at `exp`.
         Some(session_id),
@@ -5402,7 +5415,7 @@ async fn handle_uma_ticket<C: Connection + Clone>(
     .ext(ext)
     // T21.6 — the RPT is a token this request minted, so it names the
     // issuer the request arrived under like every other one.
-    .issue(&uma_issuer_config(ctx, state))
+    .issue(&tenant_config)
     {
         Ok(token) => token,
         Err(e) => return build_oauth2_error_response(&OAuth2Error::ServerError(e.to_string())),
@@ -5418,7 +5431,7 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         client_id = %client.client_id,
         subject = %subject_id,
         pairs = granted.permissions.len(),
-        lifetime_secs = granted.lifetime_secs,
+        lifetime_secs = rpt_lifetime_secs,
         "RPT issued"
     );
 
@@ -5431,7 +5444,7 @@ async fn handle_uma_ticket<C: Connection + Clone>(
             // `Bearer` for everything else — which is every client that did
             // not register DPoP binding.
             token_type: axiam_oauth2::dpop::token_type_for(cnf.as_ref()),
-            expires_in: granted.lifetime_secs as u64,
+            expires_in: rpt_lifetime_secs as u64,
             refresh_token: None,
             scope: None,
             id_token: None,

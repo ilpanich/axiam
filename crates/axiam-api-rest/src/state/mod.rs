@@ -55,6 +55,7 @@ use axiam_auth::{
 };
 use axiam_authz::AuthzConfig;
 use axiam_core::at_rest::AtRestKeyring;
+use axiam_core::models::tenant_settings::{CachedTenantSettings, SharedTenantSettings};
 use axiam_db::DbHandle;
 use axiam_db::attestation_metadata_source::MdsAttestationMetadataSource;
 use axiam_db::repository::SurrealPermissionTicketRepository;
@@ -322,6 +323,9 @@ pub struct AppState<C: Connection + Clone> {
     pub network_writes: crate::network_gate::NetworkWriteTasks,
     pub org_repo: SurrealOrganizationRepository<C>,
     pub tenant_repo: SurrealTenantRepository<C>,
+    /// #1166 — each tenant's effective settings, as the token services hold
+    /// them, for the handlers that mint on their own.
+    pub tenant_settings: SharedTenantSettings,
     /// A2/J2: `tenant_id -> organization_id`, so the refresh rotation path
     /// stops paying a datastore round trip per request for one immutable
     /// field. See [`crate::tenant_org_cache`] for why caching this — and only
@@ -662,6 +666,13 @@ impl<C: Connection + Clone> AppState<C> {
         let assertion_replay_repo = SurrealAssertionReplayRepository::new(db.clone());
         let proof_replay_repo = SurrealProofReplayRepository::new(db.clone());
 
+        // #1166: as the composition root wires it, with no caching, so a test
+        // that changes a setting sees it at once.
+        let tenant_settings: SharedTenantSettings = Arc::new(CachedTenantSettings::new(
+            tenant_repo.clone(),
+            SurrealSettingsRepository::new(db.clone()),
+            std::time::Duration::ZERO,
+        ));
         let auth_service = AuthService::new(
             user_repo.clone(),
             session_repo.clone(),
@@ -672,6 +683,7 @@ impl<C: Connection + Clone> AppState<C> {
         )
         // SA-13 (N16): as the composition root attaches it.
         .with_tenant_admission(Arc::new(tenant_repo.clone()))
+        .with_tenant_settings(Arc::clone(&tenant_settings))
         // U-5: audit rows for status-refused sign-ins, as the composition root
         // attaches them. No mailer: a test that wants one attaches its own.
         .with_sign_in_refusal_sink(Arc::new(
@@ -681,7 +693,8 @@ impl<C: Connection + Clone> AppState<C> {
         ));
         let webauthn_service =
             WebauthnService::new(webauthn_cred_repo.clone(), auth_config.clone())
-                .expect("test WebauthnService construction");
+                .expect("test WebauthnService construction")
+                .with_tenant_settings(Arc::clone(&tenant_settings));
         let mfa_method_service = MfaMethodService::new(
             user_repo.clone(),
             webauthn_cred_repo.clone(),
@@ -819,6 +832,7 @@ impl<C: Connection + Clone> AppState<C> {
                 ca_cert_repo.clone(),
             )),
         )
+        .with_tenant_settings(Arc::clone(&tenant_settings))
         .with_scope_policy(Arc::clone(&scope_policy))
         .with_refresh_reuse_policy(refresh_reuse_policy)
         .with_role_source(Arc::clone(&role_source))
@@ -875,6 +889,7 @@ impl<C: Connection + Clone> AppState<C> {
             2_592_000,
             verification_uri,
         )
+        .with_tenant_settings(Arc::clone(&tenant_settings))
         .with_scope_policy(Arc::clone(&scope_policy))
         .with_role_source(Arc::clone(&role_source));
         // B3: the exchanged-token ceiling. The ordinary access-token lifetime
@@ -887,6 +902,7 @@ impl<C: Connection + Clone> AppState<C> {
             auth_config.clone(),
             auth_config.access_token_lifetime_secs as i64,
         )
+        .with_tenant_settings(Arc::clone(&tenant_settings))
         .with_role_source(Arc::clone(&role_source))
         // Wave-5 review F2: a user subject must name a live session of an
         // account that may act — the session check every REST request makes.
@@ -957,6 +973,7 @@ impl<C: Connection + Clone> AppState<C> {
                 db.clone(),
             ),
             settings_repo: SurrealSettingsRepository::new(db.clone()),
+            tenant_settings,
             opaque_credential_repo: SurrealOpaqueCredentialRepository::new(db.clone()),
             opaque_setup_repo: SurrealOpaqueServerSetupRepository::new(db.clone()),
             opaque_server,

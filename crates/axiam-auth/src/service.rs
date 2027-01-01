@@ -12,6 +12,7 @@ use axiam_core::models::reactor::{
 };
 use axiam_core::models::session::{Amr, AuthenticationEvidence, CreateSession, Session};
 use axiam_core::models::settings::{LockoutPolicy, MfaPolicy, PasswordPolicy};
+use axiam_core::models::tenant_settings::SharedTenantSettings;
 use axiam_core::models::user::{UpdateUser, User, UserStatus};
 use axiam_core::repository::{
     FederationLinkRepository, PasswordHistoryRepository, RefreshTokenRepository, SessionRepository,
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
@@ -34,6 +36,7 @@ use crate::password::PasswordVerdict;
 use crate::pre_issue::{
     ExtClaims, FIRST_PARTY_CLIENT_ID, FirstPartyDoor, console_ext, pre_issue_verdict,
 };
+use crate::tenant_config::{config_for_tenant, tenant_settings};
 use crate::token::AUD_USER;
 use crate::webauthn::WebauthnService;
 use crate::{password, token, totp};
@@ -86,7 +89,10 @@ pub struct LoginOutput {
     pub access_token: String,
     pub refresh_token: String,
     pub session_id: Uuid,
+    /// The access token's lifetime, as it applies to this tenant.
     pub expires_in: u64,
+    /// The session's and refresh token's, likewise: the cookies' `Max-Age`.
+    pub refresh_expires_in: u64,
     /// W3 — the raw `axiam_op_session` value for this login.
     ///
     /// Returned exactly once, the way the refresh token is: only its SHA-256
@@ -103,6 +109,7 @@ impl std::fmt::Debug for LoginOutput {
             .field("refresh_token", &"<redacted>")
             .field("session_id", &self.session_id)
             .field("expires_in", &self.expires_in)
+            .field("refresh_expires_in", &self.refresh_expires_in)
             .field("browser_session_token", &"<redacted>")
             .finish()
     }
@@ -183,6 +190,8 @@ pub struct RefreshOutput {
     pub refresh_token: String,
     pub session_id: Uuid,
     pub expires_in: u64,
+    /// The new session's and refresh token's lifetime.
+    pub refresh_expires_in: u64,
 }
 
 /// Result of MFA enrollment (step 1).
@@ -383,6 +392,9 @@ pub struct AuthService<
     /// (audit row, and a fresh verification mail for a pending account). The
     /// caller is answered `invalid credentials` whether or not one is attached.
     sign_in_refusal: Option<axiam_core::models::sign_in_refusal::SharedSignInRefusalSink>,
+    /// #1166 — the tenant's effective lifetimes and email verification rule.
+    /// Without one (a harness) the deployment's values apply.
+    tenant_settings: Option<SharedTenantSettings>,
 }
 
 impl<
@@ -416,7 +428,42 @@ impl<
             unknown_name_lockout: Arc::default(),
             tenant_admission: None,
             sign_in_refusal: None,
+            tenant_settings: None,
         }
+    }
+
+    /// Enforce each tenant's own lifetimes and email verification rule (#1166).
+    pub fn with_tenant_settings(mut self, source: SharedTenantSettings) -> Self {
+        self.tenant_settings = Some(source);
+        self
+    }
+
+    /// The configuration that applies to `tenant_id`.
+    async fn config_for(&self, tenant_id: Uuid) -> Cow<'_, AuthConfig> {
+        config_for_tenant(self.tenant_settings.as_ref(), &self.config, tenant_id).await
+    }
+
+    /// May `status` sign in to this tenant with a credential AXIAM checks? A
+    /// pending account may for the tenant's grace period, never longer than the
+    /// deployment's, and for good where the tenant does not require
+    /// verification.
+    async fn check_user_status(
+        &self,
+        tenant_id: Uuid,
+        status: &UserStatus,
+        created_at: chrono::DateTime<Utc>,
+    ) -> Result<(), AuthError> {
+        let mut grace = self.config.email_verification_grace_period_hours;
+        // Only a pending account depends on the tenant: spare the read.
+        if matches!(status, UserStatus::PendingVerification)
+            && let Some(settings) = tenant_settings(self.tenant_settings.as_ref(), tenant_id).await
+        {
+            if !settings.email.email_verification_required {
+                return Ok(());
+            }
+            grace = grace.min(settings.email.email_verification_grace_period_hours);
+        }
+        account_status_permits(status, created_at, grace)
     }
 
     /// Attach the record of status-refused sign-ins (U-5). Without one the
@@ -475,7 +522,7 @@ impl<
         path: &'static str,
         ip_address: Option<&str>,
     ) -> AxiamResult<()> {
-        match self.ensure_can_sign_in(user) {
+        match self.ensure_can_sign_in(user).await {
             Ok(()) => Ok(()),
             Err(
                 AuthError::AccountLocked
@@ -828,12 +875,10 @@ impl<
         user: User,
         input: LoginInput,
     ) -> AxiamResult<LoginResult> {
-        let status_permits = Self::check_user_status(
-            &user.status,
-            user.created_at,
-            self.config.email_verification_grace_period_hours,
-        )
-        .is_ok();
+        let status_permits = self
+            .check_user_status(user.tenant_id, &user.status, user.created_at)
+            .await
+            .is_ok();
         let authenticator = match (&self.directory_authenticator, status_permits) {
             (Some(authenticator), true) if !input.password.is_empty() => Arc::clone(authenticator),
             (authenticator, _) => {
@@ -1036,12 +1081,10 @@ impl<
         //    password is valid" (ASVS 5.0 V6.3.8). The real status goes to the
         //    audit trail and the log, and a pending account is quietly sent a
         //    fresh verification mail.
-        if Self::check_user_status(
-            &user.status,
-            user.created_at,
-            self.config.email_verification_grace_period_hours,
-        )
-        .is_err()
+        if self
+            .check_user_status(user.tenant_id, &user.status, user.created_at)
+            .await
+            .is_err()
         {
             return Err(self
                 .refuse_account_status(
@@ -1111,8 +1154,13 @@ impl<
             // other local account. Federated sign-ins (OIDC/SAML callbacks)
             // issue their session elsewhere and never reach this function, so
             // they keep skipping the setup token.
-            let setup_token =
-                self.issue_mfa_setup_token(user.id, tenant_id, org_id, user.credential_version)?;
+            let setup_token = self.issue_mfa_setup_token(
+                user.id,
+                tenant_id,
+                org_id,
+                user.credential_version,
+                self.config_for(tenant_id).await.mfa_challenge_lifetime_secs,
+            )?;
             return Ok(LoginResult::MfaSetupRequired(MfaSetupOutput {
                 setup_token,
             }));
@@ -1121,8 +1169,13 @@ impl<
         // 6. Check MFA — trigger for any user with mfa_enabled, regardless
         //    of whether they use TOTP or WebAuthn.
         if user.mfa_enabled {
-            let challenge_token =
-                self.issue_mfa_challenge(user.id, tenant_id, org_id, user.credential_version)?;
+            let challenge_token = self.issue_mfa_challenge(
+                user.id,
+                tenant_id,
+                org_id,
+                user.credential_version,
+                self.config_for(tenant_id).await.mfa_challenge_lifetime_secs,
+            )?;
             return Ok(LoginResult::MfaRequired(MfaChallengeOutput {
                 challenge_token,
                 available_methods: Vec::new(), // populated by REST handler
@@ -1152,7 +1205,7 @@ impl<
     /// Refuse a sign-in by a principal whose account is not in a state that
     /// permits one — temporary lockout, then account status.
     ///
-    /// Every other sign-in path reaches [`Self::check_user_status`] through a
+    /// Every other sign-in path reaches the status check through a
     /// step that owns a `User` already: [`Self::login`] after the password
     /// verifies, [`Self::verify_mfa`] after it re-fetches the user, `refresh`
     /// after it loads the session's owner. A ceremony that authenticates
@@ -1170,15 +1223,12 @@ impl<
     /// `InvalidCredentials` rather than `AccountLocked`, matching
     /// [`Self::login`]: which of the two a caller sees is otherwise a fact
     /// about the account disclosed to whoever asks.
-    pub fn ensure_can_sign_in(&self, user: &User) -> Result<(), AuthError> {
+    pub async fn ensure_can_sign_in(&self, user: &User) -> Result<(), AuthError> {
         if crate::lockout::is_locked_out(user) {
             return Err(AuthError::InvalidCredentials);
         }
-        Self::check_user_status(
-            &user.status,
-            user.created_at,
-            self.config.email_verification_grace_period_hours,
-        )
+        self.check_user_status(user.tenant_id, &user.status, user.created_at)
+            .await
     }
 
     /// Fire `login.post_auth` for a principal whose authentication has just
@@ -1459,12 +1509,10 @@ impl<
         }
         // U-5: a status that refuses the account is answered as a wrong code
         // is (the answer the lockout check below gives), and recorded.
-        if Self::check_user_status(
-            &user.status,
-            user.created_at,
-            self.config.email_verification_grace_period_hours,
-        )
-        .is_err()
+        if self
+            .check_user_status(user.tenant_id, &user.status, user.created_at)
+            .await
+            .is_err()
         {
             return Err(self
                 .refuse_account_status(
@@ -1936,6 +1984,7 @@ impl<
         session: &Session,
         ip_address: Option<String>,
         user_agent: Option<String>,
+        config: &AuthConfig,
     ) -> AxiamResult<(User, Session, String, u64, std::time::Instant)> {
         // 3. Verify the account may still act (#519, P23W1-07). Not the
         //    password login's rule: the email-verification grace period is
@@ -1961,8 +2010,7 @@ impl<
         let t_create = std::time::Instant::now();
         let raw_refresh = token::generate_refresh_token();
         let new_hash = token::hash_refresh_token(&raw_refresh);
-        let expires_at =
-            Utc::now() + Duration::seconds(self.config.refresh_token_lifetime_secs as i64);
+        let expires_at = Utc::now() + Duration::seconds(config.refresh_token_lifetime_secs as i64);
 
         // SR16-1: a rotation is a session mint and gets the protection a
         // sign-in has. The version the consumed row carries is the credential
@@ -2137,14 +2185,17 @@ impl<
         //    the sign-in without a session although no revocation ended one: a
         //    disable that ran meanwhile found none to end. So it is reported here.
         let (ip_address, user_agent) = (input.ip_address, input.user_agent);
-        let (user, new_session, raw_refresh, user_lookup_us, t_create) =
-            match self.succeed(&session, ip_address, user_agent).await {
-                Ok(successor) => successor,
-                Err(e) => {
-                    self.session_repo.report_unreplaced(&session).await;
-                    return Err(e);
-                }
-            };
+        let config = self.config_for(session.tenant_id).await;
+        let (user, new_session, raw_refresh, user_lookup_us, t_create) = match self
+            .succeed(&session, ip_address, user_agent, &config)
+            .await
+        {
+            Ok(successor) => successor,
+            Err(e) => {
+                self.session_repo.report_unreplaced(&session).await;
+                return Err(e);
+            }
+        };
 
         // SR13-1 for rotation (SR16-1): the in-transaction check is not
         // sufficient under snapshot isolation. A reset commits its credential
@@ -2187,7 +2238,7 @@ impl<
             input.tenant_id,
             input.org_id,
             &[],
-            &self.config,
+            &config,
             new_session.id.to_string(),
             AUD_USER,
             None,
@@ -2217,7 +2268,8 @@ impl<
             access_token,
             refresh_token: raw_refresh,
             session_id: new_session.id,
-            expires_in: self.config.access_token_lifetime_secs,
+            expires_in: config.access_token_lifetime_secs,
+            refresh_expires_in: config.refresh_token_lifetime_secs,
         })
     }
 
@@ -2885,12 +2937,10 @@ impl<
         {
             return Err(AuthError::InvalidCredentials.into());
         }
-        let status_permits = Self::check_user_status(
-            &user.status,
-            user.created_at,
-            self.config.email_verification_grace_period_hours,
-        )
-        .is_ok();
+        let status_permits = self
+            .check_user_status(user.tenant_id, &user.status, user.created_at)
+            .await
+            .is_ok();
         if !status_permits {
             return Err(AuthError::InvalidCredentials.into());
         }
@@ -3215,21 +3265,6 @@ impl<
     // Private helpers
     // -------------------------------------------------------------------
 
-    /// Check user account status, with grace period support for
-    /// pending verification.
-    ///
-    /// `created_at` and `grace_period_hours` are used to determine
-    /// if a `PendingVerification` user is still within the login
-    /// grace period. Pass `grace_period_hours = 0` to disable the
-    /// grace period (always reject pending users).
-    fn check_user_status(
-        status: &UserStatus,
-        created_at: chrono::DateTime<Utc>,
-        grace_period_hours: u32,
-    ) -> Result<(), AuthError> {
-        account_status_permits(status, created_at, grace_period_hours)
-    }
-
     /// Create a session and issue access + refresh tokens.
     ///
     /// Public so that `WebauthnService` callers (REST handlers) can
@@ -3293,10 +3328,12 @@ impl<
             None
         };
 
+        // #1166: one read, so the row, the tokens, `expires_in` and the cookies
+        // agree.
+        let config = self.config_for(tenant_id).await;
         let raw_refresh = token::generate_refresh_token();
         let token_hash = token::hash_refresh_token(&raw_refresh);
-        let expires_at =
-            Utc::now() + Duration::seconds(self.config.refresh_token_lifetime_secs as i64);
+        let expires_at = Utc::now() + Duration::seconds(config.refresh_token_lifetime_secs as i64);
 
         // W3 (plan §4.0). Minted here, at the choke point every browser sign-in
         // funnels through, for the same reason the authentication evidence is:
@@ -3403,7 +3440,7 @@ impl<
             tenant_id,
             org_id,
             &[],
-            &self.config,
+            &config,
             session.id.to_string(),
             AUD_USER,
             None,
@@ -3414,7 +3451,8 @@ impl<
             access_token,
             refresh_token: raw_refresh,
             session_id: session.id,
-            expires_in: self.config.access_token_lifetime_secs,
+            expires_in: config.access_token_lifetime_secs,
+            refresh_expires_in: config.refresh_token_lifetime_secs,
             browser_session_token: raw_browser_session,
         })
     }
@@ -3425,6 +3463,7 @@ impl<
         tenant_id: Uuid,
         org_id: Uuid,
         credential_version: i64,
+        lifetime_secs: u64,
     ) -> Result<String, AuthError> {
         let issued_at = Utc::now();
         let now = issued_at.timestamp();
@@ -3438,7 +3477,7 @@ impl<
             iat_ns: issued_at.timestamp_nanos_opt(),
             cv: Some(credential_version),
             jti: None,
-            exp: now + self.config.mfa_challenge_lifetime_secs as i64,
+            exp: now + lifetime_secs as i64,
         };
 
         // SA-03: typed, so no access-token verifier can admit it.
@@ -3466,6 +3505,7 @@ impl<
         tenant_id: Uuid,
         org_id: Uuid,
         credential_version: i64,
+        lifetime_secs: u64,
     ) -> Result<String, AuthError> {
         let issued_at = Utc::now();
         let now = issued_at.timestamp();
@@ -3480,7 +3520,7 @@ impl<
             cv: Some(credential_version),
             // SA-43: spent when the sign-in completes.
             jti: Some(Uuid::new_v4().to_string()),
-            exp: now + self.config.mfa_challenge_lifetime_secs as i64,
+            exp: now + lifetime_secs as i64,
         };
 
         // SA-03: typed, so no access-token verifier can admit it.

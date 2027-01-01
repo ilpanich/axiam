@@ -38,8 +38,8 @@ pub struct PasswordPolicy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct MfaPolicy {
     pub mfa_enforced: bool,
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies.
+    /// Lifetime of MFA and WebAuthn challenges, at least 60 seconds and never
+    /// above the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS`.
     pub mfa_challenge_lifetime_secs: u64,
 }
 
@@ -55,30 +55,32 @@ pub struct LockoutPolicy {
 /// Token lifetime configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct TokenPolicy {
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies.
+    /// Lifetime of new access tokens, at least 60 seconds and never above the
+    /// deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`.
     pub access_token_lifetime_secs: u64,
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies.
+    /// Lifetime of new refresh tokens and sessions, at least 60 seconds and never
+    /// above the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS`.
     pub refresh_token_lifetime_secs: u64,
 }
 
 /// Email verification requirements.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct EmailVerificationPolicy {
-    /// Stored and returned by the settings API, but not read by the server:
-    /// password sign-in refuses an unverified account after the deployment's
-    /// `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`, whatever this says.
+    /// Whether password sign-in refuses an unverified account once the grace
+    /// period has passed.
     pub email_verification_required: bool,
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` applies.
+    /// Hours an unverified account may still sign in with a password, never above
+    /// the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`.
     pub email_verification_grace_period_hours: u32,
 }
 
 /// Certificate issuance constraints.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CertificatePolicy {
+    /// Validity of a certificate whose request names none, held to the cap.
     pub default_cert_validity_days: u32,
+    /// The longest validity an issued certificate may have; it only lowers the
+    /// deployment's ceiling.
     pub max_cert_validity_days: u32,
     /// The names a `Server` certificate may be issued for (S-7, DF-001): DNS
     /// suffixes (`.lakeside.internal`, strictly below), exact hosts
@@ -98,8 +100,7 @@ pub struct CertificatePolicy {
 /// Admin notification preferences.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct NotificationPolicy {
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the tenant's notification rules decide what is mailed.
+    /// Whether the tenant's notification rules send mail.
     pub admin_notifications_enabled: bool,
 }
 
@@ -1237,8 +1238,8 @@ pub struct TenantSettingsOverride {
     pub hibp_check_enabled: Option<bool>,
     // MFA
     pub mfa_enforced: Option<bool>,
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies.
+    /// Lifetime of MFA and WebAuthn challenges, at least 60 seconds and never
+    /// above the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS`.
     pub mfa_challenge_lifetime_secs: Option<u64>,
     // Lockout
     pub max_failed_login_attempts: Option<u32>,
@@ -1246,19 +1247,18 @@ pub struct TenantSettingsOverride {
     pub lockout_backoff_multiplier: Option<f64>,
     pub max_lockout_duration_secs: Option<u64>,
     // Token
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies.
+    /// Lifetime of new access tokens, at least 60 seconds and never above the
+    /// deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`.
     pub access_token_lifetime_secs: Option<u64>,
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies.
+    /// Lifetime of new refresh tokens and sessions, at least 60 seconds and never
+    /// above the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS`.
     pub refresh_token_lifetime_secs: Option<u64>,
     // Email
-    /// Stored and returned by the settings API, but not read by the server:
-    /// password sign-in refuses an unverified account after the deployment's
-    /// `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`, whatever this says.
+    /// Whether password sign-in refuses an unverified account once the grace
+    /// period has passed.
     pub email_verification_required: Option<bool>,
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` applies.
+    /// Hours an unverified account may still sign in with a password, never above
+    /// the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`.
     pub email_verification_grace_period_hours: Option<u32>,
     // Certificate
     pub default_cert_validity_days: Option<u32>,
@@ -1270,8 +1270,7 @@ pub struct TenantSettingsOverride {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_cert_allowed_names: Option<Vec<String>>,
     // Notification
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the tenant's notification rules decide what is mailed.
+    /// Whether the tenant's notification rules send mail.
     pub admin_notifications_enabled: Option<bool>,
     // OPAQUE
     #[schema(value_type = Option<String>)]
@@ -1341,8 +1340,8 @@ pub struct SetOrgSettings {
     pub hibp_check_enabled: bool,
     // MFA
     pub mfa_enforced: bool,
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` applies.
+    /// Lifetime of MFA and WebAuthn challenges, at least 60 seconds and never
+    /// above the deployment's `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS`.
     pub mfa_challenge_lifetime_secs: u64,
     // Lockout
     pub max_failed_login_attempts: u32,
@@ -1350,19 +1349,18 @@ pub struct SetOrgSettings {
     pub lockout_backoff_multiplier: f64,
     pub max_lockout_duration_secs: u64,
     // Token
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` applies.
+    /// Lifetime of new access tokens, at least 60 seconds and never above the
+    /// deployment's `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`.
     pub access_token_lifetime_secs: u64,
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` applies.
+    /// Lifetime of new refresh tokens and sessions, at least 60 seconds and never
+    /// above the deployment's `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS`.
     pub refresh_token_lifetime_secs: u64,
     // Email
-    /// Stored and returned by the settings API, but not read by the server:
-    /// password sign-in refuses an unverified account after the deployment's
-    /// `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`, whatever this says.
+    /// Whether password sign-in refuses an unverified account once the grace
+    /// period has passed.
     pub email_verification_required: bool,
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` applies.
+    /// Hours an unverified account may still sign in with a password, never above
+    /// the deployment's `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS`.
     pub email_verification_grace_period_hours: u32,
     // Certificate
     pub default_cert_validity_days: u32,
@@ -1372,8 +1370,7 @@ pub struct SetOrgSettings {
     #[serde(default)]
     pub server_cert_allowed_names: Vec<String>,
     // Notification
-    /// Stored and returned by the settings API, but not read by the server:
-    /// the tenant's notification rules decide what is mailed.
+    /// Whether the tenant's notification rules send mail.
     pub admin_notifications_enabled: bool,
     // OPAQUE — defaulted so an existing API client that has never heard of
     // OPAQUE keeps working unchanged and lands on `disabled`.

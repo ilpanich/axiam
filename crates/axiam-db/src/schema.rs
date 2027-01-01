@@ -848,6 +848,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "oauth2_client_es384",
         sql: SCHEMA_V163,
     },
+    Migration {
+        version: 164,
+        name: "settings_switches_take_effect",
+        sql: SCHEMA_V164,
+    },
 ];
 
 /// The migration that needs [`crate::email_backfill`] to have run.
@@ -2950,7 +2955,7 @@ impl Default for MigrationLease {
 /// version, rather than apply a non-additive migration below the highest
 /// recorded one; an operator resolves that gap by hand. A released build
 /// never leaves such a gap — every migration added since 1.1.0 is additive but
-/// v122, v131, v132, v147 and v152, which a unit test over [`MIGRATIONS`] holds — so the
+/// v122, v131, v132, v147, v152, v163 and v164, which a unit test over [`MIGRATIONS`] holds — so the
 /// refusal is reached only by a datastore that ran a branch build. Each pending
 /// migration is applied atomically: the schema DDL and the version-record
 /// `CREATE` are wrapped in a single `BEGIN TRANSACTION … COMMIT TRANSACTION`
@@ -7104,6 +7109,17 @@ DEFINE FIELD OVERWRITE backchannel_authentication_request_signing_alg ON TABLE o
     TYPE option<string> ASSERT $value = NONE OR $value IN ['PS256', 'ES256', 'EdDSA', 'ES384'];
 ";
 
+// Schema v164 — TA-23 (#1166): the two settings switches take effect.
+//
+// Until now nothing read `email_verification_required` or
+// `admin_notifications_enabled`: pending accounts were held to the grace period
+// and rule mail was sent whatever they said. A stored `false` would, from this
+// release, relax a sign-in rule or stop mail on upgrade, so every row is set to
+// what the server has been doing. An administrator turns a switch off again.
+const SCHEMA_V164: &str = "\
+UPDATE security_settings SET email_verification_required = true, notif_admin_enabled = true;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9870,11 +9886,11 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&163),
-            "v163 is the newest migration (#1109: the optional \
+            Some(&164),
+            "v164 is the newest migration (TA-23: the two settings switches are set to \
+             what the server did, a data step); v163 was (#1109: the optional \
              `oauth2_client.id_token_signed_response_alg` and ES384 for signed CIBA \
-             requests, no backfill); \
-             v162 was (TA-19: whether a refresh token's grant has a \
+             requests, no backfill); v162 was (TA-19: whether a refresh token's grant has a \
              consent record, and an index by user and client, additive, no backfill); \
              v161 was (F-08: the optional `session_client.issuer`, additive, no backfill); \
              v160 was (V-06 and V-05: the SAML IdP entity ID and extra ACS URLs on \
@@ -10307,11 +10323,13 @@ mod tests {
         // missing.
         // v152 is the fifth (#1110): it widens an assertion, as v122 did.
         // v163 is the sixth (#1109): it widens one too.
+        // v164 is the seventh (#1166): it sets the two settings switches to what
+        // the server did, which a late run would undo for an administrator.
         let newer: Vec<&Migration> = MIGRATIONS
             .iter()
             .filter(|m| {
                 m.version > NEWEST_RELEASED_BEFORE_1_1_1
-                    && ![122, 131, 132, 147, 152, 163].contains(&m.version)
+                    && ![122, 131, 132, 147, 152, 163, 164].contains(&m.version)
             })
             .collect();
         assert!(
@@ -10333,8 +10351,8 @@ mod tests {
     /// v42's `REMOVE`, and every `OVERWRITE` (15, 16, 23, 46, 48, 52, 67, 81,
     /// 82, 102, 122) — the twice-overwritten fields among them — RS-1's v131,
     /// an `UPDATE` and a `REMOVE`, H-137's v132, an `UPDATE`, #1105's v147,
-    /// `UPDATE`s, and #1110's v152 and #1109's v163, an `OVERWRITE` each. Old
-    /// migrations do not change, so this set does not either.
+    /// `UPDATE`s, #1110's v152 and #1109's v163, an `OVERWRITE` each, and #1166's v164, an `UPDATE`.
+    /// Old migrations do not change, so this set does not either.
     #[test]
     fn the_additive_rule_refuses_exactly_the_reviewed_migrations() {
         let refused: Vec<u32> = MIGRATIONS
@@ -10346,7 +10364,7 @@ mod tests {
             refused,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 35, 41, 42, 43, 44,
-                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132, 147, 152, 163
+                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132, 147, 152, 163, 164
             ]
         );
         // The #704 case stays applicable late.

@@ -51,6 +51,7 @@ use axiam_core::error::AxiamError;
 use axiam_core::models::oauth2_client::{
     CreateDeviceGrant, CreateRefreshToken, DeviceGrantStatus, OAuth2Client,
 };
+use axiam_core::models::tenant_settings::SharedTenantSettings;
 use axiam_core::repository::{DeviceGrantRepository, RefreshTokenRepository, UserRepository};
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -196,6 +197,8 @@ pub struct DeviceAuthorizationService<DG, RT, UR> {
     user_repo: UR,
     auth_config: AuthConfig,
     refresh_token_lifetime_secs: i64,
+    /// #1166 — as `TokenService`'s.
+    tenant_settings: Option<SharedTenantSettings>,
     /// Base URI the user is sent to, e.g. `https://id.example.com/device`.
     verification_uri: String,
     /// #613 (T-289) — see [`crate::scope_ceiling`].
@@ -232,6 +235,7 @@ where
             user_repo,
             auth_config,
             refresh_token_lifetime_secs,
+            tenant_settings: None,
             verification_uri,
             scope_policy: crate::scope_ceiling::unwired(),
             role_source: crate::roles_claim::unwired(),
@@ -340,17 +344,34 @@ where
         })
     }
 
-    /// The config the device grant's access token is signed under (T21.6).
+    /// The config the device grant's access token is signed under (T21.6,
+    /// #1166).
     ///
     /// See `TokenService::minting_config`.
-    fn minting_config<'a>(&'a self, issuer: Option<&str>) -> std::borrow::Cow<'a, AuthConfig> {
+    async fn minting_config<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        issuer: Option<&str>,
+    ) -> std::borrow::Cow<'a, AuthConfig> {
+        let config = axiam_auth::tenant_config::config_for_tenant(
+            self.tenant_settings.as_ref(),
+            &self.auth_config,
+            tenant_id,
+        )
+        .await;
         match issuer {
-            None => std::borrow::Cow::Borrowed(&self.auth_config),
+            None => config,
             Some(issuer) => std::borrow::Cow::Owned(AuthConfig {
                 request_issuer: Some(issuer.to_owned()),
-                ..self.auth_config.clone()
+                ..config.into_owned()
             }),
         }
+    }
+
+    /// Give each tenant's device grants its own lifetimes (#1166).
+    pub fn with_tenant_settings(mut self, source: SharedTenantSettings) -> Self {
+        self.tenant_settings = Some(source);
+        self
     }
 
     /// RFC 8628 §3.4–3.5 — the device polls with its `device_code`.
@@ -534,6 +555,7 @@ where
         )
         .await?;
 
+        let minting = self.minting_config(tenant_id, issuer).await;
         let refresh_token = axiam_auth::token::generate_refresh_token();
         let minted_hash = axiam_auth::token::hash_refresh_token(&refresh_token);
         self.refresh_token_repo
@@ -563,7 +585,10 @@ where
                 // token is bound to the key its poll proved; `None` for every
                 // other client.
                 dpop_jkt: crate::dpop::refresh_token_binding(&client.client, client.cnf.as_ref()),
-                expires_at: Utc::now() + Duration::seconds(self.refresh_token_lifetime_secs),
+                expires_at: Utc::now()
+                    + Duration::seconds(self.refresh_token_lifetime_secs.min(
+                        i64::try_from(minting.refresh_token_lifetime_secs).unwrap_or(i64::MAX),
+                    )),
                 lineage_id: None,
                 // TA-08 — the repository starts a family for it, which is what
                 // a replay of one of its refresh tokens revokes.
@@ -636,7 +661,7 @@ where
         .cnf(client.cnf.clone())
         .ext(ext)
         .client_id(Some(client.client_id()))
-        .issue(&self.minting_config(issuer))
+        .issue(&minting)
         .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
 
         let scope = if redeemed.scopes.is_empty() {
@@ -648,7 +673,7 @@ where
         Ok(TokenResponse {
             access_token,
             token_type,
-            expires_in: self.auth_config.access_token_lifetime_secs,
+            expires_in: minting.access_token_lifetime_secs,
             refresh_token: Some(refresh_token),
             scope,
             id_token: None,

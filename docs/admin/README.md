@@ -672,23 +672,28 @@ assignment specifically, not every assignment of that role.
 In the admin UI: **Roles → (a role) → Assignments → Service accounts**, and
 **Groups → (a group) → Service Accounts**.
 
-## Settings that are stored but not in effect yet
+## Lifetime, sign-in, notification and certificate settings
 
-The organization and tenant settings API stores, merges and returns the fields
-below, and the console shows them, but the server does not read them. Setting
-them changes nothing. What applies today:
+The organization sets these and a tenant may override them, only tightening. The
+`AXIAM__AUTH__*` values of the deployment are the ceiling: a setting shortens
+them, never lengthens them.
 
-| Setting | What applies instead |
-|---|---|
-| `access_token_lifetime_secs` | `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` (default 900) |
-| `refresh_token_lifetime_secs` | `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` (default 2592000) |
-| `mfa_challenge_lifetime_secs` | `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` (default 300) |
-| `email_verification_required` | Nothing turns it off: an unverified account is refused at password sign-in after the grace period below |
-| `email_verification_grace_period_hours` | `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` (default 24; `0` means no grace) |
-| `admin_notifications_enabled` | The tenant's notification rules decide what is mailed |
+| Setting | Effect | Ceiling |
+|---|---|---|
+| `access_token_lifetime_secs` | Lifetime of new access tokens (every sign-in and grant) | `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` (default 900) |
+| `refresh_token_lifetime_secs` | Lifetime of new refresh tokens, sessions and their cookies | `AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS` (default 2592000) |
+| `mfa_challenge_lifetime_secs` | MFA challenges, MFA setup tokens and WebAuthn ceremonies | `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` (default 300) |
+| `email_verification_required` | `false`: password sign-in no longer refuses an unverified account | none |
+| `email_verification_grace_period_hours` | How long an unverified account may sign in with a password (`0`: no grace) | `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` (default 24) |
+| `admin_notifications_enabled` | `false`: no notification-rule mail for the tenant | none |
+| `default_cert_validity_days` | Validity of a leaf certificate or SAML IdP credential requested without `validity_days` | the cap |
+| `max_cert_validity_days` | Longest validity of a leaf certificate or SAML IdP credential | the tenant's `max_certificate_validity_days` metadata key (365 when unset, at most 825); 730 for a SAML IdP credential |
 
-The `AXIAM__AUTH__*` settings are process-wide: they hold for every tenant of the
-deployment.
+A lifetime below 60 seconds is raised to 60, and `0` means the deployment's
+value. Tokens already issued keep their lifetime. A replica sees a changed
+setting within `AXIAM__DB__RECORD_CACHE_TTL_SECS` (default 5 seconds). If a
+tenant's settings cannot be read, the last values read apply, else the
+deployment's; certificate issuance is refused instead.
 
 ## Which acts raise a notification
 

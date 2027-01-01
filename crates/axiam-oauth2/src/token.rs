@@ -14,6 +14,7 @@ use axiam_core::models::oauth2_client::{ClientAuthMethod, CreateRefreshToken, OA
 use axiam_core::models::reactor::SharedReactorGate;
 use axiam_core::models::service_account::{SERVICE_ACCOUNT_CLIENT_ID_PREFIX, ServiceAccount};
 use axiam_core::models::tenant::Tenant;
+use axiam_core::models::tenant_settings::SharedTenantSettings;
 use axiam_core::models::uma::RptPermission;
 use axiam_core::models::user::{User, UserStatus};
 use axiam_core::repository::{
@@ -751,6 +752,9 @@ pub struct TokenService<OC, AC, TR, RT, UR, SA, SR, AR> {
     audit_repo: AR,
     auth_config: AuthConfig,
     refresh_token_lifetime_secs: i64,
+    /// #1166 — each tenant's effective lifetimes; `None` (a harness) applies
+    /// the deployment's.
+    tenant_settings: Option<SharedTenantSettings>,
     /// X1 — the `token.pre_issue` interceptor chain.
     ///
     /// A field rather than a seventh type parameter, and never an `Option`;
@@ -892,6 +896,7 @@ where
             audit_repo,
             auth_config,
             refresh_token_lifetime_secs,
+            tenant_settings: None,
             reactor_gate: axiam_core::models::reactor::noop_reactor_gate(),
             scope_policy: crate::scope_ceiling::unwired(),
             refresh_reuse_policy: crate::refresh_reuse::default_policy(),
@@ -931,26 +936,51 @@ where
     }
 
     /// The config every token minted for **this** request is signed under
-    /// (T21.6).
+    /// (T21.6, #1166): `tenant_id`'s lifetimes and, on a `/t/{tenant_id}`
+    /// path, its issuer.
     ///
     /// `Borrowed` — and therefore free, and therefore byte-identical to the
-    /// code that predates tenant paths — for every request that did not arrive
-    /// on a `/t/{tenant_id}` path. `Owned` for one that did, carrying the
-    /// tenant issuer so that the access token's `iss`, the ID token's `iss`
-    /// and the discovery document a client read all say the same thing, which
-    /// OIDC Core §2 requires and RFC 9207 makes a client check.
+    /// code that predates both — for a request without a tenant path in a
+    /// tenant that shortens nothing. With a tenant issuer the access token's
+    /// `iss`, the ID token's `iss` and the discovery document a client read
+    /// all say the same thing, which OIDC Core §2 requires and RFC 9207 makes
+    /// a client check.
     ///
     /// Only *minting* reads this. Every validation decision keeps reading
     /// `self.auth_config`, whose `root_issuer` is the deployment's and cannot
-    /// be moved by a request.
-    fn minting_config<'a>(&'a self, issuer: Option<&str>) -> std::borrow::Cow<'a, AuthConfig> {
+    /// be moved by a request. One grant takes it once, so that `exp`,
+    /// `expires_in` and the refresh row agree.
+    pub(crate) async fn minting_config<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        issuer: Option<&str>,
+    ) -> std::borrow::Cow<'a, AuthConfig> {
+        let config = axiam_auth::tenant_config::config_for_tenant(
+            self.tenant_settings.as_ref(),
+            &self.auth_config,
+            tenant_id,
+        )
+        .await;
         match issuer {
-            None => std::borrow::Cow::Borrowed(&self.auth_config),
+            None => config,
             Some(issuer) => std::borrow::Cow::Owned(AuthConfig {
                 request_issuer: Some(issuer.to_owned()),
-                ..self.auth_config.clone()
+                ..config.into_owned()
             }),
         }
+    }
+
+    /// The refresh token lifetime under `config`, in seconds: never above the
+    /// deployment's, which the service was built with.
+    pub(crate) fn refresh_lifetime_secs(&self, config: &AuthConfig) -> i64 {
+        self.refresh_token_lifetime_secs
+            .min(i64::try_from(config.refresh_token_lifetime_secs).unwrap_or(i64::MAX))
+    }
+
+    /// Give each tenant's grants its own lifetimes (#1166).
+    pub fn with_tenant_settings(mut self, source: SharedTenantSettings) -> Self {
+        self.tenant_settings = Some(source);
+        self
     }
 
     /// Refuse a user-bound grant whose account may no longer act (F4 P23W1-01).
@@ -2166,6 +2196,7 @@ where
         };
 
         let t_token_mint = std::time::Instant::now();
+        let minting = self.minting_config(tenant_id, issuer).await;
         // X1 — the fourth issuance path, hooked like the other three.
         let ext = self
             .pre_issue_ext_claims(
@@ -2217,7 +2248,7 @@ where
         // client-credentials path. Stamping a `cnf` here from a
         // certificate the client did not register against would bind a
         // token nobody asked to have bound.
-        .issue(&self.minting_config(issuer))
+        .issue(&minting)
         .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
         let token_mint_us = t_token_mint.elapsed().as_micros() as u64;
 
@@ -2231,7 +2262,7 @@ where
         Ok(TokenResponse {
             access_token,
             token_type: "Bearer".to_string(),
-            expires_in: self.auth_config.access_token_lifetime_secs,
+            expires_in: minting.access_token_lifetime_secs,
             refresh_token: None,
             scope: (!scopes.is_empty()).then(|| scopes.join(" ")),
             id_token: None,
@@ -2877,6 +2908,7 @@ where
                 &auth_code.scopes,
             )
             .await?;
+        let minting = self.minting_config(tenant_id, ctx.issuer.as_deref()).await;
         let access_token = axiam_auth::token::AccessTokenSpec::user(
             auth_code.user_id,
             tenant_id,
@@ -2899,7 +2931,7 @@ where
         // Empty for every grant that sent no `claims` parameter, and an empty
         // list leaves the token byte-identical to what it was before §5.5.
         .requested_userinfo_claims(&auth_code.requested_userinfo_claims)
-        .issue(&self.minting_config(ctx.issuer.as_deref()))
+        .issue(&minting)
         .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
 
         // Only issue a refresh token when the client is authorized
@@ -2909,7 +2941,7 @@ where
             let refresh_hash = hash_refresh_token(&raw_refresh);
             let minted_hash = refresh_hash.clone();
             let refresh_expires =
-                Utc::now() + chrono::Duration::seconds(self.refresh_token_lifetime_secs);
+                Utc::now() + chrono::Duration::seconds(self.refresh_lifetime_secs(&minting));
 
             self.refresh_token_repo
                 .create(CreateRefreshToken {
@@ -3012,7 +3044,7 @@ where
                     auth_code.nonce.as_deref(),
                     Some(&user.username),
                     &auth_code.scopes,
-                    &self.minting_config(ctx.issuer.as_deref()),
+                    &minting,
                     auth_code.session_id,
                     &evidence,
                     client.id_token_signed_response_alg,
@@ -3032,7 +3064,7 @@ where
         Ok(TokenResponse {
             access_token,
             token_type,
-            expires_in: self.auth_config.access_token_lifetime_secs,
+            expires_in: minting.access_token_lifetime_secs,
             refresh_token,
             scope,
             id_token,
@@ -3286,11 +3318,12 @@ where
             .cnf(cnf)
             .ext(ext)
             .roles(roles);
+        let minting = self.minting_config(tenant_id, ctx.issuer.as_deref()).await;
         let access_token = match resource.as_deref() {
             Some(aud) => spec.aud(aud),
             None => spec,
         }
-        .issue(&self.minting_config(ctx.issuer.as_deref()))
+        .issue(&minting)
         .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
         let token_mint_us = t_token_mint.elapsed().as_micros() as u64;
 
@@ -3322,7 +3355,7 @@ where
         Ok(TokenResponse {
             access_token,
             token_type,
-            expires_in: self.auth_config.access_token_lifetime_secs,
+            expires_in: minting.access_token_lifetime_secs,
             refresh_token: None,
             scope,
             id_token: None,
@@ -3636,6 +3669,7 @@ where
         // asked the end user about that resource when the grant was made.
         let resource =
             crate::resource::resolve_bound(stored.resource.as_deref(), req.resource.as_deref())?;
+        let minting = self.minting_config(tenant_id, ctx.issuer.as_deref()).await;
         let access_token = if let Some(user_id) = stored.user_id {
             // W7 — carried across the rotation, because the grant it names is
             // the same grant. A refreshed token that lost the claim would lose
@@ -3676,7 +3710,7 @@ where
             // an empty list leaves this token byte-identical to what it
             // was before §5.5.
             .requested_userinfo_claims(&stored.requested_userinfo_claims)
-            .issue(&self.minting_config(ctx.issuer.as_deref()))
+            .issue(&minting)
             .map_err(|e| OAuth2Error::ServerError(e.to_string()))?
         } else {
             // Client-credentials-originated refresh (shouldn't normally
@@ -3694,7 +3728,7 @@ where
                 Some(aud) => spec.aud(aud),
                 None => spec,
             }
-            .issue(&self.minting_config(ctx.issuer.as_deref()))
+            .issue(&minting)
             .map_err(|e| OAuth2Error::ServerError(e.to_string()))?
         };
 
@@ -3706,7 +3740,7 @@ where
         let new_raw_refresh = generate_refresh_token();
         let new_refresh_hash = hash_refresh_token(&new_raw_refresh);
         let refresh_expires =
-            Utc::now() + chrono::Duration::seconds(self.refresh_token_lifetime_secs);
+            Utc::now() + chrono::Duration::seconds(self.refresh_lifetime_secs(&minting));
 
         self.refresh_token_repo
             .create(CreateRefreshToken {
@@ -3914,7 +3948,7 @@ where
                         None,
                         Some(&user.username),
                         &scopes,
-                        &self.minting_config(ctx.issuer.as_deref()),
+                        &minting,
                         // The same session the original login created: an RP
                         // that only ever sees refreshed ID tokens must still
                         // be able to match a logout token to its session.
@@ -3940,7 +3974,7 @@ where
         Ok(TokenResponse {
             access_token,
             token_type,
-            expires_in: self.auth_config.access_token_lifetime_secs,
+            expires_in: minting.access_token_lifetime_secs,
             refresh_token: Some(new_raw_refresh),
             scope,
             id_token,

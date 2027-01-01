@@ -3200,7 +3200,7 @@ pub(crate) async fn issue_sso_session<C: Connection + Clone>(
     // reason, on the per-tenant issuer path too.
     for cookie in crate::middleware::csrf::op_session_cookies(
         &auth_out.browser_session_token,
-        state.auth_config.refresh_token_lifetime_secs,
+        auth_out.refresh_expires_in,
         tenant_id,
         &state.auth_config,
     ) {
@@ -3209,19 +3209,19 @@ pub(crate) async fn issue_sso_session<C: Connection + Clone>(
     Ok(response
         .cookie_0_18(crate::middleware::csrf::access_cookie(
             &auth_out.access_token,
-            state.auth_config.access_token_lifetime_secs,
+            auth_out.expires_in,
             state.auth_config.cookie_secure,
         ))
         .cookie_0_18(crate::middleware::csrf::refresh_cookie(
             &auth_out.refresh_token,
-            state.auth_config.refresh_token_lifetime_secs,
+            auth_out.refresh_expires_in,
             state.auth_config.cookie_secure,
         ))
         .cookie_0_18(crate::middleware::csrf::csrf_cookie(
             &csrf_token,
             // Session lifetime, not access-token lifetime — see the note in
             // `handlers::auth`'s login response.
-            state.auth_config.refresh_token_lifetime_secs,
+            auth_out.refresh_expires_in,
             state.auth_config.cookie_secure,
         ))
         // See the matching comment on handlers/auth.rs's login handler —

@@ -25,6 +25,7 @@ pub mod pre_issue;
 pub mod secrets;
 pub mod service;
 pub mod sign_in_refusal;
+pub mod tenant_config;
 pub mod token;
 pub mod totp;
 pub mod unknown_name_lockout;

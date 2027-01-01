@@ -1330,6 +1330,16 @@ where
                 .with_minimisation(audit_minimisation),
         ),
     );
+    // #1166 — each tenant's effective settings, for every place that mints a
+    // credential or decides a sign-in or a mail. Cached as long as the records
+    // are, so a change is in force within that on every replica.
+    let tenant_settings: axiam_core::models::tenant_settings::SharedTenantSettings = Arc::new(
+        axiam_core::models::tenant_settings::CachedTenantSettings::new(
+            tenant_repo.clone(),
+            SurrealSettingsRepository::new(pool.handle_for_repo()),
+            std::time::Duration::from_secs(config.db.record_cache_ttl_secs),
+        ),
+    );
     let auth_service = AuthService::new(
         user_repo.clone(),
         session_repo.clone(),
@@ -1358,7 +1368,8 @@ where
     // pending account, answered with a fresh verification mail.
     .with_sign_in_refusal_sink(Arc::clone(&sign_in_refusal_sink) as _)
     // SA-13 (N16, D-3): a suspended tenant's sign-in and refresh are refused.
-    .with_tenant_admission(Arc::new(tenant_repo.clone()));
+    .with_tenant_admission(Arc::new(tenant_repo.clone()))
+    .with_tenant_settings(Arc::clone(&tenant_settings));
     // Password history repository — used by the password-change handler.
     let password_history_repo = SurrealPasswordHistoryRepository::new(pool.handle_for_repo());
     let consent_repo = axiam_db::SurrealConsentRepository::new(pool.handle_for_repo());
@@ -1375,7 +1386,8 @@ where
 
     let webauthn_cred_repo = SurrealWebauthnCredentialRepository::new(pool.handle_for_repo());
     let webauthn_service = WebauthnService::new(webauthn_cred_repo.clone(), config.auth.clone())
-        .expect("Failed to build WebauthnService");
+        .expect("Failed to build WebauthnService")
+        .with_tenant_settings(Arc::clone(&tenant_settings));
     let mfa_method_service = MfaMethodService::new(
         user_repo.clone(),
         webauthn_cred_repo.clone(),
@@ -1853,6 +1865,7 @@ where
             SurrealCaCertificateRepository::new(pool.handle_for_repo()),
         )),
     )
+    .with_tenant_settings(Arc::clone(&tenant_settings))
     // X1 — the same gate `AuthService` holds, so `token.pre_issue` and
     // `login.post_auth` share one routing table and one per-tenant cap.
     .with_reactor_gate(Arc::clone(&reactor_gate))
@@ -1914,6 +1927,7 @@ where
             .expect("refresh_token_lifetime_secs exceeds i64::MAX"),
         device_verification_uri,
     )
+    .with_tenant_settings(Arc::clone(&tenant_settings))
     .with_scope_policy(Arc::clone(&scope_policy))
     .with_role_source(Arc::clone(&role_source))
     // X1 / SB-18 (N17) — the device grant mints an access token, so it holds
@@ -1980,6 +1994,7 @@ where
         i64::try_from(config.auth.access_token_lifetime_secs)
             .expect("access_token_lifetime_secs exceeds i64::MAX"),
     )
+    .with_tenant_settings(Arc::clone(&tenant_settings))
     .with_role_source(Arc::clone(&role_source))
     // X1 / SB-18 (N17) — the exchange runs `token.pre_issue` on both paths and
     // `login.post_auth` on the external one, through the same gate
@@ -2951,12 +2966,14 @@ where
     // (#551, T-117). The window is claimed in the datastore, so every replica
     // sees the same one. The SCIM consumer's dead letters keep their own gate
     // (one per target per hour, D-73) and are not windowed again.
-    let notification_sink: Arc<dyn axiam_audit::AuditEventSink> =
-        Arc::new(axiam_audit::NotificationSink::new(
+    let notification_sink: Arc<dyn axiam_audit::AuditEventSink> = Arc::new(
+        axiam_audit::NotificationSink::new(
             notification_rule_repo.clone(),
             axiam_db::SurrealNotificationWindowRepository::new(pool.handle_for_repo()),
             mail_outbound_publisher.clone(),
-        ));
+        )
+        .with_tenant_settings(Arc::clone(&tenant_settings)),
+    );
 
     // A lockout is not visible in the request's own row, so it is written as a
     // row of its own, which the rules for `account_locked` match. The extra
@@ -3851,6 +3868,7 @@ where
     // registered once per worker below, replacing the ~49 individual
     // `.app_data(web::Data::new(...))` calls this closure used to make.
     let app_state = AppState {
+        tenant_settings: Arc::clone(&tenant_settings),
         authz_config: config.authz.clone(),
         auth_config: auth_config.clone(),
         db: db_handle.clone(),

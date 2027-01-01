@@ -828,6 +828,10 @@ The ground rules of [`security-audit-2026-12-16-fix-plan.md`](security-audit-202
 
 ##### TA-23 — Make six settings take effect
 
+> **EXECUTED** 2027-01-01 (T-602). The effective settings bound every lifetime at every minting site, the grace period, both switches and leaf and SAML IdP validity; v164 sets both switches to `true`.
+> Failed before (HTTP tests; the unit tests need the new types): the six tests of `effective_settings_enforced_test` (900 for 300; 2592000 for 3600; challenge 300 for 120; pending 401 for 200; grace 200 for 401) and `certificate_validity_settings_set_the_default_and_lower_the_cap` (no default without `validity_days`).
+> Not foreseen: a raised deployment value is now shortened by the system defaults (upgrade note **Act**); `validity_days` became optional; CA certificates are not covered.
+
 **Origin:** #1166. **Where:** axiam. **Size:** M. **Model:** Sonnet (the issue specifies the rule).
 
 **Do:** Read the effective settings wherever the deployment's value is used. A setting may shorten a lifetime, never lengthen it. Do the same for `default_cert_validity_days` and `max_cert_validity_days`.

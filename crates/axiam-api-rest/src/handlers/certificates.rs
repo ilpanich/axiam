@@ -8,10 +8,12 @@ use axiam_core::models::certificate::{
     GeneratedCertificate, KeyAlgorithm, SignCertificateCsr, SubjectAltName,
 };
 use axiam_core::models::tenant::TenantKind;
+use axiam_core::models::tenant_settings::bounded_validity_days;
 use axiam_core::repository::{
     AuditLogRepository, CertificateRepository, OrganizationRepository as _, PaginatedResult,
     Pagination, TenantRepository,
 };
+use axiam_pki::cert::DEFAULT_LEAF_CERT_VALIDITY_DAYS;
 use serde::Deserialize;
 use surrealdb::Connection;
 use uuid::Uuid;
@@ -50,8 +52,10 @@ pub struct CreateCertificateRequest {
     /// disallows it for new signatures after 2027-12-31.
     #[serde(default = "default_key_algorithm")]
     pub key_algorithm: KeyAlgorithm,
-    /// Validity duration in days.
-    pub validity_days: u32,
+    /// Validity duration in days, at most the tenant's cap. Without it the
+    /// tenant's `default_cert_validity_days` applies, held to that cap.
+    #[serde(default)]
+    pub validity_days: Option<u32>,
     pub metadata: Option<serde_json::Value>,
     /// The names a `Server` certificate is issued for, as
     /// `[{"dns": "api.lakeside.internal"}, {"ip": "10.0.0.5"}]`. Required for
@@ -242,8 +246,13 @@ async fn issuing_scope<C: Connection + Clone>(
 struct Preflight {
     /// The server names a `Server` certificate may carry (empty otherwise).
     server_names: Vec<String>,
-    /// The tenant's `max_certificate_validity_days` cap, from its metadata.
+    /// The longest validity this tenant may issue: the deployment's cap (the
+    /// `max_certificate_validity_days` metadata key, 365 days without one),
+    /// lowered by the `max_cert_validity_days` setting.
     max_validity: Option<u32>,
+    /// What a request naming no `validity_days` gets: the
+    /// `default_cert_validity_days` setting, held to the cap.
+    default_validity: u32,
     /// Which CAs of the organization this call can reach.
     scope: IssuingScope,
 }
@@ -267,16 +276,28 @@ async fn preflight<C: Connection + Clone>(
 
     // Read tenant-level max_certificate_validity_days from metadata
     let tenant = state.tenant_repo.get_by_id(principal.tenant_id).await?;
-    let max_validity = tenant
+    let metadata_cap = tenant
         .metadata
         .get("max_certificate_validity_days")
         .and_then(|v| v.as_u64())
-        .map(|v| v as u32);
+        .map_or(DEFAULT_LEAF_CERT_VALIDITY_DAYS, |v| v as u32);
+    // #1166: the settings only ever lower it. A failed read refuses the
+    // request rather than issue for longer than the tenant allows.
+    let certificate = axiam_core::repository::SettingsRepository::get_effective_settings(
+        &state.settings_repo,
+        principal.org_id,
+        principal.tenant_id,
+    )
+    .await?
+    .certificate;
+    let cap = bounded_validity_days(certificate.max_cert_validity_days, metadata_cap);
+    let default_validity = bounded_validity_days(certificate.default_cert_validity_days, cap);
 
     let scope = issuing_scope(principal, state).await;
     Ok(Preflight {
         server_names,
-        max_validity,
+        max_validity: Some(cap),
+        default_validity,
         scope,
     })
 }
@@ -319,13 +340,15 @@ pub async fn generate<C: Connection + Clone>(
         .check(&principal, authz.get_ref().as_ref())
         .await?;
     let req = read_or_return!(body).into_inner();
+    let requested_validity = req.validity_days;
     let input = CreateCertificate {
         tenant_id: principal.tenant_id,
         issuer_ca_id: req.issuer_ca_id,
         subject: req.subject,
         cert_type: req.cert_type,
         key_algorithm: req.key_algorithm,
-        validity_days: req.validity_days,
+        // Filled in once the tenant's default is known.
+        validity_days: 0,
         metadata: req.metadata,
         subject_alt_names: req.subject_alt_names.unwrap_or_default(),
         user_id: req.user_id,
@@ -333,6 +356,7 @@ pub async fn generate<C: Connection + Clone>(
     let Preflight {
         server_names,
         max_validity,
+        default_validity,
         scope,
     } = preflight(
         &input.cert_type,
@@ -343,6 +367,10 @@ pub async fn generate<C: Connection + Clone>(
     )
     .await?;
 
+    let input = CreateCertificate {
+        validity_days: requested_validity.unwrap_or(default_validity),
+        ..input
+    };
     let bound_user = input.user_id;
     let result = state
         .pki
@@ -379,8 +407,9 @@ pub struct SignCertificateCsrRequest {
     /// legacy OpenSSL `BEGIN NEW CERTIFICATE REQUEST` header is not accepted.
     pub csr_pem: String,
     pub cert_type: CertificateType,
-    /// Validity duration in days.
-    pub validity_days: u32,
+    /// See [`CreateCertificateRequest::validity_days`].
+    #[serde(default)]
+    pub validity_days: Option<u32>,
     pub metadata: Option<serde_json::Value>,
     /// See [`CreateCertificateRequest::subject_alt_names`]. Stated here and
     /// never in the CSR, which is still refused if it requests a
@@ -477,13 +506,15 @@ pub async fn sign_csr<C: Connection + Clone>(
         .check(&principal, authz.get_ref().as_ref())
         .await?;
     let req = read_or_return!(body).into_inner();
+    let requested_validity = req.validity_days;
     let input = SignCertificateCsr {
         // From the authenticated context, never from the body (T-98).
         tenant_id: principal.tenant_id,
         issuer_ca_id: req.issuer_ca_id,
         csr_pem: req.csr_pem,
         cert_type: req.cert_type,
-        validity_days: req.validity_days,
+        // Filled in once the tenant's default is known.
+        validity_days: 0,
         metadata: req.metadata,
         subject_alt_names: req.subject_alt_names.unwrap_or_default(),
         user_id: req.user_id,
@@ -492,6 +523,7 @@ pub async fn sign_csr<C: Connection + Clone>(
     let Preflight {
         server_names,
         max_validity,
+        default_validity,
         scope,
     } = preflight(
         &input.cert_type,
@@ -502,6 +534,10 @@ pub async fn sign_csr<C: Connection + Clone>(
     )
     .await?;
 
+    let input = SignCertificateCsr {
+        validity_days: requested_validity.unwrap_or(default_validity),
+        ..input
+    };
     let bound_user = input.user_id;
     let names = subject_names(state.get_ref(), principal.org_id, principal.tenant_id).await?;
     let certificate = state

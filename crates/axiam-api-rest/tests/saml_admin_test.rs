@@ -1782,6 +1782,49 @@ async fn issuing_refuses_a_bad_validity_and_a_ca_it_may_not_use_without_generati
     assert!(w.audit_rows("saml_idp.credential_issued").await.is_empty());
 }
 
+/// #1166: the certificate settings lower the ceiling and set the default of an
+/// IdP credential.
+#[actix_rt::test]
+async fn the_certificate_settings_bound_an_idp_credential() {
+    let w = world().await;
+    let state = w.state();
+    let (_root, ca) = w.tenant_ca(&state, w.org_id, w.tenant_id).await;
+    let mut settings = system_defaults();
+    settings.saml_idp_enabled = true;
+    settings.default_cert_validity_days = 30;
+    settings.max_cert_validity_days = 90;
+    SurrealSettingsRepository::new(w.db.clone())
+        .set_org_settings(w.org_id, settings)
+        .await
+        .unwrap();
+    let app = app!(state, w);
+
+    let (status, refusal, _) = post_json(
+        &app,
+        &w,
+        "idp-credentials",
+        serde_json::json!({ "issuer_ca_id": ca.id, "slot": "active", "validity_days": 91 }),
+    )
+    .await;
+    assert_eq!(status, 400, "{refusal}");
+    let (status, issued, _) = post_json(
+        &app,
+        &w,
+        "idp-credentials",
+        serde_json::json!({ "issuer_ca_id": ca.id, "slot": "active" }),
+    )
+    .await;
+    assert_eq!(status, 201, "{issued}");
+    let at = |k: &str| {
+        issued[k]
+            .as_str()
+            .unwrap_or_else(|| panic!("no {k} in {issued}"))
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap()
+    };
+    assert_eq!((at("not_after") - at("not_before")).num_days(), 30);
+}
+
 #[actix_rt::test]
 async fn promote_swaps_the_slots_in_one_transaction_and_destroys_the_old_key() {
     let w = world().await;

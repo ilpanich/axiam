@@ -9,7 +9,7 @@ import { apiMock, res } from "@/test/apiMock";
 vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { OrganizationDetailPage } from "./OrganizationDetailPage";
-import { NOT_IN_EFFECT } from "@/pages/settings/policyText";
+import { SETTING_EFFECT } from "@/pages/settings/policyText";
 import { makeClient } from "@/test/renderWithProviders";
 import { setToastDispatch } from "@/hooks/useToast";
 import type {
@@ -1530,7 +1530,7 @@ describe("OrganizationDetailPage — tenant dialog dismissal", () => {
   });
 });
 
-describe("OrganizationDetailPage — settings that are not in effect yet", () => {
+describe("OrganizationDetailPage — what the token, sign-in and notification settings do", () => {
   it("describes each of the six fields with the text and keeps it editable", async () => {
     routeGet({
       [URLS.org]: org,
@@ -1542,12 +1542,12 @@ describe("OrganizationDetailPage — settings that are not in effect yet", () =>
     await userEvent.click(screen.getByRole("tab", { name: "Settings" }));
     await screen.findByLabelText("Access token lifetime (seconds)");
     const fields: [string, string][] = [
-      ["MFA challenge lifetime (seconds)", NOT_IN_EFFECT.mfaChallengeLifetime],
-      ["Access token lifetime (seconds)", NOT_IN_EFFECT.accessTokenLifetime],
-      ["Refresh token lifetime (seconds)", NOT_IN_EFFECT.refreshTokenLifetime],
-      ["Require email verification", NOT_IN_EFFECT.emailVerificationRequired],
-      ["Verification grace period (hours)", NOT_IN_EFFECT.emailVerificationGracePeriod],
-      ["Enable admin notifications", NOT_IN_EFFECT.adminNotifications],
+      ["MFA challenge lifetime (seconds)", SETTING_EFFECT.mfaChallengeLifetime],
+      ["Access token lifetime (seconds)", SETTING_EFFECT.accessTokenLifetime],
+      ["Refresh token lifetime (seconds)", SETTING_EFFECT.refreshTokenLifetime],
+      ["Require email verification", SETTING_EFFECT.emailVerificationRequired],
+      ["Verification grace period (hours)", SETTING_EFFECT.emailVerificationGracePeriod],
+      ["Enable admin notifications", SETTING_EFFECT.adminNotifications],
     ];
     for (const [label, text] of fields) {
       const field = screen.getByLabelText(label);

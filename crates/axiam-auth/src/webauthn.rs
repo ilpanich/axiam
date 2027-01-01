@@ -86,6 +86,7 @@
 use axiam_core::at_rest::{AtRestKeyring, Location};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::mds::MdsEntry;
+use axiam_core::models::tenant_settings::SharedTenantSettings;
 use axiam_core::models::webauthn_credential::{
     CreateWebauthnCredential, WebauthnCredential, WebauthnCredentialType,
 };
@@ -101,6 +102,7 @@ use serde_json::Value as JsonValue;
 use std::sync::Arc;
 use url::Url;
 use uuid::Uuid;
+
 use webauthn_rs::Webauthn;
 use webauthn_rs::prelude::*;
 use webauthn_rs_proto::COSEAlgorithm;
@@ -109,6 +111,7 @@ use zeroize::Zeroizing;
 
 use crate::config::AuthConfig;
 use crate::error::AuthError;
+use crate::tenant_config::config_for_tenant;
 
 /// State-token `purpose` for the attested registration ceremony — distinct
 /// from `"webauthn_register"` so a token minted for one ceremony can never be
@@ -221,6 +224,9 @@ pub struct WebauthnService<W: WebauthnCredentialRepository> {
     /// Encrypts passkeys and ceremony state; `None` without an MFA key.
     keyring: Option<AtRestKeyring>,
     config: AuthConfig,
+    /// #1166 — the tenant's challenge lifetime; see
+    /// [`Self::with_tenant_settings`].
+    tenant_settings: Option<SharedTenantSettings>,
 }
 
 impl<W: WebauthnCredentialRepository> WebauthnService<W> {
@@ -241,7 +247,21 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             credential_repo,
             keyring: config.mfa_keyring(),
             config,
+            tenant_settings: None,
         })
+    }
+
+    /// Give each tenant's ceremonies its own challenge lifetime, never longer
+    /// than the deployment's (#1166).
+    pub fn with_tenant_settings(mut self, source: SharedTenantSettings) -> Self {
+        self.tenant_settings = Some(source);
+        self
+    }
+
+    async fn challenge_lifetime_secs(&self, tenant_id: Uuid) -> u64 {
+        config_for_tenant(self.tenant_settings.as_ref(), &self.config, tenant_id)
+            .await
+            .mfa_challenge_lifetime_secs
     }
 
     // ---- Registration ceremony ----
@@ -294,6 +314,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             org_id,
             "webauthn_register",
             state_json,
+            self.challenge_lifetime_secs(tenant_id).await,
         )?;
 
         Ok((ccr, state_token))
@@ -513,6 +534,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             state_json,
             challenge_issued_at,
             credential_version,
+            self.challenge_lifetime_secs(tenant_id).await,
         )?;
 
         Ok((rcr, state_token))
@@ -559,6 +581,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             org_id,
             PURPOSE_AUTHENTICATE_DISCOVERABLE,
             &auth_state,
+            self.challenge_lifetime_secs(tenant_id).await,
         )?;
 
         Ok((rcr, state_token))
@@ -827,6 +850,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         org_id: Uuid,
         purpose: &str,
         state_json_value: JsonValue,
+        lifetime_secs: u64,
     ) -> Result<String, AuthError> {
         self.encode_state_token_json_at(
             user_id,
@@ -836,6 +860,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             state_json_value,
             None,
             None,
+            lifetime_secs,
         )
     }
 
@@ -843,6 +868,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
     /// `iat_ns` reports: `issued_at` when given (the MFA challenge the ceremony
     /// descends from), the moment of minting otherwise. `iat` and `exp` are
     /// always those of the minting, so the token's own lifetime is unchanged.
+    #[allow(clippy::too_many_arguments)]
     fn encode_state_token_json_at(
         &self,
         user_id: Uuid,
@@ -852,6 +878,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         state_json_value: JsonValue,
         issued_at: Option<chrono::DateTime<chrono::Utc>>,
         credential_version: Option<i64>,
+        lifetime_secs: u64,
     ) -> Result<String, AuthError> {
         let state_json = serde_json::to_vec(&state_json_value)
             .map(Zeroizing::new)
@@ -871,7 +898,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             iat: now,
             iat_ns: issued_at.unwrap_or(minted_at).timestamp_nanos_opt(),
             cv: credential_version,
-            exp: now + self.config.mfa_challenge_lifetime_secs as i64,
+            exp: now + lifetime_secs as i64,
         };
 
         // SA-03 (N10): typed, so no access-token verifier can admit it.
@@ -900,10 +927,18 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         org_id: Uuid,
         purpose: &str,
         state: &T,
+        lifetime_secs: u64,
     ) -> Result<String, AuthError> {
         let state_json_value = serde_json::to_value(state)
             .map_err(|e| AuthError::Crypto(format!("serialize state: {e}")))?;
-        self.encode_state_token_json(user_id, tenant_id, org_id, purpose, state_json_value)
+        self.encode_state_token_json(
+            user_id,
+            tenant_id,
+            org_id,
+            purpose,
+            state_json_value,
+            lifetime_secs,
+        )
     }
 
     /// Decode a state token down to its raw JSON state value, without
@@ -1117,6 +1152,7 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             org_id,
             PURPOSE_REGISTER_ATTESTED,
             state_value,
+            self.challenge_lifetime_secs(tenant_id).await,
         )?;
 
         Ok((ccr, state_token))
@@ -1846,7 +1882,7 @@ mod tests {
 
         assert!(svc.keyring().is_err());
         let err = svc
-            .encode_state_token_json(u, t, o, "webauthn_register", json!({"a": 1}))
+            .encode_state_token_json(u, t, o, "webauthn_register", json!({"a": 1}), 300)
             .unwrap_err();
         assert!(matches!(err, AuthError::Crypto(_)));
     }
@@ -1860,7 +1896,7 @@ mod tests {
         let state = json!({"challenge": "abc", "nested": {"n": 1}});
 
         let token = svc
-            .encode_state_token_json(u, t, o, "webauthn_register", state.clone())
+            .encode_state_token_json(u, t, o, "webauthn_register", state.clone(), 300)
             .unwrap();
         let (gu, gt, go, gs) = svc
             .decode_state_token_json(&token, "webauthn_register")
@@ -1879,7 +1915,7 @@ mod tests {
         let state = vec!["a".to_string(), "b".to_string()];
 
         let token = svc
-            .encode_state_token(u, t, o, "webauthn_authenticate", &state)
+            .encode_state_token(u, t, o, "webauthn_authenticate", &state, 300)
             .unwrap();
         let (_, _, _, got): (Uuid, Uuid, Uuid, Vec<String>) = svc
             .decode_state_token(&token, "webauthn_authenticate")
@@ -1897,7 +1933,7 @@ mod tests {
         let svc = service();
         let (u, t, o) = ids();
         let token = svc
-            .encode_state_token_json(u, t, o, "webauthn_register", json!({"c": 1}))
+            .encode_state_token_json(u, t, o, "webauthn_register", json!({"c": 1}), 300)
             .unwrap();
 
         let err = svc
@@ -1927,10 +1963,10 @@ mod tests {
         let other_user = Uuid::parse_str("44444444-4444-4444-4444-444444444444").unwrap();
 
         let mine = svc
-            .encode_state_token_json(u, t, o, "webauthn_register", json!({"c": 1}))
+            .encode_state_token_json(u, t, o, "webauthn_register", json!({"c": 1}), 300)
             .unwrap();
         let theirs = svc
-            .encode_state_token_json(other_user, t, o, "webauthn_register", json!({"c": 2}))
+            .encode_state_token_json(other_user, t, o, "webauthn_register", json!({"c": 2}), 300)
             .unwrap();
 
         let mut parts: Vec<&str> = mine.split('.').collect();
@@ -1960,7 +1996,7 @@ mod tests {
         let svc = service();
         let (u, t, o) = ids();
         let token = svc
-            .encode_state_token_json(u, t, o, "webauthn_register", json!({}))
+            .encode_state_token_json(u, t, o, "webauthn_register", json!({}), 300)
             .unwrap();
 
         let mut parts: Vec<&str> = token.split('.').collect();
@@ -1986,7 +2022,7 @@ mod tests {
         let other = WebauthnService::new(UnusedRepo, issued_elsewhere).unwrap();
         let (u, t, o) = ids();
         let token = other
-            .encode_state_token_json(u, t, o, "webauthn_register", json!({}))
+            .encode_state_token_json(u, t, o, "webauthn_register", json!({}), 300)
             .unwrap();
 
         let err = service()
@@ -2002,7 +2038,7 @@ mod tests {
     fn a_ceremony_survives_a_key_change_while_the_old_key_is_listed() {
         let (u, t, o) = ids();
         let token = service()
-            .encode_state_token_json(u, t, o, "webauthn_authenticate", json!({}))
+            .encode_state_token_json(u, t, o, "webauthn_authenticate", json!({}), 300)
             .unwrap();
         let new = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
         for (previous, accepted) in [(PUB_PEM, true), ("", false)] {
@@ -2143,6 +2179,7 @@ mod tests {
                 o,
                 "webauthn_register",
                 json!({ "challenge": secret_challenge }),
+                300,
             )
             .unwrap();
 
@@ -2167,7 +2204,7 @@ mod tests {
         let svc = service();
         let (u, t, o) = ids();
         let token = svc
-            .encode_state_token_json(u, t, o, "webauthn_register", json!({"c": 1}))
+            .encode_state_token_json(u, t, o, "webauthn_register", json!({"c": 1}), 300)
             .unwrap();
 
         let rotated = WebauthnService::new(
@@ -2204,7 +2241,7 @@ mod tests {
             };
             let token = WebauthnService::new(UnusedRepo, before)
                 .unwrap()
-                .encode_state_token_json(u, t, o, "webauthn_register", json!({"c": 1}))
+                .encode_state_token_json(u, t, o, "webauthn_register", json!({"c": 1}), 300)
                 .unwrap();
             let (.., state) = WebauthnService::new(UnusedRepo, after)
                 .unwrap()
@@ -2269,7 +2306,7 @@ mod tests {
 
         for purpose in ["webauthn_register", "webauthn_authenticate"] {
             let token = svc
-                .encode_state_token_json(u, t, o, purpose, json!({}))
+                .encode_state_token_json(u, t, o, purpose, json!({}), 300)
                 .unwrap();
             assert_eq!(svc.state_token_purpose(&token).unwrap(), purpose);
         }
@@ -2283,7 +2320,7 @@ mod tests {
         let svc = service();
         let (u, t, o) = ids();
         let token = svc
-            .encode_state_token_json(u, t, o, "webauthn_register", json!({}))
+            .encode_state_token_json(u, t, o, "webauthn_register", json!({}), 300)
             .unwrap();
 
         let mut parts: Vec<&str> = token.split('.').collect();

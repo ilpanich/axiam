@@ -47,21 +47,20 @@ export const DYNAMIC_REGISTRATION_HELP: Record<DynamicRegistrationMode, string> 
 };
 
 /**
- * Settings that are stored and returned but that nothing in the server reads.
- * Shown next to each field, with what applies instead. Remove an entry when the
- * server starts to read the setting.
+ * What the token, sign-in and notification settings do, shown next to each
+ * field. Lifetimes can only shorten the deployment's.
  */
-export const NOT_IN_EFFECT = {
+export const SETTING_EFFECT = {
   accessTokenLifetime:
-    "Stored, but not in effect yet. The deployment setting AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS applies (default 900 seconds).",
+    "Lifetime of new access tokens, at least 60 seconds. Never longer than the deployment's AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS (default 900 seconds).",
   refreshTokenLifetime:
-    "Stored, but not in effect yet. The deployment setting AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS applies (default 2592000 seconds).",
+    "Lifetime of new refresh tokens and sessions, at least 60 seconds. Never longer than the deployment's AXIAM__AUTH__REFRESH_TOKEN_LIFETIME_SECS (default 2592000 seconds).",
   mfaChallengeLifetime:
-    "Stored, but not in effect yet. The deployment setting AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS applies (default 300 seconds).",
+    "Time to complete an MFA or passkey challenge, at least 60 seconds. Never longer than the deployment's AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS (default 300 seconds).",
   emailVerificationRequired:
-    "Stored, but not in effect yet. Whatever this says, password sign-in refuses an unverified account after the deployment's AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS (default 24).",
+    "On: password sign-in refuses an unverified account once the grace period has passed. Off: it does not.",
   emailVerificationGracePeriod:
-    "Stored, but not in effect yet. The deployment setting AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS applies (default 24 hours).",
+    "How long an unverified account may sign in. Never longer than the deployment's AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS (default 24 hours).",
   adminNotifications:
-    "Stored, but not in effect yet. No deployment setting replaces it: the tenant's notification rules decide what is mailed.",
+    "On: the tenant's notification rules send mail. Off: no notification-rule mail is sent for the tenant.",
 } as const;

@@ -53,6 +53,7 @@ pub mod settings;
 pub mod sign_in_refusal;
 pub mod ssf;
 pub mod tenant;
+pub mod tenant_settings;
 pub mod uma;
 pub mod user;
 pub mod webauthn_credential;

@@ -90,7 +90,7 @@ export const AUTHENTICATION_PAGES: DocPage[] = [
           [
             "Access token",
             "JWT signed with EdDSA (Ed25519) by default, or ES384",
-            "Short-lived — 15 minutes by default, set for the whole deployment with `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS` (the per-tenant `access_token_lifetime_secs` setting is stored but not read). Verifiable offline against the tenant's JWKS.",
+            "Short-lived — 15 minutes by default, set for the deployment with `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`; the per-tenant `access_token_lifetime_secs` setting can shorten it. Verifiable offline against the tenant's JWKS.",
           ],
           [
             "Refresh token",
@@ -657,7 +657,7 @@ elif result.mfa_setup_required:
       { type: "h", id: "stepup", text: "The step-up in a login" },
       {
         type: "p",
-        text: "When a factor is required, `POST /auth/login` does not establish a session. It returns an MFA challenge, and the SDK surfaces it as an outcome rather than an exception — the session is established only once `/auth/mfa/verify` succeeds. The challenge has its own lifetime, set for the whole deployment with `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS` (the per-tenant `mfa_challenge_lifetime_secs` setting is stored but not read).",
+        text: "When a factor is required, `POST /auth/login` does not establish a session. It returns an MFA challenge, and the SDK surfaces it as an outcome rather than an exception — the session is established only once `/auth/mfa/verify` succeeds. The challenge has its own lifetime, set for the deployment with `AXIAM__AUTH__MFA_CHALLENGE_LIFETIME_SECS`; the per-tenant `mfa_challenge_lifetime_secs` setting can shorten it.",
       },
       { type: "h", id: "policy", text: "Enforcing it" },
       {

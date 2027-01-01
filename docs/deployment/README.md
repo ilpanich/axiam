@@ -2140,6 +2140,18 @@ from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see
   register themselves with `id_token_signed_response_alg` (DCR, CIMD): it was ignored, and a value other than
   `EdDSA`, such as `RS256`, is now refused. Before you use a P-384 key, read
   [Signing with ES384](#signing-with-es384): all replicas must run 1.10.0, and your verifiers must accept ES384.
+- **Stored settings take effect.** The token, MFA challenge, email verification and certificate settings of
+  organizations and tenants now apply. A setting only shortens the deployment's `AXIAM__AUTH__*` value, and an
+  organization with nothing stored gets the system defaults: access 900 s, refresh 30 days, challenge 300 s,
+  grace 24 h, certificates 365 days by default and 730 at most. The two switches
+  (`email_verification_required`, `admin_notifications_enabled`) are set to `true` once (schema v164).
+  **Act** if you raised any `AXIAM__AUTH__*_LIFETIME_SECS` or
+  `AXIAM__AUTH__EMAIL_VERIFICATION_GRACE_PERIOD_HOURS` above these defaults: the lower setting now applies, so
+  set the organization settings to your values before you upgrade. With a raised grace period, unverified
+  accounts older than 24 hours can no longer sign in with a password. **Act** too if a tenant's
+  `max_certificate_validity_days` metadata is above 730, or if organization or tenant settings hold short
+  values that you never expected to apply: check them first.
+
 
 ### Who vouches for an email address
 

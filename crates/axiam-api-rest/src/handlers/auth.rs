@@ -525,7 +525,7 @@ pub async fn cookie_response_from_output<C: Connection + Clone>(
     // own: no other tenant's path is ever minted.
     for cookie in crate::middleware::csrf::op_session_cookies(
         &out.browser_session_token,
-        config.refresh_token_lifetime_secs,
+        out.refresh_expires_in,
         tenant_id,
         config,
     ) {
@@ -551,12 +551,12 @@ pub async fn cookie_response_from_output<C: Connection + Clone>(
         // are chosen.)
         .cookie_0_18(access_cookie(
             &out.access_token,
-            config.access_token_lifetime_secs,
+            out.expires_in,
             config.cookie_secure,
         ))
         .cookie_0_18(refresh_cookie(
             &out.refresh_token,
-            config.refresh_token_lifetime_secs,
+            out.refresh_expires_in,
             config.cookie_secure,
         ))
         .cookie_0_18(csrf_cookie(
@@ -583,7 +583,7 @@ pub async fn cookie_response_from_output<C: Connection + Clone>(
             // every refresh regardless. Outliving the session it protects would
             // be the real mistake, and it does not: `clear_csrf_cookie` removes
             // it on logout.
-            config.refresh_token_lifetime_secs,
+            out.refresh_expires_in,
             config.cookie_secure,
         ))
         // CONTRACT.md §3 "Non-browser SDKs": echo the freshly-minted CSRF
@@ -1017,12 +1017,12 @@ pub async fn refresh<C: Connection + Clone>(
     Ok(HttpResponse::Ok()
         .cookie_0_18(access_cookie(
             &out.access_token,
-            state.auth_config.access_token_lifetime_secs,
+            out.expires_in,
             state.auth_config.cookie_secure,
         ))
         .cookie_0_18(refresh_cookie(
             &out.refresh_token,
-            state.auth_config.refresh_token_lifetime_secs,
+            out.refresh_expires_in,
             state.auth_config.cookie_secure,
         ))
         .cookie_0_18(csrf_cookie(
@@ -1030,7 +1030,7 @@ pub async fn refresh<C: Connection + Clone>(
             // See the matching note on the login response: the CSRF cookie
             // tracks the session, not the access token, or the refresh it
             // guards expires with the thing it exists to renew.
-            state.auth_config.refresh_token_lifetime_secs,
+            out.refresh_expires_in,
             state.auth_config.cookie_secure,
         ))
         // See the matching comment on the login handler above — non-browser
@@ -1406,6 +1406,12 @@ pub async fn device_auth<C: Connection + Clone>(
     // distinguish SA tokens from user tokens. `sub` contains the
     // service_account_id. Service-account/device auth has no session
     // row — use random jti.
+    let config = axiam_auth::tenant_config::config_for_tenant(
+        Some(&state.tenant_settings),
+        &state.auth_config,
+        cert_auth.tenant_id,
+    )
+    .await;
     let access_token = AccessTokenSpec::service_account(
         cert_auth.service_account_id,
         cert_auth.tenant_id,
@@ -1414,13 +1420,13 @@ pub async fn device_auth<C: Connection + Clone>(
     )
     .cnf(cnf)
     .ext(verdict.ext)
-    .issue(&state.auth_config)
+    .issue(&config)
     .map_err(axiam_core::error::AxiamError::from)?;
 
     Ok(HttpResponse::Ok().json(DeviceAuthResponse {
         access_token,
         token_type: "Bearer".into(),
-        expires_in: state.auth_config.access_token_lifetime_secs,
+        expires_in: config.access_token_lifetime_secs,
     }))
 }
 

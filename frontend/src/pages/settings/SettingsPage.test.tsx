@@ -6,7 +6,7 @@ import { apiMock, res } from "@/test/apiMock";
 vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { SettingsPage } from "./SettingsPage";
-import { NOT_IN_EFFECT } from "@/pages/settings/policyText";
+import { SETTING_EFFECT } from "@/pages/settings/policyText";
 import { renderWithProviders } from "@/test/renderWithProviders";
 import type { SecuritySettings, TenantSettingsOverride } from "@/services/settings";
 import { useAuthStore } from "@/stores/auth";
@@ -1287,16 +1287,16 @@ describe("SettingsPage — SAML IdP and SSF switches", () => {
   });
 });
 
-describe("SettingsPage — settings that are not in effect yet", () => {
+describe("SettingsPage — what the token, sign-in and notification settings do", () => {
   const texts = [
-    NOT_IN_EFFECT.accessTokenLifetime,
-    NOT_IN_EFFECT.refreshTokenLifetime,
-    NOT_IN_EFFECT.mfaChallengeLifetime,
-    NOT_IN_EFFECT.emailVerificationRequired,
-    NOT_IN_EFFECT.adminNotifications,
+    SETTING_EFFECT.accessTokenLifetime,
+    SETTING_EFFECT.refreshTokenLifetime,
+    SETTING_EFFECT.mfaChallengeLifetime,
+    SETTING_EFFECT.emailVerificationRequired,
+    SETTING_EFFECT.adminNotifications,
   ];
 
-  it("says so next to each value in the read view", async () => {
+  it("says what each does next to its value in the read view", async () => {
     apiMock.get.mockResolvedValue(res(settings));
     renderWithProviders(<SettingsPage />);
     await screen.findByText("12 characters");
@@ -1310,11 +1310,11 @@ describe("SettingsPage — settings that are not in effect yet", () => {
     renderWithProviders(<SettingsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Settings/ }));
     const fields: [RegExp, string][] = [
-      [/^Access token lifetime/, NOT_IN_EFFECT.accessTokenLifetime],
-      [/^Refresh token lifetime/, NOT_IN_EFFECT.refreshTokenLifetime],
-      [/^MFA challenge lifetime/, NOT_IN_EFFECT.mfaChallengeLifetime],
-      [/^Require email verification/, NOT_IN_EFFECT.emailVerificationRequired],
-      [/^Admin notifications/, NOT_IN_EFFECT.adminNotifications],
+      [/^Access token lifetime/, SETTING_EFFECT.accessTokenLifetime],
+      [/^Refresh token lifetime/, SETTING_EFFECT.refreshTokenLifetime],
+      [/^MFA challenge lifetime/, SETTING_EFFECT.mfaChallengeLifetime],
+      [/^Require email verification/, SETTING_EFFECT.emailVerificationRequired],
+      [/^Admin notifications/, SETTING_EFFECT.adminNotifications],
     ];
     for (const [label, text] of fields) {
       const field = screen.getByLabelText(label);
